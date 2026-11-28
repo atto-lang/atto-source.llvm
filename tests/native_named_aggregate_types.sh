@@ -168,4 +168,25 @@ reject 'const r=(:, :missing);' E_RECORD_CAPTURE
 reject 'const r=(:,x: :x);' E_TYPE_INFER_AMBIGUOUS
 reject 'const Record<infer R> r=(x:1); const Record<R> s=(:,x=true);' E_TYPE_MISMATCH
 reject 'const Tuple r=(:,x:1);' E_TYPE_INFER_AMBIGUOUS
-echo 'Named aggregate LLVM native guests: 182 x O0/O2, 62 rejection cases'
+# Literal constexpr lexical capture, not general evaluation/ownership.
+for expr in '(:,v,w)' '(:, :v,:w)' '(:v,:w)' '(:,v:v,w=w)' '(v:v,w=w)' '{:v,:w}' '.{:v,:w}'; do
+  run_case "pub fnc main(): int { const v=40; const int w=2; const r=$expr; return r.v+r.w; }"
+done
+run_case 'pub fnc main(): int { const v=42; const r=(:,x:v); return r.x; }'
+run_case 'pub fnc main(): int { const r=(:,x:1); const v=42; const s=(:,v); return s.v; }'
+run_case 'pub fnc main(): int { const bool flag=true; const int v=42; const Record<infer R> r=(:,flag,v); const Record<R> s=(v:42,flag=true); return s.v; }'
+run_case 'pub fnc main(): int { const v=42; const r=(:,inner:(:,v)); return r.inner.v; }'
+run_case 'pub fnc main(): int { const v=-1; const r=(:,v); return r.v+43; }'
+run_case 'pub fnc main(): int { const v=42; const r=(:,v); return v; }'
+run_case 'pub fnc main(): int { const v=42; return v; }'
+reject 'const r=(:,v); const v=42;' E_RECORD_CAPTURE
+reject 'const v=42; const r=(:,v,:v);' E_DUPLICATE_FIELD
+reject 'const v=42; const r=(:,v,v:1);' E_DUPLICATE_FIELD
+reject 'const v=42; const v=41; const r=(:,v);' 'duplicate aggregate local'
+reject 'const v=42; const v=(:,x:1);' 'duplicate aggregate local'
+reject 'const int v=true; const r=(:,v);' E_TYPE_MISMATCH
+reject 'const bool v=42; const r=(:,v);' E_TYPE_MISMATCH
+reject 'const v=42; const Record<infer v> r=(:,v);' E_DUPLICATE_TYPE
+reject 'const Record<infer R> r=(:,x:1); const R=42; const s=(:,R);' 'duplicate aggregate local'
+reject 'const r=(:,x:1); const s=(:,r);' E_RECORD_CAPTURE
+echo 'Named aggregate LLVM native guests: 196 x O0/O2, 72 rejection cases'
