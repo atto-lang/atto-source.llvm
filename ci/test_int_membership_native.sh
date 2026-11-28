@@ -53,6 +53,12 @@ reject 'pub fnc main(): int { return match 7 over is in [int,int] -> 42 end; }' 
 reject 'pub fnc main(): int { return match 7 over is in [string,String] -> 42 end; }' E_MATCH
 reject 'pub fnc main(): int { return match 7 over is in [int,42] -> 42 end; }' E_UNSUPPORTED
 reject 'pub fnc main(): int { return match 7 over is in [int,bool] -> 42, on _ -> 0 end; }' E_MATCH
+pass 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match 7 over in ps -> 42 end; }'
+pass 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match 5 over in ps -> 42 end; }'
+pass 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match 5 over in ps when false -> 0, on _ -> 42 end; }'
+reject 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match 5 over is in ps -> 42 end; }' E_PATTERN_TYPE
+reject 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return ps; }' E_PATTERN_ESCAPE
+reject 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match true over in ps -> 42, on _ -> 0 end; }' E_MATCH
 pass 'const Pattern p = on 5; pub fnc main(): int { return match 5 over on p -> 42, on _ -> 0 end; }'
 pass 'const Pattern p = in [5,6,7]; pub fnc main(): int { return match 6 over on p -> 42, on _ -> 0 end; }'
 pass 'const Pattern[] z = [on 1,in [2,3],on true]; pub fnc main(): int { return match 3 over in z -> 42, on _ -> 0 end; }'
