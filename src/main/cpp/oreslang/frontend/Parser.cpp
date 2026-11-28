@@ -3808,6 +3808,7 @@ private:
         std::string name;
         bool is_bool;
         std::int64_t value;
+        bool is_unit = false;
     };
     struct NamedAggregate {
         std::string wrapper;
@@ -3822,6 +3823,13 @@ private:
         if (token_.kind != Kind::Identifier || token_.text != "const") return false;
         Lexer look = lexer_;
         const auto first = look.next();
+        // Do not hijack nonempty or generic Map declarations from other
+        // frontend profiles. Only the bare, empty built-in Map enters here.
+        if (first.kind == Kind::Identifier && first.text == "Map") {
+            const auto name = look.next(), eq = look.next(), open = look.next(), close = look.next();
+            return name.kind == Kind::Identifier && eq.kind == Kind::Symbol && eq.text == "=" &&
+                open.kind == Kind::Symbol && open.text == "{" && close.kind == Kind::Symbol && close.text == "}";
+        }
         const bool explicit_wrapper = first.kind == Kind::Identifier && named_aggregate_wrapper(first.text);
         if (explicit_wrapper) {
             const auto next = look.next();
@@ -3866,7 +3874,8 @@ private:
     }
     void parse_named_aggregate(NamedAggregateMap& aliases) {
         require("const");
-        const bool explicit_wrapper = token_.kind == Kind::Identifier && named_aggregate_wrapper(token_.text);
+        const bool explicit_wrapper = token_.kind == Kind::Identifier &&
+            (named_aggregate_wrapper(token_.text) || token_.text == "Map");
         NamedAggregate row{explicit_wrapper ? std::string(token_.text) : "Unit", {}};
         if (explicit_wrapper) {
             const auto name = row.wrapper;
@@ -3912,7 +3921,10 @@ private:
             if (!take_sym(s)) fail("expected aggregate delimiter " + std::string(s));
         };
         if (!explicit_wrapper) {
-            if (sym("{") || sym(".{")) row.wrapper = "Record";
+            if (sym("{")) {
+                const auto next = peek_next();
+                row.wrapper = next.kind == Kind::Symbol && next.text == "}" ? "Map" : "Record";
+            } else if (sym(".{")) row.wrapper = "Record";
             else if (sym(".(")) row.wrapper = "Tuple";
             else if (sym("(")) {
                 const auto next = peek_next();
@@ -3921,6 +3933,11 @@ private:
                 else if (next.kind == Kind::Identifier || next.kind == Kind::String)
                     row.wrapper = "Record";
             }
+        }
+        if (row.wrapper == "Map") {
+            need_sym("{"); need_sym("}"); need_sym(";");
+            named_aggregate_locals_.emplace(local, std::move(row));
+            return;
         }
         if (row.wrapper == "Unit") {
             need_sym("("); take_sym("."); need_sym(")"); need_sym(";");
@@ -3937,6 +3954,7 @@ private:
             if (row.wrapper != (tuple ? "Tuple" : "Record"))
                 fail("E_AGGREGATE_KIND: explicit dot aggregate kind mismatch");
             advance();
+            explicit_tuple = tuple;
             close = tuple ? ")" : "}";
         } else if (row.wrapper == "Tuple") {
             if (take_sym("(")) {
@@ -3986,16 +4004,29 @@ private:
                 if (quoted) need_sym("=");
                 else if (!take_sym(":")) need_sym("=");
             } else if (row.wrapper == "struct") need_sym(":");
-            const bool is_bool = token_.kind == Kind::Identifier &&
+            bool is_unit = false;
+            if (row.wrapper == "Tuple" && explicit_tuple && sym(".")) {
+                advance();
+                if (!sym(",") && !sym(close))
+                    fail("E_UNIT_SLOT: period must occupy a complete tuple element");
+                is_unit = true;
+            } else if (row.wrapper != "struct" && sym("(")) {
+                const auto next = peek_next();
+                if (next.kind == Kind::Symbol && (next.text == "." || next.text == ")")) {
+                    need_sym("("); take_sym("."); need_sym(")");
+                    is_unit = true;
+                }
+            }
+            const bool is_bool = !is_unit && token_.kind == Kind::Identifier &&
                 (token_.text == "true" || token_.text == "false");
-            std::int64_t n;
+            std::int64_t n = 0;
             if (is_bool) { n = token_.text == "true" ? 1 : 0; advance(); }
-            else {
+            else if (!is_unit) {
                 if (token_.kind != Kind::Integer && !sym("-"))
-                    fail("E_TYPE_INFER_AMBIGUOUS: expected literal int or bool");
+                    fail("E_TYPE_INFER_AMBIGUOUS: expected literal int or bool or explicit Unit");
                 n = signed_integer_literal();
             }
-            row.fields.push_back({key, is_bool, n});
+            row.fields.push_back({key, is_bool, n, is_unit});
             if (!take_sym(",")) break;
         }
         if (!empty_bars) need_sym(close);
@@ -4006,7 +4037,7 @@ private:
                 fail("E_TYPE_MISMATCH: aggregate field count");
             for (const auto& field : row.fields) {
                 const auto* match = named_aggregate_field(*expected, field.name);
-                if (!match || match->is_bool != field.is_bool)
+                if (!match || match->is_bool != field.is_bool || match->is_unit != field.is_unit)
                     fail("E_TYPE_MISMATCH: aggregate field type or name");
             }
         }
@@ -4019,6 +4050,17 @@ private:
         advance();
         if (row.wrapper == "Unit")
             fail("E_UNIT_VALUE_UNSUPPORTED: no scalar projection or Unit ABI");
+        if (row.wrapper == "Map") {
+            // Empty Map<String,Any> metadata only, no general Map ABI.
+            if (token_.kind != Kind::Symbol || !accept(".") ||
+                token_.kind != Kind::Identifier || !accept("size") ||
+                token_.kind != Kind::Symbol || !accept("(") ||
+                token_.kind != Kind::Symbol || !accept(")"))
+                fail("E_EMPTY_MAP_PROFILE: only size() on closed empty Map");
+            auto result = make_expression(Expression::Kind::Integer, offset);
+            result->integer = 0;
+            return result;
+        }
         std::string key;
         if (row.wrapper == "Tuple") {
             require("[");
@@ -4032,6 +4074,7 @@ private:
         }
         const auto* field = named_aggregate_field(row, key);
         if (!field) fail("E_NO_FIELD: unknown aggregate field or tuple index");
+        if (field->is_unit) fail("E_UNIT_VALUE_UNSUPPORTED: Unit cannot be emitted as int");
         auto result = make_expression(field->is_bool ? Expression::Kind::Boolean :
                                                       Expression::Kind::Integer, offset);
         if (field->is_bool) result->boolean = field->value != 0;
