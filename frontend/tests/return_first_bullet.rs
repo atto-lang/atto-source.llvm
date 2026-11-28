@@ -57,3 +57,35 @@ fn return_first_marker_is_not_an_overload_discriminator() {
     assert!(compile(source).is_err(),
         "duplicate return-first signature must fail before Wasm artifact emission");
 }
+
+#[test]
+fn angle_bracket_return_uses_same_type_and_emits_wasm() {
+    let prefix = "fnc <int> double(int x) { return x * 2; }\npub fnc main(): int { return double(21); }";
+    let suffix = "fnc double(int x): int { return x * 2; }\npub fnc main(): int { return double(21); }";
+    let a = Parser::new(lex(prefix).unwrap()).parse_program().unwrap();
+    let b = Parser::new(lex(suffix).unwrap()).parse_program().unwrap();
+    assert_eq!(a.funcs[0].ret, b.funcs[0].ret);
+    assert_eq!(a.funcs[0].params[0].ty, b.funcs[0].params[0].ty);
+    atto_compiler::target_syntax::parse_target_declarations(&lex(prefix).unwrap()).unwrap();
+    for source in [prefix, suffix] {
+        assert!(compile(source).unwrap().starts_with(b"\0asm"));
+    }
+}
+
+#[test]
+fn angle_bracket_return_nested_and_invalid_headers() {
+    let source = "fnc <Option<Result<int,string>>> nested() { return None; }\npub fnc main(): int { return 42; }";
+    let p = Parser::new(lex(source).unwrap()).parse_program().unwrap();
+    assert_eq!(p.funcs[0].ret, atto_compiler::ast::Type::OptionResultIntStr);
+    for decl in [
+        "fnc <int> f(): int { return 1; }",
+        "fnc <int> f() {}",
+        "fnc <> f() { return 1; }",
+        "fnc <int f() { return 1; }",
+        "fnc <int,string> f() { return 1; }",
+        "fnc <Missing> f() { return 1; }",
+    ] {
+        let src = format!("{decl}\npub fnc main(): int {{ return 0; }}");
+        assert!(compile(&src).is_err(), "{decl}");
+    }
+}

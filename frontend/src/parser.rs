@@ -1493,7 +1493,12 @@ impl Parser {
         } else {
             false
         };
-        let prefix_type = if return_first {
+        let angle_type = named_keyword && self.eat(&Tok::Lt);
+        let prefix_type = if angle_type {
+            let ty = self.parse_type()?;
+            self.expect(Tok::Gt, "'>' after prefix return type")?;
+            Some(ty)
+        } else if return_first {
             let ty = self.parse_type_with_return_marker(true)?;
             self.consume_return_first_marker()?;
             Some(ty)
@@ -1509,7 +1514,7 @@ impl Parser {
         let ret = if let Some(ty) = prefix_type {
             if matches!(self.peek(), Tok::Arrow | Tok::Colon) {
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
-                    "return-first callable cannot declare a second result type"));
+                    "callable with a prefix return type cannot declare a second result type"));
             }
             ty
         } else {
@@ -1520,7 +1525,7 @@ impl Parser {
                 "a 'fnc *gen' declaration must return Generator<int> in this frontend stage"));
         }
         self.in_generator = is_generator;
-        let body = if prefix_type.is_some() {
+        let body = if return_first {
             self.parse_return_first_body()?
         } else if self.eat(&Tok::ColonColon) {
             // Compatibility slice: explicit parenthesized scalar expression
