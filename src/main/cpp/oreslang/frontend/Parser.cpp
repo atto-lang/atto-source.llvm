@@ -298,6 +298,11 @@ public:
             at_ += 3;
             return {Kind::Identifier, "suspends", start};
         }
+        // U+2022 is a callable-header separator, never an ownership arrow.
+        if (source_.substr(at_, 3) == "\xE2\x80\xA2") {
+            at_ += 3;
+            return {Kind::Symbol, source_.substr(start, 3), start};
+        }
         const auto scalar = frontend::unicode_at(source_, at_);
         if (scalar.width && frontend::portable_name_start(scalar.value)) {
             at_ += scalar.width;
@@ -1893,7 +1898,7 @@ public:
                     program.classes.push_back(std::move(cls));
                     continue;
                 }
-                if (token_.text == "fnc" || token_.text == "routine") {
+                if (token_.text == "fnc" || token_.text == "routine" || scalar_return_prefix_ahead()) {
                     program.functions.push_back(function({}, public_class));
                     continue;
                 }
@@ -3252,6 +3257,7 @@ private:
             if (token_.text == "mtd" || token_.text == "method" || token_.text == "fnc") {
                 Lexer look = lexer_;
                 const Token name = look.next();
+                const bool prefix_method = scalar_return_prefix_ahead(name, look);
                 const Token after = look.next();
                 // Reject stacked introducers at the declaration boundary
                 // rather than letting "mtd method foo()" fall into native
@@ -3262,16 +3268,17 @@ private:
                     if (following.text == "(" || following.text == "<")
                         fail("native duplicate instance method introducer");
                 }
-                if (name.kind == Kind::Identifier &&
+                if (prefix_method || (name.kind == Kind::Identifier &&
                     (!reserved(name.text) || name.text == "pattern") &&
-                    (after.text == "(" || after.text == "<")) {
+                    (after.text == "(" || after.text == "<"))) {
                     if (token_.text == "method") fail("obsolete method introducer; use mtd");
                     advance();
                     method_marker = true;
                 }
             }
-            const bool method_ahead = token_.kind == Kind::Identifier && token_.text != "constructor" && (!reserved(token_.text) || token_.text == "pattern")
-                && [&] { Lexer look = lexer_; const auto next = look.next().text; return next == "(" || next == "<"; }();
+            const bool method_ahead = scalar_return_prefix_ahead() ||
+                (token_.kind == Kind::Identifier && token_.text != "constructor" && (!reserved(token_.text) || token_.text == "pattern")
+                && [&] { Lexer look = lexer_; const auto next = look.next().text; return next == "(" || next == "<"; }());
             if (method_marker && !method_ahead)
                 fail("native method introducer must precede a callable signature");
             if (method_ahead) {
@@ -3945,6 +3952,67 @@ private:
         return result;
     }
 
+    // This bounded prefix profile recognizes only existing scalar result
+    // ABIs. Lookahead is declaration-local; it never retokenizes '<'/'-'.
+    static bool scalar_prefix_type(Token t) {
+        return t.kind == Kind::Identifier &&
+            (t.text == "int" || t.text == "bool" || t.text == "boolean" || t.text == "void");
+    }
+
+    static bool scalar_return_prefix_ahead(Token first, Lexer rest) {
+        const bool wrapped = first.kind == Kind::Symbol && first.text == "<";
+        if (wrapped) {
+            if (!scalar_prefix_type(rest.next())) return false;
+            const auto close = rest.next();
+            if (close.kind != Kind::Symbol || close.text != ">") return false;
+        } else if (!scalar_prefix_type(first)) {
+            return false;
+        }
+        auto next = rest.next();
+        if (next.kind == Kind::Symbol && next.text == "<") {
+            const auto minus = rest.next();
+            if (minus.kind != Kind::Symbol || minus.text != "-" ||
+                    minus.offset != next.offset + next.text.size()) return false;
+            next = rest.next();
+        } else if (next.kind == Kind::Symbol && next.text == "•") {
+            next = rest.next();
+        } else if (!wrapped) {
+            return false;
+        }
+        if (next.kind != Kind::Identifier || (reserved(next.text) && next.text != "pattern"))
+            return false;
+        const auto open = rest.next();
+        return open.kind == Kind::Symbol && open.text == "(";
+    }
+
+    bool scalar_return_prefix_ahead() const {
+        return scalar_return_prefix_ahead(token_, lexer_);
+    }
+
+    void consume_scalar_return_prefix(Function& value) {
+        const bool wrapped = accept("<");
+        if (!scalar_prefix_type(token_)) fail("native return prefix requires a supported scalar type");
+        value.returns_void = accept("void");
+        if (!value.returns_void) {
+            if (accept("int")) value.return_type = ScalarType::I64;
+            else if (accept_boolean_type()) value.return_type = ScalarType::Bool;
+            else fail("native return prefix requires int, bool or void");
+        }
+        if (wrapped) require(">");
+        if (token_.kind == Kind::Symbol && token_.text == "<") {
+            const auto offset = token_.offset;
+            advance();
+            if (token_.kind != Kind::Symbol || token_.text != "-" ||
+                    token_.offset != offset + 1)
+                fail("native return prefix requires contiguous '<-'");
+            advance();
+        } else if (token_.kind == Kind::Symbol && accept("•")) {
+            // At most one separator; the ordinary name parser follows.
+        } else if (!wrapped) {
+            fail("native bare return prefix requires '<-' or '•'");
+        }
+    }
+
     Function function(std::string owner = {}, bool visible = false) {
         struct Restore { std::string& target; std::string prior; ~Restore() { target = std::move(prior); } } restore{method_scope_, method_scope_};
         method_scope_ = owner;
@@ -3963,6 +4031,7 @@ private:
         } restore_class_locals{class_literal_locals_, std::move(class_literal_locals_)};
         class_literal_locals_.clear();
         Function value;
+        bool prefix_result = false;
         value.method_owner = owner;
         const bool alias_extension = extension_header_active_;
         value.offset = alias_extension ? extension_offset_ : token_.offset;
@@ -4073,8 +4142,9 @@ private:
                 fail("native async gen* requires scheduler-owned async iterator continuation lowering");
             if (!accept("fnc"))
                 fail("native first async Future<int> producer requires async fnc");
-        } else if (owner.empty() && !accept("fnc") && !accept("routine")) {
-            fail("expected fnc or routine");
+        } else if (owner.empty() && !accept("fnc") && !accept("routine") &&
+                   !scalar_return_prefix_ahead()) {
+            fail("expected fnc, routine or a scalar return-first callable");
         }
         // Compatibility spellings remain fail-closed in this first native
         // slice. Canonical bare sync gen* is handled by scalar_generator().
@@ -4083,6 +4153,12 @@ private:
         }
         if (at_unsupported_critical_mode()) {
             fail("native reader/writer critical declaration requires compiler-checked RW gate and scheduler-owned logical permits");
+        }
+        prefix_result = scalar_return_prefix_ahead();
+        if (prefix_result) {
+            if (source_async || value.foreign_import)
+                fail("native async/foreign return prefix requires separate ABI qualification");
+            consume_scalar_return_prefix(value);
         }
         value.name = owner.empty() ? identifier() : owner + "." + identifier();
         if (types::protected_core_identity(value.name))
@@ -4238,8 +4314,11 @@ private:
         }
         for (const auto& parameter : value.parameters)
             if (!parameter.class_name.empty()) class_receivers_.insert(parameter.name);
-        const bool arrow_return_type = !accept(":");
+        const bool arrow_return_type = !prefix_result && !accept(":");
+        if (prefix_result && (token_.text == ":" || token_.text == "->"))
+            fail("native duplicate callable return annotation");
         if (arrow_return_type) require("->");
+        if (!prefix_result) {
         value.returns_void = accept("void");
         if (!value.returns_void) {
             if (accept("int")) {
@@ -4264,6 +4343,7 @@ private:
                 else if (!generic) value.return_class = type;
                 value.return_type = ScalarType::I64;
             }
+        }
         }
         if (token_.text == "?")
             fail("E_OPTION_RETURN_ABI_UNSUPPORTED: type-level '?' returns Option<T>, "
