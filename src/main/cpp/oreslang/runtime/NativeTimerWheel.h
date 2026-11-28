@@ -64,6 +64,7 @@ typedef struct OresTimerWheel {
     uint64_t occupancy[ORES_TIMER_WHEEL_LEVELS];
 } OresTimerWheel;
 
+#ifndef ORES_TW_NO_PROTOTYPES
 /* Allocates the slab once. Returns false on bad arguments or OOM. */
 bool ores_timer_wheel_init(OresTimerWheel* w, uint32_t capacity,
                            uint64_t tick_ns, uint64_t now_ns);
@@ -80,6 +81,7 @@ size_t ores_timer_wheel_poll(OresTimerWheel* w, uint64_t now_ns,
 /* now_ns if timers are due, else a lower bound on the next deadline, or
  * ORES_TIMER_NO_DEADLINE. Never later than the true next deadline. */
 uint64_t ores_timer_wheel_next_deadline_ns(OresTimerWheel* w);
+#endif /* ORES_TW_NO_PROTOTYPES */
 
 #ifdef __cplusplus
 }

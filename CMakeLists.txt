@@ -5172,6 +5172,22 @@ if(BUILD_TESTING)
     set_tests_properties(native_timer_wheel_engine_and_conformance_vector
         PROPERTIES TIMEOUT 60)
 
+    # TIMERS phase of the native actor scheduler: wake tickets armed with
+    # monotonic deadlines are published by the scheduler's own carriers
+    # (keeper park + per-dispatch poll); cancel/expiry arbitration, STOP
+    # release of timer loans, busy-carrier expiry, 512 concurrent timers.
+    add_executable(oreslang-native-actor-scheduler-timer-test
+        tests/native_actor_scheduler_timer_test.c
+        src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
+    target_include_directories(oreslang-native-actor-scheduler-timer-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_link_libraries(oreslang-native-actor-scheduler-timer-test PRIVATE Threads::Threads)
+    target_compile_options(oreslang-native-actor-scheduler-timer-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+    add_test(NAME native_actor_scheduler_timers_phase
+        COMMAND oreslang-native-actor-scheduler-timer-test)
+    set_tests_properties(native_actor_scheduler_timers_phase PROPERTIES TIMEOUT 60)
+
     # Pinned native Future<void> lifecycle frame: host callbacks only record
     # completion; resumption is admitted on a parent actor's CONTROL lane.
     # Guest-source await remains compiler-rejected pending typed MIR lowering.
