@@ -485,7 +485,7 @@ public:
         }
         // Contiguous comparison/logical operators are single tokens, matching
         // the Java/Graal precedence grammar.
-        for (std::string_view op : {"->", "::", "|>", "<|", "==", "!=", "<=", ">=", "&&", "||", "^^"}) {
+        for (std::string_view op : {"->", "::", "|>", "<|", "==", "!=", "<=", ">=", "&&", "||", "^^", ".(", ".{"}) {
             if (source_.substr(at_, 2) == op) {
                 at_ += 2;
                 return {Kind::Symbol, source_.substr(start, 2), start};
@@ -3833,6 +3833,7 @@ private:
         const auto eq = look.next(), open = look.next(), next = look.next();
         if (eq.kind != Kind::Symbol || eq.text != "=" || open.kind != Kind::Symbol)
             return false;
+        if (open.text == ".(" || open.text == ".{") return true;
         if (open.text == "{") {
             if (next.kind == Kind::Symbol)
                 return next.text == "}" || next.text == "|" || next.text == "||";
@@ -3911,7 +3912,8 @@ private:
             if (!take_sym(s)) fail("expected aggregate delimiter " + std::string(s));
         };
         if (!explicit_wrapper) {
-            if (sym("{")) row.wrapper = "Record";
+            if (sym("{") || sym(".{")) row.wrapper = "Record";
+            else if (sym(".(")) row.wrapper = "Tuple";
             else if (sym("(")) {
                 const auto next = peek_next();
                 if (next.kind == Kind::Symbol && (next.text == "|" || next.text == "||"))
@@ -3930,7 +3932,13 @@ private:
         std::string_view close = brace ? "}" : ")";
         std::string_view outer_close;
         bool explicit_tuple = false, empty_bars = false;
-        if (row.wrapper == "Tuple") {
+        if (sym(".(") || sym(".{")) {
+            const bool tuple = sym(".(");
+            if (row.wrapper != (tuple ? "Tuple" : "Record"))
+                fail("E_AGGREGATE_KIND: explicit dot aggregate kind mismatch");
+            advance();
+            close = tuple ? ")" : "}";
+        } else if (row.wrapper == "Tuple") {
             if (take_sym("(")) {
                 if (take_sym("||")) { empty_bars = true; explicit_tuple = true; outer_close = ")"; }
                 else if (take_sym("|")) { explicit_tuple = true; close = "|"; outer_close = ")"; }
