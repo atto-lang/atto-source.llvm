@@ -162,6 +162,36 @@ pub fnc main(): int {
             "{label}: unexpected diagnostic: {diagnostic}");
     }
 
+    // A nested later argument must see the outer call's active shared
+    // structural loan. The nested call may release only its own loans.
+    let nested_template = r#"define interface PointLike as
+  x: int;
+end
+define class Point as
+  pub let int x = 1;
+end
+fnc read_exclusive(borrow mut Point owner): int {
+  return owner.x;
+}
+fnc sum(structural PointLike shape, int value): int {
+  return shape.x + value;
+}
+pub fnc main(): int {
+  let mut Point point = new Point();
+  let mut Point other = new Point();
+  return sum(point, read_exclusive(rt mut borrow other));
+}
+"#;
+    let distinct_nested = compile(&compiler, &tmp.0, nested_template);
+    assert!(distinct_nested.status.success() && distinct_nested.stdout.starts_with(b"; ModuleID"),
+        "nested exclusive argument on distinct owner must admit: {}", String::from_utf8_lossy(&distinct_nested.stderr));
+    let overlap_nested = compile(&compiler, &tmp.0,
+        &nested_template.replace("rt mut borrow other", "rt mut borrow point"));
+    assert!(!overlap_nested.status.success() && overlap_nested.stdout.iter().all(u8::is_ascii_whitespace),
+        "nested exclusive argument bypassed outer structural loan");
+    assert!(String::from_utf8_lossy(&overlap_nested.stderr).contains("conflicting active native borrow"),
+        "nested loan rejection must be ownership-specific: {}", String::from_utf8_lossy(&overlap_nested.stderr));
+
     let probes = [
         ("malformed legacy interface parameter",
             "define interface HasId\n id:int;\nend\nfnc take(structural HasId v):int{return v.id;}\n"),
