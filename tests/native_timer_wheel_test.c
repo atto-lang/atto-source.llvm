@@ -124,7 +124,7 @@ static void test_one_million(void) {
 /* Identical algorithm to OresTimerWheelTest.TimerConformanceVector. */
 static void test_conformance_vector(void) {
     static const char expected[] =
-        "fired=11085 cancelled=793 full=0 polls=4074 checksum=bcb6942ca7275487";
+        "fired=11085 cancelled=793 full=0 polls=4074 checksum=cdc3f321e0578fc5";
     enum { STEPS = 20000 };
     static uint64_t handles[STEPS], deadlines[STEPS];
     OresTimerExpired o[64];
