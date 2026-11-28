@@ -59,4 +59,27 @@ reject 'const t=(); const t=();' 'duplicate aggregate local'
 run_case 'pub fnc main(): int { const x=(42); return x; }'
 reject 'const Tuple t=(x:42);' E_TYPE_INFER_AMBIGUOUS
 reject 'const Record r=(42);' E_TYPE_NAME
-echo 'Named aggregate LLVM native guests: 12 x O0/O2, 22 rejection cases'
+run_case 'pub fnc main(): int { const t=(|20,22|); return t[0]+t[1]; }'
+run_case 'pub fnc main(): int { const t=(|42|); return t[0]; }'
+run_case 'pub fnc main(): int { const u=(); const v=(.); const t=(||); const r={||}; return 42; }'
+run_case 'pub fnc main(): int { const r={|foo=40,bar:2|}; return r.foo+r.bar; }'
+run_case 'pub fnc main(): int { const r={|"foo"=42|}; return r.foo; }'
+run_case 'pub fnc main(): int { const r=("foo"=42); return r.foo; }'
+run_case 'pub fnc main(): int { const r=(foo=42); return r.foo; }'
+run_case 'pub fnc main(): int { const Record<infer R> r={||}; const Record<R> s={}; return 42; }'
+run_case 'pub fnc main(): int { const Tuple t=[20,22]; return t[0]+t[1]; }'
+run_case 'pub fnc main(): int { const Tuple t=|20,22|; return t[0]+t[1]; }'
+run_case 'pub fnc main(): int { const Tuple t=([20,22]); return t[0]+t[1]; }'
+run_case 'pub fnc main(): int { const Tuple t=||; const Tuple s=[]; return 42; }'
+reject 'const r={|foo=5,"foo"=6|};' E_DUPLICATE_FIELD
+reject 'const r={|"foo-bar"=5|};' E_RECORD_LABEL
+reject 'const r={|"foo":5|};' 'expected aggregate delimiter'
+reject 'const r={|foo="true"|};' E_TYPE_INFER_AMBIGUOUS
+reject 'const r={|foo=5,"|" };' E_RECORD_LABEL
+reject 'const Tuple t={||};' E_TUPLE_CONTEXT
+reject 'const Tuple t=(.);' E_TYPE_INFER_AMBIGUOUS
+reject 'const Record r=(.);' E_TYPE_NAME
+reject 'const r={|foo=5|);' 'expected aggregate delimiter'
+reject 'const t=(|1,,2|);' E_TYPE_INFER_AMBIGUOUS
+reject 'const Record<infer R> r={|a=1|}; const Record<R> s={||};' E_TYPE_MISMATCH
+echo 'Named aggregate LLVM native guests: 24 x O0/O2, 33 rejection cases'
