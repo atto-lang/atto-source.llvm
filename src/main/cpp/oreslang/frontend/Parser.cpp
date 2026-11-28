@@ -4084,6 +4084,13 @@ private:
         if (at_unsupported_critical_mode()) {
             fail("native reader/writer critical declaration requires compiler-checked RW gate and scheduler-owned logical permits");
         }
+        const bool angle_return = owner.empty() && accept("<");
+        if (angle_return) {
+            if (source_async || value.foreign_import)
+                fail("E_RETURN_ANNOTATION: angle prefix requires ordinary scalar callable");
+            require("int"); require(">");
+            value.return_type = ScalarType::I64;
+        }
         value.name = owner.empty() ? identifier() : owner + "." + identifier();
         if (types::protected_core_identity(value.name))
             fail("E_PRELUDE_SPOOF: callable cannot replace compiler-owned core identity");
@@ -4092,6 +4099,7 @@ private:
                  "nonblocking transport and continuation lowering are available");
         if (!owner.empty() && token_.text == "<") fail("native generic methods require typed receiver monomorphization");
         if (accept("<")) {
+            if (angle_return) fail("E_RETURN_ANNOTATION: angle prefix with generic binder requires checked generic result resolution");
             if (accept(">")) fail("native generic declaration cannot be empty");
             do {
                 GenericParameter slot;
@@ -4238,7 +4246,12 @@ private:
         }
         for (const auto& parameter : value.parameters)
             if (!parameter.class_name.empty()) class_receivers_.insert(parameter.name);
-        const bool arrow_return_type = !accept(":");
+        bool arrow_return_type = false;
+        if (angle_return) {
+            if (token_.text == ":" || token_.text == "->")
+                fail("E_RETURN_ANNOTATION: duplicate return type");
+        } else {
+        arrow_return_type = !accept(":");
         if (arrow_return_type) require("->");
         value.returns_void = accept("void");
         if (!value.returns_void) {
@@ -4264,6 +4277,7 @@ private:
                 else if (!generic) value.return_class = type;
                 value.return_type = ScalarType::I64;
             }
+        }
         }
         if (token_.text == "?")
             fail("E_OPTION_RETURN_ABI_UNSUPPORTED: type-level '?' returns Option<T>, "
