@@ -3828,10 +3828,18 @@ private:
             return next.text == "<" ||
                 (next.kind == Kind::Identifier && look.next().text == "=");
         }
-        // Only a complete untyped empty literal, never grouped scalar syntax.
-        return first.kind == Kind::Identifier && !reserved(first.text) &&
-            look.next().text == "=" && look.next().text == "(" &&
-            look.next().text == ")" && look.next().text == ";";
+        // Recognize explicit products and Unit before ordinary scalar grouping.
+        if (first.kind != Kind::Identifier || reserved(first.text)) return false;
+        const auto eq = look.next(), open = look.next(), next = look.next();
+        if (eq.kind != Kind::Symbol || eq.text != "=" || open.kind != Kind::Symbol)
+            return false;
+        if (open.text == "{") return true;
+        if (open.text != "(") return false;
+        if (next.kind == Kind::Symbol)
+            return next.text == ")" || next.text == "." || next.text == "|" || next.text == "||";
+        const auto separator = look.next();
+        return (next.kind == Kind::Identifier || next.kind == Kind::String) &&
+            separator.kind == Kind::Symbol && (separator.text == "=" || separator.text == ":");
     }
     std::string named_aggregate_identifier() {
         if (token_.kind != Kind::Identifier || token_.text.size() > 128 ||
@@ -3852,7 +3860,7 @@ private:
     void parse_named_aggregate(NamedAggregateMap& aliases) {
         require("const");
         const bool explicit_wrapper = named_aggregate_wrapper(token_.text);
-        NamedAggregate row{explicit_wrapper ? std::string(token_.text) : "Tuple", {}};
+        NamedAggregate row{explicit_wrapper ? std::string(token_.text) : "Unit", {}};
         if (explicit_wrapper) {
             const auto name = row.wrapper;
             if (defined_type_aliases_.count(name) || scalar_alias_targets_.count(name) ||
@@ -3885,22 +3893,85 @@ private:
         if (named_aggregate_locals_.count(local) || named_aggregate_locals_.size() >= 64)
             fail("duplicate aggregate local or aggregate budget exceeded");
         require("=");
+        // Punctuation must be an actual symbol token, never quoted text.
+        auto sym = [&](std::string_view s) { return token_.kind == Kind::Symbol && token_.text == s; };
+        auto take_sym = [&](std::string_view s) {
+            if (!sym(s)) return false;
+            advance(); return true;
+        };
+        auto need_sym = [&](std::string_view s) {
+            if (!take_sym(s)) fail("expected aggregate delimiter " + std::string(s));
+        };
+        if (!explicit_wrapper) {
+            if (sym("{")) row.wrapper = "Record";
+            else if (sym("(")) {
+                const auto next = peek_next();
+                if (next.kind == Kind::Symbol && (next.text == "|" || next.text == "||"))
+                    row.wrapper = "Tuple";
+                else if (next.kind == Kind::Identifier || next.kind == Kind::String)
+                    row.wrapper = "Record";
+            }
+        }
+        if (row.wrapper == "Unit") {
+            need_sym("("); take_sym("."); need_sym(")"); need_sym(";");
+            named_aggregate_locals_.emplace(local, std::move(row));
+            return;
+        }
         const bool brace = row.wrapper == "struct" ||
-            (row.wrapper == "Record" && token_.text == "{");
-        const std::string_view close = brace ? "}" : ")";
-        require(brace ? "{" : "(");
-        if (row.wrapper == "struct" && token_.text == close)
+            (row.wrapper == "Record" && sym("{"));
+        std::string_view close = brace ? "}" : ")";
+        std::string_view outer_close;
+        bool explicit_record = false, explicit_tuple = false, empty_bars = false;
+        if (row.wrapper == "Tuple") {
+            if (take_sym("(")) {
+                if (take_sym("||")) { empty_bars = true; explicit_tuple = true; outer_close = ")"; }
+                else if (take_sym("|")) { explicit_tuple = true; close = "|"; outer_close = ")"; }
+                else if (explicit_wrapper && take_sym("[")) { close = "]"; outer_close = ")"; }
+            } else if (explicit_wrapper && take_sym("[")) close = "]";
+            else if (explicit_wrapper && take_sym("||")) empty_bars = true;
+            else if (explicit_wrapper && take_sym("|")) close = "|";
+            else fail("E_TUPLE_CONTEXT: expected tuple literal");
+            if (!explicit_wrapper && !explicit_tuple)
+                fail("E_TUPLE_CONTEXT: anonymous tuple requires (|...|)");
+        } else {
+            need_sym(brace ? "{" : "(");
+            if (row.wrapper == "Record" && brace) {
+                if (take_sym("||")) { explicit_record = true; empty_bars = true; outer_close = "}"; }
+                else if (take_sym("|")) { explicit_record = true; close = "|"; outer_close = "}"; }
+            }
+        }
+        if (row.wrapper == "struct" && sym(close))
             fail("E_EMPTY_AGGREGATE: empty Struct not admitted");
-        while (token_.text != close) {
+        while (!empty_bars && !sym(close)) {
             if (row.fields.size() >= 64) fail("aggregate field budget exceeded");
-            const auto key = row.wrapper == "Tuple" ? std::to_string(row.fields.size())
-                                                    : named_aggregate_identifier();
+            std::string key;
+            const bool quoted = token_.kind == Kind::String;
+            if (row.wrapper == "Tuple") key = std::to_string(row.fields.size());
+            else if (row.wrapper == "Record" && quoted) {
+                // Bounded plain double-quoted identifier subset; no escape
+                // decoding or dynamic/computed names in this scalar profile.
+                const auto label = token_.text;
+                if (token_.offset >= source_.size() || source_[token_.offset] != '"' ||
+                    label.empty() || label.size() > 128 ||
+                    !(frontend::portable_name_start(static_cast<unsigned char>(label.front()))) ||
+                    reserved(label) || label == "infer" || named_aggregate_wrapper(label))
+                    fail("E_RECORD_LABEL: invalid static quoted field name");
+                for (const auto ch : label)
+                    if (static_cast<unsigned char>(ch) >= 128 ||
+                        !frontend::portable_name_part(static_cast<unsigned char>(ch)))
+                        fail("E_RECORD_LABEL: plain ASCII identifier required");
+                for (const auto& type : types::kCoreTypeRegistry)
+                    if (type.name == label) fail("E_RECORD_LABEL: reserved field name");
+                key = std::string(label); advance();
+            } else key = named_aggregate_identifier();
             if (named_aggregate_field(row, key))
                 fail("E_DUPLICATE_FIELD: duplicate aggregate field");
             if (row.wrapper == "Record") {
-                if (!accept(":")) require("=");
-            } else if (row.wrapper == "struct") require(":");
-            const bool is_bool = token_.text == "true" || token_.text == "false";
+                if (quoted) need_sym("=");
+                else if (!take_sym(":")) need_sym("=");
+            } else if (row.wrapper == "struct") need_sym(":");
+            const bool is_bool = token_.kind == Kind::Identifier &&
+                (token_.text == "true" || token_.text == "false");
             std::int64_t n;
             if (is_bool) { n = token_.text == "true" ? 1 : 0; advance(); }
             else {
@@ -3909,10 +3980,11 @@ private:
                 n = signed_integer_literal();
             }
             row.fields.push_back({key, is_bool, n});
-            if (!accept(",")) break;
+            if (!take_sym(",")) break;
         }
-        require(close);
-        require(";");
+        if (!empty_bars) need_sym(close);
+        if (!outer_close.empty()) need_sym(outer_close);
+        need_sym(";");
         if (expected) {
             if (expected->fields.size() != row.fields.size())
                 fail("E_TYPE_MISMATCH: aggregate field count");
@@ -3929,6 +4001,8 @@ private:
         const auto offset = token_.offset;
         const auto& row = named_aggregate_locals_.at(std::string(token_.text));
         advance();
+        if (row.wrapper == "Unit")
+            fail("E_UNIT_VALUE_UNSUPPORTED: no scalar projection or Unit ABI");
         std::string key;
         if (row.wrapper == "Tuple") {
             require("[");
