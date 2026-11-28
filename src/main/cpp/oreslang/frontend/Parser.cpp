@@ -3902,13 +3902,13 @@ private:
         }
         return false;
     }
-    void parse_aggregate_scalar_prefix() {
+    void parse_aggregate_scalar_prefix(const NamedAggregateMap& aliases) {
         require("const");
         const bool typed_int = token_.kind == Kind::Identifier && token_.text == "int";
         const bool typed_bool = token_.kind == Kind::Identifier && token_.text == "bool";
         if (typed_int || typed_bool) advance();
         const auto name = named_aggregate_identifier();
-        if (named_aggregate_scalars_.count(name) || named_aggregate_locals_.count(name) ||
+        if (aliases.count(name) || named_aggregate_scalars_.count(name) || named_aggregate_locals_.count(name) ||
             named_aggregate_scalars_.size() + named_aggregate_locals_.size() >= 64)
             fail("duplicate aggregate local or aggregate budget exceeded");
         require("=");
@@ -3969,7 +3969,8 @@ private:
             require(">");
             auto found = aliases.find(alias);
             if (introduce) {
-                if (found != aliases.end() || defined_type_aliases_.count(alias) ||
+                if (found != aliases.end() || named_aggregate_scalars_.count(alias) ||
+                        named_aggregate_locals_.count(alias) || defined_type_aliases_.count(alias) ||
                         scalar_alias_targets_.count(alias) || forwards_.count(alias) ||
                         type_only_nominals_.count(alias))
                     fail("E_DUPLICATE_TYPE: inferred aggregate name already declared");
@@ -3982,7 +3983,8 @@ private:
             }
         }
         const auto local = named_aggregate_identifier();
-        if (named_aggregate_locals_.count(local) || named_aggregate_scalars_.count(local) ||
+        if (aliases.count(local) || (introduce && alias == local) ||
+            named_aggregate_locals_.count(local) || named_aggregate_scalars_.count(local) ||
             named_aggregate_locals_.size() + named_aggregate_scalars_.size() >= 64)
             fail("duplicate aggregate local or aggregate budget exceeded");
         if (token_.kind != Kind::Symbol) fail("expected aggregate initializer delimiter");
@@ -4122,6 +4124,19 @@ private:
                 if (quoted) need_sym("=");
                 else if (!take_sym(":")) need_sym("=");
             } else if (row.wrapper == "struct") need_sym(":");
+            // A checked scalar name on an explicit RHS is equivalent to a
+            // capture, but the destination field keeps its own label.
+            if (row.wrapper == "Record" && token_.kind == Kind::Identifier) {
+                const auto bound = named_aggregate_scalars_.find(std::string(token_.text));
+                if (bound != named_aggregate_scalars_.end()) {
+                    auto field = bound->second;
+                    field.name = key;
+                    advance();
+                    row.fields.push_back(std::move(field));
+                    if (!take_sym(",")) break;
+                    continue;
+                }
+            }
             bool is_unit = false;
             std::shared_ptr<const NamedAggregate> nested;
             if (row.wrapper == "Tuple" && explicit_tuple && sym(".")) {
@@ -4713,7 +4728,7 @@ private:
             NamedAggregateMap aliases;
             while (named_aggregate_ahead() || aggregate_scalar_prefix_ahead()) {
                 if (named_aggregate_ahead()) parse_named_aggregate(aliases);
-                else parse_aggregate_scalar_prefix();
+                else parse_aggregate_scalar_prefix(aliases);
             }
             require_return_marker();
             value.result = expression();
