@@ -3819,10 +3819,10 @@ private:
         return word == "Record" || word == "Tuple" || word == "struct";
     }
     bool named_aggregate_ahead() {
-        if (token_.text != "const") return false;
+        if (token_.kind != Kind::Identifier || token_.text != "const") return false;
         Lexer look = lexer_;
         const auto first = look.next();
-        const bool explicit_wrapper = named_aggregate_wrapper(first.text);
+        const bool explicit_wrapper = first.kind == Kind::Identifier && named_aggregate_wrapper(first.text);
         if (explicit_wrapper) {
             const auto next = look.next();
             return next.text == "<" ||
@@ -3833,7 +3833,13 @@ private:
         const auto eq = look.next(), open = look.next(), next = look.next();
         if (eq.kind != Kind::Symbol || eq.text != "=" || open.kind != Kind::Symbol)
             return false;
-        if (open.text == "{") return true;
+        if (open.text == "{") {
+            if (next.kind == Kind::Symbol)
+                return next.text == "}" || next.text == "|" || next.text == "||";
+            const auto separator = look.next();
+            return (next.kind == Kind::Identifier || next.kind == Kind::String) &&
+                separator.kind == Kind::Symbol && (separator.text == "=" || separator.text == ":");
+        }
         if (open.text != "(") return false;
         if (next.kind == Kind::Symbol)
             return next.text == ")" || next.text == "." || next.text == "|" || next.text == "||";
@@ -3859,7 +3865,7 @@ private:
     }
     void parse_named_aggregate(NamedAggregateMap& aliases) {
         require("const");
-        const bool explicit_wrapper = named_aggregate_wrapper(token_.text);
+        const bool explicit_wrapper = token_.kind == Kind::Identifier && named_aggregate_wrapper(token_.text);
         NamedAggregate row{explicit_wrapper ? std::string(token_.text) : "Unit", {}};
         if (explicit_wrapper) {
             const auto name = row.wrapper;
@@ -3871,9 +3877,10 @@ private:
         bool introduce = false;
         std::string alias;
         const NamedAggregate* expected = nullptr;
-        if (accept("<")) {
-            introduce = accept("infer");
+        if (token_.kind == Kind::Symbol && accept("<")) {
+            introduce = token_.kind == Kind::Identifier && accept("infer");
             alias = named_aggregate_identifier();
+            if (token_.kind != Kind::Symbol) fail("expected aggregate type delimiter");
             require(">");
             auto found = aliases.find(alias);
             if (introduce) {
@@ -3892,6 +3899,7 @@ private:
         const auto local = named_aggregate_identifier();
         if (named_aggregate_locals_.count(local) || named_aggregate_locals_.size() >= 64)
             fail("duplicate aggregate local or aggregate budget exceeded");
+        if (token_.kind != Kind::Symbol) fail("expected aggregate initializer delimiter");
         require("=");
         // Punctuation must be an actual symbol token, never quoted text.
         auto sym = [&](std::string_view s) { return token_.kind == Kind::Symbol && token_.text == s; };
@@ -3921,7 +3929,7 @@ private:
             (row.wrapper == "Record" && sym("{"));
         std::string_view close = brace ? "}" : ")";
         std::string_view outer_close;
-        bool explicit_record = false, explicit_tuple = false, empty_bars = false;
+        bool explicit_tuple = false, empty_bars = false;
         if (row.wrapper == "Tuple") {
             if (take_sym("(")) {
                 if (take_sym("||")) { empty_bars = true; explicit_tuple = true; outer_close = ")"; }
@@ -3936,8 +3944,8 @@ private:
         } else {
             need_sym(brace ? "{" : "(");
             if (row.wrapper == "Record" && brace) {
-                if (take_sym("||")) { explicit_record = true; empty_bars = true; outer_close = "}"; }
-                else if (take_sym("|")) { explicit_record = true; close = "|"; outer_close = "}"; }
+                if (take_sym("||")) { empty_bars = true; outer_close = "}"; }
+                else if (take_sym("|")) { close = "|"; outer_close = "}"; }
             }
         }
         if (row.wrapper == "struct" && sym(close))
@@ -3975,7 +3983,7 @@ private:
             std::int64_t n;
             if (is_bool) { n = token_.text == "true" ? 1 : 0; advance(); }
             else {
-                if (token_.kind != Kind::Integer && token_.text != "-")
+                if (token_.kind != Kind::Integer && !sym("-"))
                     fail("E_TYPE_INFER_AMBIGUOUS: expected literal int or bool");
                 n = signed_integer_literal();
             }
