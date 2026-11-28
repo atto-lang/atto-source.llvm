@@ -3854,7 +3854,7 @@ private:
         }
         if (open.text != "(") return false;
         if (next.kind == Kind::Symbol)
-            return next.text == ")" || next.text == "." || next.text == "|" || next.text == "||";
+            return next.text == ")" || next.text == "." || next.text == "|" || next.text == "||" || next.text == ":";
         const auto separator = look.next();
         return (next.kind == Kind::Identifier || next.kind == Kind::String) &&
             separator.kind == Kind::Symbol && (separator.text == "=" || separator.text == ":");
@@ -3963,7 +3963,8 @@ private:
             else if (sym("(")) {
                 if (next.kind == Kind::Symbol && (next.text == "|" || next.text == "||"))
                     row.wrapper = "Tuple";
-                else if (next.kind == Kind::Identifier || next.kind == Kind::String)
+                else if (next.kind == Kind::Identifier || next.kind == Kind::String ||
+                         (next.kind == Kind::Symbol && next.text == ":"))
                     row.wrapper = "Record";
             }
         }
@@ -3979,7 +3980,7 @@ private:
             (row.wrapper == "Record" && sym("{"));
         std::string_view close = brace ? "}" : ")";
         std::string_view outer_close;
-        bool explicit_tuple = false, empty_bars = false;
+        bool explicit_tuple = false, empty_bars = false, normalized_marker = false;
         if (sym(".(") || sym(".{")) {
             const bool tuple = sym(".(");
             if (row.wrapper != (tuple ? "Tuple" : "Record"))
@@ -4000,6 +4001,15 @@ private:
                 fail("E_TUPLE_CONTEXT: anonymous tuple requires (|...|)");
         } else {
             need_sym(brace ? "{" : "(");
+            if (row.wrapper == "Record" && !brace && sym(":")) {
+                const auto next = peek_next();
+                if (next.kind == Kind::Symbol && (next.text == "," || next.text == ")")) {
+                    advance();
+                    normalized_marker = true;
+                    if (take_sym(",") && sym(")"))
+                        fail("E_LITERAL_KIND: empty marked Record uses (:)");
+                }
+            }
             if (row.wrapper == "Record" && brace) {
                 if (take_sym("||")) { empty_bars = true; outer_close = "}"; }
                 else if (take_sym("|")) { close = "|"; outer_close = "}"; }
@@ -4010,6 +4020,12 @@ private:
         while (!empty_bars && !sym(close)) {
             if (row.fields.size() >= 64) fail("aggregate field budget exceeded");
             std::string key;
+            const bool capture = row.wrapper == "Record" && take_sym(":");
+            const auto following = peek_next();
+            const bool bare_capture = normalized_marker && token_.kind == Kind::Identifier &&
+                following.kind == Kind::Symbol && (following.text == "," || following.text == close);
+            if (capture || bare_capture)
+                fail("E_RECORD_CAPTURE: lexical captures require checked constant binding resolution");
             const bool quoted = token_.kind == Kind::String;
             if (row.wrapper == "Tuple") key = std::to_string(row.fields.size());
             else if (row.wrapper == "Record" && quoted) {
@@ -4070,7 +4086,7 @@ private:
                     } else if (sym("(") && next.kind != Kind::Symbol) {
                         fail("E_TYPE_INFER_AMBIGUOUS: nested scalar grouping not admitted");
                     } else if (sym("(") && next.kind == Kind::Symbol &&
-                            next.text != ")" && next.text != "|" && next.text != "||") {
+                            next.text != ")" && next.text != "|" && next.text != "||" && next.text != ":") {
                         fail("E_TYPE_INFER_AMBIGUOUS: invalid nested product opener");
                     }
                     auto child = parse_named_aggregate_value(NamedAggregate{"Unit", {}}, false, expected_nested, depth + 1);
