@@ -204,4 +204,7 @@ for i in $(seq 1 20); do
   exp+="const a$i={left:a$prev,right:a$prev};"
 done
 reject "$exp" E_AGGREGATE_DEPTH
-echo 'Named aggregate LLVM native guests: 203 x O0/O2, 76 rejection cases'
+reject 'const Record<infer R> R=();' 'duplicate aggregate local'
+reject 'const Record<infer R> r=(); const Tuple R=();' 'duplicate aggregate local'
+reject 'const Tuple t=(); const Record<infer t> r=();' E_DUPLICATE_TYPE
+echo 'Named aggregate LLVM native guests: 203 x O0/O2, 79 rejection cases'

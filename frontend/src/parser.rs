@@ -1493,7 +1493,12 @@ impl Parser {
         } else {
             false
         };
-        let prefix_type = if return_first {
+        let angle_type = named_keyword && self.eat(&Tok::Lt);
+        let prefix_type = if angle_type {
+            let ty = self.parse_type()?;
+            self.expect(Tok::Gt, "'>' after prefix return type")?;
+            Some(ty)
+        } else if return_first {
             let ty = self.parse_type_with_return_marker(true)?;
             self.consume_return_first_marker()?;
             Some(ty)
@@ -1509,7 +1514,7 @@ impl Parser {
         let ret = if let Some(ty) = prefix_type {
             if matches!(self.peek(), Tok::Arrow | Tok::Colon) {
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
-                    "return-first callable cannot declare a second result type"));
+                    "callable with a prefix return type cannot declare a second result type"));
             }
             ty
         } else {
@@ -1520,7 +1525,7 @@ impl Parser {
                 "a 'fnc *gen' declaration must return Generator<int> in this frontend stage"));
         }
         self.in_generator = is_generator;
-        let body = if prefix_type.is_some() {
+        let body = if return_first {
             self.parse_return_first_body()?
         } else if self.eat(&Tok::ColonColon) {
             // Compatibility slice: explicit parenthesized scalar expression
@@ -2938,6 +2943,28 @@ impl Parser {
 
     fn parse_unary_inner(&mut self) -> R<Expr> {
         let pos = self.pos();
+        if self.is_word("copy") && *self.peek_at(1) == Tok::Bang {
+            self.advance();
+            let first = self.advance().pos;
+            if first.line != pos.line || first.col != pos.col + 4 {
+                return Err(Diagnostic::new(pos, "E_SYNTAX", "copy! requires an adjacent bang"));
+            }
+            let mut deep = false;
+            if *self.peek() == Tok::Bang && self.pos().line == first.line
+                && self.pos().col == first.col + 1 {
+                let second = self.advance().pos;
+                deep = true;
+                if *self.peek() == Tok::Bang && self.pos().line == second.line
+                    && self.pos().col == second.col + 1 {
+                    return Err(Diagnostic::new(pos, "E_TYPE", "copy!!! is not a copy operator"));
+                }
+            }
+            let inner = self.parse_unary()?;
+            // Internal names cannot be authored by the lexer. Keep the two
+            // spellings distinct until scalar type checking, then erase them.
+            let name = if deep { "\0copy_deep_scalar" } else { "\0copy_shallow_scalar" };
+            return Ok(Expr { kind: ExprKind::Call(name.to_owned(), vec![inner]), pos });
+        }
         let op = match self.peek() {
             Tok::Minus => UnOp::Neg,
             Tok::Plus => UnOp::Plus,
