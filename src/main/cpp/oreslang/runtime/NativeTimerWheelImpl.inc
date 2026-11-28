@@ -60,23 +60,32 @@ static int32_t ores_tw_take(OresTimerWheel* w, int32_t list) {
 static void ores_tw_release(OresTimerWheel* w, int32_t i) {
     w->payload[i] = 0;
     w->where[i] = ORES_TW_FREE;
-    uint32_t g = w->generation[i] + 1;
-    w->generation[i] = g == 0 ? 1 : g;
+    w->size--;
+    /* Never recycle a generation: retire this slot rather than wrap to 1. */
+    if (w->generation[i] == UINT32_MAX) {
+        w->generation[i] = 0;
+        w->next[i] = ORES_TW_NIL;
+        return;
+    }
+    ++w->generation[i];
     w->next[i] = w->free_head;
     w->free_head = i;
-    w->size--;
 }
 
-static void ores_tw_place(OresTimerWheel* w, int32_t i) {
-    uint64_t d = w->deadline[i];
-    if (d <= w->now_ns) { ores_tw_append(w, i, ORES_TW_DUE); return; }
-    uint64_t e = d / w->tick_ns;
+/* Cascades must not shortcut to ORES_TW_DUE using the final poll time. */
+static void ores_tw_place_by_tick(OresTimerWheel* w, int32_t i) {
+    uint64_t e = w->deadline[i] / w->tick_ns;
     if (e <= w->current_tick) { ores_tw_append(w, i, ORES_TW_CURRENT); return; }
     int level = (63 - __builtin_clzll(e ^ w->current_tick)) / ORES_TW_SLOT_BITS;
     if (level >= ORES_TW_LEVELS) { ores_tw_append(w, i, ORES_TW_OVERFLOW); return; }
     int s = (int)((e >> (level * ORES_TW_SLOT_BITS)) & (ORES_TW_SLOTS - 1));
     ores_tw_append(w, i, level * ORES_TW_SLOTS + s);
     w->occupancy[level] |= UINT64_C(1) << s;
+}
+
+static void ores_tw_place(OresTimerWheel* w, int32_t i) {
+    if (w->deadline[i] <= w->now_ns) ores_tw_append(w, i, ORES_TW_DUE);
+    else ores_tw_place_by_tick(w, i);
 }
 
 static uint64_t ores_tw_next_event_tick(OresTimerWheel* w) {
@@ -94,7 +103,15 @@ static uint64_t ores_tw_next_event_tick(OresTimerWheel* w) {
     }
     if (w->head[ORES_TW_OVERFLOW] != ORES_TW_NIL) {
         w->event_level = -1;
-        return ((w->current_tick >> ORES_TW_SPAN_BITS) + 1) << ORES_TW_SPAN_BITS;
+        /* Skip empty overflow epochs, including the last representable epoch.
+         * Every overflow record belongs to a strictly later epoch. */
+        uint64_t earliest = ORES_TW_NONE;
+        for (int32_t i = w->head[ORES_TW_OVERFLOW]; i != ORES_TW_NIL; i = w->next[i]) {
+            uint64_t tick = w->deadline[i] / w->tick_ns;
+            uint64_t boundary = (tick >> ORES_TW_SPAN_BITS) << ORES_TW_SPAN_BITS;
+            if (boundary < earliest) earliest = boundary;
+        }
+        return earliest;
     }
     return ORES_TW_NONE;
 }
@@ -115,10 +132,10 @@ static void ores_tw_advance(OresTimerWheel* w, uint64_t now) {
     if (now < w->now_ns) now = w->now_ns;
     uint64_t target = now / w->tick_ns;
     w->now_ns = now;
-    if (target > w->current_tick) ores_tw_drain_current(w, true);
     for (;;) {
         uint64_t t = ores_tw_next_event_tick(w);
         if (t == ORES_TW_NONE || t > target) break;
+        ores_tw_drain_current(w, true);
         w->current_tick = t;
         int level = w->event_level;
         int32_t list = level < 0 ? ORES_TW_OVERFLOW
@@ -127,10 +144,13 @@ static void ores_tw_advance(OresTimerWheel* w, uint64_t now) {
         while (first != ORES_TW_NIL) {
             int32_t i = first;
             first = w->next[i];
-            ores_tw_place(w, i);
+            ores_tw_place_by_tick(w, i);
         }
     }
-    if (target > w->current_tick) w->current_tick = target;
+    if (target > w->current_tick) {
+        ores_tw_drain_current(w, true);
+        w->current_tick = target;
+    }
     ores_tw_drain_current(w, false);
 }
 
@@ -176,7 +196,7 @@ ORES_TW_API void ores_timer_wheel_destroy(OresTimerWheel* w) {
 }
 
 ORES_TW_API uint64_t ores_timer_wheel_arm(OresTimerWheel* w, uint64_t deadline_ns, uint64_t payload) {
-    if (w->free_head == ORES_TW_NIL) return 0;
+    if (deadline_ns == ORES_TIMER_NO_DEADLINE || w->free_head == ORES_TW_NIL) return 0;
     int32_t i = w->free_head;
     w->free_head = w->next[i];
     w->deadline[i] = deadline_ns;
@@ -215,7 +235,8 @@ ORES_TW_API size_t ores_timer_wheel_poll(OresTimerWheel* w, uint64_t now_ns,
 }
 
 ORES_TW_API uint64_t ores_timer_wheel_next_deadline_ns(OresTimerWheel* w) {
-    if (w->head[ORES_TW_DUE] != ORES_TW_NIL) return w->now_ns;
+    if (w->head[ORES_TW_DUE] != ORES_TW_NIL)
+        return w->now_ns == ORES_TIMER_NO_DEADLINE ? ORES_TIMER_NO_DEADLINE - 1 : w->now_ns;
     uint64_t best = ORES_TW_NONE;
     for (int32_t i = w->head[ORES_TW_CURRENT]; i != ORES_TW_NIL; i = w->next[i])
         if (w->deadline[i] < best) best = w->deadline[i];
