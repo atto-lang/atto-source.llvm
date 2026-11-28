@@ -38,5 +38,7 @@ positive spaced 'pub fnc main(): int { let bool a = false; let bool b = copy! !a
 positive precedence 'pub fnc main(): int { return copy! 20 + copy!! 22; }'
 positive exact_once 'fnc value(): int { return 21; } pub fnc main(): int { return copy! value() + copy!! value(); }'
 negative triple E_TYPE 'pub fnc main(): int { return copy!!! 42; }'
-negative heap E_UNSUPPORTED_NATIVE_RUNTIME 'define class Box as pub let int n = 42; end pub fnc main(): int { let Box a = new Box(); let Box b = copy! a; return b.n; }'
-echo "PASS NATIVE_COPY_SCALAR positives=4 native_executions=8 negatives=2"
+negative heap E_COPY_UNPROVEN 'define class Box as pub let int n = 42; end pub fnc main(): int { let Box a = new Box(); let Box b = copy! a; return b.n; }'
+negative spaced_keyword E_SYNTAX 'pub fnc main(): int { return copy !42; }'
+negative string E_COPY_UNPROVEN 'pub fnc main(): int { let x = copy!! "Atto"; return 42; }'
+echo "PASS NATIVE_COPY_SCALAR positives=4 native_executions=8 negatives=4"

@@ -3351,6 +3351,19 @@ impl<'a> FnCx<'a> {
     }
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if matches!(name, "\0copy_shallow_scalar" | "\0copy_deep_scalar") {
+            if args.len() != 1 {
+                return Err(type_err(pos, "copy requires exactly one operand"));
+            }
+            // Value check (not consume): copying a scalar never transfers
+            // ownership. Reject heap types, references and other unproven values.
+            let value = self.value(&args[0])?;
+            if !matches!(value.ty, Type::Int | Type::Bool) {
+                return Err(Diagnostic::new(pos, "E_COPY_UNPROVEN",
+                    "only int and bool copy operands are admitted by this profile"));
+            }
+            return Ok(value);
+        }
         if name == "\0is_omitted" {
             if self.owner != Owner::TopLevel || args.len() != 1 {
                 return Err(Diagnostic::new(pos, "E_OMISSION_PROVENANCE", "is omitted requires an omittable formal"));
