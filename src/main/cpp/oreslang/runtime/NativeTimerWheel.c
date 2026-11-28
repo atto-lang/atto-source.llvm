@@ -227,7 +227,8 @@ size_t ores_timer_wheel_poll(OresTimerWheel* w, uint64_t now_ns,
 }
 
 uint64_t ores_timer_wheel_next_deadline_ns(OresTimerWheel* w) {
-    if (w->head[DUE] != NIL) return w->now_ns;
+    if (w->head[DUE] != NIL)
+        return w->now_ns == ORES_TIMER_NO_DEADLINE ? ORES_TIMER_NO_DEADLINE - 1 : w->now_ns;
     uint64_t best = NONE;
     for (int32_t i = w->head[CURRENT]; i != NIL; i = w->next[i])
         if (w->deadline[i] < best) best = w->deadline[i];
