@@ -107,4 +107,46 @@ reject 'const Tuple<infer T> t=.(1); const Tuple<T> u=.(.);' E_TYPE_MISMATCH
 reject 'const t=.(.,, .);' E_TYPE_INFER_AMBIGUOUS
 reject 'const t=.(.foo);' E_UNIT_SLOT
 reject 'const r=.{x=.};' E_TYPE_INFER_AMBIGUOUS
-echo 'Named aggregate LLVM native guests: 38 x O0/O2, 44 rejection cases'
+# Generate all 128 four-level alternating Record/Tuple delimiter combinations.
+# These are actual native guest targets, not a parser-only inventory.
+wrap_record() {
+  case "$1" in
+    0) printf '(%s=%s)' "$2" "$3" ;;
+    1) printf '{%s:%s}' "$2" "$3" ;;
+    2) printf '{|%s=%s|}' "$2" "$3" ;;
+    3) printf '.{%s=%s}' "$2" "$3" ;;
+  esac
+}
+wrap_tuple() {
+  case "$1" in
+    0) printf '(|%s|)' "$2" ;;
+    1) printf '.(%s)' "$2" ;;
+  esac
+}
+for r1 in 0 1 2 3; do
+  for r2 in 0 1 2 3; do
+    for t1 in 0 1; do
+      for t2 in 0 1; do
+        rtrt=$(wrap_record "$r1" a "$(wrap_tuple "$t1" "$(wrap_record "$r2" b "$(wrap_tuple "$t2" 42)")")")
+        trtr=$(wrap_tuple "$t1" "$(wrap_record "$r1" a "$(wrap_tuple "$t2" "$(wrap_record "$r2" b 42)")")")
+        run_case "pub fnc main(): int { const r=$rtrt; return r.a[0].b[0]; }"
+        run_case "pub fnc main(): int { const t=$trtr; return t[0].a[0].b; }"
+      done
+    done
+  done
+done
+run_case 'pub fnc main(): int { const r={|a={},b=.{},c={||},d=.(),e=.(.),f=(||),x=42|}; return r.x+r.a.size(); }'
+run_case 'pub fnc main(): int { const Record<infer R> r=.{a=.{},b=.(),c=(.),d={},x=1}; const Record<R> s=(a=(),b=[],c=(),d={},x=42); return s.x+s.d.size(); }'
+run_case 'pub fnc main(): int { const Tuple<infer T> t=.(.{a=.(.{b=1})}); const Tuple<T> u=(| (a=(|{b:42}|)) |); return u[0].a[0].b; }'
+run_case 'pub fnc main(): int { const r=(outer={inner:(value=42)}); return r.outer.inner.value; }'
+run_case 'pub fnc main(): int { const r=(|{a:.(.,{b:42})}|); return r[0].a[1].b; }'
+run_case 'pub fnc main(): int { const Unit u=(); const Unit v=(.); const t=.(42,.); return t[0]; }'
+reject 'const Record<infer R> r=.{a={}}; const Record<R> s=.{a=.{}};' E_TYPE_MISMATCH
+reject 'const Record<infer R> r=.{a=.()}; const Record<R> s=.{a=(.)};' E_TYPE_MISMATCH
+reject 'const Record<infer R> r=.{a=.{x=1}}; const Record<R> s=.{a={}};' E_TYPE_MISMATCH
+reject 'const Tuple<infer T> t=.(.{a=.(.{b=1})}); const Tuple<T> u=.(.{a=.(.{b=true})});' E_TYPE_MISMATCH
+reject 'const Tuple<infer T> t=.(.{a=.(.{b=1})}); const Tuple<T> u=.(.{a=.(.,.{b=1})});' E_TYPE_MISMATCH
+reject 'const r=.{a=(x=1,x=2)};' E_DUPLICATE_FIELD
+reject 'const r=.{a=(x:=1)};' E_TYPE_INFER_AMBIGUOUS
+reject 'const r=.{a=[1,2]};' E_TYPE_INFER_AMBIGUOUS
+echo 'Named aggregate LLVM native guests: 172 x O0/O2, 52 rejection cases'
