@@ -101,7 +101,7 @@ then a final drain. Each emitted payload folds into
 required result is:
 
 ```
-fired=11085 cancelled=793 full=0 polls=4074 checksum=bcb6942ca7275487
+fired=11085 cancelled=793 full=0 polls=4074 checksum=cdc3f321e0578fc5
 ```
 
 A backend whose wheel diverges in firing time, order, bounded draining or
@@ -121,3 +121,7 @@ cancellation produces a different checksum.
 - Native: the test passes on macOS arm64 (plain, ASan+UBSan, TSan) and Linux
   aarch64 Ubuntu 24.04 (plain, ASan+UBSan, TSan with ASLR disabled), and the
   vector matches.
+
+### Cascade-order correction
+
+The corrected vector is the current Java and LLVM mainline contract. A delayed poll traverses occupied expiry ticks before publishing due timers; bounded draining and same-tick FIFO remain unchanged. The older vector encoded a cascade-order defect.
