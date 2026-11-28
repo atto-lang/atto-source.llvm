@@ -96,7 +96,15 @@ static uint64_t next_event_tick(OresTimerWheel* w) {
     }
     if (w->head[OVERFLOW] != NIL) {
         w->event_level = -1;
-        return ((w->current_tick >> SPAN_BITS) + 1) << SPAN_BITS;
+        /* Skip empty overflow epochs, including the last representable epoch.
+         * Every overflow record belongs to a strictly later epoch. */
+        uint64_t earliest = NONE;
+        for (int32_t i = w->head[OVERFLOW]; i != NIL; i = w->next[i]) {
+            uint64_t tick = w->deadline[i] / w->tick_ns;
+            uint64_t boundary = (tick >> SPAN_BITS) << SPAN_BITS;
+            if (boundary < earliest) earliest = boundary;
+        }
+        return earliest;
     }
     return NONE;
 }
