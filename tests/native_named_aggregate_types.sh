@@ -82,4 +82,17 @@ reject 'const Record r=(.);' E_TYPE_NAME
 reject 'const r={|foo=5|);' 'expected aggregate delimiter'
 reject 'const t=(|1,,2|);' E_TYPE_INFER_AMBIGUOUS
 reject 'const Record<infer R> r={|a=1|}; const Record<R> s={||};' E_TYPE_MISMATCH
-echo 'Named aggregate LLVM native guests: 24 x O0/O2, 33 rejection cases'
+run_case 'pub fnc main(): int { const t=.(20,22); return t[0]+t[1]; }'
+run_case 'pub fnc main(): int { const t=.(42); return t[0]; }'
+run_case 'pub fnc main(): int { const t=.(); const r=.{}; const u=(.); return 42; }'
+run_case 'pub fnc main(): int { const r=.{foo=40,bar:2}; return r.foo+r.bar; }'
+run_case 'pub fnc main(): int { const r=.{"foo"=42}; return r.foo; }'
+run_case 'pub fnc main(): int { const Record r=.{foo=42}; return r.foo; }'
+run_case 'pub fnc main(): int { const Tuple t=.(42); return t[0]; }'
+reject 'const Tuple t=.{};' E_AGGREGATE_KIND
+reject 'const Record r=.();' E_AGGREGATE_KIND
+reject 'const r=.{"foo":5};' 'expected aggregate delimiter'
+reject 'const r=.{foo=5,"foo"=6};' E_DUPLICATE_FIELD
+reject 'const r=.{foo=5);' 'expected aggregate delimiter'
+reject 'const t=.(1,,2);' E_TYPE_INFER_AMBIGUOUS
+echo 'Named aggregate LLVM native guests: 31 x O0/O2, 39 rejection cases'
