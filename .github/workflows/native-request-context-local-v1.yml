@@ -72,7 +72,7 @@ jobs:
           test "$(git hash-object tests/native_request_actor_lifecycle_guard_v1_test.cpp)" = "ebba397307a27451492d0c3aa20d8b259807d80f"
           test "$(git hash-object src/main/cpp/oreslang/runtime/RequestLocalActorTerminationRegistryV1.hpp)" = "f905735fd1b78c441f3b2b9382a972264b97dc29"
           test "$(git hash-object tests/native_request_actor_termination_registry_v1_test.cpp)" = "bb8661b028dbc740e1a501325755a32b8e866953"
-          "fcedcdec501218a11c1c4766ea4584926479b5bf5157
+          test "$(git hash-object tests/native_request_ingress_supervisor_v1_test.cpp)" = "fcedcdec501218a11c1c4766ea4584926479b5bf"
       - name: Compile and execute real actor two-request isolation
         shell: bash
         env:
@@ -179,10 +179,13 @@ jobs:
             "$tmp/negative-$mutation" > "$tmp/negative-$mutation.log" 2>&1
             negative_status=$?
             set -e
+            printf 'MUTATION=%s exit=%s\n' "$mutation" "$negative_status"
+            cat "$tmp/negative-$mutation.log"
             test "$negative_status" -ne 0
             case "$mutation" in
               capacity) expected_case=03_undersized_registry_rejected ;;
-              skip_admit|raw_gate) expected_case=24_unregistered_raw_set_bypass_denied ;;
+              skip_admit) expected_case=19_invalid_actor_generation_rejected ;;
+              raw_gate) expected_case=24_unregistered_raw_set_bypass_denied ;;
               stop_signal) expected_case=28_lifecycle_stop_committed ;;
               *) exit 2 ;;
             esac
