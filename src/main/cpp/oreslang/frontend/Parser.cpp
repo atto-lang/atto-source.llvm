@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <charconv>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <functional>
 #include <cctype>
@@ -3804,11 +3805,13 @@ private:
     // Restricted immutable literal aggregate slice. All stored fields have
     // static scalar types; only projections enter the existing checked AST.
     // No object layout, runtime type identity, escape or aggregate ABI.
+    struct NamedAggregate;
     struct NamedAggregateField {
         std::string name;
         bool is_bool;
         std::int64_t value;
         bool is_unit = false;
+        std::shared_ptr<const NamedAggregate> nested{};
     };
     struct NamedAggregate {
         std::string wrapper;
@@ -3817,7 +3820,7 @@ private:
     using NamedAggregateMap = std::unordered_map<std::string, NamedAggregate>;
     NamedAggregateMap named_aggregate_locals_;
     static bool named_aggregate_wrapper(std::string_view word) {
-        return word == "Record" || word == "Tuple" || word == "struct";
+        return word == "Record" || word == "Tuple" || word == "struct" || word == "Unit";
     }
     bool named_aggregate_ahead() {
         if (token_.kind != Kind::Identifier || token_.text != "const") return false;
@@ -3872,6 +3875,16 @@ private:
             if (field.name == key) return &field;
         return nullptr;
     }
+    static bool same_named_aggregate_shape(const NamedAggregate& a, const NamedAggregate& b) {
+        if (a.wrapper != b.wrapper || a.fields.size() != b.fields.size()) return false;
+        for (const auto& field : a.fields) {
+            const auto* other = named_aggregate_field(b, field.name);
+            if (!other || field.is_bool != other->is_bool || field.is_unit != other->is_unit ||
+                static_cast<bool>(field.nested) != static_cast<bool>(other->nested)) return false;
+            if (field.nested && !same_named_aggregate_shape(*field.nested, *other->nested)) return false;
+        }
+        return true;
+    }
     void parse_named_aggregate(NamedAggregateMap& aliases) {
         require("const");
         const bool explicit_wrapper = token_.kind == Kind::Identifier &&
@@ -3911,6 +3924,17 @@ private:
             fail("duplicate aggregate local or aggregate budget exceeded");
         if (token_.kind != Kind::Symbol) fail("expected aggregate initializer delimiter");
         require("=");
+        row = parse_named_aggregate_value(std::move(row), explicit_wrapper, expected, 0);
+        if (token_.kind != Kind::Symbol) fail("expected aggregate delimiter ;");
+        require(";");
+        if (introduce) aliases.emplace(alias, row);
+        named_aggregate_locals_.emplace(local, std::move(row));
+    }
+    // Closed, immutable compiler metadata. No runtime aggregate allocation.
+    // Expected member shapes are supplied only by an already resolved alias.
+    NamedAggregate parse_named_aggregate_value(NamedAggregate row, bool explicit_wrapper,
+                                                const NamedAggregate* expected, unsigned depth) {
+        if (depth >= 24) fail("E_AGGREGATE_DEPTH: nested product depth limit");
         // Punctuation must be an actual symbol token, never quoted text.
         auto sym = [&](std::string_view s) { return token_.kind == Kind::Symbol && token_.text == s; };
         auto take_sym = [&](std::string_view s) {
@@ -3921,13 +3945,22 @@ private:
             if (!take_sym(s)) fail("expected aggregate delimiter " + std::string(s));
         };
         if (!explicit_wrapper) {
+            const auto next = peek_next();
+            const bool empty_parens = sym("(") && next.kind == Kind::Symbol && next.text == ")";
+            const bool empty_braces = sym("{") && next.kind == Kind::Symbol && next.text == "}";
+            const bool empty_brackets = sym("[") && next.kind == Kind::Symbol && next.text == "]";
+            if (expected && expected->fields.empty() &&
+                    ((expected->wrapper == "Record" && (empty_parens || empty_braces)) ||
+                     (expected->wrapper == "Tuple" && (empty_parens || empty_brackets)))) {
+                row.wrapper = expected->wrapper;
+                advance(); advance();
+                return row;
+            }
             if (sym("{")) {
-                const auto next = peek_next();
-                row.wrapper = next.kind == Kind::Symbol && next.text == "}" ? "Map" : "Record";
+                row.wrapper = empty_braces ? "Map" : "Record";
             } else if (sym(".{")) row.wrapper = "Record";
             else if (sym(".(")) row.wrapper = "Tuple";
             else if (sym("(")) {
-                const auto next = peek_next();
                 if (next.kind == Kind::Symbol && (next.text == "|" || next.text == "||"))
                     row.wrapper = "Tuple";
                 else if (next.kind == Kind::Identifier || next.kind == Kind::String)
@@ -3935,14 +3968,12 @@ private:
             }
         }
         if (row.wrapper == "Map") {
-            need_sym("{"); need_sym("}"); need_sym(";");
-            named_aggregate_locals_.emplace(local, std::move(row));
-            return;
+            need_sym("{"); need_sym("}");
+            return row;
         }
         if (row.wrapper == "Unit") {
-            need_sym("("); take_sym("."); need_sym(")"); need_sym(";");
-            named_aggregate_locals_.emplace(local, std::move(row));
-            return;
+            need_sym("("); take_sym("."); need_sym(")");
+            return row;
         }
         const bool brace = row.wrapper == "struct" ||
             (row.wrapper == "Record" && sym("{"));
@@ -4005,75 +4036,98 @@ private:
                 else if (!take_sym(":")) need_sym("=");
             } else if (row.wrapper == "struct") need_sym(":");
             bool is_unit = false;
+            std::shared_ptr<const NamedAggregate> nested;
             if (row.wrapper == "Tuple" && explicit_tuple && sym(".")) {
                 advance();
                 if (!sym(",") && !sym(close))
                     fail("E_UNIT_SLOT: period must occupy a complete tuple element");
                 is_unit = true;
-            } else if (row.wrapper != "struct" && sym("(")) {
+            } else if (row.wrapper != "struct" &&
+                    (sym("(") || sym("{") || sym(".(") || sym(".{") || sym("["))) {
                 const auto next = peek_next();
-                if (next.kind == Kind::Symbol && (next.text == "." || next.text == ")")) {
-                    need_sym("("); take_sym("."); need_sym(")");
+                const auto* expected_field = expected ? named_aggregate_field(*expected, key) : nullptr;
+                const auto* expected_nested = expected_field && expected_field->nested ? expected_field->nested.get() : nullptr;
+                if (sym("(") && next.kind == Kind::Symbol && next.text == ".") {
+                    need_sym("("); need_sym("."); need_sym(")");
                     is_unit = true;
+                } else if (sym("(") && next.kind == Kind::Symbol && next.text == ")" &&
+                        (!expected_nested || !expected_nested->fields.empty() ||
+                         (expected_nested->wrapper != "Record" && expected_nested->wrapper != "Tuple"))) {
+                    need_sym("("); need_sym(")");
+                    is_unit = true;
+                } else {
+                    if (sym("[")) {
+                        if (!expected_nested || expected_nested->wrapper != "Tuple" ||
+                            !expected_nested->fields.empty() || next.kind != Kind::Symbol || next.text != "]")
+                            fail("E_TYPE_INFER_AMBIGUOUS: Array lowering not admitted in this native profile");
+                    }
+                    // Require a local named-field prefix for ordinary nonempty
+                    // parenthesized Records, not grouping or nested '='.
+                    if (sym("(") && (next.kind == Kind::Identifier || next.kind == Kind::String)) {
+                        Lexer look = lexer_; (void)look.next(); const auto sep = look.next();
+                        if (sep.kind != Kind::Symbol || (sep.text != "=" && sep.text != ":"))
+                            fail("E_TYPE_INFER_AMBIGUOUS: nested Record needs a named field");
+                    } else if (sym("(") && next.kind != Kind::Symbol) {
+                        fail("E_TYPE_INFER_AMBIGUOUS: nested scalar grouping not admitted");
+                    } else if (sym("(") && next.kind == Kind::Symbol &&
+                            next.text != ")" && next.text != "|" && next.text != "||") {
+                        fail("E_TYPE_INFER_AMBIGUOUS: invalid nested product opener");
+                    }
+                    auto child = parse_named_aggregate_value(NamedAggregate{"Unit", {}}, false, expected_nested, depth + 1);
+                    nested = std::make_shared<const NamedAggregate>(std::move(child));
                 }
             }
-            const bool is_bool = !is_unit && token_.kind == Kind::Identifier &&
+            const bool is_bool = !is_unit && !nested && token_.kind == Kind::Identifier &&
                 (token_.text == "true" || token_.text == "false");
             std::int64_t n = 0;
             if (is_bool) { n = token_.text == "true" ? 1 : 0; advance(); }
-            else if (!is_unit) {
+            else if (!is_unit && !nested) {
                 if (token_.kind != Kind::Integer && !sym("-"))
                     fail("E_TYPE_INFER_AMBIGUOUS: expected literal int or bool or explicit Unit");
                 n = signed_integer_literal();
             }
-            row.fields.push_back({key, is_bool, n, is_unit});
+            row.fields.push_back({key, is_bool, n, is_unit, std::move(nested)});
             if (!take_sym(",")) break;
         }
         if (!empty_bars) need_sym(close);
         if (!outer_close.empty()) need_sym(outer_close);
-        need_sym(";");
-        if (expected) {
-            if (expected->fields.size() != row.fields.size())
-                fail("E_TYPE_MISMATCH: aggregate field count");
-            for (const auto& field : row.fields) {
-                const auto* match = named_aggregate_field(*expected, field.name);
-                if (!match || match->is_bool != field.is_bool || match->is_unit != field.is_unit)
-                    fail("E_TYPE_MISMATCH: aggregate field type or name");
-            }
-        }
-        if (introduce) aliases.emplace(alias, row);
-        named_aggregate_locals_.emplace(local, std::move(row));
+        if (expected && !same_named_aggregate_shape(*expected, row))
+            fail("E_TYPE_MISMATCH: aggregate field count, type or name");
+        return row;
     }
     std::unique_ptr<Expression> named_aggregate_projection() {
         const auto offset = token_.offset;
-        const auto& row = named_aggregate_locals_.at(std::string(token_.text));
+        const auto* row = &named_aggregate_locals_.at(std::string(token_.text));
         advance();
-        if (row.wrapper == "Unit")
-            fail("E_UNIT_VALUE_UNSUPPORTED: no scalar projection or Unit ABI");
-        if (row.wrapper == "Map") {
-            // Empty Map<String,Any> metadata only, no general Map ABI.
-            if (token_.kind != Kind::Symbol || !accept(".") ||
-                token_.kind != Kind::Identifier || !accept("size") ||
-                token_.kind != Kind::Symbol || !accept("(") ||
-                token_.kind != Kind::Symbol || !accept(")"))
-                fail("E_EMPTY_MAP_PROFILE: only size() on closed empty Map");
-            auto result = make_expression(Expression::Kind::Integer, offset);
-            result->integer = 0;
-            return result;
+        const NamedAggregateField* field = nullptr;
+        for (;;) {
+            if (row->wrapper == "Unit")
+                fail("E_UNIT_VALUE_UNSUPPORTED: no scalar projection or Unit ABI");
+            if (row->wrapper == "Map") {
+                if (token_.kind != Kind::Symbol || !accept(".") ||
+                    token_.kind != Kind::Identifier || !accept("size") ||
+                    token_.kind != Kind::Symbol || !accept("(") ||
+                    token_.kind != Kind::Symbol || !accept(")"))
+                    fail("E_EMPTY_MAP_PROFILE: only size() on closed empty Map");
+                auto result = make_expression(Expression::Kind::Integer, offset);
+                result->integer = 0;
+                return result;
+            }
+            std::string key;
+            if (row->wrapper == "Tuple") {
+                require("[");
+                if (token_.kind != Kind::Integer) fail("tuple index must be a nonnegative literal");
+                key = std::to_string(integer_literal());
+                require("]");
+            } else {
+                require(".");
+                key = named_aggregate_identifier();
+            }
+            field = named_aggregate_field(*row, key);
+            if (!field) fail("E_NO_FIELD: unknown aggregate field or tuple index");
+            if (!field->nested) break;
+            row = field->nested.get();
         }
-        std::string key;
-        if (row.wrapper == "Tuple") {
-            require("[");
-            if (token_.kind != Kind::Integer) fail("tuple index must be a nonnegative literal");
-            const auto slot = integer_literal();
-            key = std::to_string(slot);
-            require("]");
-        } else {
-            require(".");
-            key = named_aggregate_identifier();
-        }
-        const auto* field = named_aggregate_field(row, key);
-        if (!field) fail("E_NO_FIELD: unknown aggregate field or tuple index");
         if (field->is_unit) fail("E_UNIT_VALUE_UNSUPPORTED: Unit cannot be emitted as int");
         auto result = make_expression(field->is_bool ? Expression::Kind::Boolean :
                                                       Expression::Kind::Integer, offset);
