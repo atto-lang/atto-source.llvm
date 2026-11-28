@@ -1471,10 +1471,11 @@ impl Parser {
             }
         }
         let named_keyword = self.eat_word("fnc") || self.eat_word("routine");
-        // Return-first is a declaration-only context. Keep '<' and '-' as
-        // independent expression tokens: 1<-2 remains 1 < -2.
+        // At file root, mtd on a return-first header is receiverless.
+        // Explicit receiver declarations stay on their existing target path.
+        let explicit_mtd = !named_keyword && self.eat_word("mtd");
         let return_first = self.return_first_marker_here();
-        if !named_keyword && !return_first {
+        if !named_keyword && !return_first && *self.peek() != Tok::Lt {
             if let Some(w) = self.word_at(0) {
                 if UNSUPPORTED_STMT.contains(&w) || matches!(w, "val" | "let" | "const") {
                     return Err(unsupported(self.pos(), &format!("top-level '{w}'")));
@@ -1493,10 +1494,16 @@ impl Parser {
         } else {
             false
         };
-        let angle_type = named_keyword && self.eat(&Tok::Lt);
+        let angle_type = self.eat(&Tok::Lt);
+        let mut angle_separator = false;
         let prefix_type = if angle_type {
             let ty = self.parse_type()?;
             self.expect(Tok::Gt, "'>' after prefix return type")?;
+            if *self.peek() == Tok::Bullet
+                || (*self.peek() == Tok::Lt && *self.peek_at(1) == Tok::Minus) {
+                self.consume_return_first_marker()?;
+                angle_separator = true;
+            }
             Some(ty)
         } else if return_first {
             let ty = self.parse_type_with_return_marker(true)?;
@@ -1525,7 +1532,7 @@ impl Parser {
                 "a 'fnc *gen' declaration must return Generator<int> in this frontend stage"));
         }
         self.in_generator = is_generator;
-        let body = if return_first {
+        let body = if return_first || (angle_type && (!named_keyword || angle_separator || explicit_mtd)) {
             self.parse_return_first_body()?
         } else if self.eat(&Tok::ColonColon) {
             // Compatibility slice: explicit parenthesized scalar expression
