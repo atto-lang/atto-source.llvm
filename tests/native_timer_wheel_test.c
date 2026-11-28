@@ -363,7 +363,29 @@ static void test_overflow_epoch_rearm(void) {
     ores_timer_wheel_destroy(&w);
 }
 
+static void test_due_timers_at_clock_ceiling(void) {
+    OresTimerWheel w;
+    CHECK(ores_timer_wheel_init(&w, 4, 1, 0));
+    const uint64_t last = UINT64_MAX - 1;
+    CHECK(ores_timer_wheel_arm(&w, last, 1) != 0);
+    uint64_t cancel = ores_timer_wheel_arm(&w, last, 2);
+    CHECK(cancel != 0);
+    CHECK(ores_timer_wheel_arm(&w, last, 3) != 0);
+    CHECK(poll1(&w, UINT64_MAX, 1) == 1 && out[0].payload == 1);
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == last);
+    CHECK(ores_timer_wheel_cancel(&w, cancel));
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == last);
+    CHECK(poll1(&w, 0, 1) == 1 && out[0].payload == 3);
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
+    CHECK(ores_timer_wheel_arm(&w, last, 4) != 0);
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == last);
+    CHECK(poll1(&w, UINT64_MAX, 1) == 1 && out[0].payload == 4);
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
+    ores_timer_wheel_destroy(&w);
+}
+
 int main(void) {
+    test_due_timers_at_clock_ceiling();
     test_overflow_epoch_rearm();
     test_far_overflow_skips_empty_epochs();
     test_cancel_earliest_overflow_epoch();
