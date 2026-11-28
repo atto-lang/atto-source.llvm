@@ -219,3 +219,16 @@ reject 'const Record<infer R> R=();' 'duplicate aggregate local'
 reject 'const Record<infer R> r=(); const Tuple R=();' 'duplicate aggregate local'
 reject 'const Tuple t=(); const Record<infer t> r=();' E_DUPLICATE_TYPE
 echo 'Named aggregate LLVM native guests: 203 x O0/O2, 79 rejection cases'
+
+# AOT erasure qualification: compare the entire emitted guest IR against
+# the scalar baseline at the same source path. This detects even unused
+# aggregate heap allocations, additional calls or runtime dependencies.
+# Equal IR is a relative erasure proof, not proof that the whole toolchain
+# or process is GC-free.
+printf '%s\n' 'pub fnc main(): int { return 42; }' > "$tmp/case.atto"
+"$compiler" "$tmp/case.atto" > "$tmp/scalar-baseline.ll"
+for expr in '{:v}' '(:v)' '(:,v)' '(:, :v)' '.{:v}' '{v:v}'; do
+  run_case "pub fnc main(): int { const v=.{x:42}; const r=$expr; const s=(:,r); return s.r.v.x; }"
+  cmp "$tmp/scalar-baseline.ll" "$tmp/case.ll"
+done
+echo 'AOT constexpr capture IR identity: six source forms, O0/O2 guest targets'
