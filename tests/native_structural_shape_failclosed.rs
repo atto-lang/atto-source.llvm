@@ -119,6 +119,49 @@ fn main() {
         run_native(&clang, &tmp.0, &structural.stdout);
     }
 
+    // Structural parameter admission retains a shared source loan for the
+    // entire ordered call, even if the backend materializes scalar snapshots.
+    let shared = structural_positive()
+        .replace("structural PointLike point):", "structural PointLike point, structural PointLike second):")
+        .replace("point.x + point.y", "point.x + second.y")
+        .replace("sum(point)", "sum(point, point)");
+    let shared_output = compile(&compiler, &tmp.0, &shared);
+    assert!(shared_output.status.success() && shared_output.stdout.starts_with(b"; ModuleID"),
+        "two shared structural arguments should be legal: {}", String::from_utf8_lossy(&shared_output.stderr));
+
+    let mixed_template = r#"define interface PointLike as
+  x: int;
+end
+define class Point as
+  pub let int x = 1;
+end
+fnc read(structural PointLike shape, borrow mut Point owner): int {
+  return shape.x + owner.x;
+}
+pub fnc main(): int {
+  let mut Point point = new Point();
+  let mut Point other = new Point();
+  return read(point, rt mut borrow other);
+}
+"#;
+    let distinct = compile(&compiler, &tmp.0, mixed_template);
+    assert!(distinct.status.success() && distinct.stdout.starts_with(b"; ModuleID"),
+        "distinct owners must admit shared and exclusive arguments: {}", String::from_utf8_lossy(&distinct.stderr));
+    for (label, source) in [
+        ("shared before exclusive", mixed_template.replace("rt mut borrow other", "rt mut borrow point")),
+        ("exclusive before shared", mixed_template
+            .replace("read(structural PointLike shape, borrow mut Point owner)", "read(borrow mut Point owner, structural PointLike shape)")
+            .replace("read(point, rt mut borrow other)", "read(rt mut borrow point, point)")),
+    ] {
+        let denied = compile(&compiler, &tmp.0, &source);
+        assert!(!denied.status.success() && denied.stdout.iter().all(u8::is_ascii_whitespace),
+            "{label}: overlapping loan emitted LLVM IR");
+        let diagnostic = String::from_utf8_lossy(&denied.stderr);
+        assert!(diagnostic.contains("conflicting active native borrow") ||
+                diagnostic.contains("requires a live readable source"),
+            "{label}: unexpected diagnostic: {diagnostic}");
+    }
+
     let probes = [
         ("malformed legacy interface parameter",
             "define interface HasId\n id:int;\nend\nfnc take(structural HasId v):int{return v.id;}\n"),
