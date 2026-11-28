@@ -3969,6 +3969,23 @@ private:
             if (field.nested) check_named_aggregate_budget(*field.nested, depth + 1, remaining);
         }
     }
+    // The constexpr metadata lane has no aggregate ABI or nominal conversion.
+    // Whole-value capture may only reuse the closed immutable kinds already
+    // represented by this lane; preserve each wrapper and its existing shape.
+    bool constexpr_record_field_kind(const NamedAggregate& row) {
+        return row.wrapper == "Record" || row.wrapper == "Tuple" ||
+               row.wrapper == "Map" || row.wrapper == "Unit";
+    }
+    NamedAggregateField captured_product_field(std::string key,
+            const NamedAggregate& row, unsigned depth) {
+        if (!constexpr_record_field_kind(row))
+            fail("E_RECORD_CAPTURE: unsupported constexpr product kind");
+        if (row.wrapper == "Unit") return {std::move(key), false, 0, true, {}};
+        unsigned remaining = 4096;
+        check_named_aggregate_budget(row, depth + 1, remaining);
+        return {std::move(key), false, 0, false,
+            std::make_shared<const NamedAggregate>(row)};
+    }
     void parse_named_aggregate(NamedAggregateMap& aliases) {
         require("const");
         const bool explicit_wrapper = token_.kind == Kind::Identifier &&
@@ -4140,12 +4157,10 @@ private:
                     row.fields.push_back(binding->second);
                 } else {
                     const auto aggregate = named_aggregate_locals_.find(key);
-                    if (aggregate == named_aggregate_locals_.end() || aggregate->second.wrapper != "Record")
-                        fail("E_RECORD_CAPTURE: requires initialized constexpr scalar or Record");
-                    unsigned remaining = 4096;
-                    check_named_aggregate_budget(aggregate->second, depth + 1, remaining);
-                    row.fields.push_back({key, false, 0, false,
-                        std::make_shared<const NamedAggregate>(aggregate->second)});
+                    if (aggregate == named_aggregate_locals_.end() ||
+                            !constexpr_record_field_kind(aggregate->second))
+                        fail("E_RECORD_CAPTURE: requires initialized constexpr scalar or closed product");
+                    row.fields.push_back(captured_product_field(key, aggregate->second, depth));
                 }
                 if (!take_sym(",")) break;
                 continue;
@@ -4167,11 +4182,9 @@ private:
                     continue;
                 }
                 const auto aggregate = named_aggregate_locals_.find(std::string(token_.text));
-                if (aggregate != named_aggregate_locals_.end() && aggregate->second.wrapper == "Record") {
-                    unsigned remaining = 4096;
-                    check_named_aggregate_budget(aggregate->second, depth + 1, remaining);
-                    row.fields.push_back({key, false, 0, false,
-                        std::make_shared<const NamedAggregate>(aggregate->second)});
+                if (aggregate != named_aggregate_locals_.end() &&
+                        constexpr_record_field_kind(aggregate->second)) {
+                    row.fields.push_back(captured_product_field(key, aggregate->second, depth));
                     advance();
                     if (!take_sym(",")) break;
                     continue;

@@ -195,7 +195,18 @@ done
 run_case 'pub fnc main(): int { const v=.{x:42}; const r={v:{:v}}; return r.v.v.x; }'
 run_case 'pub fnc main(): int { const v=.{x:42}; const Record<infer R> r={:v}; const Record<R> s={v:{x:42}}; return s.v.x; }'
 reject 'const v=.{x:42}; const Record<infer R> r={x:42}; const Record<R> s={:v};' E_TYPE_MISMATCH
-reject 'const v=.(42); const r={:v};' E_RECORD_CAPTURE
+# Captured immutable Tuple, empty Map and Unit retain their own kind.
+for expr in '{:v}' '(:v)' '(:,v)' '(:, :v)' '.{:v}' '{v:v}'; do
+  run_case "pub fnc main(): int { const v=.(42); const r=$expr; return r.v[0]; }"
+  run_case "pub fnc main(): int { const v={}; const r=$expr; return 42+r.v.size(); }"
+done
+run_case 'pub fnc main(): int { const Unit v=(.); const Record<infer R> r={:v}; const Record<R> s={v:(.),}; return 42; }'
+run_case 'pub fnc main(): int { const v=.(42); const Record<infer R> r={:v}; const Record<R> s={v:.(42)}; return s.v[0]; }'
+reject 'const struct v={x:42}; const r={:v};' E_RECORD_CAPTURE
+reject 'const v=.(42); const Record<infer R> r={:v}; const Record<R> s={v:{x:42}};' E_TYPE_MISMATCH
+reject 'const v={}; const Record<infer R> r={:v}; const Record<R> s={v:.{}};' E_TYPE_MISMATCH
+reject 'const v=42; const r=(:v,v);' 'expected aggregate delimiter'
+reject 'const v=42; const w=1; const r=(:v,w);' 'expected aggregate delimiter'
 reject 'const v=.{x:42}; const r={:v,v:{x:42}};' E_DUPLICATE_FIELD
 reject 'const v=.{x:42}; const Record<infer R> r={:v}; const Record<R> s={v:{x:true}};' E_TYPE_MISMATCH
 exp='const a0=.{x:42};'
