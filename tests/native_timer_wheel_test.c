@@ -328,12 +328,47 @@ static void test_cancel_earliest_overflow_epoch(void) {
     CHECK(poll1(&w, near, 8) == 0);
     CHECK(poll1(&w, far, 8) == 1 && out[0].payload == 2);
     CHECK(w.size == 0 && ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
+    CHECK(poll1(&w, far, 8) == 0);
+    ores_timer_wheel_destroy(&w);
+}
+
+/* Canceling one timer must not discard another in the same overflow epoch.
+ * Rearming a freed slot in an earlier epoch must not resurrect stale handles. */
+static void test_overflow_epoch_rearm(void) {
+    OresTimerWheel w;
+    CHECK(ores_timer_wheel_init(&w, 3, 1, 0));
+    const uint64_t near = UINT64_C(1) << 60;
+    const uint64_t far = (UINT64_C(1) << 61) + 127;
+    const uint64_t earlier = (UINT64_C(1) << 59) + 17;
+    uint64_t a = ores_timer_wheel_arm(&w, near + 65, 1);
+    uint64_t b = ores_timer_wheel_arm(&w, near + 127, 2);
+    uint64_t c = ores_timer_wheel_arm(&w, far, 3);
+    CHECK(a != 0 && b != 0 && c != 0);
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == near);
+    CHECK(ores_timer_wheel_cancel(&w, a));
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == near);
+    CHECK(ores_timer_wheel_is_live(&w, b));
+    CHECK(ores_timer_wheel_cancel(&w, b));
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == (UINT64_C(1) << 61));
+    uint64_t d = ores_timer_wheel_arm(&w, earlier, 4);
+    CHECK(d != 0 && d != b && d != a);
+    CHECK(!ores_timer_wheel_cancel(&w, a) && !ores_timer_wheel_cancel(&w, b));
+    CHECK(ores_timer_wheel_is_live(&w, d));
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == (UINT64_C(1) << 59));
+    CHECK(poll1(&w, earlier - 1, 3) == 0);
+    CHECK(poll1(&w, earlier, 3) == 1 && out[0].payload == 4 && out[0].handle == d);
+    CHECK(!ores_timer_wheel_is_live(&w, d));
+    CHECK(poll1(&w, near + 127, 3) == 0);
+    CHECK(poll1(&w, far - 1, 3) == 0);
+    CHECK(poll1(&w, far, 3) == 1 && out[0].payload == 3 && out[0].handle == c);
+    CHECK(w.size == 0 && ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
     ores_timer_wheel_destroy(&w);
 }
 
 int main(void) {
-    test_cancel_earliest_overflow_epoch();
+    test_overflow_epoch_rearm();
     test_far_overflow_skips_empty_epochs();
+    test_cancel_earliest_overflow_epoch();
     test_fires_at_deadline();
     test_sub_tick();
     test_cascade_and_overflow();
