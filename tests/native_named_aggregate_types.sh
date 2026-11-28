@@ -149,4 +149,23 @@ reject 'const Tuple<infer T> t=.(.{a=.(.{b=1})}); const Tuple<T> u=.(.{a=.(.,.{b
 reject 'const r=.{a=(x=1,x=2)};' E_DUPLICATE_FIELD
 reject 'const r=.{a=(x:=1)};' E_TYPE_INFER_AMBIGUOUS
 reject 'const r=.{a=[1,2]};' E_TYPE_INFER_AMBIGUOUS
-echo 'Named aggregate LLVM native guests: 172 x O0/O2, 52 rejection cases'
+# Owner-approved normalized Record marker. These are native execution
+# targets (both O0 and O2), not proof of guest execution in the authoring host.
+for expr in '(v:40,w:2)' '(:,v:40,w:2)' '(v=40,w=2)' '(:,v=40,w=2)' '(v:40,w=2)' '(:,v=40,w:2,)'; do
+  run_case "pub fnc main(): int { const r=$expr; return r.v+r.w; }"
+done
+run_case 'pub fnc main(): int { const Record<infer R> r=(v:1,w=true); const Record<R> s=(:,w:true,v=42); return s.v; }'
+run_case 'pub fnc main(): int { const r=(:,inner:(:,x:42)); return r.inner.x; }'
+run_case 'pub fnc main(): int { const Record<infer R> r=(:); const Record<R> s={}; return 42; }'
+run_case 'pub fnc main(): int { const Record<infer R> r=(:,nested:(:),x:1); const Record<R> s=(nested=.{},x=42); return s.x; }'
+reject 'const r=(:,);' E_LITERAL_KIND
+reject 'const r=(:,42);' E_TYPE_NAME
+reject 'const r=(:,x:1,x=2);' E_DUPLICATE_FIELD
+reject 'const r=(:,x:1,2);' E_TYPE_NAME
+reject 'const r=(:, "first name"=1);' E_RECORD_LABEL
+reject 'const r=(:,missing);' E_RECORD_CAPTURE
+reject 'const r=(:, :missing);' E_RECORD_CAPTURE
+reject 'const r=(:,x: :x);' E_TYPE_INFER_AMBIGUOUS
+reject 'const Record<infer R> r=(x:1); const Record<R> s=(:,x=true);' E_TYPE_MISMATCH
+reject 'const Tuple r=(:,x:1);' E_TYPE_INFER_AMBIGUOUS
+echo 'Named aggregate LLVM native guests: 182 x O0/O2, 62 rejection cases'
