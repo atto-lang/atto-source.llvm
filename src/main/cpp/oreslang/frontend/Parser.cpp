@@ -3849,7 +3849,7 @@ private:
         if (open.text == ".(" || open.text == ".{") return true;
         if (open.text == "{") {
             if (next.kind == Kind::Symbol)
-                return next.text == "}" || next.text == "|" || next.text == "||";
+                return next.text == "}" || next.text == "|" || next.text == "||" || next.text == ":";
             const auto separator = look.next();
             return (next.kind == Kind::Identifier || next.kind == Kind::String) &&
                 separator.kind == Kind::Symbol && (separator.text == "=" || separator.text == ":");
