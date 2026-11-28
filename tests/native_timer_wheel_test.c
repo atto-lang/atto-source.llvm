@@ -343,10 +343,12 @@ static void test_cancel_earliest_overflow_epoch(void) {
     CHECK(ores_timer_wheel_arm(&w, far, 2) != 0);
     CHECK(ores_timer_wheel_next_deadline_ns(&w) == (UINT64_C(1) << 60));
     CHECK(ores_timer_wheel_cancel(&w, first));
+    CHECK(!ores_timer_wheel_is_live(&w, first));
     CHECK(ores_timer_wheel_next_deadline_ns(&w) == (UINT64_C(1) << 61));
     CHECK(poll1(&w, near, 8) == 0);
     CHECK(poll1(&w, far, 8) == 1 && out[0].payload == 2);
-    CHECK(w.size == 0);
+    CHECK(w.size == 0 && ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
+    CHECK(poll1(&w, far, 8) == 0);
     ores_timer_wheel_destroy(&w);
 }
 
