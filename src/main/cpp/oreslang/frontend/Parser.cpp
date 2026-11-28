@@ -3819,12 +3819,14 @@ private:
     };
     using NamedAggregateMap = std::unordered_map<std::string, NamedAggregate>;
     NamedAggregateMap named_aggregate_locals_;
+    // Only established literal constexpr bindings in the restricted
+    // aggregate-only main profile. Never consult mutable/runtime locals.
+    std::unordered_map<std::string, NamedAggregateField> named_aggregate_scalars_;
     static bool named_aggregate_wrapper(std::string_view word) {
         return word == "Record" || word == "Tuple" || word == "struct" || word == "Unit";
     }
-    bool named_aggregate_ahead() {
-        if (token_.kind != Kind::Identifier || token_.text != "const") return false;
-        Lexer look = lexer_;
+    bool named_aggregate_ahead_at(const Token& current, Lexer look) {
+        if (current.kind != Kind::Identifier || current.text != "const") return false;
         const auto first = look.next();
         // Do not hijack nonempty or generic Map declarations from other
         // frontend profiles. Only the bare, empty built-in Map enters here.
@@ -3858,6 +3860,66 @@ private:
         const auto separator = look.next();
         return (next.kind == Kind::Identifier || next.kind == Kind::String) &&
             separator.kind == Kind::Symbol && (separator.text == "=" || separator.text == ":");
+    }
+    bool named_aggregate_ahead() { return named_aggregate_ahead_at(token_, lexer_); }
+
+    // Speculate only on a fixed literal grammar using a copied lexer. The
+    // normal scalar path is untouched if no subsequent aggregate is found.
+    bool aggregate_scalar_prefix_at(const Token& current, Lexer& look, Token& next) {
+        if (current.kind != Kind::Identifier || current.text != "const") return false;
+        auto name = look.next();
+        if (name.kind == Kind::Identifier && (name.text == "int" || name.text == "bool"))
+            name = look.next();
+        if (name.kind != Kind::Identifier || reserved(name.text)) return false;
+        const auto eq = look.next();
+        if (eq.kind != Kind::Symbol || eq.text != "=") return false;
+        auto literal = look.next();
+        if (literal.kind == Kind::Symbol && literal.text == "-") {
+            literal = look.next();
+            if (literal.kind != Kind::Integer) return false;
+        } else if (literal.kind != Kind::Integer &&
+                   !(literal.kind == Kind::Identifier && (literal.text == "true" || literal.text == "false")))
+            return false;
+        const auto semi = look.next();
+        if (semi.kind != Kind::Symbol || semi.text != ";") return false;
+        next = look.next();
+        return true;
+    }
+    bool aggregate_scalar_prefix_ahead() {
+        Lexer look = lexer_;
+        Token next = token_;
+        return aggregate_scalar_prefix_at(token_, look, next);
+    }
+    bool aggregate_profile_ahead() {
+        if (named_aggregate_ahead()) return true;
+        Lexer look = lexer_;
+        Token current = token_;
+        for (unsigned i = 0; i < 64; ++i) {
+            Token next = current;
+            if (!aggregate_scalar_prefix_at(current, look, next)) return false;
+            current = next;
+            if (named_aggregate_ahead_at(current, look)) return true;
+        }
+        return false;
+    }
+    void parse_aggregate_scalar_prefix() {
+        require("const");
+        const bool typed_int = token_.kind == Kind::Identifier && token_.text == "int";
+        const bool typed_bool = token_.kind == Kind::Identifier && token_.text == "bool";
+        if (typed_int || typed_bool) advance();
+        const auto name = named_aggregate_identifier();
+        if (named_aggregate_scalars_.count(name) || named_aggregate_locals_.count(name) ||
+            named_aggregate_scalars_.size() + named_aggregate_locals_.size() >= 64)
+            fail("duplicate aggregate local or aggregate budget exceeded");
+        require("=");
+        const bool is_bool = token_.kind == Kind::Identifier && (token_.text == "true" || token_.text == "false");
+        if ((typed_int && is_bool) || (typed_bool && !is_bool))
+            fail("E_TYPE_MISMATCH: scalar constexpr binding");
+        std::int64_t value;
+        if (is_bool) { value = token_.text == "true" ? 1 : 0; advance(); }
+        else value = signed_integer_literal();
+        require(";");
+        named_aggregate_scalars_.emplace(name, NamedAggregateField{name,is_bool,value});
     }
     std::string named_aggregate_identifier() {
         if (token_.kind != Kind::Identifier || token_.text.size() > 128 ||
@@ -3920,7 +3982,8 @@ private:
             }
         }
         const auto local = named_aggregate_identifier();
-        if (named_aggregate_locals_.count(local) || named_aggregate_locals_.size() >= 64)
+        if (named_aggregate_locals_.count(local) || named_aggregate_scalars_.count(local) ||
+            named_aggregate_locals_.size() + named_aggregate_scalars_.size() >= 64)
             fail("duplicate aggregate local or aggregate budget exceeded");
         if (token_.kind != Kind::Symbol) fail("expected aggregate initializer delimiter");
         require("=");
@@ -4024,8 +4087,8 @@ private:
             const auto following = peek_next();
             const bool bare_capture = normalized_marker && token_.kind == Kind::Identifier &&
                 following.kind == Kind::Symbol && (following.text == "," || following.text == close);
-            if (capture || bare_capture)
-                fail("E_RECORD_CAPTURE: lexical captures require checked constant binding resolution");
+            if ((capture || bare_capture) && token_.kind != Kind::Identifier)
+                fail("E_RECORD_CAPTURE: expected lexical identifier");
             const bool quoted = token_.kind == Kind::String;
             if (row.wrapper == "Tuple") key = std::to_string(row.fields.size());
             else if (row.wrapper == "Record" && quoted) {
@@ -4047,6 +4110,14 @@ private:
             } else key = named_aggregate_identifier();
             if (named_aggregate_field(row, key))
                 fail("E_DUPLICATE_FIELD: duplicate aggregate field");
+            if (capture || bare_capture) {
+                const auto binding = named_aggregate_scalars_.find(key);
+                if (binding == named_aggregate_scalars_.end())
+                    fail("E_RECORD_CAPTURE: requires initialized literal constexpr scalar");
+                row.fields.push_back(binding->second);
+                if (!take_sym(",")) break;
+                continue;
+            }
             if (row.wrapper == "Record") {
                 if (quoted) need_sym("=");
                 else if (!take_sym(":")) need_sym("=");
@@ -4625,7 +4696,7 @@ private:
         if (owner.empty() && arrow_return_type && token_.text == "return")
             fail("native compact end-delimited callable requires '::' before same-line body");
         require("{");
-        if (named_aggregate_ahead()) {
+        if (aggregate_profile_ahead()) {
             if (!owner.empty() || value.name != "main" || value.async_source_i64 ||
                     value.returns_void || value.return_type != ScalarType::I64 ||
                     !value.parameters.empty() || !value.generic_parameters.empty() ||
@@ -4636,10 +4707,14 @@ private:
             // Scope rollback is unconditional, including failed parses.
             struct RestoreNamedAggregates {
                 NamedAggregateMap& target;
-                ~RestoreNamedAggregates() { target.clear(); }
-            } restore_named{named_aggregate_locals_};
+                std::unordered_map<std::string, NamedAggregateField>& scalars;
+                ~RestoreNamedAggregates() { target.clear(); scalars.clear(); }
+            } restore_named{named_aggregate_locals_, named_aggregate_scalars_};
             NamedAggregateMap aliases;
-            while (named_aggregate_ahead()) parse_named_aggregate(aliases);
+            while (named_aggregate_ahead() || aggregate_scalar_prefix_ahead()) {
+                if (named_aggregate_ahead()) parse_named_aggregate(aliases);
+                else parse_aggregate_scalar_prefix();
+            }
             require_return_marker();
             value.result = expression();
             require(";");
@@ -7841,6 +7916,24 @@ private:
         if (token_.kind == Kind::Identifier &&
                 named_aggregate_locals_.count(std::string(token_.text)))
             return named_aggregate_projection();
+        if (token_.kind == Kind::Identifier) {
+            const auto binding = named_aggregate_scalars_.find(std::string(token_.text));
+            if (binding != named_aggregate_scalars_.end()) {
+                const auto& field = binding->second;
+                if (field.is_bool) {
+                    // Use the same token-independent boolean expression as
+                    // the ordinary literal path (checked below).
+                    auto result = make_expression(Expression::Kind::Boolean, offset);
+                    result->boolean = field.value != 0;
+                    advance();
+                    return result;
+                }
+                auto result = make_expression(Expression::Kind::Integer, offset);
+                result->integer = field.value;
+                advance();
+                return result;
+            }
+        }
         // Distinguish the contextual function name loop(...) from loop(val ...).
         if (token_.text == "loop") {
             Lexer look = lexer_;
