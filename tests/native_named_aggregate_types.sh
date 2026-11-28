@@ -188,5 +188,20 @@ reject 'const int v=true; const r=(:,v);' E_TYPE_MISMATCH
 reject 'const bool v=42; const r=(:,v);' E_TYPE_MISMATCH
 reject 'const v=42; const Record<infer v> r=(:,v);' E_DUPLICATE_TYPE
 reject 'const Record<infer R> r=(:,x:1); const R=42; const s=(:,R);' 'duplicate aggregate local'
-reject 'const r=(:,x:1); const s=(:,r);' E_RECORD_CAPTURE
-echo 'Named aggregate LLVM native guests: 196 x O0/O2, 72 rejection cases'
+# Nested immutable Record capture preserves the complete value (not spread).
+for expr in '{:v}' '.{:v}' '(:,v)' '{v:v}' '{v:{x:42}}'; do
+  run_case "pub fnc main(): int { const v=.{x:42}; const r=$expr; return r.v.x; }"
+done
+run_case 'pub fnc main(): int { const v=.{x:42}; const r={v:{:v}}; return r.v.v.x; }'
+run_case 'pub fnc main(): int { const v=.{x:42}; const Record<infer R> r={:v}; const Record<R> s={v:{x:42}}; return s.v.x; }'
+reject 'const v=.{x:42}; const Record<infer R> r={x:42}; const Record<R> s={:v};' E_TYPE_MISMATCH
+reject 'const v=.(42); const r={:v};' E_RECORD_CAPTURE
+reject 'const v=.{x:42}; const r={:v,v:{x:42}};' E_DUPLICATE_FIELD
+reject 'const v=.{x:42}; const Record<infer R> r={:v}; const Record<R> s={v:{x:true}};' E_TYPE_MISMATCH
+exp='const a0=.{x:42};'
+for i in $(seq 1 20); do
+  prev=$((i-1))
+  exp+="const a$i={left:a$prev,right:a$prev};"
+done
+reject "$exp" E_AGGREGATE_DEPTH
+echo 'Named aggregate LLVM native guests: 203 x O0/O2, 76 rejection cases'
