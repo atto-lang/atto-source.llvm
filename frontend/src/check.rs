@@ -1931,6 +1931,7 @@ impl<'a> FnCx<'a> {
         let mut seen: BTreeSet<i64> = BTreeSet::new();
         let mut covered = false;
         let mut out = Vec::new();
+        let mut match_setup = vec![TStmt::Set(tmp, subj)];
         let mut after: BTreeSet<u32> = BTreeSet::new();
         for (i, arm) in arms.iter().enumerate() {
             if covered {
@@ -2078,7 +2079,13 @@ impl<'a> FnCx<'a> {
                 let mut body = Vec::new();
                 if let Some(n) = bind {
                     let slot = self.declare(n, sty, false, arm.pos)?;
-                    body.push(TStmt::Set(slot, get()));
+                    let assignment = TStmt::Set(slot, get());
+                    if arm.guard.is_some() {
+                        // Guard reads the scalar binding before entering its arm.
+                        match_setup.push(assignment);
+                    } else {
+                        body.push(assignment);
+                    }
                 }
                 let guard = match &arm.guard {
                     Some(g) => Some(self.cond(g, "match guard")?),
@@ -2139,10 +2146,8 @@ impl<'a> FnCx<'a> {
             ));
         }
         self.moved = after;
-        Ok(TStmt::Block(vec![
-            TStmt::Set(tmp, subj),
-            TStmt::If(out, Some(vec![TStmt::Unreachable])),
-        ]))
+        match_setup.push(TStmt::If(out, Some(vec![TStmt::Unreachable])));
+        Ok(TStmt::Block(match_setup))
     }
 
 

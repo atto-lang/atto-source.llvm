@@ -52,3 +52,8 @@ fn syntax_and_type_denials(){
         "^? 0;",
     ] { let src=format!("pub fnc main(): int {{ {body} }}"); assert!(compile(&src).is_err(),"{src}"); }
 }
+
+#[test]
+fn ordinary_guarded_scalar_match_binding_is_initialized_before_test(){
+    guest("pub fnc main(): int { val x=42; do match x over on n when n eq 42 -> { return n; } on _ -> { return 7; } end return 0; }",42);
+}
