@@ -1473,7 +1473,14 @@ impl Parser {
         let named_keyword = self.eat_word("fnc") || self.eat_word("routine");
         // At file root, mtd on a return-first header is receiverless.
         // Explicit receiver declarations stay on their existing target path.
-        let explicit_mtd = !named_keyword && self.eat_word("mtd");
+        let wrapped_mtd = self.is_word("mtd") && *self.peek_at(1) == Tok::Lt
+            && self.toks.get(self.i + 1).is_some_and(|next| {
+                let marker = self.pos();
+                next.pos.line != marker.line || next.pos.col != marker.col + 3
+            });
+        let explicit_mtd = !named_keyword && self.is_word("mtd")
+            && (wrapped_mtd || (*self.peek_at(1) != Tok::Lt && !self.return_first_marker_here()));
+        if explicit_mtd { self.advance(); }
         let return_first = self.return_first_marker_here();
         if !named_keyword && !return_first && *self.peek() != Tok::Lt {
             if let Some(w) = self.word_at(0) {
