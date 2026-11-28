@@ -251,7 +251,7 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
             auto source_it = locals.find(argument.name);
             if (source_it == locals.end() || source_it->second.class_name.empty())
                 reject(argument, "ownership violation: structural argument requires a class or structural view");
-            const auto& source = source_it->second;
+            auto& source = source_it->second;
             if (source.moved || source.exclusive_loan)
                 reject(argument, "ownership violation: structural projection requires a live readable source");
             for (const auto& required : parameter.structural_fields) {
@@ -264,6 +264,12 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
                 if (source.moved_fields.count(required.name))
                     reject(argument, "ownership violation: structural projection reads a moved field '" + required.name + "'");
             }
+            // The source contract is an implicit shared call loan, even
+            // when codegen materializes scalar snapshots. Later arguments
+            // (including nested calls) must not take or mutably borrow the
+            // owner before this call completes. Release with ordinary loans.
+            loans.push_back(Loan{argument.name, false, false, {}});
+            ++source.shared_loans;
         } else if (parameter.mode == Mode::Value) {
             if (!parameter.class_name.empty())
                 reject(argument, "ownership violation: by-value class parameters require move/drop lowering");
