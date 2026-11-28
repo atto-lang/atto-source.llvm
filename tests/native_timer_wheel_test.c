@@ -313,8 +313,26 @@ static void test_far_overflow_skips_empty_epochs(void) {
     ores_timer_wheel_destroy(&w);
 }
 
+static void test_cancel_earliest_overflow_epoch(void) {
+    OresTimerWheel w;
+    CHECK(ores_timer_wheel_init(&w, 8, 1, 0));
+    const uint64_t near = (UINT64_C(1) << 60) + 65;
+    const uint64_t far = (UINT64_C(1) << 61) + 127;
+    const uint64_t first = ores_timer_wheel_arm(&w, near, 1);
+    CHECK(first != 0);
+    CHECK(ores_timer_wheel_arm(&w, far, 2) != 0);
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == (UINT64_C(1) << 60));
+    CHECK(ores_timer_wheel_cancel(&w, first));
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == (UINT64_C(1) << 61));
+    CHECK(poll1(&w, near, 8) == 0);
+    CHECK(poll1(&w, far, 8) == 1 && out[0].payload == 2);
+    CHECK(w.size == 0);
+    ores_timer_wheel_destroy(&w);
+}
+
 int main(void) {
     test_far_overflow_skips_empty_epochs();
+    test_cancel_earliest_overflow_epoch();
     test_fires_at_deadline();
     test_sub_tick();
     test_cascade_and_overflow();
