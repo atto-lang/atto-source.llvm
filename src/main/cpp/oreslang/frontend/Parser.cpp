@@ -3947,6 +3947,21 @@ private:
         }
         return true;
     }
+    // Bound the unfolded tree, not merely the number of distinct shared
+    // nodes. Repeated captures otherwise turn shape comparison into an
+    // exponential walk over a small constexpr DAG.
+    void check_named_aggregate_budget(const NamedAggregate& row, unsigned depth,
+                                      unsigned& remaining) {
+        if (depth >= 24 || remaining == 0)
+            fail("E_AGGREGATE_DEPTH: captured product expansion limit");
+        --remaining;
+        for (const auto& field : row.fields) {
+            if (remaining == 0)
+                fail("E_AGGREGATE_DEPTH: captured product expansion limit");
+            --remaining;
+            if (field.nested) check_named_aggregate_budget(*field.nested, depth + 1, remaining);
+        }
+    }
     void parse_named_aggregate(NamedAggregateMap& aliases) {
         require("const");
         const bool explicit_wrapper = token_.kind == Kind::Identifier &&
@@ -4114,9 +4129,17 @@ private:
                 fail("E_DUPLICATE_FIELD: duplicate aggregate field");
             if (capture || bare_capture) {
                 const auto binding = named_aggregate_scalars_.find(key);
-                if (binding == named_aggregate_scalars_.end())
-                    fail("E_RECORD_CAPTURE: requires initialized literal constexpr scalar");
-                row.fields.push_back(binding->second);
+                if (binding != named_aggregate_scalars_.end()) {
+                    row.fields.push_back(binding->second);
+                } else {
+                    const auto aggregate = named_aggregate_locals_.find(key);
+                    if (aggregate == named_aggregate_locals_.end() || aggregate->second.wrapper != "Record")
+                        fail("E_RECORD_CAPTURE: requires initialized constexpr scalar or Record");
+                    unsigned remaining = 4096;
+                    check_named_aggregate_budget(aggregate->second, depth + 1, remaining);
+                    row.fields.push_back({key, false, 0, false,
+                        std::make_shared<const NamedAggregate>(aggregate->second)});
+                }
                 if (!take_sym(",")) break;
                 continue;
             }
@@ -4133,6 +4156,16 @@ private:
                     field.name = key;
                     advance();
                     row.fields.push_back(std::move(field));
+                    if (!take_sym(",")) break;
+                    continue;
+                }
+                const auto aggregate = named_aggregate_locals_.find(std::string(token_.text));
+                if (aggregate != named_aggregate_locals_.end() && aggregate->second.wrapper == "Record") {
+                    unsigned remaining = 4096;
+                    check_named_aggregate_budget(aggregate->second, depth + 1, remaining);
+                    row.fields.push_back({key, false, 0, false,
+                        std::make_shared<const NamedAggregate>(aggregate->second)});
+                    advance();
                     if (!take_sym(",")) break;
                     continue;
                 }
@@ -4193,6 +4226,8 @@ private:
         }
         if (!empty_bars) need_sym(close);
         if (!outer_close.empty()) need_sym(outer_close);
+        unsigned remaining = 4096;
+        check_named_aggregate_budget(row, depth, remaining);
         if (expected && !same_named_aggregate_shape(*expected, row))
             fail("E_TYPE_MISMATCH: aggregate field count, type or name");
         return row;
