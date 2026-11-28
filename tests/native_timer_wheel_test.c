@@ -313,7 +313,31 @@ static void test_far_overflow_skips_empty_epochs(void) {
     ores_timer_wheel_destroy(&w);
 }
 
+/* Same virtual clock and deadlines as the Java cancellation oracle. */
+static void test_cancel_earliest_overflow_epoch(void) {
+    OresTimerWheel w;
+    CHECK(ores_timer_wheel_init(&w, 8, 1, 0));
+    const uint64_t near = (UINT64_C(1) << 60) + 65;
+    const uint64_t far = (UINT64_C(1) << 61) + 127;
+    uint64_t first = ores_timer_wheel_arm(&w, near, 1);
+    uint64_t second = ores_timer_wheel_arm(&w, far, 2);
+    CHECK(first != 0 && second != 0);
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == (UINT64_C(1) << 60));
+    CHECK(ores_timer_wheel_cancel(&w, first));
+    CHECK(!ores_timer_wheel_is_live(&w, first));
+    CHECK(!ores_timer_wheel_cancel(&w, first));
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == (UINT64_C(1) << 61));
+    CHECK(poll1(&w, near, 8) == 0);
+    CHECK(ores_timer_wheel_is_live(&w, second));
+    CHECK(poll1(&w, far - 1, 8) == 0);
+    CHECK(poll1(&w, far, 8) == 1 && out[0].payload == 2 && out[0].handle == second);
+    CHECK(!ores_timer_wheel_is_live(&w, second));
+    CHECK(w.size == 0 && ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
+    ores_timer_wheel_destroy(&w);
+}
+
 int main(void) {
+    test_cancel_earliest_overflow_epoch();
     test_far_overflow_skips_empty_epochs();
     test_fires_at_deadline();
     test_sub_tick();
