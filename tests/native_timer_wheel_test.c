@@ -296,7 +296,25 @@ static void test_driver_inactive(void) {
     CHECK(atomic_load(&r.fired_mask) == 0);
 }
 
+static void test_far_overflow_skips_empty_epochs(void) {
+    OresTimerWheel w;
+    CHECK(ores_timer_wheel_init(&w, 8, 1, 0));
+    const uint64_t near = (UINT64_C(1) << 60) + 65;
+    const uint64_t far = UINT64_MAX - 1;
+    CHECK(ores_timer_wheel_arm(&w, far, 2) != 0);
+    CHECK(ores_timer_wheel_arm(&w, near, 1) != 0);
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == (UINT64_C(1) << 60));
+    CHECK(poll1(&w, near - 1, 8) == 0);
+    CHECK(poll1(&w, near, 8) == 1 && out[0].payload == 1);
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == ((far >> 36) << 36));
+    CHECK(poll1(&w, far - 1, 8) == 0);
+    CHECK(poll1(&w, far, 8) == 1 && out[0].payload == 2);
+    CHECK(w.size == 0 && ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
+    ores_timer_wheel_destroy(&w);
+}
+
 int main(void) {
+    test_far_overflow_skips_empty_epochs();
     test_fires_at_deadline();
     test_sub_tick();
     test_cascade_and_overflow();
