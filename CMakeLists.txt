@@ -47,12 +47,24 @@ function(atto_add_static_source_log_ir_abi_test target test_name)
     TIMEOUT 20)
 endfunction()
 
+# Compile-host planner only; this does not exercise guest LLVM lowering.
+function(atto_add_coverage_probe_plan_test target)
+  add_executable(${target} tests/coverage_probe_plan_v1_test.cpp)
+  target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+  target_compile_features(${target} PRIVATE cxx_std_17)
+  target_compile_options(${target} PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wconversion -Wpedantic -Werror>)
+  add_test(NAME coverage_probe_plan_v1_host_only COMMAND ${target})
+  set_tests_properties(coverage_probe_plan_v1_host_only PROPERTIES TIMEOUT 20)
+endfunction()
+
 # Source identity cold-path admission can be tested without an LLVM SDK.
 # This is HOST-ONLY, not compiler-inserted Atto guest instrumentation.
 option(ATTO_SOURCE_IDS_HOST_ONLY
   "Build only the standalone native source-ID descriptor verification" OFF)
 if(ATTO_SOURCE_IDS_HOST_ONLY)
   include(CTest)
+  atto_add_coverage_probe_plan_test(atto_coverage_probe_plan_host_test)
 
   # Source-free registry metadata contract. This validates classification and
   # canonical identity only; it does not prove guest/LLVM lowering.
@@ -763,6 +775,7 @@ if(BUILD_TESTING)
     # This runs the actual native Atto scalar parser + LLVM function IR
     # emitter. It proves checked routine metadata only, NOT an inserted
     # guest runtime site, linked AOT binary, JIT, or OTel export.
+    atto_add_coverage_probe_plan_test(oreslang-native-coverage-probe-plan-test)
     add_executable(oreslang-native-source-log-manifest-test
         tests/native_source_log_manifest_v1_test.cpp)
     target_include_directories(oreslang-native-source-log-manifest-test PRIVATE
