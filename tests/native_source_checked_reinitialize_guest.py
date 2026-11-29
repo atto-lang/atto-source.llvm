@@ -118,6 +118,22 @@ def main():
                 (b"ownership violation" in rejected.stderr or b"use-after-move" in rejected.stderr
                  or b"moved class field" in rejected.stderr),
                 "canonical take! did not reject use after move")
+        # The spelling change does not authorize unsupported shared layouts.
+        share_source = """define class Parcel as
+  pub let int value = 3;
+end
+pub fnc main(): int {
+  let mut Parcel b = new Parcel();
+  return share! b;
+}
+"""
+        for label, source in (("canonical-share", share_source),
+                              ("legacy-share", share_source.replace("share! ", "rt share "))):
+            share_path = directory / (label + ".atto")
+            share_path.write_text(source, encoding="utf-8")
+            denied = run([str(options.compiler), str(share_path)])
+            require(denied.returncode != 0 and not denied.stdout,
+                    f"{label} unexpectedly admitted an unsupported class share")
         invalid_trace = run([str(options.compiler), "--experimental-scalar-place-trace", str(NEGATIVE)])
         require(invalid_trace.returncode != 0 and not invalid_trace.stdout,
                 "invalid source published scalar-place trace")
@@ -131,7 +147,7 @@ def main():
                  b"use-after-move" in invalid.stderr or
                  b"moved class field" in invalid.stderr),
                 "unrestored moved field source not rejected by real compiler")
-    print("ATTO_LLVM_SOURCE_CHECKED_REINITIALIZE=2_GUESTS_1_REJECTION_EXECUTED")
+    print("ATTO_LLVM_SOURCE_CHECKED_REINITIALIZE=3_GUESTS_WITH_CANONICAL_OWNERSHIP_ADMISSION_EXECUTED")
     return 0
 
 
