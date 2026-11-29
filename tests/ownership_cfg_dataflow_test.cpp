@@ -342,6 +342,32 @@ int main() {
     const auto dropped = verify(maybe_drop);
     assert(dropped.outgoing[3]->at("x").possible == (kMoved | kDropped));
 
+    // Exhaust the entire nonempty ownership powerset. Conditional drop
+    // must preserve uninitialized/moved/dropped alternatives and must
+    // distribute over joins. No runtime flag/codegen receipt is implied.
+    for (unsigned a = 1; a < 16; ++a) {
+        State one = {{"x", cell(static_cast<ValueMask>(a))}};
+        apply(op(Kind::DropIfOwned, "x"), one);
+        ValueMask expected = 0;
+        for (auto concrete : {kUninitialized, kOwned, kMoved, kDropped})
+            if (a & concrete) expected = static_cast<ValueMask>(
+                expected | (concrete == kOwned ? kDropped : concrete));
+        assert(one.at("x").possible == expected);
+        auto twice = one;
+        apply(op(Kind::DropIfOwned, "x"), twice);
+        assert(twice == one);
+        for (unsigned b = 1; b < 16; ++b) {
+            State joined = {{"x", cell(static_cast<ValueMask>(a))}};
+            State rhs = {{"x", cell(static_cast<ValueMask>(b))}};
+            join_into(joined, rhs);
+            apply(op(Kind::DropIfOwned, "x"), joined);
+            apply(op(Kind::DropIfOwned, "x"), rhs);
+            State separate = one;
+            join_into(separate, rhs);
+            assert(joined == separate);
+        }
+    }
+
     // Malformed abstract states and contradictory loans must not be
     // accepted simply because the CFG has no reads or writes.
     Graph bad_entry;
