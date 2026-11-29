@@ -5,6 +5,7 @@ This checks one bounded straight-line moved-field restoration, not full
 typed-MIR CFG, optimization ownership semantics, or LoanId completeness.
 """
 import argparse
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -44,6 +45,26 @@ def main():
             ("checked_reinit", POSITIVE, True),
             ("ordinary_write", CONTROL, False),
         ):
+            trace = run([str(options.compiler), "--experimental-scalar-place-trace", str(path)])
+            require(trace.returncode == 0 and trace.stdout and not trace.stderr,
+                    f"{tag} source trace failed: {trace.stderr[:1000]!r}")
+            report = json.loads(trace.stdout)
+            require(set(report) == {"version", "evidence", "unit", "routine", "places", "steps"} and
+                    report["version"] == "atto-scalar-place-trace-v1-experimental" and
+                    report["evidence"] == "SOURCE_VALIDITY_ONLY",
+                    f"{tag} source trace profile mismatch")
+            expected = [
+                ("initialize", "pair.left"), ("initialize", "pair.right"),
+                *(([("move_out", "pair.left"), ("initialize", "former"),
+                    ("read", "former"), ("reinitialize", "pair.left")]) if has_reinit
+                  else [("write_owned", "pair.left")]),
+                ("read", "pair.left"), ("read", "pair.right"),
+            ]
+            require([(step["op"], step["place"]) for step in report["steps"]] == expected,
+                    f"{tag} source trace operation inventory mismatch")
+            require(all((step["write"] is not None) == (step["op"] == "reinitialize")
+                        for step in report["steps"]),
+                    f"{tag} source trace write identity mismatch")
             produced = run([str(options.compiler), str(path)])
             require(produced.returncode == 0 and produced.stdout,
                     f"{tag} real compiler failed: {produced.stderr[:1000]!r}")
@@ -62,6 +83,13 @@ def main():
                     observed.stdout == b"" and observed.stderr == b"",
                     f"{tag} native executable behavior mismatch")
 
+        invalid_trace = run([str(options.compiler), "--experimental-scalar-place-trace", str(NEGATIVE)])
+        require(invalid_trace.returncode != 0 and not invalid_trace.stdout,
+                "invalid source published scalar-place trace")
+        incompatible = run([str(options.compiler), "--experimental-scalar-place-trace",
+                            "--tree-shake", str(POSITIVE)])
+        require(incompatible.returncode != 0 and not incompatible.stdout,
+                "metadata-only mode admitted incompatible codegen option")
         invalid = run([str(options.compiler), str(NEGATIVE)])
         require(invalid.returncode != 0 and invalid.stdout == b"" and
                 (b"ownership violation" in invalid.stderr or
