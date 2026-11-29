@@ -423,6 +423,14 @@ impl<'a> FunctionEmitter<'a> {
                 self.terminated = true;
             }
             TStmt::Block(block) => self.block(block)?,
+            // Exhaustive checked match/switch has a defensive impossible
+            // fallback. Preserve it as a trap plus a terminator, not naked
+            // LLVM unreachable (which would make an unexpected edge UB).
+            TStmt::Unreachable => {
+                self.instr("call void @llvm.trap()");
+                self.instr("unreachable");
+                self.terminated = true;
+            }
             TStmt::If(arms, fallback) => {
                 let end_label = self.id("if_end");
                 for (test, body) in arms {
