@@ -20,7 +20,10 @@ inline void validate_actor_send_order(const Function& fn) {
             continue;
         if (action.index >= fn.actor_sends.size() || seen[action.index])
             throw std::runtime_error("ownership violation: invalid actor send inventory");
-        const auto offset = fn.actor_sends[action.index].offset;
+        const auto& send = fn.actor_sends[action.index];
+        if (!send.payload)
+            throw std::runtime_error("ownership violation: missing actor send payload");
+        const auto offset = send.offset;
         if (have_previous && offset <= previous)
             throw std::runtime_error("ownership violation: inconsistent actor send source order");
         seen[action.index] = true;
