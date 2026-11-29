@@ -11,7 +11,7 @@
 #include <vector>
 namespace oreslang::scalar_channel {
 class Compiler {
-    enum class Kind { integer, channel, outcome };
+    enum class Kind { integer, channel, outcome, write_outcome };
     struct Slot { Kind kind; std::string code; unsigned capacity=0, count=0; bool closed=false; std::string some{}; };
     std::vector<std::string> tokens;
     std::map<std::string, Slot> slots;
@@ -29,7 +29,7 @@ class Compiler {
     const std::string& peek() const { return tokens.at(pos); }
     bool eat(std::string_view s) { if(peek()!=s)return false; ++pos;return true; }
     void need(std::string_view s) { if(!eat(s))bad("unexpected token"); }
-    std::string name() { static const std::set<std::string> reserved={"pub","susp","suspends","fnc","main","int","using","io","suspend","val","let","const","Channel","Result","Option","IoError","readch","new","return","copy","take","share","borrow","close","unwrap","is_none","true","false","if","select","await","nb","try"}; auto s=peek(); if(s.empty()||!alpha(s[0])||reserved.count(s))bad("name required"); for(char c:s)if(!alpha(c)&&!digit(c))bad("name required"); ++pos;return s; }
+    std::string name() { static const std::set<std::string> reserved={"pub","susp","suspends","fnc","main","int","using","io","suspend","val","let","const","Channel","Result","Option","IoError","readch","new","return","copy","take","share","borrow","close","unwrap","is_none","true","false","if","select","await","nb","try","void","match","over","on","end","Ok","Err","try_send"}; auto s=peek(); if(s.empty()||!alpha(s[0])||reserved.count(s))bad("name required"); for(char c:s)if(!alpha(c)&&!digit(c))bad("name required"); ++pos;return s; }
     std::string fresh(const std::string& n, Kind k) {
         if(slots.size()>=64||slots.count(n))bad("binding budget or duplicate");
         auto v="v"+std::to_string(slots.size()); slots.emplace(n,Slot{k,v});return v;
@@ -44,9 +44,14 @@ class Compiler {
     }
     bool literal_ahead() const { return digit(peek()[0])||peek()[0]=='-'; }
     std::string value() { if(literal_ahead())return number(literal());return id(get(name(),Kind::integer).code); }
-    void outcome_type() {
-        need("Result");need("<");need("Option");need("<");need("int");need(">");need(",");need("IoError");need(">");
+    Kind checked_type() {
+        need("Result");need("<");
+        bool write=eat("void");
+        if(!write){need("Option");need("<");need("int");need(">");}
+        need(",");need("IoError");need(">");
+        return write?Kind::write_outcome:Kind::outcome;
     }
+    void outcome_type() { if(checked_type()!=Kind::outcome)bad("read result type required"); }
     std::string read_binder() {
         if(peek()=="Result"){outcome_type();return name();}
         auto n=name();if(eat(":"))outcome_type();return n;
@@ -83,7 +88,25 @@ class Compiler {
             auto id=fresh(n,Kind::channel);get(n,Kind::channel).capacity=static_cast<unsigned>(capacity);if(ir)body+="  "+this->id(id)+" = alloca %Ring, align 8\n  store %Ring zeroinitializer, ptr "+this->id(id)+", align 8\n";else body+="[[maybe_unused]] Ring<"+std::to_string(capacity)+"> "+id+"{};\n";return;
         }
         if(eat("int")){auto n=name();need("=");auto v=value();need(";");auto id=fresh(n,Kind::integer);if(ir)body+="  "+this->id(id)+" = add i64 0, "+v+"\n";else body+="[[maybe_unused]] const I "+id+"="+v+";\n";return;}
-        auto n=read_binder();bool assigned=eat("=");auto& c=read_operand(assigned);need(";");receive(n,c);
+        Kind declared=Kind::outcome;bool typed=false;
+        std::string n;
+        if(peek()=="Result"){declared=checked_type();typed=true;n=name();}
+        else {n=name();if(eat(":")){declared=checked_type();typed=true;}}
+        bool assigned=eat("=");
+        if(assigned&&pos+2<tokens.size()&&tokens[pos+1]=="."&&tokens[pos+2]=="try_send"){
+            if(typed&&declared!=Kind::write_outcome)bad("write result type required");
+            auto& c=get(name(),Kind::channel);need(".");need("try_send");need("(");auto v=value();need(")");need(";");
+            auto dest=fresh(n,Kind::write_outcome);
+            // This source profile is straight-line and single-owner. Update
+            // the readiness witness only for the provably admitted attempt.
+            // Runtime still performs the attempt and returns its own tag.
+            if(!c.closed&&c.count<c.capacity)++c.count;
+            if(ir)body+="  "+id(dest)+" = call i8 @try_send(ptr "+id(c.code)+", i64 "+std::to_string(c.capacity)+", i64 "+v+")\n";
+            else body+="[[maybe_unused]] auto "+dest+"=try_send("+c.code+","+v+");\n";
+            return;
+        }
+        if(typed&&declared!=Kind::outcome)bad("read result type required");
+        auto& c=read_operand(assigned);need(";");receive(n,c);
     }
     void statement() {
         if(eat("val")){binding();return;}
@@ -104,6 +127,25 @@ class Compiler {
         if(i->second.kind==Kind::integer)return id(i->second.code);
         auto& s=get(n,Kind::outcome);need(".");need("unwrap");need("(");need(")");need(".");need("unwrap");need("(");need(")");return ir?emit("call i64 @unwrap(i1 "+s.some+", i64 "+id(s.code)+")"):"unwrap("+s.code+")";
     }
+    // Restricted exhaustive Result<void,IoError> match. Error payloads
+    // remain opaque: only an unused Err binder and literal terminal arms.
+    std::string write_match() {
+        auto& s=get(name(),Kind::write_outcome);need("over");
+        bool ok=false,err=false;std::int64_t yes=0,no=0;
+        for(unsigned i=0;i<2;++i){
+            need("on");bool success=eat("Ok");
+            if(success){if(ok)bad("duplicate Ok arm");ok=true;if(eat("("))need(")");}
+            else {need("Err");if(err)bad("duplicate Err arm");err=true;need("(");name();need(")");}
+            need("->");bool block=eat("{");if(block)need("return");
+            auto v=literal();if(block){need(";");need("}");}
+            if(success)yes=v;else no=v;
+            eat(",");
+        }
+        if(!ok||!err)bad("exhaustive write match required");
+        need("end");
+        if(ir){auto test=emit("icmp eq i8 "+id(s.code)+", 0");return emit("select i1 "+test+", i64 "+number(yes)+", i64 "+number(no));}
+        return "("+s.code+"==WriteStatus::ok?"+literal_code(yes)+":"+literal_code(no)+")";
+    }
     std::string result() {
         // Explicit Option test or explicit scalar observation. No implicit read unwrap.
         if(pos+7<tokens.size()&&tokens[pos+1]=="."&&tokens[pos+6]=="is_none"){
@@ -120,6 +162,7 @@ public:
             auto start=i++;
             if(alpha(c)){while(i<src.size()&&(alpha(src[i])||digit(src[i])))++i;if(src.substr(start,i-start)=="copy"&&i<src.size()&&src[i]=='!'){++i;if(i==src.size()||std::string_view(" \t\r\n").find(src[i])==std::string_view::npos)bad("copy! requires whitespace");}}
             else if(digit(c)||(c=='-'&&i<src.size()&&digit(src[i]))){while(i<src.size()&&digit(src[i]))++i;}
+            else if(c=='-'&&i<src.size()&&src[i]=='>')++i;
             else if((c=='<'||c=='>'||c=='=')&&i<src.size()&&src[i]==c)++i;
             else if(std::string_view("<>(){};:=.,?").find(c)==std::string_view::npos)bad("unsupported token");
             if(i-start>128||tokens.size()>=4096)bad("token budget");
@@ -129,7 +172,7 @@ public:
     std::string parse() {
         need("pub");if(!eat("suspends"))need("susp");need("fnc");need("main");need("(");need(")");need(":");need("int");need("using");need("io");need(",");need("suspend");need("{");
         unsigned count=0;while(!eat("return")){if(++count>128)bad("statement budget");statement();}
-        auto r=result();need(";");need("}");need("<eof>");return ir?body+"  ret i64 "+r+"\n":body+"return "+r+";\n";
+        bool matched=eat("match");auto r=matched?write_match():result();if(matched)eat(";");else need(";");need("}");need("<eof>");return ir?body+"  ret i64 "+r+"\n":body+"return "+r+";\n";
     }
 };
 // Direct LLVM IR, restricted straight-line source profile. Private stack ring
