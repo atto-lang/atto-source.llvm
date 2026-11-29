@@ -54,7 +54,13 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
         throw std::runtime_error(
             "ownership violation: MIR source function is not from sealed Program");
 
-    if (!function.parameters.empty() || !function.early_returns.empty() ||
+    if (function.return_type == ScalarType::String ||
+            !function.pending_return_type_alias.empty() ||
+            function.native_internal ||
+            function.compiler_straight_line_effect_fingerprint == 0)
+        return std::nullopt;
+    if (!function.generic_parameters.empty() ||
+            !function.parameters.empty() || !function.early_returns.empty() ||
             !function.actor_spawns.empty() || !function.actor_actions.empty() ||
             !function.actor_sends.empty() || !function.actor_stops.empty() ||
             !function.actor_field_writes.empty() || !function.source_tasks.empty() ||
@@ -63,7 +69,11 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
             !function.caught_throw_defers.empty() ||
             !function.ready_await_actor.empty() ||
             !function.done_await_actor.empty() ||
+            !function.ready_future_name.empty() ||
+            !function.ready_future_actor.empty() ||
+            function.ready_await_form != NativeAwaitForm::None ||
             !function.method_owner.empty() || !function.return_class.empty() ||
+            !function.return_sum.empty() || function.has_declared_effects ||
             function.returns_void || !function.result ||
             function.locals.size() > 64 || function.statements.size() > 128)
         return std::nullopt;
@@ -74,9 +84,18 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
     trace.graph.blocks.resize(1);
     std::map<std::string, std::set<std::string>> class_fields;
     std::set<std::string> names;
+    std::set<std::string> mutable_class_owners;
+    std::set<std::string> assignable_scalar_slots;
     std::size_t modeled_fields = 0;
     for (const auto& local : function.locals) {
-        if (local.name.empty() || !names.insert(local.name).second ||
+        // Place identifiers must be disjoint from class.field projections.
+        if (local.name.empty() || local.name.find('.') != std::string::npos ||
+                !names.insert(local.name).second ||
+                local.scalar_type == ScalarType::String ||
+                local.array_element_type != ScalarType::I64 ||
+                !local.pending_type_alias.empty() ||
+                !local.sum_type.empty() || !local.array_record_class.empty() ||
+                !local.move_source.empty() ||
                 local.heap_owned || local.int_array || local.record_view ||
                 local.move_class || !local.task_await_name.empty() ||
                 !local.future_await_name.empty() ||
@@ -85,18 +104,26 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
         if (!local.class_name.empty()) {
             if (!local.new_class || local.initializer)
                 return std::nullopt;
+            if (local.owner_mutable)
+                mutable_class_owners.insert(local.name);
             const auto cls = std::find_if(program.classes.begin(),
                 program.classes.end(), [&](const ClassDecl& c) {
                     return c.name == local.class_name;
                 });
             if (cls == program.classes.end() || cls->fields.empty() ||
+                    cls->explicit_constructor ||
+                    !cls->constructor_parameters.empty() ||
                     cls->fields.size() > 16)
                 return std::nullopt;
             auto& fields = class_fields[local.name];
             for (const auto& field : cls->fields) {
                 if (field.name.empty() || field.name.find('.') != std::string::npos ||
                         field.int_array || !field.class_name.empty() ||
-                        field.constructor_argument ||
+                        field.scalar_type == ScalarType::String ||
+                        field.array_element_type != ScalarType::I64 ||
+                        !field.sum_type.empty() ||
+                        !field.array_record_class.empty() ||
+                        field.final_field || field.constructor_argument ||
                         !field.initializer_expression ||
                         (field.initializer_expression->kind != Expression::Kind::Integer &&
                          field.initializer_expression->kind != Expression::Kind::Boolean) ||
@@ -111,6 +138,8 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
         } else {
             if (local.new_class || !local.initializer)
                 return std::nullopt;
+            if (local.assignable)
+                assignable_scalar_slots.insert(local.name);
             trace.graph.entry.emplace(
                 local.name, ownership::PlaceState(ownership::kUninitialized));
         }
@@ -132,20 +161,26 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
     const auto expression = [&](const auto& self, const Expression& expr,
             SourcePhase phase, std::size_t ordinal,
             std::uint64_t node, std::size_t depth) -> bool {
-        if (depth > 32)
+        if (depth > 32 || expr.condition || expr.condition_lhs ||
+                expr.condition_rhs || expr.when_true || expr.when_false ||
+                !expr.arguments.empty() || !expr.argument_names.empty() ||
+                expr.type_arguments_present || !expr.type_arguments.empty() ||
+                !expr.resolved_class.empty() || !expr.sum_type.empty() ||
+                expr.resolved_type == ScalarType::String)
             return false;
         switch (expr.kind) {
             case Expression::Kind::Integer:
             case Expression::Kind::Boolean:
-                return true;
+                return !expr.left && !expr.right;
             case Expression::Kind::Variable:
                 // Reading a whole class requires all of its fields, but is
                 // not in this first simple scalar-place trace.
-                return !class_fields.count(expr.name) &&
+                return !expr.left && !expr.right &&
+                    !class_fields.count(expr.name) &&
                     record(ownership::Operation::Kind::Read, expr.name,
                         phase, ordinal, node, expr.offset);
             case Expression::Kind::Field:
-                if (!expr.left ||
+                if (!expr.left || expr.right ||
                         expr.left->kind != Expression::Kind::Variable ||
                         !class_fields.count(expr.left->name) ||
                         !class_fields.at(expr.left->name).count(expr.name))
@@ -154,7 +189,7 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
                     expr.left->name + "." + expr.name,
                     phase, ordinal, node, expr.offset);
             case Expression::Kind::Take:
-                if (!expr.left)
+                if (!expr.left || expr.right)
                     return false;
                 if (expr.left->kind == Expression::Kind::Variable &&
                         !class_fields.count(expr.left->name))
@@ -171,7 +206,7 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
                 return false;
             case Expression::Kind::Negate:
             case Expression::Kind::LogicalNot:
-                return expr.left && self(self, *expr.left,
+                return expr.left && !expr.right && self(self, *expr.left,
                     phase, ordinal, node, depth + 1);
             // Eager scalar operators only. Lazy and/or/conditional, calls,
             // borrowing, sharing, destructuring, arrays and sum operations
@@ -223,6 +258,9 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
         if (!stmt.expression ||
                 (stmt.kind != Statement::Kind::FieldWrite &&
                  stmt.kind != Statement::Kind::ScalarWrite) ||
+                stmt.branch_local || stmt.loop_step ||
+                stmt.array_commit_length || !stmt.array_commit_values.empty() ||
+                stmt.condition || stmt.condition_lhs || stmt.condition_rhs ||
                 !stmt.then_statements.empty() || !stmt.else_statements.empty())
             return std::nullopt;
         const auto node = stmt.compiler_source_node_id;
@@ -230,6 +268,8 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
                 SourcePhase::Statement, i, node, 0))
             return std::nullopt;
         if (stmt.kind == Statement::Kind::ScalarWrite) {
+            if (!assignable_scalar_slots.count(stmt.receiver))
+                return std::nullopt;
             if (checked.count(i) ||
                     !record(ownership::Operation::Kind::WriteOwned,
                         stmt.receiver, SourcePhase::Statement, i, node, stmt.offset))
@@ -237,6 +277,7 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
             continue;
         }
         if (!class_fields.count(stmt.receiver) ||
+                !mutable_class_owners.count(stmt.receiver) ||
                 !class_fields.at(stmt.receiver).count(stmt.field))
             return std::nullopt;
         const std::string place = stmt.receiver + "." + stmt.field;
