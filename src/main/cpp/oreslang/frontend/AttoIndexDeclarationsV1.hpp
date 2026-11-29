@@ -57,7 +57,12 @@ inline std::string json_ascii(std::string_view s) {
 
 // A bounded, all-or-nothing projection of a straight-line scalar body.
 using Scope = std::map<std::string, std::string>;
-using Reads = std::set<std::string>;
+// Facts v1 argument reads preserve first traversal occurrence, not key order.
+using Reads = std::vector<std::string>;
+inline void remember_read(Reads& reads, const std::string& key) {
+    if (std::find(reads.begin(), reads.end(), key) == reads.end())
+        reads.push_back(key);
+}
 inline bool plain(const Expression& e) {
     return !e.native_box_read && e.resolved_class.empty() && e.sum_type.empty() &&
         !e.trap_origin && !e.pipeline_stage && e.console_receiver.empty() &&
@@ -86,7 +91,7 @@ inline bool scalar_reads(const Expression& e, const Scope& scope,
         case K::Variable: {
             const auto it = scope.find(e.name);
             if (it == scope.end() || e.left || e.right) return false;
-            reads.insert(it->second);
+            remember_read(reads, it->second);
             out += "{\"kind\":\"ref\",\"fn\":" + json_ascii(fn) +
                 ",\"binding\":" + json_ascii(it->second) +
                 ",\"access\":\"read\"" + tail();
@@ -120,7 +125,7 @@ inline bool value_facts(const Expression& e, const Scope& scope,
         std::any_of(e.argument_names.begin(), e.argument_names.end(),
                     [](const auto& n) { return !n.empty(); })) return false;
     const auto callee = e.name + "/" + std::to_string(e.arguments.size());
-    if (!ids.count(callee)) return false;
+    if (!ids.count(callee) || scope.count(e.name)) return false;
     std::string args = "[";
     for (std::size_t i=0; i<e.arguments.size(); ++i) {
         Reads reads;
