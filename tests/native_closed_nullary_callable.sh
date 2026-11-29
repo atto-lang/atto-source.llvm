@@ -6,6 +6,8 @@ clang=$2
 validator="$(dirname -- "$0")/closed_scalar_llvm_translation_validator.mjs"
 command -v node >/dev/null
 node "$validator"
+call_validator="$(dirname -- "$0")/closed_scalar_llvm_call_boundary_validator.mjs"
+node "$call_validator"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 ulimit -c 0 || true
@@ -37,6 +39,7 @@ positive() {
     esac
     if [[ -n "$ast" ]]; then
         node "$validator" "$work/$id.ll" '$atto_closed_nullary$0' "$ast"
+        node "$call_validator" "$work/$id.ll" '__oreslang_guest_main' '$atto_closed_nullary$0'
     fi
     for level in 0 2; do
         "$clang" "-O$level" -x ir "$work/$id.ll" -o "$work/$id-$level"
@@ -80,6 +83,13 @@ positive grouped_precedence '(-> (3 + 2) * 13)()' 65
 positive signed_negation '(-> -(-19))()' 19
 positive nested_subtraction '(-> 100 - (70 - 1))()' 31
 positive maximum_subtraction '(-> 9223372036854775807 - 9223372036854775796)()' 11
+# Exit status boundary controls are distinct from raw i64 guest results.
+positive status_255 '(-> 255)()' 255
+positive status_256 '(-> 256)()' 1
+positive status_negative '(-> -1)()' 1
+positive status_high32 '(-> 4294967296)()' 1
+positive status_max '(-> 9223372036854775807)()' 1
+positive status_min '(-> -9223372036854775807 - 1)()' 1
 negative capture 'pub fnc main(): int { val x = 42; return (-> x)(); }'
 negative arity 'pub fnc main(): int { return (-> 42)(1); }'
 negative stored 'pub fnc main(): int { return (-> 42); }'
@@ -89,6 +99,6 @@ negative spaced-fat 'pub fnc main(): int { return (|| = > int -> 42)(); }'
 negative quoted-type 'pub fnc main(): int { return (|| : "int" -> 42)(); }'
 negative quoted-return 'pub fnc main(): int { return (-> { "return" 42; })(); }'
 negative newline $'pub fnc main(): int { return (-> (int)\n42)(); }'
-test "$ok" -eq 40
+test "$ok" -eq 52
 test "$reject" -eq 9
 echo "NATIVE_CLOSED_NULLARY_CALLABLE guest_runs=$ok rejections=$reject"
