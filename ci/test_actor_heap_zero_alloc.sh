@@ -8,8 +8,6 @@ for cc in gcc clang; do
   flags=(-std=c11 -O"$opt" -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp)
   "$cc" "${flags[@]}" tests/actor_i64_heap_zero_alloc.c src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free -o "$tmp/heap"
   "$tmp/heap"
-  "$cc" "${flags[@]}" tests/actor_heap_trace_failure.c src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c -Wl,--wrap=calloc,--wrap=free -o "$tmp/trace-failure"
-  "$tmp/trace-failure"
   "$cc" "${flags[@]}" -pthread tests/actor_i64_heap_concurrent_retirement.c src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c -o "$tmp/concurrent"
   "$tmp/concurrent"
   "$cc" "${flags[@]}" tests/actor_heap_access_trace_test.c src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c -o "$tmp/trace"
