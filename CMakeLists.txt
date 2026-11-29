@@ -5191,6 +5191,25 @@ if(BUILD_TESTING)
     add_test(NAME native_actor_scheduler_timers_phase
         COMMAND oreslang-native-actor-scheduler-timer-test)
     set_tests_properties(native_actor_scheduler_timers_phase PROPERTIES TIMEOUT 60)
+
+    # I/O PARK of the native actor scheduler (contracts/v1/CONTROL_LOOP_V1.md):
+    # readiness watches on wake tickets delivered by carriers (keeper blocked
+    # in epoll/kqueue with the next timer deadline as timeout), read-with-
+    # deadline, cancel/readiness arbitration, STOP deregistration, busy-carrier
+    # delivery, 256 concurrent watches. Linux epoll and Darwin/FreeBSD kqueue.
+    if(CMAKE_SYSTEM_NAME MATCHES "Linux|Darwin|FreeBSD")
+        add_executable(oreslang-native-actor-scheduler-io-test
+            tests/native_actor_scheduler_io_test.c
+            src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
+        target_include_directories(oreslang-native-actor-scheduler-io-test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+        target_link_libraries(oreslang-native-actor-scheduler-io-test PRIVATE Threads::Threads)
+        target_compile_options(oreslang-native-actor-scheduler-io-test PRIVATE
+            -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+        add_test(NAME native_actor_scheduler_io_park
+            COMMAND oreslang-native-actor-scheduler-io-test)
+        set_tests_properties(native_actor_scheduler_io_park PROPERTIES TIMEOUT 60)
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         add_executable(oreslang-native-timer-driver-init-fault-test
             tests/native_timer_driver_init_fault_test.c

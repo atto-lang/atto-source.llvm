@@ -387,6 +387,35 @@ int ores_native_actor_scheduler_arm_wake_timer(
 int ores_native_actor_scheduler_cancel_wake_timer(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 size_t ores_native_actor_scheduler_pending_timers(OresNativeActorScheduler* scheduler);
+/* I/O PARK of the canonical carrier loop (contracts/v1/CONTROL_LOOP_V1.md).
+ * configure_io: bootstrap-only, once, on a scheduler opened with wakes;
+ * creates the poller (epoll+eventfd on Linux, kqueue+EVFILT_USER on Darwin/
+ * FreeBSD; returns 0 elsewhere) and preallocates `capacity` watches.
+ * arm_wake_io: attach a one-shot readiness watch for `fd` (one watch per fd)
+ * to a TRANSFERRED wake ticket. On readiness a carrier publishes the wake
+ * READY on the producer's lane; during that WAKE turn
+ * current_wake_io_events() returns the delivered ORES_NATIVE_IO_* mask.
+ * A ticket may also carry a timer (read-with-deadline): the first to fire
+ * disarms the other, and a timer outcome reports an I/O mask of 0.
+ * The idle keeper carrier blocks in the poller with the next timer deadline
+ * as timeout; busy carriers poll nonblocking at most every 250 us. No extra
+ * thread, no allocation after configure, never guest code on this path.
+ * cancel_wake_io: returns 1 only if it beat readiness, then publishes the
+ * wake CANCELLED. STOP/retire deregister and release I/O-owned wake loans.
+ * The caller keeps ownership of fd and must not close it while armed. */
+enum {
+    ORES_NATIVE_IO_READABLE = 1u, ORES_NATIVE_IO_WRITABLE = 2u,
+    ORES_NATIVE_IO_ERROR = 4u, ORES_NATIVE_IO_HANGUP = 8u
+};
+int ores_native_actor_scheduler_configure_io(
+    OresNativeActorScheduler* scheduler, uint32_t capacity);
+int ores_native_actor_scheduler_arm_wake_io(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd, uint32_t events);
+int ores_native_actor_scheduler_cancel_wake_io(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
+uint32_t ores_native_actor_scheduler_current_wake_io_events(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
+size_t ores_native_actor_scheduler_pending_io_watches(OresNativeActorScheduler* scheduler);
 uint64_t ores_native_actor_scheduler_timers_fired(OresNativeActorScheduler* scheduler);
 size_t ores_native_actor_scheduler_outstanding_wake_loans(
     OresNativeActorScheduler* scheduler, OresNativeActorRef producer);

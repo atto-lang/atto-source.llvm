@@ -27,6 +27,15 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <time.h>
+#include <fcntl.h>
+#if defined(__linux__)
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#define ORES_SCHED_IO_EPOLL 1
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+#include <sys/event.h>
+#define ORES_SCHED_IO_KQUEUE 1
+#endif
 #include <unistd.h>
 #include <errno.h>
 #ifdef ORESLANG_NATIVE_TEST_PTHREAD_CREATE_FAILURE
@@ -41,6 +50,10 @@ struct OresNativeActorScheduler;
 static size_t poll_timers_locked(struct OresNativeActorScheduler* s);
 static uint64_t timer_now_locked(const struct OresNativeActorScheduler* s);
 static void timer_keeper_wait_locked(struct OresNativeActorScheduler* s, uint64_t wait_ns);
+static void keeper_signal_locked(struct OresNativeActorScheduler* s);
+static size_t poll_io_nonblocking_locked(struct OresNativeActorScheduler* s);
+static void io_keeper_park_locked(struct OresNativeActorScheduler* s, uint64_t wait_ns);
+static void io_release_watch_locked(struct OresNativeActorScheduler* s, uint32_t watch1);
 
 typedef enum {
     WAKE_EMPTY = 0, WAKE_RESERVED = 1, WAKE_TRANSFERRED = 2,
@@ -57,6 +70,10 @@ typedef struct {
     /* Scheduler timer wheel handle while a monotonic deadline owns this
      * TRANSFERRED wake (contracts/v1/TIMER_ENGINE_V1.md), else 0. */
     uint64_t timer;
+    /* I/O readiness watch (index + 1) owning this TRANSFERRED wake, else 0,
+     * and the readiness mask delivered with its READY publication. */
+    uint32_t io_watch;
+    uint32_t io_revents;
 } WakeCredit;
 /* Preallocated DATA receipt escrow; separate from WAKE and supervisor CONTROL.
  * The caller's logical guest turn may outlive its native DATA callback. */
@@ -196,8 +213,26 @@ struct OresNativeActorScheduler {
     uint64_t timer_origin;
     uint64_t timer_next;        /* cached lower bound on the next deadline */
     uint64_t timer_wait_until;  /* keeper's current timeout, UINT64_MAX if none */
-    int timer_keeper_waiting;
+    int timer_keeper_waiting;   /* the keeper (timers and/or I/O) is parked */
     uint64_t timers_fired, timers_cancelled;
+    /* I/O PARK (contracts/v1/CONTROL_LOOP_V1.md): carrier-integrated
+     * readiness. The keeper blocks in epoll/kqueue with the next timer
+     * deadline as timeout; busy carriers poll nonblocking at a bounded rate.
+     * Preallocated watch table; tokens are (generation << 32) | (index + 1). */
+    int io_enabled;
+    int io_poll_fd;
+    int io_wake_fd;               /* Linux eventfd; unused on kqueue */
+    uint32_t io_capacity;
+    uint32_t io_armed;
+    int32_t io_free;
+    int32_t* io_next;
+    int* io_fd;
+    uint32_t* io_generation;
+    uint32_t* io_events;          /* requested ORES_NATIVE_IO_* interest */
+    uint32_t* io_owner_slot;      /* producer actor slot */
+    uint32_t* io_owner_credit;    /* producer wake credit */
+    uint64_t io_last_poll;
+    uint64_t io_delivered, io_cancelled;
 };
 /* Account for retained DATA without charging its active carrier twice. */
 static size_t actor_data_occupancy(const ActorLane* lane) {
@@ -419,8 +454,8 @@ static void wake_one_locked(OresNativeActorScheduler* s) {
     if (s->idle_waiters > 0) {
         if (pthread_cond_signal(&s->ready) != 0) abort();
     } else if (s->timer_keeper_waiting) {
-        /* The only idle carrier is the timer keeper: hand it the work. */
-        if (pthread_cond_signal(&s->timer_cv) != 0) abort();
+        /* The only idle carrier is the keeper: hand it the work. */
+        keeper_signal_locked(s);
     }
 }
 /* Lifecycle/gate changes every carrier must observe. */
@@ -428,6 +463,7 @@ static void wake_all_locked(OresNativeActorScheduler* s) {
     atomic_fetch_add_explicit(&s->work_epoch, 1, memory_order_release);
     if (pthread_cond_broadcast(&s->ready) != 0) abort();
     if (s->timer_wheel && pthread_cond_broadcast(&s->timer_cv) != 0) abort();
+    if (s->io_enabled && s->timer_keeper_waiting) keeper_signal_locked(s);
 }
 /* O(1): supervisor CONTROL outranks WAKE which outranks DATA. A carrier gets
  * two consecutive DATA turns on its most recent actor (warm cache) before
@@ -524,13 +560,15 @@ static void spin_for_work(OresNativeActorScheduler* s, uint64_t epoch,
  * state. Same accounting as release_wake_locked, minus its re-entry. */
 static void drop_lane_timers_locked(OresNativeActorScheduler* s, size_t i) {
     ActorLane* lane = &s->actors[i];
-    if (!s->timer_wheel || !lane->wakes || !lane->wake_live) return;
+    if ((!s->timer_wheel && !s->io_enabled) || !lane->wakes || !lane->wake_live) return;
     for (size_t k = 0; k < ORES_NATIVE_WAKE_CREDITS_PER_ACTOR; ++k) {
         WakeCredit* w = &lane->wakes[k];
-        if (!w->timer) continue;
+        if (!w->timer && !w->io_watch) continue;
         if (w->state != WAKE_TRANSFERRED || !s->reserved_wakes) abort();
-        (void)ores_timer_wheel_cancel(s->timer_wheel, w->timer);
+        if (w->timer) (void)ores_timer_wheel_cancel(s->timer_wheel, w->timer);
+        if (w->io_watch) { io_release_watch_locked(s, w->io_watch); ++s->io_cancelled; }
         w->timer = 0;
+        w->io_watch = 0;
         --s->reserved_wakes;
         --lane->wake_live;
         w->state = WAKE_EMPTY;
@@ -561,6 +599,10 @@ static void release_wake_locked(OresNativeActorScheduler* s,
     if (credit->timer) {
         (void)ores_timer_wheel_cancel(s->timer_wheel, credit->timer);
         credit->timer = 0;
+    }
+    if (credit->io_watch) {
+        io_release_watch_locked(s, credit->io_watch);
+        credit->io_watch = 0;
     }
     --s->reserved_wakes;
     --lane->wake_live;
@@ -608,6 +650,8 @@ static void* carrier(void* raw) {
         for (;;) {
             /* TIMERS: expired deadlines become READY wakes before dispatch. */
             if (s->timer_wheel && s->timer_wheel->size) (void)poll_timers_locked(s);
+            /* WAKE (I/O): bounded-rate nonblocking readiness poll while busy. */
+            if (s->io_armed) (void)poll_io_nonblocking_locked(s);
             int found = find_ready(s, &i, &kind, recent_actor, consecutive, slot->index);
             if (found && (!s->physical_turn_gate
                     || ores_native_turn_gate_try_acquire(s->physical_turn_gate))) {
@@ -651,21 +695,27 @@ static void* carrier(void* raw) {
                     break;
                 }
             }
-            if (!waiting_on_gate && s->timer_wheel && s->timer_wheel->size
-                    && !s->timer_keeper_waiting) {
-                /* Become the single timer keeper: park until the nearest
-                 * deadline (or a signal), never longer. */
-                const uint64_t next = ores_timer_wheel_next_deadline_ns(s->timer_wheel);
+            if (!waiting_on_gate && !s->timer_keeper_waiting
+                    && ((s->timer_wheel && s->timer_wheel->size) || s->io_armed)) {
+                /* Become the single keeper: park until the nearest timer
+                 * deadline, I/O readiness, or a signal; never longer. */
+                const uint64_t next = s->timer_wheel && s->timer_wheel->size
+                    ? ores_timer_wheel_next_deadline_ns(s->timer_wheel) : UINT64_MAX;
                 const uint64_t now = timer_now_locked(s);
                 if (next > now) {
                     s->timer_keeper_waiting = 1;
                     s->timer_wait_until = next;
-                    timer_keeper_wait_locked(s, next - now);
+                    if (s->io_enabled) {
+                        io_keeper_park_locked(s, next == UINT64_MAX ? UINT64_MAX : next - now);
+                    } else {
+                        timer_keeper_wait_locked(s, next - now);
+                    }
                     s->timer_keeper_waiting = 0;
                     s->timer_wait_until = UINT64_MAX;
                     /* If this keeper leaves for work, let an idle carrier
-                     * take over the deadline. */
-                    if (s->timer_wheel->size && s->idle_waiters && !s->spinners
+                     * take over the deadline/readiness watch. */
+                    if (((s->timer_wheel && s->timer_wheel->size) || s->io_armed)
+                            && s->idle_waiters && !s->spinners
                             && pthread_cond_signal(&s->ready) != 0) abort();
                 }
                 spun = 0;
@@ -1584,6 +1634,9 @@ int ores_native_actor_scheduler_reserve_wake(
             .descriptor_generation = descriptor_generation
         };
         w->state = WAKE_RESERVED;
+        w->timer = 0;
+        w->io_watch = 0;
+        w->io_revents = 0;
         ++s->reserved_wakes;
         ++lane->wake_live;
         *out = w->ticket;
@@ -1657,9 +1710,14 @@ static OresNativeWakePublishStatus publish_wake_locked(
         OresNativeActorScheduler* s, WakeCredit* w, OresNativeWakeOutcome outcome) {
     const OresNativeWakeTicket ticket = w->ticket;
     if (w->timer) {
-        /* An explicit publication wins over a still-armed deadline. */
+        /* The first publication wins over a still-armed deadline. */
         (void)ores_timer_wheel_cancel(s->timer_wheel, w->timer);
         w->timer = 0;
+    }
+    if (w->io_watch) {
+        /* ...and over a still-armed readiness watch (read-with-deadline). */
+        io_release_watch_locked(s, w->io_watch);
+        w->io_watch = 0;
     }
     ActorLane* lane = &s->actors[ticket.producer.actor_slot];
     if (s->retired || lane->retired) {
@@ -1791,10 +1849,9 @@ int ores_native_actor_scheduler_arm_wake_timer(
             if (deadline < s->timer_next) s->timer_next = deadline;
             atomic_fetch_add_explicit(&s->work_epoch, 1, memory_order_release);
             if (s->timer_keeper_waiting) {
-                if (deadline < s->timer_wait_until
-                        && pthread_cond_signal(&s->timer_cv) != 0) abort();
+                if (deadline < s->timer_wait_until) keeper_signal_locked(s);
             } else if (s->spinners == 0 && s->idle_waiters > 0) {
-                /* Promote an idle carrier to timer keeper. */
+                /* Promote an idle carrier to keeper. */
                 if (pthread_cond_signal(&s->ready) != 0) abort();
             }
         }
@@ -1830,6 +1887,327 @@ uint64_t ores_native_actor_scheduler_timers_fired(OresNativeActorScheduler* s) {
     if (!s) return 0;
     lock(s);
     uint64_t n = s->timers_fired;
+    unlock(s);
+    return n;
+}
+/* Wake the parked keeper: the poller's wake source when I/O is enabled,
+ * otherwise the timer condition variable. Caller holds the lock. */
+static void keeper_signal_locked(OresNativeActorScheduler* s) {
+    if (!s->io_enabled) {
+        if (pthread_cond_signal(&s->timer_cv) != 0) abort();
+        return;
+    }
+#if defined(ORES_SCHED_IO_EPOLL)
+    const uint64_t one = 1;
+    /* EAGAIN means the counter is saturated: a wakeup is already pending. */
+    if (write(s->io_wake_fd, &one, sizeof(one)) < 0 && errno != EAGAIN) abort();
+#elif defined(ORES_SCHED_IO_KQUEUE)
+    struct kevent ev;
+    EV_SET(&ev, 1, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+    if (kevent(s->io_poll_fd, &ev, 1, NULL, 0, NULL) < 0) abort();
+#endif
+}
+
+/* ---- I/O PARK (contracts/v1/CONTROL_LOOP_V1.md) ------------------------ */
+#define IO_WAKE_TOKEN UINT64_MAX
+#define IO_POLL_INTERVAL_NS UINT64_C(250000) /* busy carriers: 4 kHz max */
+#define IO_BATCH 32
+typedef struct { uint64_t token; uint32_t revents; } IoEvent;
+
+static uint64_t io_token(const OresNativeActorScheduler* s, uint32_t i) {
+    return ((uint64_t)s->io_generation[i] << 32) | (uint64_t)(i + 1);
+}
+
+/* Kernel registration (one-shot). Returns 1 on success. */
+static int io_register(OresNativeActorScheduler* s, int fd, uint32_t events, uint64_t token) {
+#if defined(ORES_SCHED_IO_EPOLL)
+    struct epoll_event ev = {0};
+    ev.events = EPOLLONESHOT | EPOLLRDHUP
+        | ((events & ORES_NATIVE_IO_READABLE) ? EPOLLIN : 0)
+        | ((events & ORES_NATIVE_IO_WRITABLE) ? EPOLLOUT : 0);
+    ev.data.u64 = token;
+    return epoll_ctl(s->io_poll_fd, EPOLL_CTL_ADD, fd, &ev) == 0;
+#elif defined(ORES_SCHED_IO_KQUEUE)
+    struct kevent ev[2];
+    int n = 0;
+    if (events & ORES_NATIVE_IO_READABLE)
+        EV_SET(&ev[n++], (uintptr_t)fd, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, (void*)(uintptr_t)token);
+    if (events & ORES_NATIVE_IO_WRITABLE)
+        EV_SET(&ev[n++], (uintptr_t)fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, (void*)(uintptr_t)token);
+    return kevent(s->io_poll_fd, ev, n, NULL, 0, NULL) == 0;
+#else
+    (void)s; (void)fd; (void)events; (void)token;
+    return 0;
+#endif
+}
+
+static void io_deregister(OresNativeActorScheduler* s, int fd, uint32_t events) {
+#if defined(ORES_SCHED_IO_EPOLL)
+    (void)events;
+    (void)epoll_ctl(s->io_poll_fd, EPOLL_CTL_DEL, fd, NULL);
+#elif defined(ORES_SCHED_IO_KQUEUE)
+    /* A fired one-shot filter is already gone (ENOENT); delete each filter
+     * separately so one missing filter cannot keep the other registered. */
+    struct kevent ev;
+    if (events & ORES_NATIVE_IO_READABLE) {
+        EV_SET(&ev, (uintptr_t)fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+        (void)kevent(s->io_poll_fd, &ev, 1, NULL, 0, NULL);
+    }
+    if (events & ORES_NATIVE_IO_WRITABLE) {
+        EV_SET(&ev, (uintptr_t)fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+        (void)kevent(s->io_poll_fd, &ev, 1, NULL, 0, NULL);
+    }
+#else
+    (void)s; (void)fd; (void)events;
+#endif
+}
+
+/* Wait for readiness: timeout_ns 0 = nonblocking, UINT64_MAX = no timeout.
+ * Never called with a timeout while holding the scheduler lock. */
+static int io_wait(OresNativeActorScheduler* s, IoEvent* out, int max, uint64_t timeout_ns) {
+#if defined(ORES_SCHED_IO_EPOLL)
+    struct epoll_event evs[IO_BATCH];
+    if (max > IO_BATCH) max = IO_BATCH;
+    int ms = -1;
+    if (timeout_ns != UINT64_MAX) {
+        const uint64_t up = (timeout_ns + 999999u) / 1000000u; /* never early */
+        ms = up > (uint64_t)INT_MAX ? INT_MAX : (int)up;
+    }
+    int n = epoll_wait(s->io_poll_fd, evs, max, ms);
+    if (n < 0) { if (errno == EINTR) return 0; abort(); }
+    for (int i = 0; i < n; ++i) {
+        uint32_t r = 0, e = evs[i].events;
+        if (e & EPOLLIN) r |= ORES_NATIVE_IO_READABLE;
+        if (e & EPOLLOUT) r |= ORES_NATIVE_IO_WRITABLE;
+        if (e & EPOLLERR) r |= ORES_NATIVE_IO_ERROR;
+        if (e & (EPOLLHUP | EPOLLRDHUP)) r |= ORES_NATIVE_IO_HANGUP;
+        out[i] = (IoEvent){ evs[i].data.u64, r };
+    }
+    return n;
+#elif defined(ORES_SCHED_IO_KQUEUE)
+    struct kevent evs[IO_BATCH];
+    if (max > IO_BATCH) max = IO_BATCH;
+    struct timespec ts, *tp = NULL;
+    if (timeout_ns != UINT64_MAX) {
+        ts.tv_sec = (time_t)(timeout_ns / 1000000000u);
+        ts.tv_nsec = (long)(timeout_ns % 1000000000u);
+        tp = &ts;
+    }
+    int n = kevent(s->io_poll_fd, NULL, 0, evs, max, tp);
+    if (n < 0) { if (errno == EINTR) return 0; abort(); }
+    for (int i = 0; i < n; ++i) {
+        if (evs[i].filter == EVFILT_USER) { out[i] = (IoEvent){ IO_WAKE_TOKEN, 0 }; continue; }
+        uint32_t r = evs[i].filter == EVFILT_READ ? ORES_NATIVE_IO_READABLE : ORES_NATIVE_IO_WRITABLE;
+        if (evs[i].flags & EV_ERROR) r |= ORES_NATIVE_IO_ERROR;
+        if (evs[i].flags & EV_EOF) r |= ORES_NATIVE_IO_HANGUP;
+        out[i] = (IoEvent){ (uint64_t)(uintptr_t)evs[i].udata, r };
+    }
+    return n;
+#else
+    (void)s; (void)out; (void)max; (void)timeout_ns;
+    return 0;
+#endif
+}
+
+static void io_drain_wake(OresNativeActorScheduler* s) {
+#if defined(ORES_SCHED_IO_EPOLL)
+    uint64_t v;
+    while (read(s->io_wake_fd, &v, sizeof(v)) == (ssize_t)sizeof(v)) { }
+#else
+    (void)s; /* EVFILT_USER is EV_CLEAR: retrieval resets it */
+#endif
+}
+
+/* Free a watch slot (deregistering it from the kernel). Lock held. */
+static void io_release_watch_locked(OresNativeActorScheduler* s, uint32_t watch1) {
+    const uint32_t i = watch1 - 1;
+    if (!s->io_enabled || watch1 == 0 || i >= s->io_capacity || s->io_fd[i] < 0) abort();
+    io_deregister(s, s->io_fd[i], s->io_events[i]);
+    s->io_fd[i] = -1;
+    if (++s->io_generation[i] == 0) s->io_generation[i] = 1;
+    s->io_next[i] = s->io_free;
+    s->io_free = (int32_t)i;
+    --s->io_armed;
+}
+
+/* Turn kernel readiness into READY wakes on the owning actor lanes. A token
+ * whose slot was cancelled or reused (generation mismatch) is ignored, so a
+ * cancel that wins the lock always wins over an event already dequeued. */
+static size_t io_deliver_locked(OresNativeActorScheduler* s, const IoEvent* ev, int n) {
+    size_t delivered = 0;
+    for (int k = 0; k < n; ++k) {
+        if (ev[k].token == IO_WAKE_TOKEN) continue;
+        const uint64_t low = ev[k].token & 0xffffffffu;
+        if (low == 0 || low > s->io_capacity) continue;
+        const uint32_t i = (uint32_t)(low - 1);
+        if (s->io_fd[i] < 0 || s->io_generation[i] != (uint32_t)(ev[k].token >> 32)) continue;
+        WakeCredit* w = &s->actors[s->io_owner_slot[i]].wakes[s->io_owner_credit[i]];
+        if (w->io_watch != i + 1 || w->state != WAKE_TRANSFERRED) abort();
+        w->io_revents = ev[k].revents;
+        io_release_watch_locked(s, w->io_watch);
+        w->io_watch = 0;
+        ++s->io_delivered;
+        (void)publish_wake_locked(s, w, ORES_NATIVE_WAKE_READY);
+        ++delivered;
+    }
+    return delivered;
+}
+
+static size_t poll_io_nonblocking_locked(OresNativeActorScheduler* s) {
+    const uint64_t now = timer_now_locked(s);
+    if (now - s->io_last_poll < IO_POLL_INTERVAL_NS) return 0;
+    s->io_last_poll = now;
+    IoEvent ev[IO_BATCH];
+    const int n = io_wait(s, ev, IO_BATCH, 0);
+    return n > 0 ? io_deliver_locked(s, ev, n) : 0;
+}
+
+/* Keeper park: drop the scheduler lock, block in the poller until readiness,
+ * the next deadline, or a keeper signal, then deliver under the lock. The
+ * caller set timer_keeper_waiting before calling; a signal sent after that
+ * stays pending in the wake source, so it cannot be lost. */
+static void io_keeper_park_locked(OresNativeActorScheduler* s, uint64_t wait_ns) {
+    IoEvent ev[IO_BATCH];
+    unlock(s);
+    const int n = io_wait(s, ev, IO_BATCH, wait_ns);
+    lock(s);
+    s->timer_keeper_waiting = 0;
+    io_drain_wake(s);
+    s->io_last_poll = timer_now_locked(s);
+    if (n > 0) (void)io_deliver_locked(s, ev, n);
+}
+
+int ores_native_actor_scheduler_configure_io(
+        OresNativeActorScheduler* s, uint32_t capacity) {
+#if !defined(ORES_SCHED_IO_EPOLL) && !defined(ORES_SCHED_IO_KQUEUE)
+    (void)s; (void)capacity;
+    return 0;
+#else
+    if (!s || !capacity || capacity > (UINT32_MAX >> 1)) return 0;
+    lock(s);
+    int ok = !s->io_enabled && !s->retired && s->wake_callback;
+    int poll_fd = -1, wake_fd = -1;
+    int32_t* next = NULL; int* fds = NULL; uint32_t *gen = NULL, *events = NULL, *slot = NULL, *credit = NULL;
+    if (ok) {
+        next = calloc(capacity, sizeof(*next));
+        fds = calloc(capacity, sizeof(*fds));
+        gen = calloc(capacity, sizeof(*gen));
+        events = calloc(capacity, sizeof(*events));
+        slot = calloc(capacity, sizeof(*slot));
+        credit = calloc(capacity, sizeof(*credit));
+        ok = next && fds && gen && events && slot && credit;
+    }
+#if defined(ORES_SCHED_IO_EPOLL)
+    if (ok) ok = (poll_fd = epoll_create1(EPOLL_CLOEXEC)) >= 0;
+    if (ok) ok = (wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) >= 0;
+    if (ok) {
+        struct epoll_event ev = {0};
+        ev.events = EPOLLIN; /* level-triggered: pending until drained */
+        ev.data.u64 = IO_WAKE_TOKEN;
+        ok = epoll_ctl(poll_fd, EPOLL_CTL_ADD, wake_fd, &ev) == 0;
+    }
+#else
+    if (ok) ok = (poll_fd = kqueue()) >= 0;
+    if (ok) {
+        (void)fcntl(poll_fd, F_SETFD, FD_CLOEXEC);
+        struct kevent ev;
+        EV_SET(&ev, 1, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+        ok = kevent(poll_fd, &ev, 1, NULL, 0, NULL) == 0;
+    }
+#endif
+    if (ok) {
+        s->io_free = -1;
+        for (int64_t i = (int64_t)capacity - 1; i >= 0; --i) {
+            fds[i] = -1; gen[i] = 1; next[i] = s->io_free; s->io_free = (int32_t)i;
+        }
+        s->io_next = next; s->io_fd = fds; s->io_generation = gen;
+        s->io_events = events; s->io_owner_slot = slot; s->io_owner_credit = credit;
+        s->io_capacity = capacity;
+        s->io_poll_fd = poll_fd;
+        s->io_wake_fd = wake_fd;
+        if (!s->timer_origin) s->timer_origin = monotonic_ns();
+        if (!s->timer_wheel) s->timer_wait_until = UINT64_MAX;
+        s->io_enabled = 1;
+    } else {
+        if (poll_fd >= 0) close(poll_fd);
+        if (wake_fd >= 0) close(wake_fd);
+        free(next); free(fds); free(gen); free(events); free(slot); free(credit);
+    }
+    unlock(s);
+    return ok;
+#endif
+}
+
+int ores_native_actor_scheduler_arm_wake_io(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events) {
+    if (!s || fd < 0 || !(events & (ORES_NATIVE_IO_READABLE | ORES_NATIVE_IO_WRITABLE))
+            || (events & ~(uint32_t)(ORES_NATIVE_IO_READABLE | ORES_NATIVE_IO_WRITABLE)))
+        return 0;
+    lock(s);
+    WakeCredit* w = s->io_enabled ? matching_wake_locked(s, ticket) : NULL;
+    int ok = w && w->state == WAKE_TRANSFERRED && !w->io_watch && !s->retired
+        && !s->actors[ticket.producer.actor_slot].retired && s->io_free >= 0;
+    /* One watch per descriptor: kqueue would silently merge a second filter
+     * registration, so reject duplicates on every platform. */
+    for (uint32_t i = 0; ok && i < s->io_capacity; ++i)
+        if (s->io_fd[i] == fd) ok = 0;
+    if (ok) {
+        const uint32_t i = (uint32_t)s->io_free;
+        if (io_register(s, fd, events, io_token(s, i))) {
+            s->io_free = s->io_next[i];
+            s->io_fd[i] = fd;
+            s->io_events[i] = events;
+            s->io_owner_slot[i] = (uint32_t)ticket.producer.actor_slot;
+            s->io_owner_credit[i] = (uint32_t)ticket.slot;
+            ++s->io_armed;
+            w->io_watch = i + 1;
+            w->io_revents = 0;
+            atomic_fetch_add_explicit(&s->work_epoch, 1, memory_order_release);
+            /* A parked keeper already watches the new descriptor (kernel
+             * interest sets apply to in-progress waits). Without a keeper,
+             * promote an idle carrier. */
+            if (!s->timer_keeper_waiting && s->spinners == 0 && s->idle_waiters > 0
+                    && pthread_cond_signal(&s->ready) != 0) abort();
+        } else {
+            ok = 0;
+        }
+    }
+    unlock(s);
+    return ok;
+}
+
+int ores_native_actor_scheduler_cancel_wake_io(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket) {
+    if (!s) return 0;
+    lock(s);
+    WakeCredit* w = s->io_enabled ? matching_wake_locked(s, ticket) : NULL;
+    int ok = w && w->state == WAKE_TRANSFERRED && w->io_watch;
+    if (ok) {
+        io_release_watch_locked(s, w->io_watch);
+        w->io_watch = 0;
+        w->io_revents = 0;
+        ++s->io_cancelled;
+        /* Exactly one terminal outcome: readiness lost the race. */
+        (void)publish_wake_locked(s, w, ORES_NATIVE_WAKE_CANCELLED);
+    }
+    unlock(s);
+    return ok;
+}
+
+uint32_t ores_native_actor_scheduler_current_wake_io_events(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket) {
+    if (!ores_native_actor_scheduler_is_current_wake(s, ticket)) return 0;
+    lock(s);
+    WakeCredit* w = matching_wake_locked(s, ticket);
+    const uint32_t r = w ? w->io_revents : 0;
+    unlock(s);
+    return r;
+}
+
+size_t ores_native_actor_scheduler_pending_io_watches(OresNativeActorScheduler* s) {
+    if (!s) return 0;
+    lock(s);
+    size_t n = s->io_armed;
     unlock(s);
     return n;
 }
@@ -2530,6 +2908,12 @@ int ores_native_actor_scheduler_try_destroy(OresNativeActorScheduler* s) {
         if (pthread_cond_destroy(&s->timer_cv) != 0) abort();
         ores_timer_wheel_destroy(s->timer_wheel);
         free(s->timer_wheel);
+    }
+    if (s->io_enabled) {
+        close(s->io_poll_fd);
+        if (s->io_wake_fd >= 0) close(s->io_wake_fd);
+        free(s->io_next); free(s->io_fd); free(s->io_generation);
+        free(s->io_events); free(s->io_owner_slot); free(s->io_owner_credit);
     }
     for (size_t i = 0; i < s->actor_count; ++i)
         if (!ores_execution_destroy(&s->actors[i].authority)) abort();
