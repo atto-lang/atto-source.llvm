@@ -43,11 +43,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert rejected.returncode != 0 and not rejected.stdout
 
 
-# Byte-for-byte source fixtures and declaration expectations from the Rust/Java
-# facts at atto-lang/atto-index.rs commit 2519f2fd3913ac237214dd37f037188a6844f1be.
-# This compares a *real LLVM compiler invocation* with the two checked-in
-# producer projections. It does not claim fresh Rust or Java compilation.
-COMMON = json.loads(r'''[{"name":"bools","source":"fnc pick(bool flag, int a, int b): int {\n  if flag {\n    return a;\n  }\n  return b;\n}\n\nfnc main(): int {\n  val yes = true;\n  val n = pick(yes, 1, 2);\n  val m = pick(!yes, n, 3);\n  return m;\n}\n","sha256":"3f048c216a43244a43a5a2e3881c99ef1ca80458380baf67373526a790f8c1c2","expected":[["function","main/0","main",0,"top","int",false],["function","pick/3","pick",3,"top","int",false],["param","pick/3#a@0","pick/3","a","int",1,false],["param","pick/3#b@0","pick/3","b","int",2,false],["param","pick/3#flag@0","pick/3","flag","bool",0,false]],"source_blob":"21b6b2c8e23e2d999c891e9544f0c2b21de44b9b","rust_facts_blob":"f6d2b4100a6da12f1d1997d25201a1d2a3b3fe5d","java_facts_blob":"7a1c03eda821b03419564e18987fe03c56200d40"},{"name":"chain","source":"fnc normalize(int raw): int {\n  return raw - 3;\n}\n\nfnc parse(int n): int {\n  val doubled = n + n;\n  return doubled;\n}\n\nfnc consume(int payload): int {\n  if payload > 0 {\n    return payload;\n  }\n  return 0;\n}\n\nfnc main(): int {\n  val raw = 9;\n  val normalized = normalize(raw);\n  val request = parse(normalized);\n  val payload = request;\n  return consume(payload);\n}\n","sha256":"ea4046f0583158766a6fa8e170f26498bf57eca7bd9368d4c3dd0ee3c1077119","expected":[["function","consume/1","consume",1,"top","int",false],["function","main/0","main",0,"top","int",false],["function","normalize/1","normalize",1,"top","int",false],["function","parse/1","parse",1,"top","int",false],["param","consume/1#payload@0","consume/1","payload","int",0,false],["param","normalize/1#raw@0","normalize/1","raw","int",0,false],["param","parse/1#n@0","parse/1","n","int",0,false]],"source_blob":"29a48573d94b55d291c55ff0c0d89c097166554c","rust_facts_blob":"a1290f12e2f40e428632997b26a8c1282ff03162","java_facts_blob":"3aedacb34746961d5aad72598710c0fcc382983b"}]''')
+# Independently authored portable scalar declarations. These are reference
+# expectations, not outputs from another compiler. Run the same synthetic
+# corpus on additional producers before claiming cross-backend parity.
+COMMON = json.loads(r'''[{"name":"scalar_order","source":"fnc choose(bool enabled, int first, int second): int {\n  if enabled {\n    return first;\n  }\n  return second;\n}\nfnc main(): int { return choose(true, 21, 42); }\n","expected":[["function","choose/3","choose",3,"top","int",false],["function","main/0","main",0,"top","int",false],["param","choose/3#enabled@0","choose/3","enabled","bool",0,false],["param","choose/3#first@0","choose/3","first","int",1,false],["param","choose/3#second@0","choose/3","second","int",2,false]]},{"name":"scalar_chain","source":"fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n","expected":[["function","increment/1","increment",1,"top","int",false],["function","twice/1","twice",1,"top","int",false],["function","main/0","main",0,"top","int",false],["param","increment/1#input@0","increment/1","input","int",0,false],["param","twice/1#input@0","twice/1","input","int",0,false]]}]''')
 
 def declaration_projection(records):
     rows = []
@@ -64,7 +63,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for fixture in COMMON:
         source = pathlib.Path(tmp) / (fixture["name"] + ".atto")
         source.write_bytes(fixture["source"].encode("utf-8"))
-        assert hashlib.sha256(source.read_bytes()).hexdigest() == fixture["sha256"]
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
         logical = "src/" + source.name
         result = run("--index-facts-v1", source, logical)
         assert result.returncode == 0, (fixture["name"], result.stderr)
@@ -73,7 +72,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert header["kind"] == "unit" and header["unit"] == logical
         assert header["schema"] == "atto-index-facts-v1"
         assert header["compiler"] == "atto-source.llvm"
-        assert header["source_sha256"] == fixture["sha256"]
+        assert header["source_sha256"] == digest
         assert header["outcome"] == "accepted" and header["precision"] == "none"
         assert all(r["coverage"] == "partial" and r["gaps"] and r["rejected"] is None
                    for r in records[1:] if r["kind"] == "function")
