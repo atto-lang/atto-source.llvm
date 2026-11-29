@@ -51,6 +51,24 @@ pub fn compile_struct_native_c(source: &str) -> Result<String, Diagnostic> {
     String::from_utf8(compile_target(source, true, false)?).map_err(|_| native_scalar_c::unsupported())
 }
 
+/// Explicit closed contextual scalar profile -> checked native C/Clang.
+/// No class instances, resource captures, imports, or recursive calls.
+pub fn compile_contextual_native_c(source: &str) -> Result<String, Diagnostic> {
+    if source.len() > SOURCE_CAP { return Err(native_scalar_c::unsupported()); }
+    let toks = lexer::lex(source)?;
+    if !contextual_specialization::present(&toks) { return Err(native_scalar_c::unsupported()); }
+    let toks = contextual_specialization::lower(toks)?;
+    // Exactly one main declaration. Neither it nor any generated private
+    // member may call main: native C has no Wasm recursion depth guard.
+    if toks.iter().filter(|t| matches!(&t.tok, lexer::Tok::Ident(s) if s=="main")).count()!=1 {
+        return Err(native_scalar_c::unsupported());
+    }
+    let program = parser::Parser::new(toks).parse_program()?;
+    let typed = check::check(&program)?;
+    if !typed.imports.is_empty() { return Err(native_scalar_c::unsupported()); }
+    native_scalar_c::emit(&typed)
+}
+
 /// Explicit closed source-defined physical placement -> native C/Clang lane.
 pub fn compile_physical_placement_c(source:&str)->Result<String,Diagnostic>{
     physical_placement::compile(source)
