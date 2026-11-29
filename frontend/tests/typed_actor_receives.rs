@@ -137,6 +137,27 @@ fn forged_void_payload_effect_does_not_bypass_parser_rejection() {
 }
 
 #[test]
+fn suspension_aliases_share_the_existing_bounded_scalar_profile() {
+    let mut canonical = None;
+    for spelling in ["suspends", "susp", "⧖", "∂"] {
+        let source = ACTOR
+            .replace("receive(ActorMail<int>", &format!("{spelling} receive(ActorMail<int>"))
+            .replace("pub fnc main()", &format!("pub {spelling} fnc main()"));
+        let compiled = compile(&source).expect("bounded non-suspending profile");
+        assert!(compiled.starts_with(b"\0asm"));
+        if let Some(ref expected) = canonical {
+            assert_eq!(&compiled, expected, "{spelling}");
+        } else {
+            canonical = Some(compiled);
+        }
+        let unsupported = format!("pub {spelling} fnc main(): int {{ return await 42; }}");
+        assert!(compile(&unsupported).is_err(), "{spelling}");
+        let identifier = format!("pub fnc main(): int {{ val int {spelling} = 1; return 0; }}");
+        assert!(compile(&identifier).is_err(), "{spelling}");
+    }
+}
+
+#[test]
 fn canonical_bool_actor_negative_fixtures_do_not_emit_wasm() {
     for (source, expected) in [
         (include_str!("fixtures/typed-actor-bool-v1/02-receives-handler-mismatch.atto"), "E_ACTOR_RECEIVES"),
