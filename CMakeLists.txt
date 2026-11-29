@@ -56,6 +56,16 @@ if(ATTO_SOURCE_IDS_HOST_ONLY)
 
   # Source-free registry metadata contract. This validates classification and
   # canonical identity only; it does not prove guest/LLVM lowering.
+  # Host-only checker/emitter inventory contract; no guest or AOT claim.
+  add_executable(atto_actor_send_order_host_test tests/actor_send_order_host_test.cpp)
+  target_include_directories(atto_actor_send_order_host_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+  target_compile_features(atto_actor_send_order_host_test PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(atto_actor_send_order_host_test PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME actor_send_order_host_inventory_only COMMAND atto_actor_send_order_host_test)
   add_executable(atto_core_type_registry_v1_host_test
     tests/core_type_registry_v1_test.cpp)
   target_include_directories(atto_core_type_registry_v1_host_test PRIVATE
