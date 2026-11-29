@@ -3,11 +3,16 @@
 set -euo pipefail
 compiler=$1
 clang=$2
+validator="$(dirname -- "$0")/typed_callable_llvm_verifier.mjs"
+command -v node >/dev/null
+command -v python3 >/dev/null
+node "$validator"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 ulimit -c 0 || true
 ok=0
 reject=0
+traps=0
 positive() {
     local id=$1 expression=$2 expected=$3 status level
     printf 'pub fnc main(): int { return %s; }\n' "$expression" > "$work/$id.atto"
@@ -18,6 +23,18 @@ positive() {
     if grep -E '@(malloc|calloc|realloc|aligned_alloc|GC_malloc|llvm\.gcroot)\b' "$work/$id.ll"; then
         echo "unexpected allocator/GC IR: $id" >&2; exit 1
     fi
+    local params='' args='' ast=''
+    case "$id" in
+        add) params='["x","y"]'; args='["40","2"]'; ast='["add",["param","x"],["param","y"]]' ;;
+        sub) params='["x","y"]'; args='["20","3"]'; ast='["sub",["param","x"],["param","y"]]' ;;
+        reverse) params='["x","y"]'; args='["3","20"]'; ast='["sub",["param","y"],["param","x"]]' ;;
+        mul) params='["x","y"]'; args='["7","6"]'; ast='["mul",["param","x"],["param","y"]]' ;;
+        minzero) params='["x","y"]'; args='["-9223372036854775808","0"]'; ast='["mul",["param","x"],["param","y"]]' ;;
+        eight) params='["a","b","c","d","e","f","g","h"]'; args='["1","2","3","4","5","6","9223372036854775807","9223372036854775796"]'; ast='["sub",["param","g"],["param","h"]]' ;;
+    esac
+    if [[ -n "$ast" ]]; then
+        node "$validator" "$work/$id.ll" '$atto_closed_typed$0' '__oreslang_guest_main' "$params" "$args" "$ast"
+    fi
     for level in 0 2; do
         "$clang" "-O$level" -x ir "$work/$id.ll" -o "$work/$id-$level"
         status=0
@@ -26,6 +43,25 @@ positive() {
         test ! -s "$work/stdout"
         test ! -s "$work/stderr"
         ok=$((ok+1))
+    done
+}
+overflow() {
+    local id=$1 expression=$2 level
+    printf 'pub fnc main(): int { return %s; }\n' "$expression" > "$work/$id.atto"
+    "$compiler" "$work/$id.atto" > "$work/$id.ll" 2> "$work/$id.err"
+    test -s "$work/$id.ll"
+    test ! -s "$work/$id.err"
+    grep -F 'atto_closed_typed' "$work/$id.ll"
+    grep -F 'llvm.trap' "$work/$id.ll"
+    for level in 0 2; do
+        "$clang" "-O$level" -x ir "$work/$id.ll" -o "$work/$id-$level"
+        python3 - "$work/$id-$level" <<'PY'
+import signal, subprocess, sys
+p = subprocess.run([sys.argv[1]], capture_output=True, timeout=10)
+assert p.returncode in (-signal.SIGILL, -signal.SIGTRAP), p
+assert p.stdout == b'' and p.stderr == b'', p
+PY
+        traps=$((traps+1))
     done
 }
 negative() {
@@ -49,6 +85,11 @@ positive block '(|int x| : int -> { return -x; })(-19)' 19
 positive assoc '(|int x, int y, int z| -> x-y-z)(100,70,1)' 29
 positive grouped_sub '(|int x, int y, int z| -> x-(y-z))(100,70,1)' 31
 positive sibling '(|int x| -> x+1)(19)+(|int x| -> x*2)(11)' 42
+positive eight '(|int a,int b,int c,int d,int e,int f,int g,int h| -> g-h)(1,2,3,4,5,6,9223372036854775807,9223372036854775796)' 11
+overflow add_overflow '(|int x,int y| -> x+y)(9223372036854775807,1)'
+overflow sub_underflow '(|int x,int y| -> x-y)(-9223372036854775808,1)'
+overflow mul_overflow '(|int x,int y| -> x*y)(9223372036854775807,2)'
+overflow neg_overflow '(|int x| -> -x)(-9223372036854775808)'
 negative capture '(|int x| -> x + outside)(40)'
 negative duplicate '(|int x, int x| -> x)(1,2)'
 negative missing '(|int x, int y| -> x+y)(42)'
@@ -60,6 +101,7 @@ negative stored '(|int x| -> x)'
 negative effect '(|int x| -> x + foo())(42)'
 negative computed_arg '(|int x| -> x)(40+2)'
 negative wrong_result '(|int x| : bool -> x)(42)'
-test "$ok" -eq 22
+test "$ok" -eq 24
+test "$traps" -eq 8
 test "$reject" -eq 11
-echo "NATIVE_CLOSED_TYPED_CALLABLE guest_runs=$ok rejections=$reject"
+echo "NATIVE_CLOSED_TYPED_CALLABLE guest_runs=$ok overflow_traps=$traps rejections=$reject"
