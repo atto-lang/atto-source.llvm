@@ -151,3 +151,15 @@ with tempfile.TemporaryDirectory() as tmp:
                and r["dst"] == "main/0#return" and r["rel"] == "COPIED_FROM" for r in records)
 
 print("LLVM_INDEX_DECLARATIONS_V1_PARTIAL_PASS")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    source = pathlib.Path(tmp) / "read_order.atto"
+    source.write_text("fnc pick(int x): int { return x; }\n"
+                      "fnc use(int z, int a): int { return pick(z + a + z); }\n"
+                      "fnc main(): int { return use(10, 22); }\n", encoding="utf-8")
+    result = run("--index-facts-v1", source, "src/read_order.atto")
+    assert result.returncode == 0, result.stderr
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    call = next(r for r in records if r["kind"] == "call" and r["fn"] == "use/2")
+    assert call["args"] == [{"reads": ["use/2#z@0", "use/2#a@0"], "direct": False}], call
