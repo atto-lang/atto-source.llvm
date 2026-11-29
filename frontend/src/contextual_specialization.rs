@@ -5,6 +5,8 @@
 use crate::diag::Diagnostic;
 use crate::lexer::{Tok, Token, MAX_TOKENS};
 use std::collections::BTreeMap;
+use crate::contextual_ir::{BindContext, ContextSchema};
+use crate::ast::Type;
 
 const PREFIX: &str = "_atto_context_v1_";
 fn word(t: &Token) -> Option<&str> { if let Tok::Ident(s) = &t.tok { Some(s) } else { None } }
@@ -87,6 +89,17 @@ fn plain(t: &[Token], owner: &str, aliases: &BTreeMap<String,Vec<String>>, ancho
     Ok(())
 }
 
+fn plan_capture<'a>(schema: &ContextSchema<'_>, parts: Vec<&'a [Token]>, anchor: &Token) -> Result<BindContext<&'a [Token]>, Diagnostic> {
+    let mut actuals = Vec::with_capacity(parts.len());
+    for part in parts {
+        if is(part,1,Tok::Assign) {
+            let key=w(part,0).ok_or_else(||err(anchor,"named context key required"))?;
+            actuals.push((Some(key),&part[2..]));
+        } else { actuals.push((None,part)); }
+    }
+    schema.bind(actuals).map_err(|msg|err(anchor,msg))
+}
+
 pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
     if !present(&t) { return Ok(t); }
     let bad = |i: usize, msg: &str| err(&t[i.min(t.len()-1)], msg);
@@ -116,8 +129,9 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
         if crate::parser::is_reserved(name) || name == owner || schema.iter().any(|&(_, n)| n == name) {
             return Err(err(&decl[1], "invalid or duplicate context parameter"));
         }
-        schema.push((ty, name));
+        schema.push((if ty=="int" { Type::Int } else { Type::Bool }, name));
     }
+    let schema=ContextSchema::new(owner,member,schema).map_err(|msg|bad(7,msg))?;
     let params_at = ctx_end + 1;
     let params_end = pair(&t,params_at,Tok::LParen,Tok::RParen)?;
     let body_at = params_end + 3;
@@ -199,20 +213,12 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                 if parts.len() != schema.len() { return Err(bad(i, "context arity mismatch")); }
                 if t[i+6..end].iter().any(|q| word(q)==Some(name)) { return Err(bad(i,"self-referencing contextual binding")); }
                 if aliases.len()>=64 { return Err(bad(i,"context binding limit (64)")); }
-                let named = parts.iter().any(|part| is(part,1,Tok::Assign));
+                let plan=plan_capture(&schema,parts,x)?;
                 let mut slots = vec![String::new();schema.len()];
-                for (k, part) in parts.into_iter().enumerate() {
-                    let (j, value) = if named {
-                        if !is(part,1,Tok::Assign) { return Err(bad(i,"mixed named and positional context")); }
-                        let key = w(part,0).ok_or_else(|| bad(i,"named context key required"))?;
-                        let j = schema.iter().position(|&(_,n)| n==key)
-                            .ok_or_else(|| bad(i,"unknown named context key"))?;
-                        if !slots[j].is_empty() { return Err(bad(i,"duplicate named context key")); }
-                        (j,&part[2..])
-                    } else { (k,part) };
+                for (j, ty, value) in plan.into_entries() {
                     plain(value,owner,&aliases,x,true)?;
                     let slot = format!("{PREFIX}slot_{}_{}",aliases.len(),j);
-                    out.extend([x.clone(),ident(&t[i+1],&slot),token(x,Tok::Colon),ident(x,schema[j].0),t[i+2].clone()]);
+                    out.extend([x.clone(),ident(&t[i+1],&slot),token(x,Tok::Colon),ident(x,ty.name()),t[i+2].clone()]);
                     out.extend_from_slice(value);
                     out.push(t[end+1].clone());
                     slots[j]=slot;
@@ -255,16 +261,13 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                 let end=pair(&t,i+2,Tok::LParen,Tok::RParen)?;
                 let parts = split_context(&t[i+3..end], x)?;
                 if parts.len() != schema.len() { return Err(bad(i, "context arity mismatch")); }
-                if parts.iter().any(|p|is(p,1,Tok::Assign)){
+                let plan=plan_capture(&schema,parts,x)?;
+                if plan.is_named(){
                     let mut order=Vec::new();let mut actual=Vec::new();
-                    for part in parts {
-                        if !is(part,1,Tok::Assign){return Err(bad(i,"mixed named and positional context"));}
-                        let key=w(part,0).ok_or_else(||bad(i,"named context key required"))?;
-                        let j=schema.iter().position(|&(_,n)|n==key).ok_or_else(||bad(i,"unknown named context key"))?;
-                        if order.contains(&j){return Err(bad(i,"duplicate named context key"));}
-                        plain(&part[2..],owner,&aliases,x,true)?;
+                    for (j, _, value) in plan.into_entries() {
+                        plain(value,owner,&aliases,x,true)?;
                         if !actual.is_empty(){actual.push(token(x,Tok::Comma));}
-                        actual.extend_from_slice(&part[2..]);order.push(j);
+                        actual.extend_from_slice(value);order.push(j);
                     }
                     if let Some(name)=variants.get(&order){target=name.clone();}
                     else {
@@ -274,7 +277,7 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                         variant_tokens.extend([ident(x,&target),token(x,Tok::LParen)]);
                         for (k,j) in order.iter().enumerate(){
                             if k>0{variant_tokens.push(token(x,Tok::Comma));}
-                            variant_tokens.extend([ident(x,schema[*j].0),ident(x,schema[*j].1)]);
+                            variant_tokens.extend([ident(x,schema.field(*j).0.name()),ident(x,schema.field(*j).1)]);
                         }
                         if params_end!=params_at+1{variant_tokens.push(token(x,Tok::Comma));}
                         variant_tokens.extend_from_slice(&t[params_at+1..=body_end]);
@@ -283,7 +286,7 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                     }
                     (end+1,actual)
                 }else{
-                    for part in parts { plain(part,owner,&aliases,x,true)?; }
+                    for (_, _, value) in plan.into_entries() { plain(value,owner,&aliases,x,true)?; }
                     (end+1,t[i+3..end].to_vec())
                 }
             } else {
@@ -294,7 +297,7 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                 }
                 (i+1,captured)
             };
-            if !is(&t,dot,Tok::Dot) || w(&t,dot+1)!=Some(member) || !is(&t,dot+2,Tok::LParen) {
+            if !is(&t,dot,Tok::Dot) || schema.invoke(owner,w(&t,dot+1).unwrap_or("")).is_err() || !is(&t,dot+2,Tok::LParen) {
                 return Err(bad(i,"bound context is only usable through its declared static member"));
             }
             let end=pair(&t,dot+2,Tok::LParen,Tok::RParen)?;
@@ -315,6 +318,51 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
     Ok(out)
 }
 
+// The common contextual lane admits only operations implemented by both
+// native scalar C and Wasm. A type-only test is insufficient: an inline task
+// or an unsupported loop can still have int/bool result and locals.
+// A strict decreasing call-index rank proves the generated call graph acyclic:
+// member precedes specialized wrappers, and all precede main.
+fn contextual_scalar(t: &crate::ast::Type) -> bool {
+    matches!(t, crate::ast::Type::Int | crate::ast::Type::Bool)
+}
+
+fn contextual_expr(e: &crate::check::TE, caller: usize) -> bool {
+    use crate::ast::BinOp;
+    use crate::check::TExpr;
+    if !contextual_scalar(&e.ty) { return false; }
+    match &e.e {
+        TExpr::I64(_) | TExpr::Bool(_) | TExpr::Local(_) => true,
+        TExpr::Neg(a) | TExpr::Not(a) => contextual_expr(a, caller),
+        TExpr::Bin(op, a, b) =>
+            matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Eq |
+                BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge |
+                BinOp::And | BinOp::Or)
+                && contextual_expr(a, caller) && contextual_expr(b, caller),
+        TExpr::Builtin(_, a, b) =>
+            contextual_expr(a, caller) && contextual_expr(b, caller),
+        TExpr::Ternary(c, a, b) => contextual_expr(c, caller)
+            && contextual_expr(a, caller) && contextual_expr(b, caller),
+        TExpr::Call(callee, args) => (*callee as usize) < caller
+            && args.iter().all(|a| contextual_expr(a, caller)),
+        _ => false,
+    }
+}
+
+fn contextual_stmts(body: &[crate::check::TStmt], caller: usize) -> bool {
+    use crate::check::TStmt;
+    body.iter().all(|stmt| match stmt {
+        TStmt::Set(_, e) | TStmt::Expr(e) | TStmt::Return(Some(e)) =>
+            contextual_expr(e, caller),
+        TStmt::If(arms, other) => arms.iter().all(|(c, b)|
+            contextual_expr(c, caller) && contextual_stmts(b, caller))
+            && other.as_ref().map_or(true, |b| contextual_stmts(b, caller)),
+        TStmt::Block(b) => contextual_stmts(b, caller),
+        TStmt::Unreachable => true,
+        _ => false,
+    })
+}
+
 // Close the profile at checked IR, not merely at the token rewrite. No
 // other source-lowering profile may intercept these contextual programs.
 pub(crate) fn checked_program(tokens: Vec<Token>) -> Result<crate::check::TProgram, Diagnostic> {
@@ -326,13 +374,13 @@ pub(crate) fn checked_program(tokens: Vec<Token>) -> Result<crate::check::TProgr
     }
     let ast = crate::parser::Parser::new(tokens).parse_program()?;
     let typed = crate::check::check(&ast)?;
-    use crate::ast::Type;
-    let scalar = |t: &Type| matches!(t, Type::Int | Type::Bool);
     if typed.heap || typed.strings || typed.guest_eh || !typed.data.is_empty()
         || !typed.imports.is_empty() || !typed.actors.is_empty()
         || !typed.generators.is_empty() || !typed.globals.is_empty()
-        
-        || typed.funcs.iter().any(|f| !scalar(&f.ret) || f.params.iter().chain(f.locals.iter()).any(|t| !scalar(t)))
+        || typed.funcs.iter().enumerate().any(|(i, f)|
+            !contextual_scalar(&f.ret)
+            || f.params.iter().chain(f.locals.iter()).any(|t| !contextual_scalar(t))
+            || !contextual_stmts(&f.body, i))
     {
         return Err(Diagnostic::new(pos,"E_CONTEXT_PROFILE","contextual scalar IR must be resource-free, synchronous and scalar"));
     }
@@ -482,6 +530,73 @@ mod tests {
             assert!(lower(crate::lexer::lex(&source).unwrap()).is_err(), "{source}");
         }
     }
+    #[test]
+    fn exhaustive_four_node_call_rank_refines_independent_reachability() {
+        use crate::ast::Type;
+        use crate::check::{TE, TExpr};
+        const N: usize = 4;
+        let mut admitted = 0;
+        let mut dags = 0;
+        for mask in 0u32..(1u32 << (N * N)) {
+            let mut reach = [0u32; N];
+            let mut accepted = true;
+            for i in 0..N {
+                reach[i] = (mask >> (i * N)) & ((1 << N) - 1);
+                for j in 0..N {
+                    if reach[i] & (1 << j) != 0 {
+                        let edge = TE { e: TExpr::Call(j as u32, vec![]), ty: Type::Int };
+                        accepted &= contextual_expr(&edge, i);
+                    }
+                }
+            }
+            // Independent transitive-closure oracle (no rank comparison).
+            for k in 0..N {
+                for i in 0..N {
+                    if reach[i] & (1 << k) != 0 {
+                        let next = reach[k];
+                        reach[i] |= next;
+                    }
+                }
+            }
+            let cyclic = (0..N).any(|i| reach[i] & (1 << i) != 0);
+            // Complete pointwise oracle for this fixed declaration order:
+            // no vertex can reach itself or any later-declared vertex.
+            // Counting admitted graphs alone would miss swapped decisions.
+            let ranked = (0..N).all(|i| (i..N).all(|j| reach[i] & (1 << j) == 0));
+            assert_eq!(accepted, ranked, "rank admission mismatch {mask:#x}");
+            if !cyclic { dags += 1; }
+            if accepted {
+                admitted += 1;
+                assert!(!cyclic, "admitted cyclic call graph {mask:#x}");
+            }
+        }
+        assert_eq!(admitted, 64);
+        assert_eq!(dags, 543);
+    }
+
+    #[test]
+    fn checked_ir_profile_rejects_non_common_operations_and_non_decreasing_calls() {
+        use crate::ast::{BinOp, Type};
+        use crate::check::{TE, TExpr, TStmt};
+        let integer = || TE { e: TExpr::I64(1), ty: Type::Int };
+        let call = |i| TE { e: TExpr::Call(i, vec![integer()]), ty: Type::Int };
+        assert!(contextual_expr(&call(0), 1));
+        assert!(!contextual_expr(&call(0), 0));
+        assert!(!contextual_expr(&call(2), 1));
+        let task = TE { e: TExpr::InlineTask {
+            body: vec![], value: Some(Box::new(integer()))
+        }, ty: Type::Int };
+        let nested = TE { e: TExpr::Bin(BinOp::Add,
+            Box::new(integer()), Box::new(task)), ty: Type::Int };
+        assert!(!contextual_expr(&nested, 2));
+        let div = TE { e: TExpr::Bin(BinOp::Div,
+            Box::new(integer()), Box::new(integer())), ty: Type::Int };
+        assert!(!contextual_expr(&div, 2));
+        let invalid_loop = TStmt::Loop { cond: None, body: vec![TStmt::Break], update: vec![] };
+        assert!(!contextual_stmts(&[TStmt::Block(vec![invalid_loop])], 2));
+        assert!(contextual_stmts(&[TStmt::Return(Some(call(0)))], 1));
+    }
+
     #[test] fn reject_resourceful_and_recursive_contextual_ir() {
         for source in [
             program("return main();"),
