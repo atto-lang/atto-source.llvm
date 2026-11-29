@@ -29,6 +29,17 @@ target_link_libraries(oreslang-llvmc PRIVATE ${ORE_LLVM_LIBS})
 
 include(CTest)
 if(BUILD_TESTING)
+    # CPU-only MoE planning parity proof. NOT an Oreslang guest or GPU kernel.
+    add_executable(oreslang-native-neural-moe-plan-test
+        tests/neural_moe_routing_plan_test.cpp)
+    target_include_directories(oreslang-native-neural-moe-plan-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-neural-moe-plan-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME native_neural_moe_host_plan_parity
+        COMMAND oreslang-native-neural-moe-plan-test)
+    set_tests_properties(native_neural_moe_host_plan_parity PROPERTIES TIMEOUT 20)
+
     # HOST-ONLY closed Result<void,ArrayError> nominal/tag and exhaustive
     # pattern proof. This is not guest source Result/match lowering.
     add_executable(oreslang-native-array-result-contract-test
@@ -701,6 +712,26 @@ if(BUILD_TESTING)
     oreslang_contract_test(native_owned_local_shared_borrow owned-local-shared-borrow.ores --ir "llvm.lifetime.end")
     oreslang_contract_test(native_owned_local_mutable_borrow owned-local-mutable-borrow.ores --ir "llvm.lifetime.end")
     oreslang_contract_test(reject_actor unsupported-actor.ores --diagnostic "actor requires at least one scalar field")
+    # New unary/stream/network actor declarations may not be silently lowered
+    # to the old fixed-int on_message native actor subset.
+    oreslang_contract_test(native_actor_middleware_next_val_fails_closed source-actor-middleware-next-val-unsupported.ores
+        --diagnostic "native @ActorMiddleware requires typed actor-turn middleware")
+    oreslang_contract_test(native_actor_middleware_fails_closed source-actor-middleware-unsupported.ores
+        --diagnostic "native @ActorMiddleware requires typed actor-turn middleware")
+    oreslang_contract_test(native_supervisor_middleware_fails_closed source-supervisor-middleware-unsupported.ores
+        --diagnostic "native @SupervisorMiddleware requires trusted supervisor")
+    oreslang_contract_test(native_unary_role_fails_closed source-unary-role-unsupported.ores
+        --diagnostic "requires typed unary/stream source dispatch")
+    oreslang_contract_test(native_stream_role_fails_closed source-stream-role-unsupported.ores
+        --diagnostic "requires typed unary/stream source dispatch")
+    oreslang_contract_test(native_http_actor_fails_closed source-http-actor-unsupported.ores
+        --diagnostic "requires typed unary/stream source dispatch")
+    oreslang_contract_test(native_tcp_actor_fails_closed source-tcp-actor-unsupported.ores
+        --diagnostic "requires typed unary/stream source dispatch")
+    oreslang_contract_test(native_websocket_actor_fails_closed source-websocket-actor-unsupported.ores
+        --diagnostic "requires typed unary/stream source dispatch")
+    oreslang_contract_test(native_unary_http_actor_fails_closed source-unary-http-actor-unsupported.ores
+        --diagnostic "requires typed unary/stream source dispatch")
     # Optional instance method marker: fnc, method, and no marker all lower
     # to the same native supported on_message(int) handler.
     oreslang_contract_test(native_actor_explicit_method source-actor-method-keyword.ores
