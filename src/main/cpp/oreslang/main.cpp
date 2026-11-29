@@ -1,4 +1,5 @@
 #include "oreslang/backend/LlvmCodegen.hpp"
+#include "oreslang/frontend/AttoIndexDeclarationsV1.hpp"
 #include "oreslang/backend/CountedReadyGuest.hpp"
 #include "oreslang/backend/DurableCounterV1Guest.hpp"
 #include "oreslang/backend/DurableScalarV1Guest.hpp"
@@ -543,6 +544,36 @@ static void require_actor_region_v1_aot_graph(const oreslang::Program& program) 
 }
 
 int main(int argc, char** argv) {
+    // Dedicated opt-in host-side projection. No ordinary compilation path,
+    // output artifact, CLI capability, or runtime is changed by this mode.
+    if (argc > 1 && std::string_view(argv[1]) == "--index-facts-v1") {
+        if (argc != 4 || argv[2][0] == '-' ||
+                !oreslang::index_facts_v1::logical_unit(argv[3])) {
+            std::cerr << "usage: oreslang-llvmc --index-facts-v1 SOURCE LOGICAL.atto\n";
+            return 2;
+        }
+        try {
+            constexpr std::size_t limit = 8u * 1024u * 1024u;
+            const auto expected = capture_source_identity(argv[2], limit, "index source too large");
+            const auto source = read_regular_source(argv[2], limit, "index source too large",
+                                                    nullptr, &expected);
+            require_valid_source_utf8(source);
+            if (source.find("// ores:") != std::string::npos)
+                throw std::runtime_error("index pilot rejects target capability directives");
+            const auto program = oreslang::parse_program(source);
+            // Construct privately; unsupported declarations cannot publish
+            // even a header. Verify the ordinary native IR before release.
+            const auto facts = oreslang::index_facts_v1::declarations(program, source, argv[3]);
+            (void)oreslang::emit_verified_llvm_ir(program);
+            std::cout.exceptions(std::ios::badbit | std::ios::failbit);
+            std::cout << facts;
+            std::cout.flush();
+            return 0;
+        } catch (const std::exception&) {
+            std::cerr << "LLVM index pilot: source rejected or unsupported profile\n";
+            return 1;
+        }
+    }
 #ifdef ATTO_TEST_INTERFACE_CONSUMER
     // Test-only fixed metadata. Production builds have no such CLI mode.
     if ((argc==3 && std::string_view(argv[1])=="--selftest-interface-consumer") ||

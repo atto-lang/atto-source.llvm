@@ -3068,6 +3068,11 @@ if(BUILD_TESTING)
         set_tests_properties(native_sealed_aot_link_closure_sourcefree
             PROPERTIES TIMEOUT 45)
     endif()
+    add_test(NAME native_index_declarations_v1_partial
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/index_declarations_v1.py"
+            "$<TARGET_FILE:oreslang-llvmc>")
+    set_tests_properties(native_index_declarations_v1_partial PROPERTIES TIMEOUT 90)
     # Positive compiler-only contracts must assemble the emitted IR, not just
     # accept an expected substring after the textual ModuleID header.
     if(ORE_CLANG)
