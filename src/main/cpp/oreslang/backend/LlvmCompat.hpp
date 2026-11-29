@@ -55,13 +55,13 @@ inline llvm::Function* native_intrinsic(llvm::Module& module,
 #endif
 }
 
-// LLVM 23 removed CreateGlobalStringPtr. With opaque pointers, the
-// address of the global array is also the address of its first byte.
-// Keep the legacy helper for typed-pointer LLVM releases.
+// CreateGlobalStringPtr is deprecated from LLVM 21 (-Werror) and removed in
+// 23. With opaque pointers (LLVM 17+) the address of the global array is the
+// address of its first byte, so CreateGlobalString is equivalent there.
 inline llvm::Constant* native_global_string_ptr(llvm::IRBuilder<>& builder,
                                                llvm::StringRef bytes,
                                                llvm::Twine name) {
-#if LLVM_VERSION_MAJOR >= 23
+#if LLVM_VERSION_MAJOR >= 17
     return builder.CreateGlobalString(bytes, name);
 #else
     return builder.CreateGlobalStringPtr(bytes, name);
