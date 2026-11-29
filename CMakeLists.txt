@@ -9948,6 +9948,16 @@ if(BUILD_TESTING)
         COMMAND atto-native-select-continuation-allocation-test)
     set_tests_properties(native_select_continuation_ordinary_allocations_host PROPERTIES
         TIMEOUT 60 LABELS "host-only;continuation;allocation")
+
+    add_executable(atto-native-select-continuation-admission-test
+        tests/native_select_continuation_admission_test.cpp)
+    target_include_directories(atto-native-select-continuation-admission-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-native-select-continuation-admission-test PRIVATE cxx_std_20)
+    target_compile_options(atto-native-select-continuation-admission-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    target_link_libraries(atto-native-select-continuation-admission-test PRIVATE Threads::Threads)
+    add_test(NAME atto-native-select-continuation-admission-test COMMAND atto-native-select-continuation-admission-test)
+    set_tests_properties(atto-native-select-continuation-admission-test PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
 endif()
 
 # C ABI bridge over the fixed two-arm NativeSelectArbiter (host-only).
