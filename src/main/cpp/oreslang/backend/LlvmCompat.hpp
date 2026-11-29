@@ -55,6 +55,19 @@ inline llvm::Function* native_intrinsic(llvm::Module& module,
 #endif
 }
 
+// CreateGlobalStringPtr is deprecated from LLVM 21 (-Werror) and removed in
+// 23. With opaque pointers (LLVM 17+) the address of the global array is the
+// address of its first byte, so CreateGlobalString is equivalent there.
+inline llvm::Constant* native_global_string_ptr(llvm::IRBuilder<>& builder,
+                                               llvm::StringRef bytes,
+                                               llvm::Twine name) {
+#if LLVM_VERSION_MAJOR >= 17
+    return builder.CreateGlobalString(bytes, name);
+#else
+    return builder.CreateGlobalStringPtr(bytes, name);
+#endif
+}
+
 inline llvm::Function* native_trap(llvm::Module& module) {
     return native_intrinsic(module, llvm::Intrinsic::trap);
 }
