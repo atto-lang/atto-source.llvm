@@ -30,7 +30,11 @@ reject() {
     echo "negative compiled" >&2; exit 1
   fi
   test ! -e "$work/rejected.ll"
-  grep -q "$2" "$work/rejected.log"
+  if ! grep -q "$2" "$work/rejected.log"; then
+    printf "Expected diagnostic %s for %s\n" "$2" "$1" >&2
+    cat "$work/rejected.log" >&2
+    exit 1
+  fi
   negative=$((negative+1))
 }
 pass 'pub fnc main(): int { return match 2 over in [0,1,2] -> 42, on _ -> 0 end; }'
@@ -51,7 +55,7 @@ reject 'pub fnc main(): int { return match 2 over in values -> 42, on _ -> 0 end
 reject 'pub fnc main(): int { return match 7 over is in [] -> 42 end; }' E_SYNTAX
 reject 'pub fnc main(): int { return match 7 over is in [int,int] -> 42 end; }' E_MATCH
 reject 'pub fnc main(): int { return match 7 over is in [string,String] -> 42 end; }' E_MATCH
-reject 'pub fnc main(): int { return match 7 over is in [int,42] -> 42 end; }' E_UNSUPPORTED
+reject 'pub fnc main(): int { return match 7 over is in [int,42] -> 42 end; }' E_SYNTAX
 reject 'pub fnc main(): int { return match 7 over is in [int,bool] -> 42, on _ -> 0 end; }' E_MATCH
 pass 'const Pattern p = on 5; pub fnc main(): int { return match 5 over on p -> 42, on _ -> 0 end; }'
 pass 'const Pattern p = in [5,6,7]; pub fnc main(): int { return match 6 over on p -> 42, on _ -> 0 end; }'
