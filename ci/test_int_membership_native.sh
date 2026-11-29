@@ -135,3 +135,16 @@ for form in do braced; do
   test "$strict_status" = 42
   echo "SCALAR_SWITCH_NO_ALLOC_AOT form=$form undefined_symbols=0 return=$strict_status"
 done
+
+# Predicate priority is part of the no-alloc AOT profile too.
+printf '%s\n' 'fnc classify(int v): int { do switch v over case v >= 5: return 42; case 7, 8: return 0; default: return 0; end; } pub fnc main(): int { return classify(7); }' > "$work/strict-predicate.atto"
+"$compiler" "$work/strict-predicate.atto" -o "$work/strict-predicate.ll" --emit-llvm --freestanding-core --effect-check=no-alloc
+clang -x ir -O0 -c -o "$work/strict-predicate.o" "$work/strict-predicate.ll"
+test -z "$(nm -u "$work/strict-predicate.o")"
+clang -x ir -O2 -o "$work/strict-predicate" "$work/strict-predicate.ll"
+set +e
+timeout 15s "$work/strict-predicate"
+strict_status=$?
+set -e
+test "$strict_status" = 42
+echo "SCALAR_SWITCH_PREDICATE_NO_ALLOC_AOT undefined_symbols=0 return=$strict_status"
