@@ -23,6 +23,42 @@ fn scalar_type(t: Type) -> Result<&'static str, String> {
     }
 }
 
+// Recognize only the checked local == literal ? true : ... : false chain.
+// No call, mutation, guard or different local can be hidden in this rewrite.
+// Absolute residues are injective in an admitted signed span <= 127;
+// see atto-source.rs #869, scalar-switch-absolute-mask.smt2.
+fn bounded_literal_mask(mut expr: &TE) -> Option<(u32, i64, i64, [u64; 2])> {
+    let mut slot = None;
+    let mut count = 0usize;
+    let mut lo = i64::MAX;
+    let mut hi = i64::MIN;
+    let mut words = [0u64; 2];
+    loop {
+        if expr.ty != Type::Bool { return None; }
+        match &expr.e {
+            TExpr::Bool(false) => break,
+            TExpr::Ternary(cond, yes, no) => {
+                if count == 64 || cond.ty != Type::Bool || yes.ty != Type::Bool ||
+                    !matches!(&yes.e, TExpr::Bool(true)) { return None; }
+                let TExpr::Bin(BinOp::Eq, lhs, rhs) = &cond.e else { return None; };
+                if lhs.ty != Type::Int || rhs.ty != Type::Int { return None; }
+                let (TExpr::Local(id), TExpr::I64(value)) = (&lhs.e, &rhs.e) else { return None; };
+                if slot.is_some_and(|prior| prior != *id) { return None; }
+                slot = Some(*id);
+                count += 1;
+                lo = lo.min(*value);
+                hi = hi.max(*value);
+                let residue = (*value as u64 & 127) as usize;
+                words[residue >> 6] |= 1u64 << (residue & 63);
+                expr = no;
+            }
+            _ => return None,
+        }
+    }
+    if count < 8 || (hi as u64).wrapping_sub(lo as u64) >= 128 { return None; }
+    Some((slot?, lo, hi, words))
+}
+
 struct FunctionEmitter<'a> {
     program: &'a TProgram,
     func: &'a TFunc,
@@ -338,6 +374,34 @@ impl<'a> FunctionEmitter<'a> {
                 Ok(result)
             }
             TExpr::Ternary(cond, yes, no) => {
+                if let Some((slot, lo, hi, words)) = bounded_literal_mask(expr) {
+                    if self.slots.get(slot as usize) == Some(&Type::Int) {
+                        let x = self.expr(&TE { e: TExpr::Local(slot), ty: Type::Int })?;
+                        let lower = self.id("mask_lower");
+                        let upper = self.id("mask_upper");
+                        let range = self.id("mask_range");
+                        let select_bit = self.id("mask_select_bit");
+                        let select_low = self.id("mask_select_low");
+                        let word = self.id("mask_word");
+                        let shift = self.id("mask_shift");
+                        let shifted = self.id("mask_shifted");
+                        let bit = self.id("mask_bit");
+                        let hit = self.id("mask_hit");
+                        let result = self.id("mask_result");
+                        self.instr(format!("%{lower} = icmp sge i64 {x}, {lo}"));
+                        self.instr(format!("%{upper} = icmp sle i64 {x}, {hi}"));
+                        self.instr(format!("%{range} = and i1 %{lower}, %{upper}"));
+                        self.instr(format!("%{select_bit} = and i64 {x}, 64"));
+                        self.instr(format!("%{select_low} = icmp eq i64 %{select_bit}, 0"));
+                        self.instr(format!("%{word} = select i1 %{select_low}, i64 {}, i64 {}", words[0] as i64, words[1] as i64));
+                        self.instr(format!("%{shift} = and i64 {x}, 63"));
+                        self.instr(format!("%{shifted} = lshr i64 %{word}, %{shift}"));
+                        self.instr(format!("%{bit} = and i64 %{shifted}, 1"));
+                        self.instr(format!("%{hit} = icmp eq i64 %{bit}, 1"));
+                        self.instr(format!("%{result} = and i1 %{range}, %{hit}"));
+                        return Ok(format!("%{result}"));
+                    }
+                }
                 let cv = self.expr(cond)?;
                 let yes_label = self.id("tern_yes");
                 let no_label = self.id("tern_no");
@@ -423,6 +487,14 @@ impl<'a> FunctionEmitter<'a> {
                 self.terminated = true;
             }
             TStmt::Block(block) => self.block(block)?,
+            // Exhaustive checked match/switch has a defensive impossible
+            // fallback. Preserve it as a trap plus a terminator, not naked
+            // LLVM unreachable (which would make an unexpected edge UB).
+            TStmt::Unreachable => {
+                self.instr("call void @llvm.trap()");
+                self.instr("unreachable");
+                self.terminated = true;
+            }
             TStmt::If(arms, fallback) => {
                 let end_label = self.id("if_end");
                 for (test, body) in arms {

@@ -61,8 +61,34 @@ parked-until value is published under the wheel lock before parking (Java:
 `LockSupport` permit; native: condition variable on `CLOCK_MONOTONIC`, or the
 relative timed wait on Darwin). Expired actions run on the driver thread,
 outside the lock, at most 256 per wheel pass. They may only settle runtime
-state. A driver is one TIMERS source; integrating timer expiry directly into
-scheduler carriers' park path (`wait_until(next_deadline)`) is a v2 step.
+state. A driver is one TIMERS source. On the native backend, the scheduler also
+runs timers directly (below).
+
+## Native scheduler TIMERS phase (atto-source.llvm)
+
+`NativeActorScheduler` owns a wheel (`configure_timers`, bootstrap-only) and
+runs expiry on its own carriers. There is no timer thread.
+
+- **Arming.** `arm_wake_timer(ticket, delay)` attaches a deadline to a
+  TRANSFERRED wake ticket, typically a self-resume (target == producer) such as
+  sleep or timeout. On expiry the wake is published READY on the producer's
+  actor lane, through the same path as `publish_wake`.
+- **Polling.** While timers are pending, every dispatch iteration polls due
+  deadlines before picking work, so expiry isn't starved when all carriers are
+  busy. At most one idle carrier (the keeper) parks on a `CLOCK_MONOTONIC`
+  condition variable until the next deadline; the others park untimed. An
+  earlier arm signals the keeper. New work goes to an untimed idle carrier
+  first, or to the keeper if it's the only idle one.
+- **Cancel vs expiry.** `cancel_wake_timer` and expiry race under the scheduler
+  lock. A winning cancel publishes the wake CANCELLED instead, so the
+  continuation sees exactly one outcome.
+- **Explicit publish.** An explicit `publish_wake` or `abort_transferred_wake`
+  disarms the timer.
+- **STOP and retire.** Both release timer-owned wake loans immediately, without
+  a guest callback, so a long deadline never delays terminal state.
+- **Linkage.** The scheduler compiles a private static copy of the wheel
+  (`NativeTimerWheelImpl.inc`), so the existing build lines and AOT linking that
+  compile the scheduler need no extra source file.
 
 ## Conformance vector
 
@@ -82,6 +108,12 @@ A backend whose wheel diverges in firing time, order, bounded draining or
 cancellation produces a different checksum.
 
 ## Initial revision verification (2026-11-28; historical)
+
+- Native scheduler: CTest `native_actor_scheduler_timers_phase` passes on macOS
+  arm64 (plain, ASan+UBSan, TSan) and Linux aarch64 (10× plain, 10× ASan+UBSan,
+  5× TSan). Across 512 concurrent timers the worst lateness was 0.2–1 ms, never
+  early. All 62 existing CTest cases built on `NativeActorScheduler.c` (macOS)
+  still pass.
 
 - Java: `OresTimerWheelTest` 12/12 (includes 200k-op differential vs a sorted
   model, 1M timers, steady-state zero-allocation check); `OresTimersTest` 35/35

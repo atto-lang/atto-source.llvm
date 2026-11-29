@@ -135,7 +135,7 @@ if grep -Eq 'declare .*@(oreslang_source_actor_|ores_actor_)' "$work/program.ll"
     "$rt/ActorOwnedI64Heap.c" "$rt/NativeActorScheduler.c" "$rt/NativeOresVM.c"
     "$rt/NativeActorFuture.c" "$rt/SourceActorBootstrap.c"
     "$rt/NativeExecutionContextStore.c" "$rt/NativeContinuationStore.c"
-    "$rt/NativeAwaitTraceBridge.c" "$rt/NativeLogicalTrace.c")
+    "${rt}/NativeAwaitTraceBridge.c" "$rt/NativeLogicalTrace.c" "$rt/NativeActorLogicalFramesV1.c")
 fi
 # Native source Task<int> has a runtime ABI even when there is no actor import.
 # Link it on the normal AOT path, not only the bespoke source Task test.
