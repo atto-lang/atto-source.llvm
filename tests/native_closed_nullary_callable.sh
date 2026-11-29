@@ -9,7 +9,7 @@ ulimit -c 0 || true
 ok=0
 reject=0
 positive() {
-    local id=$1 expression=$2 level status
+    local id=$1 expression=$2 expected=${3:-42} level status
     printf 'pub fnc main(): int { return %s; }\n' "$expression" > "$work/$id.atto"
     "$compiler" "$work/$id.atto" > "$work/$id.ll" 2> "$work/$id.err"
     test -s "$work/$id.ll"
@@ -24,7 +24,7 @@ positive() {
         "$clang" "-O$level" -x ir "$work/$id.ll" -o "$work/$id-$level"
         status=0
         "$work/$id-$level" > "$work/stdout" 2> "$work/stderr" || status=$?
-        test "$status" -eq 42
+        test "$status" -eq "$expected"
         test ! -s "$work/stdout"
         test ! -s "$work/stderr"
         ok=$((ok+1))
@@ -53,6 +53,15 @@ positive legacy '(-> int { return 42; })()'
 positive grouped-block '(-> (int) { return 42; })()'
 positive pipes-block '(|| { return 42; })()'
 positive sibling '(-> 20)() + (-> 22)()'
+# Different exit values and noncommutative operations prevent a constant-42
+# implementation from satisfying the entire suite.
+positive zero '(-> 42 - 42)()' 0
+positive seventeen '(-> 20 - 3)()' 17
+positive twenty_nine '(-> 3 + 2 * 13)()' 29
+positive grouped_precedence '(-> (3 + 2) * 13)()' 65
+positive signed_negation '(-> -(-19))()' 19
+positive nested_subtraction '(-> 100 - (70 - 1))()' 31
+positive maximum_subtraction '(-> 9223372036854775807 - 9223372036854775796)()' 11
 negative capture 'pub fnc main(): int { val x = 42; return (-> x)(); }'
 negative arity 'pub fnc main(): int { return (-> 42)(1); }'
 negative stored 'pub fnc main(): int { return (-> 42); }'
@@ -62,6 +71,6 @@ negative spaced-fat 'pub fnc main(): int { return (|| = > int -> 42)(); }'
 negative quoted-type 'pub fnc main(): int { return (|| : "int" -> 42)(); }'
 negative quoted-return 'pub fnc main(): int { return (-> { "return" 42; })(); }'
 negative newline $'pub fnc main(): int { return (-> (int)\n42)(); }'
-test "$ok" -eq 26
+test "$ok" -eq 40
 test "$reject" -eq 9
 echo "NATIVE_CLOSED_NULLARY_CALLABLE guest_runs=$ok rejections=$reject"
