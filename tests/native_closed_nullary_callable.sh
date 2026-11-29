@@ -3,6 +3,9 @@
 set -euo pipefail
 compiler=$1
 clang=$2
+validator="$(dirname -- "$0")/closed_scalar_llvm_translation_validator.mjs"
+command -v node >/dev/null
+node "$validator"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 ulimit -c 0 || true
@@ -19,6 +22,21 @@ positive() {
     if [[ $id != control ]]; then grep -F 'atto_closed_nullary' "$work/$id.ll"; fi
     if grep -E '@(malloc|calloc|realloc|aligned_alloc|GC_malloc|llvm\.gcroot)\b' "$work/$id.ll"; then
         echo "unexpected allocator/GC IR: $id" >&2; exit 1
+    fi
+    # The strict candidate validates seven shared closed scalar helpers
+    # before Clang optimization, in addition to native execution.
+    local ast=''
+    case "$id" in
+        zero) ast='["sub",["lit","42"],["lit","42"]]' ;;
+        seventeen) ast='["sub",["lit","20"],["lit","3"]]' ;;
+        twenty_nine) ast='["add",["lit","3"],["mul",["lit","2"],["lit","13"]]]' ;;
+        grouped_precedence) ast='["mul",["add",["lit","3"],["lit","2"]],["lit","13"]]' ;;
+        signed_negation) ast='["neg",["neg",["lit","19"]]]' ;;
+        nested_subtraction) ast='["sub",["lit","100"],["sub",["lit","70"],["lit","1"]]]' ;;
+        maximum_subtraction) ast='["sub",["lit","9223372036854775807"],["lit","9223372036854775796"]]' ;;
+    esac
+    if [[ -n "$ast" ]]; then
+        node "$validator" "$work/$id.ll" '$atto_closed_nullary$0' "$ast"
     fi
     for level in 0 2; do
         "$clang" "-O$level" -x ir "$work/$id.ll" -o "$work/$id-$level"
