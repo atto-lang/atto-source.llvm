@@ -5192,6 +5192,21 @@ if(BUILD_TESTING)
         COMMAND oreslang-native-actor-scheduler-timer-test)
     set_tests_properties(native_actor_scheduler_timers_phase PROPERTIES TIMEOUT 60)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        add_executable(oreslang-native-timer-wheel-noalloc-test
+            tests/native_timer_wheel_noalloc_test.c
+            src/main/cpp/oreslang/runtime/NativeTimerWheel.c)
+        set_target_properties(oreslang-native-timer-wheel-noalloc-test PROPERTIES
+            C_STANDARD 11 C_STANDARD_REQUIRED ON)
+        target_include_directories(oreslang-native-timer-wheel-noalloc-test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+        target_compile_options(oreslang-native-timer-wheel-noalloc-test PRIVATE
+            -Wall -Wextra -Wpedantic -Werror -fno-builtin)
+        foreach(sym malloc calloc realloc aligned_alloc free)
+            target_link_options(oreslang-native-timer-wheel-noalloc-test PRIVATE "-Wl,--wrap=${sym}")
+        endforeach()
+        add_test(NAME native_timer_wheel_noalloc_after_init
+            COMMAND oreslang-native-timer-wheel-noalloc-test)
+        set_tests_properties(native_timer_wheel_noalloc_after_init PROPERTIES TIMEOUT 20)
         add_executable(oreslang-native-timer-driver-init-fault-test
             tests/native_timer_driver_init_fault_test.c
             src/main/cpp/oreslang/runtime/NativeTimerWheel.c
