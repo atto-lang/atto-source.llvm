@@ -48,29 +48,119 @@ fn member_expr(e: &Expr, params: &Slots, fields: &Slots) -> R<Expr> {
     Ok(Expr { kind, pos })
 }
 
+// Scratch slots are compiler-private scalars, never published as a value
+// before the parser's definite-initialization proof and this independent
+// lowering check agree. Every branch runs normally; no initializer is
+// duplicated or speculatively evaluated.
+fn constructor_block(
+    body: &[Stmt], params: &Slots, slots: &Slots, initialized: &mut Slots,
+    out: &mut Vec<Stmt>, pos: Pos,
+) -> R<()> {
+    for stmt in body {
+        match stmt {
+            Stmt::FieldAssign { target, field, value, pos: at }
+                if matches!(&target.kind, ExprKind::SelfRef) => {
+                let slot = slots.get(field).ok_or_else(|| denied(*at, "unknown constructor field"))?;
+                if initialized.contains_key(field) {
+                    return Err(denied(*at, "duplicate constructor initialization"));
+                }
+                let value = member_expr(value, params, initialized)?;
+                out.push(Stmt::Assign { name: slot.clone(), value, pos: *at });
+                initialized.insert(field.clone(), slot.clone());
+            }
+            Stmt::If { arms, otherwise, pos: at } => {
+                let mut lowered = Vec::new();
+                let mut joined = None;
+                for (condition, branch) in arms {
+                    let condition = member_expr(condition, params, initialized)?;
+                    let mut state = initialized.clone();
+                    let mut statements = Vec::new();
+                    constructor_block(branch, params, slots, &mut state, &mut statements, *at)?;
+                    if joined.as_ref().is_some_and(|prior| prior != &state) {
+                        return Err(denied(*at, "constructor branch states differ"));
+                    }
+                    joined = Some(state);
+                    lowered.push((condition, statements));
+                }
+                let mut state = initialized.clone();
+                let other = if let Some(branch) = otherwise {
+                    let mut statements = Vec::new();
+                    constructor_block(branch, params, slots, &mut state, &mut statements, *at)?;
+                    Some(statements)
+                } else { None };
+                if joined.as_ref().is_some_and(|prior| prior != &state) {
+                    return Err(denied(*at, "constructor fallthrough states differ"));
+                }
+                *initialized = state;
+                out.push(Stmt::If { arms: lowered, otherwise: other, pos: *at });
+            }
+            _ => return Err(denied(pos, "unsupported constructor control flow")),
+        }
+    }
+    Ok(())
+}
+
 struct MethodEntry {
     function: String,
     arity: usize,
+    parameter_types: Vec<Type>,
+    result: Type,
 }
 struct LocalValue {
     fields: Vec<String>,
 }
 struct MainLower<'a> {
     decl: &'a StructWithTarget,
-    methods: &'a BTreeMap<(String, usize), MethodEntry>,
+    methods: &'a BTreeMap<(String, usize), Vec<MethodEntry>>,
+    type_names: &'a [(String, Pos)],
     names: BTreeSet<String>,
-    scalars: BTreeSet<String>,
+    scalars: BTreeMap<String, Type>,
     values: BTreeMap<String, LocalValue>,
     next: usize,
 }
 
 impl MainLower<'_> {
+    // Resolve overloads by exact static scalar types; this is not a
+    // coercion or evaluation pass. The ordinary typed compiler still
+    // independently validates every emitted expression and argument.
+    fn scalar_type(&self, e: &Expr) -> R<Type> {
+        let invalid = || Diagnostic::new(e.pos, "E_TYPE", "expected a well-typed scalar argument");
+        match &e.kind {
+            ExprKind::Int(_) => Ok(Type::Int),
+            ExprKind::Bool(_) => Ok(Type::Bool),
+            ExprKind::Var(n) => self.scalars.get(n).copied().ok_or_else(invalid),
+            ExprKind::Unary(op, a) => match (op, self.scalar_type(a)?) {
+                (UnOp::Neg | UnOp::Plus, Type::Int) => Ok(Type::Int),
+                (UnOp::Not, Type::Bool) => Ok(Type::Bool),
+                _ => Err(invalid()),
+            },
+            ExprKind::Binary(op, a, b) => {
+                let (a, b) = (self.scalar_type(a)?, self.scalar_type(b)?);
+                match (op, a, b) {
+                    (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, Type::Int, Type::Int) => Ok(Type::Int),
+                    (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Type::Int, Type::Int) => Ok(Type::Bool),
+                    (BinOp::Eq | BinOp::Ne, Type::Int, Type::Int) |
+                    (BinOp::Eq | BinOp::Ne | BinOp::And | BinOp::Or, Type::Bool, Type::Bool) => Ok(Type::Bool),
+                    _ => Err(invalid()),
+                }
+            }
+            ExprKind::Ternary(cond, yes, no) => {
+                let (c, y, n) = (self.scalar_type(cond)?, self.scalar_type(yes)?, self.scalar_type(no)?);
+                if c == Type::Bool && y == n { Ok(y) } else { Err(invalid()) }
+            }
+            ExprKind::Call(name, _) => self.methods.values().flatten()
+                .find(|entry| &entry.function == name).map(|entry| entry.result)
+                .ok_or_else(invalid),
+            _ => Err(invalid()),
+        }
+    }
+
     fn expr(&self, e: &Expr) -> R<Expr> {
         let pos = e.pos;
         let kind = match &e.kind {
             ExprKind::Int(n) => ExprKind::Int(*n),
             ExprKind::Bool(b) => ExprKind::Bool(*b),
-            ExprKind::Var(n) if self.scalars.contains(n) => ExprKind::Var(n.clone()),
+            ExprKind::Var(n) if self.scalars.contains_key(n) => ExprKind::Var(n.clone()),
             ExprKind::Unary(op, a) => ExprKind::Unary(*op, Box::new(self.expr(a)?)),
             ExprKind::Binary(op, a, b) => ExprKind::Binary(*op, Box::new(self.expr(a)?),
                 Box::new(self.expr(b)?)),
@@ -82,13 +172,18 @@ impl MainLower<'_> {
                 };
                 let value = self.values.get(owner).ok_or_else(||
                     denied(pos, "method receiver is not a local value of the declared nominal struct"))?;
-                let method = self.methods.get(&(name.clone(), args.len())).ok_or_else(||
-                    Diagnostic::new(pos, "E_ARITY", "no matching attached struct method"))?;
-                if value.fields.len() + args.len() != method.arity {
-                    return Err(denied(pos, "invalid flattened method arity"));
+                let methods = self.methods.get(&(name.clone(), args.len())).ok_or_else(||
+                    Diagnostic::new(pos, "E_ARITY", "no matching attached struct method arity"))?;
+                let lowered = args.iter().map(|arg| self.expr(arg)).collect::<R<Vec<_>>>()?;
+                let types = lowered.iter().map(|arg| self.scalar_type(arg)).collect::<R<Vec<_>>>()?;
+                let mut candidates = methods.iter().filter(|m| m.parameter_types == types);
+                let method = candidates.next().ok_or_else(||
+                    Diagnostic::new(pos, "E_TYPE", "no matching attached struct method parameter types"))?;
+                if candidates.next().is_some() || value.fields.len() + args.len() != method.arity {
+                    return Err(denied(pos, "ambiguous or invalid flattened method signature"));
                 }
                 let mut actual: Vec<_> = value.fields.iter().map(|s| variable(s, pos)).collect();
-                for arg in args { actual.push(self.expr(arg)?); }
+                actual.extend(lowered);
                 ExprKind::Call(method.function.clone(), actual)
             }
             _ => return Err(denied(pos, "scalar struct profile does not admit this expression or value escape")),
@@ -97,13 +192,17 @@ impl MainLower<'_> {
     }
 
     fn construct(&mut self, name: &str, args: &[Expr], pos: Pos, out: &mut Vec<Stmt>) -> R<()> {
-        // This profile deliberately rejects same-arity overloads even when a
-        // future full nominal type resolver could distinguish their types.
-        let mut candidates = self.decl.constructors.iter().filter(|(_, c)| c.params.len() == args.len());
-        let (_, ctor) = candidates.next().ok_or_else(||
-            Diagnostic::new(pos, "E_ARITY", "no matching attached struct constructor"))?;
+        let lowered = args.iter().map(|arg| self.expr(arg)).collect::<R<Vec<_>>>()?;
+        let types = lowered.iter().map(|arg| self.scalar_type(arg)).collect::<R<Vec<_>>>()?;
+        let mut candidates = self.decl.constructors.iter().filter(|(_, c)|
+            c.params.iter().map(|p| p.ty).eq(types.iter().copied()));
+        let (_, ctor) = candidates.next().ok_or_else(|| {
+            let same_arity = self.decl.constructors.iter().any(|(_, c)| c.params.len() == args.len());
+            Diagnostic::new(pos, if same_arity { "E_TYPE" } else { "E_ARITY" },
+                "no matching attached struct constructor signature")
+        })?;
         if candidates.next().is_some() {
-            return Err(denied(pos, "same-arity constructor overload requires nominal overload resolution"));
+            return Err(denied(pos, "ambiguous attached struct constructor signature"));
         }
         if ctor.params.iter().any(|p| p.mutable) {
             return Err(denied(pos, "mutable constructor parameter outside scalar profile"));
@@ -115,10 +214,41 @@ impl MainLower<'_> {
         // Every argument is evaluated exactly once, in source order, before
         // any constructor field initializer. Ordinary typed checker checks
         // all conversions and the checked arithmetic/trap semantics.
-        for (i, (param, arg)) in ctor.params.iter().zip(args).enumerate() {
+        for (i, (param, arg)) in ctor.params.iter().zip(lowered).enumerate() {
             let local = internal("arg", id, i);
-            out.push(binding(local.clone(), param.ty, self.expr(arg)?, arg.pos));
+            let at = arg.pos;
+            out.push(binding(local.clone(), param.ty, arg, at));
             params.insert(param.name.clone(), local);
+        }
+        if ctor.body.iter().any(|stmt| matches!(stmt, Stmt::If { .. })) {
+            let mut slots = Slots::new();
+            for (i, (field, ty)) in self.decl.fields.iter().enumerate() {
+                let local = internal("scratch", id, i);
+                // Explicit private scratch initialization is required by
+                // the ordinary scalar checker. It is not a source struct
+                // default: the proof forbids reading it until assigned.
+                let kind = match ty {
+                    Type::Int => ExprKind::Int(Some(0)),
+                    Type::Bool => ExprKind::Bool(false),
+                    _ => return Err(denied(pos, "non-scalar constructor scratch")),
+                };
+                out.push(Stmt::Bind { kind: BindKind::Let, name: local.clone(),
+                    ty: Some(*ty), init: Expr { kind, pos }, pos });
+                slots.insert(field.clone(), local);
+            }
+            constructor_block(&ctor.body, &params, &slots, &mut initialized, out, pos)?;
+            if initialized.len() != self.decl.fields.len() {
+                return Err(denied(pos, "constructor fallthrough leaves a field uninitialized"));
+            }
+            let mut fields = Vec::new();
+            for (i, (field, ty)) in self.decl.fields.iter().enumerate() {
+                let scratch = initialized.get(field).ok_or_else(|| denied(pos, "missing constructor field"))?;
+                let local = internal("field", id, i);
+                out.push(binding(local.clone(), *ty, variable(scratch, pos), pos));
+                fields.push(local);
+            }
+            self.values.insert(name.to_owned(), LocalValue { fields });
+            return Ok(());
         }
         for stmt in &ctor.body {
             let Stmt::FieldAssign { target, field, value, pos: at } = stmt else {
@@ -140,6 +270,42 @@ impl MainLower<'_> {
         Ok(())
     }
 
+    fn validate_value_binding(&self, ty: Option<Type>, kind: BindKind, pos: Pos) -> R<()> {
+        if kind == BindKind::Const {
+            return Err(denied(pos, "runtime struct value is not a compile-time const"));
+        }
+        if let Some(t) = ty {
+            let matches_owner = match t {
+                Type::Named(index) => self.type_names.get(index as usize)
+                    .is_some_and(|(name, _)| name == &self.decl.name),
+                _ => false,
+            };
+            if !matches_owner {
+                return Err(Diagnostic::new(pos, "E_TYPE", "struct binding annotation must name its exact nominal owner"));
+            }
+        }
+        Ok(())
+    }
+
+    // Flat scalar values are copied into distinct immutable locals, never
+    // aliased or passed through the identity-bearing class copy machinery.
+    fn copy_value(&mut self, name: &str, source: &str, pos: Pos, out: &mut Vec<Stmt>) -> R<()> {
+        let value = self.values.get(source).ok_or_else(|| denied(pos, "copy requires a local scalar struct"))?;
+        if value.fields.len() != self.decl.fields.len() {
+            return Err(denied(pos, "invalid struct field plan"));
+        }
+        let id = self.next;
+        self.next += 1;
+        let mut fields = Vec::with_capacity(value.fields.len());
+        for (i, (old, (_, ty))) in value.fields.iter().zip(&self.decl.fields).enumerate() {
+            let local = internal("copy", id, i);
+            out.push(binding(local.clone(), *ty, variable(old, pos), pos));
+            fields.push(local);
+        }
+        self.values.insert(name.to_owned(), LocalValue { fields });
+        Ok(())
+    }
+
     fn body(&mut self, body: &[Stmt]) -> R<Vec<Stmt>> {
         let mut out = Vec::new();
         for stmt in body {
@@ -150,19 +316,34 @@ impl MainLower<'_> {
                     }
                     if let ExprKind::Call(owner, args) = &init.kind {
                         if owner == &self.decl.name {
-                            if ty.is_some() || *kind == BindKind::Const {
-                                return Err(denied(*pos, "struct construction requires inferred let/val in this profile"));
-                            }
+                            self.validate_value_binding(*ty, *kind, *pos)?;
                             self.construct(name, args, *pos, &mut out)?;
                             continue;
                         }
+                    }
+                    let copy_source = match &init.kind {
+                        ExprKind::Var(source) if self.values.contains_key(source) => Some(source.as_str()),
+                        ExprKind::Call(marker, args) if marker == "$struct_copy_operand" => match args.as_slice() {
+                            [Expr { kind: ExprKind::Var(source), .. }] if self.values.contains_key(source) => Some(source.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(source) = copy_source {
+                        self.validate_value_binding(*ty, *kind, *pos)?;
+                        self.copy_value(name, source, *pos, &mut out)?;
+                        continue;
                     }
                     if ty.is_some_and(|t| !matches!(t, Type::Int | Type::Bool)) {
                         return Err(denied(*pos, "non-scalar local type"));
                     }
                     let init = self.expr(init)?;
+                    let inferred = self.scalar_type(&init)?;
+                    if ty.is_some_and(|t| t != inferred) {
+                        return Err(Diagnostic::new(*pos, "E_TYPE", "scalar binding annotation mismatch"));
+                    }
                     out.push(Stmt::Bind { kind: *kind, name: name.clone(), ty: *ty, init, pos: *pos });
-                    self.scalars.insert(name.clone());
+                    self.scalars.insert(name.clone(), inferred);
                 }
                 Stmt::Expr(Expr { kind: ExprKind::Call(name, args), pos })
                     if name == "stdio.println" && args.len() == 1 && !self.names.contains("stdio") => {
@@ -183,7 +364,7 @@ impl MainLower<'_> {
 pub(crate) fn lower(tokens: Vec<Token>) -> R<Program> {
     let mut parser = Parser::new(tokens);
     let decl = parser.parse_struct_with_target()?;
-    let mut program = parser.parse_program()?;
+    let mut program = parser.parse_struct_value_program()?;
     if !program.classes.is_empty() || !program.enums.is_empty() || !program.actors.is_empty()
         || program.actor_interface.is_some()
         || program.funcs.len() != 1 {
@@ -221,15 +402,18 @@ pub(crate) fn lower(tokens: Vec<Token>) -> R<Program> {
             flat.push(Param { name: local, ty: p.ty, mutable: false, pos: p.pos });
         }
         let function = internal("method", i, 0);
-        let entry = MethodEntry { function: function.clone(), arity: flat.len() };
-        if methods.insert((m.name.clone(), m.params.len()), entry).is_some() {
-            return Err(denied(m.pos, "same-arity method overload requires nominal overload resolution"));
+        let entry = MethodEntry { function: function.clone(), arity: flat.len(),
+            parameter_types: m.params.iter().map(|p| p.ty).collect(), result: m.ret };
+        let overloads = methods.entry((m.name.clone(), m.params.len())).or_insert_with(Vec::new);
+        if overloads.iter().any(|prior: &MethodEntry| prior.parameter_types == entry.parameter_types) {
+            return Err(denied(m.pos, "duplicate exact attached method parameter signature"));
         }
+        overloads.push(entry);
         lowered.push(Func { name: function, pos: m.pos, is_generator: false, params: flat, ret: m.ret,
             body: vec![Stmt::Return(Some(member_expr(e, &params, &fields)?), *ret_pos)] });
     }
-    let mut lower = MainLower { decl: &decl, methods: &methods, names: BTreeSet::new(),
-        scalars: BTreeSet::new(), values: BTreeMap::new(), next: 0 };
+    let mut lower = MainLower { decl: &decl, methods: &methods, type_names: &program.type_names, names: BTreeSet::new(),
+        scalars: BTreeMap::new(), values: BTreeMap::new(), next: 0 };
     program.funcs[0].body = lower.body(&program.funcs[0].body)?;
     program.funcs.extend(lowered);
     Ok(program)
