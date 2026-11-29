@@ -4660,7 +4660,7 @@ private:
             if (!parameter.class_name.empty()) class_receivers_.insert(parameter.name);
         const bool arrow_return_type = !prefix_result && !accept(":");
         if (prefix_result && (token_.text == ":" || token_.text == "->"))
-            fail("native duplicate callable return annotation");
+            fail("E_RETURN_ANNOTATION: native duplicate callable return annotation");
         if (arrow_return_type) require("->");
         if (!prefix_result) {
         value.returns_void = accept("void");
