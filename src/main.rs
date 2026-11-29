@@ -5,6 +5,7 @@ use std::io::{Read as IoRead, Write as IoWrite};
 use std::process::{Command, Stdio};
 
 mod target_native;
+mod owned_unwind;
 mod effect_check;
 mod native_readonly;
 
@@ -20,6 +21,42 @@ fn scalar_type(t: Type) -> Result<&'static str, String> {
         Type::ActorRef(_) => Ok("i32"),
         _ => Err(format!("E_UNSUPPORTED_NATIVE_TYPE: {}", t.name())),
     }
+}
+
+// Recognize only the checked local == literal ? true : ... : false chain.
+// No call, mutation, guard or different local can be hidden in this rewrite.
+// Absolute residues are injective in an admitted signed span <= 127;
+// see atto-source.rs #869, scalar-switch-absolute-mask.smt2.
+fn bounded_literal_mask(mut expr: &TE) -> Option<(u32, i64, i64, [u64; 2])> {
+    let mut slot = None;
+    let mut count = 0usize;
+    let mut lo = i64::MAX;
+    let mut hi = i64::MIN;
+    let mut words = [0u64; 2];
+    loop {
+        if expr.ty != Type::Bool { return None; }
+        match &expr.e {
+            TExpr::Bool(false) => break,
+            TExpr::Ternary(cond, yes, no) => {
+                if count == 64 || cond.ty != Type::Bool || yes.ty != Type::Bool ||
+                    !matches!(&yes.e, TExpr::Bool(true)) { return None; }
+                let TExpr::Bin(BinOp::Eq, lhs, rhs) = &cond.e else { return None; };
+                if lhs.ty != Type::Int || rhs.ty != Type::Int { return None; }
+                let (TExpr::Local(id), TExpr::I64(value)) = (&lhs.e, &rhs.e) else { return None; };
+                if slot.is_some_and(|prior| prior != *id) { return None; }
+                slot = Some(*id);
+                count += 1;
+                lo = lo.min(*value);
+                hi = hi.max(*value);
+                let residue = (*value as u64 & 127) as usize;
+                words[residue >> 6] |= 1u64 << (residue & 63);
+                expr = no;
+            }
+            _ => return None,
+        }
+    }
+    if count < 8 || (hi as u64).wrapping_sub(lo as u64) >= 128 { return None; }
+    Some((slot?, lo, hi, words))
 }
 
 struct FunctionEmitter<'a> {
@@ -337,6 +374,34 @@ impl<'a> FunctionEmitter<'a> {
                 Ok(result)
             }
             TExpr::Ternary(cond, yes, no) => {
+                if let Some((slot, lo, hi, words)) = bounded_literal_mask(expr) {
+                    if self.slots.get(slot as usize) == Some(&Type::Int) {
+                        let x = self.expr(&TE { e: TExpr::Local(slot), ty: Type::Int })?;
+                        let lower = self.id("mask_lower");
+                        let upper = self.id("mask_upper");
+                        let range = self.id("mask_range");
+                        let select_bit = self.id("mask_select_bit");
+                        let select_low = self.id("mask_select_low");
+                        let word = self.id("mask_word");
+                        let shift = self.id("mask_shift");
+                        let shifted = self.id("mask_shifted");
+                        let bit = self.id("mask_bit");
+                        let hit = self.id("mask_hit");
+                        let result = self.id("mask_result");
+                        self.instr(format!("%{lower} = icmp sge i64 {x}, {lo}"));
+                        self.instr(format!("%{upper} = icmp sle i64 {x}, {hi}"));
+                        self.instr(format!("%{range} = and i1 %{lower}, %{upper}"));
+                        self.instr(format!("%{select_bit} = and i64 {x}, 64"));
+                        self.instr(format!("%{select_low} = icmp eq i64 %{select_bit}, 0"));
+                        self.instr(format!("%{word} = select i1 %{select_low}, i64 {}, i64 {}", words[0] as i64, words[1] as i64));
+                        self.instr(format!("%{shift} = and i64 {x}, 63"));
+                        self.instr(format!("%{shifted} = lshr i64 %{word}, %{shift}"));
+                        self.instr(format!("%{bit} = and i64 %{shifted}, 1"));
+                        self.instr(format!("%{hit} = icmp eq i64 %{bit}, 1"));
+                        self.instr(format!("%{result} = and i1 %{range}, %{hit}"));
+                        return Ok(format!("%{result}"));
+                    }
+                }
                 let cv = self.expr(cond)?;
                 let yes_label = self.id("tern_yes");
                 let no_label = self.id("tern_no");
@@ -422,6 +487,14 @@ impl<'a> FunctionEmitter<'a> {
                 self.terminated = true;
             }
             TStmt::Block(block) => self.block(block)?,
+            // Exhaustive checked match/switch has a defensive impossible
+            // fallback. Preserve it as a trap plus a terminator, not naked
+            // LLVM unreachable (which would make an unexpected edge UB).
+            TStmt::Unreachable => {
+                self.instr("call void @llvm.trap()");
+                self.instr("unreachable");
+                self.terminated = true;
+            }
             TStmt::If(arms, fallback) => {
                 let end_label = self.id("if_end");
                 for (test, body) in arms {
@@ -996,6 +1069,18 @@ fn validate_native_artifact(path: &std::path::Path) -> Result<(), String> {
 
 fn cli() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Isolated library ABI: explicit IR only, never an executable main.
+    if let [src, flag, out, mode] = args.as_slice() {
+        if flag == "-o" && mode == "--owned-unwind-v1" {
+            if !src.ends_with(".atto") { return Err("E_SOURCE: input must have the .atto extension".into()); }
+            let content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
+            let ir = owned_unwind::compile(&content)?;
+            let (staged, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
+            file.write_all(ir.as_bytes()).map_err(|e|format!("E_OUTPUT: {e}"))?;
+            file.flush().map_err(|e|format!("E_OUTPUT: {e}"))?;
+            drop(file);return staged.publish();
+        }
+    }
     let (src, out, options) = match args.as_slice() {
         [src, flag, out, options @ ..] if flag == "-o" =>
             (src, out, options),
@@ -1354,6 +1439,35 @@ mod native_readonly_tests {
             SOURCE.replace("int padding = 99", "int padding = 98 + 1"),
         ] {
             assert!(compile_ir(&s).is_err(), "{s}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod native_mixed_scalar_ssa_tests {
+    use super::*;
+    const MIXED: &str = "// atto-ownership: borrow-default-v1\ndefine class Parcel as pub let int padding = 99; pub let int value = 20; end\nfnc sum(Parcel a, int n, Parcel b): int { val int left = a.value + n; val int right = b.value; return left + right; }\nfnc forward(Parcel p, int n): int { val int result = sum(p, n, p); return result; }\npub fnc main(): int { let p = new Parcel(); val int n = 2; return forward(p, n); }";
+
+    #[test]
+    fn readonly_mixed_parameters_and_locals_are_direct_ssa() {
+        let ir = compile_ir(MIXED).expect("mixed reference scalar profile");
+        assert!(ir.contains("define internal i64 @atto_ro_f0(ptr %arg0, i64 %arg1, ptr %arg2)"));
+        assert!(ir.contains("call i64 @atto_ro_f0(ptr %arg0, i64 %arg1, ptr %arg0)"));
+        assert_eq!(ir.matches("alloca ").count(), 1);
+        assert!(!ir.contains("alloca ptr") && !ir.contains("store ptr") && !ir.contains("load ptr"));
+        assert!(!ir.contains("noalias"));
+    }
+
+    #[test]
+    fn readonly_mixed_parameters_deny_rebinding_and_unproved_shapes() {
+        for bad in [
+            MIXED.replace("val int left", "let int left").replace("val int right", "left = 1; val int right"),
+            MIXED.replace("val int result = sum(p, n, p);", "let q = p; val int result = sum(q, n, p);"),
+            MIXED.replace("sum(p, n, p)", "sum(p, n, new Parcel())"),
+            MIXED.replace("Parcel a, int n", "Parcel a, int mut n"),
+            MIXED.replace("val int left = a.value + n;", "stdio.print(1); val int left = a.value + n;"),
+        ] {
+            assert!(compile_ir(&bad).is_err(), "{bad}");
         }
     }
 }
