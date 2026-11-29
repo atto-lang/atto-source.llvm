@@ -114,7 +114,46 @@ fn llvm_profile_boundary(name: &str) -> bool {
     matches!(name, "twenty-digits" | "nine-fields" | "nine-helpers" |
         "nine-calls" | "del-comment" | "unicode-comment")
 }
+// Linux CI only: observe direct calls to five wrapped allocator symbols.
+// Object renaming keeps the actual emitted guest body intact.
+fn measure_llvm_allocations(out: &Path, dir: &Path, opt: &str, expected: i32, name: &str) {
+    let host = dir.join("allocation-harness.c");
+    fs::write(&host, include_str!("readonly_allocation_harness.c")).expect("write allocation harness");
+    let object = dir.join("allocation-guest.o");
+    let exe = dir.join("allocation-guest");
+    checked(Command::new("clang").args(["-x","ir",opt,"-c"]).arg(out).arg("-o").arg(&object)
+        .output().expect("compile measured guest"), name);
+    checked(Command::new("objcopy").arg("--redefine-sym").arg("main=atto_readonly_guest").arg(&object)
+        .output().expect("rename guest entry"), name);
+    let wrap = "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=aligned_alloc,--wrap=free";
+    checked(Command::new("clang").args(["-std=c11","-Wall","-Wextra","-Werror",opt,"-fno-builtin"])
+        .arg(&host).arg(&object).arg(wrap).arg("-o").arg(&exe).output().expect("link measured guest"), name);
+    let result = Command::new(&exe).arg(expected.to_string()).output().expect("measure guest");
+    assert!(result.status.success(), "{name} {opt}: allocation measurement failed: {}", String::from_utf8_lossy(&result.stdout));
+    let receipt = format!("READONLY_ALLOC calls=100000 checksum={} alloc=0 free=0\n", 100000 * expected);
+    assert_eq!(result.stdout, receipt.as_bytes(), "{name}: unexpected measurement receipt");
+    assert!(result.stderr.is_empty(), "{name}: measurement stderr");
+    print!("llvm|{name}|{opt}|{receipt}");
+}
+fn check_allocation_control(dir: &Path) {
+    let host = dir.join("allocation-harness.c");
+    fs::write(&host, include_str!("readonly_allocation_harness.c")).expect("write allocation harness");
+    let control = dir.join("allocation-control.c");
+    fs::write(&control, "#include <stdlib.h>\nint atto_readonly_guest(void){void*p=malloc(8);if(!p)abort();free(p);return 42;}\n").expect("write control");
+    let exe = dir.join("allocation-control");
+    for opt in ["-O0","-O2"] {
+        checked(Command::new("clang").args(["-std=c11","-Wall","-Wextra","-Werror",opt,"-fno-builtin"])
+            .arg(&host).arg(&control).arg("-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=aligned_alloc,--wrap=free")
+            .arg("-o").arg(&exe).output().expect("link allocation control"), "allocation control");
+        let result = Command::new(&exe).arg("42").output().expect("run allocation control");
+        assert_eq!(result.status.code(), Some(3));
+        assert_eq!(result.stdout, b"READONLY_ALLOC calls=100000 checksum=4200000 alloc=100000 free=100000\n");
+        assert!(result.stderr.is_empty());
+        println!("llvm|allocation-control|{opt}|EXPECTED_ALLOCATION");
+    }
+}
 fn run_llvm(compiler: &Path, dir: &Path) {
+    check_allocation_control(dir);
     for (name, source, accepted) in cases() {
         let input = dir.join(format!("{name}.atto"));
         let out = dir.join(format!("{name}.ll"));
@@ -142,6 +181,7 @@ fn run_llvm(compiler: &Path, dir: &Path) {
             assert_eq!(guest.status.code(), Some(expected), "{name} {opt}: incorrect exit");
             assert!(guest.stdout.is_empty() && guest.stderr.is_empty(), "{name}: unexpected guest output");
             println!("llvm|{name}|{opt}|{}", if boundary {"PROFILE_ACCEPT"} else {"GUEST_PASS"});
+            measure_llvm_allocations(&out, dir, opt, expected, name);
         }
     }
 }
