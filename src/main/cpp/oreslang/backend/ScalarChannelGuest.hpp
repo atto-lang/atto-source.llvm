@@ -29,7 +29,7 @@ class Compiler {
     const std::string& peek() const { return tokens.at(pos); }
     bool eat(std::string_view s) { if(peek()!=s)return false; ++pos;return true; }
     void need(std::string_view s) { if(!eat(s))bad("unexpected token"); }
-    std::string name() { static const std::set<std::string> reserved={"pub","susp","suspends","fnc","main","int","using","io","suspend","val","let","const","Channel","Result","Option","IoError","readch","new","return","copy","take","share","borrow","close","unwrap","is_none","true","false","if","select","await","nb","try","void","match","over","on","end","Ok","Err","try_send"}; auto s=peek(); if(s.empty()||!alpha(s[0])||reserved.count(s))bad("name required"); for(char c:s)if(!alpha(c)&&!digit(c))bad("name required"); ++pos;return s; }
+    std::string name() { static const std::set<std::string> reserved={"pub","susp","suspends","fnc","main","int","using","io","suspend","val","let","const","Channel","Result","Option","IoError","readch","new","return","copy","take","share","borrow","close","unwrap","is_none","true","false","if","select","await","nb","try","void","match","over","on","end","Ok","Err","Some","None","is","try_send"}; auto s=peek(); if(s.empty()||!alpha(s[0])||reserved.count(s))bad("name required"); for(char c:s)if(!alpha(c)&&!digit(c))bad("name required"); ++pos;return s; }
     std::string fresh(const std::string& n, Kind k) {
         if(slots.size()>=64||slots.count(n))bad("binding budget or duplicate");
         auto v="v"+std::to_string(slots.size()); slots.emplace(n,Slot{k,v});return v;
@@ -127,24 +127,69 @@ class Compiler {
         if(i->second.kind==Kind::integer)return id(i->second.code);
         auto& s=get(n,Kind::outcome);need(".");need("unwrap");need("(");need(")");need(".");need("unwrap");need("(");need(")");return ir?emit("call i64 @unwrap(i1 "+s.some+", i64 "+id(s.code)+")"):"unwrap("+s.code+")";
     }
-    // Restricted exhaustive Result<void,IoError> match. Error payloads
-    // remain opaque: only an unused Err binder and literal terminal arms.
-    std::string write_match() {
-        auto& s=get(name(),Kind::write_outcome);need("over");
-        bool ok=false,err=false;std::int64_t yes=0,no=0;
+    // Closed nominal patterns only; no guards, arbitrary arm effects or reflection.
+    std::string pattern_binder(bool nominal) {
+        need(nominal?"<":"(");auto n=name();need(nominal?">":")");return n;
+    }
+    void void_ok_pattern(bool nominal) {
+        if(nominal){if(peek()=="<"&&pattern_binder(true)!="_")bad("void success binder must discard");}
+        else if(eat("(")){if(!eat(")")){if(name()!="_")bad("void success binder must discard");need(")");}}
+    }
+    std::string arm_value(bool block,const std::string& binder={},const std::string& payload={}) {
+        std::string v;
+        if(!binder.empty()&&binder!="_"&&peek()==binder){
+            need(binder);v=payload;
+            if(eat("==")){
+                auto rhs=number(literal());need("?");auto yes=number(literal());need(":");auto no=number(literal());
+                if(ir){auto test=emit("icmp eq i64 "+v+", "+rhs);v=emit("select i1 "+test+", i64 "+yes+", i64 "+no);}
+                else v="("+v+"=="+rhs+"?"+yes+":"+no+")";
+            }
+        }else v=number(literal());
+        if(block){need(";");need("}");}
+        return v;
+    }
+    std::string choose(const std::string& test,const std::string& yes,const std::string& no) {
+        return ir?emit("select i1 "+test+", i64 "+yes+", i64 "+no):"("+test+"?"+yes+":"+no+")";
+    }
+    std::string option_match(const Slot& s,const std::string& option) {
+        if(option=="_"||name()!=option)bad("Option subject must be the bound Ok payload");
+        need("over");bool some=false,none=false;std::string yes,no;
         for(unsigned i=0;i<2;++i){
-            need("on");bool success=eat("Ok");
-            if(success){if(ok)bad("duplicate Ok arm");ok=true;if(eat("("))need(")");}
-            else {need("Err");if(err)bad("duplicate Err arm");err=true;need("(");name();need(")");}
+            need("on");bool nominal=eat("is");bool present=eat("Some");std::string binder;
+            if(present){if(some)bad("duplicate Some arm");some=true;binder=pattern_binder(nominal);}
+            else {need("None");if(none)bad("duplicate None arm");none=true;}
             need("->");bool block=eat("{");if(block)need("return");
-            auto v=literal();if(block){need(";");need("}");}
+            auto v=arm_value(block,binder,ir?id(s.code):s.code+".value");
+            if(present)yes=v;else no=v;
+            eat(",");
+        }
+        if(!some||!none)bad("exhaustive Option match required");
+        need("end");return choose(ir?s.some:s.code+".some",yes,no);
+    }
+    // Restricted exhaustive Result match. A read's Err arm is checked but
+    // unreachable in the private statically-ready profile. No error ABI claim.
+    std::string checked_match() {
+        auto n=name();auto at=slots.find(n);
+        if(at==slots.end()||(at->second.kind!=Kind::outcome&&at->second.kind!=Kind::write_outcome))bad("checked Result required");
+        auto& s=at->second;bool write=s.kind==Kind::write_outcome;need("over");
+        bool ok=false,err=false;std::string yes,no;
+        for(unsigned i=0;i<2;++i){
+            need("on");bool nominal=eat("is");bool success=eat("Ok");std::string binder;
+            if(success){if(ok)bad("duplicate Ok arm");ok=true;if(write)void_ok_pattern(nominal);else binder=pattern_binder(nominal);}
+            else {need("Err");if(err)bad("duplicate Err arm");err=true;pattern_binder(nominal);}
+            need("->");bool block=eat("{");if(block)need("return");
+            std::string v;
+            if(success&&!write&&eat("match")){
+                v=option_match(s,binder);
+                if(block){eat(";");need("}");}
+            }else v=arm_value(block);
             if(success)yes=v;else no=v;
             eat(",");
         }
-        if(!ok||!err)bad("exhaustive write match required");
+        if(!ok||!err)bad("exhaustive Result match required");
         need("end");
-        if(ir){auto test=emit("icmp eq i8 "+id(s.code)+", 0");return emit("select i1 "+test+", i64 "+number(yes)+", i64 "+number(no));}
-        return "("+s.code+"==WriteStatus::ok?"+literal_code(yes)+":"+literal_code(no)+")";
+        if(write){auto test=ir?emit("icmp eq i8 "+id(s.code)+", 0"):s.code+"==WriteStatus::ok";return choose(test,yes,no);}
+        return choose(ir?"true":s.code+".ok",yes,no);
     }
     std::string result() {
         // Explicit Option test or explicit scalar observation. No implicit read unwrap.
@@ -172,7 +217,7 @@ public:
     std::string parse() {
         need("pub");if(!eat("suspends"))need("susp");need("fnc");need("main");need("(");need(")");need(":");need("int");need("using");need("io");need(",");need("suspend");need("{");
         unsigned count=0;while(!eat("return")){if(++count>128)bad("statement budget");statement();}
-        bool matched=eat("match");auto r=matched?write_match():result();if(matched)eat(";");else need(";");need("}");need("<eof>");return ir?body+"  ret i64 "+r+"\n":body+"return "+r+";\n";
+        bool matched=eat("match");auto r=matched?checked_match():result();if(matched)eat(";");else need(";");need("}");need("<eof>");return ir?body+"  ret i64 "+r+"\n":body+"return "+r+";\n";
     }
 };
 // Direct LLVM IR, restricted straight-line source profile. Private stack ring
