@@ -10822,6 +10822,14 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-ir-refinement.py"
                     --compiler "$<TARGET_FILE:oreslang-llvmc>")
             set_tests_properties(native_local_scalar_channel_ir_refinement_host_only PROPERTIES TIMEOUT 180)
+            find_program(ATTO_LOCAL_CHANNEL_CLANGXX NAMES clang++)
+            if(ATTO_LOCAL_CHANNEL_CLANGXX)
+                add_test(NAME native_local_scalar_channel_postfix
+                    COMMAND "${ATTO_LOCAL_CHANNEL_PYTHON}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-postfix.py"
+                        --compiler "$<TARGET_FILE:oreslang-llvmc>")
+                set_tests_properties(native_local_scalar_channel_postfix PROPERTIES TIMEOUT 180)
+            endif()
         endif()
     endif()
     # Optional SMT solver check is reported separately, never a substitute
