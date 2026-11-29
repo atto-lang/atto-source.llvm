@@ -10782,6 +10782,19 @@ enable_testing()
 add_executable(atto-channel-int-lexical-gate tests/channel_int_lexical_gate.cpp)
 target_include_directories(atto-channel-int-lexical-gate PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
 add_test(NAME atto-channel-int-lexical-gate COMMAND atto-channel-int-lexical-gate)
+# Separate experimental source-to-C++ profile; the general Channel<int>
+# frontend gate above stays intact. This exercises the integrated CLI.
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_program(ATTO_LOCAL_CHANNEL_BASH NAMES bash)
+    find_program(ATTO_LOCAL_CHANNEL_CXX NAMES clang++ g++)
+    if(ATTO_LOCAL_CHANNEL_BASH AND ATTO_LOCAL_CHANNEL_CXX)
+        add_test(NAME native_local_scalar_channel_aot_profile
+            COMMAND "${ATTO_LOCAL_CHANNEL_BASH}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel.sh"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_LOCAL_CHANNEL_CXX}")
+        set_tests_properties(native_local_scalar_channel_aot_profile PROPERTIES TIMEOUT 180)
+    endif()
+endif()
 
 # Host-runtime actor slab heap (Offset32 + Handle32); no LLVM dependency.
 # See docs/ACTOR_SLAB_HEAP.md. Not compiled .atto allocation evidence.
