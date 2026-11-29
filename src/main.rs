@@ -8,6 +8,8 @@ mod target_native;
 mod owned_unwind;
 mod effect_check;
 mod native_readonly;
+// Explicit host-side experimental API; no default CLI activation.
+pub mod incremental_core;
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
