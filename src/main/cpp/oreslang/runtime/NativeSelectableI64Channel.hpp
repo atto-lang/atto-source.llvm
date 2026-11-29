@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -475,8 +476,18 @@ private:
                         NotificationBatch& notifications) {
         notifications.state_ = state_;
         try {
-            for (const auto& waiter : waiters) {
-                if (!waiter.active) continue;
+            // Slot reuse must not promote a younger subscription ahead of
+            // an older active waiter. Order snapshots by monotonic identity.
+            std::array<const Waiter*, MaxWaiters> ordered{};
+            std::size_t count = 0;
+            for (const auto& waiter : waiters)
+                if (waiter.active) ordered[count++] = &waiter;
+            std::sort(ordered.begin(), ordered.end(),
+                      [](const Waiter* a, const Waiter* b) {
+                          return a && (!b || a->id < b->id);
+                      });
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto& waiter = *ordered[i];
                 if (notifications.count_ == MaxWaiters)
                     throw std::logic_error(
                         "channel notification batch overflow");
