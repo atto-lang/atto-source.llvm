@@ -8,6 +8,9 @@ mod target_native;
 mod owned_unwind;
 mod effect_check;
 mod native_readonly;
+// Experimental host-only native object cache; not enabled by the CLI.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod incremental_objects;
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
@@ -778,6 +781,17 @@ fn compile_ir_with_effect_profile(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
 ) -> Result<String, String> {
+    compile_ir_impl(source, profile, effect_profile, None)
+}
+
+fn compile_ir_impl(
+    source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>,
+    mut partitions: Option<&mut Vec<String>>,
+) -> Result<String, String> {
+    if partitions.is_some() && (profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
+        return Err("E_INCREMENTAL_OBJECT: closed core profile required".into());
+    }
     if source.len() > atto_compiler::SOURCE_CAP {
         return Err("E_SOURCE_LIMIT: native Atto input exceeds 64 KiB".into());
     }
@@ -902,8 +916,34 @@ fn compile_ir_with_effect_profile(
              declare void @atto_actor_finish()\n\n"
         );
     }
+    let core_prelude = if partitions.is_some() { out.clone() } else { String::new() };
+    let mut declarations = Vec::new();
+    if partitions.is_some() {
+        if typed.funcs.len() > 128 {
+            return Err("E_INCREMENTAL_OBJECT: function count exceeds 128".into());
+        }
+        for (idx, func) in typed.funcs.iter().enumerate() {
+            let args = func.params.iter().map(|t| scalar_type(*t)).collect::<Result<Vec<_>,_>>()?;
+            declarations.push(format!("declare hidden {} @atto_func_{idx}({})\n",
+                scalar_type(func.ret)?, args.join(", ")));
+        }
+    }
     for (idx, func) in typed.funcs.iter().enumerate() {
-        out.push_str(&FunctionEmitter::new(&typed, func)?.emit(idx)?);
+        let body = FunctionEmitter::new(&typed, func)?.emit(idx)?;
+        if let Some(parts) = partitions.as_deref_mut() {
+            let mut part = core_prelude.clone();
+            for (other, decl) in declarations.iter().enumerate() {
+                if other != idx { part.push_str(decl); }
+            }
+            // Only the compiler-generated definition header changes linkage.
+            // Calls keep their checked numeric ABI; no identifier rewriting.
+            let definition = body.strip_prefix("define internal ")
+                .ok_or("E_INCREMENTAL_OBJECT: unexpected emitter header")?;
+            part.push_str("define hidden ");
+            part.push_str(definition);
+            parts.push(part);
+        }
+        out.push_str(&body);
         out.push('\n');
     }
     if native_actor_mode {
@@ -956,10 +996,17 @@ fn compile_ir_with_effect_profile(
     }
     let finish = if native_actor_mode { "  call void @atto_actor_finish()\n" }
         else { "" };
+    let wrapper_start = out.len();
     let _ = writeln!(out,
         "define i32 @main() {{\nentry:\n  %answer = call i64 @atto_func_{}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
         typed.main, finish
     );
+    if let Some(parts) = partitions {
+        let mut wrapper = core_prelude;
+        for decl in &declarations { wrapper.push_str(decl); }
+        wrapper.push_str(&out[wrapper_start..]);
+        parts.push(wrapper);
+    }
     Ok(out)
 }
 
