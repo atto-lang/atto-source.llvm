@@ -2,6 +2,7 @@
 // Host-only projection of verified LLVM instructions, NOT a second source parser.
 #include "oreslang/frontend/AttoIndexDeclarationsV1.hpp"
 #include "llvm/IR/CFG.h"
+#include "llvm/IR/Constants.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Intrinsics.h"
