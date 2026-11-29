@@ -61,6 +61,17 @@ with tempfile.TemporaryDirectory() as tmp:
 # corpus on additional producers before claiming cross-backend parity.
 COMMON = json.loads(r'''[{"name":"scalar_order","source":"fnc choose(bool enabled, int first, int second): int {\n  if enabled {\n    return first;\n  }\n  return second;\n}\nfnc main(): int { return choose(true, 21, 42); }\n","expected":[["function","choose/3","choose",3,"top","int",false],["function","main/0","main",0,"top","int",false],["param","choose/3#enabled@0","choose/3","enabled","bool",0,false],["param","choose/3#first@0","choose/3","first","int",1,false],["param","choose/3#second@0","choose/3","second","int",2,false]]},{"name":"scalar_chain","source":"fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n","expected":[["function","increment/1","increment",1,"top","int",false],["function","twice/1","twice",1,"top","int",false],["function","main/0","main",0,"top","int",false],["param","increment/1#input@0","increment/1","input","int",0,false],["param","twice/1#input@0","twice/1","input","int",0,false]]}]''')
 
+COMMON.append({
+    "name": "int_order",
+    "source": "fnc choose(int first, int second): int { return first - second; }\nfnc main(): int { return choose(42, 21); }\n",
+    "expected": [
+        ["function","choose/2","choose",2,"top","int",False],
+        ["function","main/0","main",0,"top","int",False],
+        ["param","choose/2#first@0","choose/2","first","int",0,False],
+        ["param","choose/2#second@0","choose/2","second","int",1,False],
+    ],
+})
+
 def declaration_projection(records):
     rows = []
     for record in records:
@@ -111,6 +122,15 @@ with tempfile.TemporaryDirectory() as tmp:
                            and r["dst"] == fn + "#return"
                            and r["src"] == fn + "#input@0"
                            and r["rel"] == "DERIVED_FROM" for r in records)
+        elif fixture["name"] == "int_order":
+            assert digest == "efc616bcd76ee5ea8699ccc0463f75adeac3da7d1a9fe5a960756031a945904f"
+            assert sum(r["kind"] == "call" and r["fn"] == "main/0" and r["callee"] == "choose/2"
+                       and r["certainty"] == "EXACT" for r in records) == 1
+            for param in ("first", "second"):
+                assert any(r["kind"] == "flow" and r["fn"] == "choose/2"
+                           and r["src"] == "choose/2#" + param + "@0"
+                           and r["dst"] == "choose/2#return" and r["rel"] == "DERIVED_FROM"
+                           for r in records)
         else:
             raise AssertionError("unhandled common fixture: " + fixture["name"])
         assert result.stdout == run("--index-facts-v1", source, logical).stdout
