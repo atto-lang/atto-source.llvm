@@ -183,70 +183,6 @@ inline bool body_facts(const Function& f, const std::set<std::string>& ids,
     return true;
 }
 
-// Only a checked single-return positional call with literal/parameter operands.
-// No call edge is inferred from source spelling or an unsupported body.
-inline std::string direct_return_call(const Program& program, const Function& caller) {
-    using K = Expression::Kind;
-    if (!caller.result || caller.result->kind != K::Call || caller.returns_void ||
-        !caller.locals.empty() || !caller.statements.empty() ||
-        !caller.early_returns.empty() || caller.caught_throw_value ||
-        !caller.caught_throw_defers.empty() || !caller.catch_binding.empty())
-        return {};
-    const auto& e = *caller.result;
-    if (!ascii_identifier(e.name) || e.trap_origin || e.pipeline_stage ||
-        e.type_arguments_present || !e.type_arguments.empty() || e.native_box_read ||
-        e.left || e.right || e.condition || e.condition_lhs || e.condition_rhs ||
-        e.when_true || e.when_false || !e.resolved_class.empty() || !e.sum_type.empty() ||
-        (!e.argument_names.empty() &&
-         (e.argument_names.size() != e.arguments.size() ||
-          std::any_of(e.argument_names.begin(), e.argument_names.end(),
-                      [](const std::string& n) { return !n.empty(); }))))
-        return {};
-    const Function* target = nullptr;
-    for (const auto& f : program.functions) {
-        if (f.name != e.name || f.parameters.size() != e.arguments.size()) continue;
-        if (target) return {};
-        target = &f;
-    }
-    if (!target || target->returns_void || target->return_type != caller.return_type)
-        return {};
-    const auto id = caller.name + "/" + std::to_string(caller.parameters.size());
-    std::string args;
-    for (std::size_t i = 0; i < e.arguments.size(); ++i) {
-        if (!e.arguments[i]) return {};
-        const auto& a = *e.arguments[i];
-        if (a.left || a.right || a.condition || a.condition_lhs || a.condition_rhs ||
-            a.when_true || a.when_false || !a.arguments.empty() ||
-            !a.resolved_class.empty() || !a.sum_type.empty() ||
-            a.native_box_read || a.trap_origin || a.pipeline_stage ||
-            a.type_arguments_present || !a.type_arguments.empty())
-            return {};
-        std::string reads;
-        bool direct = false;
-        ScalarType type = ScalarType::I64;
-        if (a.kind == K::Variable) {
-            const auto p = std::find_if(caller.parameters.begin(), caller.parameters.end(),
-                [&](const Parameter& p) { return p.name == a.name; });
-            if (p == caller.parameters.end()) return {};
-            type = p->scalar_type;
-            reads = json_ascii(id + "#" + p->name + "@0");
-            direct = true;
-        } else if (a.kind == K::Boolean) {
-            type = ScalarType::Bool;
-        } else if (a.kind != K::Integer) {
-            return {};
-        }
-        if (target->parameters[i].scalar_type != type) return {};
-        if (i != 0) args += ",";
-        args += "{\"reads\":[" + reads + "],\"direct\":" + (direct ? "true" : "false") + "}";
-    }
-    const auto callee = target->name + "/" + std::to_string(target->parameters.size());
-    return "{\"kind\":\"call\",\"fn\":" + json_ascii(id) +
-        ",\"callee\":" + json_ascii(callee) +
-        ",\"call_kind\":\"call\",\"certainty\":\"EXACT\",\"line\":0,\"col\":0"
-        ",\"guard\":null,\"args\":[" + args + "]}\n";
-}
-
 inline std::string declarations(const Program& program, std::string_view source,
                                 std::string_view unit) {
     if (!logical_unit(unit)) throw std::runtime_error("index pilot invalid logical unit");
@@ -316,7 +252,6 @@ inline std::string declarations(const Program& program, std::string_view source,
         if (out.size() > 16u*1024u*1024u)
             throw std::runtime_error("index pilot fact stream exceeds budget");
     }
-    for (const auto& f : program.functions) out += direct_return_call(program, f);
     return out;
 }
 } // namespace oreslang::index_facts_v1
