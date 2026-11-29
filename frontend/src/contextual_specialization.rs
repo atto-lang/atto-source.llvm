@@ -315,6 +315,51 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
     Ok(out)
 }
 
+// The common contextual lane admits only operations implemented by both
+// native scalar C and Wasm. A type-only test is insufficient: an inline task
+// or an unsupported loop can still have int/bool result and locals.
+// A strict decreasing call-index rank proves the generated call graph acyclic:
+// member precedes specialized wrappers, and all precede main.
+fn contextual_scalar(t: &crate::ast::Type) -> bool {
+    matches!(t, crate::ast::Type::Int | crate::ast::Type::Bool)
+}
+
+fn contextual_expr(e: &crate::check::TE, caller: usize) -> bool {
+    use crate::ast::BinOp;
+    use crate::check::TExpr;
+    if !contextual_scalar(&e.ty) { return false; }
+    match &e.e {
+        TExpr::I64(_) | TExpr::Bool(_) | TExpr::Local(_) => true,
+        TExpr::Neg(a) | TExpr::Not(a) => contextual_expr(a, caller),
+        TExpr::Bin(op, a, b) =>
+            matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Eq |
+                BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge |
+                BinOp::And | BinOp::Or)
+                && contextual_expr(a, caller) && contextual_expr(b, caller),
+        TExpr::Builtin(_, a, b) =>
+            contextual_expr(a, caller) && contextual_expr(b, caller),
+        TExpr::Ternary(c, a, b) => contextual_expr(c, caller)
+            && contextual_expr(a, caller) && contextual_expr(b, caller),
+        TExpr::Call(callee, args) => (*callee as usize) < caller
+            && args.iter().all(|a| contextual_expr(a, caller)),
+        _ => false,
+    }
+}
+
+fn contextual_stmts(body: &[crate::check::TStmt], caller: usize) -> bool {
+    use crate::check::TStmt;
+    body.iter().all(|stmt| match stmt {
+        TStmt::Set(_, e) | TStmt::Expr(e) | TStmt::Return(Some(e)) =>
+            contextual_expr(e, caller),
+        TStmt::If(arms, other) => arms.iter().all(|(c, b)|
+            contextual_expr(c, caller) && contextual_stmts(b, caller))
+            && other.as_ref().map_or(true, |b| contextual_stmts(b, caller)),
+        TStmt::Block(b) => contextual_stmts(b, caller),
+        TStmt::Unreachable => true,
+        _ => false,
+    })
+}
+
 // Close the profile at checked IR, not merely at the token rewrite. No
 // other source-lowering profile may intercept these contextual programs.
 pub(crate) fn checked_program(tokens: Vec<Token>) -> Result<crate::check::TProgram, Diagnostic> {
@@ -326,13 +371,13 @@ pub(crate) fn checked_program(tokens: Vec<Token>) -> Result<crate::check::TProgr
     }
     let ast = crate::parser::Parser::new(tokens).parse_program()?;
     let typed = crate::check::check(&ast)?;
-    use crate::ast::Type;
-    let scalar = |t: &Type| matches!(t, Type::Int | Type::Bool);
     if typed.heap || typed.strings || typed.guest_eh || !typed.data.is_empty()
         || !typed.imports.is_empty() || !typed.actors.is_empty()
         || !typed.generators.is_empty() || !typed.globals.is_empty()
-        
-        || typed.funcs.iter().any(|f| !scalar(&f.ret) || f.params.iter().chain(f.locals.iter()).any(|t| !scalar(t)))
+        || typed.funcs.iter().enumerate().any(|(i, f)|
+            !contextual_scalar(&f.ret)
+            || f.params.iter().chain(f.locals.iter()).any(|t| !contextual_scalar(t))
+            || !contextual_stmts(&f.body, i))
     {
         return Err(Diagnostic::new(pos,"E_CONTEXT_PROFILE","contextual scalar IR must be resource-free, synchronous and scalar"));
     }
@@ -482,6 +527,29 @@ mod tests {
             assert!(lower(crate::lexer::lex(&source).unwrap()).is_err(), "{source}");
         }
     }
+    #[test]
+    fn checked_ir_profile_rejects_non_common_operations_and_non_decreasing_calls() {
+        use crate::ast::{BinOp, Type};
+        use crate::check::{TE, TExpr, TStmt};
+        let integer = || TE { e: TExpr::I64(1), ty: Type::Int };
+        let call = |i| TE { e: TExpr::Call(i, vec![integer()]), ty: Type::Int };
+        assert!(contextual_expr(&call(0), 1));
+        assert!(!contextual_expr(&call(0), 0));
+        assert!(!contextual_expr(&call(2), 1));
+        let task = TE { e: TExpr::InlineTask {
+            body: vec![], value: Some(Box::new(integer()))
+        }, ty: Type::Int };
+        let nested = TE { e: TExpr::Bin(BinOp::Add,
+            Box::new(integer()), Box::new(task)), ty: Type::Int };
+        assert!(!contextual_expr(&nested, 2));
+        let div = TE { e: TExpr::Bin(BinOp::Div,
+            Box::new(integer()), Box::new(integer())), ty: Type::Int };
+        assert!(!contextual_expr(&div, 2));
+        let invalid_loop = TStmt::Loop { cond: None, body: vec![TStmt::Break], update: vec![] };
+        assert!(!contextual_stmts(&[TStmt::Block(vec![invalid_loop])], 2));
+        assert!(contextual_stmts(&[TStmt::Return(Some(call(0)))], 1));
+    }
+
     #[test] fn reject_resourceful_and_recursive_contextual_ir() {
         for source in [
             program("return main();"),
