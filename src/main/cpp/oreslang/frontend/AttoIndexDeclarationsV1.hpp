@@ -221,7 +221,7 @@ inline std::string declarations(const Program& program, std::string_view source,
             throw std::runtime_error("index pilot ambiguous overload identity");
     std::set<std::string> identities;
     for (const auto& f : program.functions) {
-        if (!ascii_identifier(f.name) || !f.method_owner.empty() || f.native_internal ||
+        if (f.parameters.size() > 1024 || !ascii_identifier(f.name) || !f.method_owner.empty() || f.native_internal ||
             f.foreign_import || !f.c_export_u32_symbol.empty() || f.exported ||
             !f.generic_parameters.empty() || !f.return_class.empty() ||
             !f.return_sum.empty() || !f.pending_return_type_alias.empty() ||
