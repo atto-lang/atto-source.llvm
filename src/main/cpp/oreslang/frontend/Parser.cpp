@@ -5053,6 +5053,71 @@ private:
                 token_.text == "string" || token_.text == "String" ||
                 token_.text == "mut" || token_.text == "stdio" ||
                 (token_.text == "process" && peek_next().text == ".") || array_effect_ahead()) {
+            if (stored_scalar_ahead()) {
+                // This deliberately consumes the entire remaining function.
+                // No post-definition statements, shadowing, suspension,
+                // mutation or escape can enter this first stored profile.
+                if (!owner.empty() || value.name != "main" ||
+                    value.returns_void || value.return_type != ScalarType::I64 ||
+                    !value.parameters.empty() || !value.generic_parameters.empty() ||
+                    value.async_source_i64 || value.foreign_import || value.has_declared_effects ||
+                    !value.pending_return_type_alias.empty() || !value.return_class.empty() ||
+                    !value.return_sum.empty() || value.locals.size() > 8 ||
+                    !value.statements.empty() || !value.early_returns.empty() ||
+                    !value.actor_spawns.empty() || !value.actor_actions.empty() ||
+                    !value.actor_sends.empty() || !value.actor_stops.empty() ||
+                    !value.actor_field_writes.empty() || !value.source_tasks.empty() ||
+                    !value.future_pipelines.empty() || !value.ready_await_actor.empty() ||
+                    !value.done_await_actor.empty() || !value.ready_future_name.empty() ||
+                    !value.actor_task_await_name.empty() || value.scalar_while ||
+                    value.caught_throw_value || !value.caught_throw_defers.empty())
+                    fail("NATIVE_STORED_LAMBDA_PROFILE: straight-line scalar main required");
+                std::unordered_set<std::string> captures;
+                std::size_t initializer_budget = 256;
+                for (const auto& local : value.locals) {
+                    if (local.assignable || local.owner_mutable || local.field_mutable ||
+                        local.heap_owned || local.native_box_i64 || local.int_array ||
+                        !local.class_name.empty() || local.record_view || local.new_class ||
+                        local.move_class || local.explicit_factory_take ||
+                        !local.pending_type_alias.empty() || !local.sum_type.empty() ||
+                        !local.task_await_name.empty() || !local.future_await_name.empty() ||
+                        local.scalar_type != ScalarType::I64 || !local.initializer ||
+                        !capture_scalar_initializer(*local.initializer, captures, initializer_budget) ||
+                        !captures.insert(local.name).second)
+                        fail("NATIVE_STORED_LAMBDA_PROFILE: initialized immutable scalar locals required");
+                }
+                StoredScalarCallable stored;
+                advance(); // authenticated val token
+                stored.source = identifier();
+                if (captures.count(stored.source) || stored.source == "_" ||
+                    stored.source == "self" || stored.source == "arguments")
+                    fail("NATIVE_STORED_LAMBDA_PROFILE: duplicate or reserved callable binding");
+                require("=");
+                const auto definition_offset = token_.offset;
+                closed_typed_scalar_call(&captures, &stored);
+                require(";");
+                // Freeze each actual free scalar at definition, into a private
+                // non-address-escaping local. Do not re-read source bindings
+                // when the callable is subsequently invoked.
+                for (std::size_t i = 0; i < stored.captures.size(); ++i) {
+                    LocalBinding snapshot;
+                    snapshot.offset = definition_offset;
+                    snapshot.name = "$atto_snapshot$" + std::to_string(i);
+                    snapshot.scalar_type = ScalarType::I64;
+                    snapshot.initializer = make_expression(Expression::Kind::Variable, definition_offset);
+                    snapshot.initializer->name = stored.captures[i];
+                    stored.captures[i] = snapshot.name;
+                    value.locals.push_back(std::move(snapshot));
+                }
+                require_return_marker();
+                const std::unordered_set<std::string> no_bindings;
+                std::size_t budget = 128;
+                value.result = closed_typed_scalar_body(no_bindings, budget, 0, 0, &stored);
+                if (stored.calls == 0)
+                    fail("NATIVE_STORED_LAMBDA_PROFILE: unused callable");
+                require(";"); require("}");
+                return value;
+            }
             if (native_box_local()) continue;
             // Typed Future<void> is admitted ONLY as a linear lexical alias
             // for one already-spawned ActorRef.get_ready() lifecycle promise.
@@ -8296,9 +8361,26 @@ private:
     // surrounding aggregate folding, local bindings, or method receivers.
     // The normal typed Function/Call and checked arithmetic backend remain
     // authoritative. This is an immediate positional call, not a closure.
+    struct StoredScalarCallable {
+        std::string source;
+        std::string helper;
+        std::vector<std::string> captures;
+        std::size_t arity = 0;
+        std::size_t calls = 0;
+    };
+
+    bool stored_scalar_ahead() {
+        if (token_.kind != Kind::Identifier || token_.text != "val") return false;
+        Lexer look = lexer_;
+        const auto name = look.next(), equals = look.next(), bar = look.next();
+        return name.kind == Kind::Identifier && equals.kind == Kind::Symbol &&
+            equals.text == "=" && bar.kind == Kind::Symbol && bar.text == "|";
+    }
+
     std::unique_ptr<Expression> closed_typed_scalar_body(
             const std::unordered_set<std::string>& bindings,
-            std::size_t& budget, unsigned depth = 0, unsigned precedence = 0) {
+            std::size_t& budget, unsigned depth = 0, unsigned precedence = 0,
+            StoredScalarCallable* stored = nullptr) {
         using K = Expression::Kind;
         if (depth > 32 || budget == 0)
             fail("NATIVE_TYPED_LAMBDA_PROFILE: body limit");
@@ -8327,16 +8409,39 @@ private:
             }
             if (!left) {
                 left = make_expression(K::Negate, offset);
-                left->left = closed_typed_scalar_body(bindings, budget, depth + 1, 3);
+                left->left = closed_typed_scalar_body(bindings, budget, depth + 1, 3, stored);
             }
         } else if (sym("(")) {
             advance();
-            left = closed_typed_scalar_body(bindings, budget, depth + 1);
+            left = closed_typed_scalar_body(bindings, budget, depth + 1, 0, stored);
             if (!sym(")")) fail("NATIVE_TYPED_LAMBDA_PROFILE: expected grouped operand close");
             advance();
         } else if (token_.kind == Kind::Integer) {
             left = make_expression(K::Integer, offset);
             left->integer = integer_literal();
+        } else if (stored && token_.kind == Kind::Identifier && token_.text == stored->source) {
+            advance();
+            if (!sym("(") || ++stored->calls > 16)
+                fail("NATIVE_STORED_LAMBDA_PROFILE: direct call required; maximum 16 calls");
+            advance();
+            left = make_expression(K::Call, offset);
+            left->name = stored->helper;
+            for (const auto& name : stored->captures) {
+                auto read = make_expression(K::Variable, offset);
+                read->name = name;
+                left->arguments.push_back(std::move(read));
+            }
+            for (std::size_t i = 0; i < stored->arity; ++i) {
+                if (i) {
+                    if (!sym(",")) fail("NATIVE_STORED_LAMBDA_PROFILE: expected argument separator");
+                    advance();
+                }
+                // No recursive or nested callable invocation in arguments.
+                left->arguments.push_back(closed_typed_scalar_body(bindings, budget, depth + 1));
+            }
+            if (!sym(")")) fail("NATIVE_STORED_LAMBDA_PROFILE: exact argument arity required");
+            advance();
+            left->argument_names.resize(left->arguments.size());
         } else if (token_.kind == Kind::Identifier &&
                    bindings.count(std::string(token_.text))) {
             left = make_expression(K::Variable, offset);
@@ -8355,7 +8460,7 @@ private:
             advance();
             auto op = make_expression(kind, op_offset);
             op->left = std::move(left);
-            op->right = closed_typed_scalar_body(bindings, budget, depth + 1, binding + 1);
+            op->right = closed_typed_scalar_body(bindings, budget, depth + 1, binding + 1, stored);
             left = std::move(op);
         }
     }
@@ -8407,7 +8512,8 @@ private:
     }
 
     std::unique_ptr<Expression> closed_typed_scalar_call(
-            const std::unordered_set<std::string>* lexical_captures = nullptr) {
+            const std::unordered_set<std::string>* lexical_captures = nullptr,
+            StoredScalarCallable* stored = nullptr) {
         const auto offset = token_.offset;
         const auto sym = [&](std::string_view spelling) {
             if (token_.kind != Kind::Symbol || token_.text != spelling) return false;
@@ -8422,7 +8528,8 @@ private:
                 fail("NATIVE_TYPED_LAMBDA_PROFILE: expected " + std::string(spelling));
             advance();
         };
-        req("("); req("|");
+        if (!stored) req("(");
+        req("|");
         Function helper;
         helper.offset = offset;
         helper.native_internal = true;
@@ -8469,6 +8576,25 @@ private:
         if (captures.size() + explicit_arity > 8)
             fail("NATIVE_TYPED_LAMBDA_PROFILE: maximum 8 total scalar slots");
         if (block) { req(";"); req("}"); }
+        if (stored) {
+            if (closed_nullary_helpers_.size() >= 128)
+                fail("NATIVE_STORED_LAMBDA_PROFILE: maximum 128 helpers");
+            stored->arity = explicit_arity;
+            stored->captures = captures;
+            std::vector<Parameter> lifted;
+            for (const auto& name : captures) {
+                Parameter param;
+                param.name = name;
+                param.scalar_type = ScalarType::I64;
+                lifted.push_back(std::move(param));
+            }
+            for (auto& param : helper.parameters) lifted.push_back(std::move(param));
+            helper.parameters = std::move(lifted);
+            helper.name = "$atto_stored_scalar$" + std::to_string(closed_nullary_helpers_.size());
+            stored->helper = helper.name;
+            closed_nullary_helpers_.push_back(std::move(helper));
+            return nullptr;
+        }
         req(")"); req("(");
         auto call = make_expression(Expression::Kind::Call, offset);
         // Lift immutable copies before explicit arguments, in first-use order.
