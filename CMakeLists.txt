@@ -56,6 +56,13 @@ function(atto_add_coverage_probe_plan_test target)
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wconversion -Wpedantic -Werror>)
   add_test(NAME coverage_probe_plan_v1_host_only COMMAND ${target})
   set_tests_properties(coverage_probe_plan_v1_host_only PROPERTIES TIMEOUT 20)
+  add_executable(${target}_retained tests/coverage_retained_probe_v1_test.cpp)
+  target_include_directories(${target}_retained PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+  target_compile_features(${target}_retained PRIVATE cxx_std_17)
+  target_compile_options(${target}_retained PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wconversion -Wpedantic -Werror>)
+  add_test(NAME coverage_retained_probe_v1_host_only COMMAND ${target}_retained)
+  set_tests_properties(coverage_retained_probe_v1_host_only PROPERTIES TIMEOUT 20)
 endfunction()
 
 # Source identity cold-path admission can be tested without an LLVM SDK.
