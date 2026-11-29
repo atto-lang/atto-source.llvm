@@ -33,7 +33,7 @@ static void bounded_frame_refinement(void) {
         OresNativeActorLogicalFramesV1* s=ores_logical_frames_v1_open(7,1,1,2,16);
         CHECK(s);
         OresLogicalTurnV1 turn={0};
-        OresLogicalFrameV1 tokens[5]={{0}};
+        OresLogicalFrameV1 tokens[5]={0};
         unsigned stack[2]={0}, depth=0, count=0, code=trace;
         uint32_t values[5]={0};
         int active=0;
