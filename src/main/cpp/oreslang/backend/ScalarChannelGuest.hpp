@@ -12,7 +12,7 @@
 namespace oreslang::scalar_channel {
 class Compiler {
     enum class Kind { integer, channel, outcome };
-    struct Slot { Kind kind; std::string code; unsigned capacity=0, count=0; bool closed=false; std::string some; };
+    struct Slot { Kind kind; std::string code; unsigned capacity=0, count=0; bool closed=false; std::string some{}; };
     std::vector<std::string> tokens;
     std::map<std::string, Slot> slots;
     std::size_t pos=0;
