@@ -386,19 +386,22 @@ static void test_overflow_epoch_rearm(void) {
 }
 
 /* Exhaustively replay a small abstract live-timer model against the real
- * wheel. All eight actions are explored at every step. The oracle does not
- * depend on wheel buckets or generation encoding. Ordering across different
+ * wheel. All ten actions are explored at every step in each of two
+ * initial clock epochs. The oracle does not depend on wheel buckets
+ * or generation encoding. Ordering across different
  * deadlines is deliberately not assumed within an implementation tick. */
 static void test_bounded_trace_refinement(void) {
-    enum { ACTIONS = 8, DEPTH = 5, TRACES = 32768 };
+    enum { ACTIONS = 10, DEPTH = 5, TRACES = 100000, EPOCHS = 2 };
     typedef struct { uint64_t handle, deadline, payload; bool live; } Record;
     uint64_t transitions = 0;
-    for (unsigned trace = 0; trace < TRACES; ++trace) {
+    for (unsigned epoch = 0; epoch < EPOCHS; ++epoch) {
+      const uint64_t initial = epoch == 0 ? 0 : UINT64_MAX - 3;
+      for (unsigned trace = 0; trace < TRACES; ++trace) {
         OresTimerWheel w;
-        CHECK(ores_timer_wheel_init(&w, 2, 1, 0));
+        CHECK(ores_timer_wheel_init(&w, 2, 1, initial));
         Record records[DEPTH] = {0};
         unsigned code = trace;
-        uint64_t now = 0;
+        uint64_t now = initial;
         unsigned count = 0;
         for (unsigned step = 0; step < DEPTH; ++step) {
             unsigned action = code % ACTIONS;
@@ -422,9 +425,13 @@ static void test_bounded_trace_refinement(void) {
                 bool live = index >= 0 && records[index].live;
                 CHECK(ores_timer_wheel_cancel(&w, handle) == live);
                 if (live) { records[index].live = false; count--; }
+            } else if (action == 9) {
+                /* Sentinel is not a usable deadline even with free slots. */
+                CHECK(ores_timer_wheel_arm(&w, ORES_TIMER_NO_DEADLINE, step + 1) == 0);
             } else {
-                uint64_t requested = action == 5 ? now : action == 6 ? 0 : UINT64_MAX;
-                size_t budget = action == 5 ? 0 : action == 6 ? 1 : 2;
+                uint64_t requested = action == 5 ? now : action == 6 ? 0 :
+                    action == 7 ? UINT64_MAX : (now == UINT64_MAX ? now : now + 1);
+                size_t budget = action == 5 ? 0 : action == 7 ? 2 : 1;
                 if (requested > now) now = requested;
                 size_t due = 0;
                 for (unsigned j = 0; j < step; ++j)
@@ -438,6 +445,9 @@ static void test_bounded_trace_refinement(void) {
                         if (r->live && r->handle == out[k].handle) {
                             CHECK(r->deadline <= now && r->deadline == out[k].deadline_ns);
                             CHECK(r->payload == out[k].payload);
+                            /* Equal deadlines preserve lexical arm order. */
+                            for (unsigned earlier = 0; earlier < j; ++earlier)
+                                CHECK(!records[earlier].live || records[earlier].deadline != r->deadline);
                             r->live = false; count--; found = true; break;
                         }
                     }
@@ -459,8 +469,9 @@ static void test_bounded_trace_refinement(void) {
         }
         ores_timer_wheel_destroy(&w);
     }
-    CHECK(transitions == UINT64_C(163840));
-    puts("TIMER_BOUNDED_REFINEMENT traces=32768 transitions=163840");
+    }
+    CHECK(transitions == UINT64_C(1000000));
+    puts("TIMER_BOUNDED_REFINEMENT epochs=2 traces=200000 transitions=1000000");
 }
 
 int main(void) {
