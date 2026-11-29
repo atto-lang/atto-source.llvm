@@ -10809,6 +10809,21 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_LOCAL_CHANNEL_CXX}")
         set_tests_properties(native_local_scalar_channel_literal_direction PROPERTIES TIMEOUT 180)
     endif()
+    # Direct-IR helper refinement is host-only and uses the Linux x86-64 ABI.
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        find_program(ATTO_LOCAL_CHANNEL_PYTHON NAMES python3)
+        find_program(ATTO_LOCAL_CHANNEL_CLANG NAMES clang)
+        find_program(ATTO_LOCAL_CHANNEL_LLVM_AS NAMES llvm-as)
+        find_program(ATTO_LOCAL_CHANNEL_OPT NAMES opt)
+        if(ATTO_LOCAL_CHANNEL_PYTHON AND ATTO_LOCAL_CHANNEL_CLANG AND
+           ATTO_LOCAL_CHANNEL_LLVM_AS AND ATTO_LOCAL_CHANNEL_OPT)
+            add_test(NAME native_local_scalar_channel_ir_refinement_host_only
+                COMMAND "${ATTO_LOCAL_CHANNEL_PYTHON}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-ir-refinement.py"
+                    --compiler "$<TARGET_FILE:oreslang-llvmc>")
+            set_tests_properties(native_local_scalar_channel_ir_refinement_host_only PROPERTIES TIMEOUT 180)
+        endif()
+    endif()
     # Optional SMT solver check is reported separately, never a substitute
     # for native guest execution. Ten UNSAT obligations + one SAT control.
     find_program(ATTO_LOCAL_CHANNEL_Z3 NAMES z3)
