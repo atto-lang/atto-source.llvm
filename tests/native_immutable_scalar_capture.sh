@@ -3,6 +3,9 @@
 set -euo pipefail
 compiler=$1
 clang=$2
+validator="$(dirname -- "$0")/immutable_capture_llvm_verifier.mjs"
+command -v node >/dev/null
+node "$validator"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 ulimit -c 0 || true
@@ -25,6 +28,7 @@ pattern = r'^define (?:internal|private) i64 @(?:"'+symbol+r'"|'+symbol+r')\('+s
 assert len(re.findall(pattern,ir,re.M)) == 1, 'private scalar helper signature mismatch'
 assert not re.search(r'@(?:malloc|calloc|realloc|aligned_alloc|posix_memalign|GC_malloc|llvm\.gcroot)\b',ir), 'allocator/GC symbol in scalar profile'
 PY
+    node "$validator" "$work/$id.ll" "$id" "$symbol"
     for level in 0 2; do
         "$clang" "-O$level" -x ir "$work/$id.ll" -o "$work/$id-$level"
         status=0
