@@ -179,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_edit_does_not_publish_and_abi_changes_are_cold(){
+    fn invalid_edit_does_not_publish_and_abi_changes_are_selective(){
         let mut session=NativeObjectSession::new(&clang()).unwrap();
         session.build(A,false).unwrap();
         let invalid=A.replace("f(1)","missing(1)");
@@ -189,8 +189,26 @@ mod tests {
         assert_eq!((warm.compiled,warm.reused),(0,4));
         let changed=A.replace("f(int x)","f(int x, int y)").replace("f(1)","f(1, 2)");
         let result=session.build(&changed,false).unwrap();
-        assert_eq!((result.compiled,result.reused),(4,0));
+        assert_eq!((result.compiled,result.reused),(2,2));
         assert_eq!(run(&result.executable),monolithic(&changed));
         assert_eq!(run(&result.executable),42);
+    }
+
+    #[test]
+    fn unrelated_declaration_changes_keep_existing_native_objects(){
+        let mut session=NativeObjectSession::new(&clang()).unwrap();
+        session.build(A,false).unwrap();
+        let added=format!("fnc unused(int n): int {{ return n + 1; }} {A}");
+        let b=session.build(&added,false).unwrap();
+        assert_eq!((b.compiled,b.reused),(1,4));
+        assert_eq!(run(&b.executable),monolithic(&added));
+        let changed=added.replace("unused(int n)","unused(int n, int m)");
+        let c=session.build(&changed,false).unwrap();
+        assert_eq!((c.compiled,c.reused),(1,4));
+        assert_eq!(run(&c.executable),42);
+        let removed=session.build(A,false).unwrap();
+        assert_eq!((removed.compiled,removed.reused),(0,4));
+        assert_eq!(run(&removed.executable),42);
+        println!("LLVM_NATIVE_SELECTIVE_ABI|add=1/4|change=1/4|remove=0/4");
     }
 }
