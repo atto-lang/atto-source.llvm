@@ -103,6 +103,94 @@ if(BUILD_TESTING)
     add_test(NAME native_ownership_compiler_resolved_place_origin
         COMMAND oreslang-native-compiler-place-origin-test)
 
+    # Compiler-native invariant inventory: 30 cases validate unique minted
+    # BindingIds, nonduplicated live allocation origins, CFG joins, and
+    # projections/loan modes using production metadata headers.
+    add_executable(oreslang-native-ownership-identity-inventory-30-test
+        tests/native_ownership_identity_inventory_30_test.cpp)
+    target_include_directories(oreslang-native-ownership-identity-inventory-30-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-ownership-identity-inventory-30-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_ownership_identity_inventory_30
+        COMMAND oreslang-native-ownership-identity-inventory-30-test)
+
+    # Stage-zero static CFG proof: explicit field reinitialization and
+    # compiler-ID-annotated last-use/suspension operations. This does not
+    # enable NLL in guest code until typed MIR proves complete use sites.
+    add_executable(oreslang-native-ownership-nll-partial-move-30-test
+        tests/native_ownership_nll_partial_move_30_test.cpp)
+    target_include_directories(oreslang-native-ownership-nll-partial-move-30-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-ownership-nll-partial-move-30-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_ownership_nll_partial_move_30
+        COMMAND oreslang-native-ownership-nll-partial-move-30-test)
+
+    # Fail-closed compiler-metadata contract for explicit field write tickets
+    # and unclassified post-borrow reads (NOT SSA/guest proof).
+    add_executable(oreslang-native-ownership-nll-closed-world-16-test
+        tests/native_ownership_nll_closed_world_16_test.cpp)
+    target_include_directories(oreslang-native-ownership-nll-closed-world-16-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-ownership-nll-closed-world-16-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_ownership_nll_closed_world_16
+        COMMAND oreslang-native-ownership-nll-closed-world-16-test)
+
+    # Derive candidate final-use offsets from explicit lexical loan-token
+    # operations (not guest SSA), with forbidden opaque reads remaining gated.
+    add_executable(oreslang-native-derived-last-use-12-test
+        tests/native_ownership_derived_last_use_12_test.cpp)
+    target_include_directories(oreslang-native-derived-last-use-12-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-derived-last-use-12-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_ownership_derived_last_use_12
+        COMMAND oreslang-native-derived-last-use-12-test)
+
+    # Fail-closed admission of LoanId and write-site metadata on opaque CFG
+    # operations, including unreachable blocks and the direct helper API.
+    add_executable(oreslang-native-ownership-opaque-loan-metadata-10-test
+        tests/native_ownership_opaque_loan_metadata_10_test.cpp)
+    target_include_directories(oreslang-native-ownership-opaque-loan-metadata-10-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-ownership-opaque-loan-metadata-10-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_ownership_opaque_loan_metadata_10
+        COMMAND oreslang-native-ownership-opaque-loan-metadata-10-test)
+
+    # Host-only cross-namespace origin collision fence; not guest SSA.
+    add_executable(oreslang-native-loan-write-domain-6-test
+        tests/native_ownership_loan_write_domain_6_test.cpp)
+    target_include_directories(oreslang-native-loan-write-domain-6-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-loan-write-domain-6-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_ownership_loan_write_domain_6
+        COMMAND oreslang-native-loan-write-domain-6-test)
+
+    # Source-only typed-MIR use inventory / store-claim consistency.
+    # This cannot authorize NLL guest lowering without real SSA/emission.
+    add_executable(oreslang-native-mir-receipts-30-test
+        tests/native_ownership_mir_receipts_30_test.cpp)
+    target_include_directories(oreslang-native-mir-receipts-30-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-mir-receipts-30-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_ownership_mir_receipts_30
+        COMMAND oreslang-native-mir-receipts-30-test)
+
+    # Host-only opaque effect and source-receipt bounds admission.
+    add_executable(oreslang-native-mir-opaque-effects-18-test
+        tests/native_ownership_mir_opaque_effects_18_test.cpp)
+    target_include_directories(oreslang-native-mir-opaque-effects-18-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-mir-opaque-effects-18-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_ownership_mir_opaque_effects_18
+        COMMAND oreslang-native-mir-opaque-effects-18-test)
+
     # Compiler-level trait projection contract: closed-world HasFuture dispatch
     # for native ActorRef readiness and its one-shot Future<void> token.
     # Independently runnable without LLVM libraries or a guest scheduler.
