@@ -9956,6 +9956,13 @@ if(BUILD_TESTING)
     target_compile_options(atto-native-select-continuation-admission-test PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
     target_link_libraries(atto-native-select-continuation-admission-test PRIVATE Threads::Threads)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+      target_compile_definitions(atto-native-select-continuation-admission-test PRIVATE ATTO_LINKER_ALLOC_PROBE=1)
+      target_compile_options(atto-native-select-continuation-admission-test PRIVATE -fno-builtin)
+      target_link_options(atto-native-select-continuation-admission-test PRIVATE
+        -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc
+        -Wl,--wrap=aligned_alloc -Wl,--wrap=posix_memalign)
+    endif()
     add_test(NAME atto-native-select-continuation-admission-test COMMAND atto-native-select-continuation-admission-test)
     set_tests_properties(atto-native-select-continuation-admission-test PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
 endif()
