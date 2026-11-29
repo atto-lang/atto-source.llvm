@@ -73,6 +73,7 @@ struct FunctionEmitter<'a> {
     // Only copied scalar parameters whose slots are never written use incoming SSA.
     direct_params: Vec<bool>,
     stable_symbols: Option<&'a [String]>,
+    direct_callees: std::collections::BTreeSet<String>,
 }
 
 impl<'a> FunctionEmitter<'a> {
@@ -91,7 +92,7 @@ impl<'a> FunctionEmitter<'a> {
         Self::scan_parameter_writes(&func.body, &mut direct_params);
         Ok(Self {
             program, func, out: String::new(), counter: 0,
-            terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None,
+            terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None, direct_callees: Default::default(),
         })
     }
 
@@ -290,6 +291,7 @@ impl<'a> FunctionEmitter<'a> {
                 }
                 let rty = scalar_type(fun.ret)?;
                 let symbol = self.symbol(*index as usize)?;
+                if self.stable_symbols.is_some() { self.direct_callees.insert(symbol.clone()); }
                 if rty == "void" {
                     self.instr(format!("call void @{symbol}({})", pieces.join(", ")));
                     Ok(String::new())
@@ -535,7 +537,11 @@ impl<'a> FunctionEmitter<'a> {
         Ok(())
     }
 
-    fn emit(mut self, index: usize) -> Result<String, String> {
+    fn emit(self, index: usize) -> Result<String, String> {
+        self.emit_with_callees(index).map(|(body, _)| body)
+    }
+
+    fn emit_with_callees(mut self, index: usize) -> Result<(String, std::collections::BTreeSet<String>), String> {
         let return_ty = scalar_type(self.func.ret)?;
         let mut args = Vec::new();
         for (i, t) in self.func.params.iter().enumerate() {
@@ -568,7 +574,7 @@ impl<'a> FunctionEmitter<'a> {
             self.terminated = true;
         }
         let _ = writeln!(self.out, "}}");
-        Ok(self.out)
+        Ok((self.out, self.direct_callees))
     }
 }
 
@@ -928,7 +934,7 @@ fn compile_ir_impl(
         );
     }
     let core_prelude = if partitions.is_some() { out.clone() } else { String::new() };
-    let mut declarations = Vec::new();
+    let mut declarations = std::collections::BTreeMap::new();
     let mut symbols = Vec::new();
     if partitions.is_some() {
         if typed.funcs.len() > 128 {
@@ -944,20 +950,26 @@ fn compile_ir_impl(
             let mut symbol = String::from("atto_decl_");
             for byte in func.name.bytes() { let _ = write!(symbol, "{byte:02x}"); }
             let args = func.params.iter().map(|t| scalar_type(*t)).collect::<Result<Vec<_>,_>>()?;
-            declarations.push((symbol.clone(),format!("declare hidden {} @{symbol}({})\n",
-                scalar_type(func.ret)?, args.join(", "))));
+            declarations.insert(symbol.clone(),format!("declare hidden {} @{symbol}({})\n",
+                scalar_type(func.ret)?, args.join(", ")));
             symbols.push(symbol);
         }
-        declarations.sort_by(|a,b|a.0.cmp(&b.0));
     }
     for (idx, func) in typed.funcs.iter().enumerate() {
         let mut emitter = FunctionEmitter::new(&typed, func)?;
         if partitions.is_some() { emitter.stable_symbols = Some(&symbols); }
-        let body = emitter.emit(idx)?;
+        let (body, direct_callees) = emitter.emit_with_callees(idx)?;
         if let Some(parts) = partitions.as_deref_mut() {
             let mut part = core_prelude.clone();
-            for (other, decl) in &declarations {
-                if other != &symbols[idx] { part.push_str(decl); }
+            // The checked call-emission path records every emitted direct
+            // function reference, including calls inside arguments/branches.
+            // A self-call uses the definition; unrelated declarations cannot
+            // affect exact partition bytes. No textual IR scanning.
+            for callee in &direct_callees {
+                if callee != &symbols[idx] {
+                    part.push_str(declarations.get(callee)
+                        .ok_or("E_INCREMENTAL_OBJECT: missing direct callee ABI")?);
+                }
             }
             parts.push(part + &body);
         }
@@ -1024,7 +1036,8 @@ fn compile_ir_impl(
     );
     if let Some(parts) = partitions {
         let mut wrapper = core_prelude;
-        for (_,decl) in &declarations { wrapper.push_str(decl); }
+        wrapper.push_str(declarations.get(&entry_symbol)
+            .ok_or("E_INCREMENTAL_OBJECT: missing entry ABI")?);
         wrapper.push_str(&out[wrapper_start..]);
         parts.push(wrapper);
     }
