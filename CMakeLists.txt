@@ -10803,6 +10803,11 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-attempts.sh"
                 "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_LOCAL_CHANNEL_CXX}")
         set_tests_properties(native_local_scalar_channel_typed_attempts PROPERTIES TIMEOUT 180)
+        add_test(NAME native_local_scalar_channel_literal_direction
+            COMMAND "${ATTO_LOCAL_CHANNEL_BASH}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-literal-direction.sh"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_LOCAL_CHANNEL_CXX}")
+        set_tests_properties(native_local_scalar_channel_literal_direction PROPERTIES TIMEOUT 180)
     endif()
     # Optional SMT solver check is reported separately, never a substitute
     # for native guest execution. Ten UNSAT obligations + one SAT control.
