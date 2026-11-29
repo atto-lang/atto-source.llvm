@@ -1,6 +1,6 @@
 ; Symbolic arithmetic obligations for the closed-world local FIFO ring.
-; Does not prove C++ compiler refinement, data values, concurrency or liveness.
-(set-logic QF_LIA)
+; Includes symbolic array contents; not C++ compiler refinement, concurrency or liveness.
+(set-logic QF_AUFLIA)
 (declare-const N Int)
 (declare-const h Int)
 (declare-const t Int)
@@ -51,6 +51,27 @@
 (push)
 (assert (or (and (> count 0) (or (< h 0) (>= h N)))
             (and (< count N) (or (< t 0) (>= t N)))))
+(check-sat)
+(pop)
+; Array-content refinement: writing appends and preserves all older live values.
+(declare-const cells (Array Int Int))
+(declare-const payload Int)
+(push)
+(assert (and (< count N) (<= 0 k) (< k count)))
+(assert (not (= (select (store cells t payload) (wrap (+ h k)))
+                (select cells (wrap (+ h k))))))
+(check-sat)
+(pop)
+(push)
+(assert (< count N))
+(assert (not (= (select (store cells t payload) (wrap (+ h count))) payload)))
+(check-sat)
+(pop)
+; Reading exposes the original head and leaves each remaining value in order.
+(push)
+(assert (and (> count 0) (<= 0 k) (< k (- count 1))))
+(assert (not (= (select cells (wrap (+ (wrap (+ h 1)) k)))
+                (select cells (wrap (+ h (+ k 1)))))))
 (check-sat)
 (pop)
 ; Negative control: omitting the non-full precondition admits overflow.
