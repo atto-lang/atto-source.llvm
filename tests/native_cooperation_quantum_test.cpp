@@ -234,7 +234,27 @@ static void enormous_positive_elapsed_time_saturates_without_signed_ub() {
         now, started) == std::numeric_limits<std::uint64_t>::max() - 20);
 }
 
+static void short_dispatches_preserve_poll_phase() {
+    reset_clock();
+    Quantum q;
+    std::uint64_t total=0,polls=0;
+    for(int turn=0;turn<10000;++turn) {
+        q.beginDispatch();
+        require(!q.shouldCooperateAtCheck(true));
+        for(int i=1;i<=127;++i) {
+            ++total;
+            const bool due=q.completedBackedgeNeedsCheck();
+            require(due==(total%128==0));
+            require(q.shouldCooperateAtCheck(true)==due);
+            require(!q.shouldCooperateAtCheck(true));
+            require(q.completedBackedgesThisDispatch()==static_cast<std::uint64_t>(i));
+            polls+=due;
+        }
+    }
+    require(polls==total/128);
+}
 int main() {
+    short_dispatches_preserve_poll_phase();
     clock_regression_and_positive_wrap_fail_closed();
     enormous_positive_elapsed_time_saturates_without_signed_ub();
     reduction_fast_path();

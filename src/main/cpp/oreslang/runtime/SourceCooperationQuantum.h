@@ -68,7 +68,7 @@ public:
     void beginDispatch() noexcept {
         dispatchStarted_ = Clock::now();
         backedges_ = 0;
-        checkPhase_ = 0;
+        // Polling phase belongs to the task, not this dispatch.
         checkDue_ = false;
     }
 
