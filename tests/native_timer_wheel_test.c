@@ -145,6 +145,28 @@ static void test_due_at_clock_ceiling(void) {
     ores_timer_wheel_destroy(&w);
 }
 
+static void test_poll_missing_output_preserves_pending(void) {
+    OresTimerWheel w;
+    CHECK(ores_timer_wheel_init(&w, 3, 1, 0));
+    uint64_t first = ores_timer_wheel_arm(&w, 10, 1);
+    uint64_t second = ores_timer_wheel_arm(&w, 10, 2);
+    uint64_t third = ores_timer_wheel_arm(&w, 10, 3);
+    CHECK(first && second && third);
+    CHECK(ores_timer_wheel_poll(&w, 10, NULL, 3) == 0);
+    CHECK(w.now_ns == 0 && w.size == 3);
+    CHECK(ores_timer_wheel_is_live(&w, first) && ores_timer_wheel_is_live(&w, second)
+          && ores_timer_wheel_is_live(&w, third));
+    CHECK(ores_timer_wheel_poll(&w, 10, NULL, 0) == 0);
+    CHECK(w.now_ns == 10 && w.size == 3);
+    CHECK(ores_timer_wheel_poll(&w, 20, NULL, 1) == 0);
+    CHECK(w.now_ns == 10 && w.size == 3);
+    CHECK(poll1(&w, 10, 1) == 1 && out[0].handle == first && out[0].payload == 1);
+    CHECK(poll1(&w, 10, 3) == 2 && out[0].handle == second && out[0].payload == 2
+          && out[1].handle == third && out[1].payload == 3);
+    CHECK(w.size == 0 && ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
+    ores_timer_wheel_destroy(&w);
+}
+
 static void test_bounded_fifo(void) {
     OresTimerWheel w;
     CHECK(ores_timer_wheel_init(&w, 1024, MS, 0));
@@ -486,6 +508,7 @@ int main(void) {
     test_stale_handles();
     test_generation_exhaustion_and_reserved_deadline();
     test_due_at_clock_ceiling();
+    test_poll_missing_output_preserves_pending();
     test_bounded_fifo();
     test_clock_regression();
     test_one_million();
