@@ -3,7 +3,8 @@
 #include <array>
 #include <iostream>
 
-struct Send { std::size_t offset; };
+static constexpr int test_payload = 42;
+struct Send { std::size_t offset; const int* payload = &test_payload; };
 struct Action {
     enum class Kind { Send, Stop };
     Kind kind;
@@ -54,6 +55,13 @@ int main() {
     do { verify(offsets); } while (std::next_permutation(offsets.begin(), offsets.end()));
     verify({10, 10, 30});
     if (!accepted(Function{})) throw std::runtime_error("empty inventory rejected");
+    Function complete{{{10}, {20}}, {{Action::Kind::Send, 0}, {Action::Kind::Send, 1}}};
+    if (!accepted(complete)) throw std::runtime_error("complete payload inventory rejected");
+    for (auto& send : complete.actor_sends) {
+        send.payload = nullptr;
+        if (accepted(complete)) throw std::runtime_error("null payload accepted");
+        send.payload = &test_payload;
+    }
     std::cout << "PASS " << cases << " exhaustive inventories; " << positives
-              << " accepted; " << cases - positives << " rejected; empty inventory accepted\n";
+              << " accepted; " << cases - positives << " rejected; empty inventory accepted; 2 null payload cases rejected\n";
 }
