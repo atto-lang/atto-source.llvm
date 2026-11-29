@@ -1939,6 +1939,14 @@ public:
             for (auto& helper : tuple_pattern_helpers_)
                 program.functions.push_back(std::move(helper));
         }
+        if (!closed_nullary_helpers_.empty()) {
+            if (wrapped_module || !program.module.empty() || !program.namespace_name.empty() ||
+                !program.imports.empty() || !program.namespace_imports.empty() ||
+                !program.exports.empty() || !program.classes.empty() || !program.actors.empty())
+                fail("NATIVE_CLOSED_LAMBDA_PROFILE: standalone scalar compilation unit required");
+            for (auto& helper : closed_nullary_helpers_)
+                program.functions.push_back(std::move(helper));
+        }
         if (wrapped_module) require("end");
         validate_actor_forwards(program);
         if (token_.kind != Kind::End) fail("unexpected trailing source");
@@ -8144,8 +8152,101 @@ private:
                 std::move(extent), std::move(group)}, std::move(shared)});
     }
 
+    // Bounded closed nullary immediate-call profile, not a storable closure.
+    // Lexically screen the body before normal expression parsing: this excludes
+    // even names which the surrounding parser could fold to scalar literals.
+    void check_closed_nullary_body(bool block) {
+        Lexer probe = lexer_;
+        Token t = token_;
+        std::size_t depth = 0;
+        for (std::size_t count = 0; count < 256; ++count) {
+            if (t.kind == Kind::Symbol) {
+                if (t.text == "(") {
+                    if (++depth > 32) break;
+                } else if (t.text == ")") {
+                    if (depth == 0) {
+                        if (!block && count != 0) return;
+                        break;
+                    }
+                    --depth;
+                } else if (t.text == ";" && block && depth == 0 && count != 0) {
+                    return;
+                } else if (t.text != "+" && t.text != "-" && t.text != "*") {
+                    break;
+                }
+            } else if (t.kind != Kind::Integer) {
+                break;
+            }
+            t = probe.next();
+        }
+        fail("NATIVE_CLOSED_LAMBDA_PROFILE: bounded closed integer arithmetic required");
+    }
+
+    std::unique_ptr<Expression> closed_nullary_call() {
+        const auto offset = token_.offset;
+        require("(");
+        const bool pipes = accept("||");
+        bool annotated = false;
+        if (pipes && accept(":")) {
+            require("int"); require("->"); annotated = true;
+        } else if (pipes && accept("=")) {
+            require(">"); require("int"); require("->"); annotated = true;
+        } else if (!pipes || token_.text != "{") {
+            require("->");
+        }
+        if (!annotated && accept("<")) {
+            require("int"); require(">"); annotated = true;
+        }
+        // Parenthesized annotation only when followed by an unambiguous
+        // admitted operand or block. Ordinary arithmetic grouping stays a body.
+        if (!annotated && token_.kind == Kind::Symbol && token_.text == "(") {
+            Lexer probe = lexer_;
+            const auto type = probe.next();
+            const auto close = probe.next();
+            const auto body = probe.next();
+            if (type.kind == Kind::Identifier && type.text == "int" &&
+                close.kind == Kind::Symbol && close.text == ")" &&
+                (body.kind == Kind::Integer ||
+                 (body.kind == Kind::Symbol && body.text == "{"))) {
+                require("("); require("int"); require(")");
+                annotated = true;
+            }
+        }
+        if (!annotated && token_.kind == Kind::Identifier && token_.text == "int" &&
+                peek_next().kind == Kind::Symbol && peek_next().text == "{") {
+            advance();
+        }
+        const bool block = accept("{");
+        if (block) require("return");
+        check_closed_nullary_body(block);
+        Function helper;
+        helper.offset = offset;
+        helper.native_internal = true;
+        helper.return_type = ScalarType::I64;
+        helper.result = conditional();
+        const std::unordered_set<std::string> no_captures;
+        if (!tuple_pattern_scalar(*helper.result, &no_captures))
+            fail("NATIVE_CLOSED_LAMBDA_PROFILE: non-integer or captured body");
+        if (block) { require(";"); require("}"); }
+        require(")");
+        if (!accept("(") || !accept(")"))
+            fail("NATIVE_CLOSED_LAMBDA_PROFILE: immediate call with zero arguments required");
+        if (closed_nullary_helpers_.size() >= 128)
+            fail("NATIVE_CLOSED_LAMBDA_PROFILE: maximum 128 helpers");
+        helper.name = "$atto_closed_nullary$" + std::to_string(closed_nullary_helpers_.size());
+        auto call = make_expression(Expression::Kind::Call, offset);
+        call->name = helper.name;
+        closed_nullary_helpers_.push_back(std::move(helper));
+        return call;
+    }
+
     std::unique_ptr<Expression> primary() {
         const auto offset = token_.offset;
+        if (token_.kind == Kind::Symbol && token_.text == "(") {
+            const auto next = peek_next();
+            if (next.kind == Kind::Symbol && (next.text == "->" || next.text == "||"))
+                return closed_nullary_call();
+        }
         // Literal payload text is data, never a keyword or lambda token.
         // Keep real template interpolation parsing in template_literal().
         if (token_.kind == Kind::String) {
@@ -11271,6 +11372,7 @@ private:
         std::unordered_map<std::string, ScalarType>> public_class_fields_;
     std::vector<Function> methods_;
     std::vector<Function> tuple_pattern_helpers_;
+    std::vector<Function> closed_nullary_helpers_;
     std::size_t tuple_pattern_depth_ = 0;
     bool experimental_owned_int_;
     bool experimental_rt_scalar_loop_;
