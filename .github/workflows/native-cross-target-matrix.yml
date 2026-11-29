@@ -8,6 +8,7 @@ on:
       - 'src/main/cpp/oreslang/**'
       - 'contracts/architecture/**'
       - 'tests/native_cross_target_matrix.rs'
+      - 'tests/hosted_cross_target_coverage_model.mjs'
       - 'tests/fixtures/**'
       - 'CMakeLists.txt'
   push:
@@ -37,6 +38,8 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           echo "EXACT_SOURCE_HEAD=$EXPECTED_HEAD"
           echo "EXACT_SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')"
+          node --version
+          node tests/hosted_cross_target_coverage_model.mjs
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang-19 llvm-19-dev lld-19 qemu-user-static binfmt-support >/dev/null
       - name: Zig (static musl linker for every triple)

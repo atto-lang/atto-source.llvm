@@ -58,6 +58,12 @@ const REQUIRED_RUNTIME_GUESTS: &[(&str, i32, &[u8])] = &[
 ];
 // These are explicitly reviewed non-executable units, not successful guests.
 // Any other missing main is a qualification failure, never an implicit skip.
+// Java and LLVM main contain identical Git blobs for these three negatives.
+const SHARED_CONSTRUCTOR_NEGATIVES: &[&str] = &[
+    "tests/fixtures/class-explicit-array-constructor-duplicate-reject.atto",
+    "tests/fixtures/class-explicit-array-constructor-missing-reject.atto",
+    "tests/fixtures/class-explicit-array-constructor-order-reject.atto",
+];
 const NON_ENTRY_UNITS: &[&str] = &[
     "tests/fixtures/atto_parity_syntax/import_fnc/math.atto",
     "tests/fixtures/atto_parity_syntax/import_fnc/parity.atto",
@@ -451,6 +457,21 @@ fn main() {
         }
     }
     println!("PASS unqualified cross-target profile rejection");
+    // Run the explicit shared negatives separately; ordinary fixture discovery
+    // intentionally excludes reject-named files. No emitted IR is permitted.
+    for name in SHARED_CONSTRUCTOR_NEGATIVES {
+        let path = o.root.join(name);
+        if !path.is_file() { fail(&format!("mandatory constructor negative missing: {name}")); }
+        let source = path.to_string_lossy();
+        for triple in std::iter::once("host").chain(o.triples.iter().map(String::as_str)) {
+            let target = format!("--target={triple}");
+            match run(&o.compiler, &[&target, &source]) {
+                Some((1, ir, diagnostic)) if ir.is_empty() && !diagnostic.trim().is_empty() =>
+                    println!("PASS shared constructor negative {triple} {name}"),
+                other => fail(&format!("{triple} {name}: expected source rejection (exit 1, empty IR, diagnostic), got {other:?}")),
+            }
+        }
+    }
     let mut required_passed = BTreeSet::new();
     let mut expected_panic_passed = BTreeSet::new();
     let mut arithmetic_traps_passed = BTreeSet::new();
