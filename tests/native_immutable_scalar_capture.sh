@@ -16,7 +16,7 @@ positive() {
     test ! -s "$work/$id.err"
     # Exact private by-value parameter layout. A pointer or hidden
     # environment slot must not be accepted by this profile.
-    python3 - "$work/$id.ll" "$symbol" "$signature" <<'PY'
+    PYTHONOPTIMIZE=0 python3 - "$work/$id.ll" "$symbol" "$signature" <<'PY'
 import re, sys
 ir = open(sys.argv[1], encoding='utf-8').read()
 symbol = re.escape(sys.argv[2])
@@ -164,7 +164,7 @@ echo "NATIVE_IMMUTABLE_SCALAR_CAPTURE guest_runs=$ok rejections=$reject"
 ):
     # All current positive capture fixtures have one explicit parameter.
     # Capture loads must originate from the exact matching initialized
-    # local slot and dominate the call in the emitted textual order.
+    # local slot and precede the call in textual order. This is not a CFG dominance proof.
     call_position = caller.index(calls[0][0]+' = call i64')
     prefix = caller[:call_position]
     for formal_arg, actual_arg in zip(formal[:-1], parts[:-1]):
