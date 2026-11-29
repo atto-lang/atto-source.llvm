@@ -216,10 +216,43 @@ static void concurrent() {
     std::cout << "CONCURRENT_PASS rounds=" << rounds
               << " ordinary_new_calls=" << after-before << " aligned_new_calls=" << aligned_after-aligned_before << '\n';
 }
+static void generation_boundary() {
+    using Fence = oreslang::runtime::NativeSelectContinuationFence<2>;
+    using Status = Fence::AdmissionStatus;
+    constexpr auto last = std::numeric_limits<std::uint64_t>::max();
+    Fence f(last - 1);
+    auto old = f.try_register_continuation(last - 1);
+    check(old.status == Status::accepted && old.ticket.active());
+    check(f.advance(last - 1) && f.generation() == last);
+    check(!old.ticket.active() && !old.ticket.close());
+    auto current = f.try_register_continuation(last);
+    check(current.status == Status::accepted && current.ticket.active());
+    check(!f.try_claim(old.ticket).valid());
+    auto running = f.try_claim(current.ticket);
+    check(running.valid() && running.generation() == last);
+    check(!f.advance(last));
+    auto queued = f.try_register_continuation(last);
+    check(queued.status == Status::accepted && queued.ticket.active());
+    check(running.close() && !running.close());
+    bool exhausted = false;
+    try { (void)f.advance(last); }
+    catch (const std::overflow_error&) { exhausted = true; }
+    check(exhausted && f.generation() == last);
+    check(f.pending_tickets() == 1 && f.executing() == 0 && queued.ticket.active());
+    auto final_execution = f.try_claim(queued.ticket);
+    check(final_execution.valid());
+    check(f.close() && !f.retirement_ready());
+    auto denied = f.try_register_continuation(last - 1);
+    check(denied.status == Status::closed && !denied.ticket.active());
+    check(!f.advance(last));
+    check(final_execution.close() && f.retirement_ready());
+    std::cout << "GENERATION_BOUNDARY_PASS\n";
+}
 int main() {
     #ifdef ATTO_LINKER_ALLOC_PROBE
     c_positive_controls();
     #endif
+    generation_boundary();
     sequential();
     concurrent();
     #ifdef ATTO_LINKER_ALLOC_PROBE
