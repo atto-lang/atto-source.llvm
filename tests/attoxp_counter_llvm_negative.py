@@ -6,6 +6,7 @@ This is a real compiler invocation. No successful IR/stdout is allowed.
 import argparse
 import os
 import pathlib
+import re
 import selectors
 import signal
 import subprocess
@@ -72,6 +73,14 @@ def run_bounded(compiler, path, timeout=8.0, max_bytes=65536):
         process.stderr.close()
 
 
+def is_clean_rejection(code, stdout, stderr):
+    """Reject signal/launcher status and crash diagnostics; not a semantic oracle."""
+    if not (1 <= code < 126 and stdout == b"" and 0 < len(stderr) <= 65536):
+        return False
+    crash = rb"segmentation fault|bus error|illegal instruction|core dumped|internal compiler error|traceback|\bpanic(?:ked)?\b|assertion[^\n]*failed"
+    return re.search(crash, stderr, re.IGNORECASE) is None
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--compiler", type=pathlib.Path, required=True)
@@ -84,7 +93,7 @@ def main():
         if path.is_symlink() or not path.is_file():
             raise SystemExit("missing or linked fixture " + name)
         code, stdout, stderr = run_bounded(compiler, path)
-        if not (code > 0 and stdout == b"" and 0 < len(stderr) <= 65536):
+        if not is_clean_rejection(code, stdout, stderr):
             raise SystemExit("LLVM compiler unexpectedly admitted " + name)
     print("ATTOXP_LLVM_COUNTER_NEGATIVE:3")
 
