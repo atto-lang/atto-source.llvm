@@ -1,4 +1,4 @@
-#include "AttoIndexUnitPathV1.hpp"
+#include "IndexUnitPathV1.hpp"
 #include <iostream>
 using oreslang::index_facts_v1::logical_unit;
 using oreslang::index_facts_v1::json_unit;
@@ -19,5 +19,6 @@ int main() {
     }
     std::cout.put('\n');
     for(const std::string s:{"src/日本.atto","src/π.atto","src/\"quote\".atto","src/space name.atto"}) std::cout<<json_unit(s)<<'\n';
-    for(const std::string s:std::initializer_list<std::string>{"../main.atto","/main.atto","src//main.atto","src/./main.atto","src/a:b.atto","main.ores",std::string(508,'x')+".atto"}) if(logical_unit(s)) return 2;
+    for(const std::string& s:std::initializer_list<std::string>{"", "../main.atto","/main.atto","src//main.atto","src/./main.atto","src/a:b.atto","src/"}) if(logical_unit(s)) return 2;
+    if(!logical_unit("main.ores") || !logical_unit(std::string(600,'x'))) return 3;
 }
