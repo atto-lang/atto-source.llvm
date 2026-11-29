@@ -367,6 +367,27 @@ int ores_native_actor_scheduler_is_current_wake(
  * into an owned continuation before suspension. */
 int ores_native_actor_scheduler_is_current_ready_wake(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
+/* TIMERS phase of the canonical carrier loop (contracts/v1/TIMER_ENGINE_V1.md).
+ * configure_timers: bootstrap-only, once, on a scheduler opened with wakes;
+ * preallocates a timer wheel of `capacity` deadlines. Returns 0 otherwise.
+ * arm_wake_timer: attach a monotonic deadline to a TRANSFERRED wake ticket
+ * (typically target == producer, i.e. a self-resume such as sleep/timeout).
+ * On expiry a carrier publishes it READY on the producer's actor lane; no
+ * extra thread, no guest code on the timer path, nothing allocated. While
+ * timers are pending, every dispatch iteration polls due deadlines and at
+ * most one idle carrier parks with a timeout equal to the next deadline.
+ * cancel_wake_timer: returns 1 only if it beat expiry, and then publishes the
+ * wake CANCELLED instead, so the continuation sees exactly one outcome.
+ * An explicit publish_wake/abort_transferred_wake disarms the timer; STOP or
+ * retire releases timer-owned wake loans immediately (no guest callback). */
+int ores_native_actor_scheduler_configure_timers(
+    OresNativeActorScheduler* scheduler, uint32_t capacity);
+int ores_native_actor_scheduler_arm_wake_timer(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, uint64_t delay_ns);
+int ores_native_actor_scheduler_cancel_wake_timer(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
+size_t ores_native_actor_scheduler_pending_timers(OresNativeActorScheduler* scheduler);
+uint64_t ores_native_actor_scheduler_timers_fired(OresNativeActorScheduler* scheduler);
 size_t ores_native_actor_scheduler_outstanding_wake_loans(
     OresNativeActorScheduler* scheduler, OresNativeActorRef producer);
 uint64_t ores_native_actor_scheduler_wakes_completed(

@@ -5176,7 +5176,37 @@ if(BUILD_TESTING)
     set_tests_properties(native_timer_wheel_engine_and_conformance_vector
         PROPERTIES TIMEOUT 60)
 
+    # TIMERS phase of the native actor scheduler: wake tickets armed with
+    # monotonic deadlines are published by the scheduler's own carriers
+    # (keeper park + per-dispatch poll); cancel/expiry arbitration, STOP
+    # release of timer loans, busy-carrier expiry, 512 concurrent timers.
+    add_executable(oreslang-native-actor-scheduler-timer-test
+        tests/native_actor_scheduler_timer_test.c
+        src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
+    target_include_directories(oreslang-native-actor-scheduler-timer-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_link_libraries(oreslang-native-actor-scheduler-timer-test PRIVATE Threads::Threads)
+    target_compile_options(oreslang-native-actor-scheduler-timer-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+    add_test(NAME native_actor_scheduler_timers_phase
+        COMMAND oreslang-native-actor-scheduler-timer-test)
+    set_tests_properties(native_actor_scheduler_timers_phase PROPERTIES TIMEOUT 60)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        add_executable(oreslang-native-timer-wheel-noalloc-test
+            tests/native_timer_wheel_noalloc_test.c
+            src/main/cpp/oreslang/runtime/NativeTimerWheel.c)
+        set_target_properties(oreslang-native-timer-wheel-noalloc-test PROPERTIES
+            C_STANDARD 11 C_STANDARD_REQUIRED ON)
+        target_include_directories(oreslang-native-timer-wheel-noalloc-test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+        target_compile_options(oreslang-native-timer-wheel-noalloc-test PRIVATE
+            -Wall -Wextra -Wpedantic -Werror -fno-builtin)
+        foreach(sym malloc calloc realloc aligned_alloc free)
+            target_link_options(oreslang-native-timer-wheel-noalloc-test PRIVATE "-Wl,--wrap=${sym}")
+        endforeach()
+        add_test(NAME native_timer_wheel_noalloc_after_init
+            COMMAND oreslang-native-timer-wheel-noalloc-test)
+        set_tests_properties(native_timer_wheel_noalloc_after_init PROPERTIES TIMEOUT 20)
         add_executable(oreslang-native-timer-driver-init-fault-test
             tests/native_timer_driver_init_fault_test.c
             src/main/cpp/oreslang/runtime/NativeTimerWheel.c
@@ -9885,7 +9915,7 @@ if(BUILD_TESTING)
         tests/native_select_continuation_multi_owner_test.cpp)
     target_include_directories(atto-native-select-continuation-multi-owner-test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
-    target_compile_features(atto-native-select-continuation-multi-owner-test PRIVATE cxx_std_17)
+    target_compile_features(atto-native-select-continuation-multi-owner-test PRIVATE cxx_std_20)
     target_compile_options(atto-native-select-continuation-multi-owner-test PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
     target_link_libraries(atto-native-select-continuation-multi-owner-test PRIVATE Threads::Threads)

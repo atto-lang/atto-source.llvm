@@ -5,10 +5,19 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+/* pthread_cond_timedwait_relative_np for the timer keeper park. */
+#define _DARWIN_C_SOURCE
+#endif
 #include "oreslang/runtime/NativeActorScheduler.h"
 #include "oreslang/runtime/NativeExecutionAuthority.h"
 #include "oreslang/runtime/NativeExecutionContext.h"
 #include "oreslang/runtime/NativePhysicalTurnGate.h"
+/* Private static copy of the timer wheel: no extra translation unit. */
+#define ORES_TW_NO_PROTOTYPES
+#define ORES_TW_API static inline
+#include "oreslang/runtime/NativeTimerWheelImpl.inc"
+#undef ORES_TW_API
 #include <pthread.h>
 #include <errno.h> /* ENOTSUP for the musl affinity fallback */
 #include <sched.h>
@@ -28,6 +37,10 @@ void ores_native_actor_scheduler_test_fail_next_create(void) {
 }
 #endif
 static int create_carrier(pthread_t* tid, void* context);
+struct OresNativeActorScheduler;
+static size_t poll_timers_locked(struct OresNativeActorScheduler* s);
+static uint64_t timer_now_locked(const struct OresNativeActorScheduler* s);
+static void timer_keeper_wait_locked(struct OresNativeActorScheduler* s, uint64_t wait_ns);
 
 typedef enum {
     WAKE_EMPTY = 0, WAKE_RESERVED = 1, WAKE_TRANSFERRED = 2,
@@ -41,6 +54,9 @@ typedef struct {
     /* Runtime-authenticated source DATA-mail at WAKE reservation, 0 for
      * outside-DATA and generic callback reservations. Never guest supplied. */
     uint64_t originating_data_mail;
+    /* Scheduler timer wheel handle while a monotonic deadline owns this
+     * TRANSFERRED wake (contracts/v1/TIMER_ENGINE_V1.md), else 0. */
+    uint64_t timer;
 } WakeCredit;
 /* Preallocated DATA receipt escrow; separate from WAKE and supervisor CONTROL.
  * The caller's logical guest turn may outlive its native DATA callback. */
@@ -171,6 +187,17 @@ struct OresNativeActorScheduler {
     OresNativeActorTaskFn task_cancel_callback;
     void* context;
     OresNativePhysicalTurnGate* physical_turn_gate;
+    /* TIMERS phase of the carrier loop. Bootstrap-configured, lock-guarded.
+     * At most one idle carrier (the keeper) waits on timer_cv with a timeout
+     * equal to the next deadline; every dispatch iteration also polls due
+     * timers so expiry is not starved while all carriers are busy. */
+    OresTimerWheel* timer_wheel;
+    pthread_cond_t timer_cv;
+    uint64_t timer_origin;
+    uint64_t timer_next;        /* cached lower bound on the next deadline */
+    uint64_t timer_wait_until;  /* keeper's current timeout, UINT64_MAX if none */
+    int timer_keeper_waiting;
+    uint64_t timers_fired, timers_cancelled;
 };
 /* Account for retained DATA without charging its active carrier twice. */
 static size_t actor_data_occupancy(const ActorLane* lane) {
@@ -388,14 +415,19 @@ static void rq_validate_locked(OresNativeActorScheduler* s) {
  * carrier sees the epoch bump and takes the work without a kernel wake. */
 static void wake_one_locked(OresNativeActorScheduler* s) {
     atomic_fetch_add_explicit(&s->work_epoch, 1, memory_order_release);
-    if (s->spinners == 0 && s->idle_waiters > 0
-            && pthread_cond_signal(&s->ready) != 0)
-        abort();
+    if (s->spinners != 0) return;
+    if (s->idle_waiters > 0) {
+        if (pthread_cond_signal(&s->ready) != 0) abort();
+    } else if (s->timer_keeper_waiting) {
+        /* The only idle carrier is the timer keeper: hand it the work. */
+        if (pthread_cond_signal(&s->timer_cv) != 0) abort();
+    }
 }
 /* Lifecycle/gate changes every carrier must observe. */
 static void wake_all_locked(OresNativeActorScheduler* s) {
     atomic_fetch_add_explicit(&s->work_epoch, 1, memory_order_release);
     if (pthread_cond_broadcast(&s->ready) != 0) abort();
+    if (s->timer_wheel && pthread_cond_broadcast(&s->timer_cv) != 0) abort();
 }
 /* O(1): supervisor CONTROL outranks WAKE which outranks DATA. A carrier gets
  * two consecutive DATA turns on its most recent actor (warm cache) before
@@ -487,8 +519,29 @@ static void spin_for_work(OresNativeActorScheduler* s, uint64_t epoch,
         if ((n & 63u) == 0 && monotonic_ns() >= deadline) return;
     }
 }
+/* STOP/retire wins over a pending deadline: release timer-owned wake loans
+ * at once, without guest code, so a long timer cannot hold back terminal
+ * state. Same accounting as release_wake_locked, minus its re-entry. */
+static void drop_lane_timers_locked(OresNativeActorScheduler* s, size_t i) {
+    ActorLane* lane = &s->actors[i];
+    if (!s->timer_wheel || !lane->wakes || !lane->wake_live) return;
+    for (size_t k = 0; k < ORES_NATIVE_WAKE_CREDITS_PER_ACTOR; ++k) {
+        WakeCredit* w = &lane->wakes[k];
+        if (!w->timer) continue;
+        if (w->state != WAKE_TRANSFERRED || !s->reserved_wakes) abort();
+        (void)ores_timer_wheel_cancel(s->timer_wheel, w->timer);
+        w->timer = 0;
+        --s->reserved_wakes;
+        --lane->wake_live;
+        w->state = WAKE_EMPTY;
+        w->ticket = (OresNativeWakeTicket){0};
+        w->originating_data_mail = 0;
+        ++s->timers_cancelled;
+    }
+}
 static void maybe_finish_stopped_locked(OresNativeActorScheduler* s, size_t i) {
     ActorLane* lane = &s->actors[i];
+    if (lane->retired) drop_lane_timers_locked(s, i);
     if (!lane->retired || lane->active || lane_has_work(lane)
             || lane->failure_state == 1 || lane->failure_state == 2
             || lane->wake_live || lane->retained_live || lane->cleanup_failed || lane->resource_loans)
@@ -505,6 +558,10 @@ static void release_wake_locked(OresNativeActorScheduler* s,
     if (!lane->wake_live || !credit || (credit->state != WAKE_RESERVED
             && credit->state != WAKE_TRANSFERRED) || !s->reserved_wakes)
         abort();
+    if (credit->timer) {
+        (void)ores_timer_wheel_cancel(s->timer_wheel, credit->timer);
+        credit->timer = 0;
+    }
     --s->reserved_wakes;
     --lane->wake_live;
     credit->state = WAKE_EMPTY;
@@ -549,6 +606,8 @@ static void* carrier(void* raw) {
         int gate_held = 0;
         int spun = 0;
         for (;;) {
+            /* TIMERS: expired deadlines become READY wakes before dispatch. */
+            if (s->timer_wheel && s->timer_wheel->size) (void)poll_timers_locked(s);
             int found = find_ready(s, &i, &kind, recent_actor, consecutive, slot->index);
             if (found && (!s->physical_turn_gate
                     || ores_native_turn_gate_try_acquire(s->physical_turn_gate))) {
@@ -591,6 +650,26 @@ static void* carrier(void* raw) {
                     gate_held = 1;
                     break;
                 }
+            }
+            if (!waiting_on_gate && s->timer_wheel && s->timer_wheel->size
+                    && !s->timer_keeper_waiting) {
+                /* Become the single timer keeper: park until the nearest
+                 * deadline (or a signal), never longer. */
+                const uint64_t next = ores_timer_wheel_next_deadline_ns(s->timer_wheel);
+                const uint64_t now = timer_now_locked(s);
+                if (next > now) {
+                    s->timer_keeper_waiting = 1;
+                    s->timer_wait_until = next;
+                    timer_keeper_wait_locked(s, next - now);
+                    s->timer_keeper_waiting = 0;
+                    s->timer_wait_until = UINT64_MAX;
+                    /* If this keeper leaves for work, let an idle carrier
+                     * take over the deadline. */
+                    if (s->timer_wheel->size && s->idle_waiters && !s->spinners
+                            && pthread_cond_signal(&s->ready) != 0) abort();
+                }
+                spun = 0;
+                continue;
             }
             ++s->idle_waiters;
             if (pthread_cond_wait(&s->ready, &s->lock) != 0) abort();
@@ -1572,25 +1651,21 @@ int ores_native_actor_scheduler_abort_transferred_wake(
     unlock(s);
     return ok;
 }
-OresNativeWakePublishStatus ores_native_actor_scheduler_publish_wake(
-        OresNativeActorScheduler* s, OresNativeWakeTicket ticket,
-        OresNativeWakeOutcome outcome) {
-    if (!s || (outcome != ORES_NATIVE_WAKE_READY
-            && outcome != ORES_NATIVE_WAKE_CANCELLED
-            && outcome != ORES_NATIVE_WAKE_FAILED))
-        return ORES_NATIVE_WAKE_INVALID;
-    lock(s);
-    WakeCredit* w = matching_wake_locked(s, ticket);
-    if (!w || w->state != WAKE_TRANSFERRED) {
-        unlock(s);
-        return ORES_NATIVE_WAKE_INVALID;
+/* Publication core shared by producer threads and the carrier TIMERS phase.
+ * Caller holds the lock and passes the matching TRANSFERRED credit. */
+static OresNativeWakePublishStatus publish_wake_locked(
+        OresNativeActorScheduler* s, WakeCredit* w, OresNativeWakeOutcome outcome) {
+    const OresNativeWakeTicket ticket = w->ticket;
+    if (w->timer) {
+        /* An explicit publication wins over a still-armed deadline. */
+        (void)ores_timer_wheel_cancel(s->timer_wheel, w->timer);
+        w->timer = 0;
     }
     ActorLane* lane = &s->actors[ticket.producer.actor_slot];
     if (s->retired || lane->retired) {
         /* STOP wins: consume the physical wake loan without executing guest
          * code. Callers must settle the owning send descriptor as failed. */
         release_wake_locked(s, (size_t)ticket.producer.actor_slot, w);
-        unlock(s);
         return ORES_NATIVE_WAKE_PRODUCER_RETIRED;
     }
     /* Admission/execution identifiers were reserved before the Future could
@@ -1609,8 +1684,154 @@ OresNativeWakePublishStatus ores_native_actor_scheduler_publish_wake(
     ++s->outstanding;
     if (rq_sync_locked(s, (size_t)ticket.producer.actor_slot)) wake_one_locked(s);
     RQ_VALIDATE(s);
-    unlock(s);
     return target_retired ? ORES_NATIVE_WAKE_TARGET_RETIRED : ORES_NATIVE_WAKE_PUBLISHED;
+}
+OresNativeWakePublishStatus ores_native_actor_scheduler_publish_wake(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket,
+        OresNativeWakeOutcome outcome) {
+    if (!s || (outcome != ORES_NATIVE_WAKE_READY
+            && outcome != ORES_NATIVE_WAKE_CANCELLED
+            && outcome != ORES_NATIVE_WAKE_FAILED))
+        return ORES_NATIVE_WAKE_INVALID;
+    lock(s);
+    WakeCredit* w = matching_wake_locked(s, ticket);
+    OresNativeWakePublishStatus st = ORES_NATIVE_WAKE_INVALID;
+    if (w && w->state == WAKE_TRANSFERRED) st = publish_wake_locked(s, w, outcome);
+    unlock(s);
+    return st;
+}
+/* ---- TIMERS phase (contracts/v1/TIMER_ENGINE_V1.md) ------------------- */
+static uint64_t timer_now_locked(const OresNativeActorScheduler* s) {
+    const uint64_t t = monotonic_ns();
+    return t > s->timer_origin ? t - s->timer_origin : 0;
+}
+/* Publish every due timer's wake as READY on its producer's actor lane.
+ * Bounded per call; never runs guest code. Returns wakes published. */
+static size_t poll_timers_locked(OresNativeActorScheduler* s) {
+    if (!s->timer_wheel || !s->timer_wheel->size) return 0;
+    const uint64_t now = timer_now_locked(s);
+    if (now < s->timer_next) return 0;
+    OresTimerExpired due[32];
+    size_t published = 0, n, rounds = 0;
+    while (rounds++ < 8 && (n = ores_timer_wheel_poll(s->timer_wheel, now, due, 32)) > 0) {
+        for (size_t k = 0; k < n; ++k) {
+            const uint64_t slot = due[k].payload / ORES_NATIVE_WAKE_CREDITS_PER_ACTOR;
+            const uint64_t credit = due[k].payload % ORES_NATIVE_WAKE_CREDITS_PER_ACTOR;
+            if (slot >= s->actor_count || !s->actors[slot].wakes) abort();
+            WakeCredit* w = &s->actors[slot].wakes[credit];
+            if (w->timer != due[k].handle || w->state != WAKE_TRANSFERRED) abort();
+            w->timer = 0;
+            ++s->timers_fired;
+            (void)publish_wake_locked(s, w, ORES_NATIVE_WAKE_READY);
+            ++published;
+        }
+    }
+    s->timer_next = ores_timer_wheel_next_deadline_ns(s->timer_wheel);
+    return published;
+}
+/* Keeper park: wait on timer_cv until the next deadline or a signal. */
+static void timer_keeper_wait_locked(OresNativeActorScheduler* s, uint64_t wait_ns) {
+#if defined(__APPLE__)
+    struct timespec rel = { (time_t)(wait_ns / 1000000000ull), (long)(wait_ns % 1000000000ull) };
+    const int rc = pthread_cond_timedwait_relative_np(&s->timer_cv, &s->lock, &rel);
+#else
+    uint64_t abs_ns = monotonic_ns();
+    abs_ns = wait_ns > UINT64_MAX - abs_ns ? UINT64_MAX : abs_ns + wait_ns;
+    struct timespec ts = { (time_t)(abs_ns / 1000000000ull), (long)(abs_ns % 1000000000ull) };
+    const int rc = pthread_cond_timedwait(&s->timer_cv, &s->lock, &ts);
+#endif
+    if (rc != 0 && rc != ETIMEDOUT) abort();
+}
+int ores_native_actor_scheduler_configure_timers(
+        OresNativeActorScheduler* s, uint32_t capacity) {
+    if (!s || !capacity || capacity > UINT32_MAX / 2) return 0;
+    lock(s);
+    int ok = !s->timer_wheel && !s->retired && s->wake_callback;
+    OresTimerWheel* wheel = NULL;
+    if (ok) {
+        wheel = (OresTimerWheel*)malloc(sizeof(*wheel));
+        ok = wheel && ores_timer_wheel_init(wheel, capacity, 1000000ull, 0);
+    }
+    if (ok) {
+        pthread_condattr_t attr;
+        if (pthread_condattr_init(&attr) != 0) abort();
+#if !defined(__APPLE__)
+        if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) != 0) abort();
+#endif
+        ok = pthread_cond_init(&s->timer_cv, &attr) == 0;
+        pthread_condattr_destroy(&attr);
+        if (!ok) ores_timer_wheel_destroy(wheel);
+    }
+    if (ok) {
+        s->timer_origin = monotonic_ns();
+        s->timer_next = UINT64_MAX;
+        s->timer_wait_until = UINT64_MAX;
+        s->timer_wheel = wheel;
+    } else {
+        free(wheel);
+    }
+    unlock(s);
+    return ok;
+}
+int ores_native_actor_scheduler_arm_wake_timer(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket, uint64_t delay_ns) {
+    if (!s) return 0;
+    lock(s);
+    WakeCredit* w = s->timer_wheel ? matching_wake_locked(s, ticket) : NULL;
+    int ok = w && w->state == WAKE_TRANSFERRED && !w->timer && !s->retired
+        && !s->actors[ticket.producer.actor_slot].retired;
+    if (ok) {
+        const uint64_t now = timer_now_locked(s);
+        const uint64_t deadline = delay_ns > UINT64_MAX - 1 - now ? UINT64_MAX - 1 : now + delay_ns;
+        const uint64_t payload = ticket.producer.actor_slot * ORES_NATIVE_WAKE_CREDITS_PER_ACTOR
+            + ticket.slot;
+        w->timer = ores_timer_wheel_arm(s->timer_wheel, deadline, payload);
+        ok = w->timer != 0;
+        if (ok) {
+            if (deadline < s->timer_next) s->timer_next = deadline;
+            atomic_fetch_add_explicit(&s->work_epoch, 1, memory_order_release);
+            if (s->timer_keeper_waiting) {
+                if (deadline < s->timer_wait_until
+                        && pthread_cond_signal(&s->timer_cv) != 0) abort();
+            } else if (s->spinners == 0 && s->idle_waiters > 0) {
+                /* Promote an idle carrier to timer keeper. */
+                if (pthread_cond_signal(&s->ready) != 0) abort();
+            }
+        }
+    }
+    unlock(s);
+    return ok;
+}
+int ores_native_actor_scheduler_cancel_wake_timer(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket) {
+    if (!s) return 0;
+    lock(s);
+    WakeCredit* w = s->timer_wheel ? matching_wake_locked(s, ticket) : NULL;
+    int ok = w && w->state == WAKE_TRANSFERRED && w->timer
+        && ores_timer_wheel_cancel(s->timer_wheel, w->timer);
+    if (ok) {
+        /* Exactly one terminal outcome: the deadline lost the race, so the
+         * continuation observes CANCELLED on its own actor lane. */
+        w->timer = 0;
+        ++s->timers_cancelled;
+        (void)publish_wake_locked(s, w, ORES_NATIVE_WAKE_CANCELLED);
+    }
+    unlock(s);
+    return ok;
+}
+size_t ores_native_actor_scheduler_pending_timers(OresNativeActorScheduler* s) {
+    if (!s) return 0;
+    lock(s);
+    size_t n = s->timer_wheel ? s->timer_wheel->size : 0;
+    unlock(s);
+    return n;
+}
+uint64_t ores_native_actor_scheduler_timers_fired(OresNativeActorScheduler* s) {
+    if (!s) return 0;
+    lock(s);
+    uint64_t n = s->timers_fired;
+    unlock(s);
+    return n;
 }
 int ores_native_actor_scheduler_is_current_wake(
         OresNativeActorScheduler* s, OresNativeWakeTicket ticket) {
@@ -2305,6 +2526,11 @@ int ores_native_actor_scheduler_try_destroy(OresNativeActorScheduler* s) {
     if (pthread_cond_destroy(&s->drained) != 0
         || pthread_cond_destroy(&s->ready) != 0
         || pthread_mutex_destroy(&s->lock) != 0) abort();
+    if (s->timer_wheel) {
+        if (pthread_cond_destroy(&s->timer_cv) != 0) abort();
+        ores_timer_wheel_destroy(s->timer_wheel);
+        free(s->timer_wheel);
+    }
     for (size_t i = 0; i < s->actor_count; ++i)
         if (!ores_execution_destroy(&s->actors[i].authority)) abort();
     free(s->carrier_slots);
