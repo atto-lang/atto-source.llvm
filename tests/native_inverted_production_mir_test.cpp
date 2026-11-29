@@ -274,5 +274,129 @@ int main() {
         reject([&]{ (void)verify_production_inverted_i64(forged); },
                "exceeds signed i64");
     }
+    // The public external-MIR verifier is an independent trust boundary:
+    // metadata from a forged or deserialized module cannot omit Close,
+    // even if the originating source HIR builder would always emit it.
+    {
+        const auto& verified = compiled.mir;
+        auto missing_close = verified.instructions();
+        INVERTED_REQUIRE(!missing_close.empty());
+        INVERTED_REQUIRE(missing_close.back().kind == OpKind::Close);
+        missing_close.pop_back();
+        reject([&] {
+            (void)Module::verify_external(
+                verified.layout(), verified.capacity(), missing_close);
+        }, "missing terminal close");
+
+        auto allocation_only = verified.instructions();
+        allocation_only.resize(1);
+        reject([&] {
+            (void)Module::verify_external(
+                verified.layout(), verified.capacity(), allocation_only);
+        }, "missing terminal close");
+
+        // The builder is also checked instead of being a special trusted
+        // escape path through Module::lower().
+        oreslang::dop::hir::LinearPlan unfinished(verified.layout(), verified.capacity());
+        unfinished.push(2);
+        reject([&] { (void)Module::lower(unfinished); },
+               "missing terminal close");
+
+        // The valid production module still lowers and emits identically.
+        const auto accepted = Module::verify_external(
+            verified.layout(), verified.capacity(), verified.instructions());
+        INVERTED_REQUIRE(emit_native_i64_pair_ir(
+            accepted, compiled.operands) == ir);
+    }
+    // Additional fail-closed mutations of a pre-parsed/native Program AST.
+    // No lexer or CI environment can be relied on to sanitize these values.
+    {
+        auto forged = make_source();
+        forged.inverted_main->owner_name = "_";
+        reject([&] { (void)verify_production_inverted_i64(forged); },
+               "matching two-i64 schema");
+    }
+    {
+        auto forged = make_source();
+        forged.inverted_main->capacity = 0;
+        reject([&] { (void)verify_production_inverted_i64(forged); },
+               "capacity/operation budget");
+    }
+    {
+        auto forged = make_source();
+        forged.inverted_main->operations.clear();
+        reject([&] { (void)verify_production_inverted_i64(forged); },
+               "capacity/operation budget");
+    }
+    {
+        auto forged = make_source();
+        const auto repeat = forged.inverted_main->operations.front();
+        forged.inverted_main->operations.resize(1025, repeat);
+        reject([&] { (void)verify_production_inverted_i64(forged); },
+               "capacity/operation budget");
+    }
+    {
+        auto forged = make_source();
+        forged.inverted_main->operations.front().value = 123;
+        reject([&] { (void)verify_production_inverted_i64(forged); },
+               "invalid inverted push source metadata");
+    }
+    {
+        auto forged = make_source();
+        forged.inverted_main->operations[3].values[1] = 17;
+        reject([&] { (void)verify_production_inverted_i64(forged); },
+               "invalid inverted erase source metadata");
+    }
+    {
+        auto forged = make_source();
+        forged.inverted_main->operations[3].value = 17;
+        reject([&] { (void)verify_production_inverted_i64(forged); },
+               "invalid inverted erase source metadata");
+    }
+    {
+        auto forged = make_source();
+        forged.inverted_main->operations.back().values[0] = 31;
+        reject([&] { (void)verify_production_inverted_i64(forged); },
+               "invalid inverted return source metadata");
+    }
+    {
+        auto forged = make_source();
+        forged.inverted_main->operations[0].kind =
+            static_cast<InvertedSourceOperation::Kind>(0x7fff);
+        reject([&] { (void)verify_production_inverted_i64(forged); },
+               "unknown production inverted source operation");
+    }
+    {
+        auto forged = make_source();
+        forged.inverted_structs.push_back(forged.inverted_structs.front());
+        reject([&] { (void)verify_production_inverted_i64(forged); },
+               "requires one standalone local main");
+    }
+    {
+        auto forged = make_source();
+        forged.namespace_name = "Untrusted";
+        reject([&] { (void)verify_production_inverted_i64(forged); },
+               "requires one standalone local main");
+    }
+    {
+        auto upper = make_source();
+        upper.inverted_main->capacity = 256;
+        auto checked = verify_production_inverted_i64(upper);
+        INVERTED_REQUIRE(checked.mir.capacity() == 256);
+        INVERTED_REQUIRE(
+            emit_native_i64_pair_ir(checked.mir, checked.operands) != "");
+    }
+    {
+        auto endpoints = make_source();
+        endpoints.inverted_main->operations.front().values[0] =
+            std::numeric_limits<std::int64_t>::min();
+        endpoints.inverted_main->operations.front().values[1] =
+            std::numeric_limits<std::int64_t>::max();
+        auto checked = verify_production_inverted_i64(endpoints);
+        INVERTED_REQUIRE(checked.operands.rows.front()[0] ==
+            std::numeric_limits<std::int64_t>::min());
+        INVERTED_REQUIRE(checked.operands.rows.front()[1] ==
+            std::numeric_limits<std::int64_t>::max());
+    }
     return 0;
 }
