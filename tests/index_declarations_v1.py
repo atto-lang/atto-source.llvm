@@ -6,6 +6,9 @@ import subprocess
 import sys
 import tempfile
 
+if not __debug__:
+    raise RuntimeError('index regression checks require assertions enabled')
+
 compiler = str(pathlib.Path(sys.argv[1]).resolve())
 
 def run(*args):
@@ -91,5 +94,25 @@ with tempfile.TemporaryDirectory() as tmp:
             assert not any(x.get("fn") == "consume/1" and x["kind"] not in ("function", "binding")
                            for x in records), "unsupported guarded body emitted facts"
         assert result.stdout == run("--index-facts-v1", source, logical).stdout
+
+with tempfile.TemporaryDirectory() as tmp:
+    source = pathlib.Path(tmp) / "calls.atto"
+    source.write_text(
+        "fnc pick(bool b, int x): int { if b { return x; } return 0; }\n"
+        "fnc pass(int x): int { return pick(true, x); }\n"
+        "fnc computed(int x): int { return pick(true, x + 1); }\n"
+        "fnc main(): int { return pass(42); }\n", encoding="utf-8")
+    result = run("--index-facts-v1", source, "src/calls.atto")
+    assert result.returncode == 0, result.stderr
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    calls = [r for r in records if r["kind"] == "call"]
+    assert sorted(r["fn"] for r in calls) == ["main/0", "pass/1"]
+    edge = next(r for r in calls if r["fn"] == "pass/1")
+    assert edge["callee"] == "pick/2" and edge["certainty"] == "EXACT"
+    assert edge["args"] == [
+        {"reads": [], "direct": False},
+        {"reads": ["pass/1#x@0"], "direct": True},
+    ]
+    assert all(r["coverage"] == "partial" for r in records if r["kind"] == "function")
 
 print("LLVM_INDEX_DECLARATIONS_V1_PARTIAL_PASS")

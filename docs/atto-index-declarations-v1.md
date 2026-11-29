@@ -22,3 +22,6 @@ index-on/off artifact tests.
 
 ## Partial straight-line body facts
 The opt-in producer now projects local declarations, lexical reads, direct positional calls, parameter flows and value/return lineage for straight-line scalar bodies. Unknown expressions, statements, guarded returns, named/nested calls and ownership locals discard the entire body projection. All functions still declare partial coverage; spans, sites, control flow, ownership and effects remain unexported. This is a host-side projection, not proof of body or runtime parity. Real compiler CTest pending.
+
+### Restricted return-call projection
+An EXACT call edge is emitted only for a checked single-return positional local call with literal or parameter operands and a unique declaration identity. Argument read descriptors retain lexical parameter keys. Computed operands, named arguments, conditional bodies and other unmodeled calls remain absent. Function coverage remains partial, not full call-graph or lineage parity.
