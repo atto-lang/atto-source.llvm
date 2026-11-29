@@ -100,8 +100,19 @@ reject 'pub fnc main(): int { do switch 7 over default: return 42; case 7: retur
 reject 'pub fnc main(): int { do switch 7 over case 7, true: return 42; default: return 0; end; }' E_UNSUPPORTED
 reject 'pub fnc main(): int { do switch 7 over case 7: return 42; default: return false; end; }' E_TYPE
 reject 'pub fnc main(): int { do switch 7 over case 9223372036854775808: return 42; default: return 0; end; }' E_INTEGER_RANGE
-test "$positive" = 30
-test "$negative" = 33
+pass 'fnc classify(int v): int { do switch v over case 7, 8: return 0; case v < 5: return 42; default: return 0; end; } pub fnc main(): int { return classify(4); }'
+pass 'fnc classify(int v): int { switch v over { case v >= 5: return 42; case 7, 8: return 0; default: return 0; } } pub fnc main(): int { return classify(7); }'
+pass 'fnc classify(int v): int { do switch v over case 7, 8: return 42; case v >= 5: return 0; default: return 0; end; } pub fnc main(): int { return classify(7); }'
+pass 'fnc classify(int v): int { switch v over { case 7, 8: return 0; case v < 5: return 0; default: return 42; } } pub fnc main(): int { return classify(5); }'
+pass 'fnc classify(int v): int { do switch v over case v < -1: return 42; case 7: return 0; default: return 0; end; } pub fnc main(): int { return classify(-2); }'
+pass 'fnc classify(int v): int { do switch v over case 7: return 0; case 5 < v: return 42; default: return 0; end; } pub fnc main(): int { return classify(6); }'
+reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v < 5, 8: return 0; default: return 0; end; } pub fnc main(): int { return classify(4); }' E_SYNTAX
+reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v: return 0; default: return 0; end; } pub fnc main(): int { return classify(4); }' E_UNSUPPORTED
+reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v < true: return 0; default: return 0; end; } pub fnc main(): int { return classify(4); }' E_UNSUPPORTED
+reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v < 5: return false; default: return 0; end; } pub fnc main(): int { return classify(7); }' E_TYPE
+reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v < missing: return 0; default: return 0; end; } pub fnc main(): int { return classify(7); }' E_NAME
+test "$positive" = 36
+test "$negative" = 38
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
 
 # Allocation-free scalar AOT profile: check both accepted spellings using the
