@@ -45,3 +45,9 @@ for opt in 1 2; do
   grep -Fx 'LLVM_CONCURRENT_RETIREMENT rounds=128 releases=512 denied=256 destroyed=128' "$tmp/tsan-retirement.log"
   echo "LLVM_HEAP_TSAN_PASS opt=$opt safe_control=pass race_control=detected"
 done
+
+# Failure-atomic optional trace allocation.
+z3 -smt2 verification/formal/actor-heap-trace-admission-v1.smt2 > "$tmp/trace-proof-actual"
+cat "$tmp/trace-proof-actual"
+{ for i in $(seq 1 6); do echo unsat; done; for i in $(seq 1 3); do echo sat; done; } > "$tmp/trace-proof-expected"
+diff -u "$tmp/trace-proof-expected" "$tmp/trace-proof-actual"
