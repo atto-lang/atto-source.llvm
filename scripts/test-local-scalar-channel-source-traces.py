@@ -17,7 +17,7 @@ def fixture(cap, events):
     closed = False
     valid = True
     body = [f'val Channel<int> c = Channel.new<int>({cap});']
-    observer = 'return 42;'
+    observers = []
     for i, event in enumerate(events):
         if event in VALUES:
             v = VALUES[event]
@@ -26,23 +26,43 @@ def fixture(cap, events):
                 q.append(v)
             body.append(f'val s{i} = c.try_send({v});')
             ok, err = (42, 1) if success else (1, 42)
-            observer = f'return match s{i} over on Ok() -> {ok} on Err(e) -> {err} end;'
+            observers.append(f'return match s{i} over on Ok() -> {ok} on Err(e) -> {err} end;')
         elif event == 'read':
             body.append(f'val r{i} = (c >>);')
             if q:
                 v = q.pop(0)
-                observer = f'return r{i}.unwrap().unwrap() == {v} ? 42 : 1;'
+                observers.append(f'return r{i}.unwrap().unwrap() == {v} ? 42 : 1;')
             elif closed:
-                observer = f'return r{i}.unwrap().is_none() ? 42 : 1;'
+                observers.append(f'return r{i}.unwrap().is_none() ? 42 : 1;')
             else:
                 valid = False
-                observer = 'return 42;'
         else:
             closed = True
             body.append('c.close();')
-            observer = 'return 42;'
-    return ('pub suspends fnc main(): int using io, suspend { ' + ' '.join(body)
-            + ' ' + observer + ' }\n'), valid
+    prefix = 'pub suspends fnc main(): int using io, suspend { '
+
+    def source(statements, observer):
+        return prefix + ' '.join(statements) + ' ' + observer + ' }\n'
+
+    if not valid:
+        return [source(body, 'return 42;')], False
+    # Observe every previously bound outcome after all original operations.
+    # A later send/read must not overwrite an earlier immutable result.
+    programs = [source(body, obs) for obs in observers]
+    # If the history closed the channel, prove rejection before adding any
+    # cleanup close. Otherwise establish a terminal drain explicitly.
+    drain = list(body)
+    if closed:
+        drain.append('val final_send = c.try_send(42);')
+        programs.append(source(drain, 'return match final_send over on Ok() -> 1 on Err(e) -> 42 end;'))
+    else:
+        drain.append('c.close();')
+    for i, v in enumerate(q):
+        drain.append(f'val tail{i} = (c >>);')
+        programs.append(source(drain, f'return tail{i}.unwrap().unwrap() == {v} ? 42 : 1;'))
+    drain.append('val eof = (c >>);')
+    programs.append(source(drain, 'return eof.unwrap().is_none() ? 42 : 1;'))
+    return programs, True
 
 
 def main():
@@ -58,30 +78,32 @@ def main():
         src, ll, exe = work / 'guest.atto', work / 'guests.ll', work / 'guests'
         helpers = None
         guests = []
-        rejected = total = 0
+        rejected = total = admitted = 0
         for cap in range(1, 5):
             for length in range(1, 4):
                 for events in product(EVENTS, repeat=length):
-                    source, valid = fixture(cap, events)
-                    src.write_text(source)
-                    result = S.run([compiler, '--local-scalar-channel-ir-v1', str(src)],
-                                   capture_output=True, timeout=10)
+                    sources, valid = fixture(cap, events)
                     total += 1
-                    if not valid:
-                        assert result.returncode == 2 and not result.stdout and b'E_SCALAR_CHANNEL_PROFILE:' in result.stderr, (cap, events, result)
-                        rejected += 1
-                        continue
-                    assert result.returncode == 0 and result.stdout and not result.stderr, (cap, events, result)
-                    module = result.stdout.decode()
-                    prefix, sep, suffix = module.partition(GUEST)
-                    assert sep and MAIN in suffix
-                    if helpers is None:
-                        helpers = prefix
-                    assert prefix == helpers, 'helper inventory changed within corpus'
-                    body, sep, _ = suffix.partition(MAIN)
-                    assert sep
-                    guests.append(GUEST.replace('@guest', f'@guest{len(guests)}') + body)
-        assert total == 620 and total == rejected + len(guests)
+                    admitted += int(valid)
+                    for source in sources:
+                        src.write_text(source)
+                        result = S.run([compiler, '--local-scalar-channel-ir-v1', str(src)],
+                                       capture_output=True, timeout=10)
+                        if not valid:
+                            assert result.returncode == 2 and not result.stdout and b'E_SCALAR_CHANNEL_PROFILE:' in result.stderr, (cap, events, result)
+                            rejected += 1
+                            continue
+                        assert result.returncode == 0 and result.stdout and not result.stderr, (cap, events, result)
+                        module = result.stdout.decode()
+                        prefix, sep, suffix = module.partition(GUEST)
+                        assert sep and MAIN in suffix
+                        if helpers is None:
+                            helpers = prefix
+                        assert prefix == helpers, 'helper inventory changed within corpus'
+                        body, sep, _ = suffix.partition(MAIN)
+                        assert sep
+                        guests.append(GUEST.replace('@guest', f'@guest{len(guests)}') + body)
+        assert (total, admitted, rejected, len(guests)) == (620, 484, 136, 2272)
         # Preserve each compiler-produced guest body; use a separate native
         # driver only to call each function and compare its actual return.
         driver = [MAIN, 'entry:']
@@ -100,7 +122,7 @@ def main():
             S.run(['clang', opt, '-Wno-override-module', str(ll), '-o', str(exe)], check=True, timeout=120)
             got = S.run([str(exe)], capture_output=True, timeout=30)
             assert (got.returncode, got.stdout, got.stderr) == (42, b'', b''), got
-        print(f'SOURCE_TRACE_REFINEMENT_PASS histories={total} admitted={len(guests)} rejected={rejected} native_calls={2*len(guests)}')
+        print(f'SOURCE_TRACE_REFINEMENT_PASS histories={total} admitted={admitted} rejected={rejected} observation_guests={len(guests)} native_calls={2*len(guests)}')
 
 
 if __name__ == '__main__':
