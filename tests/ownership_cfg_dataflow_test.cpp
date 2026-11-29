@@ -309,6 +309,24 @@ int main() {
     assert(direct.at("x").shared_loans == 0 &&
            !direct.at("x").exclusive_loan);
 
+    // Direct operations consume normalized states. Legacy anonymous input
+    // is normalized only by verify(), not by arbitrary helper calls.
+    State malformed_direct = {{"x", {kOwned, 1, false}}};
+    assert(rejected([&] { apply({Kind::ReleaseShared, "x", 55}, malformed_direct); }));
+    assert(malformed_direct.at("x").shared_loans == 1);
+    assert(malformed_direct.at("x").shared_loan_ids.empty());
+    malformed_direct.at("x") = {kOwned, 2, false, {55}};
+    assert(rejected([&] { apply({Kind::ReleaseShared, "x", 55}, malformed_direct); }));
+    malformed_direct.at("x") = {kMoved, 1, false, {55}};
+    assert(rejected([&] { apply({Kind::ReleaseShared, "x", 55}, malformed_direct); }));
+    malformed_direct.at("x") = {kOwned, 0, true};
+    assert(rejected([&] { apply(op(Kind::ReleaseExclusive, "x"), malformed_direct); }));
+    malformed_direct.at("x") = {kOwned, 0, false, {55}};
+    assert(rejected([&] { apply(op(Kind::Read, "x"), malformed_direct); }));
+    malformed_direct.at("x") = {kOwned, 1, false, {55}};
+    apply({Kind::ReleaseShared, "x", 55}, malformed_direct);
+    assert(malformed_direct.at("x") == cell(kOwned));
+
     // Drop with unknown ownership is an error unless the compiler emits
     // a runtime flag; the abstract flag-gated transfer remains explicit.
     Graph maybe_drop;
