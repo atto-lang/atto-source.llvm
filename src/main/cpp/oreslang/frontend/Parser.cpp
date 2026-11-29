@@ -5260,7 +5260,8 @@ private:
                     Lexer look = lexer_;
                     const Token name = look.next();
                     return name.kind == Kind::Identifier &&
-                           look.next().text == "=";
+                           look.next().text == "=" &&
+                           look.next().text != "spawn"; // authenticated ActorRef path below
                 }()) {
                 advance();
                 binding.name = identifier();
