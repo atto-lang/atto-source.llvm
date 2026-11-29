@@ -152,22 +152,22 @@ inline bool value_facts(const Expression& e, const Scope& scope,
 }
 inline bool body_facts(const Function& f, const std::set<std::string>& ids,
                        const std::string& fn, std::string& output) {
-    if (f.returns_void || !f.result || !f.statements.empty() ||
+    if (f.returns_void || !f.result ||
         !f.early_returns.empty() || f.caught_throw_value || !f.catch_binding.empty() ||
         !f.caught_throw_defers.empty() || !f.actor_field_writes.empty() ||
-        f.locals.size() > 1024) return false;
+        f.locals.size() > 1024 || f.statements.size() > 1024 - f.locals.size()) return false;
     Scope scope;
     for (const auto& p : f.parameters) {
         if (!ascii_identifier(p.name) || !scope.emplace(p.name, fn+"#"+p.name+"@0").second)
             return false;
     }
     std::string records;
-    for (const auto& l : f.locals) {
+    auto append_local = [&](const LocalBinding& l) -> bool {
         if (!ascii_identifier(l.name) || scope.count(l.name) || !l.initializer ||
             l.heap_owned || l.native_box_i64 || l.int_array || !l.array_record_class.empty() ||
             l.record_view || !l.class_name.empty() || l.new_class ||
             !l.constructor_arguments.empty() || l.move_class || !l.move_source.empty() ||
-            l.owner_mutable || l.field_mutable || !l.pending_type_alias.empty() ||
+            l.field_mutable || !l.pending_type_alias.empty() ||
             !l.sum_type.empty() || !l.task_await_name.empty() ||
             !l.future_await_name.empty() || l.explicit_factory_take ||
             (l.scalar_type != ScalarType::I64 && l.scalar_type != ScalarType::Bool))
@@ -182,7 +182,24 @@ inline bool body_facts(const Function& f, const std::set<std::string>& ids,
         records += "{\"kind\":\"ref\",\"fn\":" + json_ascii(fn) +
             ",\"binding\":" + json_ascii(key) + ",\"access\":\"write\"" + tail();
         scope.emplace(l.name, key);
-        if (records.size() > 4u*1024u*1024u) return false;
+        return records.size() <= 4u*1024u*1024u;
+    };
+    // The parser keeps initial lexical bindings in locals and later
+    // ordered bindings in ScopedLocal statements. The checked scalar
+    // type and assignable slot flag, not owner_mutable (referent
+    // capability on non-scalars), determine the binding fact.
+    for (const auto& l : f.locals)
+        if (!append_local(l)) return false;
+    for (const auto& statement : f.statements) {
+        if (statement.kind != Statement::Kind::ScopedLocal ||
+            !statement.branch_local || statement.expression ||
+            !statement.then_statements.empty() || !statement.else_statements.empty() ||
+            statement.condition || statement.condition_lhs || statement.condition_rhs ||
+            statement.loop_step || statement.array_commit_length ||
+            !statement.array_commit_values.empty() || statement.static_defer_factory ||
+            !statement.receiver.empty() || !statement.field.empty())
+            return false;
+        if (!append_local(*statement.branch_local)) return false;
     }
     if (!value_facts(*f.result, scope, ids, fn, fn+"#return", records) ||
         records.size() > 4u*1024u*1024u) return false;

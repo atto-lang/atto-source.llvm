@@ -146,9 +146,24 @@ with tempfile.TemporaryDirectory() as tmp:
     records = [json.loads(line) for line in result.stdout.splitlines()]
     assert sorted(r["binding"] for r in records if r["kind"] == "ref" and r["access"] == "write") == [
         "main/0#x@0", "main/0#y@0"
-    ]
+    ], records
     assert any(r["kind"] == "flow" and r["src"] == "main/0#y@0"
                and r["dst"] == "main/0#return" and r["rel"] == "COPIED_FROM" for r in records)
+
+with tempfile.TemporaryDirectory() as tmp:
+    source = pathlib.Path(tmp) / "scoped.atto"
+    source.write_text(
+        "fnc main(): int { val x = 40; const y: int = x + 2; return y; }\n",
+        encoding="utf-8")
+    result = run("--index-facts-v1", source, "src/scoped.atto")
+    assert result.returncode == 0, result.stderr
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert {r["id"]: r["mutable"] for r in records if r["kind"] == "binding"} == {
+        "main/0#x@0": False, "main/0#y@0": False
+    }, records
+    assert any(r["kind"] == "flow" and r["src"] == "main/0#x@0"
+               and r["dst"] == "main/0#y@0" and r["rel"] == "DERIVED_FROM"
+               for r in records), records
 
 print("LLVM_INDEX_DECLARATIONS_V1_PARTIAL_PASS")
 
