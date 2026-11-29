@@ -99,3 +99,24 @@ reject 'pub fnc main(): int { do switch 7 over case 9223372036854775808: return 
 test "$positive" = 30
 test "$negative" = 33
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
+
+# Allocation-free scalar AOT profile: check both accepted spellings using the
+# actual freestanding compiler + no-alloc effect checker. Inspect native
+# relocatable object for unresolved dependencies; execute optimized ELF.
+for form in do braced; do
+  if [[ "$form" == do ]]; then
+    printf '%s\n' 'fnc classify(int v): int { do switch v over case 7, 8: return 42; case -1: return 17; default: return 23; end; } pub fnc main(): int { return classify(8); }' > "$work/strict.atto"
+  else
+    printf '%s\n' 'fnc classify(int v): int { switch v over { case 7, 8: return 42; case -1: return 17; default: return 23; } } pub fnc main(): int { return classify(8); }' > "$work/strict.atto"
+  fi
+  "$compiler" "$work/strict.atto" -o "$work/strict.ll" --emit-llvm --freestanding-core --effect-check=no-alloc
+  clang -x ir -O0 -c -o "$work/strict.o" "$work/strict.ll"
+  test -z "$(nm -u "$work/strict.o")"
+  clang -x ir -O2 -o "$work/strict" "$work/strict.ll"
+  set +e
+  timeout 15s "$work/strict"
+  strict_status=$?
+  set -e
+  test "$strict_status" = 42
+  echo "SCALAR_SWITCH_NO_ALLOC_AOT form=$form undefined_symbols=0 return=$strict_status"
+done
