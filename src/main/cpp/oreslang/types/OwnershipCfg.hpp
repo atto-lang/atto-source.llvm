@@ -159,11 +159,34 @@ inline void validate_normalized_place_state(const std::string& name,
         violation(name, "anonymous loan mixed with named loans");
 }
 
+// A normalized state is also a global loan ledger, not independent
+// per-place ledgers. A token (including the single legacy zero token)
+// must identify exactly one live loan throughout the state.
+inline std::set<std::uint64_t> validate_normalized_state(const State& state) {
+    validate_disjoint_place_layout(state);
+    std::set<std::uint64_t> live;
+    for (const auto& item : state) {
+        validate_normalized_place_state(item.first, item.second);
+        for (const auto token : item.second.shared_loan_ids)
+            if (!live.insert(token).second)
+                violation(item.first, "duplicate live CFG loan identity");
+        if (item.second.exclusive_loan_id &&
+                !live.insert(*item.second.exclusive_loan_id).second)
+            violation(item.first, "duplicate live CFG loan identity");
+    }
+    return live;
+}
+
 inline void apply(Operation op, State& state, std::uint64_t site_id = 0) {
     // Keep direct helper callers as safe as verify(Graph), not just the CFG path.
-    validate_disjoint_place_layout(state);
-    for (const auto& item : state)
-        validate_normalized_place_state(item.first, item.second);
+    const auto live = validate_normalized_state(state);
+    if ((op.kind == Operation::Kind::BorrowShared ||
+            op.kind == Operation::Kind::BorrowExclusive) &&
+            live.count(op.loan_id.value_or(site_id)))
+        violation(op.place, "loan identity already live in CFG state");
+    if (op.kind == Operation::Kind::Reinitialize &&
+            op.write_id && live.count(*op.write_id))
+        violation(op.place, "write-site ticket aliases live loan identity");
     if (op.loan_id && !is_loan_token_operation(op.kind))
         violation(op.place, "loan identity on non-loan operation");
     if (op.write_id && op.kind != Operation::Kind::Reinitialize)
@@ -312,8 +335,11 @@ inline void apply(Operation op, State& state, std::uint64_t site_id = 0) {
 inline bool join_into(State& target, const State& incoming) {
     if (target.size() != incoming.size())
         throw std::runtime_error("ownership violation: inconsistent CFG place sets");
-    bool changed = false;
-    for (auto& pair : target) {
+    validate_normalized_state(target);
+    validate_normalized_state(incoming);
+    // Validate the complete join before mutating any destination place.
+    // An inconsistent later predecessor must not leave a half-joined state.
+    for (const auto& pair : target) {
         const auto other = incoming.find(pair.first);
         if (other == incoming.end())
             violation(pair.first, "missing CFG predecessor place");
@@ -324,7 +350,11 @@ inline bool join_into(State& target, const State& incoming) {
                 pair.second.shared_loan_ids != other->second.shared_loan_ids ||
                 pair.second.exclusive_loan_id != other->second.exclusive_loan_id)
             violation(pair.first, "different live loan provenance at CFG join");
-        ValueMask merged = static_cast<ValueMask>(pair.second.possible | other->second.possible);
+    }
+    bool changed = false;
+    for (auto& pair : target) {
+        const auto& other = incoming.at(pair.first);
+        ValueMask merged = static_cast<ValueMask>(pair.second.possible | other.possible);
         if (merged != pair.second.possible) {
             pair.second.possible = merged;
             changed = true;
