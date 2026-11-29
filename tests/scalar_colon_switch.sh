@@ -63,6 +63,24 @@ negative() {
     grep -F -- "$diagnostic" "$tmp/$name.err"
     reject=$((reject+1))
 }
+# Keep binding-arrow receipts separate from the unrelated switch profile.
+if [[ ${3:-} == --binding-arrow-only ]]; then
+    positive arrow-let 42 'pub fnc main(): int { let a <- 42; return a; }'
+    positive arrow-typed 42 'pub fnc main(): int { let int a <- 42; return a; }'
+    positive arrow-set 42 'pub fnc main(): int { let a = 0; set a <- 42; return a; }'
+    positive arrow-bool 42 'pub fnc main(): int { let bool a <- true; return a ? 42 : 0; }'
+    positive arrow-bool-set 42 'pub fnc main(): int { let bool a <- false; set a <- true; return a ? 42 : 0; }'
+    negative arrow-named 'E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal' 'pub fnc main(): int { let b = 42; let a <- b; return a; }'
+    negative arrow-compound 'E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal' 'pub fnc main(): int { let a <- 21 + 21; return a; }'
+    negative arrow-missing 'E_IMMUTABLE_REBIND' 'pub fnc main(): int { set missing <- 42; return 0; }'
+    negative arrow-immutable 'E_IMMUTABLE_REBIND' 'pub fnc main(): int { const a = 0; set a <- 42; return a; }'
+    negative arrow-type 'native scalar assignment' 'pub fnc main(): int { let a = 0; set a <- true; return a; }'
+    test "$ok" -eq 10
+    test "$reject" -eq 5
+    echo "NATIVE_LITERAL_BINDING_ARROW positive_guest_runs=$ok diagnostic_rejections=$reject"
+    exit 0
+fi
+test "$#" -eq 2
 for pair in '7 11' '8 11' '4 22' '5 33' '9223372036854775807 33' '-9223372036854775808 22'; do
     read -r v expected <<< "$pair"
     positive "classify-$v" "$expected" "fnc classify(int v): int {
