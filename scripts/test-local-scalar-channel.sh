@@ -18,6 +18,18 @@ positives=(
   'c << 0; val a = << c; return a.unwrap().is_none() ? 1 : 42;'
   'x >> c; c << 7; val a << c; c << copy! x; val b << c; val d << c; return d.unwrap().unwrap();'
   'copy! x >> c; val a << c; return x;'
+  'x >> c; val Result<Option<int>, IoError> a = << c; return a.unwrap().unwrap();'
+  'x >> c; val Result<Option<int>, IoError> a << c; return a.unwrap().unwrap();'
+  'x >> c; val a: Result<Option<int>, IoError> << c; return a.unwrap().unwrap();'
+  'x >> c; c >> val a: Result<Option<int>, IoError>; return a.unwrap().unwrap();'
+  'x >> c; val a = (<< c); return a.unwrap().unwrap();'
+  'x >> c; val a = readch c; return a.unwrap().unwrap();'
+  'val int low = -9223372036854775808; copy! low >> c; val a << c; return a.unwrap().unwrap() == low ? 42 : 1;'
+  'val int high = 9223372036854775807; c << copy! high; val a << c; return a.unwrap().unwrap() == high ? 42 : 1;'
+  'c << -1; val a << c; return a.unwrap().unwrap() == -1 ? 42 : 1;'
+  'x >> c; c << 7; val a << c; c << -1; val b << c; val d << c; return a.unwrap().unwrap() == 42 ? 42 : 1;'
+  'x >> c; c << 7; val a << c; c << -1; val b << c; val d << c; return b.unwrap().unwrap() == 7 ? 42 : 1;'
+  'x >> c; c << 7; val a << c; c << -1; val b << c; val d << c; return d.unwrap().unwrap() == -1 ? 42 : 1;'
 )
 negatives=(
   'x >> c; x >> c; x >> c; return x;'
@@ -38,8 +50,18 @@ negatives=(
   'val Channel<int> d = Channel.new<int>(0); return x;'
   'val int x = 1; return x;'
   'return x; } pub fnc second():int { return 1;'
+  'x >> c; val Option<int> a << c; return x;'
+  'x >> c; val a: int << c; return x;'
+  'x >> c; val Result<Option<int>, int> a << c; return x;'
+  'x >> c; val Result<Option<bool>, IoError> a << c; return x;'
+  'x >> c; val a = (<< c; return x;'
+  'val int a = 9223372036854775808; return x;'
+  'val int a = -9223372036854775809; return x;'
+  'c << -9223372036854775809; return x;'
+  'x >> c; val a = readch x; return x;'
+  'x >> c; val a readch c; return x;'
 )
-[[ ${#positives[@]} == 10 && ${#negatives[@]} == 18 ]]
+[[ ${#positives[@]} == 22 && ${#negatives[@]} == 28 ]]
 for body in "${negatives[@]}"; do
   printf '%s%s%s }\n' "$head" "$base" "$body" > "$work/guest.atto"
   status=0
@@ -68,6 +90,6 @@ for opt in -O0 -O2; do
     env -i PATH= "$work/guest" > "$work/out" 2> "$work/error" || status=$?
     [[ "$status" == 42 && ! -s "$work/out" && ! -s "$work/error" ]]
   done
-  echo "LOCAL_SCALAR_CHANNEL_PROFILE_PASS $opt guests=10"
+  echo "LOCAL_SCALAR_CHANNEL_PROFILE_PASS $opt guests=22"
 done
-echo 'LOCAL_SCALAR_CHANNEL_PROFILE_PASS guests=20 negatives=18; not general channel ABI or scheduler certification'
+echo 'LOCAL_SCALAR_CHANNEL_PROFILE_PASS guests=44 negatives=28; not general channel ABI or scheduler certification'
