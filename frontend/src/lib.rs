@@ -51,6 +51,16 @@ pub fn compile_struct_native_c(source: &str) -> Result<String, Diagnostic> {
     String::from_utf8(compile_target(source, true, false)?).map_err(|_| native_scalar_c::unsupported())
 }
 
+/// Explicit closed contextual scalar profile -> checked native C/Clang.
+/// No class instances, resource captures, imports, or recursive calls.
+pub fn compile_contextual_native_c(source: &str) -> Result<String, Diagnostic> {
+    if source.len() > SOURCE_CAP { return Err(native_scalar_c::unsupported()); }
+    let toks = lexer::lex(source)?;
+    if !contextual_specialization::present(&toks) { return Err(native_scalar_c::unsupported()); }
+    let typed = contextual_specialization::checked_program(toks)?;
+    native_scalar_c::emit(&typed)
+}
+
 /// Explicit closed source-defined physical placement -> native C/Clang lane.
 pub fn compile_physical_placement_c(source:&str)->Result<String,Diagnostic>{
     physical_placement::compile(source)
@@ -68,7 +78,14 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
     if contextual_specialization::present(&toks) && (native_c || isolated) {
         return Err(Diagnostic::new(toks[0].pos, "E_CONTEXT_PROFILE", "contextual specialization is only implemented in the browser Wasm frontend profile"));
     }
-    let toks = contextual_specialization::lower(toks)?;
+    if contextual_specialization::present(&toks) {
+        let typed = contextual_specialization::checked_program(toks)?;
+        let bytes = wasm::emit(&typed);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
+    }
     if let Some(pos) = directed_pipe::unlowered_pos(&toks) {
         return Err(Diagnostic::new(pos, "E_UNSUPPORTED_CONTINUOUS_PIPE",
             "typed pipe/rpipe DATA graph is planned but no guest transport or PipeHandle exists"));
