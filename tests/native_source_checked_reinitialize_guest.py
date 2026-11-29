@@ -83,6 +83,41 @@ def main():
                     observed.stdout == b"" and observed.stderr == b"",
                     f"{tag} native executable behavior mismatch")
 
+        # Preserve historical fixture bytes; qualify the preferred take!
+        # spelling on the same source and the same compiler path.
+        canonical = directory / "canonical-take.atto"
+        canonical.write_text(POSITIVE.read_text(encoding="utf-8").replace("rt take ", "take! "),
+                             encoding="utf-8")
+        exported = run([str(options.compiler), "--experimental-scalar-place-trace", str(canonical)])
+        require(exported.returncode == 0 and exported.stdout,
+                f"canonical take! trace failed: {exported.stderr[:1000]!r}")
+        canonical_report = json.loads(exported.stdout)
+        require([(s["op"], s["place"]) for s in canonical_report["steps"]] == [
+            ("initialize", "pair.left"), ("initialize", "pair.right"),
+            ("move_out", "pair.left"), ("initialize", "former"),
+            ("read", "former"), ("reinitialize", "pair.left"),
+            ("read", "pair.left"), ("read", "pair.right"),
+        ], "canonical take! changed ownership effects")
+        canonical_ir = run([str(options.compiler), str(canonical)])
+        require(canonical_ir.returncode == 0 and REINIT_TAG in canonical_ir.stdout,
+                "canonical take! failed native checked reinitialization")
+        canonical_ll = directory / "canonical-take.ll"
+        canonical_exe = directory / "canonical-take"
+        canonical_ll.write_bytes(canonical_ir.stdout)
+        require(run([str(options.clang), "-O2", "-x", "ir", str(canonical_ll),
+                     "-o", str(canonical_exe)]).returncode == 0,
+                "canonical take! native link failed")
+        canonical_run = run([str(canonical_exe)])
+        require(canonical_run.returncode == 42 and not canonical_run.stdout and not canonical_run.stderr,
+                "canonical take! native behavior differs")
+        canonical_bad = directory / "canonical-take-invalid.atto"
+        canonical_bad.write_text(NEGATIVE.read_text(encoding="utf-8").replace("rt take ", "take! "),
+                                 encoding="utf-8")
+        rejected = run([str(options.compiler), str(canonical_bad)])
+        require(rejected.returncode != 0 and not rejected.stdout and
+                (b"ownership violation" in rejected.stderr or b"use-after-move" in rejected.stderr
+                 or b"moved class field" in rejected.stderr),
+                "canonical take! did not reject use after move")
         invalid_trace = run([str(options.compiler), "--experimental-scalar-place-trace", str(NEGATIVE)])
         require(invalid_trace.returncode != 0 and not invalid_trace.stdout,
                 "invalid source published scalar-place trace")
