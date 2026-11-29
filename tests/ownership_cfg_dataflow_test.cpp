@@ -327,6 +327,43 @@ int main() {
     apply({Kind::ReleaseShared, "x", 55}, malformed_direct);
     assert(malformed_direct.at("x") == cell(kOwned));
 
+    // Direct helpers must preserve global loan identity and reject
+    // malformed states before any observable state mutation.
+    State duplicate_live = {{"a", {kOwned, 1, false, {91}}},
+                            {"b", {kOwned, 0, true, {}, 91}}};
+    const State duplicate_before = duplicate_live;
+    assert(rejected([&] { apply(op(Kind::Read, "a"), duplicate_live); }));
+    assert(duplicate_live == duplicate_before);
+    State anonymous_twice = {{"a", {kOwned, 1, false, {0}}},
+                             {"b", {kOwned, 0, true, {}, 0}}};
+    assert(rejected([&] { apply(op(Kind::Read, "a"), anonymous_twice); }));
+    State direct_global = {{"a", {kOwned, 1, false, {91}}},
+                           {"b", cell(kOwned)}, {"c", cell(kMoved)}};
+    const State global_before = direct_global;
+    assert(rejected([&] { apply({Kind::BorrowShared, "b", 91}, direct_global); }));
+    assert(rejected([&] { apply({Kind::BorrowExclusive, "b", 91}, direct_global); }));
+    assert(rejected([&] { apply(op(Kind::BorrowShared, "b"), direct_global, 91); }));
+    assert(rejected([&] { apply({Kind::Reinitialize, "c", std::nullopt, 91}, direct_global); }));
+    assert(direct_global == global_before);
+    apply({Kind::BorrowExclusive, "b", 92}, direct_global);
+    apply({Kind::ReleaseExclusive, "b", 92}, direct_global);
+    apply({Kind::Reinitialize, "c", std::nullopt, 93}, direct_global);
+    assert(direct_global.at("c").possible == kOwned);
+
+    // The earlier place would widen, but the later place disagrees on
+    // provenance. A failed join must not partially widen the destination.
+    State join_target = {{"a", cell(kOwned)}, {"z", {kOwned, 1, false, {91}}}};
+    State join_input = {{"a", cell(kMoved)}, {"z", {kOwned, 1, false, {92}}}};
+    const State join_before = join_target;
+    assert(rejected([&] { join_into(join_target, join_input); }));
+    assert(join_target == join_before);
+    join_input.at("z").shared_loan_ids = {91};
+    assert(join_into(join_target, join_input));
+    assert(join_target.at("a").possible == (kOwned | kMoved));
+    assert(!join_into(join_target, join_input));
+    assert(rejected([&] { join_into(duplicate_live, duplicate_before); }));
+    assert(duplicate_live == duplicate_before);
+
     // Drop with unknown ownership is an error unless the compiler emits
     // a runtime flag; the abstract flag-gated transfer remains explicit.
     Graph maybe_drop;
