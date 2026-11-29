@@ -1,6 +1,7 @@
 #pragma once
 
 #include "llvm/IR/BasicBlock.h"
+#include "oreslang/backend/LlvmCompat.hpp"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
@@ -52,7 +53,7 @@ inline llvm::Value* emit_checked_actor_ref32_address(
     auto* i1 = llvm::Type::getInt1Ty(context);
     auto* i32 = llvm::Type::getInt32Ty(context);
     auto* i64 = llvm::Type::getInt64Ty(context);
-    auto* ptr = llvm::Type::getInt8Ty(context)->getPointerTo();
+    auto* ptr = llvm::PointerType::get(llvm::Type::getInt8Ty(context)->getContext(), 0);
     if (!access.field_address->getType()->isPointerTy() ||
         !access.actor_arena_base->getType()->isPointerTy() ||
         !access.original_proof->getType()->isPointerTy() ||
@@ -156,7 +157,7 @@ inline llvm::Value* emit_checked_actor_ref32_address(
     // Physical guest storage is *always* i32. Do not load a machine pointer
     // or reinterpret the i32 field as a C ABI pointer.
     auto* field_ptr = builder.CreatePointerCast(access.field_address,
-        i32->getPointerTo(), "ref32.field.i32.ptr");
+        llvm::PointerType::get(i32->getContext(), 0), "ref32.field.i32.ptr");
     auto* encoded = builder.CreateLoad(i32, field_ptr, "ref32.encoded");
     auto* not_null = builder.CreateICmpNE(
         encoded, llvm::ConstantInt::get(i32, 0), "ref32.nonnull");
@@ -209,7 +210,7 @@ inline llvm::Value* emit_checked_actor_ref32_address(
     builder.CreateCondBr(admitted, safe_block, trap_block);
 
     builder.SetInsertPoint(trap_block);
-    builder.CreateCall(llvm::Intrinsic::getDeclaration(&module, llvm::Intrinsic::trap));
+    builder.CreateCall(oreslang::native_trap(module));
     builder.CreateUnreachable();
 
     builder.SetInsertPoint(safe_block);
@@ -223,7 +224,7 @@ inline llvm::Value* emit_checked_actor_ref32_address(
     auto* bytes_ptr = builder.CreatePointerCast(access.actor_arena_base, ptr);
     auto* raw = builder.CreateGEP(llvm::Type::getInt8Ty(context),
                                   bytes_ptr, native_offset, "ref32.native.address");
-    return builder.CreatePointerCast(raw, object_type->getPointerTo(),
+    return builder.CreatePointerCast(raw, llvm::PointerType::get(object_type->getContext(), 0),
                                      "ref32.checked.address");
 }
 

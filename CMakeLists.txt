@@ -9840,7 +9840,7 @@ if(BUILD_TESTING)
         tests/native_select_continuation_multi_owner_test.cpp)
     target_include_directories(atto-native-select-continuation-multi-owner-test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
-    target_compile_features(atto-native-select-continuation-multi-owner-test PRIVATE cxx_std_17)
+    target_compile_features(atto-native-select-continuation-multi-owner-test PRIVATE cxx_std_20)
     target_compile_options(atto-native-select-continuation-multi-owner-test PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
     target_link_libraries(atto-native-select-continuation-multi-owner-test PRIVATE Threads::Threads)
