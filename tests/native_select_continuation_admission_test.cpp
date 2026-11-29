@@ -269,11 +269,53 @@ static void generation_boundary() {
     check(legacy.close() && legacy.retirement_ready());
     std::cout << "GENERATION_STATUS_PASS exhaustion_checks=100000 measured_allocation_calls=0\n";
 }
+static void ownership_boundary() {
+    using Fence = oreslang::runtime::NativeSelectContinuationFence<2>;
+    using Status = Fence::AdmissionStatus;
+    using Advance = Fence::AdvanceStatus;
+    Fence a, b;
+    auto first = a.try_register_continuation(1);
+    auto peer = b.try_register_continuation(1);
+    check(first.status == Status::accepted && peer.status == Status::accepted);
+    check(!b.try_claim(first.ticket).valid() && !a.try_claim(peer.ticket).valid());
+    check(first.ticket.active() && peer.ticket.active());
+    auto alias = first.ticket;
+    auto x = a.try_claim(first.ticket);
+    check(x.valid() && !alias.active() && !alias.close());
+    auto second = a.try_register_continuation(1);
+    check(second.status == Status::accepted && !alias.close());
+    auto y = a.try_claim(second.ticket);
+    check(y.valid() && a.executing() == 2);
+    auto moved = std::move(x);
+    check(moved.valid() && !x.valid() && !x.close() && a.executing() == 2);
+    moved = std::move(y);
+    check(moved.valid() && !y.valid() && !y.close() && a.executing() == 1);
+    check(a.close() && !a.retirement_ready());
+    check(a.try_advance(1) == Advance::closed);
+    check(moved.close() && !moved.close() && a.retirement_ready());
+    check(peer.ticket.active() && b.pending_tickets() == 1 && b.executing() == 0);
+    check(peer.ticket.close() && b.close() && b.retirement_ready());
+    Fence::Ticket orphan;
+    Fence::Execution retained;
+    {
+        Fence owner;
+        auto queued = owner.try_register_continuation(1);
+        auto loan = owner.try_register_continuation(1);
+        check(queued.status == Status::accepted && loan.status == Status::accepted);
+        orphan = queued.ticket;
+        retained = owner.try_claim(loan.ticket);
+        check(orphan.active() && retained.valid());
+    }
+    check(!orphan.active() && !orphan.close());
+    check(retained.valid() && retained.close() && !retained.close());
+    std::cout << "OWNERSHIP_BOUNDARY_PASS\n";
+}
 int main() {
     #ifdef ATTO_LINKER_ALLOC_PROBE
     c_positive_controls();
     #endif
     generation_boundary();
+    ownership_boundary();
     sequential();
     concurrent();
     #ifdef ATTO_LINKER_ALLOC_PROBE
