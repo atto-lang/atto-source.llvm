@@ -13,7 +13,10 @@ run_case() {
     "$tmp/guest"
     rc=$?
     set -e
-    test "$rc" = 42
+    if test "$rc" != 42; then
+      printf 'guest %s returned %s, expected 42: %s\n' "$opt" "$rc" "$1" >&2
+      exit 1
+    fi
   done
 }
 reject() {
@@ -23,7 +26,11 @@ reject() {
     exit 1
   fi
   test ! -s "$tmp/reject.ll"
-  grep -q "$2" "$tmp/reject.err"
+  if ! grep -Fq -- "$2" "$tmp/reject.err"; then
+    printf 'expected diagnostic %s for %s\n' "$2" "$1" >&2
+    cat "$tmp/reject.err" >&2
+    exit 1
+  fi
 }
 run_case 'pub fnc main(): int { const Record<infer R> r=(a=1,b=true); const Tuple<infer T> t=(true,2); const struct<infer S> s={a:3}; const Record<R> r2=(b=false,a=10); const Tuple<T> t2=(false,12); const struct<S> s2={a:20}; return r2.a+t2[1]+s2.a; }'
 run_case 'pub fnc main(): int { const Record r=(a=10); const Tuple t=(true,12); const struct s={a:20}; return r.a+t[1]+s.a; }'
@@ -205,7 +212,9 @@ run_case 'pub fnc main(): int { const v=.(42); const Record<infer R> r={:v}; con
 reject 'const struct v={x:42}; const r={:v};' E_RECORD_CAPTURE
 reject 'const v=.(42); const Record<infer R> r={:v}; const Record<R> s={v:{x:42}};' E_TYPE_MISMATCH
 reject 'const v={}; const Record<infer R> r={:v}; const Record<R> s={v:.{}};' E_TYPE_MISMATCH
-reject 'const v=42; const r=(:v,v);' 'expected aggregate delimiter'
+# The repeated label is diagnosed before the missing separator. The next
+# distinct-label case still requires the delimiter diagnostic.
+reject 'const v=42; const r=(:v,v);' E_DUPLICATE_FIELD
 reject 'const v=42; const w=1; const r=(:v,w);' 'expected aggregate delimiter'
 reject 'const v=.{x:42}; const r={:v,v:{x:42}};' E_DUPLICATE_FIELD
 reject 'const v=.{x:42}; const Record<infer R> r={:v}; const Record<R> s={v:{x:true}};' E_TYPE_MISMATCH
