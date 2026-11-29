@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <new>
+#include <memory_resource>
 static std::atomic<std::size_t> calls{0};
 void* operator new(std::size_t size) {
     calls.fetch_add(1, std::memory_order_relaxed);
@@ -310,12 +311,100 @@ static void ownership_boundary() {
     check(retained.valid() && retained.close() && !retained.close());
     std::cout << "OWNERSHIP_BOUNDARY_PASS\n";
 }
+// Local bounded storage; no upstream heap fallback. The resource outlives
+// all weak and strong handles, so control-block deallocation is observable.
+class BoundedResource final : public std::pmr::memory_resource {
+    alignas(std::max_align_t) std::array<std::byte, 4096> bytes_{};
+    std::pmr::monotonic_buffer_resource backing_{
+        bytes_.data(), bytes_.size(), std::pmr::null_memory_resource()};
+public:
+    std::size_t allocations = 0, deallocations = 0, requested = 0;
+private:
+    void* do_allocate(std::size_t n, std::size_t alignment) override {
+        auto* p = backing_.allocate(n, alignment);
+        ++allocations;
+        requested += n;
+        return p;
+    }
+    void do_deallocate(void* p, std::size_t n, std::size_t alignment) override {
+        ++deallocations;
+        backing_.deallocate(p, n, alignment);
+    }
+    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override {
+        return this == &other;
+    }
+};
+static void allocator_storage() {
+    using Fence = oreslang::runtime::NativeSelectContinuationFence<2>;
+    using Status = Fence::AdmissionStatus;
+    constexpr unsigned rounds = 1000;
+    std::size_t resource_allocations = 0, resource_deallocations = 0, bytes = 0;
+    const auto before = calls.load(std::memory_order_relaxed);
+    const auto aligned_before = aligned_calls.load(std::memory_order_relaxed);
+#ifdef ATTO_LINKER_ALLOC_PROBE
+    const auto c_before = c_snapshot();
+#endif
+    for (unsigned i = 0; i < rounds; ++i) {
+        BoundedResource resource;
+        std::pmr::polymorphic_allocator<std::byte> alloc(&resource);
+        Fence::Ticket queued, alias;
+        Fence::Execution retained;
+        {
+            Fence owner(std::allocator_arg, alloc, 7);
+            check(resource.allocations > 0 && resource.deallocations == 0);
+            auto a = owner.try_register_continuation(7);
+            auto b = owner.try_register_continuation(7);
+            check(a.status == Status::accepted && b.status == Status::accepted);
+            queued = a.ticket;
+            alias = queued;
+            retained = owner.try_claim(b.ticket);
+            check(retained.valid() && queued.active());
+            check(owner.close() && !owner.retirement_ready());
+            check(!queued.active());
+        }
+        check(resource.deallocations == 0 && retained.valid());
+        check(retained.close() && !retained.close());
+        check(resource.deallocations == 0 && !queued.active() && !alias.active());
+        queued = {};
+        check(resource.deallocations == 0);
+        alias = {};
+        check(resource.deallocations == resource.allocations);
+        resource_allocations += resource.allocations;
+        resource_deallocations += resource.deallocations;
+        bytes += resource.requested;
+    }
+    check(calls.load(std::memory_order_relaxed) == before);
+    check(aligned_calls.load(std::memory_order_relaxed) == aligned_before);
+#ifdef ATTO_LINKER_ALLOC_PROBE
+    check(c_snapshot() == c_before);
+#endif
+    // Failure checks are outside the allocation measurement.
+    BoundedResource invalid_resource;
+    bool invalid = false;
+    try {
+        Fence bad(std::allocator_arg,
+                  std::pmr::polymorphic_allocator<std::byte>(&invalid_resource), 0);
+    } catch (const std::invalid_argument&) { invalid = true; }
+    check(invalid && invalid_resource.allocations == 0);
+    bool exhausted = false;
+    try {
+        Fence bad(std::allocator_arg,
+                  std::pmr::polymorphic_allocator<std::byte>(std::pmr::null_memory_resource()), 1);
+    } catch (const std::bad_alloc&) { exhausted = true; }
+    check(exhausted);
+    std::cout << "ALLOCATOR_STORAGE_PASS rounds=" << rounds
+              << " resource_allocations=" << resource_allocations
+              << " resource_deallocations=" << resource_deallocations
+              << " resource_bytes=" << bytes << " measured_external_calls=0\n";
+}
+
 int main() {
     #ifdef ATTO_LINKER_ALLOC_PROBE
     c_positive_controls();
     #endif
     generation_boundary();
     ownership_boundary();
+    allocator_storage();
     sequential();
     concurrent();
     #ifdef ATTO_LINKER_ALLOC_PROBE
