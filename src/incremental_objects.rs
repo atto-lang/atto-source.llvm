@@ -3,8 +3,8 @@
 //! Assumes an immutable trusted local Clang/linker installation and host
 //! environment for the life of a session. No persisted/imported object bytes.
 use crate::{compile_ir_impl, LibraryProfile};
-use std::{collections::BTreeMap, fs, io::{Read, Write}, path::{Path,PathBuf},
-    process::{Command,Stdio}, sync::atomic::{AtomicU64,Ordering}};
+use std::{collections::BTreeMap, fs, io::Read, path::{Path,PathBuf},
+    process::Command, sync::atomic::{AtomicU64,Ordering}};
 
 const MAX_RETAINED: usize=16*1024*1024;
 const MAX_OBJECT: usize=2*1024*1024;
@@ -111,12 +111,13 @@ impl NativeObjectSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
-    const A:&str="fnc f(x: int): int { return x + 39; } fnc g(): int { return f(1) + 1; } pub fnc main(): int { return g() + 1; }";
-    const B:&str="fnc f(x: int): int { return x + 40; } fnc g(): int { return f(1) + 1; } pub fnc main(): int { return g() + 1; }";
+    use std::{os::unix::fs::PermissionsExt,io::Write,process::Stdio};
+    const A:&str="fnc f(int x): int { return x + 39; } fnc g(): int { return f(1) + 1; } pub fnc main(): int { return g() + 1; }";
+    const B:&str="fnc f(int x): int { return x + 40; } fnc g(): int { return f(1) + 1; } pub fnc main(): int { return g() + 1; }";
     fn clang()->PathBuf{
-        let p=std::env::var_os("ATTO_TEST_CLANG").expect("absolute ATTO_TEST_CLANG");
-        PathBuf::from(p)
+        if let Some(p)=std::env::var_os("ATTO_TEST_CLANG"){return PathBuf::from(p);}
+        std::env::split_paths(&std::env::var_os("PATH").expect("PATH")).map(|p|p.join("clang"))
+            .find(|p|p.is_absolute()&&p.is_file()).expect("Clang required for native guest tests")
     }
     fn run(bytes:&[u8])->i32{
         let scratch=Scratch::new().unwrap();
@@ -163,7 +164,7 @@ mod tests {
             crate::compile_ir_with_profile(&invalid,LibraryProfile::FreestandingCore).unwrap_err());
         let warm=session.build(A,false).unwrap();
         assert_eq!((warm.compiled,warm.reused),(0,4));
-        let changed=A.replace("f(x: int)","f(x: int, y: int)").replace("f(1)","f(1, 2)");
+        let changed=A.replace("f(int x)","f(int x, int y)").replace("f(1)","f(1, 2)");
         let result=session.build(&changed,false).unwrap();
         assert_eq!((result.compiled,result.reused),(4,0));
         assert_eq!(run(&result.executable),monolithic(&changed));
