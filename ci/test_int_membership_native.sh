@@ -88,6 +88,6 @@ reject 'type X = Y; type Y = X; pub fnc main(): int { return 42; }' E_UNSUPPORTE
 reject 'type X = int; type Y = X | Int; pub fnc main(): int { return 42; }' E_MATCH
 reject 'type X = int; const Pattern X = on 5; pub fnc main(): int { return 42; }' E_PATTERN_NAME
 reject 'type X = int; pub fnc main(): int { return X; }' E_PATTERN_TYPE
-test "$positive" = 22
-test "$negative" = 23
+test "$positive" = 25
+test "$negative" = 26
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
