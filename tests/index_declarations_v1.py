@@ -43,9 +43,14 @@ with tempfile.TemporaryDirectory() as tmp:
                and x["rel"] == "DERIVED_FROM" for x in facts)
     assert indexed.stdout == run("--index-facts-v1", source, "src/main.atto").stdout
     assert ordinary.stdout == run(source).stdout
-    for key in ["../main.atto", "/main.atto", "src//main.atto", "src/a::b.atto", "main.ores"]:
+    for key in ["../main.atto", "/main.atto", "src//main.atto", "src/a::b.atto", "a\\b.atto", "x\u0085.atto", "a/./b.atto"]:
+
         result = run("--index-facts-v1", source, key)
         assert result.returncode == 2 and not result.stdout, key
+    for key in ['src/日本語".atto', "src/file name.atto", "main.ores", "src/é/😀.atto"]:
+        result=run("--index-facts-v1",source,key)
+        assert result.returncode==0, result.stderr
+        assert json.loads(result.stdout.splitlines()[0])["unit"]==key
     source.write_text("fnc main(): int { return missing; }\n", encoding="utf-8")
     rejected = run("--index-facts-v1", source, "src/main.atto")
     assert rejected.returncode != 0 and not rejected.stdout

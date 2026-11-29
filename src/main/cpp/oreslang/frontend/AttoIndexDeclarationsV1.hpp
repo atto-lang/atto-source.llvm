@@ -3,6 +3,7 @@
 // Host-only, partial projection of the compiler's checked Program.
 // Never linked into generated guest IR. No source-text reconstruction.
 #include "oreslang/frontend/Parser.hpp"
+#include "oreslang/frontend/IndexUnitPathV1.hpp"
 #include "oreslang/frontend/NativeOresiV1Admission.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -22,22 +23,6 @@ inline bool ascii_identifier(std::string_view s) {
         std::all_of(s.begin(), s.end(), [&](char c) {
             return alpha(c) || (c >= '0' && c <= '9');
         });
-}
-inline bool logical_unit(std::string_view s) {
-    if (s.size() < 6 || s.size() > 512 || s.substr(s.size() - 5) != ".atto")
-        return false;
-    while (!s.empty()) {
-        const auto sep = s.find('/');
-        const auto part = s.substr(0, sep);
-        if (part.empty() || part == "." || part == ".." ||
-            !std::all_of(part.begin(), part.end(), [](char c) {
-                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                    (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
-            })) return false;
-        if (sep == std::string_view::npos) return true;
-        s.remove_prefix(sep + 1);
-    }
-    return false;
 }
 inline std::string scalar_name(ScalarType t) {
     switch (t) {
@@ -226,7 +211,7 @@ inline std::string declarations(const Program& program, std::string_view source,
     const auto lines = std::count(source.begin(), source.end(), '\n') +
         (!source.empty() && source.back() != '\n' ? 1 : 0);
     std::string out = "{\"kind\":\"unit\",\"schema\":\"atto-index-facts-v1\",\"unit\":" +
-        json_ascii(unit) + ",\"source_sha256\":" + json_ascii(digest) +
+        json_unit(unit) + ",\"source_sha256\":" + json_ascii(digest) +
         ",\"compiler\":\"atto-source.llvm\",\"compiler_version\":\"llvm-straightline-v1\""
         ",\"compiler_git_sha\":null,\"outcome\":\"accepted\",\"diagnostic\":null"
         ",\"precision\":\"none\",\"lines\":" + std::to_string(lines) + "}\n";

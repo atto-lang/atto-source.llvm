@@ -3,7 +3,7 @@
 `oreslang-llvmc --index-facts-v1 SOURCE LOGICAL.atto` emits canonical
 `atto-index-facts-v1` JSONL to stdout after native parser validation and verified
 LLVM IR emission. It is not the normal `--index OUT` refresh protocol yet.
-The logical unit must be a relative ASCII .atto path. This opt-in profile
+The logical unit is a lossless UTF-8 workspace-relative identity (not necessarily a physical filename or .atto suffix). It rejects controls, colon, backslash, empty/dot/dot-dot segments and invalid UTF-8. JSON quoting preserves Unicode and escapes double quotes, matching the Rust/Java unit identity contract. Function identifiers retain the narrower ASCII pilot restriction. This opt-in profile
 admits closed root scalar callable declarations, value parameters and no
 ambiguous overload IDs. A rejected/unsupported input emits no fact stream.
 
