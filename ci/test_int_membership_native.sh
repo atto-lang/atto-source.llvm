@@ -110,7 +110,7 @@ reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v < 
 reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v: return 0; default: return 0; end; } pub fnc main(): int { return classify(4); }' E_UNSUPPORTED
 reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v < true: return 0; default: return 0; end; } pub fnc main(): int { return classify(4); }' E_UNSUPPORTED
 reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v < 5: return false; default: return 0; end; } pub fnc main(): int { return classify(7); }' E_TYPE
-reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v < missing: return 0; default: return 0; end; } pub fnc main(): int { return classify(7); }' E_NAME
+reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v < missing: return 0; default: return 0; end; } pub fnc main(): int { return classify(7); }' E_UNBOUND
 test "$positive" = 36
 test "$negative" = 38
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
