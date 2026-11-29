@@ -316,6 +316,58 @@ mod tests {
     }
 
     #[test]
+    fn effect_closure_at_function_budget_and_disconnected_entry() {
+        // Reverse propagation must traverse the entire maximum-sized chain.
+        // An unrelated entry must not inherit effects from disconnected nodes.
+        let mut p = program((0..4096).map(|i| {
+            if i < 4094 {
+                vec![TStmt::Return(Some(e(TExpr::Call(i + 1, vec![]))))]
+            } else if i == 4094 {
+                vec![TStmt::Expr(e(TExpr::Alloc(8))),
+                     TStmt::Return(Some(e(TExpr::I64(42))))]
+            } else {
+                vec![TStmt::Return(Some(e(TExpr::I64(42))))]
+            }
+        }).collect());
+        let rows = infer(&p).expect("maximum function budget admitted");
+        assert_eq!(rows.len(), 4096);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row.effects.contains("alloc"), i < 4095);
+            let expected: BTreeSet<usize> = if i < 4094 {
+                [i + 1].into_iter().collect()
+            } else { BTreeSet::new() };
+            assert_eq!(row.calls, expected);
+        }
+        assert!(admit(&p, Profile::NoAlloc).unwrap_err().contains("E_HARD_RT_ALLOCATION"));
+        p.main = 4095;
+        assert!(admit(&p, Profile::NoAlloc).is_ok());
+        p.main = 4096;
+        assert_eq!(admit(&p, Profile::NoAlloc).unwrap_err(),
+                   "E_EFFECT_UNKNOWN: missing typed main entry");
+        p.main = 0;
+        p.funcs.push(p.funcs[4095].clone());
+        assert_eq!(infer(&p).unwrap_err(), "E_EFFECT_UNKNOWN: invalid function budget");
+    }
+
+    #[test]
+    fn effect_closure_at_distinct_edge_budget() {
+        // 256 × 256 distinct directed edges, including self edges.
+        let mut p = program((0..256).map(|_| {
+            (0..256).map(|target| TStmt::Expr(e(TExpr::Call(target, vec![]))))
+                .chain(std::iter::once(TStmt::Return(Some(e(TExpr::I64(42))))))
+                .collect()
+        }).chain(std::iter::once(vec![TStmt::Return(Some(e(TExpr::I64(42))))])).collect());
+        let rows = infer(&p).expect("maximum distinct edge budget admitted");
+        assert_eq!(rows.iter().map(|row| row.calls.len()).sum::<usize>(), 65_536);
+        // Repeated calls to an existing target don't create new graph edges.
+        p.funcs[0].body.insert(0, TStmt::Expr(e(TExpr::Call(0, vec![]))));
+        assert!(infer(&p).is_ok());
+        // A new distinct edge must fail closed, even if the target is pure.
+        p.funcs[0].body.insert(0, TStmt::Expr(e(TExpr::Call(256, vec![]))));
+        assert_eq!(infer(&p).unwrap_err(), "E_EFFECT_UNKNOWN: call graph budget exceeded");
+    }
+
+    #[test]
     fn closed_scalar_is_pure_and_no_alloc() {
         let p = program(vec![vec![TStmt::Return(Some(e(TExpr::I64(42))))]]);
         for mode in [Profile::Pure, Profile::Deterministic, Profile::NoAlloc] {
