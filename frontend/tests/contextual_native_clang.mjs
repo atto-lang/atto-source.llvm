@@ -50,20 +50,49 @@ int main(void){
     sum+=(uint64_t)value;
   }
   active=0;
-  if(allocations||releases){fprintf(stderr,"CONTEXTUAL_ALLOC_DETECTED\\n");return 3;}
+  if(allocations||releases){fprintf(stderr,"CONTEXTUAL_ALLOC_DETECTED alloc=%llu free=%llu\\n",(unsigned long long)allocations,(unsigned long long)releases);return 3;}
   printf("CONTEXTUAL_NATIVE_RECEIPT calls=%u checksum=%llu alloc=%llu free=%llu\\n",
          ${calls}u,(unsigned long long)sum,(unsigned long long)allocations,(unsigned long long)releases);
   return 0;
 }
 `);
  if(measured){
+  // Isolate each hook: free must not mask a broken allocator interceptor.
+  // The short-lived allocation-only controls deliberately omit free.
   const mutant=join(dir,'allocation-control.c'),binary=join(dir,'allocation-control');
-  await writeFile(mutant,'#include <stdint.h>\n#include <stdlib.h>\nint64_t atto_guest_main(void){void*p=malloc(8);if(!p)abort();free(p);return 42;}\n');
-  ok('clang',['-std=gnu11','-O0','-fno-builtin','-DMEASURE_ALLOC',mutant,host,...wrap,'-o',binary]);
-  const result=run(binary,[]);
-  assert.equal(result.status,3,result.stderr);
-  assert.equal(result.stderr,'CONTEXTUAL_ALLOC_DETECTED\n');
-  assert.equal(result.stdout,'');
+  await writeFile(mutant,`#include <stdint.h>
+#include <stdlib.h>
+int64_t atto_guest_main(void){
+#if CONTROL == 1
+ if(!malloc(8)) abort();
+#elif CONTROL == 2
+ if(!calloc(2,4)) abort();
+#elif CONTROL == 3
+ if(!realloc(NULL,8)) abort();
+#elif CONTROL == 4
+ if(!aligned_alloc(16,16)) abort();
+#elif CONTROL == 5
+ free(NULL);
+#endif
+ return 42;
+}
+`);
+  for(const opt of ['-O0','-O2']){
+   for(const [mode,name] of ['clean','malloc','calloc','realloc','aligned_alloc','free'].entries()){
+    ok('clang',['-std=gnu11',opt,'-fno-builtin','-DMEASURE_ALLOC','-DCONTROL='+mode,mutant,host,...wrap,'-o',binary]);
+    const result=run(binary,[]);
+    if(mode===0){
+     assert.equal(result.status,0,result.stderr);
+     assert.equal(result.stderr,'');
+     assert.equal(result.stdout,`CONTEXTUAL_NATIVE_RECEIPT calls=${calls} checksum=${calls*42} alloc=0 free=0\n`);
+    }else{
+     assert.equal(result.status,3,result.stderr);
+     assert.equal(result.stderr,`CONTEXTUAL_ALLOC_DETECTED alloc=${mode===5?0:calls} free=${mode===5?calls:0}\n`);
+     assert.equal(result.stdout,'');
+    }
+    console.log('CONTEXTUAL_ALLOC_HOOK_CONTROL_PASS',opt,name);
+   }
+  }
   console.log('CONTEXTUAL_ALLOC_CONTROL_REJECTED');
  }
  for(const [i,body] of cases.entries()){
@@ -75,7 +104,7 @@ int main(void){
    ok('clang',['-std=gnu11',opt,'-S','-emit-llvm',c,'-o',ir]);
    const llvm=await readFile(ir,'utf8');
    assert.match(llvm,/define[^\n]*@atto_guest_main\(/);
-   assert.doesNotMatch(llvm,/@(?:malloc|calloc|realloc|free|GC_[A-Za-z_]+|atto_alloc)\b/);
+   assert.doesNotMatch(llvm,/@(?:malloc|calloc|realloc|aligned_alloc|free|GC_[A-Za-z_]+|atto_alloc)\b/);
    assert.doesNotMatch(llvm,/\b(?:call|invoke)\s+[^\n]*%[\w.]+\(/);
    ok('clang',['-std=gnu11',opt,'-fsanitize=undefined','-fno-sanitize-recover=all',...(measured?['-DMEASURE_ALLOC']:[]),c,host,...wrap,'-o',bin]);
    const result=ok(bin,[]);
