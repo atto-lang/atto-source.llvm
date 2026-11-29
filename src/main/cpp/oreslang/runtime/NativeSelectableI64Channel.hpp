@@ -287,19 +287,35 @@ public:
         return true;
     }
 
+    // One immediate attempt: closure dominates capacity exhaustion.
+    WriteStatus try_write_result(std::int64_t value) {
+        return try_write_batch(std::array<std::int64_t, 1>{value});
+    }
+
     bool try_write(std::int64_t value) {
+        return try_write_result(value) == WriteStatus::Written;
+    }
+
+    // Fixed-storage input, all-or-nothing publication. Snapshot callbacks
+    // before mutation; failed snapshots must not publish a partial batch.
+    // Empty batches succeed only while open and do not notify readers.
+    template <std::size_t N>
+    WriteStatus try_write_batch(const std::array<std::int64_t, N>& values) {
         NotificationBatch notifications;
         {
             std::lock_guard<std::mutex> guard(state_->mutex);
-            if (state_->closed || state_->count == Capacity)
-                return false;
+            if (state_->closed) return WriteStatus::Closed;
+            if (N > Capacity - state_->count) return WriteStatus::WouldBlock;
+            if constexpr (N == 0) return WriteStatus::Written;
             capture_locked(state_->readers, notifications);
-            state_->values[state_->tail] = value;
-            state_->tail = (state_->tail + 1) % Capacity;
-            ++state_->count;
+            for (const auto value : values) {
+                state_->values[state_->tail] = value;
+                state_->tail = (state_->tail + 1) % Capacity;
+            }
+            state_->count += N;
         }
         notifications.dispatch();
-        return true;
+        return WriteStatus::Written;
     }
 
     ReadResult try_read_result() {
