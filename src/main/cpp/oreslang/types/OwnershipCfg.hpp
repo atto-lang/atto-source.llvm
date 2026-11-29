@@ -141,9 +141,29 @@ inline bool is_loan_token_operation(Operation::Kind kind) {
     }
 }
 
+// apply() consumes normalized state; verify() normalizes legacy entry loans
+// first. Do not let direct callers erase inconsistent loan metadata.
+inline void validate_normalized_place_state(const std::string& name,
+        const PlaceState& value) {
+    if (!value.possible || (value.possible &
+            static_cast<ValueMask>(~(kOwned | kMoved | kUninitialized | kDropped))))
+        violation(name, "invalid CFG ownership mask");
+    if (value.shared_loans > 65535 ||
+            value.shared_loans != value.shared_loan_ids.size() ||
+            value.exclusive_loan != value.exclusive_loan_id.has_value() ||
+            (value.shared_loans && value.exclusive_loan))
+        violation(name, "inconsistent normalized CFG loan state");
+    if ((value.shared_loans || value.exclusive_loan) && value.possible != kOwned)
+        violation(name, "live loan on non-owned CFG place");
+    if (value.shared_loans > 1 && value.shared_loan_ids.count(0))
+        violation(name, "anonymous loan mixed with named loans");
+}
+
 inline void apply(Operation op, State& state, std::uint64_t site_id = 0) {
     // Keep direct helper callers as safe as verify(Graph), not just the CFG path.
     validate_disjoint_place_layout(state);
+    for (const auto& item : state)
+        validate_normalized_place_state(item.first, item.second);
     if (op.loan_id && !is_loan_token_operation(op.kind))
         violation(op.place, "loan identity on non-loan operation");
     if (op.write_id && op.kind != Operation::Kind::Reinitialize)
@@ -268,7 +288,7 @@ inline void apply(Operation op, State& state, std::uint64_t site_id = 0) {
             if (!value.shared_loans) violation(op.place, "unmatched shared loan release");
             if (!op.loan_id && value.shared_loan_ids.size() != 1)
                 violation(op.place, "shared loan release requires unambiguous provenance");
-            const auto to_release = op.loan_id.value_or(*value.shared_loan_ids.begin());
+            const auto to_release = op.loan_id ? *op.loan_id : *value.shared_loan_ids.begin();
             if (!value.shared_loan_ids.erase(to_release))
                 violation(op.place, "shared loan release has foreign provenance");
             --value.shared_loans;
