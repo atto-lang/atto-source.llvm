@@ -8184,18 +8184,34 @@ private:
 
     std::unique_ptr<Expression> closed_nullary_call() {
         const auto offset = token_.offset;
-        require("(");
-        const bool pipes = accept("||");
+        const auto take = [&](Kind kind, std::string_view spelling) {
+            if (token_.kind != kind || token_.text != spelling) return false;
+            advance();
+            return true;
+        };
+        const auto need = [&](Kind kind, std::string_view spelling) {
+            if (!take(kind, spelling))
+                fail("NATIVE_CLOSED_LAMBDA_PROFILE: expected " + std::string(spelling));
+        };
+        const auto sym = [&](std::string_view spelling) { return take(Kind::Symbol, spelling); };
+        const auto req = [&](std::string_view spelling) { need(Kind::Symbol, spelling); };
+        const auto word = [&](std::string_view spelling) { need(Kind::Identifier, spelling); };
+        req("(");
+        const bool pipes = sym("||");
         bool annotated = false;
-        if (pipes && accept(":")) {
-            require("int"); require("->"); annotated = true;
-        } else if (pipes && accept("=")) {
-            require(">"); require("int"); require("->"); annotated = true;
-        } else if (!pipes || token_.text != "{") {
-            require("->");
+        if (pipes && sym(":")) {
+            word("int"); req("->"); annotated = true;
+        } else if (pipes && token_.kind == Kind::Symbol && token_.text == "=") {
+            const auto equal = token_.offset;
+            req("=");
+            if (token_.offset != equal + 1)
+                fail("NATIVE_CLOSED_LAMBDA_PROFILE: contiguous fat arrow required");
+            req(">"); word("int"); req("->"); annotated = true;
+        } else if (!pipes || token_.kind != Kind::Symbol || token_.text != "{") {
+            req("->");
         }
-        if (!annotated && accept("<")) {
-            require("int"); require(">"); annotated = true;
+        if (!annotated && sym("<")) {
+            word("int"); req(">"); annotated = true;
         }
         // Parenthesized annotation only when followed by an unambiguous
         // admitted operand or block. Ordinary arithmetic grouping stays a body.
@@ -8206,9 +8222,12 @@ private:
             const auto body = probe.next();
             if (type.kind == Kind::Identifier && type.text == "int" &&
                 close.kind == Kind::Symbol && close.text == ")" &&
+                body.offset > close.offset &&
+                source_.substr(close.offset + 1, body.offset - close.offset - 1)
+                    .find_first_of("\r\n") == std::string_view::npos &&
                 (body.kind == Kind::Integer ||
                  (body.kind == Kind::Symbol && body.text == "{"))) {
-                require("("); require("int"); require(")");
+                req("("); word("int"); req(")");
                 annotated = true;
             }
         }
@@ -8216,8 +8235,8 @@ private:
                 peek_next().kind == Kind::Symbol && peek_next().text == "{") {
             advance();
         }
-        const bool block = accept("{");
-        if (block) require("return");
+        const bool block = sym("{");
+        if (block) word("return");
         check_closed_nullary_body(block);
         Function helper;
         helper.offset = offset;
@@ -8227,9 +8246,9 @@ private:
         const std::unordered_set<std::string> no_captures;
         if (!tuple_pattern_scalar(*helper.result, &no_captures))
             fail("NATIVE_CLOSED_LAMBDA_PROFILE: non-integer or captured body");
-        if (block) { require(";"); require("}"); }
-        require(")");
-        if (!accept("(") || !accept(")"))
+        if (block) { req(";"); req("}"); }
+        req(")");
+        if (!sym("(") || !sym(")"))
             fail("NATIVE_CLOSED_LAMBDA_PROFILE: immediate call with zero arguments required");
         if (closed_nullary_helpers_.size() >= 128)
             fail("NATIVE_CLOSED_LAMBDA_PROFILE: maximum 128 helpers");
