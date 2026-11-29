@@ -3,7 +3,8 @@
 ; This incremental model requires the same disjointness on every insertion.
 ; Arbitrary 64-bit ticket IDs and arbitrary prior membership sets.
 ; It assumes a complete inventory, not authenticated LLVM store emission.
-(set-logic QF_AUFBV)
+; ALL permits constant-array syntax on Z3 4.8 and newer.
+(set-logic ALL)
 (define-sort IDs () (Array (_ BitVec 64) Bool))
 (declare-const loans IDs)
 (declare-const entry IDs)
