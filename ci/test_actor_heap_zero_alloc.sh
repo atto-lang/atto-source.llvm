@@ -23,3 +23,20 @@ z3 -smt2 verification/formal/actor-heap-supervisor-fence-v1.smt2 > "$tmp/fence-a
 cat "$tmp/fence-actual"
 { for i in $(seq 1 9); do echo unsat; done; for i in $(seq 1 4); do echo sat; done; } > "$tmp/fence-expected"
 diff -u "$tmp/fence-expected" "$tmp/fence-actual"
+
+# Separate TSan binaries (incompatible with ASan); controls must establish
+# that instrumentation runs and recognizes a real data race. An unavailable
+# TSan runtime or a generic nonzero control exit is not a qualifying result.
+for opt in 1 2; do
+  flags=(-std=c11 -O"$opt" -g -Wall -Wextra -Werror -fno-omit-frame-pointer -fsanitize=thread -pthread -Isrc/main/cpp)
+  gcc "${flags[@]}" tests/actor_heap_tsan_control.c -o "$tmp/tsan-control"
+  TSAN_OPTIONS=halt_on_error=1:exitcode=86 "$tmp/tsan-control" safe
+  status=0
+  TSAN_OPTIONS=halt_on_error=1:exitcode=86 "$tmp/tsan-control" race > "$tmp/tsan-control.log" 2>&1 || status=$?
+  test "$status" = 86
+  grep -F 'WARNING: ThreadSanitizer: data race' "$tmp/tsan-control.log"
+  gcc "${flags[@]}" tests/actor_i64_heap_concurrent_retirement.c src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c -o "$tmp/tsan-retirement"
+  TSAN_OPTIONS=halt_on_error=1:exitcode=86 "$tmp/tsan-retirement" | tee "$tmp/tsan-retirement.log"
+  grep -Fx 'LLVM_CONCURRENT_RETIREMENT rounds=128 releases=512 denied=256 destroyed=128' "$tmp/tsan-retirement.log"
+  echo "LLVM_HEAP_TSAN_PASS opt=$opt safe_control=pass race_control=detected"
+done
