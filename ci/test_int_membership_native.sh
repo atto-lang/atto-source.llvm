@@ -111,8 +111,14 @@ reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v: r
 reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v < true: return 0; default: return 0; end; } pub fnc main(): int { return classify(4); }' E_UNSUPPORTED
 reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v < 5: return false; default: return 0; end; } pub fnc main(): int { return classify(7); }' E_TYPE
 reject 'fnc classify(int v): int { do switch v over case 7: return 42; case v < missing: return 0; default: return 0; end; } pub fnc main(): int { return classify(7); }' E_UNBOUND
-test "$positive" = 36
-test "$negative" = 38
+pass 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match 7 over in ps -> 42 end; }'
+pass 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match 5 over in ps -> 42 end; }'
+pass 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match 5 over in ps when false -> 0, on _ -> 42 end; }'
+reject 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match 5 over is in ps -> 42 end; }' E_PATTERN_TYPE
+reject 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return ps; }' E_PATTERN_ESCAPE
+reject 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match true over in ps -> 42, on _ -> 0 end; }' E_MATCH
+test "$positive" = 39
+test "$negative" = 41
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
 
 # Allocation-free scalar AOT profile: check both accepted spellings using the
