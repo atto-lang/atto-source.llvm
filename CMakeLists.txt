@@ -229,6 +229,30 @@ if(BUILD_TESTING)
         ${ORE_LLVM_LIBS})
     add_test(NAME native_ownership_source_field_write_link_26
         COMMAND oreslang-native-source-field-write-link-26-test)
+    # Per-site checked CFG Reinitialize.write_id, limited to definitely
+    # moved scalar fields, must match an actual physical LLVM StoreInst.
+    add_executable(oreslang-native-reinitialize-store-witness-48-test
+        tests/native_reinitialize_store_witness_48_test.cpp)
+    target_include_directories(oreslang-native-reinitialize-store-witness-48-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp"
+        "${LLVM_INCLUDE_DIRS}")
+    target_compile_options(oreslang-native-reinitialize-store-witness-48-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(oreslang-native-reinitialize-store-witness-48-test PRIVATE
+        ${ORE_LLVM_LIBS})
+    add_test(NAME native_ownership_reinitialize_store_witness_48
+        COMMAND oreslang-native-reinitialize-store-witness-48-test)
+    # Path-preserving source AST field-state CFG, including branches, loops,
+    # early exits and 96 deterministic adversarial source mutations.
+    # This is not a typed SSA loan or optimized-IR dominator certificate.
+    add_executable(oreslang-native-source-field-cfg-96-test
+        tests/native_source_field_cfg_96_test.cpp)
+    target_include_directories(oreslang-native-source-field-cfg-96-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-source-field-cfg-96-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_ownership_source_field_cfg_96
+        COMMAND oreslang-native-source-field-cfg-96-test)
 
     # Compiler-level trait projection contract: closed-world HasFuture dispatch
     # for native ActorRef readiness and its one-shot Future<void> token.
@@ -1432,6 +1456,22 @@ if(BUILD_TESTING)
                 --clang "${ORE_CLANG}")
         set_tests_properties(atto_ownership_place_mir_real_compiler_50
             PROPERTIES TIMEOUT 1000)
+    endif()
+    # Independent new source field restoration compiler matrix. Its host-only
+    # manifest checker must NOT be interpreted as a guest/compiler pass.
+    add_test(NAME native_ownership_source_cfg_manifest_29_mutations
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ownership_source_cfg_compiler_matrix.py")
+    set_tests_properties(native_ownership_source_cfg_manifest_29_mutations
+        PROPERTIES TIMEOUT 30)
+    if(ORE_CLANG)
+        add_test(NAME atto_ownership_source_cfg_real_compiler_50
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/ownership_source_cfg_compiler_matrix.py"
+                --compiler "$<TARGET_FILE:oreslang-llvmc>"
+                --clang "${ORE_CLANG}")
+        set_tests_properties(atto_ownership_source_cfg_real_compiler_50
+            PROPERTIES TIMEOUT 1100)
     endif()
     # Copy scalars retain parity with Java rt share Copy semantics.
     # Require real compiler IR, Clang link and native process exit.
