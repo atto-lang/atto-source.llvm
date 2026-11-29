@@ -18,3 +18,8 @@ z3 -smt2 verification/formal/actor-heap-loan-quiescence-v1.smt2 > "$tmp/actual"
 cat "$tmp/actual"
 { for i in $(seq 1 8); do echo unsat; done; for i in $(seq 1 3); do echo sat; done; } > "$tmp/expected"
 diff -u "$tmp/expected" "$tmp/actual"
+# Supervisor fence induction: loan quiescence is not caller quiescence.
+z3 -smt2 verification/formal/actor-heap-supervisor-fence-v1.smt2 > "$tmp/fence-actual"
+cat "$tmp/fence-actual"
+{ for i in $(seq 1 9); do echo unsat; done; for i in $(seq 1 4); do echo sat; done; } > "$tmp/fence-expected"
+diff -u "$tmp/fence-expected" "$tmp/fence-actual"
