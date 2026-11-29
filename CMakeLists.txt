@@ -10839,6 +10839,11 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                         "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-source-traces.py"
                         --compiler "$<TARGET_FILE:oreslang-llvmc>")
                 set_tests_properties(native_local_scalar_channel_source_traces PROPERTIES TIMEOUT 360)
+                add_test(NAME native_local_scalar_channel_nominal_match
+                    COMMAND "${ATTO_LOCAL_CHANNEL_PYTHON}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-nominal-match.py"
+                        --compiler "$<TARGET_FILE:oreslang-llvmc>")
+                set_tests_properties(native_local_scalar_channel_nominal_match PROPERTIES TIMEOUT 240)
             endif()
         endif()
     endif()
