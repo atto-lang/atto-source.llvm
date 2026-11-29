@@ -27,3 +27,15 @@ Full-width SMT model cdb00c120bf3c8a48b0d9aaacf0c1ee0f7a69f78 yielded
 six UNSAT properties and two SAT controls. Scheduler C integration and
 CMake registration are source-authored and NOT_EXECUTED; require real
 scheduler runs including resource-loan quiescence and slot reuse.
+
+## Follow-up executable controls
+
+Carrier run https://github.com/ores-dummy-org-3/atto-ci/actions/runs/46301862400
+passed the exact prior source head 25a0b9ee (tree b71d22cb), including real
+native scheduler/disabled-mode tests and sanitizers. This follow-up changes
+tests and docs only: add fully receipted but unfrozen denial and a real
+128-incarnation slot-reclamation regression with supervisor CONTROL ack,
+stale-ref denial and lifetime-cap exhaustion. The strengthened helper test
+blob 29d9f55ad9fd1d92d7e654a6412c7d64722af30a passed all five local builds;
+nine compiled negative controls detected after fixing the freeze test gap.
+Require exact-head rerun for the added actual scheduler reuse test.

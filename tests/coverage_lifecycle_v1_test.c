@@ -39,6 +39,20 @@ int main(void) {
         CHECK(ores_coverage_snapshot_v1(&c,&out)==status && out.domain==42);
         ++cases;
     }
+    { /* A fully receipted but still open roster cannot publish. */
+        OresCoverageLifecycleV1 c={0}; OresCoverageEntryV1 entries[2];
+        uint32_t x=0,y=0; OresCoverageLifecycleReportV1 out={.domain=99};
+        CHECK(ores_coverage_init_v1(&c,entries,2,42,map,session));
+        CHECK(ores_coverage_admit_v1(&c,0,1,&x));
+        CHECK(ores_coverage_receipt_v1(&c,x,42,0,1,1,1,0));
+        CHECK(!ores_coverage_snapshot_v1(&c,&out) && out.domain==99);
+        CHECK(!ores_coverage_publish_v1(&c,&out) && out.domain==99);
+        CHECK(ores_coverage_admit_v1(&c,0,2,&y));
+        CHECK(ores_coverage_receipt_v1(&c,y,42,0,2,1,1,0));
+        c.frozen=1;
+        CHECK(ores_coverage_publish_v1(&c,&out)==ORES_COVERAGE_COMPLETE_V1);
+        CHECK(out.admitted==2 && out.accepted==2);
+    }
     for (unsigned k=0;k<8;++k) {
         OresCoverageLifecycleV1 c={0}; OresCoverageEntryV1 entries[1]; uint32_t x=0;
         OresCoverageLifecycleReportV1 out={.domain=99};
