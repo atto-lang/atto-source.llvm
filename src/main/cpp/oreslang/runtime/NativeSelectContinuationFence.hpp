@@ -191,6 +191,15 @@ public:
         state_->generation = generation;
     }
 
+    // Allocator-aware initialization. The allocator's backing storage must
+    // remain valid until all Ticket copies and Execution leases are destroyed,
+    // including after logical close or destruction of this fence. In particular,
+    // a borrowed memory_resource must outlive the shared control block.
+    template <class Allocator>
+    NativeSelectContinuationFence(std::allocator_arg_t, const Allocator& allocator,
+                                  std::uint64_t generation = 1)
+        : state_(allocate_state(allocator, generation)) {}
+
     // A claimed execution may retain State after the owning fence dies.
     // Revoke all queued tickets before relinquishing the owner's reference.
     ~NativeSelectContinuationFence() noexcept { (void)close(); }
@@ -322,6 +331,16 @@ public:
     }
 
 private:
+    template <class Allocator>
+    static std::shared_ptr<State> allocate_state(const Allocator& allocator,
+                                                 std::uint64_t generation) {
+        if (generation == 0)
+            throw std::invalid_argument("continuation generation must be positive");
+        auto state = std::allocate_shared<State>(allocator);
+        state->generation = generation;
+        return state;
+    }
+
     std::shared_ptr<State> state_;
 };
 
