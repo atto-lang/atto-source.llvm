@@ -83,6 +83,9 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
     trace.source_function_id = function.compiler_source_function_id;
     trace.graph.blocks.resize(1);
     std::map<std::string, std::set<std::string>> class_fields;
+    // A lookup set is not the declaration order. Keep the ordered inventory
+    // independently so a source-derived trace cannot silently sort effects.
+    std::map<std::string, std::vector<std::string>> field_init_order;
     std::set<std::string> names;
     std::set<std::string> mutable_class_owners;
     std::set<std::string> assignable_scalar_slots;
@@ -129,6 +132,7 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
                          field.initializer_expression->kind != Expression::Kind::Boolean) ||
                         !fields.insert(field.name).second)
                     return std::nullopt;
+                field_init_order[local.name].push_back(field.name);
                 if (++modeled_fields > 128)
                     return std::nullopt;
                 trace.graph.entry.emplace(
@@ -233,7 +237,7 @@ inline std::optional<StraightLineTrace> build_checked_straight_line_trace(
     for (std::size_t i = 0; i < function.locals.size(); ++i) {
         const auto& local = function.locals[i];
         if (class_fields.count(local.name)) {
-            for (const auto& field : class_fields.at(local.name))
+            for (const auto& field : field_init_order.at(local.name))
                 if (!record(ownership::Operation::Kind::Initialize,
                         local.name + "." + field,
                         SourcePhase::Local, i, 0, local.offset))
