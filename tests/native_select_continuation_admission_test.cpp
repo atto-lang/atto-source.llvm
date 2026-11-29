@@ -219,34 +219,55 @@ static void concurrent() {
 static void generation_boundary() {
     using Fence = oreslang::runtime::NativeSelectContinuationFence<2>;
     using Status = Fence::AdmissionStatus;
+    using Advance = Fence::AdvanceStatus;
     constexpr auto last = std::numeric_limits<std::uint64_t>::max();
     Fence f(last - 1);
+    const auto before = calls.load(std::memory_order_relaxed);
+    const auto aligned_before = aligned_calls.load(std::memory_order_relaxed);
+#ifdef ATTO_LINKER_ALLOC_PROBE
+    const auto c_before = c_snapshot();
+#endif
     auto old = f.try_register_continuation(last - 1);
     check(old.status == Status::accepted && old.ticket.active());
-    check(f.advance(last - 1) && f.generation() == last);
+    check(f.try_advance(last - 2) == Advance::stale_generation && old.ticket.active());
+    check(f.try_advance(last - 1) == Advance::advanced && f.generation() == last);
     check(!old.ticket.active() && !old.ticket.close());
     auto current = f.try_register_continuation(last);
     check(current.status == Status::accepted && current.ticket.active());
     check(!f.try_claim(old.ticket).valid());
     auto running = f.try_claim(current.ticket);
     check(running.valid() && running.generation() == last);
-    check(!f.advance(last));
+    check(f.try_advance(last - 1) == Advance::stale_generation);
+    check(f.try_advance(last) == Advance::execution_retained);
     auto queued = f.try_register_continuation(last);
     check(queued.status == Status::accepted && queued.ticket.active());
     check(running.close() && !running.close());
-    bool exhausted = false;
-    try { (void)f.advance(last); }
-    catch (const std::overflow_error&) { exhausted = true; }
-    check(exhausted && f.generation() == last);
-    check(f.pending_tickets() == 1 && f.executing() == 0 && queued.ticket.active());
+    for (unsigned i = 0; i < 100000; ++i) {
+        check(f.try_advance(last) == Advance::generation_exhausted);
+        check(f.generation() == last && f.pending_tickets() == 1 && queued.ticket.active());
+    }
     auto final_execution = f.try_claim(queued.ticket);
     check(final_execution.valid());
     check(f.close() && !f.retirement_ready());
     auto denied = f.try_register_continuation(last - 1);
     check(denied.status == Status::closed && !denied.ticket.active());
-    check(!f.advance(last));
+    check(f.try_advance(last - 1) == Advance::closed);
+    check(f.try_advance(last) == Advance::closed);
     check(final_execution.close() && f.retirement_ready());
-    std::cout << "GENERATION_BOUNDARY_PASS\n";
+    check(calls.load(std::memory_order_relaxed) == before);
+    check(aligned_calls.load(std::memory_order_relaxed) == aligned_before);
+#ifdef ATTO_LINKER_ALLOC_PROBE
+    check(c_snapshot() == c_before);
+#endif
+    // The compatibility exception is intentionally outside the measurement.
+    Fence legacy(last);
+    auto pending = legacy.register_continuation(last);
+    bool exhausted = false;
+    try { (void)legacy.advance(last); }
+    catch (const std::overflow_error&) { exhausted = true; }
+    check(exhausted && legacy.generation() == last && pending.active());
+    check(legacy.close() && legacy.retirement_ready());
+    std::cout << "GENERATION_STATUS_PASS exhaustion_checks=100000 measured_allocation_calls=0\n";
 }
 int main() {
     #ifdef ATTO_LINKER_ALLOC_PROBE
