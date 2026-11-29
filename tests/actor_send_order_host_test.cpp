@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <iostream>
+#include <vector>
 
 static constexpr int test_payload = 42;
 struct Send { std::size_t offset; const int* payload = &test_payload; };
@@ -24,11 +25,7 @@ int main() {
     unsigned cases = 0, positives = 0;
     auto verify = [&](const std::array<unsigned, 3>& offsets) {
         std::array<unsigned, 3> expected{0, 1, 2};
-        std::sort(expected.begin(), expected.end(), [&](unsigned a, unsigned b) {
-            return offsets[a] < offsets[b];
-        });
-        const bool distinct = offsets[expected[0]] < offsets[expected[1]] &&
-                              offsets[expected[1]] < offsets[expected[2]];
+        const bool ordered = offsets[0] < offsets[1] && offsets[1] < offsets[2];
         unsigned combinations = 1;
         for (unsigned length = 0; length <= 5; ++length, combinations *= 5) {
             for (unsigned word = 0; word < combinations; ++word) {
@@ -43,7 +40,7 @@ int main() {
                         sequence.push_back(digit);
                     }
                 }
-                const bool oracle = distinct && sequence.size() == expected.size() &&
+                const bool oracle = ordered && sequence.size() == expected.size() &&
                     std::equal(sequence.begin(), sequence.end(), expected.begin());
                 if (accepted(fn) != oracle) throw std::runtime_error("inventory oracle mismatch");
                 ++cases;
