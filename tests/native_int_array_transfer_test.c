@@ -77,12 +77,27 @@ static void reuse_slots(void) {
     uint64_t previous = 0;
     for (unsigned iteration = 0; iteration < 4; ++iteration) {
         uint64_t occupied[64];
-        for (unsigned i = 0; i < 64; ++i) occupied[i] = oreslang_int_array_new(d);
+        for (unsigned i = 0; i < 64; ++i) {
+            occupied[i] = oreslang_int_array_new(d);
+            oreslang_int_array_add(d, occupied[i], 1000 + i);
+        }
         a = oreslang_int_array_new(s);
         CHECK(a != 0 && a != previous);
         oreslang_int_array_add(s, a, 40 + iteration);
         const uint64_t original = a;
-        CHECK(oreslang_int_array_try_transfer_many(s, d, 1, dst, src) == ORES_NATIVE_ARRAY_LIMIT);
+        /* Quota denial and later commit must both be allocation-free.
+         * Repeated denial must not consume destination capacity or owner. */
+        oreslang_int_array_test_fail_after(0);
+        for (unsigned attempt = 0; attempt < 3; ++attempt) {
+            CHECK(oreslang_int_array_try_transfer_many(s, d, 1, dst, src) == ORES_NATIVE_ARRAY_LIMIT);
+            CHECK(a == original && x == 0);
+            CHECK(oreslang_int_array_get(s, a, 0) == (int64_t)(40 + iteration));
+            for (unsigned i = 0; i < 64; ++i) {
+                CHECK(oreslang_int_array_length(d, occupied[i]) == 1);
+                CHECK(oreslang_int_array_get(d, occupied[i], 0) == (int64_t)(1000 + i));
+            }
+        }
+        oreslang_int_array_test_fail_after(-1);
         CHECK(a == original && x == 0);
         CHECK(oreslang_int_array_get(s, a, 0) == (int64_t)(40 + iteration));
         oreslang_int_array_drop(d, occupied[63]);
@@ -94,7 +109,11 @@ static void reuse_slots(void) {
         oreslang_int_array_drop(d, x);
         previous = x;
         x = 0;
-        for (unsigned i = 0; i < 63; ++i) oreslang_int_array_drop(d, occupied[i]);
+        for (unsigned i = 0; i < 63; ++i) {
+            CHECK(oreslang_int_array_length(d, occupied[i]) == 1);
+            CHECK(oreslang_int_array_get(d, occupied[i], 0) == (int64_t)(1000 + i));
+            oreslang_int_array_drop(d, occupied[i]);
+        }
     }
     oreslang_int_array_region_close(s);
     oreslang_int_array_region_close(d);
