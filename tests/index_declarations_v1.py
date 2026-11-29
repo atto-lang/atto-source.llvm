@@ -203,3 +203,39 @@ with tempfile.TemporaryDirectory() as tmp:
     records = [json.loads(line) for line in result.stdout.splitlines()]
     call = next(r for r in records if r["kind"] == "call" and r["fn"] == "use/2")
     assert call["args"] == [{"reads": ["use/2#z@0", "use/2#a@0"], "direct": False}], call
+
+
+# Separate experimental SSA command: actual parser + verified LLVM IR.
+with tempfile.TemporaryDirectory() as tmp:
+    source = pathlib.Path(tmp) / "main.atto"
+    chain = ("fnc increment(int input): int { return input + 1; }\n"
+             "fnc twice(int input): int { return input + input; }\n"
+             "fnc main(): int { return twice(increment(10)); }\n")
+    source.write_bytes(chain.encode("utf-8"))
+    before = run(source)
+    assert before.returncode == 0, before.stderr
+    result = run("--ssa-evidence-v1", source, "src/scalar_chain.atto")
+    assert result.returncode == 0, result.stderr
+    d = json.loads(result.stdout)
+    assert d["schema"] == "atto-ssa-evidence-v1"
+    assert d["compiler"] == "atto-source.llvm"
+    assert d["unit"] == "src/scalar_chain.atto"
+    assert d["source_sha256"] == "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6"
+    assert {f["id"] for f in d["functions"]} == {"increment/1", "twice/1", "main/0"}
+    main = next(f for f in d["functions"] if f["id"] == "main/0")
+    assert main["blocks"] == [{"phis": [], "ops": [
+        {"id": "v0", "type": "int", "op": "const", "value": "10"},
+        {"id": "v1", "type": "int", "op": "call", "callee": "increment/1", "args": ["v0"]},
+        {"id": "v2", "type": "int", "op": "call", "callee": "twice/1", "args": ["v1"]},
+    ], "term": {"op": "return", "value": "v2"}}]
+    assert result.stdout == run("--ssa-evidence-v1", source, "src/scalar_chain.atto").stdout
+    assert before.stdout == run(source).stdout
+    for bad in ("../main.atto", "main.ores", "a//main.atto"):
+        refused = run("--ssa-evidence-v1", source, bad)
+        assert refused.returncode != 0 and not refused.stdout
+    for bad in ("fnc main(): int { return missing; }",
+                "fnc main(): int { val x = 42; return x; }",
+                "fnc main(): int { return true; }"):
+        source.write_text(bad, encoding="utf-8")
+        refused = run("--ssa-evidence-v1", source, "main.atto")
+        assert refused.returncode != 0 and not refused.stdout
