@@ -1,5 +1,4 @@
 #include "oreslang/types/OwnershipChecker.hpp"
-#include "oreslang/types/ActorSendInventory.hpp"
 #include "oreslang/types/ActorSendOrder.hpp"
 #include "oreslang/types/PointerIntOwnership.hpp"
 #include "oreslang/types/NativeClassLayout.hpp"
@@ -766,7 +765,6 @@ void validate_i64_ownership(Program& program) {
     }
 
     for (const auto& function : program.functions) {
-        validate_actor_send_inventory(function);
         Locals locals;
         for (const auto& param : function.parameters) {
             if (!param.class_name.empty()) {
