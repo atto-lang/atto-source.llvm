@@ -45,7 +45,7 @@ inline std::string scalar_name(ScalarType t) {
         default: throw std::runtime_error("index pilot requires int/bool declarations");
     }
 }
-inline std::string quoted(std::string_view s) {
+inline std::string json_ascii(std::string_view s) {
     // All callers supply validated ASCII identifiers, logical paths or digests.
     // Keep this invariant explicit rather than writing malformed JSON.
     for (unsigned char c : s)
@@ -73,7 +73,7 @@ inline std::string declarations(const Program& program, std::string_view source,
     const auto lines = std::count(source.begin(), source.end(), '\n') +
         (!source.empty() && source.back() != '\n' ? 1 : 0);
     std::string out = "{\"kind\":\"unit\",\"schema\":\"atto-index-facts-v1\",\"unit\":" +
-        quoted(unit) + ",\"source_sha256\":" + quoted(digest) +
+        json_ascii(unit) + ",\"source_sha256\":" + json_ascii(digest) +
         ",\"compiler\":\"atto-source.llvm\",\"compiler_version\":\"llvm-declarations-v1\""
         ",\"compiler_git_sha\":null,\"outcome\":\"accepted\",\"diagnostic\":null"
         ",\"precision\":\"none\",\"lines\":" + std::to_string(lines) + "}\n";
@@ -93,9 +93,9 @@ inline std::string declarations(const Program& program, std::string_view source,
         if (!identities.insert(id).second)
             throw std::runtime_error("index pilot ambiguous overload identity");
         const auto ret = f.returns_void ? std::string("void") : scalar_name(f.return_type);
-        out += "{\"kind\":\"function\",\"id\":" + quoted(id) +
-            ",\"qname\":" + quoted(f.name) + ",\"arity\":" + std::to_string(f.parameters.size()) +
-            ",\"owner\":\"top\",\"ret\":" + quoted(ret) +
+        out += "{\"kind\":\"function\",\"id\":" + json_ascii(id) +
+            ",\"qname\":" + json_ascii(f.name) + ",\"arity\":" + std::to_string(f.parameters.size()) +
+            ",\"owner\":\"top\",\"ret\":" + json_ascii(ret) +
             ",\"suspends\":false,\"line\":0,\"col\":0,\"end_line\":0"
             ",\"coverage\":\"partial\",\"gaps\":[\"body-not-exported\",\"spans-not-exported\"],\"rejected\":null}\n";
         std::set<std::string> names;
@@ -105,9 +105,9 @@ inline std::string declarations(const Program& program, std::string_view source,
                 p.mode != Parameter::Mode::Value || !p.class_name.empty() ||
                 !p.generic_type.empty() || !p.pending_type_alias.empty() || !p.sum_type.empty())
                 throw std::runtime_error("index pilot unsupported parameter declaration");
-            out += "{\"kind\":\"binding\",\"id\":" + quoted(id + "#" + p.name + "@0") +
-                ",\"fn\":" + quoted(id) + ",\"name\":" + quoted(p.name) +
-                ",\"type\":" + quoted(scalar_name(p.scalar_type)) +
+            out += "{\"kind\":\"binding\",\"id\":" + json_ascii(id + "#" + p.name + "@0") +
+                ",\"fn\":" + json_ascii(id) + ",\"name\":" + json_ascii(p.name) +
+                ",\"type\":" + json_ascii(scalar_name(p.scalar_type)) +
                 ",\"mutable\":false,\"role\":\"param\",\"param_index\":" + std::to_string(i) +
                 ",\"line\":0,\"col\":0}\n";
         }
