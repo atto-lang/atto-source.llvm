@@ -298,19 +298,27 @@ public:
         return Execution(state_, ticket.generation_);
     }
 
-    bool advance(std::uint64_t expected_generation) {
-        std::lock_guard<std::mutex> guard(state_->mutex);
-        if (state_->closed ||
-            expected_generation != state_->generation ||
-            state_->executing != 0)
-            return false;
-        if (state_->generation ==
-            std::numeric_limits<std::uint64_t>::max())
-            throw std::overflow_error("actor generation exhausted");
+    enum class AdvanceStatus { advanced, closed, stale_generation, execution_retained, generation_exhausted };
 
+    // Routine advancement denials are values; mutex acquisition may still throw.
+    [[nodiscard]] AdvanceStatus try_advance(std::uint64_t expected_generation) {
+        std::lock_guard<std::mutex> guard(state_->mutex);
+        if (state_->closed) return AdvanceStatus::closed;
+        if (expected_generation != state_->generation)
+            return AdvanceStatus::stale_generation;
+        if (state_->executing != 0) return AdvanceStatus::execution_retained;
+        if (state_->generation == std::numeric_limits<std::uint64_t>::max())
+            return AdvanceStatus::generation_exhausted;
         ++state_->generation;
         clear_pending(*state_);
-        return true;
+        return AdvanceStatus::advanced;
+    }
+
+    bool advance(std::uint64_t expected_generation) {
+        const auto status = try_advance(expected_generation);
+        if (status == AdvanceStatus::generation_exhausted)
+            throw std::overflow_error("actor generation exhausted");
+        return status == AdvanceStatus::advanced;
     }
 
 private:
