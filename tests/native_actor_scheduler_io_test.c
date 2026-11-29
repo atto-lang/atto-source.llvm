@@ -258,7 +258,44 @@ static void test_retire_with_armed_watches(void) {
     free(f);
 }
 
+/* A completed wait's ticket must not affect another wait that reuses the
+ * same logical continuation slot and native wake credit. */
+static void test_stale_wait_ticket_after_credit_reuse(void) {
+    Fixture* f = open_fixture(2, 0);
+    int sv[2]; pair(sv);
+    const uint64_t id = 20;
+    OresNativeWakeTicket old = ticket(f, 0, id);
+    CHECK(ores_native_actor_scheduler_arm_wake_io(f->s, old, sv[0], ORES_NATIVE_IO_READABLE));
+    CHECK(ores_native_actor_scheduler_cancel_wake_io(f->s, old));
+    await_wake(f, id, 2000);
+    CHECK(atomic_load(&f->outcome[id]) == ORES_NATIVE_WAKE_CANCELLED);
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+    CHECK(ores_native_actor_scheduler_outstanding_wake_loans(f->s, f->actors[0]) == 0);
+    atomic_store(&f->wakes[id], 0);
+    OresNativeWakeTicket next;
+    CHECK(ores_native_actor_scheduler_reserve_wake(f->s, f->actors[0], f->actors[0],
+        old.continuation_slot, old.continuation_generation + 1, 1, 1, &next));
+    CHECK(next.slot == old.slot);
+    CHECK(next.slot_generation != old.slot_generation);
+    CHECK(next.continuation_generation != old.continuation_generation);
+    CHECK(ores_native_actor_scheduler_transfer_wake(f->s, next));
+    CHECK(ores_native_actor_scheduler_arm_wake_io(f->s, next, sv[0], ORES_NATIVE_IO_READABLE));
+    CHECK(!ores_native_actor_scheduler_cancel_wake_io(f->s, old));
+    CHECK(ores_native_actor_scheduler_pending_io_watches(f->s) == 1);
+    CHECK(atomic_load(&f->wakes[id]) == 0);
+    CHECK(write(sv[1], "n", 1) == 1);
+    await_wake(f, id, 2000);
+    CHECK(atomic_load(&f->outcome[id]) == ORES_NATIVE_WAKE_READY);
+    CHECK(atomic_load(&f->io_events[id]) & ORES_NATIVE_IO_READABLE);
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+    CHECK(ores_native_actor_scheduler_pending_io_watches(f->s) == 0);
+    CHECK(ores_native_actor_scheduler_outstanding_wake_loans(f->s, f->actors[0]) == 0);
+    close(sv[0]); close(sv[1]);
+    close_fixture(f);
+}
+
 int main(void) {
+    test_stale_wait_ticket_after_credit_reuse();
     test_readiness_wakes_parked_keeper();
     test_read_with_deadline();
     test_cancel_arbitration();
