@@ -1429,6 +1429,20 @@ mod native_readonly_tests {
     }
 
     #[test]
+    fn native_readonly_receipt_tracks_typed_objects_and_direct_calls() {
+        let ir = compile_ir(SOURCE).expect("readonly source");
+        assert!(ir.contains("; ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=16 guest_call_depth=3 heap_ops=0"));
+        let leaf = SOURCE.replace("return forward(p) + get(p);", "return get(p) + get(p);");
+        let ir = compile_ir(&leaf).expect("shallower reachable call graph");
+        assert!(ir.contains("; ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=16 guest_call_depth=2 heap_ops=0"));
+        let wider = SOURCE.replace("pub let int value = 21;", "pub let int value = 21; pub let int extra = 0;");
+        let ir = compile_ir(&wider).expect("wider readonly object");
+        assert!(ir.contains("; ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=24 guest_call_depth=3 heap_ops=0"));
+        let denied = SOURCE.replace("return p.value;", "return p.unknown;");
+        assert!(compile_ir(&denied).is_err());
+    }
+
+    #[test]
     fn native_readonly_fails_closed_on_escaping_or_unproved_shapes() {
         for s in [
             SOURCE.replace("return get(p);", "return forward(p);"),

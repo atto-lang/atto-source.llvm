@@ -546,7 +546,7 @@ static void require_actor_region_v1_aot_graph(const oreslang::Program& program) 
 int main(int argc, char** argv) {
     // Dedicated opt-in host-side projection. No ordinary compilation path,
     // output artifact, CLI capability, or runtime is changed by this mode.
-    if (argc > 1 && std::string_view(argv[1]) == "--index-facts-v1") {
+    if (argc > 1 && (std::string_view(argv[1]) == "--index-facts-v1" || std::string_view(argv[1]) == "--index-cfg-v1")) {
         if (argc != 4 || argv[2][0] == '-' ||
                 !oreslang::index_facts_v1::logical_unit(argv[3])) {
             std::cerr << "usage: oreslang-llvmc --index-facts-v1 SOURCE LOGICAL.atto\n";
@@ -563,10 +563,11 @@ int main(int argc, char** argv) {
             const auto program = oreslang::parse_program(source);
             // Construct privately; unsupported declarations cannot publish
             // even a header. Verify the ordinary native IR before release.
-            const auto facts = oreslang::index_facts_v1::declarations(program, source, argv[3]);
-            (void)oreslang::emit_verified_llvm_ir(program);
+            const bool cfg = std::string_view(argv[1]) == "--index-cfg-v1";
+            const auto facts = cfg ? oreslang::emit_verified_scalar_cfg_v1(program,source,argv[3]) : oreslang::index_facts_v1::declarations(program, source, argv[3]);
+            if (!cfg) (void)oreslang::emit_verified_llvm_ir(program);
             std::cout.exceptions(std::ios::badbit | std::ios::failbit);
-            std::cout << facts;
+            std::cout << facts; if (cfg) std::cout << "\n";
             std::cout.flush();
             return 0;
         } catch (const std::exception&) {
