@@ -72,6 +72,7 @@ struct FunctionEmitter<'a> {
     slots: Vec<Type>,
     // Only copied scalar parameters whose slots are never written use incoming SSA.
     direct_params: Vec<bool>,
+    stable_symbols: Option<&'a [String]>,
 }
 
 impl<'a> FunctionEmitter<'a> {
@@ -90,7 +91,7 @@ impl<'a> FunctionEmitter<'a> {
         Self::scan_parameter_writes(&func.body, &mut direct_params);
         Ok(Self {
             program, func, out: String::new(), counter: 0,
-            terminated: false, block_name: String::new(), slots, direct_params,
+            terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None,
         })
     }
 
@@ -116,6 +117,13 @@ impl<'a> FunctionEmitter<'a> {
                 TStmt::GlobalSet(_, _) | TStmt::Expr(_) | TStmt::Return(_) => {}
                 _ => direct.fill(false),
             }
+        }
+    }
+
+    fn symbol(&self, index: usize) -> Result<String, String> {
+        match self.stable_symbols {
+            Some(symbols) => symbols.get(index).cloned().ok_or("E_INCREMENTAL_OBJECT: missing checked symbol".into()),
+            None => Ok(format!("atto_func_{index}")),
         }
     }
 
@@ -281,12 +289,13 @@ impl<'a> FunctionEmitter<'a> {
                     pieces.push(format!("{ty} {v}"));
                 }
                 let rty = scalar_type(fun.ret)?;
+                let symbol = self.symbol(*index as usize)?;
                 if rty == "void" {
-                    self.instr(format!("call void @atto_func_{}({})", index, pieces.join(", ")));
+                    self.instr(format!("call void @{symbol}({})", pieces.join(", ")));
                     Ok(String::new())
                 } else {
                     let tmp = self.id("v");
-                    self.instr(format!("%{tmp} = call {rty} @atto_func_{}({})", index, pieces.join(", ")));
+                    self.instr(format!("%{tmp} = call {rty} @{symbol}({})", pieces.join(", ")));
                     Ok(format!("%{tmp}"))
                 }
             }
@@ -532,7 +541,9 @@ impl<'a> FunctionEmitter<'a> {
         for (i, t) in self.func.params.iter().enumerate() {
             args.push(format!("{} %arg{i}", scalar_type(*t)?));
         }
-        let _ = writeln!(self.out, "define internal {return_ty} @atto_func_{index}({}) {{", args.join(", "));
+        let symbol = self.symbol(index)?;
+        let linkage = if self.stable_symbols.is_some() { "hidden" } else { "internal" };
+        let _ = writeln!(self.out, "define {linkage} {return_ty} @{symbol}({}) {{", args.join(", "));
         self.label("entry");
         let all_slots = self.slots.clone();
         for (idx, ty) in all_slots.into_iter().enumerate() {
@@ -918,30 +929,37 @@ fn compile_ir_impl(
     }
     let core_prelude = if partitions.is_some() { out.clone() } else { String::new() };
     let mut declarations = Vec::new();
+    let mut symbols = Vec::new();
     if partitions.is_some() {
         if typed.funcs.len() > 128 {
             return Err("E_INCREMENTAL_OBJECT: function count exceeds 128".into());
         }
-        for (idx, func) in typed.funcs.iter().enumerate() {
+        let mut seen = std::collections::BTreeSet::new();
+        for func in &typed.funcs {
+            // Exact UTF-8 bytes, not a lossy sanitization or hash. The typed
+            // closed module must supply a unique bounded function name.
+            if func.name.is_empty() || func.name.len() > 128 || !seen.insert(func.name.as_str()) {
+                return Err("E_INCREMENTAL_OBJECT: duplicate or oversized checked function name".into());
+            }
+            let mut symbol = String::from("atto_decl_");
+            for byte in func.name.bytes() { let _ = write!(symbol, "{byte:02x}"); }
             let args = func.params.iter().map(|t| scalar_type(*t)).collect::<Result<Vec<_>,_>>()?;
-            declarations.push(format!("declare hidden {} @atto_func_{idx}({})\n",
-                scalar_type(func.ret)?, args.join(", ")));
+            declarations.push((symbol.clone(),format!("declare hidden {} @{symbol}({})\n",
+                scalar_type(func.ret)?, args.join(", "))));
+            symbols.push(symbol);
         }
+        declarations.sort_by(|a,b|a.0.cmp(&b.0));
     }
     for (idx, func) in typed.funcs.iter().enumerate() {
-        let body = FunctionEmitter::new(&typed, func)?.emit(idx)?;
+        let mut emitter = FunctionEmitter::new(&typed, func)?;
+        if partitions.is_some() { emitter.stable_symbols = Some(&symbols); }
+        let body = emitter.emit(idx)?;
         if let Some(parts) = partitions.as_deref_mut() {
             let mut part = core_prelude.clone();
-            for (other, decl) in declarations.iter().enumerate() {
-                if other != idx { part.push_str(decl); }
+            for (other, decl) in &declarations {
+                if other != &symbols[idx] { part.push_str(decl); }
             }
-            // Only the compiler-generated definition header changes linkage.
-            // Calls keep their checked numeric ABI; no identifier rewriting.
-            let definition = body.strip_prefix("define internal ")
-                .ok_or("E_INCREMENTAL_OBJECT: unexpected emitter header")?;
-            part.push_str("define hidden ");
-            part.push_str(definition);
-            parts.push(part);
+            parts.push(part + &body);
         }
         out.push_str(&body);
         out.push('\n');
@@ -997,13 +1015,16 @@ fn compile_ir_impl(
     let finish = if native_actor_mode { "  call void @atto_actor_finish()\n" }
         else { "" };
     let wrapper_start = out.len();
+    let entry_symbol = if partitions.is_some() {
+        symbols.get(typed.main as usize).cloned().ok_or("E_INCREMENTAL_OBJECT: missing entry symbol")?
+    } else { format!("atto_func_{}",typed.main) };
     let _ = writeln!(out,
-        "define i32 @main() {{\nentry:\n  %answer = call i64 @atto_func_{}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
-        typed.main, finish
+        "define i32 @main() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
+        finish
     );
     if let Some(parts) = partitions {
         let mut wrapper = core_prelude;
-        for decl in &declarations { wrapper.push_str(decl); }
+        for (_,decl) in &declarations { wrapper.push_str(decl); }
         wrapper.push_str(&out[wrapper_start..]);
         parts.push(wrapper);
     }
