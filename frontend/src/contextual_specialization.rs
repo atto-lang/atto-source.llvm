@@ -528,6 +528,45 @@ mod tests {
         }
     }
     #[test]
+    fn exhaustive_four_node_call_rank_refines_independent_reachability() {
+        use crate::ast::Type;
+        use crate::check::{TE, TExpr};
+        const N: usize = 4;
+        let mut admitted = 0;
+        let mut dags = 0;
+        for mask in 0u32..(1u32 << (N * N)) {
+            let mut reach = [0u32; N];
+            let mut accepted = true;
+            for i in 0..N {
+                reach[i] = (mask >> (i * N)) & ((1 << N) - 1);
+                for j in 0..N {
+                    if reach[i] & (1 << j) != 0 {
+                        let edge = TE { e: TExpr::Call(j as u32, vec![]), ty: Type::Int };
+                        accepted &= contextual_expr(&edge, i);
+                    }
+                }
+            }
+            // Independent transitive-closure oracle (no rank comparison).
+            for k in 0..N {
+                for i in 0..N {
+                    if reach[i] & (1 << k) != 0 {
+                        let next = reach[k];
+                        reach[i] |= next;
+                    }
+                }
+            }
+            let cyclic = (0..N).any(|i| reach[i] & (1 << i) != 0);
+            if !cyclic { dags += 1; }
+            if accepted {
+                admitted += 1;
+                assert!(!cyclic, "admitted cyclic call graph {mask:#x}");
+            }
+        }
+        assert_eq!(admitted, 64);
+        assert_eq!(dags, 543);
+    }
+
+    #[test]
     fn checked_ir_profile_rejects_non_common_operations_and_non_decreasing_calls() {
         use crate::ast::{BinOp, Type};
         use crate::check::{TE, TExpr, TStmt};
