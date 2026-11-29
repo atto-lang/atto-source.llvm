@@ -691,6 +691,18 @@ endif()
 
 include(CTest)
 
+if(BUILD_TESTING)
+    find_program(ATTO_CLOSED_NULLARY_CLANG NAMES clang clang-20 clang-19 clang-18 clang-17)
+    if(ATTO_CLOSED_NULLARY_CLANG)
+        add_test(NAME native_closed_nullary_callable_guest
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_closed_nullary_callable.sh"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_CLOSED_NULLARY_CLANG}")
+        set_tests_properties(native_closed_nullary_callable_guest PROPERTIES TIMEOUT 120)
+    else()
+        message(STATUS "native_closed_nullary_callable_guest NOT_EXECUTED: clang unavailable")
+    endif()
+endif()
+
 # core/range and core/cell are embedded from stdlib/LIBRARIES.txt
 # (cmake/AttoLibraryEmbed.cmake); no separate snapshot check is needed.
 if(BUILD_TESTING)
