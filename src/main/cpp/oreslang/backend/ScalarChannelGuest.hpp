@@ -12,7 +12,7 @@
 namespace oreslang::scalar_channel {
 class Compiler {
     enum class Kind { integer, channel, outcome };
-    struct Slot { Kind kind; std::string code; unsigned capacity=0, count=0; bool closed=false; unsigned head=0, tail=0; bool some=false; };
+    struct Slot { Kind kind; std::string code; unsigned capacity=0, count=0; bool closed=false; std::string some; };
     std::vector<std::string> tokens;
     std::map<std::string, Slot> slots;
     std::size_t pos=0;
@@ -22,7 +22,6 @@ class Compiler {
     std::string tmp() { return "%t"+std::to_string(temporary++); }
     std::string id(const std::string& s) const { return ir?"%"+s:s; }
     std::string emit(const std::string& expr) { auto t=tmp();body+="  "+t+" = "+expr+"\n";return t; }
-    std::string address(Slot& c,unsigned index) { auto t="["+std::to_string(c.capacity)+" x i64]";return emit("getelementptr inbounds "+t+", ptr "+id(c.code)+", i64 0, i64 "+std::to_string(index)); }
     std::string number(std::int64_t v) const { return ir?std::to_string(v):literal_code(v); }
     [[noreturn]] static void bad(const char* msg) { throw std::runtime_error(std::string("E_SCALAR_CHANNEL_PROFILE: ")+msg); }
     static bool alpha(char c) { return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='_'; }
@@ -60,24 +59,24 @@ class Compiler {
     void send(Slot& c,const std::string& v) {
         if(c.closed||c.count==c.capacity)bad("write not statically ready");
         ++c.count;
-        if(ir){auto p=address(c,c.tail);body+="  store i64 "+v+", ptr "+p+", align 8\n";c.tail=(c.tail+1)%c.capacity;}
+        if(ir)body+="  call void @send_ready(ptr "+id(c.code)+", i64 "+std::to_string(c.capacity)+", i64 "+v+")\n";
         else body+="send("+c.code+","+v+");\n";
     }
     void receive(const std::string& n,Slot& c) {
         if(!c.count&&!c.closed)bad("read would suspend");
-        bool some=c.count!=0;if(some)--c.count;
+        if(c.count)--c.count;
         auto dest=fresh(n,Kind::outcome);
         if(ir){
-            get(n,Kind::outcome).some=some;
-            if(some){auto p=address(c,c.head);body+="  "+id(dest)+" = load i64, ptr "+p+", align 8\n";c.head=(c.head+1)%c.capacity;}
-            else body+="  "+id(dest)+" = add i64 0, 0\n";
+            auto outcome=emit("call { i1, i64 } @read_ready(ptr "+id(c.code)+", i64 "+std::to_string(c.capacity)+")");
+            get(n,Kind::outcome).some=emit("extractvalue { i1, i64 } "+outcome+", 0");
+            body+="  "+id(dest)+" = extractvalue { i1, i64 } "+outcome+", 1\n";
         }else body+="[[maybe_unused]] auto "+dest+"=read("+c.code+");\n";
     }
     void binding() {
         if(eat("Channel")) {
             need("<");need("int");need(">");auto n=name();need("=");need("Channel");need(".");need("new");need("<");need("int");need(">");need("(");auto capacity=literal();need(")");need(";");
             if(capacity<1||capacity>16)bad("capacity outside 1..16");
-            auto id=fresh(n,Kind::channel);get(n,Kind::channel).capacity=static_cast<unsigned>(capacity);if(ir)body+="  "+this->id(id)+" = alloca ["+std::to_string(capacity)+" x i64], align 8\n";else body+="[[maybe_unused]] Ring<"+std::to_string(capacity)+"> "+id+"{};\n";return;
+            auto id=fresh(n,Kind::channel);get(n,Kind::channel).capacity=static_cast<unsigned>(capacity);if(ir)body+="  "+this->id(id)+" = alloca %Ring, align 8\n  store %Ring zeroinitializer, ptr "+this->id(id)+", align 8\n";else body+="[[maybe_unused]] Ring<"+std::to_string(capacity)+"> "+id+"{};\n";return;
         }
         if(eat("int")){auto n=name();need("=");auto v=value();need(";");auto id=fresh(n,Kind::integer);if(ir)body+="  "+this->id(id)+" = add i64 0, "+v+"\n";else body+="[[maybe_unused]] const I "+id+"="+v+";\n";return;}
         auto n=read_binder();bool assigned=eat("=");auto& c=read_operand(assigned);need(";");receive(n,c);
@@ -89,7 +88,7 @@ class Compiler {
             auto v=value();need(">>");auto& c=get(name(),Kind::channel);need(";");send(c,v);return;
         }
         auto n=name();
-        if(eat(".")){if(copy)bad("copy requires scalar operand");need("close");need("(");need(")");need(";");auto& c=get(n,Kind::channel);c.closed=true;if(!ir)body+=c.code+".closed=true;\n";return;}
+        if(eat(".")){if(copy)bad("copy requires scalar operand");need("close");need("(");need(")");need(";");auto& c=get(n,Kind::channel);c.closed=true;if(ir)body+="  call void @close_ring(ptr "+id(c.code)+")\n";else body+=c.code+".closed=true;\n";return;}
         if(eat("<<")){if(copy)bad("invalid sink");auto& c=get(n,Kind::channel);eat("copy!");auto v=value();need(";");send(c,v);return;}
         need(">>");
         if(eat("val")){if(copy)bad("invalid read source");auto& c=get(n,Kind::channel);auto dest=read_binder();need(";");receive(dest,c);return;}
@@ -99,12 +98,12 @@ class Compiler {
         if(literal_ahead())return value();
         auto n=name();auto i=slots.find(n);if(i==slots.end())bad("unknown result");
         if(i->second.kind==Kind::integer)return id(i->second.code);
-        auto& s=get(n,Kind::outcome);need(".");need("unwrap");need("(");need(")");need(".");need("unwrap");need("(");need(")");return ir?emit("call i64 @unwrap(i1 "+std::string(s.some?"true":"false")+", i64 "+id(s.code)+")"):"unwrap("+s.code+")";
+        auto& s=get(n,Kind::outcome);need(".");need("unwrap");need("(");need(")");need(".");need("unwrap");need("(");need(")");return ir?emit("call i64 @unwrap(i1 "+s.some+", i64 "+id(s.code)+")"):"unwrap("+s.code+")";
     }
     std::string result() {
         // Explicit Option test or explicit scalar observation. No implicit read unwrap.
         if(pos+7<tokens.size()&&tokens[pos+1]=="."&&tokens[pos+6]=="is_none"){
-            auto& s=get(name(),Kind::outcome);need(".");need("unwrap");need("(");need(")");need(".");need("is_none");need("(");need(")");need("?");auto yes=literal();need(":");auto no=literal();if(ir)return emit("select i1 "+std::string(s.some?"false":"true")+", i64 "+number(yes)+", i64 "+number(no));return "(is_none("+s.code+")?"+literal_code(yes)+":"+literal_code(no)+")";
+            auto& s=get(name(),Kind::outcome);need(".");need("unwrap");need("(");need(")");need(".");need("is_none");need("(");need(")");need("?");auto yes=literal();need(":");auto no=literal();if(ir)return emit("select i1 "+s.some+", i64 "+number(no)+", i64 "+number(yes));return "(is_none("+s.code+")?"+literal_code(yes)+":"+literal_code(no)+")";
         }
         auto lhs=observation();if(!eat("=="))return lhs;
         auto rhs=observation();need("?");auto yes=literal();need(":");auto no=literal();if(ir){auto cmp=emit("icmp eq i64 "+lhs+", "+rhs);return emit("select i1 "+cmp+", i64 "+number(yes)+", i64 "+number(no));}return "([&](){auto a="+lhs+";auto b="+rhs+";return a==b?"+literal_code(yes)+":"+literal_code(no)+";}())";
@@ -129,13 +128,99 @@ public:
         auto r=result();need(";");need("}");need("<eof>");return ir?body+"  ret i64 "+r+"\n":body+"return "+r+";\n";
     }
 };
-// Direct LLVM IR, restricted straight-line profile only. The validated static
-// FIFO cursor selects each fixed stack slot; this is not a dynamic queue ABI.
-// No C++ intermediate, dynamic allocation or scheduler calls are emitted.
+// Direct LLVM IR, restricted straight-line source profile. Private stack ring
+// operations use runtime indices and typed attempts. No scheduler or shared ABI.
 inline std::string compile_ir(std::string_view src) {
     auto body=Compiler(src,true).parse();
     return R"IR(; atto restricted scalar channel direct IR v1
+%Ring = type { [16 x i64], i64, i64, i64, i1 }
 declare void @llvm.trap()
+; Capacity is a compiler-validated constant in 1..16. One owner, no aliases.
+; Write: 0=ok, 1=full, 2=closed. Read: 0=some, 1=empty, 2=eof.
+define internal i8 @try_send(ptr %ring, i64 %cap, i64 %value) {
+entry:
+  %closedp = getelementptr inbounds %Ring, ptr %ring, i32 0, i32 4
+  %closed = load i1, ptr %closedp, align 1
+  br i1 %closed, label %reject_closed, label %check
+reject_closed:
+  ret i8 2
+check:
+  %countp = getelementptr inbounds %Ring, ptr %ring, i32 0, i32 3
+  %count = load i64, ptr %countp, align 8
+  %full = icmp eq i64 %count, %cap
+  br i1 %full, label %reject_full, label %commit
+reject_full:
+  ret i8 1
+commit:
+  %tailp = getelementptr inbounds %Ring, ptr %ring, i32 0, i32 2
+  %tail = load i64, ptr %tailp, align 8
+  %slot = getelementptr inbounds %Ring, ptr %ring, i32 0, i32 0, i64 %tail
+  store i64 %value, ptr %slot, align 8
+  %next = add i64 %tail, 1
+  %wrapped = urem i64 %next, %cap
+  store i64 %wrapped, ptr %tailp, align 8
+  %more = add i64 %count, 1
+  store i64 %more, ptr %countp, align 8
+  ret i8 0
+}
+define internal { i8, i64 } @try_read(ptr %ring, i64 %cap) {
+entry:
+  %countp = getelementptr inbounds %Ring, ptr %ring, i32 0, i32 3
+  %count = load i64, ptr %countp, align 8
+  %empty = icmp eq i64 %count, 0
+  br i1 %empty, label %check, label %consume
+check:
+  %closedp = getelementptr inbounds %Ring, ptr %ring, i32 0, i32 4
+  %closed = load i1, ptr %closedp, align 1
+  %status = select i1 %closed, i8 2, i8 1
+  %none = insertvalue { i8, i64 } zeroinitializer, i8 %status, 0
+  ret { i8, i64 } %none
+consume:
+  %headp = getelementptr inbounds %Ring, ptr %ring, i32 0, i32 1
+  %head = load i64, ptr %headp, align 8
+  %slot = getelementptr inbounds %Ring, ptr %ring, i32 0, i32 0, i64 %head
+  %value = load i64, ptr %slot, align 8
+  %next = add i64 %head, 1
+  %wrapped = urem i64 %next, %cap
+  store i64 %wrapped, ptr %headp, align 8
+  %less = sub i64 %count, 1
+  store i64 %less, ptr %countp, align 8
+  %some = insertvalue { i8, i64 } zeroinitializer, i64 %value, 1
+  ret { i8, i64 } %some
+}
+define internal void @close_ring(ptr %ring) {
+entry:
+  %p = getelementptr inbounds %Ring, ptr %ring, i32 0, i32 4
+  store i1 true, ptr %p, align 1
+  ret void
+}
+define internal void @send_ready(ptr %ring, i64 %cap, i64 %value) {
+entry:
+  %status = call i8 @try_send(ptr %ring, i64 %cap, i64 %value)
+  %ok = icmp eq i8 %status, 0
+  br i1 %ok, label %done, label %bad
+done:
+  ret void
+bad:
+  call void @llvm.trap()
+  unreachable
+}
+define internal { i1, i64 } @read_ready(ptr %ring, i64 %cap) {
+entry:
+  %attempt = call { i8, i64 } @try_read(ptr %ring, i64 %cap)
+  %status = extractvalue { i8, i64 } %attempt, 0
+  %empty = icmp eq i8 %status, 1
+  br i1 %empty, label %bad, label %done
+bad:
+  call void @llvm.trap()
+  unreachable
+done:
+  %some = icmp eq i8 %status, 0
+  %value = extractvalue { i8, i64 } %attempt, 1
+  %tagged = insertvalue { i1, i64 } zeroinitializer, i1 %some, 0
+  %result = insertvalue { i1, i64 } %tagged, i64 %value, 1
+  ret { i1, i64 } %result
+}
 define internal i64 @unwrap(i1 %some, i64 %value) {
 entry:
   br i1 %some, label %ok, label %bad
