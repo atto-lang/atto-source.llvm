@@ -257,6 +257,65 @@ mod tests {
     }
 
     #[test]
+    fn effect_closure_matches_independent_reachability() {
+        // Deliberately include cycles: effect closure is not termination
+        // or stack-boundedness certification. Compare actual typed IR inference
+        // with a separate reachable-node oracle, not another union worklist.
+        let mut graphs = 0usize;
+        let mut checks = 0usize;
+        for edges in 0u16..512 {
+            let mut reach = [0u8; 3];
+            for root in 0..3 {
+                let mut todo = vec![root];
+                while let Some(node) = todo.pop() {
+                    if reach[root] & (1 << node) != 0 { continue; }
+                    reach[root] |= 1 << node;
+                    for child in 0..3 {
+                        if edges & (1 << (node * 3 + child)) != 0 { todo.push(child); }
+                    }
+                }
+            }
+            for mask in 0u16..512 {
+                let bodies = (0..3).map(|node| {
+                    let mut body = Vec::new();
+                    if mask & (1 << node) != 0 {
+                        body.push(TStmt::Expr(e(TExpr::Alloc(8))));
+                    }
+                    if mask & (1 << (node + 3)) != 0 {
+                        body.push(TStmt::Expr(e(TExpr::Print {
+                            value: Box::new(e(TExpr::I64(1))), newline: true
+                        })));
+                    }
+                    if mask & (1 << (node + 6)) != 0 {
+                        body.push(TStmt::Expr(e(TExpr::Bin(
+                            BinOp::Add, Box::new(e(TExpr::I64(1))), Box::new(e(TExpr::I64(2)))
+                        ))));
+                    }
+                    for child in 0..3 {
+                        if edges & (1 << (node * 3 + child)) != 0 {
+                            body.push(TStmt::Expr(e(TExpr::Call(child as u32, vec![]))));
+                        }
+                    }
+                    body.push(TStmt::Return(Some(e(TExpr::I64(42)))));
+                    body
+                }).collect();
+                let rows = infer(&program(bodies)).expect("closed graph");
+                for root in 0..3 {
+                    let expected: BTreeSet<_> = ["alloc", "io", "panic"].into_iter()
+                        .enumerate().filter_map(|(i, effect)|
+                            ((u16::from(reach[root]) & ((mask >> (3 * i)) & 7)) != 0)
+                                .then_some(effect)).collect();
+                    assert_eq!(rows[root].effects, expected, "edges={edges} mask={mask} root={root}");
+                    checks += 1;
+                }
+                graphs += 1;
+            }
+        }
+        assert_eq!((graphs, checks), (262144, 786432));
+        println!("EFFECT_CLOSURE_REFINEMENT graphs={graphs} root_checks={checks}");
+    }
+
+    #[test]
     fn closed_scalar_is_pure_and_no_alloc() {
         let p = program(vec![vec![TStmt::Return(Some(e(TExpr::I64(42))))]]);
         for mode in [Profile::Pure, Profile::Deterministic, Profile::NoAlloc] {
