@@ -23,7 +23,7 @@ class Compiler {
     const std::string& peek() const { return tokens.at(pos); }
     bool eat(std::string_view s) { if(peek()!=s)return false; ++pos;return true; }
     void need(std::string_view s) { if(!eat(s))bad("unexpected token"); }
-    std::string name() { static const std::set<std::string> reserved={"pub","susp","suspends","fnc","main","int","using","io","suspend","val","let","const","Channel","new","return","copy","take","share","borrow","close","unwrap","is_none","true","false","if","select","await","nb","try"}; auto s=peek(); if(s.empty()||!alpha(s[0])||reserved.count(s))bad("name required"); for(char c:s)if(!alpha(c)&&!digit(c))bad("name required"); ++pos;return s; }
+    std::string name() { static const std::set<std::string> reserved={"pub","susp","suspends","fnc","main","int","using","io","suspend","val","let","const","Channel","Result","Option","IoError","readch","new","return","copy","take","share","borrow","close","unwrap","is_none","true","false","if","select","await","nb","try"}; auto s=peek(); if(s.empty()||!alpha(s[0])||reserved.count(s))bad("name required"); for(char c:s)if(!alpha(c)&&!digit(c))bad("name required"); ++pos;return s; }
     std::string fresh(const std::string& n, Kind k) {
         if(slots.size()>=64||slots.count(n))bad("binding budget or duplicate");
         auto v="v"+std::to_string(slots.size()); slots.emplace(n,Slot{k,v});return v;
@@ -38,6 +38,18 @@ class Compiler {
     }
     bool literal_ahead() const { return digit(peek()[0])||peek()[0]=='-'; }
     std::string value() { if(literal_ahead())return literal_code(literal());return get(name(),Kind::integer).code; }
+    void outcome_type() {
+        need("Result");need("<");need("Option");need("<");need("int");need(">");need(",");need("IoError");need(">");
+    }
+    std::string read_binder() {
+        if(peek()=="Result"){outcome_type();return name();}
+        auto n=name();if(eat(":"))outcome_type();return n;
+    }
+    Slot& read_operand(bool assigned) {
+        bool grouped=assigned&&eat("(");
+        if(!(assigned&&eat("readch")))need("<<");
+        auto& c=get(name(),Kind::channel);if(grouped)need(")");return c;
+    }
     void send(Slot& c,const std::string& v) { if(c.closed||c.count==c.capacity)bad("write not statically ready");++c.count;body+="send("+c.code+","+v+");\n"; }
     void receive(const std::string& n,Slot& c) { if(!c.count&&!c.closed)bad("read would suspend");if(c.count)--c.count;auto id=fresh(n,Kind::outcome);body+="[[maybe_unused]] auto "+id+"=read("+c.code+");\n"; }
     void binding() {
@@ -47,7 +59,7 @@ class Compiler {
             auto id=fresh(n,Kind::channel);get(n,Kind::channel).capacity=static_cast<unsigned>(capacity);body+="[[maybe_unused]] Ring<"+std::to_string(capacity)+"> "+id+"{};\n";return;
         }
         if(eat("int")){auto n=name();need("=");auto v=value();need(";");auto id=fresh(n,Kind::integer);body+="[[maybe_unused]] const I "+id+"="+v+";\n";return;}
-        auto n=name(); eat("=");need("<<");auto& c=get(name(),Kind::channel);need(";");receive(n,c);
+        auto n=read_binder();bool assigned=eat("=");auto& c=read_operand(assigned);need(";");receive(n,c);
     }
     void statement() {
         if(eat("val")){binding();return;}
@@ -55,7 +67,7 @@ class Compiler {
         if(eat(".")){if(copy)bad("copy requires scalar operand");need("close");need("(");need(")");need(";");auto& c=get(n,Kind::channel);c.closed=true;body+=c.code+".closed=true;\n";return;}
         if(eat("<<")){if(copy)bad("invalid sink");auto& c=get(n,Kind::channel);eat("copy!");auto v=value();need(";");send(c,v);return;}
         need(">>");
-        if(eat("val")){if(copy)bad("invalid read source");auto& c=get(n,Kind::channel);auto dest=name();need(";");receive(dest,c);return;}
+        if(eat("val")){if(copy)bad("invalid read source");auto& c=get(n,Kind::channel);auto dest=read_binder();need(";");receive(dest,c);return;}
         auto v=get(n,Kind::integer).code;auto& c=get(name(),Kind::channel);need(";");send(c,v);
     }
     std::string observation() {
