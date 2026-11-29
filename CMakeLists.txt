@@ -10808,6 +10808,11 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 "out=$(\"$1\" \"$2\" | tr '\\n' ' ') && test \"$out\" = 'unsat unsat unsat unsat unsat unsat unsat sat '"
                 _ "${ATTO_LOCAL_CHANNEL_Z3}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/local-scalar-ring.smt2")
+        add_test(NAME local_scalar_channel_payload_smt
+            COMMAND "${ATTO_LOCAL_CHANNEL_BASH}" -o pipefail -c
+                "out=$(\"$1\" \"$2\" | tr '\\n' ' ') && test \"$out\" = 'unsat unsat unsat sat '"
+                _ "${ATTO_LOCAL_CHANNEL_Z3}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/local-scalar-payload.smt2")
     endif()
 endif()
 
