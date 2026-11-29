@@ -4167,8 +4167,10 @@ private:
                 continue;
             }
             if (row.wrapper == "Record") {
-                if (quoted) need_sym("=");
-                else if (!take_sym(":")) need_sym("=");
+                if (quoted || !take_sym(":")) {
+                    need_sym("=");
+                    if (sym(">")) fail("expected aggregate delimiter: fat arrow is not a Record field separator");
+                }
             } else if (row.wrapper == "struct") need_sym(":");
             // A checked scalar name on an explicit RHS is equivalent to a
             // capture, but the destination field keeps its own label.
