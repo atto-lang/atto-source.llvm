@@ -108,10 +108,19 @@ negative wrong_type '(|x: bool| -> x)(42)'
 negative wrong_arg '(|int x| -> x)(true)'
 negative stored '(|int x| -> x)'
 negative effect '(|int x| -> x + foo())(42)'
-negative computed_arg '(|int x| -> x)(40+2)'
+positive computed_arg '(|int x| -> x)(40+2)' 42
+positive computed_order '(|int x,int y| -> x-y)(3*7,1+3)' 17
+positive computed_reverse '(|int x,int y| -> y-x)(1+3,3*7)' 17
+positive computed_nested '(|int x,int y| -> x-y)((3+2)*13,2*17)' 31
+positive computed_minzero '(|int x,int y| -> x*y)(-9223372036854775807-1,0)' 0
+positive computed_signed '(|int x| -> -x)(-(10+9))' 19
+negative ambient_arg '(|int x| -> x)(outside)'
+negative effect_arg '(|int x| -> x)(foo())'
+negative string_arg '(|int x| -> x)("42")'
+negative named_arg '(|int x| -> x)(x:42)'
 negative wrong_result '(|int x| : bool -> x)(42)'
-test "$ok" -eq 24
+test "$ok" -eq 36
 test "$traps" -eq 8
 negative nine_parameters '(|int a,int b,int c,int d,int e,int f,int g,int h,int i| -> i)(1,2,3,4,5,6,7,8,9)'
-test "$reject" -eq 12
+test "$reject" -eq 15
 echo "NATIVE_CLOSED_TYPED_CALLABLE guest_runs=$ok overflow_traps=$traps rejections=$reject"
