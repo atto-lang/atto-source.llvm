@@ -20,6 +20,7 @@ pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
 pub mod parser;
+mod contextual_ir;
 mod contextual_specialization;
 mod struct_value_guest;
 mod native_scalar_c;
