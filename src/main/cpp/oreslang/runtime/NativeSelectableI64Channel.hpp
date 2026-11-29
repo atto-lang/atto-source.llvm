@@ -119,8 +119,20 @@ public:
         NotificationBatch() = default;
         NotificationBatch(const NotificationBatch&) = delete;
         NotificationBatch& operator=(const NotificationBatch&) = delete;
-        NotificationBatch(NotificationBatch&&) noexcept = default;
-        NotificationBatch& operator=(NotificationBatch&&) noexcept = default;
+        NotificationBatch(NotificationBatch&& other) noexcept
+            : callbacks_(std::move(other.callbacks_)),
+              count_(std::exchange(other.count_, 0)),
+              state_(std::move(other.state_)) {}
+
+        NotificationBatch& operator=(NotificationBatch&& other) noexcept {
+            if (this != &other) {
+                reset();
+                callbacks_ = std::move(other.callbacks_);
+                count_ = std::exchange(other.count_, 0);
+                state_ = std::move(other.state_);
+            }
+            return *this;
+        }
 
         bool empty() const noexcept { return count_ == 0; }
         std::size_t size() const noexcept { return count_; }
@@ -379,7 +391,11 @@ private:
             token = Subscription(state_, kind, index, id);
             std::function<void()> wrapped(
                 [consumer = std::move(consumer), token,
-                 state = state_, retain_terminal]() mutable {
+                 weak_state = std::weak_ptr<State>(state_), retain_terminal]() mutable {
+                    // The waiter lives inside State; a strong self-capture
+                    // would leak State (and all remaining waiters) at teardown.
+                    auto state = weak_state.lock();
+                    if (!state) return;
                     try {
                         consumer(token);
 

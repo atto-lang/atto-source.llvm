@@ -9888,6 +9888,19 @@ if(BUILD_TESTING)
         COMMAND oreslang-native-selectable-i64-channel-test)
     set_tests_properties(native_selectable_i64_channel_transaction PROPERTIES TIMEOUT 30)
 
+    add_executable(oreslang-native-selectable-channel-lifetime-test
+        tests/native_selectable_channel_lifetime_test.cpp)
+    target_include_directories(oreslang-native-selectable-channel-lifetime-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-native-selectable-channel-lifetime-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-native-selectable-channel-lifetime-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-native-selectable-channel-lifetime-test PRIVATE Threads::Threads)
+    add_test(NAME native_selectable_channel_lifetime
+        COMMAND oreslang-native-selectable-channel-lifetime-test)
+    set_tests_properties(native_selectable_channel_lifetime PROPERTIES TIMEOUT 30)
+
+
     add_executable(oreslang-native-selectable-i64-future-test
         tests/native_selectable_i64_future_test.cpp)
     target_include_directories(oreslang-native-selectable-i64-future-test PRIVATE
