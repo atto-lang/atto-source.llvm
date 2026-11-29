@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Actual Atto source -> LLVM IR -> linked executable. No host substitution.
+set -euo pipefail
+compiler=$1
+clang=$2
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+ulimit -c 0 || true
+ok=0
+reject=0
+positive() {
+    local id=$1 expression=$2 level status
+    printf 'pub fnc main(): int { return %s; }\n' "$expression" > "$work/$id.atto"
+    "$compiler" "$work/$id.atto" > "$work/$id.ll" 2> "$work/$id.err"
+    test -s "$work/$id.ll"
+    test ! -s "$work/$id.err"
+    # Require a private callable helper and forbid obvious managed allocation
+    # symbols in this scalar IR profile. This is not a complete no-GC audit.
+    if [[ $id != control ]]; then grep -F 'atto_closed_nullary' "$work/$id.ll"; fi
+    if grep -E '@(malloc|calloc|realloc|aligned_alloc|GC_malloc|llvm\.gcroot)\b' "$work/$id.ll"; then
+        echo "unexpected allocator/GC IR: $id" >&2; exit 1
+    fi
+    for level in 0 2; do
+        "$clang" "-O$level" -x ir "$work/$id.ll" -o "$work/$id-$level"
+        status=0
+        "$work/$id-$level" > "$work/stdout" 2> "$work/stderr" || status=$?
+        test "$status" -eq 42
+        test ! -s "$work/stdout"
+        test ! -s "$work/stderr"
+        ok=$((ok+1))
+    done
+}
+negative() {
+    local id=$1 source=$2
+    printf '%s\n' "$source" > "$work/$id.atto"
+    if "$compiler" "$work/$id.atto" > "$work/$id.ll" 2> "$work/$id.err"; then
+        echo "unexpected compiler success: $id" >&2; exit 1
+    fi
+    test ! -s "$work/$id.ll"
+    grep -F 'NATIVE_CLOSED_LAMBDA_PROFILE' "$work/$id.err"
+    reject=$((reject+1))
+}
+positive control '6 * 7'
+positive arrow '(-> 6 * 7)()'
+positive pipes '(|| -> 42)()'
+positive colon '(|| : int -> 42)()'
+positive fat '(|| => int -> 42)()'
+positive angle '(-> <int> 42)()'
+positive grouped '(-> (int) 42)()'
+positive grouping '(-> (40 + 2))()'
+positive block '(-> { return 42; })()'
+positive legacy '(-> int { return 42; })()'
+positive grouped-block '(-> (int) { return 42; })()'
+positive pipes-block '(|| { return 42; })()'
+positive sibling '(-> 20)() + (-> 22)()'
+negative capture 'pub fnc main(): int { val x = 42; return (-> x)(); }'
+negative arity 'pub fnc main(): int { return (-> 42)(1); }'
+negative stored 'pub fnc main(): int { return (-> 42); }'
+negative bool 'pub fnc main(): int { return (-> true)(); }'
+negative malformed 'pub fnc main(): int { return (-> <bool> 42)(); }'
+negative spaced-fat 'pub fnc main(): int { return (|| = > int -> 42)(); }'
+negative quoted-type 'pub fnc main(): int { return (|| : "int" -> 42)(); }'
+negative quoted-return 'pub fnc main(): int { return (-> { "return" 42; })(); }'
+negative newline $'pub fnc main(): int { return (-> (int)\n42)(); }'
+test "$ok" -eq 26
+test "$reject" -eq 9
+echo "NATIVE_CLOSED_NULLARY_CALLABLE guest_runs=$ok rejections=$reject"
