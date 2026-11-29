@@ -207,6 +207,7 @@ def main():
             "native actor Array<T> DATA send requires typed owned-buffer mailbox lowering",
         "source-actor-send-unmoved-array-reject.ores":
             "native actor Array<T> DATA send requires typed owned-buffer mailbox lowering",
+        "source-actor-send-move-then-call-reject.ores": "use of explicitly moved int",
         "source-actor-send-moved-class-field-reject.ores": "ownership violation: use-after-move class field",
         "source-actor-send-field-take-reject.ores": "ownership violation: use-after-move class field",
         # Explicitly refuse source contracts that need typed actor field
