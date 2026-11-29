@@ -112,11 +112,17 @@ inline std::string compile(std::string_view src) {
 using I=std::int64_t;
 // Private fixed-storage, single-owner queue. No dynamic allocation or waiters.
 template<std::size_t N> struct Ring { I values[N]{}; std::size_t head=0,tail=0,count=0; bool closed=false; };
-// Result<Option<int>,IoError>: this closed local profile proves no I/O error.
-// Keep an explicit Result tag and Option tag; EOF is never a scalar zero.
+// Typed internal attempts, not new Atto source syntax or scheduler support.
+// Closed wins over full; unsuccessful attempts preserve the entire ring.
+enum class WriteStatus { ok, full, closed };
+enum class ReadStatus { some, empty, eof };
+struct ReadAttempt { ReadStatus status; I value; };
+template<std::size_t N> WriteStatus try_send(Ring<N>& c,I v){if(c.closed)return WriteStatus::closed;if(c.count==N)return WriteStatus::full;c.values[c.tail]=v;c.tail=(c.tail+1)%N;++c.count;return WriteStatus::ok;}
+template<std::size_t N> ReadAttempt try_read(Ring<N>& c){if(!c.count)return {c.closed?ReadStatus::eof:ReadStatus::empty,0};auto v=c.values[c.head];c.head=(c.head+1)%N;--c.count;return {ReadStatus::some,v};}
+// Preserve the existing statically-ready source subset and its Result/Option ABI.
 struct Outcome { bool ok; bool some; I value; };
-template<std::size_t N> void send(Ring<N>& c,I v){if(c.closed||c.count==N)std::abort();c.values[c.tail]=v;c.tail=(c.tail+1)%N;++c.count;}
-template<std::size_t N> Outcome read(Ring<N>& c){if(!c.count){if(!c.closed)std::abort();return {true,false,0};}auto v=c.values[c.head];c.head=(c.head+1)%N;--c.count;return {true,true,v};}
+template<std::size_t N> void send(Ring<N>& c,I v){if(try_send(c,v)!=WriteStatus::ok)std::abort();}
+template<std::size_t N> Outcome read(Ring<N>& c){auto r=try_read(c);if(r.status==ReadStatus::empty)std::abort();return {true,r.status==ReadStatus::some,r.value};}
 [[maybe_unused]] static bool is_none(Outcome r){if(!r.ok)std::abort();return !r.some;}
 [[maybe_unused]] static I unwrap(Outcome r){if(!r.ok||!r.some)std::abort();return r.value;}
 static I guest(){
