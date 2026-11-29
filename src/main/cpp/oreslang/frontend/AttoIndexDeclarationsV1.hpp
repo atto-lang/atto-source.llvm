@@ -174,6 +174,8 @@ inline bool body_facts(const Function& f, const std::set<std::string>& ids,
             ",\"mutable\":" + (l.assignable ? "true" : "false") +
             ",\"role\":\"local\",\"param_index\":null,\"line\":0,\"col\":0}\n";
         if (!value_facts(*l.initializer, scope, ids, fn, key, records)) return false;
+        records += "{\"kind\":\"ref\",\"fn\":" + json_ascii(fn) +
+            ",\"binding\":" + json_ascii(key) + ",\"access\":\"write\"" + tail();
         scope.emplace(l.name, key);
         if (records.size() > 4u*1024u*1024u) return false;
     }

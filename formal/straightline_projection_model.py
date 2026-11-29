@@ -38,6 +38,7 @@ def candidate(locals_, result):
         facts.append(("binding", key))
         if not value(expr, key):
             return None
+        facts.append(("write", key))
         scope[name] = key
     if not value(result, "return"):
         return None
@@ -65,6 +66,8 @@ def oracle(locals_, result):
         elif expr[0] in ("ref", "add"):
             relation = {"ref": "COPIED_FROM", "add": "DERIVED_FROM"}[expr[0]]
             output += [("flow", dst, n, relation) for n in sorted(set(uses))]
+        if i < len(locals_):
+            output.append(("write", dst))
     return tuple(output)
 
 

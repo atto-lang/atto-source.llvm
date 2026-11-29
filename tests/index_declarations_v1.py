@@ -138,4 +138,16 @@ with tempfile.TemporaryDirectory() as tmp:
                and r["dst"] == "pick/2#param1" for r in records) == 1
     assert all(r["coverage"] == "partial" for r in records if r["kind"] == "function")
 
+with tempfile.TemporaryDirectory() as tmp:
+    source = pathlib.Path(tmp) / "locals.atto"
+    source.write_text("fnc main(): int { val x = 40; val y = x + 2; return y; }\n", encoding="utf-8")
+    result = run("--index-facts-v1", source, "src/locals.atto")
+    assert result.returncode == 0, result.stderr
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert sorted(r["binding"] for r in records if r["kind"] == "ref" and r["access"] == "write") == [
+        "main/0#x@0", "main/0#y@0"
+    ]
+    assert any(r["kind"] == "flow" and r["src"] == "main/0#y@0"
+               and r["dst"] == "main/0#return" and r["rel"] == "COPIED_FROM" for r in records)
+
 print("LLVM_INDEX_DECLARATIONS_V1_PARTIAL_PASS")
