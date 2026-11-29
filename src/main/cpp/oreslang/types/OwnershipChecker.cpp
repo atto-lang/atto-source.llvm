@@ -1,4 +1,5 @@
 #include "oreslang/types/OwnershipChecker.hpp"
+#include "oreslang/types/ActorSendOrder.hpp"
 #include "oreslang/types/PointerIntOwnership.hpp"
 #include "oreslang/types/NativeClassLayout.hpp"
 #include "oreslang/frontend/CallableSelector.hpp"
@@ -1279,6 +1280,7 @@ void validate_i64_ownership(Program& program) {
         // ownership fix, using current main's actor-action inventory. This
         // covers top-level statements and admitted actor sends; it does not
         // establish general CFG, local-initializer or channel ABI lowering.
+        validate_actor_send_order(function);
         struct LexicalEffect {
             std::size_t offset;
             const Statement* statement;
