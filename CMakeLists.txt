@@ -10800,12 +10800,12 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_tests_properties(native_local_scalar_channel_signed_fifo_matrix PROPERTIES TIMEOUT 180)
     endif()
     # Optional SMT solver check is reported separately, never a substitute
-    # for native guest execution. Seven UNSAT obligations + one SAT control.
+    # for native guest execution. Ten UNSAT obligations + one SAT control.
     find_program(ATTO_LOCAL_CHANNEL_Z3 NAMES z3)
     if(ATTO_LOCAL_CHANNEL_Z3 AND ATTO_LOCAL_CHANNEL_BASH)
         add_test(NAME local_scalar_channel_ring_smt
             COMMAND "${ATTO_LOCAL_CHANNEL_BASH}" -o pipefail -c
-                "out=$(\"$1\" \"$2\" | tr '\\n' ' ') && test \"$out\" = 'unsat unsat unsat unsat unsat unsat unsat sat '"
+                "out=$(\"$1\" \"$2\" | tr '\\n' ' ') && test \"$out\" = 'unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat '"
                 _ "${ATTO_LOCAL_CHANNEL_Z3}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/local-scalar-ring.smt2")
         add_test(NAME local_scalar_channel_payload_smt
