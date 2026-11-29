@@ -27,6 +27,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Toolchains (LLVM 19, qemu-user binfmt)
         run: |
+          git rev-parse HEAD
+          git rev-parse 'HEAD^{tree}'
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang-19 llvm-19-dev lld-19 qemu-user-static binfmt-support >/dev/null
       - name: Zig (static musl linker for every triple)
