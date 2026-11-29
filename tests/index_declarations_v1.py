@@ -85,14 +85,29 @@ with tempfile.TemporaryDirectory() as tmp:
         assert all(r["coverage"] == "partial" and r["gaps"] and r["rejected"] is None
                    for r in records[1:] if r["kind"] == "function")
         assert declaration_projection(records[1:]) == sorted(fixture["expected"]), fixture["name"]
-        if fixture["name"] == "chain":
-            assert any(x["kind"] == "binding" and x["id"] == "main/0#payload@0" for x in records)
-            assert any(x["kind"] == "call" and x["callee"] == "normalize/1"
-                       and x["fn"] == "main/0" for x in records)
-            assert any(x["kind"] == "flow" and x["src"] == "main/0#request@0"
-                       and x["dst"] == "main/0#payload@0" and x["rel"] == "COPIED_FROM" for x in records)
-            assert not any(x.get("fn") == "consume/1" and x["kind"] not in ("function", "binding")
-                           for x in records), "unsupported guarded body emitted facts"
+        # The old "chain" branch never ran: COMMON names are scalar_order
+        # and scalar_chain. Exercise both unsupported body boundaries explicitly.
+        if fixture["name"] == "scalar_order":
+            owner = "choose/3"
+            unsupported = next(r for r in records if r["kind"] == "function" and r["id"] == owner)
+            assert "body-not-exported" in unsupported["gaps"]
+            assert not any(r.get("fn") == owner and r["kind"] not in ("function", "binding")
+                           for r in records), "guarded body leaked partial facts"
+            assert any(r["kind"] == "call" and r["fn"] == "main/0"
+                       and r["callee"] == "choose/3" for r in records)
+        elif fixture["name"] == "scalar_chain":
+            owner = "main/0"
+            unsupported = next(r for r in records if r["kind"] == "function" and r["id"] == owner)
+            assert "body-not-exported" in unsupported["gaps"]
+            assert not any(r.get("fn") == owner and r["kind"] not in ("function", "binding")
+                           for r in records), "nested call leaked partial facts"
+            for fn in ("increment/1", "twice/1"):
+                assert any(r["kind"] == "flow" and r["fn"] == fn
+                           and r["dst"] == fn + "#return"
+                           and r["src"] == fn + "#input@0"
+                           and r["rel"] == "DERIVED_FROM" for r in records)
+        else:
+            raise AssertionError("unhandled common fixture: " + fixture["name"])
         assert result.stdout == run("--index-facts-v1", source, logical).stdout
 
 with tempfile.TemporaryDirectory() as tmp:
