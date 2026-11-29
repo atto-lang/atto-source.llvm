@@ -3,7 +3,8 @@
 ; next_binding_id and next_origin_id start at 1; zero rejects; unsigned
 ; postincrement may reach zero only after allocating UINT64_MAX.
 ; Apply independently to each namespace. This is not global identity proof.
-(set-logic QF_AUFBV)
+; ALL permits constant-array syntax on Z3 4.8 and newer.
+(set-logic ALL)
 (define-sort ID () (_ BitVec 64))
 (define-sort Inventory () (Array ID Bool))
 (declare-const next ID)
