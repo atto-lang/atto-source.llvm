@@ -77,7 +77,10 @@ uint64_t ores_timer_wheel_arm(OresTimerWheel* w, uint64_t deadline_ns, uint64_t 
 /* True only if the handle named an armed or queued timer. */
 bool ores_timer_wheel_cancel(OresTimerWheel* w, uint64_t handle);
 bool ores_timer_wheel_is_live(const OresTimerWheel* w, uint64_t handle);
-/* Advance (clamped monotonic) and emit up to max expired timers into out. */
+/* Advance (clamped monotonic) and emit up to max expired timers into out.
+ * For positive max, out must point to at least max writable records; NULL is
+ * rejected with zero emissions and no wheel change. A zero budget permits NULL
+ * and advances the clock without consuming pending records. */
 size_t ores_timer_wheel_poll(OresTimerWheel* w, uint64_t now_ns,
                              OresTimerExpired* out, size_t max);
 /* now_ns (capped below the sentinel) if timers are due, else a lower bound, or
