@@ -241,3 +241,28 @@ for expr in '{:v}' '(:v)' '(:,v)' '(:, :v)' '.{:v}' '{v:v}'; do
   cmp "$tmp/scalar-baseline.ll" "$tmp/case.ll"
 done
 echo 'AOT constexpr capture IR identity: six source forms, O0/O2 guest targets'
+
+# Explicit brace-colon Record: actual O0/O2 native guest targets.
+# The scalar-profile identifier key restriction is unchanged.
+for expr in '{:,v,w}' '{:,:v,:w}' '{:,v,:w,}' '{:,v:v,w=w}' '{:,v,w:2}'; do
+  run_case "pub fnc main(): int { const v=40; const int w=2; const r=$expr; return r.v+r.w; }"
+done
+run_case 'pub fnc main(): int { const r={:}; const m={}; return 42+m.size(); }'
+run_case 'pub fnc main(): int { const Record<infer R> r={:}; const Record<R> s={}; return 42; }'
+run_case 'pub fnc main(): int { const Record<infer R> r={:,nested:{:},x:1}; const Record<R> s={nested:{},x:42}; return s.x; }'
+run_case 'pub fnc main(): int { const v=42; const r={:,inner:{:,v}}; return r.inner.v; }'
+run_case 'pub fnc main(): int { const v=-7; const r={:,v}; return r.v+49; }'
+reject 'const r={:,};' E_LITERAL_KIND
+reject 'const r={:,42};' E_TYPE_NAME
+reject 'const r={:,missing};' E_RECORD_CAPTURE
+reject 'const v=42; const r={:,v,:v};' E_DUPLICATE_FIELD
+reject 'const v=42; const w=2; const r={:v,w};' 'expected aggregate delimiter'
+reject 'const v=42; const r=.{:,v};' E_RECORD_CAPTURE
+reject 'const r={:,x=>42};' 'expected aggregate delimiter'
+reject 'const Record<infer R> r={:,empty:{:}}; const Record<R> s={empty:.(.)};' E_TYPE_MISMATCH
+# Same source path and exact whole emitted IR as a scalar-only guest.
+for expr in '{:,v}' '{:,:v}' '{:,v:v}'; do
+  run_case "pub fnc main(): int { const v=.{x:42}; const r=$expr; const s={:,r}; return s.r.v.x; }"
+  cmp "$tmp/scalar-baseline.ll" "$tmp/case.ll"
+done
+echo 'Brace-colon Record: 13 native O0/O2 guest targets, 8 rejection targets, 3 IR comparisons'

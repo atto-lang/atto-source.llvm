@@ -4084,7 +4084,7 @@ private:
             (row.wrapper == "Record" && sym("{"));
         std::string_view close = brace ? "}" : ")";
         std::string_view outer_close;
-        bool explicit_tuple = false, empty_bars = false, normalized_marker = false;
+        bool explicit_tuple = false, empty_bars = false, record_marker = false;
         if (sym(".(") || sym(".{")) {
             const bool tuple = sym(".(");
             if (row.wrapper != (tuple ? "Tuple" : "Record"))
@@ -4105,16 +4105,17 @@ private:
                 fail("E_TUPLE_CONTEXT: anonymous tuple requires (|...|)");
         } else {
             need_sym(brace ? "{" : "(");
-            if (row.wrapper == "Record" && !brace && sym(":")) {
+            if (row.wrapper == "Record" && sym(":")) {
                 const auto next = peek_next();
-                if (next.kind == Kind::Symbol && (next.text == "," || next.text == ")")) {
+                if (next.kind == Kind::Symbol && (next.text == "," || next.text == close)) {
                     advance();
-                    normalized_marker = true;
-                    if (take_sym(",") && sym(")"))
-                        fail("E_LITERAL_KIND: empty marked Record uses (:)");
+                    record_marker = true;
+                    if (take_sym(",") && sym(close))
+                        fail(brace ? "E_LITERAL_KIND: empty marked Record uses {:}" :
+                                     "E_LITERAL_KIND: empty marked Record uses (:)");
                 }
             }
-            if (row.wrapper == "Record" && brace) {
+            if (row.wrapper == "Record" && brace && !record_marker) {
                 if (take_sym("||")) { empty_bars = true; outer_close = "}"; }
                 else if (take_sym("|")) { close = "|"; outer_close = "}"; }
             }
@@ -4126,7 +4127,7 @@ private:
             std::string key;
             const bool capture = row.wrapper == "Record" && take_sym(":");
             const auto following = peek_next();
-            const bool bare_capture = normalized_marker && token_.kind == Kind::Identifier &&
+            const bool bare_capture = record_marker && token_.kind == Kind::Identifier &&
                 following.kind == Kind::Symbol && (following.text == "," || following.text == close);
             if ((capture || bare_capture) && token_.kind != Kind::Identifier)
                 fail("E_RECORD_CAPTURE: expected lexical identifier");
@@ -4166,8 +4167,10 @@ private:
                 continue;
             }
             if (row.wrapper == "Record") {
-                if (quoted) need_sym("=");
-                else if (!take_sym(":")) need_sym("=");
+                if (quoted || !take_sym(":")) {
+                    need_sym("=");
+                    if (sym(">")) fail("expected aggregate delimiter: fat arrow is not a Record field separator");
+                }
             } else if (row.wrapper == "struct") need_sym(":");
             // A checked scalar name on an explicit RHS is equivalent to a
             // capture, but the destination field keeps its own label.
