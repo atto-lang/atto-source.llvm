@@ -1,5 +1,6 @@
 #include "oreslang/runtime/NativeSelectContinuationFence.hpp"
 #include <atomic>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <barrier>
@@ -42,6 +43,67 @@ void operator delete(void* p, std::size_t, std::align_val_t a) noexcept { ::oper
 void operator delete[](void* p, std::size_t, std::align_val_t a) noexcept { ::operator delete(p, a); }
 
 static void check(bool b) { if (!b) std::abort(); }
+
+#ifdef ATTO_LINKER_ALLOC_PROBE
+// GNU-compatible linker --wrap counts references from linked objects only.
+// It does not intercept allocator calls internal to prebuilt shared libraries.
+static std::array<std::atomic<std::size_t>, 5> c_calls{};
+extern "C" {
+void* __real_malloc(std::size_t);
+void* __real_calloc(std::size_t, std::size_t);
+void* __real_realloc(void*, std::size_t);
+void* __real_aligned_alloc(std::size_t, std::size_t);
+int __real_posix_memalign(void**, std::size_t, std::size_t);
+void* __wrap_malloc(std::size_t n) {
+    c_calls[0].fetch_add(1, std::memory_order_relaxed);
+    return __real_malloc(n);
+}
+void* __wrap_calloc(std::size_t n, std::size_t s) {
+    c_calls[1].fetch_add(1, std::memory_order_relaxed);
+    return __real_calloc(n, s);
+}
+void* __wrap_realloc(void* p, std::size_t n) {
+    c_calls[2].fetch_add(1, std::memory_order_relaxed);
+    return __real_realloc(p, n);
+}
+void* __wrap_aligned_alloc(std::size_t a, std::size_t n) {
+    c_calls[3].fetch_add(1, std::memory_order_relaxed);
+    return __real_aligned_alloc(a, n);
+}
+int __wrap_posix_memalign(void** p, std::size_t a, std::size_t n) {
+    c_calls[4].fetch_add(1, std::memory_order_relaxed);
+    return __real_posix_memalign(p, a, n);
+}
+}
+static std::array<std::size_t, 5> c_snapshot() {
+    std::array<std::size_t, 5> result{};
+    for (std::size_t i = 0; i < result.size(); ++i)
+        result[i] = c_calls[i].load(std::memory_order_relaxed);
+    return result;
+}
+static void c_positive_controls() {
+    auto before = c_snapshot();
+    auto* p = std::malloc(16);
+    check(p != nullptr);
+    auto* q = std::realloc(p, 32);
+    check(q != nullptr);
+    std::free(q);
+    p = std::calloc(2, 16);
+    check(p != nullptr);
+    std::free(p);
+    p = std::aligned_alloc(64, 64);
+    check(p != nullptr);
+    std::free(p);
+    p = nullptr;
+    check(::posix_memalign(&p, 64, 64) == 0 && p != nullptr);
+    std::free(p);
+    auto after = c_snapshot();
+    for (std::size_t i = 0; i < before.size(); ++i)
+        check(after[i] == before[i] + 1);
+    std::cout << "C_ALLOCATOR_POSITIVE_CONTROLS_PASS count=5\n";
+}
+#endif
+
 static void sequential() {
     using Fence = oreslang::runtime::NativeSelectContinuationFence<2>;
     using Status = Fence::AdmissionStatus;
@@ -58,6 +120,9 @@ static void sequential() {
     ::operator delete(aligned_probe, std::align_val_t{64});
     auto before = count();
     auto aligned_before = aligned_calls.load(std::memory_order_relaxed);
+#ifdef ATTO_LINKER_ALLOC_PROBE
+    const auto c_before = c_snapshot();
+#endif
     constexpr std::uint64_t rounds = 1000000;
     for (std::uint64_t g = 1; g <= rounds; ++g) {
         auto a = f.try_register_continuation(g);
@@ -82,6 +147,9 @@ static void sequential() {
     check(rejected.status == Status::closed && !rejected.ticket.active());
     auto after = count();
     auto aligned_after = aligned_calls.load(std::memory_order_relaxed);
+#ifdef ATTO_LINKER_ALLOC_PROBE
+    check(c_snapshot() == c_before);
+#endif
     check(before == after && aligned_before == aligned_after);
     bool legacy = false;
     try { (void)f.register_continuation(rounds+1); }
@@ -111,6 +179,9 @@ static void concurrent() {
     ready.arrive_and_wait();
     const auto before = calls.load(std::memory_order_relaxed);
     const auto aligned_before = aligned_calls.load(std::memory_order_relaxed);
+#ifdef ATTO_LINKER_ALLOC_PROBE
+    const auto c_before = c_snapshot();
+#endif
     for (generation = 1; generation <= rounds; ++generation) {
         auto pinned = f.try_register_continuation(generation);
         check(pinned.status == Status::accepted);
@@ -136,6 +207,9 @@ static void concurrent() {
     check(f.close() && f.retirement_ready());
     const auto after = calls.load(std::memory_order_relaxed);
     const auto aligned_after = aligned_calls.load(std::memory_order_relaxed);
+#ifdef ATTO_LINKER_ALLOC_PROBE
+    check(c_snapshot() == c_before);
+#endif
     teardown.arrive_and_wait();
     a.join(); b.join();
     check(after == before && aligned_after == aligned_before);
@@ -143,6 +217,12 @@ static void concurrent() {
               << " ordinary_new_calls=" << after-before << " aligned_new_calls=" << aligned_after-aligned_before << '\n';
 }
 int main() {
+    #ifdef ATTO_LINKER_ALLOC_PROBE
+    c_positive_controls();
+    #endif
     sequential();
     concurrent();
+    #ifdef ATTO_LINKER_ALLOC_PROBE
+    std::cout << "C_ALLOCATOR_MEASURED_LOOPS_PASS calls=0\n";
+    #endif
 }
