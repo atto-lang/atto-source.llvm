@@ -6867,17 +6867,18 @@ private:
                 value.future_pipelines.empty() && value.ready_await_actor.empty() &&
                 value.done_await_actor.empty() && value.ready_future_name.empty() &&
                 value.actor_task_await_name.empty() && !value.scalar_while &&
-                !value.caught_throw_value && !terminal_try_finally &&
-                closed_typed_terminal_ahead()) {
+                !value.caught_throw_value && value.caught_throw_defers.empty() &&
+                !terminal_try_finally && closed_typed_terminal_ahead()) {
+                std::size_t capture_initializer_budget = 256;
                 for (const auto& local : value.locals) {
-                    if (local.assignable || local.owner_mutable || local.heap_owned ||
+                    if (local.assignable || local.owner_mutable || local.field_mutable || local.heap_owned ||
                         local.native_box_i64 || local.int_array || !local.class_name.empty() ||
                         local.record_view || local.new_class || local.move_class ||
                         local.explicit_factory_take || !local.pending_type_alias.empty() ||
                         !local.sum_type.empty() || !local.task_await_name.empty() ||
                         !local.future_await_name.empty() ||
                         local.scalar_type != ScalarType::I64 || !local.initializer ||
-                        !capture_scalar_initializer(*local.initializer, captures) ||
+                        !capture_scalar_initializer(*local.initializer, captures, capture_initializer_budget) ||
                         !captures.insert(local.name).second) {
                         captures.clear(); break;
                     }
@@ -8387,19 +8388,20 @@ private:
 
     bool capture_scalar_initializer(const Expression& e,
             const std::unordered_set<std::string>& initialized,
-            unsigned depth = 0) const {
-        if (depth > 32) return false;
+            std::size_t& budget, unsigned depth = 0) const {
+        if (depth > 32 || budget == 0) return false;
+        --budget;
         using K = Expression::Kind;
         switch (e.kind) {
             case K::Integer: return true;
             case K::Variable:
                 return !e.native_box_read && initialized.count(e.name) != 0;
             case K::Negate:
-                return e.left && capture_scalar_initializer(*e.left, initialized, depth + 1);
+                return e.left && capture_scalar_initializer(*e.left, initialized, budget, depth + 1);
             case K::Add: case K::Subtract: case K::Multiply:
                 return e.left && e.right &&
-                    capture_scalar_initializer(*e.left, initialized, depth + 1) &&
-                    capture_scalar_initializer(*e.right, initialized, depth + 1);
+                    capture_scalar_initializer(*e.left, initialized, budget, depth + 1) &&
+                    capture_scalar_initializer(*e.right, initialized, budget, depth + 1);
             default: return false;
         }
     }
