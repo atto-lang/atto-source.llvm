@@ -37,6 +37,18 @@ class NegativeCompilerCapture(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "timeout"):
                 gate.run_bounded(compiler, pathlib.Path(directory), timeout=0.1)
 
+    def test_crash_and_launcher_outcomes_are_not_rejections(self):
+        self.assertTrue(gate.is_clean_rejection(1, b"", b"error: unsupported operation"))
+        for code in (-11, 0, 126, 127, 128, 139, 255):
+            with self.subTest(code=code):
+                self.assertFalse(gate.is_clean_rejection(code, b"", b"error"))
+        for diagnostic in (b"Segmentation fault", b"INTERNAL COMPILER ERROR", b"thread panicked",
+                           b"Traceback", b"Assertion x failed", b"Bus error", b"Illegal instruction"):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertFalse(gate.is_clean_rejection(1, b"", diagnostic))
+        self.assertFalse(gate.is_clean_rejection(1, b"partial IR", b"error"))
+        self.assertFalse(gate.is_clean_rejection(1, b"", b""))
+
     def test_invalid_budgets_prevent_spawn(self):
         with tempfile.TemporaryDirectory() as directory:
             for options in ({"timeout":0}, {"max_bytes":0}):
