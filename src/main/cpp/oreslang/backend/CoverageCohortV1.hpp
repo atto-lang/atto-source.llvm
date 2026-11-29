@@ -63,13 +63,21 @@ public:
         for(std::size_t i=0;i<N;++i) sum_[i]=r.hits[i]>max-sum_[i]?max:sum_[i]+r.hits[i];
         e->phase=Phase::Receipted; return true;
     }
-    // Once-only publication; failure or pending leaves output unchanged.
-    std::optional<Status> publish(std::array<std::uint32_t,N>& out) noexcept {
-        if(!frozen_ || published_ || !used_) return std::nullopt;
+    // Repeatable diagnostic read, even after local publication.
+    // Pending or failed cleanup leaves output unchanged.
+    std::optional<Status> snapshot(std::array<std::uint32_t,N>& out) const noexcept {
+        if(!frozen_ || !used_) return std::nullopt;
         for(std::size_t i=0;i<used_;++i) if(entries_[i].phase!=Phase::Receipted) return std::nullopt;
-        out=sum_; published_=true;
+        out=sum_;
         for(auto v:sum_) if(v==max) return Status::Saturated;
         return Status::Complete;
+    }
+    // Once-only local handoff; external durable delivery is a separate contract.
+    std::optional<Status> publish(std::array<std::uint32_t,N>& out) noexcept {
+        if(published_) return std::nullopt;
+        const auto status=snapshot(out);
+        if(status) published_=true;
+        return status;
     }
 };
 } // namespace atto::coverage_v1

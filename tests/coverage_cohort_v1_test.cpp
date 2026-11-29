@@ -17,7 +17,7 @@ static unsigned key(const State& s){return s.phase[0]+8*s.phase[1]+64*s.phase[2]
 static bool oracle(State& s,Action a){
     if(a.op==0){if(s.frozen || a.id<1 || a.id>3 || s.phase[a.id-1] || std::count_if(s.phase.begin(),s.phase.end(),[](auto p){return p!=0;})>=2 || std::any_of(s.phase.begin()+a.id,s.phase.end(),[](auto p){return p!=0;}))return false;s.phase[a.id-1]=1;return true;}
     if(a.op==1){s.frozen=true;return true;}
-    if(a.op==9){if(!s.frozen||s.published||(!s.phase[0]&&!s.phase[1]&&!s.phase[2]))return false;for(auto p:s.phase)if(p&&p!=7)return false;s.published=true;return true;}
+    if(a.op==9 || a.op==10){if(!s.frozen||(a.op==9&&s.published)||(!s.phase[0]&&!s.phase[1]&&!s.phase[2]))return false;for(auto p:s.phase)if(p&&p!=7)return false;if(a.op==9)s.published=true;return true;}
     if(a.id<1||a.id>3)return false;
     auto& p=s.phase[a.id-1];
     const std::array<unsigned,10> from{0,0,1,2,3,4,4,5,0,0},to{0,0,2,3,4,5,6,7,0,0};
@@ -36,7 +36,7 @@ static bool apply(Cohort<2,2>& c,Action a){
     case 6:return c.finish_cleanup(id,false);
     case 7:return c.submit({id,map,session,Status::Complete,{1,2}});
     case 8:return c.submit({id,map,session,Status::Pending,{0,0}});
-    default:{std::array<std::uint32_t,2> out{71,83};auto status=c.publish(out);if(!status)require(out==std::array<std::uint32_t,2>{71,83});return status.has_value();}
+    default:{std::array<std::uint32_t,2> out{71,83};auto status=a.op==9?c.publish(out):c.snapshot(out);if(!status)require(out==std::array<std::uint32_t,2>{71,83});return status.has_value();}
     }
 }
 struct Node{State state;std::vector<Action> path;};
@@ -44,10 +44,16 @@ int main(){
     std::vector<Node> queue{{{}, {}}};std::set<unsigned> seen{0};std::size_t transitions=0;
     for(std::size_t i=0;i<queue.size();++i){
         auto cur=queue[i];
-        for(unsigned op=0;op<10;++op)for(unsigned id=0;id<4;++id){
+        for(unsigned op=0;op<11;++op)for(unsigned id=0;id<4;++id){
             Action a{op,id};State next=cur.state;const bool want=oracle(next,a);
             Cohort<2,2> actual(map,session);for(auto step:cur.path)require(apply(actual,step));
             require(apply(actual,a)==want);++transitions;
+            // Independent value oracle, including after failed operations and publication.
+            std::array<std::uint32_t,2> out{71,83};
+            const auto n=static_cast<std::uint32_t>(std::count(next.phase.begin(),next.phase.end(),7u));
+            const bool ready=next.frozen&&n>0&&std::all_of(next.phase.begin(),next.phase.end(),[](auto p){return p==0||p==7;});
+            require(actual.snapshot(out)==(ready?std::optional<Status>{Status::Complete}:std::nullopt));
+            require(out==(ready?std::array<std::uint32_t,2>{n,2*n}:std::array<std::uint32_t,2>{71,83}));
             if(want&&seen.insert(key(next)).second){auto path=cur.path;path.push_back(a);queue.push_back({next,path});}
         }
     }
@@ -62,8 +68,10 @@ int main(){
         require(!c.submit({1,map,session,Status::Complete,{max-1,3}}));
         std::array<std::uint32_t,2> out{71,83};require(!c.publish(out));require(out==std::array<std::uint32_t,2>{71,83});
         require(c.submit({2,map,session,Status::Complete,{1,4}}));
+        require(c.snapshot(out)==Status::Saturated);require(out==std::array<std::uint32_t,2>{max,7});
         require(c.publish(out)==Status::Saturated);require(out==std::array<std::uint32_t,2>{max,7});
         out={71,83};require(!c.publish(out));require(out==std::array<std::uint32_t,2>{71,83});
+        require(c.snapshot(out)==Status::Saturated);require(out==std::array<std::uint32_t,2>{max,7});
     }
     std::cout<<seen.size()<<" states; "<<transitions<<" transition decisions; 3 terminal-path saturation/identity controls\n";
 }
