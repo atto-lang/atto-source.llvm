@@ -10,7 +10,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # The existing auditor screens known tracing-GC constructs; it is not a
 # whole-process proof. Require it on both native test platforms.
 rustc --edition=2021 -D warnings "$root/scripts/audit_no_gc_ir.rs" -o "$tmp/no-gc-audit"
-guard_args=()
+guard_args=(-x none)
 if [[ $(uname -s) == Linux ]]; then
     "$clang" -std=gnu11 -Wall -Wextra -Werror -O2 -c "$root/tests/scalar_switch_alloc_guard.c" -o "$tmp/alloc-guard.o"
     guard_args=(-x none "$tmp/alloc-guard.o" -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=aligned_alloc,--wrap=posix_memalign,--wrap=free)
