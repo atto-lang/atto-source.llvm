@@ -298,6 +298,11 @@ public:
             at_ += 3;
             return {Kind::Identifier, "suspends", start};
         }
+        // U+2022 is a callable-header separator, never an ownership arrow.
+        if (source_.substr(at_, 3) == "\xE2\x80\xA2") {
+            at_ += 3;
+            return {Kind::Symbol, source_.substr(start, 3), start};
+        }
         const auto scalar = frontend::unicode_at(source_, at_);
         if (scalar.width && frontend::portable_name_start(scalar.value)) {
             at_ += scalar.width;
@@ -1893,7 +1898,7 @@ public:
                     program.classes.push_back(std::move(cls));
                     continue;
                 }
-                if (token_.text == "fnc" || token_.text == "routine") {
+                if (token_.text == "fnc" || token_.text == "routine" || scalar_return_prefix_ahead()) {
                     program.functions.push_back(function({}, public_class));
                     continue;
                 }
@@ -3252,6 +3257,7 @@ private:
             if (token_.text == "mtd" || token_.text == "method" || token_.text == "fnc") {
                 Lexer look = lexer_;
                 const Token name = look.next();
+                const bool prefix_method = scalar_return_prefix_ahead(name, look);
                 const Token after = look.next();
                 // Reject stacked introducers at the declaration boundary
                 // rather than letting "mtd method foo()" fall into native
@@ -3262,16 +3268,17 @@ private:
                     if (following.text == "(" || following.text == "<")
                         fail("native duplicate instance method introducer");
                 }
-                if (name.kind == Kind::Identifier &&
+                if (prefix_method || (name.kind == Kind::Identifier &&
                     (!reserved(name.text) || name.text == "pattern") &&
-                    (after.text == "(" || after.text == "<")) {
+                    (after.text == "(" || after.text == "<"))) {
                     if (token_.text == "method") fail("obsolete method introducer; use mtd");
                     advance();
                     method_marker = true;
                 }
             }
-            const bool method_ahead = token_.kind == Kind::Identifier && token_.text != "constructor" && (!reserved(token_.text) || token_.text == "pattern")
-                && [&] { Lexer look = lexer_; const auto next = look.next().text; return next == "(" || next == "<"; }();
+            const bool method_ahead = scalar_return_prefix_ahead() ||
+                (token_.kind == Kind::Identifier && token_.text != "constructor" && (!reserved(token_.text) || token_.text == "pattern")
+                && [&] { Lexer look = lexer_; const auto next = look.next().text; return next == "(" || next == "<"; }());
             if (method_marker && !method_ahead)
                 fail("native method introducer must precede a callable signature");
             if (method_ahead) {
@@ -3801,6 +3808,211 @@ private:
         return value;
     }
 
+    // Restricted immutable literal aggregate slice. All stored fields have
+    // static scalar types; only projections enter the existing checked AST.
+    // No object layout, runtime type identity, escape or aggregate ABI.
+    struct NamedAggregateField {
+        std::string name;
+        bool is_bool;
+        std::int64_t value;
+    };
+    struct NamedAggregate {
+        std::string wrapper;
+        std::vector<NamedAggregateField> fields;
+    };
+    using NamedAggregateMap = std::unordered_map<std::string, NamedAggregate>;
+    NamedAggregateMap named_aggregate_locals_;
+    static bool named_aggregate_wrapper(std::string_view word) {
+        return word == "Record" || word == "Tuple" || word == "struct";
+    }
+    bool named_aggregate_ahead() {
+        if (token_.text != "const") return false;
+        Lexer look = lexer_;
+        const auto first = look.next();
+        const bool explicit_wrapper = named_aggregate_wrapper(first.text);
+        if (explicit_wrapper) {
+            const auto next = look.next();
+            return next.text == "<" ||
+                (next.kind == Kind::Identifier && look.next().text == "=");
+        }
+        // Only a complete untyped empty literal, never grouped scalar syntax.
+        return first.kind == Kind::Identifier && !reserved(first.text) &&
+            look.next().text == "=" && look.next().text == "(" &&
+            look.next().text == ")" && look.next().text == ";";
+    }
+    std::string named_aggregate_identifier() {
+        if (token_.kind != Kind::Identifier || token_.text.size() > 128 ||
+                reserved(token_.text) || token_.text == "infer" ||
+                named_aggregate_wrapper(token_.text))
+            fail("E_TYPE_NAME: invalid aggregate identifier");
+        for (const auto& type : types::kCoreTypeRegistry)
+            if (type.name == token_.text)
+                fail("E_TYPE_NAME: reserved aggregate identifier");
+        return identifier();
+    }
+    static const NamedAggregateField* named_aggregate_field(
+            const NamedAggregate& row, std::string_view key) {
+        for (const auto& field : row.fields)
+            if (field.name == key) return &field;
+        return nullptr;
+    }
+    void parse_named_aggregate(NamedAggregateMap& aliases) {
+        require("const");
+        const bool explicit_wrapper = named_aggregate_wrapper(token_.text);
+        NamedAggregate row{explicit_wrapper ? std::string(token_.text) : "Tuple", {}};
+        if (explicit_wrapper) advance();
+        bool introduce = false;
+        std::string alias;
+        const NamedAggregate* expected = nullptr;
+        if (accept("<")) {
+            introduce = accept("infer");
+            alias = named_aggregate_identifier();
+            require(">");
+            auto found = aliases.find(alias);
+            if (introduce) {
+                if (found != aliases.end() || named_aggregate_locals_.count(alias) ||
+                        defined_type_aliases_.count(alias) ||
+                        scalar_alias_targets_.count(alias) || forwards_.count(alias) ||
+                        type_only_nominals_.count(alias))
+                    fail("E_DUPLICATE_TYPE: inferred aggregate name already declared");
+            } else {
+                if (found == aliases.end())
+                    fail("E_UNKNOWN_TYPE: unknown named aggregate alias");
+                expected = &found->second;
+                if (expected->wrapper != row.wrapper)
+                    fail("E_AGGREGATE_KIND: mismatched aggregate wrapper");
+            }
+        }
+        const auto local = named_aggregate_identifier();
+        if (named_aggregate_locals_.count(local) || aliases.count(local) ||
+                (introduce && local == alias) || named_aggregate_locals_.size() >= 64)
+            fail("duplicate aggregate local or aggregate budget exceeded");
+        require("=");
+        const bool brace = row.wrapper == "struct" ||
+            (row.wrapper == "Record" && token_.text == "{");
+        const std::string_view close = brace ? "}" : ")";
+        require(brace ? "{" : "(");
+        if (row.wrapper == "struct" && token_.text == close)
+            fail("E_EMPTY_AGGREGATE: empty Struct not admitted");
+        while (token_.text != close) {
+            if (row.fields.size() >= 64) fail("aggregate field budget exceeded");
+            const auto key = row.wrapper == "Tuple" ? std::to_string(row.fields.size())
+                                                    : named_aggregate_identifier();
+            if (named_aggregate_field(row, key))
+                fail("E_DUPLICATE_FIELD: duplicate aggregate field");
+            if (row.wrapper == "Record") {
+                if (!accept(":")) require("=");
+            } else if (row.wrapper == "struct") require(":");
+            const bool is_bool = token_.text == "true" || token_.text == "false";
+            std::int64_t n;
+            if (is_bool) { n = token_.text == "true" ? 1 : 0; advance(); }
+            else {
+                if (token_.kind != Kind::Integer && token_.text != "-")
+                    fail("E_TYPE_INFER_AMBIGUOUS: expected literal int or bool");
+                n = signed_integer_literal();
+            }
+            row.fields.push_back({key, is_bool, n});
+            if (!accept(",")) break;
+        }
+        require(close);
+        require(";");
+        if (expected) {
+            if (expected->fields.size() != row.fields.size())
+                fail("E_TYPE_MISMATCH: aggregate field count");
+            for (const auto& field : row.fields) {
+                const auto* match = named_aggregate_field(*expected, field.name);
+                if (!match || match->is_bool != field.is_bool)
+                    fail("E_TYPE_MISMATCH: aggregate field type or name");
+            }
+        }
+        if (introduce) aliases.emplace(alias, row);
+        named_aggregate_locals_.emplace(local, std::move(row));
+    }
+    std::unique_ptr<Expression> named_aggregate_projection() {
+        const auto offset = token_.offset;
+        const auto& row = named_aggregate_locals_.at(std::string(token_.text));
+        advance();
+        std::string key;
+        if (row.wrapper == "Tuple") {
+            require("[");
+            if (token_.kind != Kind::Integer) fail("tuple index must be a nonnegative literal");
+            const auto slot = integer_literal();
+            key = std::to_string(slot);
+            require("]");
+        } else {
+            require(".");
+            key = named_aggregate_identifier();
+        }
+        const auto* field = named_aggregate_field(row, key);
+        if (!field) fail("E_NO_FIELD: unknown aggregate field or tuple index");
+        auto result = make_expression(field->is_bool ? Expression::Kind::Boolean :
+                                                      Expression::Kind::Integer, offset);
+        if (field->is_bool) result->boolean = field->value != 0;
+        else result->integer = field->value;
+        return result;
+    }
+
+    // This bounded prefix profile recognizes only existing scalar result
+    // ABIs. Lookahead is declaration-local; it never retokenizes '<'/'-'.
+    static bool scalar_prefix_type(Token t) {
+        return t.kind == Kind::Identifier &&
+            (t.text == "int" || t.text == "bool" || t.text == "boolean" || t.text == "void");
+    }
+
+    static bool scalar_return_prefix_ahead(Token first, Lexer rest) {
+        const bool wrapped = first.kind == Kind::Symbol && first.text == "<";
+        if (wrapped) {
+            if (!scalar_prefix_type(rest.next())) return false;
+            const auto close = rest.next();
+            if (close.kind != Kind::Symbol || close.text != ">") return false;
+        } else if (!scalar_prefix_type(first)) {
+            return false;
+        }
+        auto next = rest.next();
+        if (next.kind == Kind::Symbol && next.text == "<") {
+            const auto minus = rest.next();
+            if (minus.kind != Kind::Symbol || minus.text != "-" ||
+                    minus.offset != next.offset + next.text.size()) return false;
+            next = rest.next();
+        } else if (next.kind == Kind::Symbol && next.text == "•") {
+            next = rest.next();
+        } else if (!wrapped) {
+            return false;
+        }
+        if (next.kind != Kind::Identifier || (reserved(next.text) && next.text != "pattern"))
+            return false;
+        const auto open = rest.next();
+        return open.kind == Kind::Symbol && open.text == "(";
+    }
+
+    bool scalar_return_prefix_ahead() const {
+        return scalar_return_prefix_ahead(token_, lexer_);
+    }
+
+    void consume_scalar_return_prefix(Function& value) {
+        const bool wrapped = accept("<");
+        if (!scalar_prefix_type(token_)) fail("native return prefix requires a supported scalar type");
+        value.returns_void = accept("void");
+        if (!value.returns_void) {
+            if (accept("int")) value.return_type = ScalarType::I64;
+            else if (accept_boolean_type()) value.return_type = ScalarType::Bool;
+            else fail("native return prefix requires int, bool or void");
+        }
+        if (wrapped) require(">");
+        if (token_.kind == Kind::Symbol && token_.text == "<") {
+            const auto offset = token_.offset;
+            advance();
+            if (token_.kind != Kind::Symbol || token_.text != "-" ||
+                    token_.offset != offset + 1)
+                fail("native return prefix requires contiguous '<-'");
+            advance();
+        } else if (token_.kind == Kind::Symbol && accept("•")) {
+            // At most one separator; the ordinary name parser follows.
+        } else if (!wrapped) {
+            fail("native bare return prefix requires '<-' or '•'");
+        }
+    }
+
     Function function(std::string owner = {}, bool visible = false) {
         struct Restore { std::string& target; std::string prior; ~Restore() { target = std::move(prior); } } restore{method_scope_, method_scope_};
         method_scope_ = owner;
@@ -3819,6 +4031,7 @@ private:
         } restore_class_locals{class_literal_locals_, std::move(class_literal_locals_)};
         class_literal_locals_.clear();
         Function value;
+        bool prefix_result = false;
         value.method_owner = owner;
         const bool alias_extension = extension_header_active_;
         value.offset = alias_extension ? extension_offset_ : token_.offset;
@@ -3929,8 +4142,9 @@ private:
                 fail("native async gen* requires scheduler-owned async iterator continuation lowering");
             if (!accept("fnc"))
                 fail("native first async Future<int> producer requires async fnc");
-        } else if (owner.empty() && !accept("fnc") && !accept("routine")) {
-            fail("expected fnc or routine");
+        } else if (owner.empty() && !accept("fnc") && !accept("routine") &&
+                   !scalar_return_prefix_ahead()) {
+            fail("expected fnc, routine or a scalar return-first callable");
         }
         // Compatibility spellings remain fail-closed in this first native
         // slice. Canonical bare sync gen* is handled by scalar_generator().
@@ -3939,6 +4153,12 @@ private:
         }
         if (at_unsupported_critical_mode()) {
             fail("native reader/writer critical declaration requires compiler-checked RW gate and scheduler-owned logical permits");
+        }
+        prefix_result = scalar_return_prefix_ahead();
+        if (prefix_result) {
+            if (source_async || value.foreign_import)
+                fail("native async/foreign return prefix requires separate ABI qualification");
+            consume_scalar_return_prefix(value);
         }
         value.name = owner.empty() ? identifier() : owner + "." + identifier();
         if (types::protected_core_identity(value.name))
@@ -4094,8 +4314,11 @@ private:
         }
         for (const auto& parameter : value.parameters)
             if (!parameter.class_name.empty()) class_receivers_.insert(parameter.name);
-        const bool arrow_return_type = !accept(":");
+        const bool arrow_return_type = !prefix_result && !accept(":");
+        if (prefix_result && (token_.text == ":" || token_.text == "->"))
+            fail("native duplicate callable return annotation");
         if (arrow_return_type) require("->");
+        if (!prefix_result) {
         value.returns_void = accept("void");
         if (!value.returns_void) {
             if (accept("int")) {
@@ -4120,6 +4343,7 @@ private:
                 else if (!generic) value.return_class = type;
                 value.return_type = ScalarType::I64;
             }
+        }
         }
         if (token_.text == "?")
             fail("E_OPTION_RETURN_ABI_UNSUPPORTED: type-level '?' returns Option<T>, "
@@ -4274,6 +4498,27 @@ private:
         if (owner.empty() && arrow_return_type && token_.text == "return")
             fail("native compact end-delimited callable requires '::' before same-line body");
         require("{");
+        if (named_aggregate_ahead()) {
+            if (!owner.empty() || value.name != "main" || value.async_source_i64 ||
+                    value.returns_void || value.return_type != ScalarType::I64 ||
+                    !value.parameters.empty() || !value.generic_parameters.empty() ||
+                    !value.return_class.empty() || !value.return_sum.empty() ||
+                    !value.pending_return_type_alias.empty() || value.has_declared_effects ||
+                    alias_extension)
+                fail("E_NAMED_AGGREGATE_PROFILE: restricted synchronous zero-argument int main");
+            // Scope rollback is unconditional, including failed parses.
+            struct RestoreNamedAggregates {
+                NamedAggregateMap& target;
+                ~RestoreNamedAggregates() { target.clear(); }
+            } restore_named{named_aggregate_locals_};
+            NamedAggregateMap aliases;
+            while (named_aggregate_ahead()) parse_named_aggregate(aliases);
+            require_return_marker();
+            value.result = expression();
+            require(";");
+            require("}");
+            return value;
+        }
         auto array_effect_ahead = [&] {
             return peek_next().text == "." && std::any_of(value.locals.begin(), value.locals.end(),
                 [&](const LocalBinding& local) { return local.int_array && local.name == token_.text; });
@@ -5343,12 +5588,24 @@ private:
                     continue;
                 }
                 auto target = primary();
+                Expression::Kind compound_kind = Expression::Kind::ShiftLeft;
                 if (target->kind == Expression::Kind::Variable && token_.text == "^^=") {
                     const auto offset = token_.offset;
                     advance();
                     statement.kind = Statement::Kind::ScalarWrite;
                     statement.receiver = target->name;
                     auto rhs = make_expression(Expression::Kind::BitXor, offset);
+                    rhs->left = std::move(target);
+                    rhs->right = expression();
+                    statement.expression = std::move(rhs);
+                } else if (target->kind == Expression::Kind::Variable && accept_compound_shift(compound_kind)) {
+                    // atto-spec bitwise-and-stream-operators-v1: `x <<<= n`, `x >>>= n`,
+                    // `x ashr= n` are `x = x op n` on a scalar local; the existing
+                    // ScalarWrite mutability/type checks and checked shift lowering apply.
+                    const auto offset = target->offset;
+                    statement.kind = Statement::Kind::ScalarWrite;
+                    statement.receiver = target->name;
+                    auto rhs = make_expression(compound_kind, offset);
                     rhs->left = std::move(target);
                     rhs->right = expression();
                     statement.expression = std::move(rhs);
@@ -6193,12 +6450,24 @@ private:
             }
             // Restrict compound XOR to scalar local names. Existing ScalarWrite
             // type/mutability checks and BitXor lowering remain authoritative.
+            Expression::Kind compound_kind = Expression::Kind::ShiftLeft;
             if (action->kind == Expression::Kind::Variable && token_.text == "^^=") {
                 const auto offset = token_.offset;
                 advance();
                 statement.kind = Statement::Kind::ScalarWrite;
                 statement.receiver = action->name;
                 auto rhs = make_expression(Expression::Kind::BitXor, offset);
+                rhs->left = std::move(action);
+                rhs->right = expression();
+                statement.expression = std::move(rhs);
+            } else if (action->kind == Expression::Kind::Variable && accept_compound_shift(compound_kind)) {
+                // atto-spec bitwise-and-stream-operators-v1: `x <<<= n`, `x >>>= n`,
+                // `x ashr= n` are `x = x op n` on a scalar local; the existing
+                // ScalarWrite mutability/type checks and checked shift lowering apply.
+                const auto offset = action->offset;
+                statement.kind = Statement::Kind::ScalarWrite;
+                statement.receiver = action->name;
+                auto rhs = make_expression(compound_kind, offset);
                 rhs->left = std::move(action);
                 rhs->right = expression();
                 statement.expression = std::move(rhs);
@@ -6667,6 +6936,30 @@ private:
     // shift. `<<`/`>>` are typed channel/stream I/O, never shifts; native
     // channel I/O is not lowered, so they fail closed. The lexer keeps '<'
     // and '>' as single tokens so nested generic closers stay distinct.
+    // `<<<=`, `>>>=` (the lexer keeps `<=`/`>=` whole, so these arrive as
+    // adjacent `<` `<` `<=` and `>` `>` `>=`) and the contextual `ashr=`.
+    // Consumes the operator only on an exact adjacent match.
+    bool accept_compound_shift(Expression::Kind& kind) {
+        Lexer lookahead = lexer_;
+        const Token second = lookahead.next();
+        if (token_.kind == Kind::Identifier && token_.text == "ashr"
+                && second.text == "=" && second.offset == token_.offset + 4) {
+            advance(); advance();
+            kind = Expression::Kind::ShiftRight;
+            return true;
+        }
+        if (token_.text != "<" && token_.text != ">") return false;
+        const Token third = lookahead.next();
+        const bool left = token_.text == "<";
+        const std::string_view closer = left ? "<=" : ">=";
+        if (second.text != token_.text || second.offset != token_.offset + 1
+                || third.text != closer || third.offset != second.offset + 1)
+            return false;
+        for (int n = 0; n < 3; ++n) advance();
+        kind = left ? Expression::Kind::ShiftLeft : Expression::Kind::ShiftUnsignedRight;
+        return true;
+    }
+
     std::unique_ptr<Expression> shift() {
         auto left = additive();
         for (;;) {
@@ -7517,6 +7810,10 @@ private:
             advance();
             return template_literal(raw, offset);
         }
+        if (token_.kind == Kind::Identifier &&
+                named_aggregate_locals_.count(std::string(token_.text)))
+            return named_aggregate_projection();
+
         // Distinguish the contextual function name loop(...) from loop(val ...).
         if (token_.text == "loop") {
             Lexer look = lexer_;
