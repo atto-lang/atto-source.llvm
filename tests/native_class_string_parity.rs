@@ -856,11 +856,18 @@ fn main() {
             symlink(&fake_compiler, &symbolic).unwrap();
             let hard = scratch.0.join("clang-hardlink");
             fs::hard_link(&fake_clang, &hard).unwrap();
+            // Identity checks intentionally precede the generic publication
+            // guard. Exercise both denials with disjoint output identities.
+            let unrelated = scratch.0.join("unrelated-output");
+            fs::write(&unrelated, sentinel).unwrap();
+            let unrelated_symbolic = scratch.0.join("unrelated-output-symlink");
+            symlink(&unrelated, &unrelated_symbolic).unwrap();
             for (destination, expected_diagnostic) in [
                 (&fake_compiler, "must not alias"),
                 (&fake_clang, "must not alias"),
-                (&symbolic, "output must be absent or a regular non-symlink file"),
+                (&symbolic, "must not alias"),
                 (&hard, "must not alias"),
+                (&unrelated_symbolic, "output must be absent or a regular non-symlink file"),
             ] {
                 let rejected = run(Command::new(driver).env("ORESLANG_LLVMC", &fake_compiler)
                     .env("CLANG", &fake_clang).arg(&source).arg(destination));
@@ -872,6 +879,8 @@ fn main() {
                 assert_eq!(fs::read(&fake_compiler).unwrap(), sentinel);
                 assert_eq!(fs::read(&fake_clang).unwrap(), sentinel);
                 assert!(fs::symlink_metadata(&symbolic).unwrap().file_type().is_symlink());
+                assert!(fs::symlink_metadata(&unrelated_symbolic).unwrap().file_type().is_symlink());
+                assert_eq!(fs::read(&unrelated).unwrap(), sentinel);
             }
         }
         let scalar_record = r#"define class Number as pub val int code;end
