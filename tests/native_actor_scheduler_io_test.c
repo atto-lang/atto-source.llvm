@@ -10,6 +10,7 @@
 #endif
 #include "oreslang/runtime/NativeActorScheduler.h"
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -196,6 +197,58 @@ static void test_cancel_arbitration(void) {
     close_fixture(f);
 }
 
+/* Two external publishers contend for the same transferred wake credit.
+ * No fd becomes readable: only explicit publication or cancellation wins.
+ * The scheduler lock is the linearization authority, not thread timing. */
+typedef struct {
+    Fixture* f;
+    OresNativeWakeTicket t;
+    _Atomic int start;
+    int cancelled;
+    OresNativeWakePublishStatus published;
+} PublishRace;
+static void* race_publish(void* raw) {
+    PublishRace* r = raw;
+    while (!atomic_load(&r->start)) sleep_ms(1);
+    r->published = ores_native_actor_scheduler_publish_wake(r->f->s, r->t, ORES_NATIVE_WAKE_READY);
+    return NULL;
+}
+static void* race_cancel(void* raw) {
+    PublishRace* r = raw;
+    while (!atomic_load(&r->start)) sleep_ms(1);
+    r->cancelled = ores_native_actor_scheduler_cancel_wake_io(r->f->s, r->t);
+    return NULL;
+}
+static void test_publish_cancel_race(void) {
+    Fixture* f = open_fixture(2, 0);
+    int sv[2]; pair(sv);
+    for (uint64_t id = 30; id < 38; ++id) {
+        PublishRace r = { .f = f, .t = ticket(f, 0, id) };
+        atomic_init(&r.start, 0);
+        CHECK(ores_native_actor_scheduler_arm_wake_io(f->s, r.t, sv[0], ORES_NATIVE_IO_READABLE));
+        pthread_t publisher, canceller;
+        CHECK(pthread_create(&publisher, NULL, race_publish, &r) == 0);
+        CHECK(pthread_create(&canceller, NULL, race_cancel, &r) == 0);
+        atomic_store(&r.start, 1);
+        CHECK(pthread_join(publisher, NULL) == 0);
+        CHECK(pthread_join(canceller, NULL) == 0);
+        if (r.cancelled) {
+            CHECK(r.published == ORES_NATIVE_WAKE_INVALID);
+        } else {
+            CHECK(r.published == ORES_NATIVE_WAKE_PUBLISHED);
+        }
+        await_wake(f, id, 2000);
+        CHECK(atomic_load(&f->outcome[id]) == (r.cancelled ?
+            ORES_NATIVE_WAKE_CANCELLED : ORES_NATIVE_WAKE_READY));
+        CHECK(ores_native_actor_scheduler_drain(f->s));
+        CHECK(atomic_load(&f->wakes[id]) == 1);
+        CHECK(ores_native_actor_scheduler_pending_io_watches(f->s) == 0);
+        CHECK(ores_native_actor_scheduler_outstanding_wake_loans(f->s, f->actors[0]) == 0);
+    }
+    close(sv[0]); close(sv[1]);
+    close_fixture(f);
+}
+
 static void test_stop_releases_watch(void) {
     Fixture* f = open_fixture(1, 0);
     int sv[2]; pair(sv);
@@ -314,6 +367,7 @@ int main(void) {
     test_readiness_wakes_parked_keeper();
     test_read_with_deadline();
     test_cancel_arbitration();
+    test_publish_cancel_race();
     test_stop_releases_watch();
     test_busy_carrier_delivers_readiness();
     test_many_watches();
