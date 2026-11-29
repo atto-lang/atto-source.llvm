@@ -32,6 +32,7 @@ struct Value { std::string id; Type type; };
 struct Block {
     Budget& budget;
     std::vector<std::string> params, ops;
+    explicit Block(Budget& b) : budget(b) {}
     Value param(Type t) {
         budget.add(1,0);
         Value v{"p" + std::to_string(params.size()),t};
