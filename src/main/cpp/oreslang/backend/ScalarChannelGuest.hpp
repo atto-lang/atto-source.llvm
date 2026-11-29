@@ -63,7 +63,11 @@ class Compiler {
     }
     void statement() {
         if(eat("val")){binding();return;}
-        bool copy=eat("copy!");auto n=name();
+        bool copy=eat("copy!");
+        if(literal_ahead()){
+            auto v=value();need(">>");auto& c=get(name(),Kind::channel);need(";");send(c,v);return;
+        }
+        auto n=name();
         if(eat(".")){if(copy)bad("copy requires scalar operand");need("close");need("(");need(")");need(";");auto& c=get(n,Kind::channel);c.closed=true;body+=c.code+".closed=true;\n";return;}
         if(eat("<<")){if(copy)bad("invalid sink");auto& c=get(n,Kind::channel);eat("copy!");auto v=value();need(";");send(c,v);return;}
         need(">>");
