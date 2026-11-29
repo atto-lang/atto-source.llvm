@@ -1,4 +1,5 @@
 #include "oreslang/types/NativeNumericErrorAbi.hpp"
+#include "oreslang/types/ActorSendOrder.hpp"
 #include "oreslang/backend/LlvmCodegen.hpp"
 #include "oreslang/backend/PointerIntCodegen.hpp"
 #include "oreslang/backend/NativeFlatClasses.hpp"
@@ -1268,6 +1269,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     // actions in distinct phases. Even if a future frontend or staged AST
     // admits mixed operations, this backend must not silently reorder them.
     for (const auto& fn : source.functions) {
+        validate_actor_send_order(fn);
         const bool actor_bootstrap = !fn.actor_spawns.empty() ||
             !fn.actor_actions.empty() || !fn.actor_sends.empty() ||
             !fn.actor_stops.empty() || !fn.ready_await_actor.empty() ||
