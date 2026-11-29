@@ -53,8 +53,12 @@ class Compiler {
     }
     Slot& read_operand(bool assigned) {
         bool grouped=assigned&&eat("(");
-        if(!(assigned&&eat("readch")))need("<<");
-        auto& c=get(name(),Kind::channel);if(grouped)need(")");return c;
+        bool prefix=(assigned&&eat("readch"))||eat("<<");
+        if(!prefix&&!assigned)bad("read binder requires prefix operator");
+        auto& c=get(name(),Kind::channel);
+        if(!prefix)need(">>");
+        if(grouped)need(")");
+        return c;
     }
     void send(Slot& c,const std::string& v) {
         if(c.closed||c.count==c.capacity)bad("write not statically ready");
