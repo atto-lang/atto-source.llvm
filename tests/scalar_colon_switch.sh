@@ -6,16 +6,44 @@ clang=$2
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ulimit -c 0 || true
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# The existing auditor screens known tracing-GC constructs; it is not a
+# whole-process proof. Require it on both native test platforms.
+rustc --edition=2021 -D warnings "$root/scripts/audit_no_gc_ir.rs" -o "$tmp/no-gc-audit"
+guard_args=()
+if [[ $(uname -s) == Linux ]]; then
+    "$clang" -std=gnu11 -Wall -Wextra -Werror -O2 -c "$root/tests/scalar_switch_alloc_guard.c" -o "$tmp/alloc-guard.o"
+    guard_args=(-x none "$tmp/alloc-guard.o" -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=aligned_alloc,--wrap=posix_memalign,--wrap=free)
+    # Validate both the clean path and every negative control at both
+    # optimization levels, before attributing a guest pass to the guard.
+    for level in 0 2; do
+        "$clang" -std=gnu11 -Wall -Wextra -Werror -fno-builtin "-O$level" "$root/tests/scalar_switch_alloc_control.c" "${guard_args[@]}" -o "$tmp/guard-control"
+        status=0
+        "$tmp/guard-control" || status=$?
+        test "$status" -eq 42
+        for n in 1 2 3 4 5 6; do
+            args=()
+            for ((i=0; i<n; i++)); do args+=(x); done
+            status=0
+            "$tmp/guard-control" "${args[@]}" || status=$?
+            test "$status" -eq 111
+        done
+    done
+    echo "ALLOCATION_GUARD_CONTROLS=12_FORBIDDEN_CALLS_2_CLEAN"
+else
+    echo "ALLOCATION_GUARD=NOT_EXECUTED_NON_LINUX; IR_SCREEN_ONLY"
+fi
 ok=0
 reject=0
 positive() {
     local name=$1 expected=$2 source=$3 level status
-    printf '%s\n' "$source" > "$tmp/$name.ores"
-    "$compiler" "$tmp/$name.ores" > "$tmp/$name.ll" 2> "$tmp/$name.err"
+    printf '%s\n' "$source" > "$tmp/$name.atto"
+    "$compiler" "$tmp/$name.atto" > "$tmp/$name.ll" 2> "$tmp/$name.err"
     test -s "$tmp/$name.ll"
     test ! -s "$tmp/$name.err"
+    "$tmp/no-gc-audit" "$tmp/$name.ll"
     for level in 0 2; do
-        "$clang" "-O$level" -x ir "$tmp/$name.ll" -o "$tmp/$name-$level"
+        "$clang" "-O$level" -x ir "$tmp/$name.ll" "${guard_args[@]}" -o "$tmp/$name-$level"
         status=0
         "$tmp/$name-$level" > "$tmp/stdout" 2> "$tmp/stderr" || status=$?
         test "$status" -eq "$expected"
@@ -27,8 +55,8 @@ positive() {
 }
 negative() {
     local name=$1 diagnostic=$2 source=$3
-    printf '%s\n' "$source" > "$tmp/$name.ores"
-    if "$compiler" "$tmp/$name.ores" > "$tmp/$name.ll" 2> "$tmp/$name.err"; then
+    printf '%s\n' "$source" > "$tmp/$name.atto"
+    if "$compiler" "$tmp/$name.atto" > "$tmp/$name.ll" 2> "$tmp/$name.err"; then
         echo "unexpected compiler success: $name" >&2; exit 1
     fi
     test ! -s "$tmp/$name.ll"
