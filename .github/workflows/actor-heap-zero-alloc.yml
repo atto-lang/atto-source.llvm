@@ -12,5 +12,17 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - name: Verify exact source and runtime/test blobs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD^{tree}
+          git hash-object src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c
+          git hash-object src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.h
+          git hash-object tests/actor_i64_heap_zero_alloc.c
+          git hash-object ci/test_actor_heap_zero_alloc.sh
+          test -z "$(git status --porcelain)"
       - run: sudo apt-get update -qq && sudo apt-get install -y z3
       - run: bash ci/test_actor_heap_zero_alloc.sh
