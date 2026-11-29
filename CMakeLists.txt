@@ -63,6 +63,13 @@ function(atto_add_coverage_probe_plan_test target)
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wconversion -Wpedantic -Werror>)
   add_test(NAME coverage_retained_probe_v1_host_only COMMAND ${target}_retained)
   set_tests_properties(coverage_retained_probe_v1_host_only PROPERTIES TIMEOUT 20)
+  add_executable(${target}_aggregate tests/coverage_actor_aggregate_v1_test.cpp)
+  target_include_directories(${target}_aggregate PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/backend")
+  target_compile_features(${target}_aggregate PRIVATE cxx_std_17)
+  target_compile_options(${target}_aggregate PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wconversion -Wpedantic -Werror>)
+  add_test(NAME coverage_actor_aggregate_v1_host_only COMMAND ${target}_aggregate)
+  set_tests_properties(coverage_actor_aggregate_v1_host_only PROPERTIES TIMEOUT 20)
 endfunction()
 
 # Source identity cold-path admission can be tested without an LLVM SDK.
