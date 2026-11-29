@@ -14,6 +14,9 @@ for cc in gcc clang; do
   "$tmp/concurrent"
   "$cc" "${flags[@]}" tests/actor_heap_access_trace_test.c src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c -o "$tmp/trace"
   "$tmp/trace"
+  "$cc" "${flags[@]}" tests/actor_heap_trace_failure.c src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c -Wl,--wrap=calloc,--wrap=free -o "$tmp/trace-failure"
+  "$tmp/trace-failure" | tee "$tmp/trace-failure.log"
+  grep -Fx 'LLVM_TRACE_FAILURE_PASS rounds=64 injected_failures=64 retries=32 calloc_attempts=160 successful=96 scrubbed_frees=96' "$tmp/trace-failure.log"
  done
 done
 z3 -smt2 verification/formal/actor-heap-loan-quiescence-v1.smt2 > "$tmp/actual"
