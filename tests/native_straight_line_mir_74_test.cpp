@@ -192,8 +192,18 @@ int main() {
         check([]{ Fixture f(true,false); f.former().move_source="pair"; f.seal(); return !f.trace().has_value(); }(), "local class-move origin outside restricted MIR", n);
         check([]{ Fixture f(true,false); f.program.classes.front().fields.front().sum_type="Option"; f.seal(); return !f.trace().has_value(); }(), "sum-typed class field outside restricted MIR", n);
         check([]{ Fixture f(true,false); f.program.classes.front().fields.front().array_record_class="Record"; f.seal(); return !f.trace().has_value(); }(), "record-array class field outside restricted MIR", n);
-        if(n!=74) throw std::runtime_error("source MIR test count changed");
-        std::cout<<"PASS 74/74 compiler-source straight-line MIR and shape-fence host cases "
+        check([]{
+            Fixture f(true,false);
+            std::swap(f.program.classes.front().fields[0],
+                      f.program.classes.front().fields[1]);
+            f.seal(); auto t=f.trace();
+            return t && t->steps[0].operation.place=="pair.right" &&
+                   t->steps[1].operation.place=="pair.left" &&
+                   t->steps[2].operation.kind==Op::Move &&
+                   t->steps[2].operation.place=="pair.left";
+        }(), "initialization trace follows declaration order, not sorted keys", n);
+        if(n!=75) throw std::runtime_error("source MIR test count changed");
+        std::cout<<"PASS 75/75 compiler-source straight-line MIR and shape-fence host cases "
                     "(NOT LLVM GUEST PROOF)\n";
         return 0;
     } catch(const std::exception& error) {
