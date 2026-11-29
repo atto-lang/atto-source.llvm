@@ -372,6 +372,21 @@ mod tests {
     fn multi_program(body: &str) -> String {
         format!("define class Scale as pub static fnc apply::(int factor, int offset)(int value) -> int {{ return factor * value + offset; }} end fnc main() -> int {{ {body} }}")
     }
+    // The existing exact-head workflow builds attoc before executing the
+    // ignored guest_capture tests. This lane requires both Node and Clang.
+    #[test]
+    #[ignore = "requires built native attoc CLI, Node and Clang"]
+    fn guest_capture_native_clang() {
+        use std::path::PathBuf;
+        use std::process::Command;
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let cli = std::env::var_os("ATTOC").map(PathBuf::from)
+            .unwrap_or_else(|| root.join("target/debug/attoc"));
+        let status = Command::new("node")
+            .arg(root.join("tests/contextual_native_clang.mjs"))
+            .env("ATTOC", cli).status().expect("Node.js required");
+        assert!(status.success(), "native contextual guest verification failed");
+    }
     #[test] fn multiple_contexts_compile() {
         let src = multi_program("let n = 3; const x = Scale::(n, n + 1); n = 9; return x.apply(5) + Scale::(2, 1).apply(7);");
         assert!(crate::compile(&src).is_ok());
