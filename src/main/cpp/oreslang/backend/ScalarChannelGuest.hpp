@@ -30,7 +30,14 @@ class Compiler {
     }
     Slot& get(const std::string& n,Kind k) { auto i=slots.find(n);if(i==slots.end()||i->second.kind!=k)bad("typed local required");return i->second; }
     std::int64_t literal() { auto t=peek();std::int64_t v=0;auto r=std::from_chars(t.data(),t.data()+t.size(),v);if(r.ec!=std::errc{}||r.ptr!=t.data()+t.size())bad("invalid integer");++pos;return v; }
-    std::string value() { if(digit(peek()[0]))return "I{"+std::to_string(literal())+"}";return get(name(),Kind::integer).code; }
+    static std::string literal_code(std::int64_t v) {
+        // C++ parses the magnitude of INT64_MIN before unary minus. Emit
+        // only representable signed literals; never rely on unsigned narrowing.
+        if(v==(-9223372036854775807LL-1))return "(-I{9223372036854775807}-I{1})";
+        return "I{"+std::to_string(v)+"}";
+    }
+    bool literal_ahead() const { return digit(peek()[0])||peek()[0]=='-'; }
+    std::string value() { if(literal_ahead())return literal_code(literal());return get(name(),Kind::integer).code; }
     void send(Slot& c,const std::string& v) { if(c.closed||c.count==c.capacity)bad("write not statically ready");++c.count;body+="send("+c.code+","+v+");\n"; }
     void receive(const std::string& n,Slot& c) { if(!c.count&&!c.closed)bad("read would suspend");if(c.count)--c.count;auto id=fresh(n,Kind::outcome);body+="[[maybe_unused]] auto "+id+"=read("+c.code+");\n"; }
     void binding() {
@@ -52,7 +59,7 @@ class Compiler {
         auto v=get(n,Kind::integer).code;auto& c=get(name(),Kind::channel);need(";");send(c,v);
     }
     std::string observation() {
-        if(digit(peek()[0]))return value();
+        if(literal_ahead())return value();
         auto n=name();auto i=slots.find(n);if(i==slots.end())bad("unknown result");
         if(i->second.kind==Kind::integer)return i->second.code;
         auto& s=get(n,Kind::outcome);need(".");need("unwrap");need("(");need(")");need(".");need("unwrap");need("(");need(")");return "unwrap("+s.code+")";
@@ -60,10 +67,10 @@ class Compiler {
     std::string result() {
         // Explicit Option test or explicit scalar observation. No implicit read unwrap.
         if(pos+7<tokens.size()&&tokens[pos+1]=="."&&tokens[pos+6]=="is_none"){
-            auto& s=get(name(),Kind::outcome);need(".");need("unwrap");need("(");need(")");need(".");need("is_none");need("(");need(")");need("?");auto yes=literal();need(":");auto no=literal();return "(is_none("+s.code+")?I{"+std::to_string(yes)+"}:I{"+std::to_string(no)+"})";
+            auto& s=get(name(),Kind::outcome);need(".");need("unwrap");need("(");need(")");need(".");need("is_none");need("(");need(")");need("?");auto yes=literal();need(":");auto no=literal();return "(is_none("+s.code+")?"+literal_code(yes)+":"+literal_code(no)+")";
         }
         auto lhs=observation();if(!eat("=="))return lhs;
-        auto rhs=observation();need("?");auto yes=literal();need(":");auto no=literal();return "([&](){auto a="+lhs+";auto b="+rhs+";return a==b?I{"+std::to_string(yes)+"}:I{"+std::to_string(no)+"};}())";
+        auto rhs=observation();need("?");auto yes=literal();need(":");auto no=literal();return "([&](){auto a="+lhs+";auto b="+rhs+";return a==b?"+literal_code(yes)+":"+literal_code(no)+";}())";
     }
 public:
     explicit Compiler(std::string_view src) {
@@ -72,7 +79,7 @@ public:
         for(std::size_t i=0;i<src.size();){char c=src[i];if(c==' '||c=='\n'||c=='\r'||c=='\t'){++i;continue;}if(src.substr(i,2)=="//"){while(i<src.size()&&src[i]!='\n')++i;continue;}
             auto start=i++;
             if(alpha(c)){while(i<src.size()&&(alpha(src[i])||digit(src[i])))++i;if(src.substr(start,i-start)=="copy"&&i<src.size()&&src[i]=='!'){++i;if(i==src.size()||std::string_view(" \t\r\n").find(src[i])==std::string_view::npos)bad("copy! requires whitespace");}}
-            else if(digit(c)){while(i<src.size()&&digit(src[i]))++i;}
+            else if(digit(c)||(c=='-'&&i<src.size()&&digit(src[i]))){while(i<src.size()&&digit(src[i]))++i;}
             else if((c=='<'||c=='>'||c=='=')&&i<src.size()&&src[i]==c)++i;
             else if(std::string_view("<>(){};:=.,?").find(c)==std::string_view::npos)bad("unsupported token");
             if(i-start>128||tokens.size()>=4096)bad("token budget");
