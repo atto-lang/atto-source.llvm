@@ -90,6 +90,65 @@ def explore(lib, cap):
     return len(seen), transitions
 
 
+def all_capacity_shapes(lib):
+    """Enumerate valid ring shapes, including stale cells, at every capacity.
+
+    This complements reachable-state exploration; fabricated states are only
+    valid sequential ring representations, not a production ownership proof.
+    """
+    send, read, close = lib.probe_send, lib.probe_read, lib.probe_close
+    send.argtypes, send.restype = [C.POINTER(Ring), C.c_uint64, C.c_int64], C.c_uint8
+    read.argtypes, read.restype = [
+        C.POINTER(Ring), C.c_uint64, C.POINTER(C.c_int64),
+    ], C.c_uint8
+    close.argtypes, close.restype = [C.POINTER(Ring)], None
+    states = transitions = 0
+    edge = (-9223372036854775808, 0, 9223372036854775807)
+    for cap in range(1, 17):
+        for head in range(cap):
+            for count in range(cap + 1):
+                for closed in (False, True):
+                    original = Ring()
+                    original.head = head
+                    original.tail = (head + count) % cap
+                    original.count = count
+                    original.closed = closed
+                    # Distinct slot payloads detect incorrect offset/wrap even
+                    # when the logical queue is full; unused slots remain zero.
+                    for i in range(cap):
+                        original.values[i] = edge[i] if i < len(edge) else i
+                    raw = bytes(original)
+                    q = tuple(original.values[(head + i) % cap] for i in range(count))
+                    states += 1
+                    for event in ("close", "read", *edge):
+                        r = Ring.from_buffer_copy(raw)
+                        expected = Ring.from_buffer_copy(raw)
+                        if event == "close":
+                            close(C.byref(r))
+                            expected.closed = True
+                        elif event == "read":
+                            out = C.c_int64(99)
+                            status = read(C.byref(r), cap, C.byref(out))
+                            assert (status, out.value) == (
+                                0 if q else 2 if closed else 1, q[0] if q else 0,
+                            )
+                            if q:
+                                expected.head = (head + 1) % cap
+                                expected.count -= 1
+                        else:
+                            status = send(C.byref(r), cap, event)
+                            wanted = 2 if closed else 1 if count == cap else 0
+                            assert status == wanted
+                            if wanted == 0:
+                                expected.values[original.tail] = event
+                                expected.tail = (original.tail + 1) % cap
+                                expected.count += 1
+                        assert bytes(r) == bytes(expected), (cap, head, count, closed, event)
+                        transitions += 1
+    assert (states, transitions) == (3264, 16320)
+    return states, transitions
+
+
 def main():
     if not __debug__:
         raise RuntimeError("assertions must be enabled")
@@ -125,7 +184,10 @@ def main():
                 assert observed == oracle, (opt, cap, observed)
                 print(f"DIRECT_IR_FIFO_REFINEMENT_PASS {opt} capacity={cap} "
                       f"states={observed[0]} transitions={observed[1]}", flush=True)
+            shapes = all_capacity_shapes(lib)
+            print(f"DIRECT_IR_ALL_CAPACITY_SHAPES_PASS {opt} states={shapes[0]} transitions={shapes[1]}", flush=True)
         print("DIRECT_IR_FIFO_REFINEMENT_PASS states_per_opt=4008 transitions_total=40080 HOST_ONLY")
+        print("DIRECT_IR_ALL_CAPACITY_SHAPES_PASS states_per_opt=3264 transitions_total=32640 HOST_ONLY")
 
 
 if __name__ == "__main__":
