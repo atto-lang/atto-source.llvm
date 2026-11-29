@@ -36,8 +36,8 @@ with tempfile.TemporaryDirectory() as tmp:
     params = [x for x in facts if x["kind"] == "binding"]
     assert len(params) == 1 and params[0]["id"] == "add/1#x@0"
     assert params[0]["type"] == "int" and params[0]["param_index"] == 0
-    assert any(x["kind"] == "call" and x["fn"] == "main/0"
-               and x["callee"] == "add/1" and x["certainty"] == "EXACT" for x in facts)
+    assert sum(x["kind"] == "call" and x["fn"] == "main/0"
+               and x["callee"] == "add/1" and x["certainty"] == "EXACT" for x in facts) == 1
     assert any(x["kind"] == "flow" and x["fn"] == "add/1"
                and x["src"] == "add/1#x@0" and x["dst"] == "add/1#return"
                and x["rel"] == "DERIVED_FROM" for x in facts)
@@ -121,13 +121,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result.returncode == 0, result.stderr
     records = [json.loads(line) for line in result.stdout.splitlines()]
     calls = [r for r in records if r["kind"] == "call"]
-    assert sorted(r["fn"] for r in calls) == ["main/0", "pass/1"]
+    assert sorted(r["fn"] for r in calls) == ["computed/1", "main/0", "pass/1"]
     edge = next(r for r in calls if r["fn"] == "pass/1")
     assert edge["callee"] == "pick/2" and edge["certainty"] == "EXACT"
     assert edge["args"] == [
         {"reads": [], "direct": False},
         {"reads": ["pass/1#x@0"], "direct": True},
     ]
+    computed = next(r for r in calls if r["fn"] == "computed/1")
+    assert computed["callee"] == "pick/2" and computed["args"] == [
+        {"reads": [], "direct": False},
+        {"reads": ["computed/1#x@0"], "direct": False},
+    ]
+    assert sum(r["kind"] == "flow" and r["fn"] == "computed/1"
+               and r["rel"] == "PASSED_DERIVED" and r["src"] == "computed/1#x@0"
+               and r["dst"] == "pick/2#param1" for r in records) == 1
     assert all(r["coverage"] == "partial" for r in records if r["kind"] == "function")
 
 print("LLVM_INDEX_DECLARATIONS_V1_PARTIAL_PASS")
