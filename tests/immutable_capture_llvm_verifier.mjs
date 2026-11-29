@@ -130,7 +130,44 @@ entry:
    ["extra-call",ir.replace(" ret i64 %r"," call void @extra()\n ret i64 %r")]
   ];
   const rejected=mutations.map(([name,code])=>{try{validate(code,"offset","helper","guest");return {name,ok:false}}catch(e){return {name,ok:true,reason:e.message}}});
-  if(rejected.some(x=>!x.ok))fail("escaped mutation");return {accepted,rejected};
+  // Generate well-formed reference instruction shapes for every declared
+  // fixture, independently of the parser/validator trace implementation.
+  // Actual compiler output must still pass the same gate.
+  function referenceModule(f) {
+   function emit(name,parameters,helperMode) {
+    const lines=["define "+(helperMode?"internal ":"")+"i64 @"+name+"("+parameters.map(p=>"i64 %"+p).join(", ")+") {","entry:"];
+    let serial=0;
+    const next=()=>"%v"+serial++;
+    const emitLine=x=>lines.push(" "+x);
+    const address=n=>"%"+n+(helperMode?".slot":".stack.owned");
+    const read=n=>{const v=next();emitLine(v+" = load i64, ptr "+address(n)+", align 8");return v;};
+    const evalExpr=e=>{
+     if(e[0]==="lit")return e[1];
+     if(e[0]==="read"||e[0]==="param")return read(e[1]);
+     const left=evalExpr(e[1]),right=evalExpr(e[2]),p=next(),v=next(),o=next(),tag=serial;
+     emitLine(p+" = call { i64, i1 } @llvm.s"+e[0]+".with.overflow.i64(i64 "+left+", i64 "+right+")");
+     emitLine(v+" = extractvalue { i64, i1 } "+p+", 0");
+     emitLine(o+" = extractvalue { i64, i1 } "+p+", 1");
+     emitLine("br i1 "+o+", label %trap"+tag+", label %ok"+tag);
+     lines.push("trap"+tag+":"," call void @llvm.trap()"," unreachable","ok"+tag+":");
+     return v;
+    };
+    if(helperMode){
+     for(const n of parameters){emitLine(address(n)+" = alloca i64, align 8");emitLine("store i64 %"+n+", ptr "+address(n)+", align 8");}
+     emitLine("ret i64 "+evalExpr(f.result));
+    }else{
+     for(const [n,e] of f.locals){const v=evalExpr(e);emitLine(address(n)+" = alloca i64, align 8");emitLine("call void @llvm.lifetime.start.p0(i64 8, ptr "+address(n)+")");emitLine("store i64 "+v+", ptr "+address(n)+", align 8");}
+     const args=[...f.captures.map(read),...f.args.map(evalExpr)],v=next();
+     emitLine(v+" = call i64 @helper("+args.map(a=>"i64 "+a).join(", ")+")");
+     for(const [n] of [...f.locals].reverse())emitLine("call void @llvm.lifetime.end.p0(i64 8, ptr "+address(n)+")");
+     emitLine("ret i64 "+v);
+    }
+    lines.push("}");return lines.join("\n");
+   }
+   return emit("helper",[...f.captures,...f.params],true)+"\n"+emit("guest",[],false);
+  }
+  const allFixtures=Object.entries(fixtures).map(([key,f])=>validate(referenceModule(f),key,"helper","guest"));
+  if(rejected.some(x=>!x.ok))fail("escaped mutation");return {accepted,allFixtures,rejected};
  }
  return {validate,selfTest};
 })();
