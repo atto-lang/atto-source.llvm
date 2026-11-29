@@ -1294,10 +1294,14 @@ void validate_i64_ownership(Program& program) {
                 lexical_effects.push_back({send.offset, nullptr, &send});
             }
         }
-        std::stable_sort(lexical_effects.begin(), lexical_effects.end(),
-            [](const LexicalEffect& left, const LexicalEffect& right) {
-                return left.offset < right.offset;
-            });
+        // No-send functions retain their existing statement traversal,
+        // including any compiler-synthesized statements with equal offsets.
+        if (!function.actor_sends.empty()) {
+            std::stable_sort(lexical_effects.begin(), lexical_effects.end(),
+                [](const LexicalEffect& left, const LexicalEffect& right) {
+                    return left.offset < right.offset;
+                });
+        }
         for (std::size_t i = 1; i < lexical_effects.size(); ++i) {
             const auto& prev = lexical_effects[i - 1];
             const auto& next = lexical_effects[i];
