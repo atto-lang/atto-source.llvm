@@ -9965,6 +9965,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME atto-native-select-continuation-admission-test COMMAND atto-native-select-continuation-admission-test)
     set_tests_properties(atto-native-select-continuation-admission-test PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
+
+    add_executable(atto-native-continuation-heap-retirement-test tests/native_continuation_heap_retirement_test.cpp src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c)
+    target_include_directories(atto-native-continuation-heap-retirement-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-native-continuation-heap-retirement-test PRIVATE cxx_std_20 c_std_11)
+    target_link_libraries(atto-native-continuation-heap-retirement-test PRIVATE Threads::Threads)
+    add_test(NAME atto-native-continuation-heap-retirement-test COMMAND atto-native-continuation-heap-retirement-test)
+    set_tests_properties(atto-native-continuation-heap-retirement-test PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;heap-retirement")
 endif()
 
 # C ABI bridge over the fixed two-arm NativeSelectArbiter (host-only).
