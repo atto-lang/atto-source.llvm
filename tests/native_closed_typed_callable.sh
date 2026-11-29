@@ -53,6 +53,15 @@ overflow() {
     test ! -s "$work/$id.err"
     grep -F 'atto_closed_typed' "$work/$id.ll"
     grep -F 'llvm.trap' "$work/$id.ll"
+    local params='["x","y"]' args ast
+    case "$id" in
+        add_overflow) args='["9223372036854775807","1"]'; ast='["add",["param","x"],["param","y"]]' ;;
+        sub_underflow) args='["-9223372036854775808","1"]'; ast='["sub",["param","x"],["param","y"]]' ;;
+        mul_overflow) args='["9223372036854775807","2"]'; ast='["mul",["param","x"],["param","y"]]' ;;
+        neg_overflow) params='["x"]'; args='["-9223372036854775808"]'; ast='["neg",["param","x"]]' ;;
+        *) return 1 ;;
+    esac
+    node "$validator" "$work/$id.ll" '$atto_closed_typed$0' '__oreslang_guest_main' "$params" "$args" "$ast"
     for level in 0 2; do
         "$clang" "-O$level" -x ir "$work/$id.ll" -o "$work/$id-$level"
         python3 - "$work/$id-$level" <<'PY'
@@ -103,5 +112,6 @@ negative computed_arg '(|int x| -> x)(40+2)'
 negative wrong_result '(|int x| : bool -> x)(42)'
 test "$ok" -eq 24
 test "$traps" -eq 8
-test "$reject" -eq 11
+negative nine_parameters '(|int a,int b,int c,int d,int e,int f,int g,int h,int i| -> i)(1,2,3,4,5,6,7,8,9)'
+test "$reject" -eq 12
 echo "NATIVE_CLOSED_TYPED_CALLABLE guest_runs=$ok overflow_traps=$traps rejections=$reject"
