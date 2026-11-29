@@ -19,3 +19,6 @@ Next: reuse the actual resolved expression/statement traversal; carry
 compiler build/config provenance and integrate the normal refresh CLI;
 add differential Rust/Java/LLVM fixture generation and byte-identical
 index-on/off artifact tests.
+
+## Partial straight-line body facts
+The opt-in producer now projects local declarations, lexical reads, direct positional calls, parameter flows and value/return lineage for straight-line scalar bodies. Unknown expressions, statements, guarded returns, named/nested calls and ownership locals discard the entire body projection. All functions still declare partial coverage; spans, sites, control flow, ownership and effects remain unexported. This is a host-side projection, not proof of body or runtime parity. Real compiler CTest pending.

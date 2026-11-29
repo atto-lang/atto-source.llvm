@@ -33,6 +33,11 @@ with tempfile.TemporaryDirectory() as tmp:
     params = [x for x in facts if x["kind"] == "binding"]
     assert len(params) == 1 and params[0]["id"] == "add/1#x@0"
     assert params[0]["type"] == "int" and params[0]["param_index"] == 0
+    assert any(x["kind"] == "call" and x["fn"] == "main/0"
+               and x["callee"] == "add/1" and x["certainty"] == "EXACT" for x in facts)
+    assert any(x["kind"] == "flow" and x["fn"] == "add/1"
+               and x["src"] == "add/1#x@0" and x["dst"] == "add/1#return"
+               and x["rel"] == "DERIVED_FROM" for x in facts)
     assert indexed.stdout == run("--index-facts-v1", source, "src/main.atto").stdout
     assert ordinary.stdout == run(source).stdout
     for key in ["../main.atto", "/main.atto", "src//main.atto", "src/a::b.atto", "main.ores"]:
@@ -77,6 +82,14 @@ with tempfile.TemporaryDirectory() as tmp:
         assert all(r["coverage"] == "partial" and r["gaps"] and r["rejected"] is None
                    for r in records[1:] if r["kind"] == "function")
         assert declaration_projection(records[1:]) == sorted(fixture["expected"]), fixture["name"]
+        if fixture["name"] == "chain":
+            assert any(x["kind"] == "binding" and x["id"] == "main/0#payload@0" for x in records)
+            assert any(x["kind"] == "call" and x["callee"] == "normalize/1"
+                       and x["fn"] == "main/0" for x in records)
+            assert any(x["kind"] == "flow" and x["src"] == "main/0#request@0"
+                       and x["dst"] == "main/0#payload@0" and x["rel"] == "COPIED_FROM" for x in records)
+            assert not any(x.get("fn") == "consume/1" and x["kind"] not in ("function", "binding")
+                           for x in records), "unsupported guarded body emitted facts"
         assert result.stdout == run("--index-facts-v1", source, logical).stdout
 
 print("LLVM_INDEX_DECLARATIONS_V1_PARTIAL_PASS")
