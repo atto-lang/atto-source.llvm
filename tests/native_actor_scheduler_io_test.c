@@ -118,14 +118,29 @@ static void test_readiness_wakes_parked_keeper(void) {
     CHECK(atomic_load(&f->fired_at[0]) - wrote < 200 * MS);
     CHECK(ores_native_actor_scheduler_pending_io_watches(f->s) == 0);
     char c; CHECK(read(sv[0], &c, 1) == 1 && c == 'x');
-    /* Duplicate descriptor watches are rejected; writable fires at once. */
+    /* Keep the first watch pending until the duplicate admission check.
+     * A writable socket can fire before the second arm on another carrier. */
     OresNativeWakeTicket a = ticket(f, 1, 1), b = ticket(f, 2, 2);
-    CHECK(ores_native_actor_scheduler_arm_wake_io(f->s, a, sv[1], ORES_NATIVE_IO_WRITABLE));
+    CHECK(ores_native_actor_scheduler_arm_wake_io(f->s, a, sv[1], ORES_NATIVE_IO_READABLE));
+    CHECK(ores_native_actor_scheduler_pending_io_watches(f->s) == 1);
     CHECK(!ores_native_actor_scheduler_arm_wake_io(f->s, b, sv[1], ORES_NATIVE_IO_READABLE));
-    await_wake(f, 1, 2000);
-    CHECK(atomic_load(&f->io_events[1]) & ORES_NATIVE_IO_WRITABLE);
     CHECK(ores_native_actor_scheduler_cancel_wake(f->s, b) == 0); /* transferred, not reserved */
     CHECK(ores_native_actor_scheduler_abort_transferred_wake(f->s, b));
+    CHECK(atomic_load(&f->wakes[1]) == 0 && atomic_load(&f->wakes[2]) == 0);
+    CHECK(write(sv[0], "d", 1) == 1);
+    await_wake(f, 1, 2000);
+    CHECK(atomic_load(&f->io_events[1]) & ORES_NATIVE_IO_READABLE);
+    CHECK(read(sv[1], &c, 1) == 1 && c == 'd');
+    /* Independently test immediate writable readiness after deregistration. */
+    OresNativeWakeTicket writable = ticket(f, 1, 21);
+    CHECK(ores_native_actor_scheduler_arm_wake_io(f->s, writable, sv[1], ORES_NATIVE_IO_WRITABLE));
+    await_wake(f, 21, 2000);
+    CHECK(atomic_load(&f->io_events[21]) & ORES_NATIVE_IO_WRITABLE);
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+    CHECK(ores_native_actor_scheduler_pending_io_watches(f->s) == 0);
+    CHECK(ores_native_actor_scheduler_outstanding_wake_loans(f->s, f->actors[1]) == 0);
+    CHECK(ores_native_actor_scheduler_outstanding_wake_loans(f->s, f->actors[2]) == 0);
+    CHECK(atomic_load(&f->wakes[2]) == 0);
     close(sv[0]); close(sv[1]);
     close_fixture(f);
 }
