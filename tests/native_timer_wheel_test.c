@@ -62,6 +62,31 @@ static void test_cascade_and_overflow(void) {
     ores_timer_wheel_destroy(&w);
 }
 
+static void test_late_poll_cascade_order(void) {
+    for (int k = 0; k < 2; k++) {
+        uint64_t base = k ? UINT64_C(1) << 36 : 0;
+        OresTimerWheel w;
+        CHECK(ores_timer_wheel_init(&w, 8, 1, 0));
+        CHECK(ores_timer_wheel_arm(&w, base + 127, 127));
+        CHECK(ores_timer_wheel_arm(&w, base + 64, 64));
+        CHECK(ores_timer_wheel_arm(&w, base + 65, 65));
+        uint64_t cancelled = ores_timer_wheel_arm(&w, base + 65, 66);
+        CHECK(cancelled);
+        CHECK(poll1(&w, base + 63, 8) == 0);
+        CHECK(poll1(&w, base + 127, 1) == 1 && out[0].payload == 64);
+        CHECK(ores_timer_wheel_cancel(&w, cancelled));
+        CHECK(poll1(&w, base + 127, 8) == 2 && out[0].payload == 65 && out[1].payload == 127);
+        CHECK(w.size == 0);
+        ores_timer_wheel_destroy(&w);
+    }
+    OresTimerWheel w;
+    CHECK(ores_timer_wheel_init(&w, 8, 10, 0));
+    CHECK(ores_timer_wheel_arm(&w, 649, 2));
+    CHECK(ores_timer_wheel_arm(&w, 641, 1));
+    CHECK(poll1(&w, 649, 8) == 2 && out[0].payload == 2 && out[1].payload == 1);
+    ores_timer_wheel_destroy(&w);
+}
+
 static void test_stale_handles(void) {
     OresTimerWheel w;
     CHECK(ores_timer_wheel_init(&w, 1, MS, 0));
@@ -74,6 +99,49 @@ static void test_stale_handles(void) {
     CHECK(poll1(&w, 10 * MS, 10) == 1 && out[0].payload == 2);
     CHECK(!ores_timer_wheel_cancel(&w, b) && !ores_timer_wheel_cancel(&w, 0)
           && !ores_timer_wheel_cancel(&w, UINT64_MAX));
+    ores_timer_wheel_destroy(&w);
+}
+
+static void test_generation_exhaustion_and_reserved_deadline(void) {
+    OresTimerWheel w;
+    CHECK(ores_timer_wheel_init(&w, 2, MS, 0));
+    CHECK(ores_timer_wheel_arm(&w, ORES_TIMER_NO_DEADLINE, 1) == 0);
+    CHECK(w.size == 0 && ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
+    uint64_t first = ores_timer_wheel_arm(&w, MS, 1);
+    CHECK(ores_timer_wheel_cancel(&w, first));
+    /* Seed the final generation instead of looping 2^32 times. */
+    w.generation[0] = UINT32_MAX;
+    uint64_t last = ores_timer_wheel_arm(&w, MS, 2);
+    CHECK(last != first && ores_timer_wheel_cancel(&w, last));
+    uint64_t sibling = ores_timer_wheel_arm(&w, MS, 3);
+    CHECK(sibling != 0 && sibling != first && !ores_timer_wheel_cancel(&w, first));
+    CHECK(ores_timer_wheel_is_live(&w, sibling));
+    CHECK(ores_timer_wheel_cancel(&w, sibling));
+    w.generation[1] = UINT32_MAX;
+    uint64_t final = ores_timer_wheel_arm(&w, MS, 4);
+    CHECK(final != 0 && poll1(&w, MS, 1) == 1 && out[0].handle == final);
+    CHECK(!ores_timer_wheel_is_live(&w, final) && w.size == 0);
+    CHECK(ores_timer_wheel_arm(&w, MS, 5) == 0);
+    ores_timer_wheel_destroy(&w);
+}
+
+static void test_due_at_clock_ceiling(void) {
+    OresTimerWheel w;
+    CHECK(ores_timer_wheel_init(&w, 4, 1, 0));
+    uint64_t last = UINT64_MAX - 1;
+    CHECK(ores_timer_wheel_arm(&w, last, 1));
+    uint64_t cancel = ores_timer_wheel_arm(&w, last, 2);
+    CHECK(cancel && ores_timer_wheel_arm(&w, last, 3));
+    CHECK(poll1(&w, UINT64_MAX, 1) == 1 && out[0].payload == 1);
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == last);
+    CHECK(ores_timer_wheel_cancel(&w, cancel));
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == last);
+    CHECK(poll1(&w, 0, 1) == 1 && out[0].payload == 3);
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
+    CHECK(ores_timer_wheel_arm(&w, last, 4));
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == last);
+    CHECK(poll1(&w, UINT64_MAX, 1) == 1 && out[0].payload == 4);
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
     ores_timer_wheel_destroy(&w);
 }
 
@@ -223,74 +291,29 @@ static void test_driver(void) {
     CHECK(atomic_load(&r.fired_mask) == 2); /* cancelled timer never fires */
     CHECK(ores_timer_driver_outstanding(&d) == 1 && ores_timer_driver_cancel(&d, far));
     ores_timer_driver_stop(&d);
+    CHECK(ores_timer_driver_arm_after(&d, MS, 3) == 0);
+    CHECK(!ores_timer_driver_cancel(&d, far));
+    CHECK(ores_timer_driver_outstanding(&d) == 0);
+    ores_timer_driver_stop(&d);
 }
 
-static void test_late_poll_cascade_order(void) {
-    for (int k = 0; k < 2; k++) {
-        uint64_t base = k ? UINT64_C(1) << 36 : 0;
-        OresTimerWheel w;
-        CHECK(ores_timer_wheel_init(&w, 8, 1, 0));
-        CHECK(ores_timer_wheel_arm(&w, base + 127, 127));
-        CHECK(ores_timer_wheel_arm(&w, base + 64, 64));
-        CHECK(ores_timer_wheel_arm(&w, base + 65, 65));
-        uint64_t cancelled = ores_timer_wheel_arm(&w, base + 65, 66);
-        CHECK(cancelled);
-        CHECK(poll1(&w, base + 63, 8) == 0);
-        CHECK(poll1(&w, base + 127, 1) == 1 && out[0].payload == 64);
-        CHECK(ores_timer_wheel_cancel(&w, cancelled));
-        CHECK(poll1(&w, base + 127, 8) == 2 && out[0].payload == 65 && out[1].payload == 127);
-        CHECK(w.size == 0);
-        ores_timer_wheel_destroy(&w);
-    }
-    OresTimerWheel w;
-    CHECK(ores_timer_wheel_init(&w, 8, 10, 0));
-    CHECK(ores_timer_wheel_arm(&w, 649, 2));
-    CHECK(ores_timer_wheel_arm(&w, 641, 1));
-    CHECK(poll1(&w, 649, 8) == 2 && out[0].payload == 2 && out[1].payload == 1);
-    ores_timer_wheel_destroy(&w);
-}
-
-static void test_generation_exhaustion_and_reserved_deadline(void) {
-    OresTimerWheel w;
-    CHECK(ores_timer_wheel_init(&w, 2, MS, 0));
-    CHECK(ores_timer_wheel_arm(&w, ORES_TIMER_NO_DEADLINE, 1) == 0);
-    CHECK(w.size == 0 && ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
-    uint64_t first = ores_timer_wheel_arm(&w, MS, 1);
-    CHECK(ores_timer_wheel_cancel(&w, first));
-    /* Seed the final generation instead of looping 2^32 times. */
-    w.generation[0] = UINT32_MAX;
-    uint64_t last = ores_timer_wheel_arm(&w, MS, 2);
-    CHECK(last != first && ores_timer_wheel_cancel(&w, last));
-    uint64_t sibling = ores_timer_wheel_arm(&w, MS, 3);
-    CHECK(sibling != 0 && sibling != first && !ores_timer_wheel_cancel(&w, first));
-    CHECK(ores_timer_wheel_is_live(&w, sibling));
-    CHECK(ores_timer_wheel_cancel(&w, sibling));
-    w.generation[1] = UINT32_MAX;
-    uint64_t final = ores_timer_wheel_arm(&w, MS, 4);
-    CHECK(final != 0 && poll1(&w, MS, 1) == 1 && out[0].handle == final);
-    CHECK(!ores_timer_wheel_is_live(&w, final) && w.size == 0);
-    CHECK(ores_timer_wheel_arm(&w, MS, 5) == 0);
-    ores_timer_wheel_destroy(&w);
-}
-
-static void test_due_at_clock_ceiling(void) {
-    OresTimerWheel w;
-    CHECK(ores_timer_wheel_init(&w, 4, 1, 0));
-    uint64_t last = UINT64_MAX - 1;
-    CHECK(ores_timer_wheel_arm(&w, last, 1));
-    uint64_t cancel = ores_timer_wheel_arm(&w, last, 2);
-    CHECK(cancel && ores_timer_wheel_arm(&w, last, 3));
-    CHECK(poll1(&w, UINT64_MAX, 1) == 1 && out[0].payload == 1);
-    CHECK(ores_timer_wheel_next_deadline_ns(&w) == last);
-    CHECK(ores_timer_wheel_cancel(&w, cancel));
-    CHECK(ores_timer_wheel_next_deadline_ns(&w) == last);
-    CHECK(poll1(&w, 0, 1) == 1 && out[0].payload == 3);
-    CHECK(ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
-    CHECK(ores_timer_wheel_arm(&w, last, 4));
-    CHECK(ores_timer_wheel_next_deadline_ns(&w) == last);
-    CHECK(poll1(&w, UINT64_MAX, 1) == 1 && out[0].payload == 4);
-    CHECK(ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
-    ores_timer_wheel_destroy(&w);
+static void test_driver_inactive(void) {
+    OresTimerDriver d = {0};
+    CHECK(!ores_timer_driver_start(&d, 8, MS, NULL, NULL));
+    CHECK(ores_timer_driver_arm_after(&d, MS, 0) == 0);
+    CHECK(!ores_timer_driver_cancel(&d, 1));
+    CHECK(ores_timer_driver_outstanding(&d) == 0);
+    ores_timer_driver_stop(&d);
+    CHECK(ores_timer_driver_arm_after(NULL, MS, 0) == 0);
+    CHECK(!ores_timer_driver_cancel(NULL, 1));
+    CHECK(ores_timer_driver_outstanding(NULL) == 0);
+    ores_timer_driver_stop(NULL);
+    Rec r = {0};
+    r.origin = ores_timer_monotonic_ns();
+    CHECK(ores_timer_driver_start(&d, 8, MS, on_fire, &r));
+    CHECK(ores_timer_driver_arm_after(&d, 3600ull * 1000 * MS, 0) != 0);
+    ores_timer_driver_stop(&d);
+    CHECK(atomic_load(&r.fired_mask) == 0);
 }
 
 static void test_far_overflow_skips_empty_epochs(void) {
@@ -329,6 +352,8 @@ static void test_cancel_earliest_overflow_epoch(void) {
     ores_timer_wheel_destroy(&w);
 }
 
+/* Canceling one timer must not discard another in the same overflow epoch.
+ * Rearming a freed slot in an earlier epoch must not resurrect stale handles. */
 static void test_overflow_epoch_rearm(void) {
     OresTimerWheel w;
     CHECK(ores_timer_wheel_init(&w, 3, 1, 0));
@@ -360,22 +385,102 @@ static void test_overflow_epoch_rearm(void) {
     ores_timer_wheel_destroy(&w);
 }
 
+/* Exhaustively replay a small abstract live-timer model against the real
+ * wheel. All eight actions are explored at every step. The oracle does not
+ * depend on wheel buckets or generation encoding. Ordering across different
+ * deadlines is deliberately not assumed within an implementation tick. */
+static void test_bounded_trace_refinement(void) {
+    enum { ACTIONS = 8, DEPTH = 5, TRACES = 32768 };
+    typedef struct { uint64_t handle, deadline, payload; bool live; } Record;
+    uint64_t transitions = 0;
+    for (unsigned trace = 0; trace < TRACES; ++trace) {
+        OresTimerWheel w;
+        CHECK(ores_timer_wheel_init(&w, 2, 1, 0));
+        Record records[DEPTH] = {0};
+        unsigned code = trace;
+        uint64_t now = 0;
+        unsigned count = 0;
+        for (unsigned step = 0; step < DEPTH; ++step) {
+            unsigned action = code % ACTIONS;
+            code /= ACTIONS;
+            if (action < 3) {
+                uint64_t deadline = action == 0 ? now : action == 1 ? (now < UINT64_MAX - 1 ? now + 1 : UINT64_MAX - 1) : UINT64_MAX - 1;
+                if (deadline == UINT64_MAX) deadline--;
+                uint64_t handle = ores_timer_wheel_arm(&w, deadline, step + 1);
+                CHECK((handle != 0) == (count < 2));
+                if (handle) {
+                    for (unsigned j = 0; j < step; ++j) CHECK(handle != records[j].handle);
+                    records[step] = (Record){handle, deadline, step + 1, true};
+                    count++;
+                }
+            } else if (action < 5) {
+                /* Cancel oldest or newest recorded handle, including stale handles. */
+                int index = -1;
+                for (unsigned j = 0; j < step; ++j)
+                    if (records[j].handle && (index < 0 || action == 4)) index = (int)j;
+                uint64_t handle = index < 0 ? 0 : records[index].handle;
+                bool live = index >= 0 && records[index].live;
+                CHECK(ores_timer_wheel_cancel(&w, handle) == live);
+                if (live) { records[index].live = false; count--; }
+            } else {
+                uint64_t requested = action == 5 ? now : action == 6 ? 0 : UINT64_MAX;
+                size_t budget = action == 5 ? 0 : action == 6 ? 1 : 2;
+                if (requested > now) now = requested;
+                size_t due = 0;
+                for (unsigned j = 0; j < step; ++j)
+                    if (records[j].live && records[j].deadline <= now) due++;
+                size_t n = poll1(&w, requested, budget);
+                CHECK(n == (due < budget ? due : budget));
+                for (size_t k = 0; k < n; ++k) {
+                    bool found = false;
+                    for (unsigned j = 0; j < step; ++j) {
+                        Record* r = &records[j];
+                        if (r->live && r->handle == out[k].handle) {
+                            CHECK(r->deadline <= now && r->deadline == out[k].deadline_ns);
+                            CHECK(r->payload == out[k].payload);
+                            r->live = false; count--; found = true; break;
+                        }
+                    }
+                    CHECK(found);
+                }
+            }
+            CHECK(w.now_ns == now && w.size == count);
+            uint64_t earliest = UINT64_MAX;
+            for (unsigned j = 0; j <= step; ++j) {
+                Record* r = &records[j];
+                if (!r->handle) continue;
+                CHECK(ores_timer_wheel_is_live(&w, r->handle) == r->live);
+                if (r->live && r->deadline < earliest) earliest = r->deadline;
+            }
+            uint64_t next = ores_timer_wheel_next_deadline_ns(&w);
+            CHECK((next == ORES_TIMER_NO_DEADLINE) == (count == 0));
+            if (count) CHECK(next <= (earliest < now ? now : earliest));
+            transitions++;
+        }
+        ores_timer_wheel_destroy(&w);
+    }
+    CHECK(transitions == UINT64_C(163840));
+    puts("TIMER_BOUNDED_REFINEMENT traces=32768 transitions=163840");
+}
+
 int main(void) {
-    test_late_poll_cascade_order();
-    test_generation_exhaustion_and_reserved_deadline();
-    test_due_at_clock_ceiling();
+    test_bounded_trace_refinement();
+    test_overflow_epoch_rearm();
     test_far_overflow_skips_empty_epochs();
     test_cancel_earliest_overflow_epoch();
-    test_overflow_epoch_rearm();
     test_fires_at_deadline();
     test_sub_tick();
     test_cascade_and_overflow();
+    test_late_poll_cascade_order();
     test_stale_handles();
+    test_generation_exhaustion_and_reserved_deadline();
+    test_due_at_clock_ceiling();
     test_bounded_fifo();
     test_clock_regression();
     test_one_million();
     test_conformance_vector();
     test_driver();
+    test_driver_inactive();
     puts("native timer wheel: all tests passed");
     return 0;
 }
