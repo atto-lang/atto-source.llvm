@@ -556,6 +556,11 @@ mod tests {
                 }
             }
             let cyclic = (0..N).any(|i| reach[i] & (1 << i) != 0);
+            // Complete pointwise oracle for this fixed declaration order:
+            // no vertex can reach itself or any later-declared vertex.
+            // Counting admitted graphs alone would miss swapped decisions.
+            let ranked = (0..N).all(|i| (i..N).all(|j| reach[i] & (1 << j) == 0));
+            assert_eq!(accepted, ranked, "rank admission mismatch {mask:#x}");
             if !cyclic { dags += 1; }
             if accepted {
                 admitted += 1;
