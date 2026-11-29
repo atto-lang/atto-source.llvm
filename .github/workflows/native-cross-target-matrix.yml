@@ -25,10 +25,18 @@ jobs:
       ZIG_VERSION: 0.14.1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - name: Toolchains (LLVM 19, qemu-user binfmt)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          git rev-parse HEAD
-          git rev-parse 'HEAD^{tree}'
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo "EXACT_SOURCE_HEAD=$EXPECTED_HEAD"
+          echo "EXACT_SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')"
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang-19 llvm-19-dev lld-19 qemu-user-static binfmt-support >/dev/null
       - name: Zig (static musl linker for every triple)
