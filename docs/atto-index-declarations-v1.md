@@ -30,3 +30,21 @@ This is a partial, position-free projection. Fresh LLVM compiler execution and d
 
 ### Independent UTF-8 admission verification
 The actual production `IndexUnitPathV1.hpp` (blob `88946647348be25494717a82b9da50ef7e621941`) was compiled with both GCC -O2 and Clang ASan/UBSan. `formal/unit_path_oracle.cpp` plus `formal/unit_path_verify.py` independently compared every code-point candidate, all two-byte sequences, JSON quoting and boundary cases: 1,114,112 + 65,536 + 4 + 9 per build. Compile with `-I src/main/cpp/oreslang/frontend -std=c++17` and run `python3 formal/unit_path_verify.py /path/to/oracle`. The isolated helper passed; full LLVM build and fresh compiler differential tests remain unexecuted in this round.
+
+## Experimental SSA evidence
+`oreslang-llvmc --ssa-evidence-v1 SOURCE LOGICAL.atto` constructs a separate
+compact JSON sidecar from the checked Program and publishes it only after
+ordinary LLVM IR verification succeeds. The restricted pilot admits closed
+straight-line int/bool value parameters, literal/parameter expressions,
+add/sub/mul, eq/lt/not, negation and resolved positional calls (including nested
+calls). Locals, statements, conditional expressions, nominal types, declared
+effects and unsupported operations reject the entire sidecar. One block per
+function, 128 functions, 4096 definitions, 16384 operand uses, 1 MiB source and
+output, canonical .atto unit at most 1024 UTF-8 bytes. These are evidence
+budgets, not general language limits. No guest runtime dependency is added.
+The output is compatible with the experimental AttoIndex structural verifier;
+it does not attest the producer or prove source-to-native-artifact equivalence.
+The existing native_index_declarations_v1_partial test includes SSA CLI
+regressions. The standalone host serialization oracle is
+`formal/ssa_scalar_block_oracle.cpp`, compilable with C++20 and
+`-Isrc/main/cpp`.
