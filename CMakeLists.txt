@@ -7531,6 +7531,10 @@ if(BUILD_TESTING)
                     --source-root "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
             set_tests_properties(native_multi_actor_compiled_round_robin_fairness
                 PROPERTIES TIMEOUT 150)
+            add_test(NAME native_multi_actor_aot_driver_controls
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_multi_actor_carrier_aot_driver_test.py")
+            set_tests_properties(native_multi_actor_aot_driver_controls PROPERTIES TIMEOUT 30 LABELS "harness-only")
         endif()
 
         add_executable(oreslang-carrier-supervisor-test
