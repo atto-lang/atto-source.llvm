@@ -10983,3 +10983,35 @@ if(BUILD_TESTING)
     add_test(NAME atto-native-select-continuation-admission-test COMMAND atto-native-select-continuation-admission-test)
     set_tests_properties(atto-native-select-continuation-admission-test PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
 endif()
+
+# Selectable channel lifetime and ordering host regressions.
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    add_executable(oreslang-native-selectable-channel-lifetime-test
+        tests/native_selectable_channel_lifetime_test.cpp)
+    target_include_directories(oreslang-native-selectable-channel-lifetime-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-native-selectable-channel-lifetime-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-native-selectable-channel-lifetime-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-native-selectable-channel-lifetime-test PRIVATE Threads::Threads)
+    add_test(NAME native_selectable_channel_lifetime
+        COMMAND oreslang-native-selectable-channel-lifetime-test)
+    set_tests_properties(native_selectable_channel_lifetime PROPERTIES TIMEOUT 30)
+
+    add_executable(oreslang-native-selectable-channel-order-test tests/native_selectable_channel_order_test.cpp)
+    target_include_directories(oreslang-native-selectable-channel-order-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-native-selectable-channel-order-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-native-selectable-channel-order-test PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-native-selectable-channel-order-test PRIVATE Threads::Threads)
+    add_test(NAME native_selectable_channel_order COMMAND oreslang-native-selectable-channel-order-test)
+    set_tests_properties(native_selectable_channel_order PROPERTIES TIMEOUT 30)
+
+    add_executable(oreslang-native-selectable-channel-batch-test tests/native_selectable_channel_batch_test.cpp)
+    target_include_directories(oreslang-native-selectable-channel-batch-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-native-selectable-channel-batch-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-native-selectable-channel-batch-test PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-native-selectable-channel-batch-test PRIVATE Threads::Threads)
+    add_test(NAME native_selectable_channel_batch COMMAND oreslang-native-selectable-channel-batch-test)
+    set_tests_properties(native_selectable_channel_batch PROPERTIES TIMEOUT 60)
+endif()
