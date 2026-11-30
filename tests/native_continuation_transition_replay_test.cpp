@@ -55,7 +55,7 @@ struct Replay {
     std::array<std::array<Fence::Ticket,2>,N> tickets{};
     std::array<Fence::Execution,N> executions{};
     Model m;
-    Replay(){fence.emplace(std::allocator_arg,std::pmr::polymorphic_allocator<std::byte>(&resource),1);verify();}
+    Replay(): fence(std::in_place,std::allocator_arg,std::pmr::polymorphic_allocator<std::byte>(&resource),1) {verify();}
     void verify() {
         require(bool(fence)==m.owner);
         if(fence) {
