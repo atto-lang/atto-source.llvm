@@ -11012,3 +11012,18 @@ if(BUILD_TESTING)
     set_tests_properties(${model} ${model}_optimized PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;formal")
   endforeach()
 endif()
+
+
+# Two-operation host race histories; no claim of general scheduler refinement.
+if(BUILD_TESTING)
+  find_package(Threads REQUIRED)
+  add_executable(native_continuation_races_test tests/native_continuation_races_test.cpp)
+  target_include_directories(native_continuation_races_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+  target_compile_features(native_continuation_races_test PRIVATE cxx_std_20)
+  target_link_libraries(native_continuation_races_test PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(native_continuation_races_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME native_continuation_races_test COMMAND native_continuation_races_test)
+  set_tests_properties(native_continuation_races_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;concurrency")
+endif()
