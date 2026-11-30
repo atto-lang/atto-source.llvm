@@ -9954,23 +9954,6 @@ if(BUILD_TESTING)
     set_tests_properties(native_select_continuation_ordinary_allocations_host PROPERTIES
         TIMEOUT 60 LABELS "host-only;continuation;allocation")
 
-    add_executable(atto-native-select-continuation-admission-test
-        tests/native_select_continuation_admission_test.cpp)
-    target_include_directories(atto-native-select-continuation-admission-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
-    target_compile_features(atto-native-select-continuation-admission-test PRIVATE cxx_std_20)
-    target_compile_options(atto-native-select-continuation-admission-test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
-    target_link_libraries(atto-native-select-continuation-admission-test PRIVATE Threads::Threads)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
-      target_compile_definitions(atto-native-select-continuation-admission-test PRIVATE ATTO_LINKER_ALLOC_PROBE=1)
-      target_compile_options(atto-native-select-continuation-admission-test PRIVATE -fno-builtin)
-      target_link_options(atto-native-select-continuation-admission-test PRIVATE
-        -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc
-        -Wl,--wrap=aligned_alloc -Wl,--wrap=posix_memalign)
-    endif()
-    add_test(NAME atto-native-select-continuation-admission-test COMMAND atto-native-select-continuation-admission-test)
-    set_tests_properties(atto-native-select-continuation-admission-test PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
-
     add_executable(atto-native-continuation-heap-retirement-test tests/native_continuation_heap_retirement_test.cpp src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c)
     target_include_directories(atto-native-continuation-heap-retirement-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
     target_compile_features(atto-native-continuation-heap-retirement-test PRIVATE cxx_std_20 c_std_11)
@@ -10990,6 +10973,59 @@ if(BUILD_TESTING AND UNIX)
         COMMAND oreslang-native-domain-runtime-test)
     set_tests_properties(native_actor_domain_live_heap_and_loan_fencing PROPERTIES TIMEOUT 30)
 
+endif()
+
+# Focused allocation-avoiding continuation host regression (not guest parity).
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    add_executable(atto-native-select-continuation-admission-test
+        tests/native_select_continuation_admission_test.cpp)
+    target_include_directories(atto-native-select-continuation-admission-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-native-select-continuation-admission-test PRIVATE cxx_std_20)
+    target_compile_options(atto-native-select-continuation-admission-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    target_link_libraries(atto-native-select-continuation-admission-test PRIVATE Threads::Threads)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+      target_compile_definitions(atto-native-select-continuation-admission-test PRIVATE ATTO_LINKER_ALLOC_PROBE=1)
+      target_compile_options(atto-native-select-continuation-admission-test PRIVATE -fno-builtin)
+      target_link_options(atto-native-select-continuation-admission-test PRIVATE
+        -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc
+        -Wl,--wrap=aligned_alloc -Wl,--wrap=posix_memalign)
+    endif()
+    add_test(NAME atto-native-select-continuation-admission-test COMMAND atto-native-select-continuation-admission-test)
+    set_tests_properties(atto-native-select-continuation-admission-test PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
+endif()
+
+# Selectable channel lifetime and ordering host regressions.
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    add_executable(oreslang-native-selectable-channel-lifetime-test
+        tests/native_selectable_channel_lifetime_test.cpp)
+    target_include_directories(oreslang-native-selectable-channel-lifetime-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-native-selectable-channel-lifetime-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-native-selectable-channel-lifetime-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-native-selectable-channel-lifetime-test PRIVATE Threads::Threads)
+    add_test(NAME native_selectable_channel_lifetime
+        COMMAND oreslang-native-selectable-channel-lifetime-test)
+    set_tests_properties(native_selectable_channel_lifetime PROPERTIES TIMEOUT 30)
+
+    add_executable(oreslang-native-selectable-channel-order-test tests/native_selectable_channel_order_test.cpp)
+    target_include_directories(oreslang-native-selectable-channel-order-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-native-selectable-channel-order-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-native-selectable-channel-order-test PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-native-selectable-channel-order-test PRIVATE Threads::Threads)
+    add_test(NAME native_selectable_channel_order COMMAND oreslang-native-selectable-channel-order-test)
+    set_tests_properties(native_selectable_channel_order PROPERTIES TIMEOUT 30)
+
+    add_executable(oreslang-native-selectable-channel-batch-test tests/native_selectable_channel_batch_test.cpp)
+    target_include_directories(oreslang-native-selectable-channel-batch-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-native-selectable-channel-batch-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-native-selectable-channel-batch-test PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-native-selectable-channel-batch-test PRIVATE Threads::Threads)
+    add_test(NAME native_selectable_channel_batch COMMAND oreslang-native-selectable-channel-batch-test)
+    set_tests_properties(native_selectable_channel_batch PROPERTIES TIMEOUT 60)
 endif()
 
 
