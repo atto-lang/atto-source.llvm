@@ -1,0 +1,36 @@
+name: Atto native perf policy guest O0 and O2
+on:
+  pull_request:
+    paths:
+      - 'core/perf_policy.atto'
+      - 'tests/perf_policy_native_guest.mjs'
+      - '.github/workflows/perf-policy-native-guest.yml'
+      - 'scripts/compile-aot.sh'
+      - 'src/main/cpp/oreslang/**'
+      - 'CMakeLists.txt'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build real compiler and no-GC IR auditor
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build nodejs
+          rustc --version
+          cmake -G Ninja -S . -B "$RUNNER_TEMP/perf-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/perf-build" --target oreslang-llvmc oreslang-no-gc-ir-audit-build --parallel 2
+      - name: Execute 41 scalar policy cases at both native optimization levels
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          ORESLANG_LLVMC: ${{ runner.temp }}/perf-build/oreslang-llvmc
+          ORES_NO_GC_IR_AUDIT: ${{ runner.temp }}/perf-build/oreslang-no-gc-ir-audit
+        run: node tests/perf_policy_native_guest.mjs
