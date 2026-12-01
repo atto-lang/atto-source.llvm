@@ -2196,10 +2196,17 @@ impl Parser {
     // to become ordinary callable fallthrough. Ordinary procedural match
     // is unaffected. Typed checking still validates the result itself.
     fn return_match_arm_has_result(body: &[Stmt]) -> bool {
-        match body.last() {
-            Some(Stmt::Return(Some(_), _)) => true,
-            Some(Stmt::Block(inner)) => Self::return_match_arm_has_result(inner),
-            Some(Stmt::If { arms, otherwise: Some(other), .. }) =>
+        let Some((last, prefix)) = body.split_last() else { return false; };
+        // A preceding loop transfer or nested return must not bypass the
+        // terminal result. Keep this first slice intentionally fail-closed.
+        if !prefix.iter().all(|stmt| matches!(stmt,
+            Stmt::Bind { .. } | Stmt::Assign { .. } | Stmt::FieldAssign { .. } | Stmt::Expr(_))) {
+            return false;
+        }
+        match last {
+            Stmt::Return(Some(_), _) => true,
+            Stmt::Block(inner) => Self::return_match_arm_has_result(inner),
+            Stmt::If { arms, otherwise: Some(other), .. } =>
                 !arms.is_empty()
                     && arms.iter().all(|(_, branch)| Self::return_match_arm_has_result(branch))
                     && Self::return_match_arm_has_result(other),
