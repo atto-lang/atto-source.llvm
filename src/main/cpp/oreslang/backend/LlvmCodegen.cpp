@@ -4345,7 +4345,7 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target,
 std::string emit_verified_scalar_cfg_v1(const Program& source, std::string_view text, std::string_view unit) {
     // Reuse the existing closed-declaration gate; the actual body is obtained
     // from verified LLVM instructions, not the declaration facts.
-    (void)index_facts_v1::declarations(source,text,unit);
+    (void)index_facts_v1::declarations(source,text,unit,/*allow_public_cfg=*/true);
     std::string functions;
     (void)emit_verified_llvm_ir_impl(source,false,false,false,{},false,{},{},false,{},nullptr,&functions);
     if (functions.empty()) throw std::runtime_error("lowering did not reach CFG receipt hook");
