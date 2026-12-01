@@ -45,6 +45,7 @@ typedef struct {
     OresNativeActorScheduler* scheduler;
     OresSourceContinuationStep step;
     uint32_t services;
+    uint32_t reduction_quantum; /* immutable after bootstrap */
     Activation activations[2];
     pthread_mutex_t mutex;
     pthread_cond_t completion;
@@ -659,6 +660,27 @@ static void wait_for_threaded_guest(Scope* scope) {
     if (pthread_mutex_unlock(&scope->mutex) != 0) abort();
 }
 
+uint32_t oreslang_source_continuation_quantum(const void* raw) {
+    const Scope* scope = raw;
+    return scope->reduction_quantum;
+}
+
+/* Canonical decimal; reject signs, whitespace, empty, leading zero and
+ * overflow before multiplication. No guest code or allocation here. */
+static int parse_quantum(const char* text, uint32_t* out) {
+    uint32_t n = 0;
+    if (*text < '1' || *text > '9') return 0;
+    for (; *text; ++text) {
+        if (*text < '0' || *text > '9') return 0;
+        const uint32_t digit = (uint32_t)(*text - '0');
+        if (n > (ORES_SOURCE_CONT_QUANTUM_MAX - digit) / 10u) return 0;
+        n = n * 10u + digit;
+    }
+    if (n < ORES_SOURCE_CONT_QUANTUM_MIN) return 0;
+    *out = n;
+    return 1;
+}
+
 int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
                                      uint32_t services, OresSourceContinuationStep compiled_step) {
     size_t workers = ores_native_cpu_effective();
@@ -668,11 +690,14 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
     int caller_driven = 0;
     int explicit_limit = 0;
     int explicit_policy = 0;
+    int explicit_quantum = 0;
+    uint32_t reduction_quantum = ORES_SOURCE_CONT_QUANTUM_DEFAULT;
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
-        if (strncmp(arg, "--carriers=", 11) == 0) {
+        if (strncmp(arg, "--carriers=", 11) == 0
+                || strncmp(arg, "--scheduler-threads=", 20) == 0) {
             if (explicit_limit++) goto invalid_options;
-            const char* value = arg + 11;
+            const char* value = strchr(arg, '=') + 1;
             if (strcmp(value, "10") == 0) workers = 10;
             else if (value[0] >= '1' && value[0] <= '9' && !value[1])
                 workers = (size_t)(value[0] - '0');
@@ -690,6 +715,9 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
             else if (strcmp(value, "work-stealing") == 0 || strcmp(value, "3") == 0)
                 policy = ORES_NATIVE_QUEUE_WORK_STEALING;
             else goto invalid_options;
+        } else if (strncmp(arg, "--scheduler-quantum=", 20) == 0) {
+            if (explicit_quantum++ || !parse_quantum(arg + 20, &reduction_quantum))
+                goto invalid_options;
         } else if (strcmp(argv[i], "--report-waits") == 0) {
             report = 1;
         } else {
@@ -710,6 +738,7 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
     atomic_init(&scope->finished, 0);
     scope->step = compiled_step;
     scope->services = services;
+    scope->reduction_quantum = reduction_quantum;
     scope->report = report;
     scope->caller_driven = caller_driven;
     scope->exit_status = FAILED_EXIT;
@@ -809,7 +838,8 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
     return status;
 
 invalid_options:
-    fputs("expected --single-threaded, --carriers=1..10, "
+    fputs("expected --single-threaded, --carriers=1..10 or --scheduler-threads=1..10, "
+          "--scheduler-quantum=128..65536, "
           "--scheduler-mode=auto|round-robin|work-stealing or --report-waits\n", stderr);
     return 64;
 }
