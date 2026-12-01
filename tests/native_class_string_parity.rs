@@ -1199,13 +1199,21 @@ fn main() {
             foo.to_owned(),
         ),
     ];
-    for (name, source, dependency) in &negatives {
+    for (case_index, (name, source, dependency)) in negatives.iter().enumerate() {
         let guest_name = if name.starts_with("adt-conditional-") {
             "main.atto"
         } else { "main.ores" };
-        fs::write(scratch.0.join(guest_name), source).unwrap();
-        fs::write(scratch.0.join("main-1.ores"), dependency).unwrap();
-        let rejected = run(Command::new(&compiler).arg(scratch.0.join(guest_name)));
+        // Each negative owns its complete source tree. In particular, a
+        // previously executed .atto or .ores entry must not remain alongside
+        // this case and influence package discovery or a diagnostic.
+        let case_dir = scratch.0.join(format!("negative-{case_index}"));
+        fs::create_dir(&case_dir).unwrap();
+        let entry = case_dir.join(guest_name);
+        fs::write(&entry, source).unwrap();
+        fs::write(case_dir.join("main-1.ores"), dependency).unwrap();
+        assert_eq!(fs::read_to_string(&entry).unwrap().as_str(), source.as_str(),
+                   "{name}: source readback mismatch");
+        let rejected = run(Command::new(&compiler).arg(&entry));
         assert_eq!(
             rejected.status.code(),
             Some(1),
@@ -1244,7 +1252,8 @@ fn main() {
         };
         if let Some(boundary) = expected_boundary {
             assert!(String::from_utf8_lossy(&rejected.stderr).contains(boundary),
-                "{name}: wrong boundary: {}", String::from_utf8_lossy(&rejected.stderr));
+                "{name}: wrong boundary (expected {boundary:?}, entry {entry:?}, source {source:?}): {}",
+                String::from_utf8_lossy(&rejected.stderr));
         }
         if *name == "actor-string-region-boundary" {
             assert!(
