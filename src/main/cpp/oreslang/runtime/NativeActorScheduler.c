@@ -162,6 +162,7 @@ struct OresNativeActorScheduler {
      * lane it ran last from the first affinity_window entries of a WAKE,
      * TASK or DATA queue. head_skips bounds how often a queue head can be
      * passed over, so affinity never starves FIFO order. */
+    OresNativeQueuePolicy queue_policy; /* calloc initializes legacy AUTO */
     uint32_t affinity_window;
     unsigned char head_skips[TURN_CLASSES];
     uint64_t affine_picks;
@@ -478,7 +479,8 @@ static size_t pick_affine_locked(OresNativeActorScheduler* s, int k, size_t self
     /* With only one started carrier, scanning actor queue nodes cannot
      * improve locality and only pollutes L1/L2. Keep FIFO until a second
      * physical worker has actually started. */
-    if (s->started_workers <= 1 || s->affinity_window <= 1
+    if (s->queue_policy == ORES_NATIVE_QUEUE_ROUND_ROBIN
+            || s->started_workers <= 1 || s->affinity_window <= 1
             || s->head_skips[k] >= AFFINITY_MAX_HEAD_SKIPS
             || s->actors[head].last_carrier1 == (uint32_t)self + 1) {
         s->head_skips[k] = 0;
@@ -516,7 +518,8 @@ static int find_ready(OresNativeActorScheduler* s, size_t* actor, int* kind,
         *actor = s->rq_head[TURN_CLEANUP]; *kind = TURN_CLEANUP;
         return 1;
     }
-    if (recent_actor < s->actor_count && consecutive < 2
+    if (s->queue_policy == ORES_NATIVE_QUEUE_AUTO
+            && recent_actor < s->actor_count && consecutive < 2
             && !s->actors[recent_actor].active
             && s->actors[recent_actor].queued && !s->actors[recent_actor].retained_live) {
         *actor = recent_actor; *kind = TURN_DATA;
@@ -1208,6 +1211,24 @@ int ores_native_actor_scheduler_configure_fifo(
 static int pristine_locked(const OresNativeActorScheduler* s) {
     return !s->retired && s->started_workers == 0
         && s->accepted == 0 && s->outstanding == 0 && s->runnable_lanes == 0;
+}
+int ores_native_actor_scheduler_configure_queue_policy(
+        OresNativeActorScheduler* s, OresNativeQueuePolicy policy) {
+    if (!s || executing == s || (policy != ORES_NATIVE_QUEUE_AUTO
+            && policy != ORES_NATIVE_QUEUE_ROUND_ROBIN)) return 0;
+    lock(s);
+    const int ok = pristine_locked(s);
+    if (ok) s->queue_policy = policy;
+    unlock(s);
+    return ok;
+}
+int ores_native_actor_scheduler_queue_policy(
+        OresNativeActorScheduler* s, OresNativeQueuePolicy* out) {
+    if (!s || !out) return 0;
+    lock(s);
+    *out = s->queue_policy;
+    unlock(s);
+    return 1;
 }
 int ores_native_actor_scheduler_configure_idle_spin(
         OresNativeActorScheduler* s, uint32_t spin_ns) {
