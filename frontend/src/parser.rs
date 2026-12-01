@@ -1785,6 +1785,20 @@ impl Parser {
                 self.terminator()?;
                 Ok(Stmt::Throw(error, pos))
             }
+            // Contextual explicit assignment to an existing local. Reuse the
+            // existing Stmt::Assign checker/lowering, including mutability,
+            // type and scope checks; do not admit new lvalue forms here.
+            Some("set") if matches!(self.peek_at(1), Tok::Ident(_))
+                && *self.peek_at(2) == Tok::Assign =>
+            {
+                self.advance();
+                let stmt = self.parse_simple_assign()?;
+                if *self.peek() == Tok::Assign {
+                    return Err(unsupported(self.pos(), "chained assignment"));
+                }
+                self.terminator()?;
+                Ok(stmt)
+            }
             Some("guard") => self.parse_guard(),
             Some("if") => self.parse_if(),
             Some("while") => {
