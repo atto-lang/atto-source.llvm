@@ -1019,6 +1019,14 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
         llvm::FunctionType::get(i32, {ptr, i32, i32, i32, i64}, false));
     auto run = module.getOrInsertFunction("oreslang_source_continuation_run",
         llvm::FunctionType::get(i32, {i32, ptr, i32, i32, ptr}, false));
+    static_assert(ORES_SOURCE_CONT_QUANTUM_DEFAULT ==
+        runtime::SourceCooperationQuantum::kMaxBackedgesPerDispatch);
+    static_assert(ORES_SOURCE_CONT_QUANTUM_MIN ==
+        runtime::SourceCooperationQuantum::kMinConfiguredBackedges);
+    static_assert(ORES_SOURCE_CONT_QUANTUM_MAX ==
+        runtime::SourceCooperationQuantum::kMaxConfiguredBackedges);
+    auto quantum = module.getOrInsertFunction("oreslang_source_continuation_quantum",
+        llvm::FunctionType::get(i32, {ptr}, false));
     llvm::FunctionCallee join;
     if (task.child.result && !task.async_iterator)
         join = module.getOrInsertFunction("oreslang_source_continuation_join",
@@ -1072,7 +1080,9 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
         const bool has_backedge = std::any_of(activation.steps.begin(), activation.steps.end(),
             [](const auto& operation) { return operation.operation == Operation::Backedge; });
         llvm::Value* reductions = nullptr;
+        llvm::Value* dispatch_quantum = nullptr;
         if (has_backedge) {
+            dispatch_quantum = b.CreateCall(quantum, {scope}, "dispatch.quantum");
             reductions = b.CreateAlloca(i32, nullptr, "dispatch.backedges");
             b.CreateStore(b.getInt32(0), reductions);
         }
@@ -1227,8 +1237,7 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
                     // Only a committed backedge consumes the dispatch budget.
                     // The loop returns to the scheduler at the cap, with all
                     // live scalar state already stored in its activation.
-                    b.CreateCondBr(b.CreateICmpULT(committed,
-                        b.getInt32(runtime::SourceCooperationQuantum::kMaxBackedgesPerDispatch)),
+                    b.CreateCondBr(b.CreateICmpULT(committed, dispatch_quantum),
                         next, exhausted);
                     b.SetInsertPoint(exhausted);
                     break;
