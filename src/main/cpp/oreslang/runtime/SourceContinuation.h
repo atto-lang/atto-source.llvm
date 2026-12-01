@@ -9,6 +9,9 @@ enum {
     ORES_SOURCE_CONT_INPUT_DONE_SLOT = ORES_SOURCE_CONT_FRAME_SLOTS,
     ORES_SOURCE_CONT_MAX_CAPACITY = 64,
     ORES_SOURCE_CONT_MAX_STEPS = 128,
+    ORES_SOURCE_CONT_QUANTUM_MIN = 128,
+    ORES_SOURCE_CONT_QUANTUM_DEFAULT = 512,
+    ORES_SOURCE_CONT_QUANTUM_MAX = 65536,
     /* Leave one credit for the executing WAKE and another for a wait. */
     ORES_SOURCE_CONT_MAX_CHANNEL_FUTURES = 6
 };
@@ -50,6 +53,8 @@ int oreslang_source_continuation_begin_channel_future(void* scope, uint32_t lane
     uint32_t id, uint32_t write, int64_t value);
 int oreslang_source_continuation_await_channel_future(void* scope, uint32_t lane,
     uint32_t id, uint32_t next_pc, int64_t* value);
+/* Private immutable scope configuration, read once per compiled dispatch. */
+uint32_t oreslang_source_continuation_quantum(const void* scope);
 int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
                                       uint32_t services, OresSourceContinuationStep step);
 
