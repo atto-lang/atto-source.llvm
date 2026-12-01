@@ -8,6 +8,7 @@ on:
       - 'tests/native_timer_wheel_noalloc_test.c'
       - 'tests/native_timer_wheel_lifecycle_test.c'
       - 'tests/native_timer_wheel_storage_test.c'
+      - 'tests/native_timer_wheel_refinement_test.c'
       - 'src/main/cpp/oreslang/runtime/NativeActorScheduler.c'
       - 'src/main/cpp/oreslang/runtime/NativeActorScheduler.h'
       - 'tests/native_actor_scheduler_timer_test.c'
@@ -61,3 +62,6 @@ jobs:
           timeout 90 "$RUNNER_TEMP/scheduler" | tee "$RUNNER_TEMP/scheduler.log"
           test "$(grep -xc 'NATIVE_SCHEDULER_TIMER_STORAGE_PASS mode=owned' "$RUNNER_TEMP/scheduler.log")" = 1
           test "$(grep -xc 'NATIVE_SCHEDULER_TIMER_STORAGE_PASS mode=borrowed' "$RUNNER_TEMP/scheduler.log")" = 1
+          test "$(git hash-object tests/native_timer_wheel_refinement_test.c)" = 7dc379da51d9d83cc348ab1159f9df566f117eb9
+          "$cc" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -pedantic -Isrc/main/cpp tests/native_timer_wheel_refinement_test.c src/main/cpp/oreslang/runtime/NativeTimerWheel.c -o "$RUNNER_TEMP/refinement"
+          timeout 90 "$RUNNER_TEMP/refinement"
