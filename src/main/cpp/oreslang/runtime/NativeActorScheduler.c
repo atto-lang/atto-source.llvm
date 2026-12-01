@@ -10,6 +10,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "oreslang/runtime/NativeActorScheduler.h"
+#include "oreslang/runtime/NativePeriodicRelease.h"
 #include "oreslang/runtime/NativeExecutionAuthority.h"
 #include "oreslang/runtime/NativeExecutionContext.h"
 #include "oreslang/runtime/NativePhysicalTurnGate.h"
@@ -1852,29 +1853,74 @@ int ores_native_actor_scheduler_configure_timers(
     unlock(s);
     return ok;
 }
+/* Caller holds scheduler lock; same wake ownership and keeper signalling
+ * for relative and phase-locked timers. */
+static int arm_timer_at_locked(OresNativeActorScheduler* s,
+        OresNativeWakeTicket ticket, WakeCredit* w, uint64_t deadline) {
+    const uint64_t payload = ticket.producer.actor_slot * ORES_NATIVE_WAKE_CREDITS_PER_ACTOR
+        + ticket.slot;
+    w->timer = ores_timer_wheel_arm(s->timer_wheel, deadline, payload);
+    if (!w->timer) return 0;
+    if (deadline < s->timer_next) s->timer_next = deadline;
+    atomic_fetch_add_explicit(&s->work_epoch, 1, memory_order_release);
+    if (s->timer_keeper_waiting) {
+        if (deadline < s->timer_wait_until) keeper_signal_locked(s);
+    } else if (s->spinners == 0 && s->idle_waiters > 0) {
+        if (pthread_cond_signal(&s->ready) != 0) abort();
+    }
+    return 1;
+}
+static WakeCredit* armable_timer_locked(OresNativeActorScheduler* s,
+        OresNativeWakeTicket ticket) {
+    WakeCredit* w = s->timer_wheel ? matching_wake_locked(s, ticket) : NULL;
+    return w && w->state == WAKE_TRANSFERRED && !w->timer && !s->retired
+        && !s->actors[ticket.producer.actor_slot].retired ? w : NULL;
+}
 int ores_native_actor_scheduler_arm_wake_timer(
         OresNativeActorScheduler* s, OresNativeWakeTicket ticket, uint64_t delay_ns) {
     if (!s) return 0;
     lock(s);
-    WakeCredit* w = s->timer_wheel ? matching_wake_locked(s, ticket) : NULL;
-    int ok = w && w->state == WAKE_TRANSFERRED && !w->timer && !s->retired
-        && !s->actors[ticket.producer.actor_slot].retired;
-    if (ok) {
+    WakeCredit* w = armable_timer_locked(s, ticket);
+    int ok = 0;
+    if (w) {
         const uint64_t now = timer_now_locked(s);
-        const uint64_t deadline = delay_ns > UINT64_MAX - 1 - now ? UINT64_MAX - 1 : now + delay_ns;
-        const uint64_t payload = ticket.producer.actor_slot * ORES_NATIVE_WAKE_CREDITS_PER_ACTOR
-            + ticket.slot;
-        w->timer = ores_timer_wheel_arm(s->timer_wheel, deadline, payload);
-        ok = w->timer != 0;
+        const uint64_t deadline = delay_ns > UINT64_MAX - 1 - now
+            ? UINT64_MAX - 1 : now + delay_ns;
+        ok = arm_timer_at_locked(s, ticket, w, deadline);
+    }
+    unlock(s);
+    return ok;
+}
+int ores_native_actor_scheduler_timer_clock(
+        OresNativeActorScheduler* s, uint64_t* out_ns) {
+    if (!s || !out_ns) return 0;
+    lock(s);
+    int ok = 0;
+    if (s->timer_wheel && !s->retired) {
+        const uint64_t now = timer_now_locked(s);
+        if (now <= (uint64_t)INT64_MAX) {
+            *out_ns = now;
+            ok = 1;
+        }
+    }
+    unlock(s);
+    return ok;
+}
+int ores_native_actor_scheduler_arm_periodic_wake(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket,
+        uint64_t epoch_ns, uint64_t period_ns, uint64_t last_index,
+        uint64_t* out_index, uint64_t* out_skipped) {
+    if (!s || !out_index || !out_skipped || out_index == out_skipped) return 0;
+    lock(s);
+    WakeCredit* w = armable_timer_locked(s, ticket);
+    OresNativePeriodicRelease release;
+    int ok = w && ores_native_periodic_next(epoch_ns, period_ns, last_index,
+        timer_now_locked(s), &release);
+    if (ok) {
+        ok = arm_timer_at_locked(s, ticket, w, release.release_ns);
         if (ok) {
-            if (deadline < s->timer_next) s->timer_next = deadline;
-            atomic_fetch_add_explicit(&s->work_epoch, 1, memory_order_release);
-            if (s->timer_keeper_waiting) {
-                if (deadline < s->timer_wait_until) keeper_signal_locked(s);
-            } else if (s->spinners == 0 && s->idle_waiters > 0) {
-                /* Promote an idle carrier to keeper. */
-                if (pthread_cond_signal(&s->ready) != 0) abort();
-            }
+            *out_index = release.index;
+            *out_skipped = release.skipped;
         }
     }
     unlock(s);
