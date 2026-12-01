@@ -1253,7 +1253,7 @@ fn main() {
             "record-return-not-os-status" => Some("OS entrypoint requires"),
             "record-return-unknown-type" => Some("unknown record class"),
             "wrong-console-type" => Some("stdio requires string, int or bool"),
-            "console-tagged-call-admission" => Some("native local Option/Result initializer cannot implicitly wrap or erase tagged value"),
+            "console-tagged-call-admission" => Some("stdio requires string, int or bool"),
             "console-array-ownership-escape" => Some("native Array<int> is non-Copy and cannot escape"),
             _ => None,
         };
