@@ -79,6 +79,8 @@ typedef struct {
     unsigned published_clock_valid, claimed_clock_valid;
     OresNativeDataReleaseObservation data_release;
     unsigned data_release_valid;
+    uint64_t originating_dispatch;
+    OresNativeReleaseSource release_source;
 } WakeCredit;
 static WakeCredit* matching_wake_locked(OresNativeActorScheduler* s, OresNativeWakeTicket t);
 /* Preallocated DATA receipt escrow; separate from WAKE and supervisor CONTROL.
@@ -264,6 +266,15 @@ static _Thread_local OresNativeWakeOutcome executing_wake_outcome;
 static _Thread_local int executing_wake_valid;
 static _Thread_local OresNativeWakeTicket executing_suspend_ticket;
 static _Thread_local int executing_suspend_valid;
+/* Only live guest DATA/TASK or READY WAKE can nominate a new wait. */
+static OresNativeReleaseSource current_release_source(void) {
+    if (executing_kind == TURN_DATA) return ORES_NATIVE_RELEASE_SOURCE_DATA;
+    if (executing_kind == TURN_TASK) return ORES_NATIVE_RELEASE_SOURCE_TASK;
+    if (executing_kind == TURN_WAKE && executing_wake_valid
+            && executing_wake_outcome == ORES_NATIVE_WAKE_READY)
+        return ORES_NATIVE_RELEASE_SOURCE_WAKE;
+    return 0;
+}
 static _Thread_local int carrier_identity;
 static _Atomic(uint64_t) next_scheduler_domain = 1;
 
@@ -1658,6 +1669,16 @@ int ores_native_actor_scheduler_reserve_wake(
             && executing_actor.generation == producer.generation
             && ores_execution_owns_running(&lane->authority, executing_claim)
             ? executing_data_mail_sequence : 0;
+        w->originating_dispatch = 0;
+        w->release_source = 0;
+        if (executing == s && executing_context.id.execution
+                && executing_actor.scheduler_domain == producer.scheduler_domain
+                && executing_actor.actor_slot == producer.actor_slot
+                && executing_actor.generation == producer.generation
+                && ores_execution_owns_running(&lane->authority, executing_claim)) {
+            w->release_source = current_release_source();
+            if (w->release_source) w->originating_dispatch = executing_context.id.execution;
+        }
         const size_t slot = (size_t)(w - lane->wakes);
         w->ticket = (OresNativeWakeTicket){
             .producer = producer, .target = target,
@@ -2262,18 +2283,22 @@ int ores_native_actor_scheduler_current_wake_timing(
     return ok;
 }
 
-int ores_native_actor_scheduler_observe_data_suspend(
+int ores_native_actor_scheduler_observe_turn_suspend(
         OresNativeActorScheduler* s, OresNativeWakeTicket ticket) {
-    if (!s || executing != s || executing_kind != TURN_DATA || executing_suspend_valid
-            || !executing_data_mail_sequence) return 0;
+    if (!s || executing != s || executing_suspend_valid || !executing_context.id.execution) return 0;
+    const OresNativeReleaseSource source = current_release_source();
+    if (!source) return 0;
     lock(s);
     WakeCredit* w = matching_wake_locked(s, ticket);
     const int ok = w && (w->state == WAKE_TRANSFERRED || w->state == WAKE_READY)
         && ticket.producer.scheduler_domain == executing_actor.scheduler_domain
         && ticket.producer.actor_slot == executing_actor.actor_slot
         && ticket.producer.generation == executing_actor.generation
-        && w->originating_data_mail == executing_data_mail_sequence
-        && !s->actors[ticket.producer.actor_slot].retired
+        && w->originating_dispatch == executing_context.id.execution
+        && w->release_source == source
+        && (source != ORES_NATIVE_RELEASE_SOURCE_DATA
+            || (executing_data_mail_sequence && w->originating_data_mail == executing_data_mail_sequence))
+        && !s->retired && !s->actors[ticket.producer.actor_slot].retired
         && ores_execution_owns_running(&s->actors[ticket.producer.actor_slot].authority, executing_claim);
     if (ok) {
         executing_suspend_ticket = ticket;
@@ -2283,9 +2308,14 @@ int ores_native_actor_scheduler_observe_data_suspend(
     return ok;
 }
 
-int ores_native_actor_scheduler_current_wake_data_release(
+int ores_native_actor_scheduler_observe_data_suspend(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket) {
+    return executing_kind == TURN_DATA && ores_native_actor_scheduler_observe_turn_suspend(s, ticket);
+}
+
+int ores_native_actor_scheduler_current_wake_turn_release(
         OresNativeActorScheduler* s, OresNativeWakeTicket ticket,
-        OresNativeDataReleaseObservation* out) {
+        OresNativeTurnReleaseObservation* out) {
     if (!s || !out || !ores_native_actor_scheduler_is_current_wake(s, ticket)) return 0;
     lock(s);
     WakeCredit* w = matching_wake_locked(s, ticket);
@@ -2296,9 +2326,19 @@ int ores_native_actor_scheduler_current_wake_data_release(
                 && w->data_release.released_ns <= w->published_ns)
             || (w->data_release.kind == ORES_NATIVE_DATA_RELEASE_ALREADY_PUBLISHED
                 && w->published_ns <= w->data_release.released_ns));
-    if (ok) *out = w->data_release;
+    if (ok) *out = (OresNativeTurnReleaseObservation){w->data_release, w->originating_dispatch, w->release_source};
     unlock(s);
     return ok;
+}
+
+int ores_native_actor_scheduler_current_wake_data_release(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket,
+        OresNativeDataReleaseObservation* out) {
+    OresNativeTurnReleaseObservation observation;
+    if (!out || !ores_native_actor_scheduler_current_wake_turn_release(s, ticket, &observation)
+            || observation.source != ORES_NATIVE_RELEASE_SOURCE_DATA) return 0;
+    *out = observation.timing;
+    return 1;
 }
 
 uint32_t ores_native_actor_scheduler_current_wake_io_events(
