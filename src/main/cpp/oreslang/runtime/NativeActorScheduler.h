@@ -510,6 +510,22 @@ int ores_native_actor_scheduler_close_channel_on_turn_exit(
  * or cancellation has result NONE. Only READ writes *out_value. */
 OresNativeChannelWakeResult ores_native_actor_scheduler_current_channel_result(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int64_t* out_value);
+/* One scope-owned logical mutex. Only the current physical actor turn may
+ * enter, arm, claim or release. QUEUED admission uses a reserved self-WAKE.
+ * STOP revokes queued and dormant grants; active leases retire on exit. */
+typedef enum {
+    ORES_NATIVE_CRITICAL_DENIED = 0,
+    ORES_NATIVE_CRITICAL_ENTERED,
+    ORES_NATIVE_CRITICAL_PENDING
+} OresNativeCriticalEntry;
+int ores_native_actor_scheduler_configure_critical(OresNativeActorScheduler* scheduler);
+OresNativeCriticalEntry ores_native_actor_scheduler_try_enter_critical(
+    OresNativeActorScheduler* scheduler);
+int ores_native_actor_scheduler_arm_critical(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
+int ores_native_actor_scheduler_claim_critical(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
+int ores_native_actor_scheduler_leave_critical(OresNativeActorScheduler* scheduler);
 uint64_t ores_native_actor_scheduler_timers_fired(OresNativeActorScheduler* scheduler);
 size_t ores_native_actor_scheduler_outstanding_wake_loans(
     OresNativeActorScheduler* scheduler, OresNativeActorRef producer);

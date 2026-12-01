@@ -1292,15 +1292,27 @@ public:
         };
 
         continuation_main_header();
+        if (token_.text == "val") {
+            Lexer probe = lexer_;
+            (void)probe.next(); // binding name
+            if (probe.next().text == "=" && probe.next().text == "SharedMutex") {
+                require("val");
+                continuation_gate_ = identifier();
+                require("="); require("SharedMutex"); require("."); require("new");
+                require("("); require("0"); require(")"); require(";");
+                task.critical_gate = true;
+            }
+        }
         if (token_.text != "val" || peek_next().text != "Channel") {
             ContinuationLocals scalars;
-            std::unordered_set<std::string> seen;
+            std::unordered_set<std::string> seen{continuation_gate_};
             parse_continuation_statements(task.root, true, scalars, seen);
             require("return"); task.root.result = continuation_scalar(scalars); require(";");
             return finish_continuation_program(std::move(task));
         }
         require("val"); require("Channel"); int_parameter();
         const auto channel = identifier();
+        if (channel == continuation_gate_) fail("native continuation gate cannot be shadowed");
         require("="); require("Channel"); require("."); require("new"); int_parameter();
         require("(");
         if (token_.kind != Kind::Integer) fail("native channel capacity requires an integer literal");
@@ -1313,10 +1325,11 @@ public:
 
         require("val"); require("TaskFuture"); int_parameter();
         const auto child = identifier();
-        if (child == channel) fail("native task cannot shadow its channel");
+        if (child == channel || child == continuation_gate_)
+            fail("native task cannot shadow its channel or gate");
         require("="); require("task"); int_parameter(); require("{");
         ContinuationLocals child_scalars;
-        std::unordered_set<std::string> child_names{channel, child};
+        std::unordered_set<std::string> child_names{channel, child, continuation_gate_};
         std::size_t writes = 0;
         while (token_.text != "return") {
             parse_continuation_statements(task.child, false, child_scalars, child_names);
@@ -1332,7 +1345,7 @@ public:
         require("return"); task.child.result = continuation_scalar(child_scalars);
         require(";"); require("}"); require(";");
 
-        std::unordered_set<std::string> seen{channel, child};
+        std::unordered_set<std::string> seen{channel, child, continuation_gate_};
         ContinuationLocals scalars;
         for (std::size_t i = 0; i < writes; ++i) {
             parse_continuation_statements(task.root, true, scalars, seen);
@@ -1486,13 +1499,38 @@ public:
     void parse_continuation_statements(NativeContinuationProgram::Activation& activation,
             bool root, ContinuationLocals& locals, std::unordered_set<std::string>& reserved,
             bool stop_at_join = false, unsigned depth = 0,
-            const IteratorContext* iterator = nullptr) {
+            const IteratorContext* iterator = nullptr, bool guarded = false) {
         using Operation = NativeContinuationProgram::Operation;
         if (depth == 16) fail("native continuation block nesting limit exceeded");
         for (;;) {
-            if (parse_continuation_step(activation, root)) continue;
-            if (iterator && parse_iterator_statement(activation, locals, reserved, *iterator)) continue;
+            if (parse_continuation_step(activation, root)
+                || (iterator && parse_iterator_statement(activation, locals, reserved, *iterator))) {
+                if (guarded) fail("E_CRITICAL_BODY_EFFECT: protected body cannot suspend");
+                continue;
+            }
+            if (accept("critical")) {
+                if (guarded) fail("E_CRITICAL_BODY_EFFECT: nested critical is unavailable");
+                if (continuation_gate_.empty() || identifier() != continuation_gate_)
+                    fail("E_CRITICAL_GATE_TYPE: critical requires its scoped SharedMutex<int>");
+                append_continuation_step(activation, {Operation::CriticalEnter, {}, {}});
+                require("{");
+                auto scoped = locals;
+                parse_continuation_statements(activation, root, scoped, reserved, false,
+                    depth + 1, nullptr, true);
+                require("}");
+                append_continuation_step(activation, {Operation::CriticalLeave, {}, {}});
+                continue;
+            }
+            if (guarded && accept("return")) {
+                if (!root) fail("native channel producer must preserve its terminal return");
+                auto value = continuation_scalar(locals);
+                require(";");
+                if (token_.text != "}") fail("unreachable statement after critical return");
+                append_continuation_step(activation, {Operation::CriticalReturn, {}, std::move(value)});
+                return;
+            }
             const bool loop = token_.text == "while";
+            if (loop && guarded) fail("E_CRITICAL_BODY_EFFECT: protected body requires bounded control flow");
             if (loop || token_.text == "if") {
                 advance();
                 require("(");
@@ -1504,7 +1542,7 @@ public:
                     require("{");
                     auto scoped = locals;
                     parse_continuation_statements(
-                        activation, root, scoped, reserved, false, depth + 1, iterator);
+                        activation, root, scoped, reserved, false, depth + 1, iterator, guarded);
                     require("}");
                 };
                 block();
@@ -11701,6 +11739,7 @@ private:
     // Inside a native actor on_message body: `self.field` names the actor field.
     bool actor_handler_active_ = false;
     bool native_iterator_projection_ = false;
+    std::string continuation_gate_;
     std::string extension_receiver_alias_;
     std::string extension_method_name_;
     std::size_t extension_offset_ = 0;
@@ -11932,6 +11971,8 @@ bool native_continuation_ahead(std::string_view source) {
     if (!immutable && !matches(token, "let")) return false;
     const auto type = scan.next();
     if (matches(type, "int")) return true;
+    if (immutable && type.kind == Kind::Identifier && !matches(type, "Channel"))
+        return matches(scan.next(), "=") && matches(scan.next(), "SharedMutex");
     if (!immutable || !matches(type, "Channel")) return false;
     for (auto word : {"<", "int", ">"})
         if (!matches(scan.next(), word)) return false;

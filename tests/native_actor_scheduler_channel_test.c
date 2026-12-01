@@ -15,7 +15,7 @@
 } } while (0)
 
 enum { ACTORS = 9, COMMANDS = 66, CHANNEL_WAIT_LIMIT = 64 };
-enum Operation { MARK, READ, WRITE, DEFER_CLOSE };
+enum Operation { MARK, READ, WRITE, DEFER_CLOSE, CRITICAL_HOLD, CRITICAL_WAIT, CRITICAL_PROBE };
 typedef struct {
     enum Operation operation;
     uint32_t channel;
@@ -34,6 +34,8 @@ typedef struct {
     OresNativeActorRef actors[ACTORS];
     Command commands[COMMANDS];
     atomic_int allow_close_return;
+    atomic_int release_critical, critical_released, allow_wait_return;
+    int hold_waiter;
 } Fixture;
 
 static void wait_for(atomic_int* flag) {
@@ -55,6 +57,35 @@ static void on_data(void* raw, size_t actor, uint64_t id) {
         CHECK(!ores_native_actor_scheduler_close_channel_on_turn_exit(f->scheduler, c->channel));
         atomic_store_explicit(&c->armed, 1, memory_order_release);
         wait_for(&f->allow_close_return);
+        return;
+    }
+    if (c->operation == CRITICAL_HOLD || c->operation == CRITICAL_PROBE) {
+        CHECK(ores_native_actor_scheduler_try_enter_critical(f->scheduler)
+            == ORES_NATIVE_CRITICAL_ENTERED);
+        CHECK(ores_native_actor_scheduler_try_enter_critical(f->scheduler)
+            == ORES_NATIVE_CRITICAL_DENIED);
+        if (c->operation == CRITICAL_HOLD) {
+            atomic_store_explicit(&c->armed, 1, memory_order_release);
+            wait_for(&f->release_critical);
+        }
+        CHECK(ores_native_actor_scheduler_leave_critical(f->scheduler));
+        CHECK(!ores_native_actor_scheduler_leave_critical(f->scheduler));
+        atomic_store_explicit(&f->critical_released, 1, memory_order_release);
+        atomic_store_explicit(&c->armed, 1, memory_order_release);
+        return;
+    }
+    if (c->operation == CRITICAL_WAIT) {
+        CHECK(ores_native_actor_scheduler_try_enter_critical(f->scheduler)
+            == ORES_NATIVE_CRITICAL_PENDING);
+        CHECK(ores_native_actor_scheduler_reserve_wake(f->scheduler,
+            f->actors[actor], f->actors[actor], id, 1, 1, 1, &c->ticket));
+        CHECK(ores_native_actor_scheduler_arm_critical(f->scheduler, c->ticket));
+        CHECK(ores_native_actor_scheduler_publish_wake(f->scheduler, c->ticket, ORES_NATIVE_WAKE_READY)
+            == ORES_NATIVE_WAKE_INVALID);
+        CHECK(!ores_native_actor_scheduler_abort_transferred_wake(f->scheduler, c->ticket));
+        CHECK(!ores_native_actor_scheduler_arm_wake_timer(f->scheduler, c->ticket, 1));
+        atomic_store_explicit(&c->armed, 1, memory_order_release);
+        if (f->hold_waiter) wait_for(&f->allow_wait_return);
         return;
     }
     if (c->operation != MARK) {
@@ -83,6 +114,20 @@ static void on_wake(void* raw, size_t actor, OresNativeWakeTicket ticket,
     Command* c = &f->commands[ticket.continuation_slot - 1];
     CHECK(atomic_load_explicit(&c->armed, memory_order_acquire));
     CHECK(!atomic_load_explicit(&c->resumed, memory_order_relaxed));
+    if (c->operation == CRITICAL_WAIT) {
+        CHECK(ores_native_actor_scheduler_current_wake_reason(f->scheduler, ticket)
+            == ORES_NATIVE_REASON_LOCK_WAIT);
+        OresNativeWakeTicket stale = ticket;
+        ++stale.continuation_generation;
+        CHECK(!ores_native_actor_scheduler_claim_critical(f->scheduler, stale));
+        const int granted = ores_native_actor_scheduler_claim_critical(f->scheduler, ticket);
+        CHECK(granted == (outcome == ORES_NATIVE_WAKE_READY));
+        CHECK(!ores_native_actor_scheduler_claim_critical(f->scheduler, ticket));
+        if (granted) CHECK(ores_native_actor_scheduler_leave_critical(f->scheduler));
+        c->outcome = outcome;
+        atomic_store_explicit(&c->resumed, 1, memory_order_release);
+        return;
+    }
     OresNativeWakeTicket stale = ticket;
     ++stale.slot_generation;
     CHECK(ores_native_actor_scheduler_current_channel_result(
@@ -111,6 +156,9 @@ static void open_fixture_with_workers(Fixture* f, uint32_t capacity, size_t work
         atomic_init(&f->commands[i].resumed, 0);
     }
     atomic_init(&f->allow_close_return, 0);
+    atomic_init(&f->release_critical, 0);
+    atomic_init(&f->critical_released, 0);
+    atomic_init(&f->allow_wait_return, 0);
 }
 
 static void open_fixture(Fixture* f, uint32_t capacity) {
@@ -156,6 +204,58 @@ static void test_close_retires_before_eof(void) {
     CHECK(!atomic_load_explicit(&reader->resumed, memory_order_acquire));
     atomic_store_explicit(&f.allow_close_return, 1, memory_order_release);
     expect(reader, ORES_NATIVE_CHANNEL_EOF, ORES_NATIVE_WAKE_READY, 0);
+    close_fixture(&f);
+}
+
+enum CriticalRace { STOP_HOLDER, STOP_QUEUED, STOP_DORMANT, RETIRE_PENDING };
+
+static void test_critical_stop(enum CriticalRace race) {
+    Fixture f = {0};
+    open_fixture_with_workers(&f, 0, 2);
+    CHECK(ores_native_actor_scheduler_configure_critical(f.scheduler));
+    CHECK(!ores_native_actor_scheduler_configure_critical(f.scheduler));
+    CHECK(ores_native_actor_scheduler_try_enter_critical(f.scheduler) == ORES_NATIVE_CRITICAL_DENIED);
+    f.hold_waiter = race == STOP_DORMANT;
+    submit(&f, 0, 1, CRITICAL_HOLD, 0, 0, 0);
+    Command* waiter = submit(&f, 1, 2, CRITICAL_WAIT, 0, 0, 0);
+
+    if (race == STOP_DORMANT) {
+        /* The grant is published while the waiter remains in its original
+         * DATA turn, so its READY continuation cannot acquire its lease yet. */
+        atomic_store_explicit(&f.release_critical, 1, memory_order_release);
+        wait_for(&f.critical_released);
+        CHECK(ores_native_actor_scheduler_stop_sealed(f.scheduler, f.actors[1]));
+        CHECK(!atomic_load_explicit(&waiter->resumed, memory_order_acquire));
+        atomic_store_explicit(&f.allow_wait_return, 1, memory_order_release);
+        wait_for(&waiter->resumed);
+        CHECK(waiter->outcome == ORES_NATIVE_WAKE_CANCELLED);
+    } else {
+        submit(&f, 2, 3, MARK, 0, 0, 0);
+        if (race == RETIRE_PENDING) {
+            ores_native_actor_scheduler_retire(f.scheduler);
+            CHECK(!ores_native_actor_scheduler_poll_done(f.scheduler, f.actors[0]));
+            atomic_store_explicit(&f.release_critical, 1, memory_order_release);
+            CHECK(ores_native_actor_scheduler_wait_done(f.scheduler, f.actors[1]));
+            CHECK(!atomic_load_explicit(&waiter->resumed, memory_order_acquire));
+            close_fixture(&f);
+            return;
+        }
+        const size_t stopped = race == STOP_HOLDER ? 0 : 1;
+        CHECK(ores_native_actor_scheduler_stop_sealed(f.scheduler, f.actors[stopped]));
+        CHECK(!atomic_load_explicit(&waiter->resumed, memory_order_acquire));
+        if (race == STOP_HOLDER)
+            CHECK(!ores_native_actor_scheduler_poll_done(f.scheduler, f.actors[0]));
+        atomic_store_explicit(&f.release_critical, 1, memory_order_release);
+        wait_for(&f.critical_released);
+        if (race == STOP_HOLDER) {
+            wait_for(&waiter->resumed);
+            CHECK(waiter->outcome == ORES_NATIVE_WAKE_READY);
+        } else {
+            CHECK(ores_native_actor_scheduler_wait_done(f.scheduler, f.actors[1]));
+            CHECK(!atomic_load_explicit(&waiter->resumed, memory_order_acquire));
+        }
+    }
+    submit(&f, 2, 4, CRITICAL_PROBE, 0, 0, 0);
     close_fixture(&f);
 }
 
@@ -309,6 +409,10 @@ static void test_vm_domain_fence(void) {
 }
 
 int main(void) {
+    test_critical_stop(STOP_HOLDER);
+    test_critical_stop(STOP_QUEUED);
+    test_critical_stop(STOP_DORMANT);
+    test_critical_stop(RETIRE_PENDING);
     test_close_retires_before_eof();
     test_rendezvous_and_park();
     test_buffer_fifo_close();

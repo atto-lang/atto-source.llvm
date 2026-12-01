@@ -14,6 +14,7 @@
 #include "oreslang/runtime/NativeExecutionAuthority.h"
 #include "oreslang/runtime/NativeExecutionContext.h"
 #include "oreslang/runtime/NativePhysicalTurnGate.h"
+#include "oreslang/runtime/OresStdSyncAdmission.h"
 /* Private static copy of the timer wheel: no extra translation unit. */
 #define ORES_TW_NO_PROTOTYPES
 #define ORES_TW_API static inline
@@ -62,6 +63,18 @@ typedef enum {
 } WakeState;
 typedef struct WakeCredit WakeCredit;
 typedef struct {
+    ores_std_ticket permit;
+    WakeCredit* wake;
+    size_t actor;
+    uint64_t execution;
+} CriticalAdmission;
+typedef struct {
+    /* The scheduler lifecycle lock serializes the std gate, its ticket
+     * mapping and wake publication. No gate lock spans a guest callback. */
+    ores_std_sync_gate gate;
+    CriticalAdmission admissions[ORES_STD_SYNC_CAPACITY];
+} SchedulerCritical;
+typedef struct {
     WakeCredit* head;
     WakeCredit* tail;
     uint32_t count;
@@ -78,6 +91,7 @@ struct WakeCredit {
     OresNativeWakeTicket ticket;
     OresNativeWakeOutcome outcome;
     WakeState state;
+    uint32_t critical_slot1;
     uint64_t generation; /* never recycled at UINT64_MAX */
     /* Runtime-authenticated source DATA-mail at WAKE reservation, 0 for
      * outside-DATA and generic callback reservations. Never guest supplied. */
@@ -117,6 +131,7 @@ typedef struct {
     uint64_t* tasks; /* actor-owned continuation handles, never user DATA */
     size_t task_head, task_tail, task_queued;
     uint64_t cooperate_handle; /* one runnable handoff from this actor's lease */
+    uint32_t critical_slot1; /* optional scope-owned lock admission */
     uint32_t closing_channel1; /* deferred channel ID plus one */
     unsigned active;
     pthread_t carrier_owner; /* owning physical worker while active */
@@ -176,6 +191,7 @@ struct OresNativeActorScheduler {
     pthread_cond_t ready;
     pthread_cond_t drained;
     ActorLane* actors;
+    SchedulerCritical* critical;
     uint64_t* slots;
     uint64_t* sequence_slots;
     uint64_t* task_slots;
@@ -355,6 +371,8 @@ static void unlock(OresNativeActorScheduler* s) {
 }
 
 static void close_channel_locked(OresNativeActorScheduler* s, SchedulerChannel* channel);
+static void cancel_critical_locked(OresNativeActorScheduler* s, size_t actor);
+static void release_critical_locked(OresNativeActorScheduler* s, size_t actor);
 static void publish_terminal_locked(
         OresNativeActorScheduler* s, size_t actor_index) {
     ActorLane* lane = &s->actors[actor_index];
@@ -632,6 +650,7 @@ static void detach_channel_wait_locked(WakeCredit* w) {
  * Unlink them before returning the wake credit or reporting terminal state. */
 static void drop_lane_waits_locked(OresNativeActorScheduler* s, size_t i) {
     ActorLane* lane = &s->actors[i];
+    if (lane->critical_slot1) cancel_critical_locked(s, i);
     if ((!s->timer_wheel && !s->io_enabled && !s->channels)
             || !lane->wakes || !lane->wake_live) return;
     for (size_t k = 0; k < ORES_NATIVE_WAKE_CREDITS_PER_ACTOR; ++k) {
@@ -989,6 +1008,9 @@ static void run_carrier(CarrierSlot* slot,
         }
         lane->active = 0;
         lane->carrier_owner_valid = 0;
+        if (lane->critical_slot1
+            && s->critical->admissions[lane->critical_slot1 - 1].execution == execution_id)
+            release_critical_locked(s, i);
         if (kind == TURN_CLEANUP) {
             if (!lane->cleanup_running) abort();
             lane->cleanup_running = 0;
@@ -1809,6 +1831,7 @@ int ores_native_actor_scheduler_reserve_wake(
             .descriptor_generation = descriptor_generation
         };
         w->state = WAKE_RESERVED;
+        w->critical_slot1 = 0;
         w->timer = 0;
         w->io_watch = 0;
         w->io_revents = 0;
@@ -1879,7 +1902,7 @@ int ores_native_actor_scheduler_abort_transferred_wake(
     if (!s) return 0;
     lock(s);
     WakeCredit* w = matching_wake_locked(s, ticket);
-    int ok = w && w->state == WAKE_TRANSFERRED;
+    int ok = w && w->state == WAKE_TRANSFERRED && !w->critical_slot1;
     if (ok) release_wake_locked(s, (size_t)ticket.producer.actor_slot, w);
     unlock(s);
     return ok;
@@ -1936,9 +1959,177 @@ OresNativeWakePublishStatus ores_native_actor_scheduler_publish_wake(
     lock(s);
     WakeCredit* w = matching_wake_locked(s, ticket);
     OresNativeWakePublishStatus st = ORES_NATIVE_WAKE_INVALID;
-    if (w && w->state == WAKE_TRANSFERRED) st = publish_wake_locked(s, w, outcome);
+    if (w && w->state == WAKE_TRANSFERRED && !w->critical_slot1)
+        st = publish_wake_locked(s, w, outcome);
     unlock(s);
     return st;
+}
+
+int ores_native_actor_scheduler_configure_critical(OresNativeActorScheduler* s) {
+    if (!s) return 0;
+    lock(s);
+    int ok = s->wake_callback && !s->critical && !s->retired && !s->accepted
+        && !s->started_workers && s->caller_state != CARRIER_CALLER_RUNNING;
+    if (ok) {
+        s->critical = calloc(1, sizeof(*s->critical));
+        ok = s->critical != NULL;
+        if (ok) {
+            SchedulerCritical* c = s->critical;
+            c->gate = (ores_std_sync_gate){
+                .metadata = ATOMIC_FLAG_INIT, .kind = ORES_STD_MUTEX, .scope_generation = s->domain
+            };
+        }
+    }
+    unlock(s);
+    return ok;
+}
+
+static CriticalAdmission* find_critical_locked(SchedulerCritical* gate, uint64_t sequence) {
+    for (size_t i = 0; i < ORES_STD_SYNC_CAPACITY; ++i)
+        if (gate->admissions[i].permit.sequence == sequence)
+            return &gate->admissions[i];
+    return NULL;
+}
+
+static void notify_critical_locked(OresNativeActorScheduler* s, ores_std_sync_result* result) {
+    /* Global retire visits every lane and revokes all dormant admissions. */
+    if (s->retired) return;
+    for (unsigned i = 0; i < result->admitted_count; ++i) {
+        CriticalAdmission* a = find_critical_locked(s->critical, result->admitted[i].sequence);
+        if (!a || !a->wake || a->wake->state != WAKE_TRANSFERRED
+            || publish_wake_locked(s, a->wake, ORES_NATIVE_WAKE_READY) != ORES_NATIVE_WAKE_PUBLISHED)
+            abort();
+    }
+    for (unsigned i = 0; i < result->failed_count; ++i) {
+        CriticalAdmission* a = find_critical_locked(s->critical, result->failed[i].sequence);
+        if (!a || !a->wake || a->wake->state != WAKE_TRANSFERRED) abort();
+        WakeCredit* wake = a->wake;
+        s->actors[a->actor].critical_slot1 = 0;
+        wake->critical_slot1 = 0;
+        *a = (CriticalAdmission){0};
+        if (publish_wake_locked(s, wake, ORES_NATIVE_WAKE_FAILED) != ORES_NATIVE_WAKE_PUBLISHED)
+            abort();
+    }
+}
+
+static void release_critical_locked(OresNativeActorScheduler* s, size_t actor) {
+    ActorLane* lane = &s->actors[actor];
+    SchedulerCritical* gate = s->critical;
+    CriticalAdmission* a = &gate->admissions[lane->critical_slot1 - 1];
+    if (a->actor != actor || !a->permit.sequence) abort();
+    if (a->execution && ores_std_end(&gate->gate, a->permit) != ORES_STD_SYNC_GRANTED)
+        abort();
+    ores_std_sync_result result = ores_std_release(&gate->gate, a->permit);
+    /* Exhaustion can retire dormant slots while the scheduler is stopping. */
+    if (result.code != ORES_STD_SYNC_GRANTED
+        && !(s->retired && result.code == ORES_STD_SYNC_STALE)) abort();
+    WakeCredit* wake = a->wake;
+    if (wake) wake->critical_slot1 = 0;
+    *a = (CriticalAdmission){0};
+    lane->critical_slot1 = 0;
+    notify_critical_locked(s, &result);
+    if (wake && wake->state == WAKE_TRANSFERRED) release_wake_locked(s, actor, wake);
+    if (wake && wake->state == WAKE_READY) wake->outcome = ORES_NATIVE_WAKE_CANCELLED;
+}
+
+static void cancel_critical_locked(OresNativeActorScheduler* s, size_t actor) {
+    ActorLane* lane = &s->actors[actor];
+    if (!s->critical->admissions[lane->critical_slot1 - 1].execution)
+        release_critical_locked(s, actor);
+}
+
+static CriticalAdmission* request_critical_locked(
+        OresNativeActorScheduler* s, WakeCredit* wake, int* granted) {
+    SchedulerCritical* gate = s->critical;
+    const size_t actor = (size_t)executing_actor.actor_slot;
+    ActorLane* lane = &s->actors[actor];
+    if (!gate || s->retired || lane->retired || lane->critical_slot1) return NULL;
+    CriticalAdmission* a = find_critical_locked(gate, 0);
+    if (!a) return NULL;
+    ores_std_sync_result request = ores_std_request(&gate->gate, ORES_STD_WRITE);
+    *granted = request.code == ORES_STD_SYNC_GRANTED;
+    if (!*granted && request.code != ORES_STD_SYNC_QUEUED) return NULL;
+    *a = (CriticalAdmission){.permit = request.ticket, .wake = wake, .actor = actor};
+    lane->critical_slot1 = (uint32_t)(a - gate->admissions) + 1;
+    return a;
+}
+
+OresNativeCriticalEntry ores_native_actor_scheduler_try_enter_critical(OresNativeActorScheduler* s) {
+    if (!ores_native_actor_scheduler_is_current_actor(s, executing_actor))
+        return ORES_NATIVE_CRITICAL_DENIED;
+    lock(s);
+    OresNativeCriticalEntry result = ORES_NATIVE_CRITICAL_DENIED;
+    ActorLane* lane = &s->actors[executing_actor.actor_slot];
+    if (s->critical && !s->retired && !lane->retired && !lane->critical_slot1) {
+        ores_std_sync_gate* gate = &s->critical->gate;
+        if (ores_std_has_any_active(gate) || ores_std_first_waiter(gate)) {
+            result = ORES_NATIVE_CRITICAL_PENDING;
+        } else {
+            int granted = 0;
+            CriticalAdmission* a = request_critical_locked(s, NULL, &granted);
+            if (a) {
+                if (!granted || ores_std_start(gate, a->permit) != ORES_STD_SYNC_GRANTED) abort();
+                a->execution = executing_context.id.execution;
+                result = ORES_NATIVE_CRITICAL_ENTERED;
+            }
+        }
+    }
+    unlock(s);
+    return result;
+}
+
+int ores_native_actor_scheduler_arm_critical(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket) {
+    if (!ores_native_actor_scheduler_is_current_actor(s, ticket.producer)
+        || ticket.target.scheduler_domain != ticket.producer.scheduler_domain
+        || ticket.target.actor_slot != ticket.producer.actor_slot
+        || ticket.target.generation != ticket.producer.generation) return 0;
+    lock(s);
+    WakeCredit* wake = matching_wake_locked(s, ticket);
+    int granted = 0;
+    const int ok = wake && wake->state == WAKE_RESERVED
+        && request_critical_locked(s, wake, &granted);
+    if (ok) {
+        wake->critical_slot1 = s->actors[executing_actor.actor_slot].critical_slot1;
+        wake->state = WAKE_TRANSFERRED;
+        wake->reason = ORES_NATIVE_REASON_LOCK_WAIT;
+        if (granted && publish_wake_locked(s, wake, ORES_NATIVE_WAKE_READY) != ORES_NATIVE_WAKE_PUBLISHED)
+            abort();
+    }
+    unlock(s);
+    return ok;
+}
+
+int ores_native_actor_scheduler_claim_critical(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket) {
+    if (!ores_native_actor_scheduler_is_current_ready_wake(s, ticket)) return 0;
+    lock(s);
+    WakeCredit* wake = matching_wake_locked(s, ticket);
+    ActorLane* lane = &s->actors[executing_actor.actor_slot];
+    const int eligible = wake && wake->state == WAKE_EXECUTING && wake->critical_slot1
+        && wake->critical_slot1 == lane->critical_slot1 && !lane->retired && !s->retired;
+    CriticalAdmission* a = eligible ? &s->critical->admissions[wake->critical_slot1 - 1] : NULL;
+    const int ok = a && a->wake == wake && !a->execution
+        && ores_std_start(&s->critical->gate, a->permit) == ORES_STD_SYNC_GRANTED;
+    if (ok) {
+        a->execution = executing_context.id.execution;
+        a->wake = NULL;
+        wake->critical_slot1 = 0;
+    }
+    unlock(s);
+    return ok;
+}
+
+int ores_native_actor_scheduler_leave_critical(OresNativeActorScheduler* s) {
+    if (!ores_native_actor_scheduler_is_current_actor(s, executing_actor)) return 0;
+    lock(s);
+    const size_t actor = (size_t)executing_actor.actor_slot;
+    const uint32_t slot = s->actors[actor].critical_slot1;
+    const int ok = slot && s->critical->admissions[slot - 1].execution
+        == executing_context.id.execution;
+    if (ok) release_critical_locked(s, actor);
+    unlock(s);
+    return ok;
 }
 
 int ores_native_actor_scheduler_configure_channels(
@@ -2230,7 +2421,7 @@ static int arm_timer_at_locked(OresNativeActorScheduler* s,
 static WakeCredit* armable_timer_locked(OresNativeActorScheduler* s,
         OresNativeWakeTicket ticket) {
     WakeCredit* w = s->timer_wheel ? matching_wake_locked(s, ticket) : NULL;
-    return w && w->state == WAKE_TRANSFERRED && !w->timer && !s->retired
+    return w && w->state == WAKE_TRANSFERRED && !w->timer && !w->critical_slot1 && !s->retired
         && !s->actors[ticket.producer.actor_slot].retired ? w : NULL;
 }
 int ores_native_actor_scheduler_arm_wake_timer(
@@ -2570,7 +2761,8 @@ int ores_native_actor_scheduler_arm_wake_io(
         return 0;
     lock(s);
     WakeCredit* w = s->io_enabled ? matching_wake_locked(s, ticket) : NULL;
-    int ok = w && w->state == WAKE_TRANSFERRED && !w->io_watch && !w->channel_queue && !s->retired
+    int ok = w && w->state == WAKE_TRANSFERRED && !w->io_watch && !w->channel_queue
+        && !w->critical_slot1 && !s->retired
         && !s->actors[ticket.producer.actor_slot].retired && s->io_free >= 0;
     /* One watch per descriptor: kqueue would silently merge a second filter
      * registration, so reject duplicates on every platform. */
@@ -3379,6 +3571,7 @@ int ores_native_actor_scheduler_try_destroy(OresNativeActorScheduler* s) {
     }
     free(s->channel_storage);
     free(s->channels);
+    free(s->critical);
     for (size_t i = 0; i < s->actor_count; ++i)
         if (!ores_execution_destroy(&s->actors[i].authority)) abort();
     free(s->carrier_slots);

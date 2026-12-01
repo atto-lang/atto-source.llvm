@@ -18,8 +18,10 @@ typedef struct {
     OresNativeActorRef ref;
     uint32_t pc;
     uint32_t pending;
+    int critical_active;
     uint64_t wait_generation;
     unsigned timer_wakes, io_wakes, cooperations;
+    unsigned critical_fast, critical_wakes;
     int64_t frame[ORES_SOURCE_CONT_FRAME_SLOTS + 1];
 } Activation;
 
@@ -65,7 +67,7 @@ static void report_progress(Scope* scope, unsigned progress) {
 
 static int arm(Scope* scope, Activation* activation, uint32_t next_pc,
                uint32_t operation, int64_t value) {
-    if (activation->pending ||
+    if (activation->pending || activation->critical_active ||
             activation->wait_generation == UINT64_MAX ||
             !ores_native_actor_scheduler_is_current_actor(scope->scheduler, activation->ref))
         return ORES_SOURCE_CONT_FAILED;
@@ -82,6 +84,9 @@ static int arm(Scope* scope, Activation* activation, uint32_t next_pc,
         int armed = 0;
         int transferred = 0;
         switch (operation) {
+            case ORES_SOURCE_CONT_CRITICAL:
+                armed = ores_native_actor_scheduler_arm_critical(scope->scheduler, ticket);
+                break;
             case ORES_SOURCE_CONT_ITER_PULL_READ:
             case ORES_SOURCE_CONT_ITER_CLOSE_READ:
             case ORES_SOURCE_CONT_READ:
@@ -173,7 +178,23 @@ int oreslang_source_continuation_arm(void* opaque, uint32_t lane, uint32_t next_
             next_pc == 0 || next_pc > ORES_SOURCE_CONT_MAX_STEPS)
         return ORES_SOURCE_CONT_FAILED;
     Activation* a = &scope->activations[lane];
+    if (a->critical_active) return ORES_SOURCE_CONT_FAILED;
     switch (operation) {
+        case ORES_SOURCE_CONT_CRITICAL: {
+            if (!(scope->services & ORES_SOURCE_CONT_CRITICAL_GATE)
+                || a->pending || value != 0
+                || !ores_native_actor_scheduler_is_current_actor(scope->scheduler, a->ref))
+                return ORES_SOURCE_CONT_FAILED;
+            const OresNativeCriticalEntry entry =
+                ores_native_actor_scheduler_try_enter_critical(scope->scheduler);
+            if (entry == ORES_NATIVE_CRITICAL_ENTERED) {
+                a->critical_active = 1;
+                ++a->critical_fast;
+                return ORES_SOURCE_CONT_ENTERED;
+            }
+            if (entry != ORES_NATIVE_CRITICAL_PENDING) return ORES_SOURCE_CONT_FAILED;
+            break;
+        }
         case ORES_SOURCE_CONT_ITER_NEXT:
         case ORES_SOURCE_CONT_ITER_CLOSE:
             if (lane != ORES_SOURCE_CONT_ROOT || !(scope->services & ORES_SOURCE_CONT_ITERATOR))
@@ -203,11 +224,29 @@ int oreslang_source_continuation_arm(void* opaque, uint32_t lane, uint32_t next_
     return arm(scope, a, next_pc, operation, value);
 }
 
+int oreslang_source_continuation_leave_critical(void* opaque, uint32_t lane) {
+    Scope* scope = opaque;
+    if (!scope || lane > ORES_SOURCE_CONT_CHILD || !scope->activations[lane].critical_active
+        || !ores_native_actor_scheduler_is_current_actor(
+            scope->scheduler, scope->activations[lane].ref)
+        || !ores_native_actor_scheduler_leave_critical(scope->scheduler)) return 0;
+    scope->activations[lane].critical_active = 0;
+    return 1;
+}
+
 static void step(Scope* scope, uint32_t lane, int64_t input, int64_t input_done) {
     Activation* a = &scope->activations[lane];
     int64_t result = 0;
     a->frame[ORES_SOURCE_CONT_INPUT_DONE_SLOT] = input_done;
-    switch (scope->step(scope, lane, a->pc, a->frame, input, &result)) {
+    const int status = scope->step(scope, lane, a->pc, a->frame, input, &result);
+    if (a->critical_active) {
+        /* Checked arithmetic can return failure from inside the generated
+         * body. The guest stack has already unwound before this release. */
+        if (!oreslang_source_continuation_leave_critical(scope, lane)) abort();
+        finish(scope, FAILED_EXIT);
+        return;
+    }
+    switch (status) {
         case ORES_SOURCE_CONT_PARKED:
             if (a->pending) return;
             break;
@@ -333,7 +372,19 @@ static void resume(void* opaque, size_t lane, OresNativeWakeTicket ticket,
 
     const uint32_t operation = a->pending;
     a->pending = 0;
-    if (operation >= ORES_SOURCE_CONT_ITER_YIELD) {
+    if (operation == ORES_SOURCE_CONT_CRITICAL) {
+        if (ores_native_actor_scheduler_current_wake_reason(scope->scheduler, ticket)
+                != ORES_NATIVE_REASON_LOCK_WAIT
+            || !ores_native_actor_scheduler_claim_critical(scope->scheduler, ticket)) {
+            finish(scope, FAILED_EXIT);
+            return;
+        }
+        a->critical_active = 1;
+        ++a->critical_wakes;
+        step(scope, (uint32_t)lane, 0, 0);
+        return;
+    }
+    if (operation >= ORES_SOURCE_CONT_ITER_YIELD && operation <= ORES_SOURCE_CONT_ITER_DEMAND) {
         const OresNativeChannelWakeResult channel = ores_native_actor_scheduler_current_channel_result(
             scope->scheduler, ticket, &input);
         resume_iterator(scope, (uint32_t)lane, operation, channel, input);
@@ -497,7 +548,9 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
                 (!(services & ORES_SOURCE_CONT_TIMERS) ||
                     ores_native_actor_scheduler_configure_timers(scope->scheduler, (uint32_t)activation_count)) &&
                 (!(services & ORES_SOURCE_CONT_IO) ||
-                    ores_native_actor_scheduler_configure_io(scope->scheduler, 1))) {
+                    ores_native_actor_scheduler_configure_io(scope->scheduler, 1)) &&
+                (!(services & ORES_SOURCE_CONT_CRITICAL_GATE) ||
+                    ores_native_actor_scheduler_configure_critical(scope->scheduler))) {
             for (size_t lane = 0; lane < activation_count; ++lane)
                 scope->activations[lane].ref = ores_native_actor_scheduler_spawn(scope->scheduler, lane);
 
@@ -526,6 +579,10 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
             scope->activations[0].cooperations + scope->activations[1].cooperations);
         if (scope->sibling_started_during_cooperation)
             fputs("sibling_started_during_cooperation=1\n", stderr);
+        if (services & ORES_SOURCE_CONT_CRITICAL_GATE)
+            fprintf(stderr, "critical_fast=%u critical_wakes=%u\n",
+                scope->activations[0].critical_fast + scope->activations[1].critical_fast,
+                scope->activations[0].critical_wakes + scope->activations[1].critical_wakes);
         if (caller_driven)
             fprintf(stderr, "caller_carrier=%d spawned_carriers=%zu\n",
                 ran_on_caller, spawned_carriers);

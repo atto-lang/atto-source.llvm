@@ -1018,6 +1018,10 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
         llvm::FunctionType::get(i32, {ptr, i32, i32, i32, i64}, false));
     auto run = module.getOrInsertFunction("oreslang_source_continuation_run",
         llvm::FunctionType::get(i32, {i32, ptr, i32, i32, ptr}, false));
+    llvm::FunctionCallee leave_critical;
+    if (task.critical_gate)
+        leave_critical = module.getOrInsertFunction("oreslang_source_continuation_leave_critical",
+            llvm::FunctionType::get(i32, {ptr, i32}, false));
     auto* step = llvm::Function::Create(
         llvm::FunctionType::get(i32, {ptr, i32, i32, ptr, i64, ptr}, false),
         llvm::Function::InternalLinkage, "__oreslang_source_continuation_step", module);
@@ -1040,6 +1044,7 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
 
     std::uint32_t services = child ? ORES_SOURCE_CONT_CHANNELS : 0;
     if (task.async_iterator) services |= ORES_SOURCE_CONT_ITERATOR;
+    if (task.critical_gate) services |= ORES_SOURCE_CONT_CRITICAL_GATE;
     auto emit_activation = [&](const NativeContinuationProgram::Activation& activation,
                                llvm::BasicBlock* start) {
         b.SetInsertPoint(start);
@@ -1093,6 +1098,32 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
                 case Operation::IteratorNext: opcode = ORES_SOURCE_CONT_ITER_NEXT; break;
                 case Operation::IteratorClose: opcode = ORES_SOURCE_CONT_ITER_CLOSE; break;
                 case Operation::Yield: opcode = ORES_SOURCE_CONT_ITER_YIELD; break;
+                case Operation::CriticalEnter: {
+                    const auto state = b.getInt32(i + 1);
+                    auto* admission = b.CreateCall(arm, {scope, lane, state,
+                        b.getInt32(ORES_SOURCE_CONT_CRITICAL), b.getInt64(0)});
+                    auto* suspend = llvm::BasicBlock::Create(context, "critical.pending", step);
+                    b.CreateCondBr(b.CreateICmpEQ(admission, b.getInt32(ORES_SOURCE_CONT_ENTERED)),
+                        next, suspend);
+                    b.SetInsertPoint(suspend);
+                    b.CreateRet(admission);
+                    resume->addCase(state, next);
+                    continue;
+                }
+                case Operation::CriticalLeave:
+                case Operation::CriticalReturn: {
+                    auto* value = operation.value ? lower_scalar(*operation.value) : nullptr;
+                    auto* after_release = value
+                        ? llvm::BasicBlock::Create(context, "critical.return", step) : next;
+                    auto* released = b.CreateCall(leave_critical, {scope, lane});
+                    b.CreateCondBr(b.CreateICmpEQ(released, b.getInt32(1)), after_release, invalid);
+                    if (value) {
+                        b.SetInsertPoint(after_release);
+                        b.CreateStore(value, result);
+                        b.CreateRet(b.getInt32(ORES_SOURCE_CONT_DONE));
+                    }
+                    continue;
+                }
                 case Operation::Sleep:
                     services |= ORES_SOURCE_CONT_TIMERS;
                     opcode = ORES_SOURCE_CONT_SLEEP;

@@ -109,6 +109,44 @@ pub suspends fnc main(): int {
 }
 "#;
 
+const CRITICAL_FAST: &str = r#"pub suspends fnc main(): int {
+    val gate = SharedMutex.new(0);
+    let int result = 17;
+    critical gate {
+        result = result + 2;
+    }
+    critical gate {
+        if (result == 19) {
+            return result + 23;
+        } fi
+    }
+    return 0;
+}
+"#;
+
+const CRITICAL_CONTENDED: &str = r#"pub suspends fnc main(): int {
+    val gate = SharedMutex.new(0);
+    val Channel<int> data = Channel.new<int>(0);
+    val TaskFuture<int> child = task<int> {
+        let int first = 17;
+        critical gate {
+            first = first + 1;
+        }
+        writech data, first;
+        return 2;
+    };
+    await readable(0);
+    let int second = 19;
+    critical gate {
+        second = second + 3;
+    }
+    data >> val message;
+    val int received = message.unwrap().unwrap();
+    val int joined = await child;
+    return received + second + joined;
+}
+"#;
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -168,6 +206,66 @@ impl Harness {
             !output.status.success() && output.stdout.is_empty(),
             "{text}"
         );
+    }
+
+    fn compile_critical_control(&self, work: &Path, opt: &str) -> PathBuf {
+        let root = self.driver.parent().unwrap().parent().unwrap();
+        let cpp = root.join("src/main/cpp");
+        let runtime = cpp.join("oreslang/runtime");
+        let source = work.join("critical.atto");
+        let ir = work.join("critical.ll");
+        let guest = work.join("critical");
+        fs::write(&source, CRITICAL_CONTENDED).unwrap();
+        let lowered = Command::new(&self.compiler)
+            .args(["--target=host"])
+            .arg(source)
+            .output()
+            .unwrap();
+        assert!(lowered.status.success(), "{lowered:?}");
+        fs::write(&ir, lowered.stdout).unwrap();
+        assert!(Command::new(&self.auditor)
+            .arg(&ir)
+            .status()
+            .unwrap()
+            .success());
+        let level = format!("-O{opt}");
+        let mut objects = Vec::new();
+        for (file, name, rename) in [
+            (
+                runtime.join("NativeActorScheduler.c"),
+                "scheduler.o",
+                "-Dores_native_actor_scheduler_open_with_options=atto_test_real_scheduler_open",
+            ),
+            (
+                runtime.join("SourceContinuation.c"),
+                "continuation.o",
+                "-Doreslang_source_continuation_arm=atto_test_real_continuation_arm",
+            ),
+        ] {
+            let object = work.join(name);
+            assert!(Command::new(&self.clang)
+                .args([&level, "-c", "-std=c11", "-pthread", rename, "-I"])
+                .arg(&cpp)
+                .arg(file)
+                .arg("-o")
+                .arg(&object)
+                .status()
+                .unwrap()
+                .success());
+            objects.push(object);
+        }
+        assert!(Command::new(&self.clang)
+            .args([&level, "-pthread", "-I"])
+            .arg(cpp)
+            .args(objects)
+            .arg(root.join("tests/source_critical_control_driver.c"))
+            .arg(ir)
+            .arg("-o")
+            .arg(&guest)
+            .status()
+            .unwrap()
+            .success());
+        guest
     }
 }
 
@@ -249,6 +347,38 @@ fn socket_wait(guest: &Path, option: &str, iterator: bool) {
     assert_eq!(final_report, expected);
 }
 
+fn critical_socket_wait(guest: &Path) {
+    let (mut peer, inherited) = UnixStream::pair().unwrap();
+    let (diagnostics, report) = UnixStream::pair().unwrap();
+    diagnostics
+        .set_read_timeout(Some(Duration::from_secs(8)))
+        .unwrap();
+    let mut child = Command::new(guest)
+        .arg("--report-waits")
+        .stdin(Stdio::from(OwnedFd::from(inherited)))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(OwnedFd::from(report)))
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(diagnostics);
+    let mut first = String::new();
+    if reader.read_line(&mut first).is_err()
+        || first != "holder-entered\n"
+        || peer.write_all(b"x").is_err()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("compiled holder failed to enter before the socket fired: {first:?}");
+    }
+    let output = collect(child);
+    let mut diagnostics = String::new();
+    reader.read_to_string(&mut diagnostics).unwrap();
+    assert_eq!(output.status.code(), Some(42), "{output:?} {diagnostics}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(diagnostics,
+        "observer-ran-while-guard-held\ntimer_wakes=0 io_wakes=1 cooperations=0\ncritical_fast=1 critical_wakes=1\n");
+}
+
 fn main() {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let [compiler, clang, auditor, driver]: [PathBuf; 4] = args.try_into().unwrap();
@@ -260,6 +390,19 @@ fn main() {
     };
     let work = Scratch::new();
     for opt in ["0", "2"] {
+        let guest = harness.compile(&work.0, CRITICAL_FAST, opt);
+        let output = collect(
+            Command::new(guest)
+                .args(["--single-threaded", "--report-waits"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        assert_eq!(output.status.code(), Some(42), "{output:?}");
+        assert_eq!(output.stderr,
+            b"timer_wakes=0 io_wakes=0 cooperations=0\ncritical_fast=2 critical_wakes=0\ncaller_carrier=1 spawned_carriers=0\n");
+        critical_socket_wait(&harness.compile_critical_control(&work.0, opt));
         let guest = harness.compile(&work.0, COMBINED, opt);
         socket_wait(&guest, "--single-threaded", false);
         socket_wait(&guest, "--carriers=1", false);
@@ -390,5 +533,31 @@ fn main() {
         output.status.code(),
         Some(42),
         "implicit iterator close: {output:?}"
+    );
+    for invalid in [
+        "await sleep(0ns);",
+        "rt cooperate;",
+        "critical gate { }",
+        "while (true) { result = 1; }",
+        "result = &result;",
+    ] {
+        harness.reject(
+            &work.0,
+            &CRITICAL_FAST.replace("result = result + 2;", invalid),
+        );
+    }
+    let overflow =
+        CRITICAL_FAST.replace("result = result + 2;", "result = 9223372036854775807 + 1;");
+    let guest = harness.compile(&work.0, &overflow, "2");
+    let output = collect(
+        Command::new(guest)
+            .arg("--single-threaded")
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(125),
+        "checked guard failure: {output:?}"
     );
 }
