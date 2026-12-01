@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 compiler="$1"
-fixture=tests/fixtures/vrtl-dsp.atto
-test "$(git hash-object "$fixture")" = db4f9b451b28dfe5bfb3383febd05d37999dc0db
+fixture=tests/fixtures/vrtl-dsp-const-set.atto
+test "$(git hash-object "$fixture")" = 82383c52ee509a95df805c33d498d3dc2f4b6a7c
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 invalid=-9223372036854775807
@@ -25,6 +25,9 @@ run_guest() {
     echo "VRTL_LLVM_DSP name=$name opt=$opt result=42"
   done
 }
+cat "$fixture" > "$work/fixture.atto"
+printf '\npub fnc main(): int { return vrtl_dsp_fixture(); }\n' >> "$work/fixture.atto"
+run_guest fixture
 for n in 1 2 3 7 31 255 256 1023 32768 65535 65536; do
   name="count-$n"
   cat "$fixture" > "$work/$name.atto"
@@ -51,5 +54,5 @@ done
 printf 'return 42; }\n' >> "$work/$name.atto"
 run_guest "$name"
 test "$cases" = 158
-test "$executions" = 24
-echo "VRTL_LLVM_DSP cases=$cases optimizations=2 executions=$executions failures=0"
+test "$executions" = 26
+echo "VRTL_LLVM_DSP fixture_checks=12 cases=$cases optimizations=2 executions=$executions failures=0"
