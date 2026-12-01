@@ -75,6 +75,8 @@ typedef struct {
     uint32_t io_watch;
     uint32_t io_revents;
     OresNativeSuspensionReason reason;
+    uint64_t published_ns, claimed_ns;
+    unsigned published_clock_valid, claimed_clock_valid;
 } WakeCredit;
 /* Preallocated DATA receipt escrow; separate from WAKE and supervisor CONTROL.
  * The caller's logical guest turn may outlive its native DATA callback. */
@@ -543,6 +545,16 @@ static uint64_t monotonic_ns(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) abort();
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
+/* Observation only: a missing clock cannot change scheduler outcomes. */
+static unsigned observe_wake_clock(uint64_t* out) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0
+            || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L
+            || (uint64_t)ts.tv_sec > (UINT64_MAX - (uint64_t)ts.tv_nsec) / UINT64_C(1000000000))
+        return 0;
+    *out = (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+    return 1;
+}
 /* Busy-poll the work epoch for at most budget_ns without holding the lock.
  * Bounded by construction: a spinning carrier always parks afterwards. */
 static void spin_for_work(OresNativeActorScheduler* s, uint64_t epoch,
@@ -797,6 +809,7 @@ static void* carrier(void* raw) {
             if (!active_wake || !lane->wake_ready) abort();
             wake_ticket = active_wake->ticket;
             wake_outcome = active_wake->outcome;
+            active_wake->claimed_clock_valid = observe_wake_clock(&active_wake->claimed_ns);
             active_wake->state = WAKE_EXECUTING;
             --lane->wake_ready;
         } else if (kind == TURN_TASK) {
@@ -1639,6 +1652,8 @@ int ores_native_actor_scheduler_reserve_wake(
         w->io_watch = 0;
         w->io_revents = 0;
         w->reason = ORES_NATIVE_REASON_UNKNOWN_WAIT;
+        w->published_ns = w->claimed_ns = 0;
+        w->published_clock_valid = w->claimed_clock_valid = 0;
         ++s->reserved_wakes;
         ++lane->wake_live;
         *out = w->ticket;
@@ -1736,6 +1751,7 @@ static OresNativeWakePublishStatus publish_wake_locked(
     const int target_retired = !matching(s, ticket.target)
         || s->actors[ticket.target.actor_slot].retired;
     w->outcome = target_retired ? ORES_NATIVE_WAKE_CANCELLED : outcome;
+    w->published_clock_valid = observe_wake_clock(&w->published_ns);
     w->state = WAKE_READY;
     ++lane->wake_ready;
     if (new_lane) ++s->runnable_lanes;
@@ -2208,6 +2224,20 @@ OresNativeSuspensionReason ores_native_actor_scheduler_current_wake_reason(
     OresNativeSuspensionReason reason = w ? w->reason : ORES_NATIVE_REASON_NONE;
     unlock(s);
     return reason;
+}
+
+int ores_native_actor_scheduler_current_wake_timing(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket,
+        OresNativeWakeTiming* out) {
+    if (!s || !out || !ores_native_actor_scheduler_is_current_wake(s, ticket))
+        return 0;
+    lock(s);
+    WakeCredit* w = matching_wake_locked(s, ticket);
+    int ok = w && w->state == WAKE_EXECUTING && w->published_clock_valid
+        && w->claimed_clock_valid && w->claimed_ns >= w->published_ns;
+    if (ok) *out = (OresNativeWakeTiming){w->published_ns, w->claimed_ns};
+    unlock(s);
+    return ok;
 }
 
 uint32_t ores_native_actor_scheduler_current_wake_io_events(
