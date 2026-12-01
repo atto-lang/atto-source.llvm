@@ -558,6 +558,20 @@ fn main() {
         assert!(description.stderr.is_empty());
         assert_eq!(String::from_utf8(description.stdout).unwrap(),
             "{\"schema\":\"atto.scheduler.capabilities.v1\",\"profile\":\"llvm-scalar-continuation\",\"modes\":[0,2,3],\"threads\":{\"min\":1,\"max\":10},\"quantum\":{\"supported\":true,\"min\":128,\"max\":65536,\"default\":512},\"clock_modes\":[],\"caller_driven\":true}\n");
+        #[cfg(target_os = "linux")]
+        {
+            // /dev/full makes the required report fail without a signal.
+            // A valid guest returns 42; failed report admission returns 125.
+            let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+            let probe = collect(Command::new(&guest).arg("--describe-scheduler")
+                .stdout(Stdio::from(full)).stderr(Stdio::piped()).spawn().unwrap());
+            assert_eq!(probe.status.code(), Some(125));
+            let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+            let launch = collect(Command::new(&guest)
+                .args(["--single-threaded", "--report-scheduler"])
+                .stdout(Stdio::piped()).stderr(Stdio::from(full)).spawn().unwrap());
+            assert_eq!(launch.status.code(), Some(125));
+        }
         // Same AOT executable, only runtime settings change. There are 1099
         // committed root backedges before explicit cooperation at count 1100,
         // then 601 after it. The child has only three timer-delimited edges.
