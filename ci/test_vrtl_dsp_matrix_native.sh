@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+compiler="$1"
+fixture=tests/fixtures/vrtl-dsp.atto
+test "$(git hash-object "$fixture")" = db4f9b451b28dfe5bfb3383febd05d37999dc0db
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+invalid=-9223372036854775807
+cases=0
+executions=0
+run_guest() {
+  local name="$1" status
+  "$compiler" "$work/$name.atto" -o "$work/$name.ll" --emit-llvm
+  "$compiler" "$work/$name.atto" -o "$work/$name.repeat.ll" --emit-llvm
+  cmp "$work/$name.ll" "$work/$name.repeat.ll"
+  for opt in 0 2; do
+    clang -x ir "-O$opt" -fno-lto "$work/$name.ll" -o "$work/$name-O$opt"
+    readelf -h "$work/$name-O$opt" | grep -E 'Class:[[:space:]]*ELF64'
+    status=0
+    (ulimit -s 256; timeout 10s "$work/$name-O$opt") > "$work/stdout" 2> "$work/stderr" || status=$?
+    test "$status" = 42
+    test ! -s "$work/stdout"
+    test ! -s "$work/stderr"
+    executions=$((executions+1))
+    echo "VRTL_LLVM_DSP name=$name opt=$opt result=42"
+  done
+}
+for n in 1 2 3 7 31 255 256 1023 32768 65535 65536; do
+  name="count-$n"
+  cat "$fixture" > "$work/$name.atto"
+  printf '\npub fnc main(): int {\n' >> "$work/$name.atto"
+  lo=$((-32768*n)); hi=$((32767*n))
+  index=0
+  for s in "$lo" "$((lo+1))" "$((-n-1))" "$((-n))" -1 0 1 "$((n-1))" "$n" "$((n+1))" "$((hi-1))" "$hi" "$((lo-1))" "$((hi+1))"; do
+    want=$invalid
+    if ((s>=lo && s<=hi)); then want=$((s/n)); fi
+    index=$((index+1)); cases=$((cases+1))
+    printf 'if vrtl_dsp_average(%s,%s) neq %s then return %s; fi\n' "$s" "$n" "$want" "$index" >> "$work/$name.atto"
+  done
+  printf 'return 42; }\n' >> "$work/$name.atto"
+  run_guest "$name"
+done
+name=invalid-count
+cat "$fixture" > "$work/$name.atto"
+printf '\npub fnc main(): int {\n' >> "$work/$name.atto"
+index=0
+for n in -1 0 65537 9223372036854775807; do
+  index=$((index+1)); cases=$((cases+1))
+  printf 'if vrtl_dsp_average(0,%s) neq %s then return %s; fi\n' "$n" "$invalid" "$index" >> "$work/$name.atto"
+done
+printf 'return 42; }\n' >> "$work/$name.atto"
+run_guest "$name"
+test "$cases" = 158
+test "$executions" = 24
+echo "VRTL_LLVM_DSP cases=$cases optimizations=2 executions=$executions failures=0"
