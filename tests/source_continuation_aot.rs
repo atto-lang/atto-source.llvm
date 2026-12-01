@@ -543,6 +543,36 @@ fn main() {
             b"timer_wakes=2 io_wakes=0 cooperations=1\ncaller_carrier=1 spawned_carriers=0\n"
         );
         let guest = harness.compile(&work.0, COOPERATIVE_LOOP, opt);
+        // Same AOT executable, only runtime settings change. There are 1099
+        // committed root backedges before explicit cooperation at count 1100,
+        // then 601 after it. The child has only three timer-delimited edges.
+        for (quantum, expected) in [(128u32, 13u32), (512, 4), (65536, 1)] {
+            let flag = format!("--scheduler-quantum={quantum}");
+            let output = collect(Command::new(&guest)
+                .args(["--single-threaded", "--scheduler-threads=1", "--scheduler-mode=3",
+                    "--report-waits", flag.as_str()])
+                .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+            assert_eq!(output.status.code(), Some(42), "{quantum} {output:?}");
+            assert!(output.stdout.is_empty());
+            let report = String::from_utf8(output.stderr).unwrap();
+            assert!(report.contains(&format!(
+                "timer_wakes=3 io_wakes=0 cooperations={expected}\n")), "{report}");
+            assert!(report.contains("caller_carrier=1 spawned_carriers=0"), "{report}");
+        }
+        for flags in [
+            &["--scheduler-quantum=127"][..], &["--scheduler-quantum=65537"],
+            &["--scheduler-quantum=4294967296"], &["--scheduler-quantum="],
+            &["--scheduler-quantum=+512"], &["--scheduler-quantum=0512"],
+            &["--scheduler-quantum=512", "--scheduler-quantum=512"],
+            &["--scheduler-threads=1", "--carriers=1"],
+            &["--scheduler-threads=11"], &["--single-threaded", "--scheduler-threads=2"],
+        ] {
+            let output = collect(Command::new(&guest).args(flags)
+                .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+            assert_eq!(output.status.code(), Some(64), "{flags:?} {output:?}");
+            assert!(output.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("expected --single-threaded"));
+        }
         for mode in [
             "--single-threaded",
             "--carriers=1",
