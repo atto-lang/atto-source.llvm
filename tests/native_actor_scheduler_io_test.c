@@ -67,6 +67,16 @@ static void on_wake(void* raw, size_t actor, OresNativeWakeTicket t, OresNativeW
     CHECK(ores_native_actor_scheduler_is_current_wake(f->s, t));
     atomic_store(&f->io_events[id], ores_native_actor_scheduler_current_wake_io_events(f->s, t));
     atomic_store(&f->reason[id], ores_native_actor_scheduler_current_wake_reason(f->s, t));
+    OresNativeWakeTiming timing = {0};
+    CHECK(ores_native_actor_scheduler_current_wake_timing(f->s, t, &timing));
+    CHECK(timing.claimed_ns >= timing.published_ns);
+    CHECK(now_ns() >= timing.claimed_ns);
+    CHECK(!ores_native_actor_scheduler_current_wake_timing(f->s, t, NULL));
+    OresNativeWakeTicket stale = t;
+    stale.slot_generation ^= UINT64_C(1);
+    OresNativeWakeTiming sentinel = {123, 456};
+    CHECK(!ores_native_actor_scheduler_current_wake_timing(f->s, stale, &sentinel));
+    CHECK(sentinel.published_ns == 123 && sentinel.claimed_ns == 456);
     atomic_store(&f->outcome[id], (int)outcome);
     atomic_store(&f->fired_at[id], now_ns());
     CHECK(atomic_fetch_add(&f->wakes[id], 1) == 0); /* exactly once */
@@ -120,6 +130,9 @@ static void test_readiness_wakes_parked_keeper(void) {
     CHECK(atomic_load(&f->io_events[0]) & ORES_NATIVE_IO_READABLE);
     CHECK(atomic_load(&f->reason[0]) == ORES_NATIVE_REASON_IO_WAIT);
     CHECK(ores_native_actor_scheduler_current_wake_reason(f->s, t) == ORES_NATIVE_REASON_NONE);
+    OresNativeWakeTiming outside = {123, 456};
+    CHECK(!ores_native_actor_scheduler_current_wake_timing(f->s, t, &outside));
+    CHECK(outside.published_ns == 123 && outside.claimed_ns == 456);
     CHECK(atomic_load(&f->fired_at[0]) - wrote < 200 * MS);
     CHECK(ores_native_actor_scheduler_pending_io_watches(f->s) == 0);
     char c; CHECK(read(sv[0], &c, 1) == 1 && c == 'x');
