@@ -659,6 +659,14 @@ fn main() {
         assert_eq!(output.status.code(), Some(125), "{output:?}");
         assert!(String::from_utf8(output.stderr).unwrap().contains("join_fast=0 join_wakes=0\n"));
     }
+    let early_channel_exit = CRITICAL_CONTENDED
+        .replace("    await readable(0);\n", "")
+        .replace("second = second + 3;", "return 42;");
+    let guest = harness.compile(&work.0, &early_channel_exit, "2");
+    for mode in ["--single-threaded", "--scheduler=round-robin"] {
+        let output = collect(Command::new(&guest).arg(mode).spawn().unwrap());
+        assert_eq!(output.status.code(), Some(42), "{output:?}");
+    }
     let overflow =
         CRITICAL_FAST.replace("result = result + 2;", "result = 9223372036854775807 + 1;");
     let guest = harness.compile(&work.0, &overflow, "2");

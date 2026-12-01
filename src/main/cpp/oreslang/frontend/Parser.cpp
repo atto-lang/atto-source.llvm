@@ -1298,9 +1298,9 @@ public:
             }
         }
         const bool has_channel = token_.text == "val" && peek_next().text == "Channel";
-        continuation_has_child_ = has_channel ||
+        const bool has_child = has_channel ||
             (token_.text == "val" && peek_next().text == "TaskFuture");
-        if (!continuation_has_child_) {
+        if (!has_child) {
             ContinuationLocals scalars;
             std::unordered_set<std::string> seen{continuation_gate_};
             parse_continuation_statements(task.root, true, scalars, seen);
@@ -1329,8 +1329,10 @@ public:
         if (child == channel || child == continuation_gate_)
             fail("native task cannot shadow its channel or gate");
         require("="); require("task"); int_parameter(); require("{");
-        if (!has_channel)
+        if (!has_channel) {
+            continuation_join_required_ = true;
             return parse_structured_scalar_child(std::move(task), child);
+        }
         auto probe = lexer_;
         for (auto token = token_; token.kind != Kind::End;) {
             const auto next = probe.next();
@@ -1395,7 +1397,6 @@ public:
         if (identifier() != child) fail("native channel task requires awaiting its own child");
         require(";");
         append_continuation_step(task.root, {Operation::Join, std::move(joined), {}});
-        continuation_join_seen_ = true;
         parse_continuation_statements(task.root, true, scalars, seen);
         require("return"); task.root.result = continuation_scalar(scalars); require(";");
         return finish_continuation_program(std::move(task));
@@ -1717,7 +1718,7 @@ public:
             }
             if (guarded && accept("return")) {
                 if (!root) fail("native continuation child must preserve its terminal return");
-                if (continuation_has_child_ && !continuation_join_seen_)
+                if (continuation_join_required_ && !continuation_join_seen_)
                     fail("native structured scope cannot return from a guard before joining its child");
                 auto value = continuation_scalar(locals);
                 require(";");
@@ -11935,7 +11936,7 @@ private:
     // Inside a native actor on_message body: `self.field` names the actor field.
     bool actor_handler_active_ = false;
     bool native_iterator_projection_ = false;
-    bool continuation_has_child_ = false;
+    bool continuation_join_required_ = false;
     bool continuation_join_seen_ = false;
     std::string continuation_gate_;
     std::string extension_receiver_alias_;

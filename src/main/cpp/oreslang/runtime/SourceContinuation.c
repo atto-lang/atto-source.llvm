@@ -348,7 +348,9 @@ static void step(Scope* scope, uint32_t lane, int64_t input, int64_t input_done)
                     return;
                 }
             if (lane == ORES_SOURCE_CONT_ROOT) {
-                if ((scope->services & ORES_SOURCE_CONT_SCALAR_JOIN) && a->join_fast + a->join_wakes != 1)
+                if ((scope->services & ORES_SOURCE_CONT_SCALAR_JOIN)
+                    && !(scope->services & ORES_SOURCE_CONT_CHANNELS)
+                    && a->join_fast + a->join_wakes != 1)
                     break;
                 if ((scope->services & ORES_SOURCE_CONT_ITERATOR) && !scope->iterator_done) {
                     scope->return_after_close = result;
