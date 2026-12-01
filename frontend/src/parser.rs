@@ -2191,6 +2191,22 @@ impl Parser {
 
     /// A value-producing return-position match reuses the existing checked
     /// exhaustive Match lowering rather than creating a second evaluator.
+    // Restricted lexical result proof for return-position lowering.
+    // Reject unsupported CFG shapes rather than allowing a missing arm result
+    // to become ordinary callable fallthrough. Ordinary procedural match
+    // is unaffected. Typed checking still validates the result itself.
+    fn return_match_arm_has_result(body: &[Stmt]) -> bool {
+        match body.last() {
+            Some(Stmt::Return(Some(_), _)) => true,
+            Some(Stmt::Block(inner)) => Self::return_match_arm_has_result(inner),
+            Some(Stmt::If { arms, otherwise: Some(other), .. }) =>
+                !arms.is_empty()
+                    && arms.iter().all(|(_, branch)| Self::return_match_arm_has_result(branch))
+                    && Self::return_match_arm_has_result(other),
+            _ => false,
+        }
+    }
+
     fn parse_return_match(&mut self, pos: Pos) -> R<Stmt> {
         self.expect_word("match")?;
         let subject = self.parse_expr()?;
@@ -2219,7 +2235,12 @@ impl Parser {
             self.expect(Tok::Arrow, "'->' in a return match arm")?;
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
-                self.parse_block()?
+                let body = self.parse_block()?;
+                if !Self::return_match_arm_has_result(&body) {
+                    return Err(Diagnostic::new(apos, "E_RETURN",
+                        "braced return match arm must produce a value on every normal path"));
+                }
+                body
             } else {
                 let value = self.parse_expr()?;
                 vec![Stmt::Return(Some(value), apos)]
