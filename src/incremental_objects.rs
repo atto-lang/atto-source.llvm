@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, fs, io::Read, path::{Path,PathBuf},
 
 #[path = "incremental_object_store.rs"]
 mod persistent;
-pub use persistent::build_persistent;
+pub use persistent::{build_persistent,build_persistent_checked};
 
 const MAX_RETAINED: usize=16*1024*1024;
 const MAX_OBJECT: usize=2*1024*1024;
@@ -69,6 +69,13 @@ impl NativeObjectSession {
         Ok(Self{clang,version,previous:BTreeMap::new()})
     }
     pub fn build(&mut self,source:&str,cold:bool)->Result<NativeBuild,String>{
+        self.build_checked(source,cold,|_|Ok(()))
+    }
+    /// Trusted host validation after actual linking, before replacing or
+    /// evicting the previous object generation. Called even on warm hits.
+    /// A returned error preserves the prior generation; no guest authority.
+    pub fn build_checked(&mut self,source:&str,cold:bool,
+        validate:impl FnOnce(&NativeBuild)->Result<(),String>)->Result<NativeBuild,String>{
         let mut partitions=Vec::new();
         compile_ir_impl(source,LibraryProfile::FreestandingCore,None,Some(&mut partitions))?;
         if partitions.is_empty()||partitions.len()>129{
@@ -106,9 +113,12 @@ impl NativeObjectSession {
             .args(&paths).arg("-o").arg(&binary).status().map_err(|e|e.to_string())?;
         if !status.success(){return Err("E_INCREMENTAL_OBJECT: native link failed".into());}
         let executable=read_bounded(&binary,MAX_BINARY)?;
-        // Publication only after actual successful link and bounded read.
+        let candidate=NativeBuild{executable,compiled,reused,retained};
+        validate(&candidate)?;
+        // Publication only after actual successful link, bounded read and
+        // trusted validation (including on non-retained candidates).
         self.previous=next;
-        Ok(NativeBuild{executable,compiled,reused,retained})
+        Ok(candidate)
     }
 }
 
