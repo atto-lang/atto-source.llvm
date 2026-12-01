@@ -14,6 +14,9 @@ run_guest() {
   test ! -s "$work/stderr"
   echo "VRTL_LLVM_DSP_V2 name=$name result=42"
 }
+cat tests/fixtures/vrtl-dsp-canonical.atto > "$work/canonical.atto"
+printf '\npub fnc main(): int { return vrtl_dsp_fixture(); }\n' >> "$work/canonical.atto"
+run_guest canonical
 cat tests/fixtures/vrtl-dsp-v2.atto > "$work/fixture.atto"
 printf '\npub fnc main(): int { return vrtl_dsp_fixture(); }\n' >> "$work/fixture.atto"
 run_guest fixture
@@ -34,3 +37,21 @@ printf 'return 42; }\n' >> "$work/matrix.atto"
 test "$count" = 104
 run_guest matrix
 echo "VRTL_LLVM_DSP_V2 independent_cases=$count"
+
+cat tests/fixtures/vrtl-dsp-canonical.atto > "$work/canonical-matrix.atto"
+printf '\npub fnc main(): int {\n' >> "$work/canonical-matrix.atto"
+count=0
+for c in 1 2 3 7 127 32768 65535 65536; do
+ for q in -32768 -1 0 1 32767; do
+  for d in -1 0 1; do
+   m=$((q*c+d))
+   if ((m < -32768*c || m > 32767*c)); then continue; fi
+   printf 'if vrtl_dsp_average(%s,%s) neq %s then return 1; fi\n' "$m" "$c" "$((m/c))" >> "$work/canonical-matrix.atto"
+   count=$((count+1))
+  done
+ done
+done
+printf 'return 42; }\n' >> "$work/canonical-matrix.atto"
+test "$count" = 104
+run_guest canonical-matrix
+echo "VRTL_LLVM_DSP_CANONICAL independent_cases=$count"
