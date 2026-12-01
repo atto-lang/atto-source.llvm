@@ -151,6 +151,38 @@ mod tests {
         Command::new(path).status().unwrap().code().unwrap()
     }
     #[test]
+    fn checked_publication_rejects_linked_candidate_and_validates_hits(){
+        let mut session=NativeObjectSession::new(&clang()).unwrap();
+        let a=session.build(A,false).unwrap();
+        let mut called=false;
+        let rejected=session.build_checked(B,false,|candidate|{
+            called=true;
+            assert_eq!((candidate.compiled,candidate.reused),(1,3));
+            assert_eq!(run(&candidate.executable),43);
+            Err("host validation rejected candidate".into())
+        });
+        assert!(called);
+        assert_eq!(rejected.unwrap_err(),"host validation rejected candidate");
+        let recovered=session.build(A,false).unwrap();
+        assert_eq!((recovered.compiled,recovered.reused),(0,4));
+        assert_eq!(run(&recovered.executable),42);
+        let b=session.build_checked(B,false,|candidate|{
+            assert_eq!(run(&candidate.executable),43);
+            Ok(())
+        }).unwrap();
+        assert_eq!((b.compiled,b.reused),(1,3));
+        let hit=session.build_checked(B,false,|candidate|{
+            assert_eq!((candidate.compiled,candidate.reused),(0,4));
+            assert_eq!(run(&candidate.executable),43);
+            Err("reject warm hit".into())
+        });
+        assert_eq!(hit.unwrap_err(),"reject warm hit");
+        assert_eq!(session.build(B,false).unwrap().reused,4);
+        assert_eq!(run(&a.executable),42);
+        println!("LLVM_CHECKED_MEMORY|rejected_edit=preserved|warm_hit=validated|guest=42/43");
+    }
+
+    #[test]
     fn incremental_native_objects_execute_and_relink(){
         let mut session=NativeObjectSession::new(&clang()).unwrap();
         let a=session.build(A,false).unwrap();
