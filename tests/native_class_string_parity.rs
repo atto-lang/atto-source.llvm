@@ -285,6 +285,7 @@ fn main() {
         ("sum-result-schema-matrix", r#"pub routine main():int{val Result<int,int> ii=Ok(0);val Result<int,bool> ib=Err(false);val Result<bool,int> bi=Ok(false);val Result<String,bool> sb=Ok("");val Result<String,String> ss=Err("");return ii.is_ok()&&ii.unwrap()==0&&ib.is_err()&&bi.is_ok()&&!bi.unwrap()&&sb.is_ok()&&sb.unwrap()==""&&ss.is_err()?0:1;}"#, ""),
         ("imported-canonical-sum-identity", r#"import module sums from './sums.ores';pub routine main():int{val Option<String> item=sums.choose(true);val Result<bool,String> result=sums.checked(false);return item.unwrap()=="module"&&result.is_err()?0:1;}"#, ""),
         ("actual-routing-option-capture", include_str!("fixtures/native-class-string/routing-option-capture.ores"), ""),
+        ("console-unwrapped-option-scalar", r#"pub routine main():int{val Option<int> item=Some(42);stdio.print(item.unwrap());return 0;}"#, "42"),
         ("sum-zero-false-empty-distinguish-absence", r#"pub routine main():int{val Option<int> zero=Some(0);val Option<bool> no=Some(false);val Option<String> empty=Some("");val Option<int> absent=None;val Result<bool,bool> ok=Ok(false);val Result<bool,bool> err=Err(false);return zero.is_some()&&zero.unwrap()==0&&no.is_some()&&!no.unwrap()&&empty.is_some()&&empty.unwrap()==""&&absent.is_none()&&ok.is_ok()&&!ok.unwrap()&&err.is_err()?0:1;}"#, ""),
         ("sum-typed-parameters-and-returns", r#"fnc relay(Option<int> item):Option<int>{return item;}fnc observe(borrow Option<int> item):int{return item.unwrap_or(7);}fnc result(bool ok):Result<String,int>{return ok?Ok("yes"):Err(0);}pub routine main():int{val Option<int> item=Some(42);val Option<int> copy=relay(item);val Result<String,int> good=result(true);val Result<String,int> bad=result(false);return observe(rt borrow copy)==42&&item.unwrap()==42&&good.unwrap()=="yes"&&bad.unwrap_or("no")=="no"?0:1;}"#, ""),
         ("sum-fallback-is-eager", r#"fnc fallback():int{stdio.print("fallback;");return 17;}pub routine main():int{val Option<int> yes=Some(42);val Option<int> no=None;val Result<int,String> good=Ok(29);val Result<int,String> bad=Err("missing");return yes.unwrap_or(fallback())==42&&no.unwrap_or(fallback())==17&&good.unwrap_or(fallback())==29&&bad.unwrap_or(fallback())==17?0:1;}"#, "fallback;fallback;fallback;fallback;"),
@@ -1147,6 +1148,11 @@ fn main() {
         ),
         (
             "wrong-console-type",
+            "pub routine main():int{val Option<int> item=Some(42);stdio.print(item);return 0;}".to_owned(),
+            foo.to_owned(),
+        ),
+        (
+            "console-tagged-call-admission",
             "fnc choose(bool first):Option<int>{if first;then return Some(42);fi return None;}pub fnc main():int{stdio.print(choose(true));return 0;}".to_owned(),
             foo.to_owned(),
         ),
@@ -1247,6 +1253,7 @@ fn main() {
             "record-return-not-os-status" => Some("OS entrypoint requires"),
             "record-return-unknown-type" => Some("unknown record class"),
             "wrong-console-type" => Some("stdio requires string, int or bool"),
+            "console-tagged-call-admission" => Some("native local Option/Result initializer cannot implicitly wrap or erase tagged value"),
             "console-array-ownership-escape" => Some("native Array<int> is non-Copy and cannot escape"),
             _ => None,
         };
