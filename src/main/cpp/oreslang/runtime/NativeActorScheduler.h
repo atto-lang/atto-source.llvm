@@ -429,6 +429,16 @@ int ores_native_actor_scheduler_cancel_wake_io(
  * Unclassified explicit publications retain UNKNOWN_WAIT. */
 OresNativeSuspensionReason ores_native_actor_scheduler_current_wake_reason(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
+/* Observed scheduler wake publication -> dispatch claim, NOT guest resume
+ * or park duration. Returns 0 on missing/regressing clock or invalid authority;
+ * leaves output unchanged on failure. No change to public wake ticket layout. */
+typedef struct {
+    uint64_t published_ns;
+    uint64_t claimed_ns;
+} OresNativeWakeTiming;
+int ores_native_actor_scheduler_current_wake_timing(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket,
+    OresNativeWakeTiming* out);
 uint32_t ores_native_actor_scheduler_current_wake_io_events(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 size_t ores_native_actor_scheduler_pending_io_watches(OresNativeActorScheduler* scheduler);
