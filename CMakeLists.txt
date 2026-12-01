@@ -8398,6 +8398,21 @@ if(BUILD_TESTING AND ORE_CLANG)
                 "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${ORE_NO_GC_IR_AUDIT}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compile-aot.sh")
         set_tests_properties(native_source_channel_task_aot PROPERTIES TIMEOUT 120)
+        set(ORE_CONTINUATION_AOT_TEST "${CMAKE_CURRENT_BINARY_DIR}/oreslang-source-continuation-aot-test")
+        add_custom_command(
+            OUTPUT "${ORE_CONTINUATION_AOT_TEST}"
+            COMMAND "${ORE_NO_GC_RUSTC}" --edition=2021 -D warnings
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_continuation_aot.rs"
+                -o "${ORE_CONTINUATION_AOT_TEST}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_continuation_aot.rs"
+            VERBATIM)
+        add_custom_target(oreslang-source-continuation-aot-test-build ALL
+            DEPENDS "${ORE_CONTINUATION_AOT_TEST}" oreslang-no-gc-ir-audit-build oreslang-llvmc)
+        add_test(NAME native_source_continuation_aot
+            COMMAND "${ORE_CONTINUATION_AOT_TEST}"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${ORE_NO_GC_IR_AUDIT}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compile-aot.sh")
+        set_tests_properties(native_source_continuation_aot PROPERTIES TIMEOUT 120)
     else()
         add_test(NAME native_no_gc_ir_audit_unit COMMAND "${CMAKE_COMMAND}" -E false)
     endif()

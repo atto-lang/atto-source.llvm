@@ -2,7 +2,7 @@
 #include "llvm/Support/SHA256.h"
 #include "oreslang/frontend/CallableSelector.hpp"
 #include "oreslang/frontend/ChannelGuestGate.hpp"
-#include "oreslang/runtime/SourceChannelTask.h"
+#include "oreslang/runtime/SourceContinuation.h"
 #include "oreslang/frontend/Parser.hpp"
 #include "oreslang/frontend/NamedRecursiveScalarSource.hpp"
 #include "oreslang/frontend/SourceInput.hpp"
@@ -298,7 +298,7 @@ public:
         const char ch = source_[at_];
         if (channel_lexing_ == ChannelLexing::ClosedTask &&
                 (ch == '"' || ch == '\'' || static_cast<unsigned char>(ch) == 0x60))
-            throw std::runtime_error("native scalar channel task forbids quoted or template tokens");
+            throw std::runtime_error("native scalar continuation forbids quoted or template tokens");
         // Exact non-letter UTF-8 aliases share the existing suspension
         // effect and native admission gates. Never rewrite source trivia.
         if (source_.substr(at_, 3) == "\xE2\xA7\x96" ||
@@ -1172,10 +1172,10 @@ public:
                     bool verified_namespace_metadata_only = false,
                     std::size_t unsafe_base_offset = 0,
                     bool experimental_pointer_int_aot = false, int language_version = 0,
-                    bool relative_import_unit = false, bool native_channel_task = false)
+                    bool relative_import_unit = false, bool native_continuation = false)
         : source_(source),
           lexer_(source, unsafe_base_offset, experimental_pointer_int_aot,
-                 native_channel_task ? ChannelLexing::ClosedTask : ChannelLexing::Reject),
+                 native_continuation ? ChannelLexing::ClosedTask : ChannelLexing::Reject),
           token_(lexer_.next()),
           unsafe_base_offset_(unsafe_base_offset),
           experimental_owned_int_(experimental_owned_int),
@@ -1269,10 +1269,10 @@ public:
         return plan;
     }
 
-    Program parse_native_channel_task() {
-        if (source_.size() > 16384) fail("native channel task source budget exceeded");
-        using Operation = NativeChannelTask::Operation;
-        NativeChannelTask task;
+    Program parse_native_continuation() {
+        if (source_.size() > 16384) fail("native continuation source budget exceeded");
+        using Operation = NativeContinuationProgram::Operation;
+        NativeContinuationProgram task;
         auto int_parameter = [&] { require("<"); require("int"); require(">"); };
         auto typed_immutable_binding = [&] {
             require("val");
@@ -1293,6 +1293,11 @@ public:
         require("("); require(")"); require(":"); require("int");
         if (accept("using")) { require("io"); require(","); require("suspend"); }
         require("{");
+        if (token_.text != "val") {
+            while (parse_continuation_step(task.root, true)) {}
+            require("return"); task.root.result = continuation_scalar({}); require(";");
+            return finish_continuation_program(std::move(task));
+        }
         require("val"); require("Channel"); int_parameter();
         const auto channel = identifier();
         require("="); require("Channel"); require("."); require("new"); int_parameter();
@@ -1300,7 +1305,7 @@ public:
         if (token_.kind != Kind::Integer) fail("native channel capacity requires an integer literal");
         const auto capacity = primary();
         if (capacity->kind != Expression::Kind::Integer || capacity->integer < 0 ||
-                capacity->integer > ORES_CHANNEL_TASK_MAX_CAPACITY)
+                capacity->integer > ORES_SOURCE_CONT_MAX_CAPACITY)
             fail("native channel capacity must be an integer literal from 0 through 64");
         task.capacity = static_cast<std::uint32_t>(capacity->integer);
         require(")"); require(";");
@@ -1309,21 +1314,27 @@ public:
         const auto child = identifier();
         if (child == channel) fail("native task cannot shadow its channel");
         require("="); require("task"); int_parameter(); require("{");
+        std::size_t writes = 0;
         while (token_.text != "return") {
-            if (task.child.steps.size() == ORES_CHANNEL_TASK_FRAME_SLOTS - 1)
+            if (parse_continuation_step(task.child, false)) continue;
+            if (task.child.steps.size() >= ORES_SOURCE_CONT_FRAME_SLOTS)
                 fail("native channel task exceeds bounded frame");
             if (accept("writech")) { same_channel(channel); require(","); }
             else { same_channel(channel); direction("<"); }
-            task.child.steps.push_back({Operation::Write, {}, channel_scalar({})});
+            task.child.steps.push_back({Operation::Write, {}, continuation_scalar({})});
+            ++writes;
             require(";");
         }
-        if (task.child.steps.empty()) fail("native channel task requires at least one write");
-        require("return"); task.child.result = channel_scalar({});
+        if (writes == 0) fail("native channel task requires at least one write");
+        require("return"); task.child.result = continuation_scalar({});
         require(";"); require("}"); require(";");
 
         std::unordered_set<std::string> seen{channel, child};
         std::unordered_set<std::string> scalars;
-        for (std::size_t i = 0; i < task.child.steps.size(); ++i) {
+        for (std::size_t i = 0; i < writes; ++i) {
+            while (parse_continuation_step(task.root, true)) {}
+            if (task.root.steps.size() >= ORES_SOURCE_CONT_FRAME_SLOTS)
+                fail("native continuation frame exceeds its step limit");
             std::string outcome;
             if (accept("val")) {
                 outcome = identifier();
@@ -1352,6 +1363,9 @@ public:
             scalars.insert(received);
             task.root.steps.push_back({Operation::Read, std::move(received), {}});
         }
+        while (parse_continuation_step(task.root, true)) {}
+        if (task.root.steps.size() >= ORES_SOURCE_CONT_FRAME_SLOTS)
+            fail("native continuation frame exceeds its step limit");
         auto joined = typed_immutable_binding();
         if (!seen.insert(joined).second) fail("duplicate native channel task binding");
         scalars.insert(joined);
@@ -1359,16 +1373,90 @@ public:
         if (identifier() != child) fail("native channel task requires awaiting its own child");
         require(";");
         task.root.steps.push_back({Operation::Join, std::move(joined), {}});
-        require("return"); task.root.result = channel_scalar(scalars); require(";");
+        while (parse_continuation_step(task.root, true)) {}
+        require("return"); task.root.result = continuation_scalar(scalars); require(";");
+        return finish_continuation_program(std::move(task));
+    }
+
+    Program finish_continuation_program(NativeContinuationProgram task) {
         require("}");
-        if (token_.kind != Kind::End) fail("native channel task requires standalone main");
+        if (token_.kind != Kind::End) fail("native continuation requires standalone main");
 
         Program program;
-        program.native_channel_task = std::move(task);
+        program.native_continuation = std::move(task);
         return program;
     }
 
-    std::unique_ptr<Expression> channel_scalar(const std::unordered_set<std::string>& locals) {
+    std::uint64_t duration_literal_ns() {
+        if (token_.kind != Kind::Integer)
+            fail("E_DURATION_TYPE: sleep requires an unsigned duration literal");
+        const auto number = token_;
+        advance();
+        if (token_.kind != Kind::Identifier ||
+                token_.offset != number.offset + number.text.size())
+            fail("E_DURATION_LITERAL: duration suffix must be contiguous");
+        static const std::unordered_map<std::string_view, std::uint64_t> units{
+            {"ns", 1}, {"us", 1000}, {"ms", 1000000}, {"s", 1000000000},
+            {"min", 60000000000ull}, {"h", 3600000000000ull}
+        };
+        const auto unit = units.find(token_.text);
+        if (unit == units.end()) fail("E_DURATION_LITERAL: unknown duration unit");
+        std::string digits;
+        bool previous_digit = false;
+        for (const auto ch : number.text) {
+            if (ch == '_') {
+                if (!previous_digit) fail("E_DURATION_LITERAL: invalid digit separator");
+                previous_digit = false;
+            } else {
+                digits.push_back(ch);
+                previous_digit = true;
+            }
+        }
+        if (!previous_digit) fail("E_DURATION_LITERAL: invalid digit separator");
+        std::uint64_t value = 0;
+        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+        if (parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size() ||
+                value > std::numeric_limits<std::uint64_t>::max() / unit->second)
+            fail("E_DURATION_RANGE: duration nanoseconds exceed uint64");
+        advance();
+        return value * unit->second;
+    }
+
+    bool parse_continuation_step(NativeContinuationProgram::Activation& activation, bool root) {
+        using Operation = NativeContinuationProgram::Operation;
+        const auto next = peek_next().text;
+        const bool awaits = token_.text == "await" &&
+            (next == "sleep" || next == "std" || next == "readable");
+        const bool cooperate = token_.text == "rt" && next == "cooperate";
+        if (!awaits && !cooperate && token_.text != "sleep_blocking") return false;
+        if (activation.steps.size() >= ORES_SOURCE_CONT_FRAME_SLOTS)
+            fail("native continuation frame exceeds its step limit");
+        if (cooperate) {
+            require("rt"); require("cooperate"); require(";");
+            activation.steps.push_back({Operation::Cooperate, {}, {}});
+            return true;
+        }
+        if (awaits) require("await");
+        if (accept("readable")) {
+            if (!root) fail("native readable requires trusted root stdin");
+            require("("); require("0"); require(")"); require(";");
+            activation.steps.push_back({Operation::Readable, {}, {}});
+            return true;
+        }
+        if (awaits) {
+            if (accept("std")) { require("."); require("time"); require("."); }
+            require("sleep");
+        } else {
+            require("sleep_blocking");
+        }
+        require("(");
+        const auto delay = duration_literal_ns();
+        require(")"); require(";");
+        activation.steps.push_back({Operation::Sleep, {}, {}, delay});
+        return true;
+    }
+
+    std::unique_ptr<Expression> continuation_scalar(const std::unordered_set<std::string>& locals) {
         auto value = expression();
         auto is_scalar = [&](auto&& self, const Expression& node, unsigned depth) -> bool {
             if (depth == 64) return false;
@@ -1383,7 +1471,7 @@ public:
                 default: return false;
             }
         };
-        if (!is_scalar(is_scalar, *value, 0)) fail("native channel task requires an owned integer expression");
+        if (!is_scalar(is_scalar, *value, 0)) fail("native continuation requires an owned integer expression");
         return value;
     }
 
@@ -11621,7 +11709,7 @@ void reject_unlowered_mutex_constructor(std::string_view source,
 
 // The general lexer continues rejecting Channel<int>. Only the exact
 // standalone root header can reach the closed task-scope parser.
-bool native_channel_task_ahead(std::string_view source) {
+bool native_continuation_ahead(std::string_view source) {
     Lexer scan(source, 0, false, ChannelLexing::Probe);
     auto matches = [](Token token, std::string_view word) {
         return (token.kind == Kind::Identifier || token.kind == Kind::Symbol) && token.text == word;
@@ -11635,7 +11723,15 @@ bool native_channel_task_ahead(std::string_view source) {
         token = scan.next();
     }
     if (!matches(token, "{")) return false;
-    for (auto word : {"val", "Channel", "<", "int", ">"})
+    token = scan.next();
+    if (matches(token, "sleep_blocking")) return true;
+    if (matches(token, "rt")) return matches(scan.next(), "cooperate");
+    if (matches(token, "await")) {
+        const auto target = scan.next();
+        return matches(target, "sleep") || matches(target, "std") || matches(target, "readable");
+    }
+    if (!matches(token, "val")) return false;
+    for (auto word : {"Channel", "<", "int", ">"})
         if (!matches(scan.next(), word)) return false;
     return true;
 }
@@ -11690,9 +11786,9 @@ Program parse_unresolved_program(std::string_view source, bool experimental_owne
                       int language_version, bool relative_import_unit) {
     if (!relative_import_unit && !experimental_pointer_int_aot &&
             !experimental_owned_int && !experimental_rt_scalar_loop &&
-            native_channel_task_ahead(source)) {
+            native_continuation_ahead(source)) {
         return Parser(source, false, false, false, 0, false, language_version,
-                      false, true).parse_native_channel_task();
+                      false, true).parse_native_continuation();
     }
     reject_unlowered_mutex_constructor(source, experimental_pointer_int_aot);
     reject_unlowered_ensemble_publication(source, experimental_pointer_int_aot);
@@ -11709,9 +11805,9 @@ Program parse_unresolved_program(std::string_view source, bool experimental_owne
 }
 
 void resolve_and_validate_program(Program& program) {
-    // parse_native_channel_task verifies scalar ownership, endpoint identity,
+    // parse_native_continuation verifies scalar ownership, endpoint identity,
     // single observation and matched sends/receives before admitting the plan.
-    if (program.native_channel_task) return;
+    if (program.native_continuation) return;
     if (program.pointer_int_plan) {
         if (!program.functions.empty() || !program.actors.empty() ||
                 !program.classes.empty() || !program.imports.empty() ||

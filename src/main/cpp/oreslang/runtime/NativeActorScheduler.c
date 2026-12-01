@@ -1952,11 +1952,13 @@ static int arm_channel(OresNativeActorScheduler* s, uint32_t id,
         && !s->actors[ticket.producer.actor_slot].retired;
     if (ok) {
         w->state = WAKE_TRANSFERRED;
+        w->reason = ORES_NATIVE_REASON_CHANNEL_WAIT;
         w->channel_value = value;
         ok = write ? channel_write_locked(s, &s->channels[id], w)
                    : channel_read_locked(s, &s->channels[id], w);
         if (!ok) {
             w->state = WAKE_RESERVED;
+            w->reason = ORES_NATIVE_REASON_UNKNOWN_WAIT;
             w->channel_value = 0;
         }
     }
@@ -2095,7 +2097,7 @@ static int arm_timer_at_locked(OresNativeActorScheduler* s,
         + ticket.slot;
     w->timer = ores_timer_wheel_arm(s->timer_wheel, deadline, payload);
     if (!w->timer) return 0;
-    if (w->reason != ORES_NATIVE_REASON_IO_WAIT)
+    if (w->reason == ORES_NATIVE_REASON_UNKNOWN_WAIT)
         w->reason = ORES_NATIVE_REASON_TIMER_WAIT;
     if (deadline < s->timer_next) s->timer_next = deadline;
     atomic_fetch_add_explicit(&s->work_epoch, 1, memory_order_release);
@@ -2120,9 +2122,10 @@ int ores_native_actor_scheduler_arm_wake_timer(
     int ok = 0;
     if (w) {
         const uint64_t now = timer_now_locked(s);
-        const uint64_t deadline = delay_ns > UINT64_MAX - 1 - now
-            ? UINT64_MAX - 1 : now + delay_ns;
-        ok = arm_timer_at_locked(s, ticket, w, deadline);
+        /* UINT64_MAX is the no-deadline sentinel. Reject an unrepresentable
+         * relative expiry while the caller still owns the transferred ticket. */
+        if (now < UINT64_MAX && delay_ns < UINT64_MAX - now)
+            ok = arm_timer_at_locked(s, ticket, w, now + delay_ns);
     }
     unlock(s);
     return ok;

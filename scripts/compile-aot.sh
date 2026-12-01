@@ -161,9 +161,9 @@ if grep -Eq 'declare .*@oreslang_source_task_(start_i64|await_i64|runtime_shutdo
     runtime_sources+=("$scheduler_source")
   fi
 fi
-if grep -Eq 'declare .*@oreslang_channel_task_run\(' "$work/program.ll"; then
+if grep -Eq 'declare .*@oreslang_source_continuation_run\(' "$work/program.ll"; then
   rt="$root/src/main/cpp/oreslang/runtime"
-  runtime_sources+=("$rt/SourceChannelTask.c" "$rt/NativeActorScheduler.c")
+  runtime_sources+=("$rt/SourceContinuation.c" "$rt/NativeActorScheduler.c")
 fi
 # Full guest AOT + zero-tracing-GC requires a closed *linked* runtime graph,
 # not merely an LLVM IR screen. Preserve the existing string, record, array,

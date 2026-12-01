@@ -1,0 +1,35 @@
+#ifndef ORESLANG_SOURCE_CONTINUATION_H
+#define ORESLANG_SOURCE_CONTINUATION_H
+
+#include <stdint.h>
+
+enum {
+    ORES_SOURCE_CONT_ROOT = 0, ORES_SOURCE_CONT_CHILD = 1,
+    ORES_SOURCE_CONT_FRAME_SLOTS = 16, ORES_SOURCE_CONT_MAX_CAPACITY = 64
+};
+
+enum {
+    ORES_SOURCE_CONT_READ = 1, ORES_SOURCE_CONT_WRITE, ORES_SOURCE_CONT_JOIN,
+    ORES_SOURCE_CONT_SLEEP, ORES_SOURCE_CONT_READABLE, ORES_SOURCE_CONT_COOPERATE,
+    ORES_SOURCE_CONT_PUBLISH_RESULT
+};
+
+enum {
+    ORES_SOURCE_CONT_CHANNELS = 1u, ORES_SOURCE_CONT_TIMERS = 2u,
+    ORES_SOURCE_CONT_IO = 4u, ORES_SOURCE_CONT_TASKS = 8u
+};
+
+enum {
+    ORES_SOURCE_CONT_FAILED = 0, ORES_SOURCE_CONT_PARKED, ORES_SOURCE_CONT_DONE
+};
+
+/* Private compiler/runtime ABI. A step returns to the carrier after arming
+ * a wait. The matching WAKE or TASK dispatch reenters it at next_pc. */
+typedef int (*OresSourceContinuationStep)(void* scope, uint32_t lane, uint32_t pc,
+                                  int64_t* frame, int64_t input, int64_t* result);
+int oreslang_source_continuation_arm(void* scope, uint32_t lane, uint32_t next_pc,
+                             uint32_t operation, int64_t value);
+int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
+                                      uint32_t services, OresSourceContinuationStep step);
+
+#endif

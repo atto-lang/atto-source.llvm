@@ -383,6 +383,7 @@ int ores_native_actor_scheduler_is_current_ready_wake(
  * preallocates a timer wheel of `capacity` deadlines. Returns 0 otherwise.
  * arm_wake_timer: attach a monotonic deadline to a TRANSFERRED wake ticket
  * (typically target == producer, i.e. a self-resume such as sleep/timeout).
+ * An unrepresentable absolute deadline returns 0 without arming a timer.
  * On expiry a carrier publishes it READY on the producer's actor lane; no
  * extra thread, no guest code on the timer path, nothing allocated. While
  * timers are pending, every dispatch iteration polls due deadlines and at

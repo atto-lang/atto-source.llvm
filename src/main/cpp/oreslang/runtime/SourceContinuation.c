@@ -1,0 +1,342 @@
+#include "oreslang/runtime/SourceContinuation.h"
+
+#include "oreslang/runtime/NativeActorScheduler.h"
+#include "oreslang/runtime/NativeCpuBudget.h"
+
+#include <pthread.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { DATA_CHANNEL = 0, RESULT_CHANNEL, CHANNEL_COUNT };
+enum { FAILED_EXIT = 125 };
+enum { REPORT_IO_ARMED = 1, REPORT_CHILD_RESUMED = 2 };
+
+typedef struct {
+    OresNativeActorRef ref;
+    uint32_t pc;
+    uint32_t pending;
+    unsigned timer_wakes, io_wakes, cooperations;
+    int64_t frame[ORES_SOURCE_CONT_FRAME_SLOTS];
+} Activation;
+
+typedef struct {
+    OresNativeActorScheduler* scheduler;
+    OresSourceContinuationStep step;
+    uint32_t services;
+    Activation activations[2];
+    pthread_mutex_t mutex;
+    pthread_cond_t completion;
+    int finished;
+    int report;
+    unsigned progress;
+    int exit_status;
+} Scope;
+
+static void finish(Scope* scope, int exit_status) {
+    if (pthread_mutex_lock(&scope->mutex) != 0) abort();
+    if (!scope->finished) {
+        scope->exit_status = exit_status;
+        scope->finished = 1;
+        if (pthread_cond_signal(&scope->completion) != 0) abort();
+    }
+    if (pthread_mutex_unlock(&scope->mutex) != 0) abort();
+}
+
+static void report_progress(Scope* scope, unsigned progress) {
+    if (!scope->report) return;
+    if (pthread_mutex_lock(&scope->mutex) != 0) abort();
+    scope->progress |= progress;
+    if (pthread_cond_signal(&scope->completion) != 0) abort();
+    if (pthread_mutex_unlock(&scope->mutex) != 0) abort();
+}
+
+static int arm(Scope* scope, Activation* activation, uint32_t next_pc,
+               uint32_t operation, int64_t value) {
+    if (activation->pending ||
+            !ores_native_actor_scheduler_is_current_actor(scope->scheduler, activation->ref))
+        return ORES_SOURCE_CONT_FAILED;
+    if (operation == ORES_SOURCE_CONT_COOPERATE) {
+        if (ores_native_actor_scheduler_try_schedule_task(scope->scheduler,
+                activation->ref, next_pc) != ORES_NATIVE_TASK_ACCEPTED)
+            return ORES_SOURCE_CONT_FAILED;
+    } else {
+        OresNativeWakeTicket ticket;
+        if (!ores_native_actor_scheduler_reserve_wake(scope->scheduler,
+                activation->ref, activation->ref, 1, next_pc, 1, 1, &ticket))
+            return ORES_SOURCE_CONT_FAILED;
+        int armed = 0;
+        int transferred = 0;
+        switch (operation) {
+            case ORES_SOURCE_CONT_READ:
+                armed = ores_native_actor_scheduler_arm_channel_read(
+                    scope->scheduler, DATA_CHANNEL, ticket);
+                break;
+            case ORES_SOURCE_CONT_WRITE:
+                armed = ores_native_actor_scheduler_arm_channel_write(
+                    scope->scheduler, DATA_CHANNEL, ticket, value);
+                break;
+            case ORES_SOURCE_CONT_JOIN:
+                armed = ores_native_actor_scheduler_arm_channel_read(
+                    scope->scheduler, RESULT_CHANNEL, ticket);
+                break;
+            case ORES_SOURCE_CONT_PUBLISH_RESULT:
+                armed = ores_native_actor_scheduler_arm_channel_write(
+                    scope->scheduler, RESULT_CHANNEL, ticket, value);
+                break;
+            case ORES_SOURCE_CONT_SLEEP:
+            case ORES_SOURCE_CONT_READABLE:
+                transferred = ores_native_actor_scheduler_transfer_wake(scope->scheduler, ticket);
+                if (transferred && operation == ORES_SOURCE_CONT_SLEEP)
+                    armed = ores_native_actor_scheduler_arm_wake_timer(
+                        scope->scheduler, ticket, (uint64_t)value);
+                if (transferred && operation == ORES_SOURCE_CONT_READABLE)
+                    armed = ores_native_actor_scheduler_arm_wake_io(
+                        scope->scheduler, ticket, 0, ORES_NATIVE_IO_READABLE);
+                break;
+        }
+        if (!armed) {
+            if (transferred)
+                (void)ores_native_actor_scheduler_abort_transferred_wake(scope->scheduler, ticket);
+            else
+                (void)ores_native_actor_scheduler_cancel_wake(scope->scheduler, ticket);
+            return ORES_SOURCE_CONT_FAILED;
+        }
+    }
+    // A later turn cannot acquire this activation until the current lease unwinds.
+    activation->pc = next_pc;
+    activation->pending = operation;
+    if (operation == ORES_SOURCE_CONT_READABLE) report_progress(scope, REPORT_IO_ARMED);
+    return ORES_SOURCE_CONT_PARKED;
+}
+
+int oreslang_source_continuation_arm(void* opaque, uint32_t lane, uint32_t next_pc,
+                                    uint32_t operation, int64_t value) {
+    Scope* scope = opaque;
+    if (!scope || lane > ORES_SOURCE_CONT_CHILD ||
+            next_pc == 0 || next_pc > ORES_SOURCE_CONT_FRAME_SLOTS)
+        return ORES_SOURCE_CONT_FAILED;
+    Activation* a = &scope->activations[lane];
+    if (next_pc != a->pc + 1) return ORES_SOURCE_CONT_FAILED;
+    switch (operation) {
+        case ORES_SOURCE_CONT_READ:
+        case ORES_SOURCE_CONT_JOIN:
+            if (lane != ORES_SOURCE_CONT_ROOT) return ORES_SOURCE_CONT_FAILED;
+            break;
+        case ORES_SOURCE_CONT_READABLE:
+            if (lane != ORES_SOURCE_CONT_ROOT || value != 0)
+                return ORES_SOURCE_CONT_FAILED;
+            break;
+        case ORES_SOURCE_CONT_WRITE:
+            if (lane != ORES_SOURCE_CONT_CHILD) return ORES_SOURCE_CONT_FAILED;
+            break;
+        case ORES_SOURCE_CONT_SLEEP:
+        case ORES_SOURCE_CONT_COOPERATE:
+            break;
+        default:
+            return ORES_SOURCE_CONT_FAILED;
+    }
+    return arm(scope, a, next_pc, operation, value);
+}
+
+static void step(Scope* scope, uint32_t lane, int64_t input) {
+    Activation* a = &scope->activations[lane];
+    int64_t result = 0;
+    switch (scope->step(scope, lane, a->pc, a->frame, input, &result)) {
+        case ORES_SOURCE_CONT_PARKED:
+            if (a->pending) return;
+            break;
+        case ORES_SOURCE_CONT_DONE:
+            if (a->pending) break;
+            if (lane == ORES_SOURCE_CONT_ROOT) {
+                finish(scope, (int)(uint32_t)result);
+                return;
+            }
+            if (arm(scope, a, ORES_SOURCE_CONT_FRAME_SLOTS + 1,
+                    ORES_SOURCE_CONT_PUBLISH_RESULT, result) == ORES_SOURCE_CONT_PARKED)
+                return;
+            break;
+        default:
+            break;
+    }
+    finish(scope, FAILED_EXIT);
+}
+
+static void start(void* opaque, size_t lane, uint64_t payload) {
+    Scope* scope = opaque;
+    if (lane > ORES_SOURCE_CONT_CHILD || payload != 1) {
+        finish(scope, FAILED_EXIT);
+        return;
+    }
+    if (lane == ORES_SOURCE_CONT_ROOT && (scope->services & ORES_SOURCE_CONT_CHANNELS) &&
+            ores_native_actor_scheduler_try_send(scope->scheduler,
+                scope->activations[ORES_SOURCE_CONT_CHILD].ref, 1) != ORES_NATIVE_SEND_ACCEPTED) {
+        finish(scope, FAILED_EXIT);
+        return;
+    }
+    step(scope, (uint32_t)lane, 0);
+}
+
+static void resume(void* opaque, size_t lane, OresNativeWakeTicket ticket,
+                   OresNativeWakeOutcome outcome) {
+    Scope* scope = opaque;
+    if (lane > ORES_SOURCE_CONT_CHILD) {
+        finish(scope, FAILED_EXIT);
+        return;
+    }
+    Activation* a = &scope->activations[lane];
+    int64_t input = 0;
+    if (outcome != ORES_NATIVE_WAKE_READY ||
+            ticket.continuation_generation != a->pc || !a->pending ||
+            !ores_native_actor_scheduler_is_current_ready_wake(scope->scheduler, ticket)) {
+        finish(scope, FAILED_EXIT);
+        return;
+    }
+
+    int matched = 0;
+    switch (a->pending) {
+        case ORES_SOURCE_CONT_READ:
+        case ORES_SOURCE_CONT_JOIN:
+            matched = ores_native_actor_scheduler_current_channel_result(
+                scope->scheduler, ticket, &input) == ORES_NATIVE_CHANNEL_READ;
+            break;
+        case ORES_SOURCE_CONT_WRITE:
+        case ORES_SOURCE_CONT_PUBLISH_RESULT:
+            matched = ores_native_actor_scheduler_current_channel_result(
+                scope->scheduler, ticket, &input) == ORES_NATIVE_CHANNEL_WRITTEN;
+            break;
+        case ORES_SOURCE_CONT_SLEEP:
+            matched = ores_native_actor_scheduler_current_wake_reason(
+                scope->scheduler, ticket) == ORES_NATIVE_REASON_TIMER_WAIT;
+            if (matched) ++a->timer_wakes;
+            break;
+        case ORES_SOURCE_CONT_READABLE: {
+            const uint32_t events = ores_native_actor_scheduler_current_wake_io_events(
+                scope->scheduler, ticket);
+            matched = (events & (ORES_NATIVE_IO_READABLE | ORES_NATIVE_IO_HANGUP))
+                && !(events & ORES_NATIVE_IO_ERROR)
+                && ores_native_actor_scheduler_current_wake_reason(scope->scheduler, ticket)
+                    == ORES_NATIVE_REASON_IO_WAIT;
+            if (matched) ++a->io_wakes;
+            break;
+        }
+    }
+    if (!matched) {
+        finish(scope, FAILED_EXIT);
+        return;
+    }
+    const uint32_t operation = a->pending;
+    a->pending = 0;
+    if (operation != ORES_SOURCE_CONT_PUBLISH_RESULT)
+        step(scope, (uint32_t)lane, input);
+}
+
+static void resume_cooperation(void* opaque, size_t lane, uint64_t pc) {
+    Scope* scope = opaque;
+    if (lane > ORES_SOURCE_CONT_CHILD ||
+            scope->activations[lane].pending != ORES_SOURCE_CONT_COOPERATE ||
+            scope->activations[lane].pc != pc) {
+        finish(scope, FAILED_EXIT);
+        return;
+    }
+    scope->activations[lane].pending = 0;
+    ++scope->activations[lane].cooperations;
+    if (lane == ORES_SOURCE_CONT_CHILD)
+        report_progress(scope, REPORT_CHILD_RESUMED);
+    step(scope, (uint32_t)lane, 0);
+}
+
+static void cancel_cooperation(void* opaque, size_t lane, uint64_t pc) {
+    (void)lane;
+    (void)pc;
+    finish(opaque, FAILED_EXIT);
+}
+
+int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
+                                     uint32_t services, OresSourceContinuationStep compiled_step) {
+    size_t workers = ores_native_cpu_effective();
+    if (workers > 10) workers = 10;
+    OresNativeQueuePolicy policy = ORES_NATIVE_QUEUE_AUTO;
+    int report = 0;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--carriers=1") == 0) {
+            workers = 1;
+        } else if (strcmp(argv[i], "--scheduler=round-robin") == 0) {
+            policy = ORES_NATIVE_QUEUE_ROUND_ROBIN;
+        } else if (strcmp(argv[i], "--report-waits") == 0) {
+            report = 1;
+        } else {
+            fputs("expected --carriers=1, --scheduler=round-robin or --report-waits\n", stderr);
+            return 64;
+        }
+    }
+    if (!compiled_step || capacity > ORES_SOURCE_CONT_MAX_CAPACITY ||
+            ores_native_actor_scheduler_is_any_current_carrier())
+        return FAILED_EXIT;
+    Scope scope = { .step = compiled_step, .services = services,
+        .report = report, .exit_status = FAILED_EXIT };
+    if (pthread_mutex_init(&scope.mutex, NULL) != 0) return FAILED_EXIT;
+    if (pthread_cond_init(&scope.completion, NULL) != 0) {
+        pthread_mutex_destroy(&scope.mutex);
+        return FAILED_EXIT;
+    }
+    const size_t activation_count = services & ORES_SOURCE_CONT_CHANNELS ? 2 : 1;
+    const OresNativeActorSchedulerOptions options = {
+        .actor_count = activation_count, .per_actor_capacity = 1, .workers = workers,
+        .on_message = start, .on_wake = resume, .ctx = &scope,
+        .on_task = services & ORES_SOURCE_CONT_TASKS ? resume_cooperation : NULL,
+        .on_task_cancel = services & ORES_SOURCE_CONT_TASKS ? cancel_cooperation : NULL,
+        .lock_protocol = ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT
+    };
+    scope.scheduler = ores_native_actor_scheduler_open_with_options(&options);
+    if (scope.scheduler) {
+        if (ores_native_actor_scheduler_configure_queue_policy(scope.scheduler, policy) &&
+                (!(services & ORES_SOURCE_CONT_CHANNELS) ||
+                    ores_native_actor_scheduler_configure_channels(scope.scheduler, CHANNEL_COUNT, capacity)) &&
+                (!(services & ORES_SOURCE_CONT_TIMERS) ||
+                    ores_native_actor_scheduler_configure_timers(scope.scheduler, (uint32_t)activation_count)) &&
+                (!(services & ORES_SOURCE_CONT_IO) ||
+                    ores_native_actor_scheduler_configure_io(scope.scheduler, 1))) {
+            for (size_t lane = 0; lane < activation_count; ++lane)
+                scope.activations[lane].ref = ores_native_actor_scheduler_spawn(scope.scheduler, lane);
+
+            if (scope.activations[0].ref.scheduler_domain &&
+                    (activation_count == 1 || scope.activations[1].ref.scheduler_domain) &&
+                    ores_native_actor_scheduler_try_send(scope.scheduler,
+                        scope.activations[0].ref, 1) == ORES_NATIVE_SEND_ACCEPTED) {
+                // Only the host entrypoint waits. Guest waits return to the
+                // scheduler even when there is only one serviceable carrier.
+                if (pthread_mutex_lock(&scope.mutex) != 0) abort();
+                int progress_reported = 0;
+                while (!scope.finished) {
+                    if (!progress_reported &&
+                            scope.progress == (REPORT_IO_ARMED | REPORT_CHILD_RESUMED)) {
+                        progress_reported = 1;
+                        if (pthread_mutex_unlock(&scope.mutex) != 0) abort();
+                        // The host alone emits diagnostics. A full sink never
+                        // parks or delays an active guest carrier.
+                        fputs("io_armed child_resumed\n", stderr);
+                        fflush(stderr);
+                        if (pthread_mutex_lock(&scope.mutex) != 0) abort();
+                    } else if (pthread_cond_wait(&scope.completion, &scope.mutex) != 0) {
+                        abort();
+                    }
+                }
+                if (pthread_mutex_unlock(&scope.mutex) != 0) abort();
+            }
+        }
+        ores_native_actor_scheduler_retire(scope.scheduler);
+        if (!ores_native_actor_scheduler_drain(scope.scheduler) ||
+                !ores_native_actor_scheduler_try_destroy(scope.scheduler))
+            abort();
+    }
+    if (report)
+        fprintf(stderr, "timer_wakes=%u io_wakes=%u cooperations=%u\n",
+            scope.activations[0].timer_wakes + scope.activations[1].timer_wakes,
+            scope.activations[0].io_wakes + scope.activations[1].io_wakes,
+            scope.activations[0].cooperations + scope.activations[1].cooperations);
+    pthread_cond_destroy(&scope.completion);
+    pthread_mutex_destroy(&scope.mutex);
+    return scope.exit_status;
+}

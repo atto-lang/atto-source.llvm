@@ -32,8 +32,8 @@ ATTO
 "$compiler" --check "$work/channel.atto"
 "$compiler" --target=host "$work/channel.atto" > "$work/channel.ll"
 grep -Fq 'switch i32' "$work/channel.ll"
-grep -Fq 'call i32 @oreslang_channel_task_arm(' "$work/channel.ll"
-grep -Fq 'call i32 @oreslang_channel_task_run(' "$work/channel.ll"
+grep -Fq 'call i32 @oreslang_source_continuation_arm(' "$work/channel.ll"
+grep -Fq 'call i32 @oreslang_source_continuation_run(' "$work/channel.ll"
 
 expect_exit() {
     local expected="$1" status=0
