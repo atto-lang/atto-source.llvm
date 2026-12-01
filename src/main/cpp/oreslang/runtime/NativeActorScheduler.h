@@ -511,6 +511,18 @@ int ores_native_actor_scheduler_signal_control(OresNativeActorScheduler* schedul
  * Returns 0 when not ready; after success the pointer is invalid.
  */
 int ores_native_actor_scheduler_try_destroy(OresNativeActorScheduler* scheduler);
+/* Actor-ready selection, distinct from POSIX carrier scheduling. The initial
+ * native profile supports only legacy AUTO and strict per-class ready-lane
+ * ROUND_ROBIN. Unknown modes (including message FIFO, EDF and work stealing)
+ * are denied, never silently mapped. Bootstrap-only; not a guest capability. */
+typedef enum {
+    ORES_NATIVE_QUEUE_AUTO = 0,
+    ORES_NATIVE_QUEUE_ROUND_ROBIN = 2
+} OresNativeQueuePolicy;
+int ores_native_actor_scheduler_configure_queue_policy(
+    OresNativeActorScheduler* scheduler, OresNativeQueuePolicy policy);
+int ores_native_actor_scheduler_queue_policy(
+    OresNativeActorScheduler* scheduler, OresNativeQueuePolicy* out);
 /* Configure all subsequently created carriers for explicit POSIX SCHED_FIFO.
  * Bootstrap-only: must precede carrier creation and message/control admission.
  * Configuration success does not imply the process has permission to create
