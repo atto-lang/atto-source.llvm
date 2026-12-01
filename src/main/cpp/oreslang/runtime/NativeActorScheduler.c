@@ -74,6 +74,7 @@ typedef struct {
      * and the readiness mask delivered with its READY publication. */
     uint32_t io_watch;
     uint32_t io_revents;
+    OresNativeSuspensionReason reason;
 } WakeCredit;
 /* Preallocated DATA receipt escrow; separate from WAKE and supervisor CONTROL.
  * The caller's logical guest turn may outlive its native DATA callback. */
@@ -1637,6 +1638,7 @@ int ores_native_actor_scheduler_reserve_wake(
         w->timer = 0;
         w->io_watch = 0;
         w->io_revents = 0;
+        w->reason = ORES_NATIVE_REASON_UNKNOWN_WAIT;
         ++s->reserved_wakes;
         ++lane->wake_live;
         *out = w->ticket;
@@ -1846,6 +1848,8 @@ int ores_native_actor_scheduler_arm_wake_timer(
         w->timer = ores_timer_wheel_arm(s->timer_wheel, deadline, payload);
         ok = w->timer != 0;
         if (ok) {
+            if (w->reason != ORES_NATIVE_REASON_IO_WAIT)
+                w->reason = ORES_NATIVE_REASON_TIMER_WAIT;
             if (deadline < s->timer_next) s->timer_next = deadline;
             atomic_fetch_add_explicit(&s->work_epoch, 1, memory_order_release);
             if (s->timer_keeper_waiting) {
@@ -2162,6 +2166,7 @@ int ores_native_actor_scheduler_arm_wake_io(
             ++s->io_armed;
             w->io_watch = i + 1;
             w->io_revents = 0;
+            w->reason = ORES_NATIVE_REASON_IO_WAIT;
             atomic_fetch_add_explicit(&s->work_epoch, 1, memory_order_release);
             /* A parked keeper already watches the new descriptor (kernel
              * interest sets apply to in-progress waits). Without a keeper,
@@ -2192,6 +2197,17 @@ int ores_native_actor_scheduler_cancel_wake_io(
     }
     unlock(s);
     return ok;
+}
+
+OresNativeSuspensionReason ores_native_actor_scheduler_current_wake_reason(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket) {
+    if (!s || !ores_native_actor_scheduler_is_current_wake(s, ticket))
+        return ORES_NATIVE_REASON_NONE;
+    lock(s);
+    WakeCredit* w = matching_wake_locked(s, ticket);
+    OresNativeSuspensionReason reason = w ? w->reason : ORES_NATIVE_REASON_NONE;
+    unlock(s);
+    return reason;
 }
 
 uint32_t ores_native_actor_scheduler_current_wake_io_events(
