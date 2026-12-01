@@ -268,6 +268,16 @@ size_t ores_native_vm_started_carriers(
 size_t ores_native_vm_workers(const OresNativeVM* vm, enum OresNativeVMDomain domain) {
     return vm && valid_domain(domain) ? vm->workers[domain] : 0;
 }
+int ores_native_vm_configure_queue_policy(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeQueuePolicy policy) {
+    return vm && valid_domain(domain) && !ores_native_actor_scheduler_is_any_current_carrier()
+        && ores_native_actor_scheduler_configure_queue_policy(vm->schedulers[domain], policy);
+}
+int ores_native_vm_queue_policy(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeQueuePolicy* out) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_queue_policy(vm->schedulers[domain], out);
+}
 
 int ores_native_vm_has_hard_security_boundary(
     const OresNativeVM* vm, enum OresNativeVMDomain domain) {

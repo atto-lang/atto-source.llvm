@@ -114,6 +114,8 @@ claims per class. CONTROL and cleanup use shared FIFO queues, and the
 scheduler's physical execution claim continues to guard every turn. Ready
 links and worker queues are allocated at startup. `--report-waits` reports
 the worker ceiling, started workers and successful steals in mode 3.
+Native VM hosts can set the policy of each cold domain independently.
+Peer selection reads only the ready queues of that domain.
 
 | Backend | Scheduler | TIMERS | WAKE (I/O) | PARK |
 |---|---|---|---|---|

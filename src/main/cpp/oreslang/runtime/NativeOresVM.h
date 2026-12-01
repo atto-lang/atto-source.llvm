@@ -98,6 +98,12 @@ size_t ores_native_vm_active_physical_turns(const OresNativeVM* vm);
 /* Host-detected snapshot, 1 minimum; not the count of exclusive CPU cores. */
 size_t ores_native_vm_effective_cpu_budget(void);
 size_t ores_native_vm_workers(const OresNativeVM* vm, enum OresNativeVMDomain domain);
+/* Trusted host bootstrap. Scheduling policy is local to a cold domain.
+ * Ready queues and carrier claims are owned by that domain's scheduler. */
+int ores_native_vm_configure_queue_policy(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeQueuePolicy policy);
+int ores_native_vm_queue_policy(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeQueuePolicy* out);
 /* Security admission probe, NOT a capability grant.
  * All four native scheduler domains are in-process host callbacks and have
  * zero independent VM heaps or OS address-space boundaries, even UNTRUSTED.
