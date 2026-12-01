@@ -1147,7 +1147,12 @@ fn main() {
         ),
         (
             "wrong-console-type",
-            "pub fnc main():int{stdio.print(42);return 0;}".to_owned(),
+            "pub fnc main():int{val Option<int> value=Some(42);stdio.print(value);return 0;}".to_owned(),
+            foo.to_owned(),
+        ),
+        (
+            "console-array-ownership-escape",
+            "pub fnc main():int{val Array<int> values=new Array<int>();stdio.print(values);return 0;}".to_owned(),
             foo.to_owned(),
         ),
         (
@@ -1233,6 +1238,8 @@ fn main() {
             "record-return-moved-local" => Some("record return requires"),
             "record-return-not-os-status" => Some("OS entrypoint requires"),
             "record-return-unknown-type" => Some("unknown record class"),
+            "wrong-console-type" => Some("stdio requires string, int or bool"),
+            "console-array-ownership-escape" => Some("native Array<int> is non-Copy and cannot escape"),
             _ => None,
         };
         if let Some(boundary) = expected_boundary {
