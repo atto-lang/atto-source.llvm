@@ -45,6 +45,7 @@ typedef struct {
     _Atomic int wakes[IDS];
     _Atomic int outcome[IDS];
     _Atomic uint32_t io_events[IDS];
+    _Atomic int reason[IDS];
     _Atomic uint64_t fired_at[IDS];
     _Atomic int busy_turns;
 } Fixture;
@@ -65,6 +66,7 @@ static void on_wake(void* raw, size_t actor, OresNativeWakeTicket t, OresNativeW
     CHECK(actor < ACTORS && id < IDS);
     CHECK(ores_native_actor_scheduler_is_current_wake(f->s, t));
     atomic_store(&f->io_events[id], ores_native_actor_scheduler_current_wake_io_events(f->s, t));
+    atomic_store(&f->reason[id], ores_native_actor_scheduler_current_wake_reason(f->s, t));
     atomic_store(&f->outcome[id], (int)outcome);
     atomic_store(&f->fired_at[id], now_ns());
     CHECK(atomic_fetch_add(&f->wakes[id], 1) == 0); /* exactly once */
@@ -116,6 +118,8 @@ static void test_readiness_wakes_parked_keeper(void) {
     await_wake(f, 0, 2000);
     CHECK(atomic_load(&f->outcome[0]) == ORES_NATIVE_WAKE_READY);
     CHECK(atomic_load(&f->io_events[0]) & ORES_NATIVE_IO_READABLE);
+    CHECK(atomic_load(&f->reason[0]) == ORES_NATIVE_REASON_IO_WAIT);
+    CHECK(ores_native_actor_scheduler_current_wake_reason(f->s, t) == ORES_NATIVE_REASON_NONE);
     CHECK(atomic_load(&f->fired_at[0]) - wrote < 200 * MS);
     CHECK(ores_native_actor_scheduler_pending_io_watches(f->s) == 0);
     char c; CHECK(read(sv[0], &c, 1) == 1 && c == 'x');
@@ -156,6 +160,7 @@ static void test_read_with_deadline(void) {
     CHECK(write(sv[1], "y", 1) == 1);
     await_wake(f, 3, 2000);
     CHECK(atomic_load(&f->io_events[3]) & ORES_NATIVE_IO_READABLE);
+    CHECK(atomic_load(&f->reason[3]) == ORES_NATIVE_REASON_IO_WAIT);
     CHECK(ores_native_actor_scheduler_pending_timers(f->s) == 0);
     char c; CHECK(read(sv[0], &c, 1) == 1);
     /* Deadline wins: the watch is deregistered, I/O mask is 0. */
@@ -165,6 +170,7 @@ static void test_read_with_deadline(void) {
     CHECK(ores_native_actor_scheduler_arm_wake_timer(f->s, d, 30 * MS));
     await_wake(f, 4, 2000);
     CHECK(atomic_load(&f->io_events[4]) == 0);
+    CHECK(atomic_load(&f->reason[4]) == ORES_NATIVE_REASON_IO_WAIT);
     CHECK(atomic_load(&f->fired_at[4]) - armed >= 30 * MS);
     CHECK(ores_native_actor_scheduler_pending_io_watches(f->s) == 0);
     /* The descriptor is really deregistered: it can be armed again. */
@@ -172,6 +178,14 @@ static void test_read_with_deadline(void) {
     CHECK(ores_native_actor_scheduler_arm_wake_io(f->s, again, sv[0], ORES_NATIVE_IO_READABLE));
     CHECK(write(sv[1], "z", 1) == 1);
     await_wake(f, 5, 2000);
+    OresNativeWakeTicket timer = ticket(f, 5, 40);
+    CHECK(ores_native_actor_scheduler_arm_wake_timer(f->s, timer, 5 * MS));
+    await_wake(f, 40, 2000);
+    CHECK(atomic_load(&f->reason[40]) == ORES_NATIVE_REASON_TIMER_WAIT);
+    OresNativeWakeTicket unknown = ticket(f, 5, 41);
+    CHECK(ores_native_actor_scheduler_publish_wake(f->s, unknown, ORES_NATIVE_WAKE_READY) == ORES_NATIVE_WAKE_PUBLISHED);
+    await_wake(f, 41, 2000);
+    CHECK(atomic_load(&f->reason[41]) == ORES_NATIVE_REASON_UNKNOWN_WAIT);
     close(sv[0]); close(sv[1]);
     close_fixture(f);
 }
@@ -185,6 +199,7 @@ static void test_cancel_arbitration(void) {
     CHECK(!ores_native_actor_scheduler_cancel_wake_io(f->s, t));
     await_wake(f, 6, 2000);
     CHECK(atomic_load(&f->outcome[6]) == ORES_NATIVE_WAKE_CANCELLED);
+    CHECK(atomic_load(&f->reason[6]) == ORES_NATIVE_REASON_IO_WAIT);
     CHECK(write(sv[1], "q", 1) == 1); /* late readiness after cancel: no 2nd wake */
     sleep_ms(30);
     CHECK(atomic_load(&f->wakes[6]) == 1);
