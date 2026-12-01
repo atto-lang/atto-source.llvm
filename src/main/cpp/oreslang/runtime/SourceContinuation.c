@@ -686,7 +686,7 @@ static int parse_quantum(const char* text, uint32_t* out) {
  * a signature, permission grant, or general native backend capability. */
 static int describe_scheduler(uint32_t services) {
     const int reductions = (services & ORES_SOURCE_CONT_REDUCTIONS) != 0;
-    printf("{\"schema\":\"atto.scheduler.capabilities.v1\","
+    const int written = printf("{\"schema\":\"atto.scheduler.capabilities.v1\","
            "\"profile\":\"llvm-scalar-continuation\","
            "\"modes\":[0,2,3],\"threads\":{\"min\":1,\"max\":10},"
            "\"quantum\":{\"supported\":%s,\"min\":%u,\"max\":%u,\"default\":%u},"
@@ -695,7 +695,7 @@ static int describe_scheduler(uint32_t services) {
            (unsigned)ORES_SOURCE_CONT_QUANTUM_MIN,
            (unsigned)ORES_SOURCE_CONT_QUANTUM_MAX,
            (unsigned)ORES_SOURCE_CONT_QUANTUM_DEFAULT);
-    return fflush(stdout) == 0 ? 0 : FAILED_EXIT;
+    return written >= 0 && fflush(stdout) == 0 ? 0 : FAILED_EXIT;
 }
 
 int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
@@ -803,19 +803,22 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
                     ores_native_actor_scheduler_configure_critical(scope->scheduler))) {
             /* Report admitted configuration before publishing guest work.
              * A worker ceiling is not a claim that every carrier started. */
+            int report_ok = 1;
             if (report_scheduler) {
                 OresNativeQueuePolicy effective;
                 if (!ores_native_actor_scheduler_queue_policy(scope->scheduler, &effective)
                         || effective != policy) abort();
-                fprintf(stderr, "{\"schema\":\"atto.scheduler.effective.v1\","
+                report_ok = fprintf(stderr, "{\"schema\":\"atto.scheduler.effective.v1\","
                     "\"mode\":%u,\"thread_limit\":%zu,\"quantum\":%u,"
                     "\"quantum_active\":%s,\"caller_driven\":%s}\n",
                     (unsigned)effective, workers, reduction_quantum,
                     (services & ORES_SOURCE_CONT_REDUCTIONS) ? "true" : "false",
-                    caller_driven ? "true" : "false");
+                    caller_driven ? "true" : "false") >= 0 && fflush(stderr) == 0;
             }
-            for (size_t lane = 0; lane < activation_count; ++lane)
-                scope->activations[lane].ref = ores_native_actor_scheduler_spawn(scope->scheduler, lane);
+            if (report_ok) {
+                for (size_t lane = 0; lane < activation_count; ++lane)
+                    scope->activations[lane].ref = ores_native_actor_scheduler_spawn(scope->scheduler, lane);
+            }
 
             if (scope->activations[0].ref.scheduler_domain &&
                     (activation_count == 1 || scope->activations[1].ref.scheduler_domain) &&
