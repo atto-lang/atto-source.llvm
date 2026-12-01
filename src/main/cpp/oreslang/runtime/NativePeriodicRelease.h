@@ -19,7 +19,8 @@ static inline int ores_native_periodic_next(
     const uint64_t next = last + 1;
     const uint64_t due = (now - epoch) / period;
     const uint64_t index = due > next ? due : next;
-    if (index > (limit - epoch) / period) return 0;
+    // Publishing a release requires a representable successor cursor.
+    if (index >= limit || index > (limit - epoch) / period) return 0;
     *out = (OresNativePeriodicRelease){index, epoch + index * period, index - next};
     return 1;
 }
