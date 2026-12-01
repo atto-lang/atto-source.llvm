@@ -25,6 +25,12 @@
 #define SOURCE_ACTOR_BOOTSTRAP_CODE_GENERATION UINT64_C(1)
 
 typedef struct {
+    OresLogicalFrameV1 frame;
+    OresNativeWakeTicket wake;
+    OresNativeRetainedDataTicket data;
+} SourceActorAwait;
+
+typedef struct {
     uint64_t magic;
     uint64_t id;
     OresActorI64Heap* heap;
@@ -33,6 +39,10 @@ typedef struct {
     OresNativeActorRef ref;
     OresSourceActorInit constructor;
     OresSourceActorMessage on_message;
+    OresSourceActorTaskBody task_body;
+    OresSourceActorTaskResume task_resume;
+    /* Accessed only under this actor's authenticated physical lease. */
+    SourceActorAwait awaiting;
     atomic_int initialized;
     atomic_int startup_state;
     atomic_int constructor_started;
@@ -332,6 +342,14 @@ int oreslang_source_actor_message_receipt(
         .stop_requested = atomic_load_explicit(&instance->stop_requested, memory_order_acquire)
     };
     return 1;
+}
+
+int oreslang_source_actor_message_receipt_id(
+        OresSourceActorId identity, OresSourceActorMessageReceipt* out) {
+    group_lock();
+    const int ok = oreslang_source_actor_message_receipt(lookup_actor_id_locked(identity), out);
+    group_unlock();
+    return ok;
 }
 
 typedef struct {
@@ -679,12 +697,125 @@ static void initialize(void* raw, size_t slot, uint64_t payload) {
     group_unlock();
 }
 
+static void finish_message(SourceActor* actor, int64_t result, uint64_t failure) {
+    if (failure) {
+        atomic_store_explicit(&actor->failure_code, failure, memory_order_release);
+        atomic_fetch_add_explicit(&actor->failed, 1, memory_order_release);
+    } else {
+        atomic_store_explicit(&actor->last_result, result, memory_order_relaxed);
+        atomic_fetch_add_explicit(&actor->successful, 1, memory_order_release);
+    }
+    atomic_fetch_add_explicit(&actor->processed, 1, memory_order_release);
+    if (failure) {
+        group_lock();
+        int expected = 0;
+        if (atomic_compare_exchange_strong_explicit(
+                &actor->stop_requested, &expected, 1,
+                memory_order_acq_rel, memory_order_acquire)) {
+            ensure(ores_native_vm_stop_sealed(
+                group.vm, ORES_NATIVE_VM_MAIN, actor->ref));
+        }
+        group_unlock();
+    }
+}
+
+static void suspend_for_child(SourceActor* actor) {
+    OresLogicalTurnV1 logical = {0};
+    SourceActorAwait pending = {0};
+    ensure(!actor->awaiting.data.execution_id);
+    if (ores_logical_frames_v1_begin(actor->logical_frames, actor->id, 1, &logical)
+        && ores_logical_frames_v1_push(actor->logical_frames, logical, &pending.frame)
+        && ores_native_vm_actor_reserve_wake(group.vm, ORES_NATIVE_VM_MAIN,
+            actor->ref, actor->ref, 1, logical.generation,
+            SOURCE_ACTOR_BOOTSTRAP_CODE_GENERATION, logical.generation, &pending.wake)
+        && ores_native_vm_try_schedule_task(group.vm, ORES_NATIVE_VM_MAIN,
+            actor->ref, logical.generation) == ORES_NATIVE_TASK_ACCEPTED
+        && ores_native_vm_retain_current_data(group.vm, ORES_NATIVE_VM_MAIN, &pending.data)) {
+        /* No callback for this actor can run until the DATA lease is released. */
+        actor->awaiting = pending;
+        return;
+    }
+    if (pending.wake.slot_generation)
+        (void)ores_native_vm_actor_cancel_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.wake);
+    if (logical.generation) ensure(ores_logical_frames_v1_cancel(actor->logical_frames, logical));
+    /* If admission had queued TASK before retain failed, it sees no frame. */
+    finish_message(actor, 0, ORES_SOURCE_ACTOR_FAILURE_FRAME);
+}
+
+static void run_child_task(void* raw, size_t slot, uint64_t generation) {
+    ensure(raw == &group && slot != SOURCE_GROUP_ROOT_SLOT);
+    SourceActor* actor = lookup(slot);
+    SourceActorAwait* pending = &actor->awaiting;
+    if (!pending->data.execution_id || generation != pending->frame.turn.generation) return;
+    if (!ores_native_vm_actor_transfer_wake(group.vm, ORES_NATIVE_VM_MAIN, pending->wake))
+        return; /* STOP cleanup owns the suspended frame and the reserved wake. */
+
+    /* The scalar operation is capture-free and needs no heap lease. The
+     * parent's return slot survives in its actor arena across TASK and WAKE. */
+    int64_t value = 0;
+    const int ok = actor->task_body(&value);
+    if (ok) ensure(ores_logical_frames_v1_write(
+        actor->logical_frames, pending->frame, 0, &value, sizeof(value)));
+    const OresNativeWakePublishStatus status = ores_native_vm_actor_publish_wake(
+        group.vm, ORES_NATIVE_VM_MAIN, pending->wake,
+        ok ? ORES_NATIVE_WAKE_READY : ORES_NATIVE_WAKE_FAILED);
+    ensure(status == ORES_NATIVE_WAKE_PUBLISHED || status == ORES_NATIVE_WAKE_PRODUCER_RETIRED);
+}
+
+static void cancel_child_task(void* raw, size_t slot, uint64_t generation) {
+    /* TASK owns no separate resource while queued. The retained DATA
+     * cleanup callback alone drops the continuation and its wake escrow. */
+    ensure(raw == &group && slot != SOURCE_GROUP_ROOT_SLOT && generation);
+}
+
+static void resume_child_wait(void* raw, size_t slot,
+        OresNativeWakeTicket wake, OresNativeWakeOutcome outcome) {
+    ensure(raw == &group && slot != SOURCE_GROUP_ROOT_SLOT);
+    SourceActor* actor = lookup(slot);
+    const SourceActorAwait pending = actor->awaiting;
+    if (!pending.data.execution_id
+        || atomic_load_explicit(&actor->stop_requested, memory_order_acquire)) return;
+    ensure(wake.slot == pending.wake.slot && wake.slot_generation == pending.wake.slot_generation);
+    ensure(ores_native_vm_actor_is_current_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.wake));
+    int64_t value = 0;
+    if (outcome == ORES_NATIVE_WAKE_READY) {
+        if (!ores_native_vm_actor_is_current_ready_wake(
+                group.vm, ORES_NATIVE_VM_MAIN, pending.wake)) return;
+        ensure(ores_logical_frames_v1_read(
+            actor->logical_frames, pending.frame, 0, &value, sizeof(value)));
+        value = actor->task_resume(value);
+    }
+    ensure(ores_logical_frames_v1_pop(actor->logical_frames, pending.frame));
+    ensure(ores_logical_frames_v1_end(actor->logical_frames, pending.frame.turn));
+    actor->awaiting = (SourceActorAwait){0};
+    ensure(ores_native_vm_complete_retained_data(group.vm, ORES_NATIVE_VM_MAIN, pending.data));
+    finish_message(actor, value,
+        outcome == ORES_NATIVE_WAKE_READY ? 0 : ORES_SOURCE_ACTOR_FAILURE_TASK);
+}
+
+static int cleanup_child_wait(void* raw, size_t slot, OresNativeRetainedDataTicket ticket) {
+    ensure(raw == &group && slot != SOURCE_GROUP_ROOT_SLOT);
+    SourceActor* actor = lookup(slot);
+    const SourceActorAwait pending = actor->awaiting;
+    if (!pending.data.execution_id || pending.data.execution_id != ticket.execution_id
+        || pending.data.slot_generation != ticket.slot_generation
+        || pending.data.slot != ticket.slot) return 0;
+    (void)ores_native_vm_actor_cancel_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.wake);
+    if (!ores_logical_frames_v1_cancel(actor->logical_frames, pending.frame.turn)) return 0;
+    actor->awaiting = (SourceActorAwait){0};
+    return 1;
+}
+
 static void deliver(void* raw, size_t slot, uint64_t payload) {
     ensure(raw == &group && slot != SOURCE_GROUP_ROOT_SLOT);
     SourceActor* instance = lookup(slot);
-    ensure(instance->on_message != NULL);
     ensure(atomic_load_explicit(
         &instance->initialized, memory_order_acquire) == 1);
+    if (instance->task_body) {
+        suspend_for_child(instance);
+        return;
+    }
+    ensure(instance->on_message != NULL);
     OresActorTurn turn =
         ores_actor_i64_heap_enter(instance->heap, instance->id, 1);
     OresLogicalTurnV1 logical = {0};
@@ -713,8 +844,6 @@ static void deliver(void* raw, size_t slot, uint64_t payload) {
              * to pop or a frame read/write failed. No output from this
              * callback is treated as a successful guest result. */
             atomic_store_explicit(&instance->logical_frame_failed, 1, memory_order_release);
-            atomic_store_explicit(&instance->failure_code,
-                                  ORES_SOURCE_ACTOR_FAILURE_FRAME, memory_order_release);
             (void)ores_logical_frames_v1_cancel(instance->logical_frames, logical);
         }
         frame_actor = NULL;
@@ -724,35 +853,10 @@ static void deliver(void* raw, size_t slot, uint64_t payload) {
         frame_faulted = 0;
     } else {
         atomic_store_explicit(&instance->logical_frame_failed, 1, memory_order_release);
-        atomic_store_explicit(&instance->failure_code,
-                              ORES_SOURCE_ACTOR_FAILURE_FRAME, memory_order_release);
     }
     ores_actor_i64_heap_leave(instance->heap, turn);
 
-    if (succeeded) {
-        atomic_store_explicit(&instance->last_result, result, memory_order_relaxed);
-        atomic_fetch_add_explicit(&instance->successful, 1, memory_order_release);
-    } else {
-        atomic_fetch_add_explicit(&instance->failed, 1, memory_order_release);
-    }
-    /* Matches the scheduler's *physically processed* DATA callback count.
-     * A failed callback is processed by the carrier, not a successful turn. */
-    atomic_fetch_add_explicit(&instance->processed, 1, memory_order_release);
-
-    if (!succeeded) {
-        /* Seal future DATA immediately on a frame failure while allowing this
-         * callback to finish its physical carrier turn. Stop is idempotent
-         * against a trusted outer-host request racing this callback. */
-        group_lock();
-        int expected = 0;
-        if (atomic_compare_exchange_strong_explicit(
-                &instance->stop_requested, &expected, 1,
-                memory_order_acq_rel, memory_order_acquire)) {
-            ensure(ores_native_vm_stop_sealed(
-                group.vm, ORES_NATIVE_VM_MAIN, instance->ref));
-        }
-        group_unlock();
-    }
+    finish_message(instance, result, succeeded ? 0 : ORES_SOURCE_ACTOR_FAILURE_FRAME);
 }
 
 /* Typed priority CONTROL belongs to the root supervisor's actor lane.
@@ -818,8 +922,15 @@ static void open_group_locked(void) {
         cfg.domains[i].on_failure = source_supervisor_notice;
         cfg.domains[i].context = &group;
     }
-    group.vm = ores_native_vm_open(&cfg);
+    OresNativeVMWakeConfig wakes = {0};
+    OresNativeVMTaskConfig tasks = {0};
+    wakes.domains[ORES_NATIVE_VM_MAIN] = resume_child_wait;
+    tasks.on_task[ORES_NATIVE_VM_MAIN] = run_child_task;
+    tasks.on_task_cancel[ORES_NATIVE_VM_MAIN] = cancel_child_task;
+    group.vm = ores_native_vm_open_with_wakes_and_tasks(&cfg, &wakes, &tasks);
     ensure(group.vm != NULL);
+    ensure(ores_native_vm_configure_retained_cleanup(
+        group.vm, ORES_NATIVE_VM_MAIN, cleanup_child_wait));
     /* Match the Java VM CONTROL bootstrap barrier: one native master loop is
      * running before the root actor can admit work. It only signals scheduler
      * conditions; constructor/guest execution stays on bounded carriers. */
@@ -844,9 +955,10 @@ static void open_group_locked(void) {
 #endif
 }
 
-void* oreslang_source_actor_spawn(
+static SourceActor* spawn_actor(
         OresSourceActorInit constructor,
         OresSourceActorMessage on_message,
+        OresSourceActorTaskBody task_body, OresSourceActorTaskResume task_resume,
         uint64_t fields) {
     ensure(constructor != NULL && fields >= 1 && fields <= 4096);
     group_lock();
@@ -876,6 +988,8 @@ void* oreslang_source_actor_spawn(
     instance->id = next_actor_id++;
     instance->constructor = constructor;
     instance->on_message = on_message;
+    instance->task_body = task_body;
+    instance->task_resume = task_resume;
 
     /*
      * SourceActor is dynamically allocated. Initialize every C11 atomic
@@ -936,15 +1050,15 @@ void* oreslang_source_actor_spawn(
     return instance;
 }
 
+void* oreslang_source_actor_spawn(OresSourceActorInit constructor,
+        OresSourceActorMessage on_message, uint64_t fields) {
+    return spawn_actor(constructor, on_message, NULL, NULL, fields);
+}
+
 /* Checked identity is a minted value, not an encoded host pointer. The
  * returning caller cannot race with another actor's stop before it knows
  * the new identity, and group.mutex validates its live allocation. */
-OresSourceActorId oreslang_source_actor_spawn_id(
-        OresSourceActorInit constructor,
-        OresSourceActorMessage on_message,
-        uint64_t fields) {
-    SourceActor* actor = (SourceActor*)oreslang_source_actor_spawn(
-        constructor, on_message, fields);
+static OresSourceActorId checked_actor_id(SourceActor* actor) {
     group_lock();
     ensure(actor && actor->magic == SOURCE_ACTOR_MAGIC);
     const OresSourceActorId identity = actor->id;
@@ -953,11 +1067,22 @@ OresSourceActorId oreslang_source_actor_spawn_id(
     return identity;
 }
 
+OresSourceActorId oreslang_source_actor_spawn_id(OresSourceActorInit constructor,
+        OresSourceActorMessage on_message, uint64_t fields) {
+    return checked_actor_id(spawn_actor(constructor, on_message, NULL, NULL, fields));
+}
+
+OresSourceActorId oreslang_source_actor_spawn_task_id(OresSourceActorInit constructor,
+        OresSourceActorTaskBody body, OresSourceActorTaskResume resume, uint64_t fields) {
+    ensure(body && resume);
+    return checked_actor_id(spawn_actor(constructor, NULL, body, resume, fields));
+}
+
 int oreslang_source_actor_try_send_id(
         OresSourceActorId identity, int64_t payload) {
     group_lock();
     SourceActor* actor = lookup_actor_id_locked(identity);
-    const int accepted = actor && actor->on_message &&
+    const int accepted = actor && (actor->on_message || actor->task_body) &&
         ores_native_vm_try_send(
             group.vm, ORES_NATIVE_VM_MAIN, actor->ref, (uint64_t)payload)
             == ORES_NATIVE_SEND_ACCEPTED;
@@ -1410,6 +1535,7 @@ static void source_actor_join_claimed(
     ores_actor_i64_heap_retire(instance->heap);
     ensure(ores_actor_i64_heap_try_destroy(instance->heap));
     /* Physical STOP acknowledgement gates both heap and logical-frame free. */
+    ensure(!instance->awaiting.data.execution_id);
     ensure(ores_logical_frames_v1_close(instance->logical_frames));
 
     /* The VM requires a trusted resource-finalization receipt *after* the

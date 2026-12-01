@@ -187,6 +187,14 @@ int ores_native_vm_actor_resource_retain(
     OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeActorRef actor);
 int ores_native_vm_actor_resource_release(
     OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeActorRef actor);
+/* A retained DATA receipt keeps mailbox credit while the actor releases
+ * its physical carrier. Install the cleanup callback before admission. */
+int ores_native_vm_configure_retained_cleanup(OresNativeVM*, enum OresNativeVMDomain,
+    OresNativeActorRetainedCleanupFn);
+int ores_native_vm_retain_current_data(OresNativeVM*, enum OresNativeVMDomain,
+    OresNativeRetainedDataTicket*);
+int ores_native_vm_complete_retained_data(OresNativeVM*, enum OresNativeVMDomain,
+    OresNativeRetainedDataTicket);
 /* Trusted runtime continuation-wake escrow. Source guest code cannot mint
  * these tickets. Reserve must happen before an external operation can suspend;
  * publish schedules the configured on_wake callback and never runs guest code
@@ -214,6 +222,8 @@ OresNativeWakePublishStatus ores_native_vm_actor_publish_wake(
 int ores_native_vm_actor_is_current_wake(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeWakeTicket ticket);
+int ores_native_vm_actor_is_current_ready_wake(
+    OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket);
 /* Channel slots are bound to one VM scheduling domain at bootstrap. */
 int ores_native_vm_configure_channels(OresNativeVM* vm, enum OresNativeVMDomain domain,
     uint32_t channels, uint32_t capacity_per_channel);

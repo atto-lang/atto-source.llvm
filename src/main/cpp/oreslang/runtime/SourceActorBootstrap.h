@@ -14,6 +14,10 @@ extern "C" {
 typedef void (*OresSourceActorInit)(OresActorI64Heap*, uint64_t, uint64_t);
 typedef int64_t (*OresSourceActorMessage)(
     OresActorI64Heap*, uint64_t, uint64_t, int64_t);
+/* Generated callbacks for the capture-free, actor-owned Task<int> profile.
+ * A producer reports checked arithmetic failure with 0 and no result. */
+typedef int (*OresSourceActorTaskBody)(int64_t* result);
+typedef int64_t (*OresSourceActorTaskResume)(int64_t result);
 typedef int64_t (*OresSourceActorContinuation)(void* actor);
 typedef uint64_t OresSourceActorId;
 typedef int64_t (*OresSourceActorIdContinuation)(OresSourceActorId actor);
@@ -29,12 +33,13 @@ enum {
  * to a failed get_ready observer while get_done still completes normally. */
 int oreslang_source_actor_ready_status(void* actor);
 
-/* Runtime-only observation: distinguished physical callbacks from successful
- * guest completions. A failed receiver must not be reported as a successful
- * zero result. The scheduler's processed count still counts any DATA callback
- * that physically returned (including a trapped failed receiver).
+/* Runtime-only observation. A synchronous DATA callback settles on return.
+ * A suspended receiver settles only on WAKE; STOP instead abandons its
+ * retained receipt after physical frame cleanup. Failed turns count as
+ * processed but never as successful results.
  */
 #define ORES_SOURCE_ACTOR_FAILURE_FRAME UINT64_C(0xA7700001)
+#define ORES_SOURCE_ACTOR_FAILURE_TASK UINT64_C(0xA7700002)
 typedef struct {
     uint64_t processed_callbacks;
     uint64_t successful_messages;
@@ -49,6 +54,8 @@ typedef struct {
  */
 int oreslang_source_actor_message_receipt(
     void* actor, OresSourceActorMessageReceipt* out);
+int oreslang_source_actor_message_receipt_id(
+    OresSourceActorId actor, OresSourceActorMessageReceipt* out);
 
 /* Non-aborting status variant for trusted lowering/tests. A successful send
  * admits work, but does not guarantee processing before a competing STOP. */
@@ -92,6 +99,10 @@ void* oreslang_source_actor_spawn(OresSourceActorInit initializer,
 OresSourceActorId oreslang_source_actor_spawn_id(
     OresSourceActorInit initializer,
     OresSourceActorMessage on_message,
+    uint64_t fields);
+OresSourceActorId oreslang_source_actor_spawn_task_id(
+    OresSourceActorInit initializer,
+    OresSourceActorTaskBody body, OresSourceActorTaskResume resume,
     uint64_t fields);
 int oreslang_source_actor_ready_status_id(OresSourceActorId actor);
 /* Returns 1 on admitted message, 0 for invalid/revoked/closed/full.

@@ -103,6 +103,7 @@ struct RegionMoveLowering {
     // native owned region stores their values as opaque generation tokens.
     const std::unordered_set<std::string>* native_box_names = nullptr;
     bool hosted_trap_arithmetic = false;
+    llvm::BasicBlock* actor_task_arithmetic_failure = nullptr;
 };
 
 llvm::Value* receiver_array_region(const Expression& receiver, const RegionMoveLowering* moves) {
@@ -156,7 +157,8 @@ llvm::AllocaInst* entry_alloca(llvm::IRBuilder<>& builder, llvm::Type* type, llv
 llvm::Value* checked_signed_arithmetic(llvm::IRBuilder<>& builder,
                                       llvm::Intrinsic::ID operation,
                                       llvm::Value* left, llvm::Value* right,
-                                      const std::string& name) {
+                                      const std::string& name,
+                                      llvm::BasicBlock* failure = nullptr) {
     // Source int follows the shared no-wrapping i64 contract. Use defined
     // overflow intrinsics, never poison-producing nsw arithmetic. A target
     // trap is the current failure ABI; typed actor errors remain separate.
@@ -166,12 +168,15 @@ llvm::Value* checked_signed_arithmetic(llvm::IRBuilder<>& builder,
     auto* pair = builder.CreateCall(intrinsic, {left, right}, name + ".checked");
     auto* value = builder.CreateExtractValue(pair, {0}, name + ".value");
     auto* overflow = builder.CreateExtractValue(pair, {1}, name + ".overflow");
-    auto* failed = llvm::BasicBlock::Create(builder.getContext(), name + ".trap", parent);
+    auto* failed = failure ? failure :
+        llvm::BasicBlock::Create(builder.getContext(), name + ".trap", parent);
     auto* proceed = llvm::BasicBlock::Create(builder.getContext(), name + ".ok", parent);
     builder.CreateCondBr(overflow, failed, proceed);
-    builder.SetInsertPoint(failed);
-    builder.CreateCall(native_trap(*module));
-    builder.CreateUnreachable();
+    if (!failure) {
+        builder.SetInsertPoint(failed);
+        builder.CreateCall(native_trap(*module));
+        builder.CreateUnreachable();
+    }
     builder.SetInsertPoint(proceed);
     return value;
 }
@@ -552,7 +557,8 @@ llvm::Value* lower(const Expression& expr,
         case Expression::Kind::Negate: {
             auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::ssub_with_overflow,
-                llvm::ConstantInt::get(i64, 0), value, "neg");
+                llvm::ConstantInt::get(i64, 0), value, "neg",
+                moves ? moves->actor_task_arithmetic_failure : nullptr);
         }
         case Expression::Kind::Abs: {
             auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
@@ -562,7 +568,8 @@ llvm::Value* lower(const Expression& expr,
             // result without relying on host std::abs or LLVM nsw poison.
             auto* negated = checked_signed_arithmetic(
                 builder, llvm::Intrinsic::ssub_with_overflow,
-                llvm::ConstantInt::get(i64, 0), value, "abs.neg");
+                llvm::ConstantInt::get(i64, 0), value, "abs.neg",
+                moves ? moves->actor_task_arithmetic_failure : nullptr);
             auto* negative = builder.CreateICmpSLT(
                 value, llvm::ConstantInt::get(i64, 0), "abs.negative");
             return builder.CreateSelect(negative, negated, value, "abs");
@@ -606,19 +613,19 @@ llvm::Value* lower(const Expression& expr,
                 return builder.CreateCall(runtime, {left, right}, "string.concat");
             }
             return checked_signed_arithmetic(builder, llvm::Intrinsic::sadd_with_overflow,
-                left, right, "add");
+                left, right, "add", moves ? moves->actor_task_arithmetic_failure : nullptr);
         }
         case Expression::Kind::Subtract: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::ssub_with_overflow,
-                left, right, "sub");
+                left, right, "sub", moves ? moves->actor_task_arithmetic_failure : nullptr);
         }
         case Expression::Kind::Multiply: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::smul_with_overflow,
-                left, right, "mul");
+                left, right, "mul", moves ? moves->actor_task_arithmetic_failure : nullptr);
         }
         case Expression::Kind::ShiftLeft:
         case Expression::Kind::ShiftRight:
@@ -635,17 +642,18 @@ llvm::Value* lower(const Expression& expr,
             // and oversized distances BEFORE any shift instruction exists.
             auto* module = builder.GetInsertBlock()->getModule();
             auto* parent = builder.GetInsertBlock()->getParent();
-            auto* invalid = llvm::BasicBlock::Create(
+            auto* failure = moves ? moves->actor_task_arithmetic_failure : nullptr;
+            auto* invalid = failure ? failure : llvm::BasicBlock::Create(
                 builder.getContext(), "shift.distance.invalid", parent);
             auto* valid = llvm::BasicBlock::Create(
                 builder.getContext(), "shift.distance.valid", parent);
             builder.CreateCondBr(builder.CreateICmpULT(
                 distance, llvm::ConstantInt::get(i64, 64)), valid, invalid);
-            builder.SetInsertPoint(invalid);
-            // Typed runtime errors are a trap on the native target: fail
-            // closed rather than Java's exception-class parity.
-            builder.CreateCall(native_trap(*module));
-            builder.CreateUnreachable();
+            if (!failure) {
+                builder.SetInsertPoint(invalid);
+                builder.CreateCall(native_trap(*module));
+                builder.CreateUnreachable();
+            }
             builder.SetInsertPoint(valid);
             if (expr.kind == Expression::Kind::ShiftLeft)
                 return builder.CreateShl(left, distance, "shift.left");
@@ -1359,15 +1367,17 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             throw std::runtime_error("reserved native actor frame ABI symbol collision");
 
     for (const auto& actor : source.actors) {
-        // The frontend can stage one typed, capture-free actor Task and its
-        // explicit 'return await' edge, but a synchronous on_message ABI
-        // cannot suspend. Never emit its placeholder scalar result or route
-        // it through the top-level synthetic Task<int> pool: that would
-        // silently execute guest work outside the owning actor domain.
-        if (!actor.on_message.actor_task_await_name.empty() ||
-                !actor.on_message.source_tasks.empty())
-            throw std::runtime_error(
-                "ATTO_TASK_E_ACTOR_LOWERING_PENDING: actor-owned task/await requires compiler-generated continuation frames on the native TASK/WAKE scheduler");
+        const auto& method = actor.on_message;
+        if (!method.actor_task_await_name.empty() || !method.source_tasks.empty()) {
+            if (wasm32_target || cortex_m_target || tenant_vm_guest)
+                throw std::runtime_error(
+                    "ATTO_TASK_E_ACTOR_LOWERING_PENDING: actor-owned task/await requires the hosted native TASK/WAKE scheduler");
+            if (method.actor_task_await_name.empty() || method.source_tasks.size() != 1 ||
+                    !method.source_tasks.front().awaited || !method.source_tasks.front().result ||
+                    method.source_tasks.front().name != method.actor_task_await_name ||
+                    !method.locals.empty() || !method.actor_field_writes.empty())
+                throw std::runtime_error("invalid typed native actor task plan");
+        }
         if (actor.max_actor_threads != MaxActorThreads::LOW) {
             throw std::runtime_error("parallel actor LLVM lowering requires compiler-proven per-turn actor state isolation");
         }
@@ -1828,11 +1838,11 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     llvm::FunctionCallee fieldInit, fieldInitMutable, fieldRead, fieldWrite;
     // All compiler-generated source actor references are non-address
     // 64-bit incarnation IDs, including root CONTROL await callbacks.
-    llvm::FunctionCallee sourceSpawn, sourceSend, sourceStop, sourceRequestStop,
+    llvm::FunctionCallee sourceSpawn, sourceSpawnTask, sourceSend, sourceStop, sourceRequestStop,
         sourceAwaitReady, sourceAwaitDone;
     llvm::FunctionCallee actorScopedNew, actorScopedDrop;
     llvm::FunctionCallee actorFramePush, actorFrameStore, actorFrameLoad, actorFramePop;
-    std::unordered_map<std::string, llvm::Function*> actorInits, actorHandlers;
+    std::unordered_map<std::string, llvm::Function*> actorInits, actorHandlers, actorTaskResumes;
     if (!source.actors.empty() && wasm32_target && tenant_vm_guest) {
         // References are i64 here, and name actors only within the caller's own VM. Each import is
         // checked against exactly this signature when the guest is admitted.
@@ -1889,9 +1899,20 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             actorInits.emplace(actor.name, llvm::Function::Create(
                 llvm::FunctionType::get(voidTy, {native_ptr, i64, i64}, false),
                 llvm::Function::ExternalLinkage, prefix + "init", module));
-            actorHandlers.emplace(actor.name, llvm::Function::Create(
-                llvm::FunctionType::get(i64, {native_ptr, i64, i64, i64}, false),
-                llvm::Function::ExternalLinkage, prefix + "on_message", module));
+            if (actor.on_message.actor_task_await_name.empty()) {
+                actorHandlers.emplace(actor.name, llvm::Function::Create(
+                    llvm::FunctionType::get(i64, {native_ptr, i64, i64, i64}, false),
+                    llvm::Function::ExternalLinkage, prefix + "on_message", module));
+            } else {
+                sourceSpawnTask = module.getOrInsertFunction("oreslang_source_actor_spawn_task_id",
+                    llvm::FunctionType::get(i64, {native_ptr, native_ptr, native_ptr, i64}, false));
+                actorHandlers.emplace(actor.name, llvm::Function::Create(
+                    llvm::FunctionType::get(i32, {native_ptr}, false),
+                    llvm::Function::ExternalLinkage, prefix + "task_body", module));
+                actorTaskResumes.emplace(actor.name, llvm::Function::Create(
+                    llvm::FunctionType::get(i64, {i64}, false),
+                    llvm::Function::ExternalLinkage, prefix + "task_resume", module));
+            }
         }
     }
     std::unordered_map<std::string, llvm::Function*> declarations;
@@ -2139,11 +2160,15 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 native_ptr);
             const auto actor = std::find_if(source.actors.begin(), source.actors.end(),
                 [&](const ActorDecl& a) { return a.name == spawn.actor_type; });
-            llvm::Value* ref = builder.CreateCall(sourceSpawn,
-                {ctor, handler,
-                    llvm::ConstantInt::get(i64,
-                        actor->fields.size() + actor->on_message.locals.size())},
-                spawn.name + ".actor.checked.id");
+            auto* fields = llvm::ConstantInt::get(i64,
+                actor->fields.size() + actor->on_message.locals.size());
+            const auto continuation = actorTaskResumes.find(spawn.actor_type);
+            auto* ref = continuation == actorTaskResumes.end()
+                ? builder.CreateCall(sourceSpawn, {ctor, handler, fields},
+                    spawn.name + ".actor.checked.id")
+                : builder.CreateCall(sourceSpawnTask,
+                    {ctor, handler, builder.CreatePointerCast(continuation->second, native_ptr), fields},
+                    spawn.name + ".actor.checked.id");
             actorRefs.emplace(spawn.name, ref);
         };
         for (const auto& spawn : fn.actor_spawns)
@@ -3947,6 +3972,24 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         auto* handler = actorHandlers.at(actor.name);
         llvm::BasicBlock* entry = llvm::BasicBlock::Create(context, "entry", handler);
         llvm::IRBuilder<> builder(entry);
+        if (const auto resume = actorTaskResumes.find(actor.name);
+                resume != actorTaskResumes.end()) {
+            // DATA owns no source values across this capture-free suspension.
+            // TASK returns a checked scalar into the actor arena. The guest's
+            // explicit 'return await' is entered on the later WAKE turn.
+            RegionMoveLowering task_context;
+            task_context.actor_task_arithmetic_failure =
+                llvm::BasicBlock::Create(context, "task.arithmetic.failure", handler);
+            auto* result = lower(*actor.on_message.source_tasks.front().result,
+                builder, i64, noStorage, noStorage, noFunctions, &task_context);
+            builder.CreateStore(result, handler->getArg(0));
+            builder.CreateRet(builder.getInt32(1));
+            builder.SetInsertPoint(task_context.actor_task_arithmetic_failure);
+            builder.CreateRet(builder.getInt32(0));
+            builder.SetInsertPoint(llvm::BasicBlock::Create(context, "entry", resume->second));
+            builder.CreateRet(resume->second->getArg(0));
+            continue;
+        }
         auto args = handler->arg_begin();
         llvm::Value* actorHeap = &*args++;
         llvm::Value* currentDomain = &*args++;

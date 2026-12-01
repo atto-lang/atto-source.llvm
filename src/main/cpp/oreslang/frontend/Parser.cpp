@@ -3294,11 +3294,10 @@ private:
         actor_handler_active_ = true;
         struct HandlerScope { bool& flag; ~HandlerScope() { flag = false; } } handler_scope{actor_handler_active_};
         if (suspends_actor) {
-            // Staged grammar for ONE capture-free child and an explicit await.
+            // One capture-free child and an explicit await.
             // No actor 'self'/field, mutable borrow, method argument or guest
-            // closure can escape into the suspended frame. LLVM emission is
-            // still fail-closed until the native TASK/WAKE continuation is
-            // compiler-wired; this AST must never be interpreted synchronously.
+            // closure can escape into the suspended frame. The hosted
+            // backend emits the child and the return continuation separately.
             SourceTaskI64Binding task;
             task.offset = token_.offset;
             if (token_.text != "let" || peek_next().text != "Task")
@@ -3333,8 +3332,7 @@ private:
             method.actor_task_await_name = task.name;
             method.source_tasks.push_back(std::move(task));
             // A non-null placeholder keeps existing source AST visitors safe.
-            // LLVM's explicit ACTOR_LOWERING_PENDING gate runs BEFORE IR
-            // emission and may not consume this placeholder as a result.
+            // The hosted backend uses the task plan instead of this result.
             method.result = make_expression(Expression::Kind::Integer, method.offset);
             actor.on_message = std::move(method);
             if (braced) require("}");
@@ -5310,9 +5308,10 @@ private:
                         Lexer right = sum_look;
                         const auto separator = right.next();
                         if (separator.text == ":" && token_.text == "const") {
-                            // Preserve the independently gated owned and ActorRef capability paths.
+                            // Owned values, actor refs and Future wrappers have
+                            // independent admission and diagnostics.
                             const auto type = right.next().text;
-                            return type != "owned" && type != "ActorRef";
+                            return type != "owned" && type != "ActorRef" && type != "Future";
                         }
                         if (separator.text != "as") return false;
                         const auto type = right.next();

@@ -536,6 +536,29 @@ int ores_native_vm_actor_resource_release(
             vm->schedulers[domain], ref);
 }
 
+int ores_native_vm_configure_retained_cleanup(
+        OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeActorRetainedCleanupFn cleanup) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_configure_retained_cleanup(
+            vm->schedulers[domain], cleanup);
+}
+
+int ores_native_vm_retain_current_data(
+        OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeRetainedDataTicket* out) {
+    if (out) *out = (OresNativeRetainedDataTicket){0};
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_retain_current_data(vm->schedulers[domain], out);
+}
+
+int ores_native_vm_complete_retained_data(
+        OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeRetainedDataTicket ticket) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_complete_retained_data(vm->schedulers[domain], ticket);
+}
+
 int ores_native_vm_actor_reserve_wake(
         OresNativeVM* vm, enum OresNativeVMDomain domain,
         OresNativeActorRef producer, OresNativeActorRef target,
@@ -589,6 +612,11 @@ int ores_native_vm_actor_is_current_wake(
     return vm && valid_domain(domain)
         && ores_native_actor_scheduler_is_current_wake(
             vm->schedulers[domain], ticket);
+}
+int ores_native_vm_actor_is_current_ready_wake(
+        OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_is_current_ready_wake(vm->schedulers[domain], ticket);
 }
 int ores_native_vm_configure_channels(OresNativeVM* vm, enum OresNativeVMDomain domain,
         uint32_t count, uint32_t capacity) {

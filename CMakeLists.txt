@@ -4587,7 +4587,7 @@ if(BUILD_TESTING)
     oreslang_contract_test(native_actor_canonical_lifecycle_unsupported
         source-actor-lifecycle-canonical-unsupported.ores
         --diagnostic "native ActorMail<T> receive and actor outputs require typed message and mailbox lowering")
-    # Optional instance method marker: fnc, method, and no marker all lower
+    # Optional instance method marker: fnc, mtd, and no marker all lower
     # to the same native supported on_message(int) handler.
     oreslang_contract_test(native_actor_explicit_method source-actor-method-keyword.ores
         --ir "oreslang_source_actor_spawn")
@@ -4604,23 +4604,25 @@ if(BUILD_TESTING)
         actor-frame-abi-forgery-reject.atto --diagnostic "reserved native runtime ABI symbol 'oreslang_source_actor_frame_push'")
     oreslang_contract_test(native_actor_suspending_method_gate source-actor-suspend-method-reject.ores
         --diagnostic "native suspends actor method requires continuation lowering")
-    # Compiler-staged actor Task/await AST. Every staged positive *must* be
-    # rejected by codegen until the actor-owned continuation frame exists.
-    # These are semantic negative acceptance gates, NOT guest execution.
-    oreslang_contract_test(native_actor_task_await_staged_no_ir
+    # Hosted actor Task/await emits a child and a separate resume entry.
+    # The Wasm backend still has no matching actor continuation ABI.
+    oreslang_contract_test(native_actor_task_await_hosted
         source-actor-task-await-staged.atto
-        --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
-    oreslang_contract_test(native_actor_task_await_method_staged_no_ir
+        --ir "@oreslang_actor_Worker_task_resume")
+    oreslang_contract_test(native_actor_task_await_method_hosted
         source-actor-task-await-method-staged.atto
-        --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
-    oreslang_contract_test(native_actor_task_await_short_staged_no_ir
+        --ir "@oreslang_actor_Worker_task_resume")
+    oreslang_contract_test(native_actor_task_await_short_hosted
         source-actor-task-await-short-staged.atto
-        --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
-    oreslang_contract_test(native_actor_task_await_hourglass_staged_no_ir
+        --ir "@oreslang_actor_Worker_task_resume")
+    oreslang_contract_test(native_actor_task_await_hourglass_hosted
         source-actor-task-await-hourglass-staged.atto
-        --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
-    oreslang_contract_test(native_actor_task_await_partial_staged_no_ir
+        --ir "@oreslang_actor_Worker_task_resume")
+    oreslang_contract_test(native_actor_task_await_partial_hosted
         source-actor-task-await-partial-staged.atto
+        --ir "@oreslang_actor_Worker_task_resume")
+    oreslang_contract_test(native_actor_task_await_wasm_reject
+        source-actor-task-await-staged.atto --target wasm32
         --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
     oreslang_contract_test(native_actor_task_await_capture_reject
         source-actor-task-await-capture-reject.atto
@@ -4790,6 +4792,15 @@ if(BUILD_TESTING)
     set_tests_properties(source_actor_await_trace_runtime PROPERTIES TIMEOUT 30)
 
     if(ORE_CLANG)
+        foreach(profile IN ITEMS release sanitize)
+            add_test(NAME source_actor_compiled_task_await_${profile}
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_actor_task_await_e2e.py"
+                    --compiler "$<TARGET_FILE:oreslang-llvmc>"
+                    --clang "${ORE_CLANG}" --profile "${profile}"
+                    --root "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties(source_actor_compiled_task_await_${profile} PROPERTIES TIMEOUT 90)
+        endforeach()
         add_test(NAME source_actor_compiled_native_lifecycle
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_actor_e2e.py"
