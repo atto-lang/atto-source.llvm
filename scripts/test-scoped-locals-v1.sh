@@ -82,6 +82,13 @@ for CC in gcc clang; do
     "$ROOT/tests/native_suspension_release_authority_test.c" \
     -o "$OUT/suspension-release-authority-$CC"
   "$OUT/suspension-release-authority-$CC"
+  # Real scheduler observation, not the standalone atomic candidate.
+  "$CC" -std=c11 -O2 -pthread -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+    -I"$ROOT/src/main/cpp" \
+    "$ROOT/src/main/cpp/oreslang/runtime/NativeActorScheduler.c" \
+    "$ROOT/tests/native_actor_scheduler_io_test.c" \
+    -o "$OUT/scheduler-io-release-$CC"
+  "$OUT/scheduler-io-release-$CC"
 done
 
 # Real native scheduler C11 integration. This is not a synthetic model:
