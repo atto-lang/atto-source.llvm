@@ -11,7 +11,8 @@
 
 enum { DATA_CHANNEL = 0, RESULT_CHANNEL, CHANNEL_COUNT };
 enum { FAILED_EXIT = 125 };
-enum { REPORT_IO_ARMED = 1, REPORT_CHILD_RESUMED = 2 };
+enum { REPORT_IO_ARMED = 1, REPORT_CHILD_RESUMED = 2, REPORT_ITER_DEMAND = 4 };
+enum { ITER_PULL = 1, ITER_CLOSE = 2, IMPLICIT_ITER_CLOSE = ORES_SOURCE_CONT_MAX_STEPS + 2 };
 
 typedef struct {
     OresNativeActorRef ref;
@@ -19,7 +20,7 @@ typedef struct {
     uint32_t pending;
     uint64_t wait_generation;
     unsigned timer_wakes, io_wakes, cooperations;
-    int64_t frame[ORES_SOURCE_CONT_FRAME_SLOTS];
+    int64_t frame[ORES_SOURCE_CONT_FRAME_SLOTS + 1];
 } Activation;
 
 typedef struct {
@@ -36,6 +37,9 @@ typedef struct {
     int progress_reported;
     unsigned progress;
     int exit_status;
+    /* Only the owning consumer mutates these during guest execution. */
+    int iterator_started, iterator_done;
+    int64_t return_after_close;
 } Scope;
 
 static void finish(Scope* scope, int exit_status) {
@@ -78,18 +82,24 @@ static int arm(Scope* scope, Activation* activation, uint32_t next_pc,
         int armed = 0;
         int transferred = 0;
         switch (operation) {
+            case ORES_SOURCE_CONT_ITER_PULL_READ:
+            case ORES_SOURCE_CONT_ITER_CLOSE_READ:
             case ORES_SOURCE_CONT_READ:
                 armed = ores_native_actor_scheduler_arm_channel_read(
                     scope->scheduler, DATA_CHANNEL, ticket);
                 break;
+            case ORES_SOURCE_CONT_ITER_YIELD:
             case ORES_SOURCE_CONT_WRITE:
                 armed = ores_native_actor_scheduler_arm_channel_write(
                     scope->scheduler, DATA_CHANNEL, ticket, value);
                 break;
+            case ORES_SOURCE_CONT_ITER_DEMAND:
             case ORES_SOURCE_CONT_JOIN:
                 armed = ores_native_actor_scheduler_arm_channel_read(
                     scope->scheduler, RESULT_CHANNEL, ticket);
                 break;
+            case ORES_SOURCE_CONT_ITER_PULL_SEND:
+            case ORES_SOURCE_CONT_ITER_CLOSE_SEND:
             case ORES_SOURCE_CONT_PUBLISH_RESULT:
                 armed = ores_native_actor_scheduler_arm_channel_write(
                     scope->scheduler, RESULT_CHANNEL, ticket, value);
@@ -121,6 +131,41 @@ static int arm(Scope* scope, Activation* activation, uint32_t next_pc,
     return ORES_SOURCE_CONT_PARKED;
 }
 
+static int iterator_request(Scope* scope, Activation* consumer, uint32_t next_pc, int close) {
+    if (consumer->pending || !ores_native_actor_scheduler_is_current_actor(
+            scope->scheduler, consumer->ref)) return ORES_SOURCE_CONT_FAILED;
+    if (consumer->wait_generation == UINT64_MAX) return ORES_SOURCE_CONT_FAILED;
+    const uint32_t read = close ? ORES_SOURCE_CONT_ITER_CLOSE_READ : ORES_SOURCE_CONT_ITER_PULL_READ;
+    if (scope->iterator_done) return arm(scope, consumer, next_pc, read, 0);
+    if (scope->iterator_started) {
+        return arm(scope, consumer, next_pc,
+            close ? ORES_SOURCE_CONT_ITER_CLOSE_SEND : ORES_SOURCE_CONT_ITER_PULL_SEND,
+            close ? ITER_CLOSE : ITER_PULL);
+    }
+    if (close) {
+        if (!ores_native_actor_scheduler_close_channel(scope->scheduler, DATA_CHANNEL))
+            return ORES_SOURCE_CONT_FAILED;
+        scope->iterator_done = 1;
+        return arm(scope, consumer, next_pc, read, 0);
+    }
+    if (arm(scope, consumer, next_pc, read, 0) != ORES_SOURCE_CONT_PARKED)
+        return ORES_SOURCE_CONT_FAILED;
+    if (ores_native_actor_scheduler_try_send(scope->scheduler,
+            scope->activations[ORES_SOURCE_CONT_CHILD].ref, 1) != ORES_NATIVE_SEND_ACCEPTED)
+        return ORES_SOURCE_CONT_FAILED;
+    scope->iterator_started = 1;
+    return ORES_SOURCE_CONT_PARKED;
+}
+
+static void retire_iterator(Scope* scope, Activation* producer) {
+    /* Only the producer's physical lease can retire its activation. The
+     * consumer receives EOF once the scheduler releases that lease. */
+    memset(producer->frame, 0, sizeof(producer->frame));
+    if (!ores_native_actor_scheduler_close_channel_on_turn_exit(scope->scheduler, DATA_CHANNEL)
+        || !ores_native_actor_scheduler_stop_sealed(scope->scheduler, producer->ref))
+        finish(scope, FAILED_EXIT);
+}
+
 int oreslang_source_continuation_arm(void* opaque, uint32_t lane, uint32_t next_pc,
                                     uint32_t operation, int64_t value) {
     Scope* scope = opaque;
@@ -129,6 +174,15 @@ int oreslang_source_continuation_arm(void* opaque, uint32_t lane, uint32_t next_
         return ORES_SOURCE_CONT_FAILED;
     Activation* a = &scope->activations[lane];
     switch (operation) {
+        case ORES_SOURCE_CONT_ITER_NEXT:
+        case ORES_SOURCE_CONT_ITER_CLOSE:
+            if (lane != ORES_SOURCE_CONT_ROOT || !(scope->services & ORES_SOURCE_CONT_ITERATOR))
+                return ORES_SOURCE_CONT_FAILED;
+            return iterator_request(scope, a, next_pc, operation == ORES_SOURCE_CONT_ITER_CLOSE);
+        case ORES_SOURCE_CONT_ITER_YIELD:
+            if (lane != ORES_SOURCE_CONT_CHILD || !(scope->services & ORES_SOURCE_CONT_ITERATOR))
+                return ORES_SOURCE_CONT_FAILED;
+            break;
         case ORES_SOURCE_CONT_READ:
         case ORES_SOURCE_CONT_JOIN:
             if (lane != ORES_SOURCE_CONT_ROOT) return ORES_SOURCE_CONT_FAILED;
@@ -149,9 +203,10 @@ int oreslang_source_continuation_arm(void* opaque, uint32_t lane, uint32_t next_
     return arm(scope, a, next_pc, operation, value);
 }
 
-static void step(Scope* scope, uint32_t lane, int64_t input) {
+static void step(Scope* scope, uint32_t lane, int64_t input, int64_t input_done) {
     Activation* a = &scope->activations[lane];
     int64_t result = 0;
+    a->frame[ORES_SOURCE_CONT_INPUT_DONE_SLOT] = input_done;
     switch (scope->step(scope, lane, a->pc, a->frame, input, &result)) {
         case ORES_SOURCE_CONT_PARKED:
             if (a->pending) return;
@@ -159,7 +214,17 @@ static void step(Scope* scope, uint32_t lane, int64_t input) {
         case ORES_SOURCE_CONT_DONE:
             if (a->pending) break;
             if (lane == ORES_SOURCE_CONT_ROOT) {
+                if ((scope->services & ORES_SOURCE_CONT_ITERATOR) && !scope->iterator_done) {
+                    scope->return_after_close = result;
+                    if (iterator_request(scope, a, IMPLICIT_ITER_CLOSE, 1) == ORES_SOURCE_CONT_PARKED)
+                        return;
+                    break;
+                }
                 finish(scope, (int)(uint32_t)result);
+                return;
+            }
+            if (scope->services & ORES_SOURCE_CONT_ITERATOR) {
+                retire_iterator(scope, a);
                 return;
             }
             if (arm(scope, a, ORES_SOURCE_CONT_MAX_STEPS + 1,
@@ -178,7 +243,8 @@ static void start(void* opaque, size_t lane, uint64_t payload) {
         finish(scope, FAILED_EXIT);
         return;
     }
-    if (lane == ORES_SOURCE_CONT_ROOT && (scope->services & ORES_SOURCE_CONT_CHANNELS) &&
+    if (lane == ORES_SOURCE_CONT_ROOT && !(scope->services & ORES_SOURCE_CONT_ITERATOR)
+            && (scope->services & ORES_SOURCE_CONT_CHANNELS) &&
             ores_native_actor_scheduler_try_send(scope->scheduler,
                 scope->activations[ORES_SOURCE_CONT_CHILD].ref, 1) != ORES_NATIVE_SEND_ACCEPTED) {
         finish(scope, FAILED_EXIT);
@@ -189,7 +255,63 @@ static void start(void* opaque, size_t lane, uint64_t payload) {
     if (scope->report && scope->caller_driven && lane == ORES_SOURCE_CONT_CHILD &&
             scope->activations[ORES_SOURCE_CONT_ROOT].pending == ORES_SOURCE_CONT_COOPERATE)
         scope->sibling_started_during_cooperation = 1;
-    step(scope, (uint32_t)lane, 0);
+    step(scope, (uint32_t)lane, 0, 0);
+}
+
+static void resume_iterator(Scope* scope, uint32_t lane, uint32_t operation,
+        OresNativeChannelWakeResult channel, int64_t input) {
+    Activation* a = &scope->activations[lane];
+    if (lane == ORES_SOURCE_CONT_ROOT && channel == ORES_NATIVE_CHANNEL_EOF
+        && scope->iterator_started
+        && !ores_native_actor_scheduler_poll_done(
+            scope->scheduler, scope->activations[ORES_SOURCE_CONT_CHILD].ref)) {
+        finish(scope, FAILED_EXIT);
+        return;
+    }
+    switch (operation) {
+        case ORES_SOURCE_CONT_ITER_PULL_READ:
+            if (channel != ORES_NATIVE_CHANNEL_READ && channel != ORES_NATIVE_CHANNEL_EOF) break;
+            scope->iterator_done = channel == ORES_NATIVE_CHANNEL_EOF;
+            step(scope, lane, input, scope->iterator_done);
+            return;
+        case ORES_SOURCE_CONT_ITER_CLOSE_READ:
+            if (channel != ORES_NATIVE_CHANNEL_EOF) break;
+            scope->iterator_done = 1;
+            if (a->pc == IMPLICIT_ITER_CLOSE)
+                finish(scope, (int)(uint32_t)scope->return_after_close);
+            else
+                step(scope, lane, 0, 0);
+            return;
+        case ORES_SOURCE_CONT_ITER_PULL_SEND:
+        case ORES_SOURCE_CONT_ITER_CLOSE_SEND:
+            if (channel == ORES_NATIVE_CHANNEL_WRITTEN
+                && arm(scope, a, a->pc, operation == ORES_SOURCE_CONT_ITER_CLOSE_SEND
+                    ? ORES_SOURCE_CONT_ITER_CLOSE_READ : ORES_SOURCE_CONT_ITER_PULL_READ, 0)
+                    == ORES_SOURCE_CONT_PARKED) return;
+            break;
+        case ORES_SOURCE_CONT_ITER_YIELD:
+            if (channel == ORES_NATIVE_CHANNEL_WRITTEN
+                && arm(scope, a, a->pc, ORES_SOURCE_CONT_ITER_DEMAND, 0)
+                    == ORES_SOURCE_CONT_PARKED) {
+                report_progress(scope, REPORT_ITER_DEMAND);
+                return;
+            }
+            break;
+        case ORES_SOURCE_CONT_ITER_DEMAND:
+            if (channel != ORES_NATIVE_CHANNEL_READ) break;
+            if (input == ITER_PULL) {
+                step(scope, lane, 0, 0);
+                return;
+            }
+            if (input == ITER_CLOSE) {
+                retire_iterator(scope, a);
+                return;
+            }
+            break;
+        default:
+            break;
+    }
+    finish(scope, FAILED_EXIT);
 }
 
 static void resume(void* opaque, size_t lane, OresNativeWakeTicket ticket,
@@ -209,8 +331,16 @@ static void resume(void* opaque, size_t lane, OresNativeWakeTicket ticket,
         return;
     }
 
+    const uint32_t operation = a->pending;
+    a->pending = 0;
+    if (operation >= ORES_SOURCE_CONT_ITER_YIELD) {
+        const OresNativeChannelWakeResult channel = ores_native_actor_scheduler_current_channel_result(
+            scope->scheduler, ticket, &input);
+        resume_iterator(scope, (uint32_t)lane, operation, channel, input);
+        return;
+    }
     int matched = 0;
-    switch (a->pending) {
+    switch (operation) {
         case ORES_SOURCE_CONT_READ:
         case ORES_SOURCE_CONT_JOIN:
             matched = ores_native_actor_scheduler_current_channel_result(
@@ -241,10 +371,8 @@ static void resume(void* opaque, size_t lane, OresNativeWakeTicket ticket,
         finish(scope, FAILED_EXIT);
         return;
     }
-    const uint32_t operation = a->pending;
-    a->pending = 0;
     if (operation != ORES_SOURCE_CONT_PUBLISH_RESULT)
-        step(scope, (uint32_t)lane, input);
+        step(scope, (uint32_t)lane, input, 0);
 }
 
 static void resume_cooperation(void* opaque, size_t lane, uint64_t generation) {
@@ -261,7 +389,7 @@ static void resume_cooperation(void* opaque, size_t lane, uint64_t generation) {
     ++scope->activations[lane].cooperations;
     if (lane == ORES_SOURCE_CONT_CHILD)
         report_progress(scope, REPORT_CHILD_RESUMED);
-    step(scope, (uint32_t)lane, 0);
+    step(scope, (uint32_t)lane, 0, 0);
 }
 
 static void cancel_cooperation(void* opaque, size_t lane, uint64_t pc) {
@@ -271,22 +399,24 @@ static void cancel_cooperation(void* opaque, size_t lane, uint64_t pc) {
 }
 
 static int claim_progress_report(Scope* scope) {
-    if (scope->progress_reported ||
-            scope->progress != (REPORT_IO_ARMED | REPORT_CHILD_RESUMED))
+    const unsigned expected = REPORT_IO_ARMED | (scope->services & ORES_SOURCE_CONT_ITERATOR
+        ? REPORT_ITER_DEMAND : REPORT_CHILD_RESUMED);
+    if (scope->progress_reported || (scope->progress & expected) != expected)
         return 0;
     scope->progress_reported = 1;
     return 1;
 }
 
-static void emit_progress_report(void) {
-    fputs("io_armed child_resumed\n", stderr);
+static void emit_progress_report(const Scope* scope) {
+    fputs(scope->services & ORES_SOURCE_CONT_ITERATOR
+        ? "io_armed iterator_waiting_for_pull\n" : "io_armed child_resumed\n", stderr);
     fflush(stderr);
 }
 
 static void caller_after_turn(void* opaque) {
     Scope* scope = opaque;
     if (!scope->finished && claim_progress_report(scope))
-        emit_progress_report();
+        emit_progress_report(scope);
 }
 
 static void wait_for_threaded_guest(Scope* scope) {
@@ -294,7 +424,7 @@ static void wait_for_threaded_guest(Scope* scope) {
     while (!scope->finished) {
         if (claim_progress_report(scope)) {
             if (pthread_mutex_unlock(&scope->mutex) != 0) abort();
-            emit_progress_report();
+            emit_progress_report(scope);
             if (pthread_mutex_lock(&scope->mutex) != 0) abort();
         } else if (pthread_cond_wait(&scope->completion, &scope->mutex) != 0) {
             abort();

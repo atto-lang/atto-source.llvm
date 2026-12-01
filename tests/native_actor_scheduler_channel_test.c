@@ -15,7 +15,7 @@
 } } while (0)
 
 enum { ACTORS = 9, COMMANDS = 66, CHANNEL_WAIT_LIMIT = 64 };
-enum Operation { MARK, READ, WRITE };
+enum Operation { MARK, READ, WRITE, DEFER_CLOSE };
 typedef struct {
     enum Operation operation;
     uint32_t channel;
@@ -33,6 +33,7 @@ typedef struct {
     OresNativeActorScheduler* scheduler;
     OresNativeActorRef actors[ACTORS];
     Command commands[COMMANDS];
+    atomic_int allow_close_return;
 } Fixture;
 
 static void wait_for(atomic_int* flag) {
@@ -49,6 +50,13 @@ static void on_data(void* raw, size_t actor, uint64_t id) {
     CHECK(actor < ACTORS && id && id <= COMMANDS);
     Command* c = &f->commands[id - 1];
     CHECK(ores_native_actor_scheduler_is_current_actor(f->scheduler, f->actors[actor]));
+    if (c->operation == DEFER_CLOSE) {
+        CHECK(ores_native_actor_scheduler_close_channel_on_turn_exit(f->scheduler, c->channel));
+        CHECK(!ores_native_actor_scheduler_close_channel_on_turn_exit(f->scheduler, c->channel));
+        atomic_store_explicit(&c->armed, 1, memory_order_release);
+        wait_for(&f->allow_close_return);
+        return;
+    }
     if (c->operation != MARK) {
         CHECK(ores_native_actor_scheduler_reserve_wake(f->scheduler,
             f->actors[actor], f->actors[actor], id, 1, 1, 1, &c->ticket));
@@ -86,9 +94,9 @@ static void on_wake(void* raw, size_t actor, OresNativeWakeTicket ticket,
     atomic_store_explicit(&c->resumed, 1, memory_order_release);
 }
 
-static void open_fixture(Fixture* f, uint32_t capacity) {
+static void open_fixture_with_workers(Fixture* f, uint32_t capacity, size_t workers) {
     f->scheduler = ores_native_actor_scheduler_open_with_wakes(
-        ACTORS, 8, 1, on_data, NULL, NULL, on_wake, f);
+        ACTORS, 8, workers, on_data, NULL, NULL, on_wake, f);
     CHECK(f->scheduler);
     CHECK(!ores_native_actor_scheduler_configure_channels(f->scheduler, 2, UINT32_MAX));
     CHECK(ores_native_actor_scheduler_configure_channels(f->scheduler, 2, capacity));
@@ -102,6 +110,11 @@ static void open_fixture(Fixture* f, uint32_t capacity) {
         atomic_init(&f->commands[i].armed, 0);
         atomic_init(&f->commands[i].resumed, 0);
     }
+    atomic_init(&f->allow_close_return, 0);
+}
+
+static void open_fixture(Fixture* f, uint32_t capacity) {
+    open_fixture_with_workers(f, capacity, 1);
 }
 
 static void close_fixture(Fixture* f) {
@@ -128,6 +141,22 @@ static void expect(Command* c, OresNativeChannelWakeResult result,
     CHECK(c->outcome == outcome);
     CHECK(c->result == result);
     CHECK(c->observed == (result == ORES_NATIVE_CHANNEL_READ ? value : 917));
+}
+
+static void test_close_retires_before_eof(void) {
+    Fixture f = {0};
+    open_fixture_with_workers(&f, 0, 2);
+    CHECK(!ores_native_actor_scheduler_close_channel_on_turn_exit(f.scheduler, 0));
+    submit(&f, 0, 1, DEFER_CLOSE, 0, 0, 0);
+    CHECK(!ores_native_actor_scheduler_close_channel(f.scheduler, 0));
+    Command* reader = submit(&f, 1, 2, READ, 0, 0, 0);
+    /* WAKE outranks this next DATA on the same lane. Its admission proves
+     * the previous read parked while the producer still held its lease. */
+    submit(&f, 1, 3, MARK, 0, 0, 0);
+    CHECK(!atomic_load_explicit(&reader->resumed, memory_order_acquire));
+    atomic_store_explicit(&f.allow_close_return, 1, memory_order_release);
+    expect(reader, ORES_NATIVE_CHANNEL_EOF, ORES_NATIVE_WAKE_READY, 0);
+    close_fixture(&f);
 }
 
 static void test_rendezvous_and_park(void) {
@@ -280,6 +309,7 @@ static void test_vm_domain_fence(void) {
 }
 
 int main(void) {
+    test_close_retires_before_eof();
     test_rendezvous_and_park();
     test_buffer_fifo_close();
     test_cancel_timeout_stop();

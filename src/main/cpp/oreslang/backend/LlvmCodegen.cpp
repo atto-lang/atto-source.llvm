@@ -104,7 +104,8 @@ struct RegionMoveLowering {
     // native owned region stores their values as opaque generation tokens.
     const std::unordered_set<std::string>* native_box_names = nullptr;
     bool hosted_trap_arithmetic = false;
-    llvm::BasicBlock* checked_arithmetic_failure = nullptr;
+    llvm::BasicBlock* checked_failure = nullptr;
+    const std::unordered_map<std::string, llvm::Value*>* iterator_item_tags = nullptr;
 };
 
 llvm::Value* receiver_array_region(const Expression& receiver, const RegionMoveLowering* moves) {
@@ -411,6 +412,16 @@ llvm::Value* lower(const Expression& expr,
                     llvm::ConstantInt::get(i64, moves->record_schemas->at(cls.name)),
                     llvm::ConstantInt::get(i64, cls.fields.size()), values}, "return.record.handle");
             }
+            if (moves && moves->iterator_item_tags) {
+                const auto tag = moves->iterator_item_tags->find(expr.name);
+                if (tag != moves->iterator_item_tags->end()) {
+                    auto* present = llvm::BasicBlock::Create(builder.getContext(),
+                        "iterator.item.present", builder.GetInsertBlock()->getParent());
+                    builder.CreateCondBr(builder.CreateICmpEQ(builder.CreateLoad(i64, tag->second),
+                        llvm::ConstantInt::get(i64, 0)), present, moves->checked_failure);
+                    builder.SetInsertPoint(present);
+                }
+            }
             llvm::Value* stored = builder.CreateLoad(i64, require_native_entry(storage, expr.name, "variable storage"),
                 expr.name + ".read");
             if (moves && moves->live_flags &&
@@ -559,7 +570,7 @@ llvm::Value* lower(const Expression& expr,
             auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::ssub_with_overflow,
                 llvm::ConstantInt::get(i64, 0), value, "neg",
-                moves ? moves->checked_arithmetic_failure : nullptr);
+                moves ? moves->checked_failure : nullptr);
         }
         case Expression::Kind::Abs: {
             auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
@@ -570,7 +581,7 @@ llvm::Value* lower(const Expression& expr,
             auto* negated = checked_signed_arithmetic(
                 builder, llvm::Intrinsic::ssub_with_overflow,
                 llvm::ConstantInt::get(i64, 0), value, "abs.neg",
-                moves ? moves->checked_arithmetic_failure : nullptr);
+                moves ? moves->checked_failure : nullptr);
             auto* negative = builder.CreateICmpSLT(
                 value, llvm::ConstantInt::get(i64, 0), "abs.negative");
             return builder.CreateSelect(negative, negated, value, "abs");
@@ -614,19 +625,19 @@ llvm::Value* lower(const Expression& expr,
                 return builder.CreateCall(runtime, {left, right}, "string.concat");
             }
             return checked_signed_arithmetic(builder, llvm::Intrinsic::sadd_with_overflow,
-                left, right, "add", moves ? moves->checked_arithmetic_failure : nullptr);
+                left, right, "add", moves ? moves->checked_failure : nullptr);
         }
         case Expression::Kind::Subtract: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::ssub_with_overflow,
-                left, right, "sub", moves ? moves->checked_arithmetic_failure : nullptr);
+                left, right, "sub", moves ? moves->checked_failure : nullptr);
         }
         case Expression::Kind::Multiply: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::smul_with_overflow,
-                left, right, "mul", moves ? moves->checked_arithmetic_failure : nullptr);
+                left, right, "mul", moves ? moves->checked_failure : nullptr);
         }
         case Expression::Kind::ShiftLeft:
         case Expression::Kind::ShiftRight:
@@ -643,7 +654,7 @@ llvm::Value* lower(const Expression& expr,
             // and oversized distances BEFORE any shift instruction exists.
             auto* module = builder.GetInsertBlock()->getModule();
             auto* parent = builder.GetInsertBlock()->getParent();
-            auto* failure = moves ? moves->checked_arithmetic_failure : nullptr;
+            auto* failure = moves ? moves->checked_failure : nullptr;
             auto* invalid = failure ? failure : llvm::BasicBlock::Create(
                 builder.getContext(), "shift.distance.invalid", parent);
             auto* valid = llvm::BasicBlock::Create(
@@ -1028,10 +1039,12 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
     b.CreateRet(b.getInt32(ORES_SOURCE_CONT_FAILED));
 
     std::uint32_t services = child ? ORES_SOURCE_CONT_CHANNELS : 0;
+    if (task.async_iterator) services |= ORES_SOURCE_CONT_ITERATOR;
     auto emit_activation = [&](const NativeContinuationProgram::Activation& activation,
                                llvm::BasicBlock* start) {
         b.SetInsertPoint(start);
         std::unordered_map<std::string, llvm::Value*> locals;
+        std::unordered_map<std::string, llvm::Value*> iterator_item_tags;
         const bool has_backedge = std::any_of(activation.steps.begin(), activation.steps.end(),
             [](const auto& operation) { return operation.operation == Operation::Backedge; });
         llvm::Value* reductions = nullptr;
@@ -1039,13 +1052,23 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
             reductions = b.CreateAlloca(i32, nullptr, "dispatch.backedges");
             b.CreateStore(b.getInt32(0), reductions);
         }
-        for (const auto& operation : activation.steps) {
-            const auto& binding = operation.binding;
-            if (binding.empty() || locals.count(binding)) continue;
+        auto add_slot = [&](const std::string& binding) {
+            if (binding.empty() || locals.count(binding)) return;
             if (locals.size() >= ORES_SOURCE_CONT_FRAME_SLOTS)
                 throw std::runtime_error("native continuation exceeds its scalar frame slots");
             locals.emplace(binding, b.CreateInBoundsGEP(
                 i64, frame, b.getInt32(locals.size()), binding));
+        };
+        for (const auto& operation : activation.steps) {
+            if (operation.operation == Operation::IteratorNext) {
+                const auto value = operation.binding + ".value";
+                const auto tag = operation.binding + ".done";
+                add_slot(value);
+                add_slot(tag);
+                iterator_item_tags.emplace(value, locals.at(tag));
+            } else {
+                add_slot(operation.binding);
+            }
         }
         std::vector<llvm::BasicBlock*> code;
         for (std::size_t i = 0; i <= activation.steps.size(); ++i)
@@ -1053,7 +1076,8 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
         auto* resume = b.CreateSwitch(pc, invalid, activation.steps.size() + 1);
         resume->addCase(b.getInt32(0), code.front());
         RegionMoveLowering arithmetic;
-        arithmetic.checked_arithmetic_failure = invalid;
+        arithmetic.checked_failure = invalid;
+        arithmetic.iterator_item_tags = &iterator_item_tags;
         auto lower_scalar = [&](const Expression& expression) {
             return lower(expression, b, i64, locals, {}, {}, &arithmetic);
         };
@@ -1066,6 +1090,9 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
                 case Operation::Read: opcode = ORES_SOURCE_CONT_READ; break;
                 case Operation::Write: opcode = ORES_SOURCE_CONT_WRITE; break;
                 case Operation::Join: opcode = ORES_SOURCE_CONT_JOIN; break;
+                case Operation::IteratorNext: opcode = ORES_SOURCE_CONT_ITER_NEXT; break;
+                case Operation::IteratorClose: opcode = ORES_SOURCE_CONT_ITER_CLOSE; break;
+                case Operation::Yield: opcode = ORES_SOURCE_CONT_ITER_YIELD; break;
                 case Operation::Sleep:
                     services |= ORES_SOURCE_CONT_TIMERS;
                     opcode = ORES_SOURCE_CONT_SLEEP;
@@ -1117,7 +1144,14 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
                 auto* delivery = llvm::BasicBlock::Create(context, "resume.delivery", step);
                 resume->addCase(state, delivery);
                 b.SetInsertPoint(delivery);
-                b.CreateStore(input, locals.at(operation.binding));
+                if (operation.operation == Operation::IteratorNext) {
+                    b.CreateStore(input, locals.at(operation.binding + ".value"));
+                    auto* input_done = b.CreateInBoundsGEP(i64, frame,
+                        b.getInt32(ORES_SOURCE_CONT_INPUT_DONE_SLOT), "iterator.input.done");
+                    b.CreateStore(b.CreateLoad(i64, input_done), locals.at(operation.binding + ".done"));
+                } else {
+                    b.CreateStore(input, locals.at(operation.binding));
+                }
                 b.CreateBr(next);
             } else {
                 resume->addCase(state, next);
@@ -4032,13 +4066,13 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             // TASK returns a checked scalar into the actor arena. The guest's
             // explicit 'return await' is entered on the later WAKE turn.
             RegionMoveLowering task_context;
-            task_context.checked_arithmetic_failure =
+            task_context.checked_failure =
                 llvm::BasicBlock::Create(context, "task.arithmetic.failure", handler);
             auto* result = lower(*actor.on_message.source_tasks.front().result,
                 builder, i64, noStorage, noStorage, noFunctions, &task_context);
             builder.CreateStore(result, handler->getArg(0));
             builder.CreateRet(builder.getInt32(1));
-            builder.SetInsertPoint(task_context.checked_arithmetic_failure);
+            builder.SetInsertPoint(task_context.checked_failure);
             builder.CreateRet(builder.getInt32(0));
             builder.SetInsertPoint(llvm::BasicBlock::Create(context, "entry", resume->second));
             builder.CreateRet(resume->second->getArg(0));

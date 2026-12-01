@@ -1271,6 +1271,8 @@ public:
 
     Program parse_native_continuation() {
         if (source_.size() > 16384) fail("native continuation source budget exceeded");
+        if (token_.text == "async" || peek_next().text == "async")
+            return parse_native_iterator();
         using Operation = NativeContinuationProgram::Operation;
         NativeContinuationProgram task;
         auto int_parameter = [&] { require("<"); require("int"); require(">"); };
@@ -1289,10 +1291,7 @@ public:
             advance(); advance();
         };
 
-        require("pub"); require("suspends"); require("fnc"); require("main");
-        require("("); require(")"); require(":"); require("int");
-        if (accept("using")) { require("io"); require(","); require("suspend"); }
-        require("{");
+        continuation_main_header();
         if (token_.text != "val" || peek_next().text != "Channel") {
             ContinuationLocals scalars;
             std::unordered_set<std::string> seen;
@@ -1362,13 +1361,13 @@ public:
             for (int i = 0; i < 2; ++i) { require("."); require("unwrap"); require("("); require(")"); }
             require(";");
             if (!seen.insert(received).second) fail("duplicate native channel task binding");
-            scalars.emplace(received, false);
+            scalars.emplace(received, ContinuationLocal{});
             append_continuation_step(task.root, {Operation::Read, std::move(received), {}});
         }
         parse_continuation_statements(task.root, true, scalars, seen, true);
         auto joined = typed_immutable_binding();
         if (!seen.insert(joined).second) fail("duplicate native channel task binding");
-        scalars.emplace(joined, false);
+        scalars.emplace(joined, ContinuationLocal{});
         require("="); require("await");
         if (identifier() != child) fail("native channel task requires awaiting its own child");
         require(";");
@@ -1389,7 +1388,93 @@ public:
 
     // Visible names and their mutability. Nested blocks copy visibility
     // while reserving distinct slots for the lifetime of the activation.
-    using ContinuationLocals = std::unordered_map<std::string, bool>;
+    struct ContinuationLocal {
+        bool writable = false;
+        ScalarType type = ScalarType::I64;
+    };
+    using ContinuationLocals = std::unordered_map<std::string, ContinuationLocal>;
+    struct IteratorContext {
+        /* Empty for the producer. All pulls target the consumer's one owner. */
+        std::string owner;
+    };
+
+    void continuation_main_header() {
+        require("pub"); require("suspends"); require("fnc"); require("main");
+        require("("); require(")"); require(":"); require("int");
+        if (accept("using")) { require("io"); require(","); require("suspend"); }
+        require("{");
+    }
+
+    Program parse_native_iterator() {
+        NativeContinuationProgram program;
+        program.async_iterator = true;
+        native_iterator_projection_ = true;
+        accept("pub"); require("async"); require("gen"); require("*");
+        const auto generator = identifier();
+        if (types::protected_core_identity(generator))
+            fail("E_PRELUDE_SPOOF: generator cannot replace compiler-owned core identity");
+        require("("); require(")"); require(":");
+        require("AsyncIterator"); require("<"); require("int"); require(">");
+        require("{");
+        const IteratorContext producer;
+        ContinuationLocals producer_locals;
+        std::unordered_set<std::string> producer_names;
+        parse_continuation_statements(
+            program.child, false, producer_locals, producer_names, false, 0, &producer);
+        if (accept("return")) require(";");
+        require("}");
+        if (token_.kind == Kind::End)
+            fail("native async gen* requires scheduler-owned async iterator continuation lowering with a source consumer");
+        program.child.result = make_expression(Expression::Kind::Integer, token_.offset);
+
+        continuation_main_header();
+        require("val"); require("AsyncIterator"); require("<"); require("int"); require(">");
+        const IteratorContext consumer{identifier()};
+        require("=");
+        if (identifier() != generator) fail("native async iterator requires its local generator");
+        require("("); require(")"); require(";");
+        ContinuationLocals consumer_locals;
+        std::unordered_set<std::string> consumer_names{consumer.owner};
+        parse_continuation_statements(
+            program.root, true, consumer_locals, consumer_names, false, 0, &consumer);
+        require("return"); program.root.result = continuation_scalar(consumer_locals); require(";");
+        return finish_continuation_program(std::move(program));
+    }
+
+    bool parse_iterator_statement(NativeContinuationProgram::Activation& activation,
+            ContinuationLocals& locals, std::unordered_set<std::string>& reserved,
+            const IteratorContext& iterator) {
+        using Operation = NativeContinuationProgram::Operation;
+        if (iterator.owner.empty()) {
+            if (!accept("yield")) return false;
+            auto item = continuation_scalar(locals);
+            require(";");
+            append_continuation_step(activation, {Operation::Yield, {}, std::move(item)});
+            return true;
+        }
+        auto call_owner = [&](const char* method) {
+            require("await");
+            if (identifier() != iterator.owner) fail("native async iterator operation requires its owner");
+            require("."); require(method); require("("); require(")"); require(";");
+        };
+        if (token_.text == "val" && peek_next().text == "IteratorResult") {
+            require("val"); require("IteratorResult"); require("<"); require("int"); require(">");
+            auto binding = identifier();
+            if (!reserved.insert(binding).second) fail("duplicate native iterator result");
+            require("=");
+            call_owner("next");
+            locals.emplace(binding + ".value", ContinuationLocal{});
+            locals.emplace(binding + ".done", ContinuationLocal{false, ScalarType::Bool});
+            append_continuation_step(activation, {Operation::IteratorNext, std::move(binding), {}});
+            return true;
+        }
+        if (token_.text == "await" && peek_next().text == iterator.owner) {
+            call_owner("close");
+            append_continuation_step(activation, {Operation::IteratorClose, {}, {}});
+            return true;
+        }
+        return false;
+    }
 
     void append_continuation_step(NativeContinuationProgram::Activation& activation,
                                   NativeContinuationProgram::Step step) {
@@ -1400,11 +1485,13 @@ public:
 
     void parse_continuation_statements(NativeContinuationProgram::Activation& activation,
             bool root, ContinuationLocals& locals, std::unordered_set<std::string>& reserved,
-            bool stop_at_join = false, unsigned depth = 0) {
+            bool stop_at_join = false, unsigned depth = 0,
+            const IteratorContext* iterator = nullptr) {
         using Operation = NativeContinuationProgram::Operation;
         if (depth == 16) fail("native continuation block nesting limit exceeded");
         for (;;) {
             if (parse_continuation_step(activation, root)) continue;
+            if (iterator && parse_iterator_statement(activation, locals, reserved, *iterator)) continue;
             const bool loop = token_.text == "while";
             if (loop || token_.text == "if") {
                 advance();
@@ -1416,7 +1503,8 @@ public:
                 auto block = [&] {
                     require("{");
                     auto scoped = locals;
-                    parse_continuation_statements(activation, root, scoped, reserved, false, depth + 1);
+                    parse_continuation_statements(
+                        activation, root, scoped, reserved, false, depth + 1, iterator);
                     require("}");
                 };
                 block();
@@ -1451,13 +1539,13 @@ public:
             auto name = identifier();
             if (declare) {
                 if (!reserved.insert(name).second) fail("duplicate native continuation binding");
-            } else if (!locals.count(name) || !locals.at(name)) {
+            } else if (!locals.count(name) || !locals.at(name).writable) {
                 fail("native continuation assignment requires a mutable local");
             }
             require("=");
             auto value = continuation_scalar(locals);
             require(";");
-            if (declare) locals.emplace(name, mutable_local);
+            if (declare) locals.emplace(name, ContinuationLocal{mutable_local});
             append_continuation_step(activation, {Operation::Store, std::move(name), std::move(value)});
         }
     }
@@ -1532,8 +1620,23 @@ public:
     std::unique_ptr<Expression> continuation_scalar(
             const ContinuationLocals& locals, ScalarType result = ScalarType::I64) {
         auto value = expression();
-        auto is_scalar = [&](auto&& self, const Expression& node, unsigned depth) -> bool {
+        auto is_scalar = [&](auto&& self, Expression& node, unsigned depth) -> bool {
             if (depth == 64) return false;
+            const Expression* field = &node;
+            if (node.kind == Expression::Kind::ArrayCall && node.name == "unwrap"
+                && node.arguments.empty() && node.left && node.left->name == "value")
+                field = node.left.get();
+            if (field->kind == Expression::Kind::Field &&
+                ((field == &node && field->name == "done") || field != &node) &&
+                field->left && field->left->kind == Expression::Kind::Variable) {
+                const auto slot = field->left->name + "." + field->name;
+                if (locals.count(slot)) {
+                    node.kind = Expression::Kind::Variable;
+                    node.name = slot;
+                    node.left.reset();
+                    return true;
+                }
+            }
             switch (node.kind) {
                 case Expression::Kind::Integer: return true;
                 case Expression::Kind::Boolean: return true;
@@ -1553,7 +1656,7 @@ public:
         };
         if (!is_scalar(is_scalar, *value, 0)) fail("native continuation requires an owned scalar expression");
         std::unordered_map<std::string, ScalarType> types;
-        for (const auto& local : locals) types.emplace(local.first, ScalarType::I64);
+        for (const auto& local : locals) types.emplace(local.first, local.second.type);
         if (validate_scalar_expression(*value, types, {}) != result)
             fail("native continuation scalar expression type mismatch");
         return value;
@@ -8982,7 +9085,10 @@ private:
         while (accept(".")) {
             auto field = make_expression(Expression::Kind::Field, offset);
             field->left = std::move(expr);
-            field->name = identifier();
+            if (native_iterator_projection_ && accept("done"))
+                field->name = "done";
+            else
+                field->name = identifier();
             if (field->left && field->left->kind == Expression::Kind::Variable &&
                     box_receivers_.count(field->left->name)) {
                 if (field->left->native_box_read || field->name != "get")
@@ -11594,6 +11700,7 @@ private:
     bool external_class_receiver_mutable_ = false;
     // Inside a native actor on_message body: `self.field` names the actor field.
     bool actor_handler_active_ = false;
+    bool native_iterator_projection_ = false;
     std::string extension_receiver_alias_;
     std::string extension_method_name_;
     std::size_t extension_offset_ = 0;
@@ -11798,7 +11905,13 @@ bool native_continuation_ahead(std::string_view source) {
     auto matches = [](Token token, std::string_view word) {
         return (token.kind == Kind::Identifier || token.kind == Kind::Symbol) && token.text == word;
     };
-    for (auto word : {"pub", "suspends", "fnc", "main", "(", ")", ":", "int"})
+    const bool exported = matches(scan.next(), "pub");
+    if (!exported) scan = Lexer(source, 0, false, ChannelLexing::Probe);
+    const auto effect = scan.next();
+    if (matches(effect, "async"))
+        return matches(scan.next(), "gen") && matches(scan.next(), "*");
+    if (!exported || !matches(effect, "suspends")) return false;
+    for (auto word : {"fnc", "main", "(", ")", ":", "int"})
         if (!matches(scan.next(), word)) return false;
     auto token = scan.next();
     if (matches(token, "using")) {

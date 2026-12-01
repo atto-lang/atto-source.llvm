@@ -502,6 +502,10 @@ int ores_native_actor_scheduler_cancel_channel_wait(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 int ores_native_actor_scheduler_close_channel(
     OresNativeActorScheduler* scheduler, uint32_t channel);
+/* Claim channel close from the authenticated current turn. EOF is published
+ * after its physical lease retires, so a reader can use it as a receipt. */
+int ores_native_actor_scheduler_close_channel_on_turn_exit(
+    OresNativeActorScheduler* scheduler, uint32_t channel);
 /* Only the authenticated WAKE turn can read its committed result. A timer
  * or cancellation has result NONE. Only READ writes *out_value. */
 OresNativeChannelWakeResult ores_native_actor_scheduler_current_channel_result(

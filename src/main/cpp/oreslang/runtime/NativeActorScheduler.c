@@ -72,6 +72,7 @@ typedef struct {
     int64_t* buffer;
     uint32_t head, buffered;
     int closed;
+    int close_pending;
 } SchedulerChannel;
 struct WakeCredit {
     OresNativeWakeTicket ticket;
@@ -116,6 +117,7 @@ typedef struct {
     uint64_t* tasks; /* actor-owned continuation handles, never user DATA */
     size_t task_head, task_tail, task_queued;
     uint64_t cooperate_handle; /* one runnable handoff from this actor's lease */
+    uint32_t closing_channel1; /* deferred channel ID plus one */
     unsigned active;
     pthread_t carrier_owner; /* owning physical worker while active */
     unsigned carrier_owner_valid;
@@ -351,6 +353,8 @@ static void lock(OresNativeActorScheduler* s) {
 static void unlock(OresNativeActorScheduler* s) {
     if (pthread_mutex_unlock(&s->lock) != 0) abort();
 }
+
+static void close_channel_locked(OresNativeActorScheduler* s, SchedulerChannel* channel);
 static void publish_terminal_locked(
         OresNativeActorScheduler* s, size_t actor_index) {
     ActorLane* lane = &s->actors[actor_index];
@@ -1043,6 +1047,12 @@ static void run_carrier(CarrierSlot* slot,
         rq_sync_locked(s, i);
         RQ_VALIDATE(s);
         maybe_finish_stopped_locked(s, i);
+        if (lane->closing_channel1) {
+            SchedulerChannel* channel = &s->channels[lane->closing_channel1 - 1];
+            lane->closing_channel1 = 0;
+            channel->close_pending = 0;
+            if (!s->retired) close_channel_locked(s, channel);
+        }
         if (!s->outstanding) {
             pthread_cond_broadcast(&s->drained);
             if (s->retired) wake_all_locked(s);
@@ -2080,19 +2090,35 @@ int ores_native_actor_scheduler_cancel_channel_wait(
     return ok;
 }
 
+static void close_channel_locked(OresNativeActorScheduler* s, SchedulerChannel* channel) {
+    channel->closed = 1;
+    while (channel->writers.head)
+        publish_channel_locked(s, channel->writers.head, ORES_NATIVE_CHANNEL_CLOSED);
+    /* Only an empty ring has waiting readers. Buffered values remain readable. */
+    while (channel->readers.head)
+        publish_channel_locked(s, channel->readers.head, ORES_NATIVE_CHANNEL_EOF);
+}
+
 int ores_native_actor_scheduler_close_channel(OresNativeActorScheduler* s, uint32_t id) {
     if (!s) return 0;
     lock(s);
     SchedulerChannel* channel = id < s->channel_count ? &s->channels[id] : NULL;
-    const int ok = channel && !channel->closed && !s->retired;
+    const int ok = channel && !channel->closed && !channel->close_pending && !s->retired;
+    if (ok) close_channel_locked(s, channel);
+    unlock(s);
+    return ok;
+}
+
+int ores_native_actor_scheduler_close_channel_on_turn_exit(OresNativeActorScheduler* s, uint32_t id) {
+    if (!ores_native_actor_scheduler_is_current_actor(s, executing_actor)) return 0;
+    lock(s);
+    ActorLane* lane = &s->actors[executing_actor.actor_slot];
+    SchedulerChannel* channel = id < s->channel_count ? &s->channels[id] : NULL;
+    const int ok = channel && !channel->closed && !channel->close_pending
+        && !lane->closing_channel1 && !lane->retired && !s->retired;
     if (ok) {
-        channel->closed = 1;
-        while (channel->writers.head)
-            publish_channel_locked(s, channel->writers.head, ORES_NATIVE_CHANNEL_CLOSED);
-        /* A reader can only be waiting when the ring is empty. Existing
-         * buffered values remain available to readers that arrive later. */
-        while (channel->readers.head)
-            publish_channel_locked(s, channel->readers.head, ORES_NATIVE_CHANNEL_EOF);
+        lane->closing_channel1 = id + 1;
+        channel->close_pending = 1;
     }
     unlock(s);
     return ok;

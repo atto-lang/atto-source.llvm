@@ -61,6 +61,54 @@ const COOPERATIVE_LOOP: &str = r#"pub suspends fnc main(): int {
 }
 "#;
 
+const ASYNC_ITERATOR: &str = r#"pub async gen* values(): AsyncIterator<int> {
+    val int first = 19;
+    yield first;
+    await std.time.sleep(1ms);
+    yield first + 4;
+    await std.time.sleep(10s);
+    yield -100;
+    return;
+}
+pub suspends fnc main(): int {
+    val AsyncIterator<int> stream = values();
+    val IteratorResult<int> first = await stream.next();
+    await readable(0);
+    val IteratorResult<int> second = await stream.next();
+    await stream.close();
+    val IteratorResult<int> terminal = await stream.next();
+    val IteratorResult<int> repeated = await stream.next();
+    let int result = 0;
+    if (terminal.done && repeated.done) {
+        result = first.value.unwrap() + second.value.unwrap();
+    } fi
+    return result;
+}
+"#;
+
+const ITERATOR_EXHAUSTION: &str = r#"async gen* values(): AsyncIterator<int> {
+    let int index = 0;
+    while (index < 2) {
+        yield -9223372036854775808 + index;
+        index = index + 1;
+    }
+    return;
+}
+pub suspends fnc main(): int {
+    val AsyncIterator<int> stream = values();
+    val IteratorResult<int> first = await stream.next();
+    val IteratorResult<int> second = await stream.next();
+    val IteratorResult<int> terminal = await stream.next();
+    await stream.close();
+    await stream.close();
+    let int result = 0;
+    if (!first.done && !second.done && terminal.done) {
+        result = second.value.unwrap() - first.value.unwrap() + 41;
+    } fi
+    return result;
+}
+"#;
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -136,7 +184,7 @@ fn collect(mut child: Child) -> Output {
     child.wait_with_output().unwrap()
 }
 
-fn socket_wait(guest: &Path, option: &str) {
+fn socket_wait(guest: &Path, option: &str, iterator: bool) {
     let (mut peer, inherited) = UnixStream::pair().unwrap();
     let (diagnostics, report) = UnixStream::pair().unwrap();
     diagnostics
@@ -150,11 +198,16 @@ fn socket_wait(guest: &Path, option: &str) {
         .spawn()
         .unwrap();
 
-    // Withhold every byte until a scheduler-owned child has passed both its
-    // timer wake and its cooperative turn while the root owns a pending watch.
+    // Withhold every byte until the producer has reached its independent
+    // suspension with the root's socket watch pending.
     let mut reader = BufReader::new(diagnostics);
     let mut progress = String::new();
-    if reader.read_line(&mut progress).is_err() || progress != "io_armed child_resumed\n" {
+    let expected_progress = if iterator {
+        "io_armed iterator_waiting_for_pull\n"
+    } else {
+        "io_armed child_resumed\n"
+    };
+    if reader.read_line(&mut progress).is_err() || progress != expected_progress {
         let _ = child.kill();
         let _ = child.wait();
         panic!("no independent child progress while the socket was idle: {progress:?}");
@@ -185,11 +238,14 @@ fn socket_wait(guest: &Path, option: &str) {
     reader.read_to_string(&mut final_report).unwrap();
     assert_eq!(output.status.code(), Some(42), "{output:?} {final_report}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    let expected = if option == "--single-threaded" {
-        "timer_wakes=1 io_wakes=1 cooperations=1\ncaller_carrier=1 spawned_carriers=0\n"
+    let mut expected = if iterator {
+        String::from("timer_wakes=1 io_wakes=1 cooperations=0\n")
     } else {
-        "timer_wakes=1 io_wakes=1 cooperations=1\n"
+        String::from("timer_wakes=1 io_wakes=1 cooperations=1\n")
     };
+    if option == "--single-threaded" {
+        expected.push_str("caller_carrier=1 spawned_carriers=0\n");
+    }
     assert_eq!(final_report, expected);
 }
 
@@ -205,9 +261,25 @@ fn main() {
     let work = Scratch::new();
     for opt in ["0", "2"] {
         let guest = harness.compile(&work.0, COMBINED, opt);
-        socket_wait(&guest, "--single-threaded");
-        socket_wait(&guest, "--carriers=1");
-        socket_wait(&guest, "--scheduler=round-robin");
+        socket_wait(&guest, "--single-threaded", false);
+        socket_wait(&guest, "--carriers=1", false);
+        socket_wait(&guest, "--scheduler=round-robin", false);
+        let guest = harness.compile(&work.0, ASYNC_ITERATOR, opt);
+        for mode in [
+            "--single-threaded",
+            "--carriers=1",
+            "--scheduler=round-robin",
+        ] {
+            socket_wait(&guest, mode, true);
+        }
+        let guest = harness.compile(&work.0, ITERATOR_EXHAUSTION, opt);
+        let output = collect(
+            Command::new(guest)
+                .arg("--single-threaded")
+                .spawn()
+                .unwrap(),
+        );
+        assert_eq!(output.status.code(), Some(42), "{output:?}");
         let guest = harness.compile(&work.0, TIMERS, opt);
         let output = collect(
             Command::new(guest)
@@ -280,5 +352,43 @@ fn main() {
         &work.0,
         "pub fnc oreslang_source_continuation_arm(): int { return 0; }\n\
          pub fnc main(): int { return 0; }\n",
+    );
+    for (needle, replacement) in [
+        (
+            "values(): AsyncIterator<int>",
+            "values(int capture): AsyncIterator<int>",
+        ),
+        ("yield first;", "yield &first;"),
+        ("await stream.next()", "await foreign.next()"),
+        ("first.value.unwrap()", "first.value"),
+    ] {
+        harness.reject(&work.0, &ASYNC_ITERATOR.replace(needle, replacement));
+    }
+    let empty = ITERATOR_EXHAUSTION.replace("index < 2", "index < 0");
+    let unwrapped = empty.replace("return result;", "return first.value.unwrap();");
+    let guest = harness.compile(&work.0, &unwrapped, "2");
+    let output = collect(Command::new(guest).spawn().unwrap());
+    assert_eq!(
+        output.status.code(),
+        Some(125),
+        "empty result unwrap: {output:?}"
+    );
+
+    let implicit = ASYNC_ITERATOR
+        .replace(
+            "    await readable(0);\n    val IteratorResult<int> second",
+            "    val IteratorResult<int> second",
+        )
+        .split("    await stream.close();")
+        .next()
+        .unwrap()
+        .to_owned()
+        + "    return first.value.unwrap() + second.value.unwrap();\n}\n";
+    let guest = harness.compile(&work.0, &implicit, "2");
+    let output = collect(Command::new(guest).spawn().unwrap());
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "implicit iterator close: {output:?}"
     );
 }
