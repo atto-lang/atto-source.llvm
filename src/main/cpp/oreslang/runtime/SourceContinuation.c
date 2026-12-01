@@ -30,18 +30,23 @@ typedef struct {
     pthread_cond_t completion;
     int finished;
     int report;
+    int caller_driven;
+    int progress_reported;
     unsigned progress;
     int exit_status;
 } Scope;
 
 static void finish(Scope* scope, int exit_status) {
     if (pthread_mutex_lock(&scope->mutex) != 0) abort();
-    if (!scope->finished) {
+    const int first = !scope->finished;
+    if (first) {
         scope->exit_status = exit_status;
         scope->finished = 1;
         if (pthread_cond_signal(&scope->completion) != 0) abort();
     }
     if (pthread_mutex_unlock(&scope->mutex) != 0) abort();
+    if (first && scope->caller_driven)
+        ores_native_actor_scheduler_retire(scope->scheduler);
 }
 
 static void report_progress(Scope* scope, unsigned progress) {
@@ -253,21 +258,59 @@ static void cancel_cooperation(void* opaque, size_t lane, uint64_t pc) {
     finish(opaque, FAILED_EXIT);
 }
 
+static int claim_progress_report(Scope* scope) {
+    if (scope->progress_reported ||
+            scope->progress != (REPORT_IO_ARMED | REPORT_CHILD_RESUMED))
+        return 0;
+    scope->progress_reported = 1;
+    return 1;
+}
+
+static void emit_progress_report(void) {
+    fputs("io_armed child_resumed\n", stderr);
+    fflush(stderr);
+}
+
+static void caller_after_turn(void* opaque) {
+    Scope* scope = opaque;
+    if (!scope->finished && claim_progress_report(scope))
+        emit_progress_report();
+}
+
+static void wait_for_threaded_guest(Scope* scope) {
+    if (pthread_mutex_lock(&scope->mutex) != 0) abort();
+    while (!scope->finished) {
+        if (claim_progress_report(scope)) {
+            if (pthread_mutex_unlock(&scope->mutex) != 0) abort();
+            emit_progress_report();
+            if (pthread_mutex_lock(&scope->mutex) != 0) abort();
+        } else if (pthread_cond_wait(&scope->completion, &scope->mutex) != 0) {
+            abort();
+        }
+    }
+    if (pthread_mutex_unlock(&scope->mutex) != 0) abort();
+}
+
 int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
                                      uint32_t services, OresSourceContinuationStep compiled_step) {
     size_t workers = ores_native_cpu_effective();
     if (workers > 10) workers = 10;
     OresNativeQueuePolicy policy = ORES_NATIVE_QUEUE_AUTO;
     int report = 0;
+    int caller_driven = 0;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--carriers=1") == 0) {
             workers = 1;
+        } else if (strcmp(argv[i], "--single-threaded") == 0) {
+            workers = 1;
+            caller_driven = 1;
         } else if (strcmp(argv[i], "--scheduler=round-robin") == 0) {
             policy = ORES_NATIVE_QUEUE_ROUND_ROBIN;
         } else if (strcmp(argv[i], "--report-waits") == 0) {
             report = 1;
         } else {
-            fputs("expected --carriers=1, --scheduler=round-robin or --report-waits\n", stderr);
+            fputs("expected --single-threaded, --carriers=1, --scheduler=round-robin "
+                  "or --report-waits\n", stderr);
             return 64;
         }
     }
@@ -275,7 +318,7 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
             ores_native_actor_scheduler_is_any_current_carrier())
         return FAILED_EXIT;
     Scope scope = { .step = compiled_step, .services = services,
-        .report = report, .exit_status = FAILED_EXIT };
+        .report = report, .caller_driven = caller_driven, .exit_status = FAILED_EXIT };
     if (pthread_mutex_init(&scope.mutex, NULL) != 0) return FAILED_EXIT;
     if (pthread_cond_init(&scope.completion, NULL) != 0) {
         pthread_mutex_destroy(&scope.mutex);
@@ -289,7 +332,11 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
         .on_task_cancel = services & ORES_SOURCE_CONT_TASKS ? cancel_cooperation : NULL,
         .lock_protocol = ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT
     };
-    scope.scheduler = ores_native_actor_scheduler_open_with_options(&options);
+    scope.scheduler = caller_driven
+        ? ores_native_actor_scheduler_open_on_caller(&options)
+        : ores_native_actor_scheduler_open_with_options(&options);
+    int ran_on_caller = 0;
+    size_t spawned_carriers = 0;
     if (scope.scheduler) {
         if (ores_native_actor_scheduler_configure_queue_policy(scope.scheduler, policy) &&
                 (!(services & ORES_SOURCE_CONT_CHANNELS) ||
@@ -305,37 +352,29 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
                     (activation_count == 1 || scope.activations[1].ref.scheduler_domain) &&
                     ores_native_actor_scheduler_try_send(scope.scheduler,
                         scope.activations[0].ref, 1) == ORES_NATIVE_SEND_ACCEPTED) {
-                // Only the host entrypoint waits. Guest waits return to the
-                // scheduler even when there is only one serviceable carrier.
-                if (pthread_mutex_lock(&scope.mutex) != 0) abort();
-                int progress_reported = 0;
-                while (!scope.finished) {
-                    if (!progress_reported &&
-                            scope.progress == (REPORT_IO_ARMED | REPORT_CHILD_RESUMED)) {
-                        progress_reported = 1;
-                        if (pthread_mutex_unlock(&scope.mutex) != 0) abort();
-                        // The host alone emits diagnostics. A full sink never
-                        // parks or delays an active guest carrier.
-                        fputs("io_armed child_resumed\n", stderr);
-                        fflush(stderr);
-                        if (pthread_mutex_lock(&scope.mutex) != 0) abort();
-                    } else if (pthread_cond_wait(&scope.completion, &scope.mutex) != 0) {
-                        abort();
-                    }
+                if (caller_driven) {
+                    ran_on_caller = ores_native_actor_scheduler_run_on_caller(
+                        scope.scheduler, report ? caller_after_turn : NULL, &scope);
+                } else {
+                    wait_for_threaded_guest(&scope);
                 }
-                if (pthread_mutex_unlock(&scope.mutex) != 0) abort();
             }
         }
         ores_native_actor_scheduler_retire(scope.scheduler);
+        spawned_carriers = ores_native_actor_scheduler_started_carriers(scope.scheduler);
         if (!ores_native_actor_scheduler_drain(scope.scheduler) ||
                 !ores_native_actor_scheduler_try_destroy(scope.scheduler))
             abort();
     }
-    if (report)
+    if (report) {
         fprintf(stderr, "timer_wakes=%u io_wakes=%u cooperations=%u\n",
             scope.activations[0].timer_wakes + scope.activations[1].timer_wakes,
             scope.activations[0].io_wakes + scope.activations[1].io_wakes,
             scope.activations[0].cooperations + scope.activations[1].cooperations);
+        if (caller_driven)
+            fprintf(stderr, "caller_carrier=%d spawned_carriers=%zu\n",
+                ran_on_caller, spawned_carriers);
+    }
     pthread_cond_destroy(&scope.completion);
     pthread_mutex_destroy(&scope.mutex);
     return scope.exit_status;

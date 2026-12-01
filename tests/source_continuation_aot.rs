@@ -134,6 +134,17 @@ fn socket_wait(guest: &Path, option: &str) {
         None,
         "root left before socket readiness"
     );
+    #[cfg(target_os = "linux")]
+    if option == "--single-threaded" {
+        let threads = fs::read_dir(format!("/proc/{}/task", child.id()))
+            .unwrap()
+            .count();
+        if threads != 1 {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("caller-driven guest had {threads} OS threads while parked");
+        }
+    }
     if let Err(error) = peer.write_all(b"x") {
         let _ = child.kill();
         let _ = child.wait();
@@ -144,7 +155,12 @@ fn socket_wait(guest: &Path, option: &str) {
     reader.read_to_string(&mut final_report).unwrap();
     assert_eq!(output.status.code(), Some(42), "{output:?} {final_report}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    assert_eq!(final_report, "timer_wakes=1 io_wakes=1 cooperations=1\n");
+    let expected = if option == "--single-threaded" {
+        "timer_wakes=1 io_wakes=1 cooperations=1\ncaller_carrier=1 spawned_carriers=0\n"
+    } else {
+        "timer_wakes=1 io_wakes=1 cooperations=1\n"
+    };
+    assert_eq!(final_report, expected);
 }
 
 fn main() {
@@ -159,12 +175,13 @@ fn main() {
     let work = Scratch::new();
     for opt in ["0", "2"] {
         let guest = harness.compile(&work.0, COMBINED, opt);
+        socket_wait(&guest, "--single-threaded");
         socket_wait(&guest, "--carriers=1");
         socket_wait(&guest, "--scheduler=round-robin");
         let guest = harness.compile(&work.0, TIMERS, opt);
         let output = collect(
             Command::new(guest)
-                .args(["--carriers=1", "--report-waits"])
+                .args(["--single-threaded", "--report-waits"])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -172,7 +189,10 @@ fn main() {
         );
         assert_eq!(output.status.code(), Some(42), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
-        assert_eq!(output.stderr, b"timer_wakes=2 io_wakes=0 cooperations=1\n");
+        assert_eq!(
+            output.stderr,
+            b"timer_wakes=2 io_wakes=0 cooperations=1\ncaller_carrier=1 spawned_carriers=0\n"
+        );
     }
     for wrong in [
         "-1ms",

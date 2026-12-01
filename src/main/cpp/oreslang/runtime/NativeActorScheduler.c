@@ -159,6 +159,9 @@ typedef struct {
 enum { TURN_DATA = 0, TURN_TASK = 1, TURN_WAKE = 2, TURN_CONTROL = 3, TURN_CLEANUP = 4, TURN_CLASSES = 5 };
 #define RQ_NIL UINT32_MAX
 enum { MAX_CARRIERS = 128, MAX_IDLE_SPIN_NS = 1000000 };
+typedef enum {
+    CARRIER_THREADS = 0, CARRIER_CALLER_READY, CARRIER_CALLER_RUNNING, CARRIER_CALLER_RETURNED
+} CarrierDriverState;
 typedef struct {
     OresNativeActorScheduler* scheduler;
     size_t index;
@@ -178,6 +181,8 @@ struct OresNativeActorScheduler {
     pthread_t* threads;
     CarrierSlot* carrier_slots;
     size_t actor_count, per_actor_capacity, worker_count, started_workers;
+    CarrierDriverState caller_state; /* protected by the scheduler lock */
+    pthread_t caller_thread;        /* fixed at caller-driven open */
     size_t outstanding, runnable_lanes;
     uint32_t rq_head[TURN_CLASSES], rq_tail[TURN_CLASSES];
     /* Carrier affinity (CONTINUATION_LOCALITY_V1 rule 5): a carrier picks a
@@ -272,6 +277,7 @@ static int accepted_capacity_available(const OresNativeActorScheduler* s) {
                           - s->reserved_cleanup_acceptances;
 }
 static _Thread_local OresNativeActorScheduler* executing;
+static _Thread_local int running_caller_driver;
 static _Thread_local int executing_retained_valid;
 static _Thread_local OresNativeRetainedDataTicket executing_retained_ticket;
 static _Thread_local int executing_kind = -1;
@@ -684,8 +690,8 @@ static int observe_carrier_affinity(const OresNativeActorScheduler* s,
     return 0;
 #endif
 }
-static void* carrier(void* raw) {
-    CarrierSlot* slot = (CarrierSlot*)raw;
+static void run_carrier(CarrierSlot* slot,
+        OresNativeActorAfterTurnFn after_turn, void* after_context) {
     OresNativeActorScheduler* s = slot->scheduler;
     size_t recent_actor = SIZE_MAX;
     unsigned consecutive = 0;
@@ -717,7 +723,7 @@ static void* carrier(void* raw) {
              * or blocking lock. The releasing domain broadcasts wakeups. */
             if (s->retired && !s->outstanding) {
                 unlock(s);
-                return NULL;
+                return;
             }
             /* Register before the final permit recheck. A release which saw
              * zero waiters cannot race us into sleeping with a free token;
@@ -1020,9 +1026,54 @@ static void* carrier(void* raw) {
             pthread_cond_broadcast(&s->drained);
             if (s->retired) wake_all_locked(s);
         }
+        if (after_turn) {
+            // Only the caller driver supplies a hook. All guest authority
+            // and the physical dispatch have already been released.
+            unlock(s);
+            after_turn(after_context);
+            lock(s);
+        }
         /* Keep the lock: loop straight into the next dispatch. */
     }
 }
+static void* carrier(void* raw) {
+    run_carrier((CarrierSlot*)raw, NULL, NULL);
+    return NULL;
+}
+
+OresNativeActorScheduler* ores_native_actor_scheduler_open_on_caller(
+        const OresNativeActorSchedulerOptions* options) {
+    if (!options || options->workers != 1 || executing || running_caller_driver)
+        return NULL;
+    OresNativeActorScheduler* s = ores_native_actor_scheduler_open_with_options(options);
+    if (s) {
+        s->caller_state = CARRIER_CALLER_READY;
+        s->caller_thread = pthread_self();
+    }
+    return s;
+}
+
+int ores_native_actor_scheduler_run_on_caller(
+        OresNativeActorScheduler* s, OresNativeActorAfterTurnFn after_turn, void* context) {
+    if (!s || executing || running_caller_driver) return 0;
+    lock(s);
+    const int owns = s->caller_state == CARRIER_CALLER_READY
+        && pthread_equal(s->caller_thread, pthread_self());
+    if (owns) s->caller_state = CARRIER_CALLER_RUNNING;
+    unlock(s);
+    if (!owns) return 0;
+
+    running_caller_driver = 1;
+    run_carrier(&s->carrier_slots[0], after_turn, context);
+    running_caller_driver = 0;
+
+    lock(s);
+    s->caller_state = CARRIER_CALLER_RETURNED;
+    pthread_cond_broadcast(&s->drained);
+    unlock(s);
+    return 1;
+}
+
 OresNativeActorScheduler* ores_native_actor_scheduler_open_with_wakes(
     size_t actors, size_t capacity, size_t workers,
     OresNativeActorTaskFn callback, OresNativeActorTaskFn control_callback,
@@ -1228,6 +1279,8 @@ static int execution_slot_available_locked(OresNativeActorScheduler* s) {
 }
 static int ensure_workers_locked(OresNativeActorScheduler* s, size_t required) {
     if (required > s->worker_count) required = s->worker_count;
+    if (s->caller_state != CARRIER_THREADS)
+        return s->caller_state != CARRIER_CALLER_RETURNED;
     while (s->started_workers < required) {
         if (create_carrier(&s->threads[s->started_workers],
                 &s->carrier_slots[s->started_workers]) != 0)
@@ -1248,8 +1301,8 @@ int ores_native_actor_scheduler_configure_fifo(
     lock(s);
     /* Configuration is bootstrap-only. Spawning actor identities is harmless,
      * but no OS carrier or admitted work may exist yet. */
-    int pristine = !s->retired && s->started_workers == 0
-        && s->accepted == 0 && s->outstanding == 0 && s->runnable_lanes == 0;
+    int pristine = s->caller_state == CARRIER_THREADS
+        && !s->retired && s->started_workers == 0 && s->accepted == 0 && s->outstanding == 0 && s->runnable_lanes == 0;
     if (pristine) {
         s->explicit_carrier_policy = 1;
         s->carrier_policy = SCHED_FIFO;
@@ -1262,6 +1315,7 @@ int ores_native_actor_scheduler_configure_fifo(
  * admitted work may exist yet, so carriers read them without the lock. */
 static int pristine_locked(const OresNativeActorScheduler* s) {
     return !s->retired && s->started_workers == 0
+        && s->caller_state != CARRIER_CALLER_RUNNING
         && s->accepted == 0 && s->outstanding == 0 && s->runnable_lanes == 0;
 }
 int ores_native_actor_scheduler_configure_queue_policy(
@@ -1305,7 +1359,7 @@ int ores_native_actor_scheduler_configure_cpu_affinity(
     for (size_t i = 0; i < count; ++i)
         if (cpus[i] >= CPU_SETSIZE || !CPU_ISSET(cpus[i], &allowed)) return 0;
     lock(s);
-    const int ok = pristine_locked(s);
+    const int ok = s->caller_state == CARRIER_THREADS && pristine_locked(s);
     if (ok) {
         memcpy(s->cpus, cpus, count * sizeof(*cpus));
         s->cpu_count = count;
@@ -1347,8 +1401,8 @@ int ores_native_actor_scheduler_prestart_carriers(
      * It proves only that pthread creation has been moved before admission.
      * OS scheduling, affinity, memory residency and synchronization bounds
      * remain separate hard-RT qualification requirements. */
-    int pristine = !s->retired && s->accepted == 0
-        && s->outstanding == 0 && s->runnable_lanes == 0;
+    int pristine = s->caller_state == CARRIER_THREADS && !s->retired
+        && s->accepted == 0 && s->outstanding == 0 && s->runnable_lanes == 0;
     int ok = pristine && ensure_workers_locked(s, s->worker_count);
     /* Return only once every carrier is in its run loop, so the first
      * admission never races thread start-up and affinity has been observed. */
@@ -1420,8 +1474,8 @@ int ores_native_actor_scheduler_configure_turn_gate(
         OresNativeActorScheduler* s, OresNativePhysicalTurnGate* gate) {
     if (!s || (gate && gate->maximum == 0)) return 0;
     lock(s);
-    const int ok = !s->retired && s->started_workers == 0
-        && s->outstanding == 0 && s->accepted == 0;
+    const int ok = s->caller_state == CARRIER_THREADS && !s->retired
+        && s->started_workers == 0 && s->outstanding == 0 && s->accepted == 0;
     if (ok) s->physical_turn_gate = gate;
     unlock(s);
     return ok;
@@ -1477,7 +1531,8 @@ OresNativeActorRef ores_native_actor_scheduler_spawn_ready(
     if (!s) return missing;
     lock(s);
     OresNativeActorRef ref = missing;
-    if (!s->retired && i < s->actor_count && !s->actors[i].spawned
+    if (s->caller_state == CARRIER_THREADS && !s->retired
+            && i < s->actor_count && !s->actors[i].spawned
             && ensure_workers_locked(s, 1)) {
         /* pthread_create success alone is insufficient: wait until one
          * carrier has entered its actual scheduler loop. Other workers may
@@ -1845,7 +1900,8 @@ int ores_native_actor_scheduler_configure_channels(
     if (!s || !count || count > MAX_CHANNELS || capacity > MAX_CHANNEL_VALUES / count)
         return 0;
     lock(s);
-    int ok = s->wake_callback && !s->channels && !s->retired && !s->started_workers;
+    int ok = s->wake_callback && !s->channels && !s->retired && !s->started_workers
+        && s->caller_state != CARRIER_CALLER_RUNNING;
     if (ok) {
         SchedulerChannel* channels = calloc(count, sizeof(*channels));
         int64_t* storage = capacity ? calloc((size_t)count * capacity, sizeof(*storage)) : NULL;
@@ -2848,6 +2904,10 @@ int ores_native_actor_scheduler_terminal_state(
     unlock(s);
     return available;
 }
+static int is_caller_driver_locked(const OresNativeActorScheduler* s) {
+    return s->caller_state != CARRIER_THREADS && pthread_equal(s->caller_thread, pthread_self());
+}
+
 int ores_native_actor_scheduler_wait_done(OresNativeActorScheduler* s,
                                           OresNativeActorRef actor) {
     if (!s || executing == s) return 0;
@@ -2857,6 +2917,10 @@ int ores_native_actor_scheduler_wait_done(OresNativeActorScheduler* s,
         return 0;
     }
     ActorLane* lane = &s->actors[actor.actor_slot];
+    if (is_caller_driver_locked(s) && !lane->terminal_valid) {
+        unlock(s);
+        return 0;
+    }
     if (lane->done_waiters == SIZE_MAX) { unlock(s); return 0; }
     ++lane->done_waiters;
     while (!lane->cleanup_failed && (lane_has_work(lane) || lane->active || lane->wake_live
@@ -3205,7 +3269,8 @@ static int any_cleanup_failed_locked(OresNativeActorScheduler* s) {
 int ores_native_actor_scheduler_drain(OresNativeActorScheduler* s) {
     if (!s || executing == s) return 0;
     lock(s);
-    while ((s->outstanding || s->resource_loans) && !any_cleanup_failed_locked(s))
+    while ((s->outstanding || s->resource_loans) && !is_caller_driver_locked(s)
+            && !any_cleanup_failed_locked(s))
         if (pthread_cond_wait(&s->drained, &s->lock) != 0) abort();
     const int success = !s->outstanding && !s->resource_loans && !any_cleanup_failed_locked(s);
     unlock(s);
@@ -3214,7 +3279,8 @@ int ores_native_actor_scheduler_drain(OresNativeActorScheduler* s) {
 int ores_native_actor_scheduler_try_destroy(OresNativeActorScheduler* s) {
     if (!s || executing == s) return 0;
     lock(s);
-    int ready = s->retired && !s->outstanding && !s->reserved_wakes
+    int ready = s->caller_state != CARRIER_CALLER_RUNNING
+        && s->retired && !s->outstanding && !s->reserved_wakes
         && !s->reserved_cleanup_acceptances && !s->reserved_executions && !s->resource_loans;
     if (ready) {
         for (size_t i = 0; i < s->actor_count; ++i) {

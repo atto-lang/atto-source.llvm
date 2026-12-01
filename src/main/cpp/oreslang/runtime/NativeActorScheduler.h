@@ -298,6 +298,20 @@ typedef struct {
  * including an unknown lock protocol. */
 OresNativeActorScheduler* ores_native_actor_scheduler_open_with_options(
     const OresNativeActorSchedulerOptions* options);
+/* Trusted host debug mode for one scheduler domain. Requires workers == 1
+ * and creates no pthreads. Use spawn(), then admit initial work. The opening
+ * thread must call run_on_caller() once, outside any scheduler turn, to service
+ * that queue until retirement and physical drain. Other threads may submit
+ * as usual. The caller uses the same DATA, CONTROL, WAKE and TASK dispatch.
+ * The optional hook runs without the scheduler lock or guest authority after
+ * a completed turn. It must not wait on work remaining in this scheduler.
+ * Prestart, spawn_ready, CPU pinning, FIFO and shared turn gates are unavailable.
+ */
+typedef void (*OresNativeActorAfterTurnFn)(void* context);
+OresNativeActorScheduler* ores_native_actor_scheduler_open_on_caller(
+    const OresNativeActorSchedulerOptions* options);
+int ores_native_actor_scheduler_run_on_caller(
+    OresNativeActorScheduler* scheduler, OresNativeActorAfterTurnFn after_turn, void* context);
 OresNativeActorScheduler* ores_native_actor_scheduler_open_typed_control(
     size_t actor_count, size_t per_actor_capacity, size_t workers,
     OresNativeActorTaskFn on_message, OresNativeActorTaskFn on_future,
@@ -639,8 +653,8 @@ int ores_native_actor_scheduler_all_carriers_started(
  * (or a separately qualified synchronization protocol). */
 int ores_native_actor_scheduler_priority_inheritance_enabled(
     OresNativeActorScheduler* scheduler);
-/* Carriers created on demand unless explicitly prestarted; includes workers
- * until retirement. */
+/* Pthreads created on demand unless explicitly prestarted; includes those
+ * workers until retirement. Caller-driven schedulers report zero. */
 size_t ores_native_actor_scheduler_started_carriers(OresNativeActorScheduler* scheduler);
 uint64_t ores_native_actor_scheduler_accepted(OresNativeActorScheduler* scheduler);
 uint64_t ores_native_actor_scheduler_rejected(OresNativeActorScheduler* scheduler);
