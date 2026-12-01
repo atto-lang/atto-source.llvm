@@ -1082,6 +1082,7 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
         llvm::Value* reductions = nullptr;
         llvm::Value* dispatch_quantum = nullptr;
         if (has_backedge) {
+            services |= ORES_SOURCE_CONT_REDUCTIONS;
             dispatch_quantum = b.CreateCall(quantum, {scope}, "dispatch.quantum");
             reductions = b.CreateAlloca(i32, nullptr, "dispatch.backedges");
             b.CreateStore(b.getInt32(0), reductions);
