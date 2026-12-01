@@ -13,6 +13,16 @@ enum { DATA_CHANNEL = 0, RESULT_CHANNEL, CHANNEL_COUNT };
 enum { FAILED_EXIT = 125 };
 enum { REPORT_IO_ARMED = 1, REPORT_CHILD_RESUMED = 2, REPORT_ITER_DEMAND = 4 };
 enum { ITER_PULL = 1, ITER_CLOSE = 2, IMPLICIT_ITER_CLOSE = ORES_SOURCE_CONT_MAX_STEPS + 2 };
+enum { CHANNEL_RECEIPT_BASE = ORES_SOURCE_CONT_MAX_STEPS + 2 };
+enum { RECEIPT_UNUSED, RECEIPT_PENDING, RECEIPT_READY, RECEIPT_FAILED, RECEIPT_CONSUMED };
+_Static_assert(ORES_SOURCE_CONT_MAX_CHANNEL_FUTURES + 2 <=
+    (int)ORES_NATIVE_WAKE_CREDITS_PER_ACTOR, "channel receipt credit budget");
+
+typedef struct {
+    OresNativeWakeTicket ticket;
+    int64_t value;
+    uint32_t state, write;
+} ChannelReceipt;
 
 typedef struct {
     OresNativeActorRef ref;
@@ -22,6 +32,9 @@ typedef struct {
     uint64_t wait_generation;
     unsigned timer_wakes, io_wakes, cooperations;
     unsigned critical_fast, critical_wakes;
+    ChannelReceipt receipts[ORES_SOURCE_CONT_MAX_CHANNEL_FUTURES];
+    uint32_t awaiting_receipt;
+    unsigned channel_submissions, channel_completions;
     int64_t frame[ORES_SOURCE_CONT_FRAME_SLOTS + 1];
 } Activation;
 
@@ -67,7 +80,7 @@ static void report_progress(Scope* scope, unsigned progress) {
 
 static int arm(Scope* scope, Activation* activation, uint32_t next_pc,
                uint32_t operation, int64_t value) {
-    if (activation->pending || activation->critical_active ||
+    if (activation->pending || activation->awaiting_receipt || activation->critical_active ||
             activation->wait_generation == UINT64_MAX ||
             !ores_native_actor_scheduler_is_current_actor(scope->scheduler, activation->ref))
         return ORES_SOURCE_CONT_FAILED;
@@ -205,6 +218,9 @@ int oreslang_source_continuation_arm(void* opaque, uint32_t lane, uint32_t next_
                 return ORES_SOURCE_CONT_FAILED;
             break;
         case ORES_SOURCE_CONT_READ:
+            if (!(scope->services & ORES_SOURCE_CONT_CHANNEL_FUTURES) &&
+                    lane != ORES_SOURCE_CONT_ROOT) return ORES_SOURCE_CONT_FAILED;
+            break;
         case ORES_SOURCE_CONT_JOIN:
             if (lane != ORES_SOURCE_CONT_ROOT) return ORES_SOURCE_CONT_FAILED;
             break;
@@ -213,7 +229,8 @@ int oreslang_source_continuation_arm(void* opaque, uint32_t lane, uint32_t next_
                 return ORES_SOURCE_CONT_FAILED;
             break;
         case ORES_SOURCE_CONT_WRITE:
-            if (lane != ORES_SOURCE_CONT_CHILD) return ORES_SOURCE_CONT_FAILED;
+            if (!(scope->services & ORES_SOURCE_CONT_CHANNEL_FUTURES) &&
+                    lane != ORES_SOURCE_CONT_CHILD) return ORES_SOURCE_CONT_FAILED;
             break;
         case ORES_SOURCE_CONT_SLEEP:
         case ORES_SOURCE_CONT_COOPERATE:
@@ -222,6 +239,57 @@ int oreslang_source_continuation_arm(void* opaque, uint32_t lane, uint32_t next_
             return ORES_SOURCE_CONT_FAILED;
     }
     return arm(scope, a, next_pc, operation, value);
+}
+
+static Activation* channel_future_owner(Scope* scope, uint32_t lane, uint32_t id) {
+    if (!scope || !(scope->services & ORES_SOURCE_CONT_CHANNEL_FUTURES) ||
+            lane > ORES_SOURCE_CONT_CHILD || id == 0 ||
+            id > ORES_SOURCE_CONT_MAX_CHANNEL_FUTURES) return NULL;
+    Activation* a = &scope->activations[lane];
+    if (a->pending || a->awaiting_receipt || a->critical_active ||
+            !ores_native_actor_scheduler_is_current_actor(scope->scheduler, a->ref))
+        return NULL;
+    return a;
+}
+
+int oreslang_source_continuation_begin_channel_future(void* opaque, uint32_t lane,
+        uint32_t id, uint32_t write, int64_t value) {
+    Scope* scope = opaque;
+    Activation* a = channel_future_owner(scope, lane, id);
+    if (!a || write > 1) return 0;
+    ChannelReceipt* receipt = &a->receipts[id - 1];
+    if (receipt->state != RECEIPT_UNUSED) return 0;
+    OresNativeWakeTicket ticket;
+    if (!ores_native_actor_scheduler_reserve_wake(scope->scheduler, a->ref, a->ref,
+            CHANNEL_RECEIPT_BASE + id, id, 1, 1, &ticket)) return 0;
+    const int armed = write
+        ? ores_native_actor_scheduler_arm_channel_write(scope->scheduler, DATA_CHANNEL, ticket, value)
+        : ores_native_actor_scheduler_arm_channel_read(scope->scheduler, DATA_CHANNEL, ticket);
+    if (!armed) {
+        (void)ores_native_actor_scheduler_cancel_wake(scope->scheduler, ticket);
+        return 0;
+    }
+    /* A self-WAKE cannot acquire this lane before this dispatch exits. */
+    *receipt = (ChannelReceipt){.ticket = ticket, .state = RECEIPT_PENDING, .write = write};
+    ++a->channel_submissions;
+    return 1;
+}
+
+int oreslang_source_continuation_await_channel_future(void* opaque, uint32_t lane,
+        uint32_t id, uint32_t next_pc, int64_t* value) {
+    Activation* a = channel_future_owner(opaque, lane, id);
+    if (!a || !value || next_pc == 0 || next_pc > ORES_SOURCE_CONT_MAX_STEPS)
+        return ORES_SOURCE_CONT_FAILED;
+    ChannelReceipt* receipt = &a->receipts[id - 1];
+    if (receipt->state == RECEIPT_READY) {
+        *value = receipt->value;
+        receipt->state = RECEIPT_CONSUMED;
+        return ORES_SOURCE_CONT_ENTERED;
+    }
+    if (receipt->state != RECEIPT_PENDING) return ORES_SOURCE_CONT_FAILED;
+    a->awaiting_receipt = id;
+    a->pc = next_pc;
+    return ORES_SOURCE_CONT_PARKED;
 }
 
 int oreslang_source_continuation_leave_critical(void* opaque, uint32_t lane) {
@@ -248,10 +316,17 @@ static void step(Scope* scope, uint32_t lane, int64_t input, int64_t input_done)
     }
     switch (status) {
         case ORES_SOURCE_CONT_PARKED:
-            if (a->pending) return;
+            if (a->pending || a->awaiting_receipt) return;
             break;
         case ORES_SOURCE_CONT_DONE:
-            if (a->pending) break;
+            if (a->pending || a->awaiting_receipt) break;
+            if (a->channel_submissions != a->channel_completions) break;
+            for (size_t i = 0; i < ORES_SOURCE_CONT_MAX_CHANNEL_FUTURES; ++i)
+                if (a->receipts[i].state != RECEIPT_UNUSED &&
+                        a->receipts[i].state != RECEIPT_CONSUMED) {
+                    finish(scope, FAILED_EXIT);
+                    return;
+                }
             if (lane == ORES_SOURCE_CONT_ROOT) {
                 if ((scope->services & ORES_SOURCE_CONT_ITERATOR) && !scope->iterator_done) {
                     scope->return_after_close = result;
@@ -353,11 +428,50 @@ static void resume_iterator(Scope* scope, uint32_t lane, uint32_t operation,
     finish(scope, FAILED_EXIT);
 }
 
+static void resume_channel_future(Scope* scope, uint32_t lane, OresNativeWakeTicket ticket,
+        OresNativeWakeOutcome outcome, uint32_t id) {
+    Activation* a = &scope->activations[lane];
+    ChannelReceipt* receipt = &a->receipts[id - 1];
+    if (receipt->state != RECEIPT_PENDING || ticket.continuation_generation != id ||
+            ticket.slot != receipt->ticket.slot ||
+            ticket.slot_generation != receipt->ticket.slot_generation ||
+            !ores_native_actor_scheduler_is_current_wake(scope->scheduler, ticket)) {
+        finish(scope, FAILED_EXIT);
+        return;
+    }
+    int64_t value = 0;
+    const OresNativeChannelWakeResult result = ores_native_actor_scheduler_current_channel_result(
+        scope->scheduler, ticket, &value);
+    const int ready = outcome == ORES_NATIVE_WAKE_READY &&
+        ores_native_actor_scheduler_is_current_ready_wake(scope->scheduler, ticket) &&
+        result == (receipt->write ? ORES_NATIVE_CHANNEL_WRITTEN : ORES_NATIVE_CHANNEL_READ);
+    receipt->state = ready ? RECEIPT_READY : RECEIPT_FAILED;
+    receipt->value = value;
+    ++a->channel_completions;
+    /* A completion may arrive while this frame is running a different
+     * logical wait. Only the exact observed receipt may reenter it. */
+    if (a->awaiting_receipt != id) return;
+    a->awaiting_receipt = 0;
+    if (!ready) {
+        finish(scope, FAILED_EXIT);
+        return;
+    }
+    receipt->state = RECEIPT_CONSUMED;
+    step(scope, lane, value, 0);
+}
+
 static void resume(void* opaque, size_t lane, OresNativeWakeTicket ticket,
                    OresNativeWakeOutcome outcome) {
     Scope* scope = opaque;
     if (lane > ORES_SOURCE_CONT_CHILD) {
         finish(scope, FAILED_EXIT);
+        return;
+    }
+    if ((scope->services & ORES_SOURCE_CONT_CHANNEL_FUTURES) &&
+            ticket.continuation_slot > CHANNEL_RECEIPT_BASE &&
+            ticket.continuation_slot <= CHANNEL_RECEIPT_BASE + ORES_SOURCE_CONT_MAX_CHANNEL_FUTURES) {
+        resume_channel_future(scope, (uint32_t)lane, ticket, outcome,
+            (uint32_t)(ticket.continuation_slot - CHANNEL_RECEIPT_BASE));
         return;
     }
     Activation* a = &scope->activations[lane];
@@ -583,6 +697,10 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
             fprintf(stderr, "critical_fast=%u critical_wakes=%u\n",
                 scope->activations[0].critical_fast + scope->activations[1].critical_fast,
                 scope->activations[0].critical_wakes + scope->activations[1].critical_wakes);
+        if (services & ORES_SOURCE_CONT_CHANNEL_FUTURES)
+            fprintf(stderr, "channel_submissions=%u channel_completions=%u\n",
+                scope->activations[0].channel_submissions + scope->activations[1].channel_submissions,
+                scope->activations[0].channel_completions + scope->activations[1].channel_completions);
         if (caller_driven)
             fprintf(stderr, "caller_carrier=%d spawned_carriers=%zu\n",
                 ran_on_caller, spawned_carriers);

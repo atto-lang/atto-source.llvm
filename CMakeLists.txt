@@ -8416,6 +8416,7 @@ if(BUILD_TESTING AND ORE_CLANG)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_continuation_aot.rs"
                 -o "${ORE_CONTINUATION_AOT_TEST}"
             DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_continuation_aot.rs"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-continuation-channel-futures.atto"
             VERBATIM)
         add_custom_target(oreslang-source-continuation-aot-test-build ALL
             DEPENDS "${ORE_CONTINUATION_AOT_TEST}" oreslang-no-gc-ir-audit-build oreslang-llvmc)

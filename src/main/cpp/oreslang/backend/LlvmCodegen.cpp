@@ -1022,6 +1022,13 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
     if (task.critical_gate)
         leave_critical = module.getOrInsertFunction("oreslang_source_continuation_leave_critical",
             llvm::FunctionType::get(i32, {ptr, i32}, false));
+    llvm::FunctionCallee begin_channel_future, await_channel_future;
+    if (task.channel_futures) {
+        begin_channel_future = module.getOrInsertFunction("oreslang_source_continuation_begin_channel_future",
+            llvm::FunctionType::get(i32, {ptr, i32, i32, i32, i64}, false));
+        await_channel_future = module.getOrInsertFunction("oreslang_source_continuation_await_channel_future",
+            llvm::FunctionType::get(i32, {ptr, i32, i32, i32, ptr}, false));
+    }
     auto* step = llvm::Function::Create(
         llvm::FunctionType::get(i32, {ptr, i32, i32, ptr, i64, ptr}, false),
         llvm::Function::InternalLinkage, "__oreslang_source_continuation_step", module);
@@ -1045,6 +1052,7 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
     std::uint32_t services = child ? ORES_SOURCE_CONT_CHANNELS : 0;
     if (task.async_iterator) services |= ORES_SOURCE_CONT_ITERATOR;
     if (task.critical_gate) services |= ORES_SOURCE_CONT_CRITICAL_GATE;
+    if (task.channel_futures) services |= ORES_SOURCE_CONT_CHANNEL_FUTURES;
     auto emit_activation = [&](const NativeContinuationProgram::Activation& activation,
                                llvm::BasicBlock* start) {
         b.SetInsertPoint(start);
@@ -1094,6 +1102,37 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
             switch (operation.operation) {
                 case Operation::Read: opcode = ORES_SOURCE_CONT_READ; break;
                 case Operation::Write: opcode = ORES_SOURCE_CONT_WRITE; break;
+                case Operation::BeginRead:
+                case Operation::BeginWrite: {
+                    auto* value = operation.value ? lower_scalar(*operation.value) : b.getInt64(0);
+                    auto* submitted = b.CreateCall(begin_channel_future,
+                        {scope, lane, b.getInt32(operation.target),
+                            b.getInt32(operation.operation == Operation::BeginWrite), value});
+                    b.CreateCondBr(b.CreateICmpNE(submitted, b.getInt32(0)), next, invalid);
+                    continue;
+                }
+                case Operation::AwaitChannel: {
+                    const auto state = b.getInt32(i + 1);
+                    const bool read = !operation.binding.empty();
+                    auto* output = read ? locals.at(operation.binding) : result;
+                    auto* status = b.CreateCall(await_channel_future,
+                        {scope, lane, b.getInt32(operation.target), state, output});
+                    auto* suspend = llvm::BasicBlock::Create(context, "channel.receipt.pending", step);
+                    b.CreateCondBr(b.CreateICmpEQ(status, b.getInt32(ORES_SOURCE_CONT_ENTERED)),
+                        next, suspend);
+                    b.SetInsertPoint(suspend);
+                    b.CreateRet(status);
+                    if (read) {
+                        auto* delivery = llvm::BasicBlock::Create(context, "channel.receipt.delivery", step);
+                        resume->addCase(state, delivery);
+                        b.SetInsertPoint(delivery);
+                        b.CreateStore(input, output);
+                        b.CreateBr(next);
+                    } else {
+                        resume->addCase(state, next);
+                    }
+                    continue;
+                }
                 case Operation::Join: opcode = ORES_SOURCE_CONT_JOIN; break;
                 case Operation::IteratorNext: opcode = ORES_SOURCE_CONT_ITER_NEXT; break;
                 case Operation::IteratorClose: opcode = ORES_SOURCE_CONT_ITER_CLOSE; break;

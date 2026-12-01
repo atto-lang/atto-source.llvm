@@ -1284,12 +1284,6 @@ public:
         auto same_channel = [&](const std::string& name) {
             if (identifier() != name) fail("native channel task requires its own channel endpoint");
         };
-        auto direction = [&](std::string_view angle) {
-            const auto next = peek_next();
-            if (token_.text != angle || next.text != angle || next.offset != token_.offset + 1)
-                fail("native channel I/O requires adjacent direction tokens");
-            advance(); advance();
-        };
 
         continuation_main_header();
         if (token_.text == "val") {
@@ -1328,6 +1322,13 @@ public:
         if (child == channel || child == continuation_gate_)
             fail("native task cannot shadow its channel or gate");
         require("="); require("task"); int_parameter(); require("{");
+        auto probe = lexer_;
+        for (auto token = token_; token.kind != Kind::End;) {
+            const auto next = probe.next();
+            if (token.text == "nb" && (next.text == "readch" || next.text == "writech"))
+                return parse_channel_futures(std::move(task), channel, child);
+            token = next;
+        }
         ContinuationLocals child_scalars;
         std::unordered_set<std::string> child_names{channel, child, continuation_gate_};
         std::size_t writes = 0;
@@ -1335,7 +1336,7 @@ public:
             parse_continuation_statements(task.child, false, child_scalars, child_names);
             if (token_.text == "return") break;
             if (accept("writech")) { same_channel(channel); require(","); }
-            else { same_channel(channel); direction("<"); }
+            else { same_channel(channel); require_continuation_direction("<"); }
             append_continuation_step(task.child,
                 {Operation::Write, {}, continuation_scalar(child_scalars)});
             ++writes;
@@ -1355,12 +1356,12 @@ public:
                 if (accept("=")) {
                     require("readch");
                 } else {
-                    direction("<");
+                    require_continuation_direction("<");
                 }
                 same_channel(channel);
             } else {
                 same_channel(channel);
-                direction(">");
+                require_continuation_direction(">");
                 require("val");
                 outcome = identifier();
             }
@@ -1406,6 +1407,142 @@ public:
         ScalarType type = ScalarType::I64;
     };
     using ContinuationLocals = std::unordered_map<std::string, ContinuationLocal>;
+
+    void require_continuation_direction(std::string_view angle) {
+        const auto next = peek_next();
+        if (token_.text != angle || next.text != angle || next.offset != token_.offset + 1)
+            fail("native channel I/O requires adjacent direction tokens");
+        advance(); advance();
+    }
+
+    Program parse_channel_futures(NativeContinuationProgram task,
+            const std::string& channel, const std::string& child) {
+        using Operation = NativeContinuationProgram::Operation;
+        struct Future { std::size_t id; bool write; };
+        std::size_t reads = 0, writes = 0;
+        task.channel_futures = true;
+        auto checked_read_type = [&] {
+            require("Result"); require("<"); require("Option"); require("<"); require("int");
+            require(">"); require(","); require("IoError"); require(">");
+        };
+        auto endpoint = [&] {
+            if (identifier() != channel) fail("native channel Future requires its own endpoint");
+        };
+        auto intrinsic = [](std::string_view name) {
+            return name == "sleep" || name == "readable" || name == "std" ||
+                name == "sleep_blocking";
+        };
+        if (intrinsic(channel) || intrinsic(child) || intrinsic(continuation_gate_))
+            fail("native channel Future scope cannot shadow a runtime intrinsic");
+        auto frame = [&](NativeContinuationProgram::Activation& activation, bool root) {
+            ContinuationLocals locals;
+            std::unordered_set<std::string> names{channel, child, continuation_gate_};
+            std::unordered_map<std::string, Future> futures;
+            std::size_t issued = 0;
+            bool joined = false;
+            auto bind = [&](const std::string& name) {
+                if (intrinsic(name) || !names.insert(name).second)
+                    fail("duplicate or reserved native channel Future binding");
+            };
+            auto consume = [&](bool write) {
+                const auto name = identifier();
+                const auto future = futures.find(name);
+                if (future == futures.end() || future->second.write != write)
+                    fail("E_CHANNEL_RECEIPT: expected an unconsumed Future of the required payload");
+                const auto id = future->second.id;
+                futures.erase(future);
+                return id;
+            };
+            auto read = [&](const std::string& outcome, std::size_t receipt) {
+                require(";");
+                require("val"); require("int"); auto value = identifier(); bind(value);
+                require("=");
+                if (identifier() != outcome)
+                    fail("native channel task must explicitly unwrap its read outcome");
+                for (int i = 0; i < 2; ++i) {
+                    require("."); require("unwrap"); require("("); require(")");
+                }
+                require(";");
+                locals.emplace(value, ContinuationLocal{});
+                append_continuation_step(activation,
+                    {receipt ? Operation::AwaitChannel : Operation::Read, std::move(value), {}, 0, receipt});
+            };
+
+            while (token_.text != "return") {
+                if (parse_continuation_step(activation, root)) continue;
+                if (accept("await")) {
+                    const auto receipt = consume(true);
+                    require(";");
+                    append_continuation_step(activation, {Operation::AwaitChannel, {}, {}, 0, receipt});
+                } else if (accept("val")) {
+                    if (accept("Future")) {
+                        require("<");
+                        const bool write = accept("void");
+                        if (!write) checked_read_type();
+                        require(">");
+                        const auto name = identifier(); bind(name);
+                        if (++issued > ORES_SOURCE_CONT_MAX_CHANNEL_FUTURES)
+                            fail("E_CHANNEL_RECEIPT: native frame exceeds its channel Future budget");
+                        futures.emplace(name, Future{issued, write});
+                        require("="); require("nb");
+                        require(write ? "writech" : "readch"); endpoint();
+                        std::unique_ptr<Expression> value;
+                        if (write) {
+                            require(","); value = continuation_scalar(locals); ++writes;
+                        } else {
+                            ++reads;
+                        }
+                        require(";");
+                        append_continuation_step(activation,
+                            {write ? Operation::BeginWrite : Operation::BeginRead, {}, std::move(value), 0, issued});
+                    } else if (accept("int")) {
+                        auto result = identifier(); bind(result);
+                        require("="); require("await");
+                        if (!root || joined || identifier() != child)
+                            fail("native channel scope requires one join of its own child");
+                        require(";");
+                        joined = true;
+                        locals.emplace(result, ContinuationLocal{});
+                        append_continuation_step(activation, {Operation::Join, std::move(result), {}});
+                    } else {
+                        const auto outcome = identifier(); bind(outcome);
+                        require("=");
+                        if (accept("await")) read(outcome, consume(false));
+                        else {
+                            require("readch"); endpoint(); ++reads;
+                            read(outcome, 0);
+                        }
+                    }
+                } else if (accept("writech")) {
+                    endpoint(); require(",");
+                    append_continuation_step(activation, {Operation::Write, {}, continuation_scalar(locals)});
+                    require(";"); ++writes;
+                } else {
+                    endpoint();
+                    if (token_.text == ">") {
+                        require_continuation_direction(">"); require("val");
+                        const auto outcome = identifier(); bind(outcome); ++reads;
+                        read(outcome, 0);
+                    } else {
+                        require_continuation_direction("<");
+                        append_continuation_step(activation, {Operation::Write, {}, continuation_scalar(locals)});
+                        require(";"); ++writes;
+                    }
+                }
+            }
+            if (!futures.empty())
+                fail("E_CHANNEL_RECEIPT: all submitted Futures must be awaited before return");
+            if (root && !joined) fail("native channel scope must join its child");
+            require("return"); activation.result = continuation_scalar(locals); require(";");
+        };
+
+        frame(task.child, false);
+        require("}"); require(";");
+        frame(task.root, true);
+        if (!writes || reads != writes) fail("native channel scope requires one read for each write");
+        return finish_continuation_program(std::move(task));
+    }
+
     struct IteratorContext {
         /* Empty for the producer. All pulls target the consumer's one owner. */
         std::string owner;

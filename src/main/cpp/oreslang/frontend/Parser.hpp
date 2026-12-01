@@ -664,13 +664,14 @@ struct InvertedSourceMain {
 struct NativeContinuationProgram {
     enum class Operation { Read, Write, Join, Sleep, Readable, Cooperate,
                            Store, Branch, Jump, Backedge, IteratorNext, IteratorClose, Yield,
-                           CriticalEnter, CriticalLeave, CriticalReturn };
+                           CriticalEnter, CriticalLeave, CriticalReturn,
+                           BeginRead, BeginWrite, AwaitChannel };
     struct Step {
         Operation operation;
         std::string binding;
         std::unique_ptr<Expression> value;
         std::uint64_t delay_ns = 0;
-        std::size_t target = 0; // branch false arm or unconditional jump
+        std::size_t target = 0; // branch destination or frame-local channel receipt
     };
     struct Activation {
         std::vector<Step> steps;
@@ -679,6 +680,7 @@ struct NativeContinuationProgram {
     std::uint32_t capacity = 0;
     bool async_iterator = false;
     bool critical_gate = false;
+    bool channel_futures = false;
     Activation root;
     Activation child;
 };

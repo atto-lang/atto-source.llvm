@@ -7,6 +7,28 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const CHANNEL_FUTURES: &str = include_str!("fixtures/native-continuation-channel-futures.atto");
+
+const RECEIVE_ORDER: &str = r#"pub suspends fnc main(): int {
+    val Channel<int> values = Channel.new<int>(0);
+    val TaskFuture<int> child = task<int> {
+        val Future<void> firstSend = nb writech values, 4;
+        val Future<void> secondSend = nb writech values, 2;
+        await secondSend;
+        await firstSend;
+        return 0;
+    };
+    val Future<Result<Option<int>,IoError>> firstRead = nb readch values;
+    val Future<Result<Option<int>,IoError>> secondRead = nb readch values;
+    val secondResult = await secondRead;
+    val int second = secondResult.unwrap().unwrap();
+    val firstResult = await firstRead;
+    val int first = firstResult.unwrap().unwrap();
+    val int joined = await child;
+    return first * 10 + second + joined;
+}
+"#;
+
 const COMBINED: &str = r#"pub suspends fnc main(): int {
     val Channel<int> data = Channel.new<int>(0);
     val TaskFuture<int> child = task<int> {
@@ -407,6 +429,22 @@ fn main() {
         socket_wait(&guest, "--single-threaded", false);
         socket_wait(&guest, "--carriers=1", false);
         socket_wait(&guest, "--scheduler=round-robin", false);
+        for (source, count) in [(CHANNEL_FUTURES, 2), (RECEIVE_ORDER, 4)] {
+            let guest = harness.compile(&work.0, source, opt);
+            let report = format!("channel_submissions={count} channel_completions={count}");
+            for modes in [&["--single-threaded"][..], &["--carriers=1"], &[], &["--scheduler=round-robin"]] {
+                let output = collect(Command::new(&guest)
+                    .args(modes).arg("--report-waits")
+                    .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+                assert_eq!(output.status.code(), Some(42), "{modes:?} {output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+                let diagnostics = String::from_utf8(output.stderr).unwrap();
+                assert!(diagnostics.lines().any(|line| line == report), "{diagnostics}");
+                if modes == ["--single-threaded"] {
+                    assert!(diagnostics.contains("caller_carrier=1 spawned_carriers=0"));
+                }
+            }
+        }
         let guest = harness.compile(&work.0, ASYNC_ITERATOR, opt);
         for mode in [
             "--single-threaded",
@@ -472,6 +510,16 @@ fn main() {
         "18446744073710ms",
     ] {
         harness.reject(&work.0, &TIMERS.replace("2_000us", wrong));
+    }
+    for (before, after) in [
+        ("await pendingWrite;", ""),
+        ("await pendingWrite;", "await pendingWrite; await pendingWrite;"),
+        ("await pendingRead", "await pendingWrite"),
+        ("nb readch values", "nb readch wrong"),
+        ("Future<Result<Option<int>,IoError>>", "Future<int>"),
+        ("readOutcome.unwrap().unwrap()", "readOutcome"),
+    ] {
+        harness.reject(&work.0, &CHANNEL_FUTURES.replace(before, after));
     }
     harness.reject(&work.0, &TIMERS.replace("pub susp ", "pub "));
     harness.reject(&work.0, &COMBINED.replace("readable(0)", "readable(1)"));
