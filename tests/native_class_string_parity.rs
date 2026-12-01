@@ -1147,7 +1147,7 @@ fn main() {
         ),
         (
             "wrong-console-type",
-            "pub fnc main():int{stdio.print(new Array<int>());return 0;}".to_owned(),
+            "pub fnc main():int{val Array<int> values=new Array<int>();stdio.print(values);return 0;}".to_owned(),
             foo.to_owned(),
         ),
         (
