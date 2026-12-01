@@ -316,14 +316,25 @@ fn collect(mut child: Child) -> Output {
     child.wait_with_output().unwrap()
 }
 
-fn socket_wait(guest: &Path, option: &str, iterator: bool) {
+fn take_stealing_report(report: &mut String, limit: usize) -> (usize, u64) {
+    let prefix = format!("scheduler_mode=work-stealing carrier_limit={limit} spawned_carriers=");
+    let (guest_report, policy_report) = report.split_once(&prefix).expect(report);
+    let (spawned, stolen) = policy_report.trim_end().split_once(" stolen_turns=").expect(report);
+    let result = (spawned.parse().expect(report), stolen.parse().expect(report));
+    report.truncate(guest_report.len());
+    result
+}
+
+fn socket_wait(guest: &Path, modes: &[&str], iterator: bool) {
+    let caller = modes.contains(&"--single-threaded");
     let (mut peer, inherited) = UnixStream::pair().unwrap();
     let (diagnostics, report) = UnixStream::pair().unwrap();
     diagnostics
         .set_read_timeout(Some(Duration::from_secs(8)))
         .unwrap();
     let mut child = Command::new(guest)
-        .args([option, "--report-waits"])
+        .args(modes)
+        .arg("--report-waits")
         .stdin(Stdio::from(OwnedFd::from(inherited)))
         .stdout(Stdio::piped())
         .stderr(Stdio::from(OwnedFd::from(report)))
@@ -350,7 +361,7 @@ fn socket_wait(guest: &Path, option: &str, iterator: bool) {
         "root left before socket readiness"
     );
     #[cfg(target_os = "linux")]
-    if option == "--single-threaded" {
+    if caller {
         let threads = fs::read_dir(format!("/proc/{}/task", child.id()))
             .unwrap()
             .count();
@@ -375,19 +386,28 @@ fn socket_wait(guest: &Path, option: &str, iterator: bool) {
     } else {
         String::from("timer_wakes=1 io_wakes=1 cooperations=1\nchannel_fast=1 channel_wakes=1\n")
     };
-    if option == "--single-threaded" {
+    if caller {
         expected.push_str("caller_carrier=1 spawned_carriers=0\n");
+    }
+    if modes.contains(&"--scheduler-mode=3") {
+        let (spawned, stolen) = take_stealing_report(&mut final_report, if caller { 1 } else { 2 });
+        if caller {
+            assert_eq!((spawned, stolen), (0, 0));
+        } else {
+            assert!((1..=2).contains(&spawned));
+        }
     }
     assert_eq!(final_report, expected);
 }
 
-fn critical_socket_wait(guest: &Path, scalar_child: bool) {
+fn critical_socket_wait(guest: &Path, scalar_child: bool, modes: &[&str]) {
     let (mut peer, inherited) = UnixStream::pair().unwrap();
     let (diagnostics, report) = UnixStream::pair().unwrap();
     diagnostics
         .set_read_timeout(Some(Duration::from_secs(8)))
         .unwrap();
     let mut child = Command::new(guest)
+        .args(modes)
         .arg("--report-waits")
         .stdin(Stdio::from(OwnedFd::from(inherited)))
         .stdout(Stdio::piped())
@@ -409,6 +429,10 @@ fn critical_socket_wait(guest: &Path, scalar_child: bool) {
     reader.read_to_string(&mut diagnostics).unwrap();
     assert_eq!(output.status.code(), Some(42), "{output:?} {diagnostics}");
     assert!(output.stdout.is_empty(), "{output:?}");
+    if !modes.is_empty() {
+        let (spawned, _) = take_stealing_report(&mut diagnostics, 2);
+        assert_eq!(spawned, 2);
+    }
     if scalar_child {
         assert!(diagnostics.starts_with(
             "observer-ran-while-guard-held\ntimer_wakes=1 io_wakes=1 cooperations=0\ncritical_fast=1 critical_wakes=1\n"), "{diagnostics}");
@@ -433,7 +457,8 @@ fn main() {
     for opt in ["0", "2"] {
         for (source, cooperations) in [(SCALAR_CHILD, 0), (TIMED_CHILD, 1)] {
             let guest = harness.compile(&work.0, source, opt);
-            for modes in [&["--single-threaded"][..], &["--carriers=1"], &[], &["--scheduler=round-robin"]] {
+            for modes in [&["--single-threaded"][..], &["--carriers=1"], &[], &["--scheduler=round-robin"],
+                &["--carriers=2", "--scheduler-mode=3"]] {
                 let output = collect(Command::new(&guest)
                     .args(modes).arg("--report-waits")
                     .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
@@ -460,17 +485,23 @@ fn main() {
         assert_eq!(output.status.code(), Some(42), "{output:?}");
         assert_eq!(output.stderr,
             b"timer_wakes=0 io_wakes=0 cooperations=0\ncritical_fast=2 critical_wakes=0\ncaller_carrier=1 spawned_carriers=0\n");
-        critical_socket_wait(&harness.compile_critical_control(&work.0, CRITICAL_CONTENDED, opt), false);
+        let guest = harness.compile_critical_control(&work.0, CRITICAL_CONTENDED, opt);
+        critical_socket_wait(&guest, false, &[]);
+        critical_socket_wait(&guest, false, &["--carriers=2", "--scheduler-mode=3"]);
         let controlled_scalar_child = SCALAR_CHILD.replace("  let int sum", "  await readable(0);\n  let int sum");
-        critical_socket_wait(&harness.compile_critical_control(&work.0, &controlled_scalar_child, opt), true);
+        let guest = harness.compile_critical_control(&work.0, &controlled_scalar_child, opt);
+        critical_socket_wait(&guest, true, &[]);
+        critical_socket_wait(&guest, true, &["--carriers=2", "--scheduler-mode=3"]);
         let guest = harness.compile(&work.0, COMBINED, opt);
-        socket_wait(&guest, "--single-threaded", false);
-        socket_wait(&guest, "--carriers=1", false);
-        socket_wait(&guest, "--scheduler=round-robin", false);
+        for modes in [&["--single-threaded"][..], &["--carriers=1"], &["--scheduler=round-robin"],
+            &["--carriers=2", "--scheduler-mode=3"], &["--single-threaded", "--scheduler-mode=3"]] {
+            socket_wait(&guest, modes, false);
+        }
         for (source, count) in [(CHANNEL_FUTURES, 2), (RECEIVE_ORDER, 4)] {
             let guest = harness.compile(&work.0, source, opt);
             let report = format!("channel_submissions={count} channel_completions={count}");
-            for modes in [&["--single-threaded"][..], &["--carriers=1"], &[], &["--scheduler=round-robin"]] {
+            for modes in [&["--single-threaded"][..], &["--carriers=1"], &[], &["--scheduler=round-robin"],
+                &["--carriers=2", "--scheduler-mode=3"]] {
                 let output = collect(Command::new(&guest)
                     .args(modes).arg("--report-waits")
                     .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
@@ -484,12 +515,9 @@ fn main() {
             }
         }
         let guest = harness.compile(&work.0, ASYNC_ITERATOR, opt);
-        for mode in [
-            "--single-threaded",
-            "--carriers=1",
-            "--scheduler=round-robin",
-        ] {
-            socket_wait(&guest, mode, true);
+        for modes in [&["--single-threaded"][..], &["--carriers=1"], &["--scheduler=round-robin"],
+            &["--carriers=2", "--scheduler-mode=3"], &["--single-threaded", "--scheduler-mode=3"]] {
+            socket_wait(&guest, modes, true);
         }
         let guest = harness.compile(&work.0, ITERATOR_EXHAUSTION, opt);
         let output = collect(

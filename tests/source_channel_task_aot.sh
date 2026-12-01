@@ -74,9 +74,20 @@ for capacity in 0 1 64; do
         expect_transfers "$capacity" --carriers=1 --scheduler=round-robin
         expect_transfers "$capacity" --single-threaded
         grep -Fxq 'caller_carrier=1 spawned_carriers=0' "$work/waits"
+        expect_transfers "$capacity" --carriers=2 --scheduler-mode=3
+        grep -Eq '^scheduler_mode=work-stealing carrier_limit=2 spawned_carriers=[12] stolen_turns=[0-9]+$' "$work/waits"
+        expect_transfers "$capacity" --single-threaded --scheduler-mode=work-stealing
+        grep -Fxq 'scheduler_mode=work-stealing carrier_limit=1 spawned_carriers=0 stolen_turns=0' "$work/waits"
     done
 done
 expect_exit 64 "$work/guest" --scheduler=unknown
+expect_exit 64 "$work/guest" --scheduler-mode=11
+expect_exit 64 "$work/guest" --scheduler-mode=3 --scheduler=round-robin
+expect_exit 64 "$work/guest" --single-threaded --carriers=2
+expect_exit 64 "$work/guest" --carriers=11
+expect_exit 64 "$work/guest" --carriers=2 --carriers=1
+expect_transfers 64 --carriers=10 --scheduler-mode=3
+grep -Eq '^scheduler_mode=work-stealing carrier_limit=10 spawned_carriers=10 stolen_turns=[0-9]+$' "$work/waits"
 
 reject() {
     sed "$1" "$work/channel.atto" > "$work/rejected.atto"

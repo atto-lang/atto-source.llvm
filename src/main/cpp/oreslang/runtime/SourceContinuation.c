@@ -3,6 +3,7 @@
 #include "oreslang/runtime/NativeActorScheduler.h"
 #include "oreslang/runtime/NativeCpuBudget.h"
 
+#include <inttypes.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stddef.h>
@@ -665,21 +666,39 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
     OresNativeQueuePolicy policy = ORES_NATIVE_QUEUE_AUTO;
     int report = 0;
     int caller_driven = 0;
+    int explicit_limit = 0;
+    int explicit_policy = 0;
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--carriers=1") == 0) {
-            workers = 1;
+        const char* arg = argv[i];
+        if (strncmp(arg, "--carriers=", 11) == 0) {
+            if (explicit_limit++) goto invalid_options;
+            const char* value = arg + 11;
+            if (strcmp(value, "10") == 0) workers = 10;
+            else if (value[0] >= '1' && value[0] <= '9' && !value[1])
+                workers = (size_t)(value[0] - '0');
+            else goto invalid_options;
         } else if (strcmp(argv[i], "--single-threaded") == 0) {
-            workers = 1;
             caller_driven = 1;
-        } else if (strcmp(argv[i], "--scheduler=round-robin") == 0) {
-            policy = ORES_NATIVE_QUEUE_ROUND_ROBIN;
+        } else if (strncmp(arg, "--scheduler-mode=", 17) == 0
+                || strncmp(arg, "--scheduler=", 12) == 0) {
+            if (explicit_policy++) goto invalid_options;
+            const char* value = strchr(arg, '=') + 1;
+            if (strcmp(value, "auto") == 0 || strcmp(value, "0") == 0)
+                policy = ORES_NATIVE_QUEUE_AUTO;
+            else if (strcmp(value, "round-robin") == 0 || strcmp(value, "2") == 0)
+                policy = ORES_NATIVE_QUEUE_ROUND_ROBIN;
+            else if (strcmp(value, "work-stealing") == 0 || strcmp(value, "3") == 0)
+                policy = ORES_NATIVE_QUEUE_WORK_STEALING;
+            else goto invalid_options;
         } else if (strcmp(argv[i], "--report-waits") == 0) {
             report = 1;
         } else {
-            fputs("expected --single-threaded, --carriers=1, --scheduler=round-robin "
-                  "or --report-waits\n", stderr);
-            return 64;
+            goto invalid_options;
         }
+    }
+    if (caller_driven) {
+        if (explicit_limit && workers != 1) goto invalid_options;
+        workers = 1;
     }
     if (!compiled_step || capacity > ORES_SOURCE_CONT_MAX_CAPACITY ||
             ores_native_actor_scheduler_is_any_current_carrier())
@@ -717,6 +736,7 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
         : ores_native_actor_scheduler_open_with_options(&options);
     int ran_on_caller = 0;
     size_t spawned_carriers = 0;
+    uint64_t stolen_turns = 0;
     if (scope->scheduler) {
         if (ores_native_actor_scheduler_configure_queue_policy(scope->scheduler, policy) &&
                 (!(services & ORES_SOURCE_CONT_CHANNELS) ||
@@ -748,9 +768,10 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
         }
         ores_native_actor_scheduler_retire(scope->scheduler);
         spawned_carriers = ores_native_actor_scheduler_started_carriers(scope->scheduler);
-        if (!ores_native_actor_scheduler_drain(scope->scheduler) ||
-                !ores_native_actor_scheduler_try_destroy(scope->scheduler))
-            abort();
+        if (!ores_native_actor_scheduler_drain(scope->scheduler)) abort();
+        if (policy == ORES_NATIVE_QUEUE_WORK_STEALING)
+            stolen_turns = ores_native_actor_scheduler_stolen_turns(scope->scheduler);
+        if (!ores_native_actor_scheduler_try_destroy(scope->scheduler)) abort();
     }
     if (report) {
         fprintf(stderr, "timer_wakes=%u io_wakes=%u cooperations=%u\n",
@@ -777,10 +798,18 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
         if (caller_driven)
             fprintf(stderr, "caller_carrier=%d spawned_carriers=%zu\n",
                 ran_on_caller, spawned_carriers);
+        if (policy == ORES_NATIVE_QUEUE_WORK_STEALING)
+            fprintf(stderr, "scheduler_mode=work-stealing carrier_limit=%zu spawned_carriers=%zu"
+                " stolen_turns=%" PRIu64 "\n", workers, spawned_carriers, stolen_turns);
     }
     pthread_cond_destroy(&scope->completion);
     pthread_mutex_destroy(&scope->mutex);
     const int status = scope->exit_status;
     free(scope);
     return status;
+
+invalid_options:
+    fputs("expected --single-threaded, --carriers=1..10, "
+          "--scheduler-mode=auto|round-robin|work-stealing or --report-waits\n", stderr);
+    return 64;
 }

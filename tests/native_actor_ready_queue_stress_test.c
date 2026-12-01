@@ -133,7 +133,8 @@ static void* disruptor(void* raw) {
     return NULL;
 }
 
-static void run_stress(uint32_t spin_ns, OresNativeSchedulerLockProtocol protocol) {
+static void run_stress(uint32_t spin_ns, OresNativeSchedulerLockProtocol protocol,
+        OresNativeQueuePolicy policy) {
     Stress* st = calloc(1, sizeof(*st));
     check(st != NULL, "alloc");
     const OresNativeActorSchedulerOptions options = {
@@ -143,6 +144,7 @@ static void run_stress(uint32_t spin_ns, OresNativeSchedulerLockProtocol protoco
     };
     st->scheduler = ores_native_actor_scheduler_open_with_options(&options);
     check(st->scheduler != NULL, "open");
+    check(ores_native_actor_scheduler_configure_queue_policy(st->scheduler, policy), "policy");
     check(ores_native_actor_scheduler_configure_idle_spin(st->scheduler, spin_ns), "spin");
     for (size_t i = 0; i < ACTORS; ++i) {
         st->refs[i] = ores_native_actor_scheduler_spawn(st->scheduler, i);
@@ -184,8 +186,8 @@ static void run_stress(uint32_t spin_ns, OresNativeSchedulerLockProtocol protoco
               == atomic_load(&st->controls_accepted), "control_completed");
     check(atomic_load(&st->errors) == 0, "exclusivity/FIFO errors");
     check(ores_native_actor_scheduler_try_destroy(st->scheduler), "destroy");
-    printf("lock=%s spin_ns=%u processed=%llu controls=%llu: OK\n",
-           protocol == ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT ? "throughput" : "pi", spin_ns,
+    printf("lock=%s spin_ns=%u policy=%d processed=%llu controls=%llu: OK\n",
+           protocol == ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT ? "throughput" : "pi", spin_ns, policy,
            (unsigned long long)total_processed,
            (unsigned long long)atomic_load(&st->controls_accepted));
     free(st);
@@ -341,10 +343,12 @@ int main(void) {
     lock_protocol_contract();
     cooperation_contract(ORES_NATIVE_QUEUE_AUTO);
     cooperation_contract(ORES_NATIVE_QUEUE_ROUND_ROBIN);
-    run_stress(0, ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT);
-    run_stress(20000, ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT);
-    run_stress(0, ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT);
-    run_stress(20000, ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT);
+    run_stress(0, ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT, ORES_NATIVE_QUEUE_AUTO);
+    run_stress(20000, ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT, ORES_NATIVE_QUEUE_AUTO);
+    run_stress(0, ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT, ORES_NATIVE_QUEUE_AUTO);
+    run_stress(20000, ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT, ORES_NATIVE_QUEUE_AUTO);
+    run_stress(0, ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT, ORES_NATIVE_QUEUE_WORK_STEALING);
+    run_stress(20000, ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT, ORES_NATIVE_QUEUE_WORK_STEALING);
     puts("native actor O(1) ready queue stress: OK");
     return 0;
 }

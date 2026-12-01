@@ -99,6 +99,22 @@ source-level channel handles and actor frames to this runtime surface.
 
 ## Status by backend (2026-11-29)
 
+### LLVM hosted source continuations
+
+Standalone continuation guests accept `--scheduler-mode=auto|round-robin|work-stealing`
+or IDs `0`, `2`, and `3`. `--carriers=1..10` sets the worker ceiling, and
+`--single-threaded` drives the loop on the caller without starting a worker.
+Duplicate policy flags, unsupported policies and conflicting worker limits
+fail before guest admission.
+
+In work-stealing mode each actor lane has a stable home queue per eligible
+turn class. An idle worker can claim from another home in its scheduler domain.
+When both homes have work, a worker checks peers after at most four local
+claims per class. CONTROL and cleanup use shared FIFO queues, and the
+scheduler's physical execution claim continues to guard every turn. Ready
+links and worker queues are allocated at startup. `--report-waits` reports
+the worker ceiling, started workers and successful steals in mode 3.
+
 | Backend | Scheduler | TIMERS | WAKE (I/O) | PARK |
 |---|---|---|---|---|
 | llvm | NativeActorScheduler (C11, multi-carrier) | in-scheduler wheel (#1149/#1167) | in-scheduler epoll/kqueue watches (this PR) | keeper in poller, timeout = next deadline (this PR) |

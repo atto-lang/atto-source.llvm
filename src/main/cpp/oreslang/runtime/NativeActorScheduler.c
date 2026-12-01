@@ -173,8 +173,8 @@ typedef struct {
     OresNativeAllocationDomainRef allocation_domain;
     OresNativeExecutionAuthority authority;
     /* Intrusive ready-queue links, one per turn class (see TURN_*). A lane is
-     * linked into class k exactly when it is idle and has class-k work, so a
-     * carrier finds its next turn in O(1) instead of scanning every lane. */
+     * linked exactly when it is idle and has work in the class. Selection
+     * reads queue heads or a bounded locality window instead of scanning lanes. */
     uint32_t rq_next[TURN_CLASSES], rq_prev[TURN_CLASSES];
     unsigned char rq_in[TURN_CLASSES];
     /* Carrier slot that ran this lane's last turn, plus one (0 = none). A
@@ -187,8 +187,14 @@ typedef enum {
     CARRIER_THREADS = 0, CARRIER_CALLER_READY, CARRIER_CALLER_RUNNING, CARRIER_CALLER_RETURNED
 } CarrierDriverState;
 typedef struct {
+    uint32_t head, tail;
+} ReadyQueue;
+typedef struct {
     OresNativeActorScheduler* scheduler;
     size_t index;
+    ReadyQueue queues[TURN_CLASSES]; /* stable homes in work-stealing mode */
+    unsigned char local_claims[TURN_CLASSES];
+    size_t next_victim[TURN_CLASSES];
     /* Set by the carrier itself after reading back its OS affinity. */
     int affinity_observed;
 } CarrierSlot;
@@ -210,7 +216,8 @@ struct OresNativeActorScheduler {
     CarrierDriverState caller_state; /* protected by the scheduler lock */
     pthread_t caller_thread;        /* fixed at caller-driven open */
     size_t outstanding, runnable_lanes;
-    uint32_t rq_head[TURN_CLASSES], rq_tail[TURN_CLASSES];
+    ReadyQueue queues[TURN_CLASSES];
+    size_t ready_counts[TURN_CLASSES];
     int prefer_cooperate; /* DATA gets the first contested turn */
     /* Carrier affinity (CONTINUATION_LOCALITY_V1 rule 5): a carrier picks a
      * lane it ran last from the first affinity_window entries of a WAKE,
@@ -220,6 +227,7 @@ struct OresNativeActorScheduler {
     uint32_t affinity_window;
     unsigned char head_skips[TURN_CLASSES];
     uint64_t affine_picks;
+    uint64_t stolen_turns;
     /* Measured on accepted physical turns under the scheduler lock. These
      * count actor-carrier switches, NOT hardware cache misses or ownership
      * transfers. No allocation, syscall, or extra hot-path atomic. */
@@ -441,25 +449,37 @@ static int lane_wants_class(const ActorLane* lane, int k) {
          : k == TURN_CLEANUP ? lane->cleanup_ready != 0
          : lane->queued != 0 && !lane->retained_live;
 }
+static int sharded_ready_class(const OresNativeActorScheduler* s, int k) {
+    return s->queue_policy == ORES_NATIVE_QUEUE_WORK_STEALING
+        && k != TURN_CONTROL && k != TURN_CLEANUP;
+}
+static ReadyQueue* actor_ready_queue(OresNativeActorScheduler* s, size_t i, int k) {
+    return sharded_ready_class(s, k)
+        ? &s->carrier_slots[i % s->worker_count].queues[k] : &s->queues[k];
+}
 static void rq_push_locked(OresNativeActorScheduler* s, size_t i, int k) {
     ActorLane* lane = &s->actors[i];
+    ReadyQueue* queue = actor_ready_queue(s, i, k);
     if (lane->rq_in[k]) abort();
     lane->rq_next[k] = RQ_NIL;
-    lane->rq_prev[k] = s->rq_tail[k];
-    if (s->rq_tail[k] == RQ_NIL) s->rq_head[k] = (uint32_t)i;
-    else s->actors[s->rq_tail[k]].rq_next[k] = (uint32_t)i;
-    s->rq_tail[k] = (uint32_t)i;
+    lane->rq_prev[k] = queue->tail;
+    if (queue->tail == RQ_NIL) queue->head = (uint32_t)i;
+    else s->actors[queue->tail].rq_next[k] = (uint32_t)i;
+    queue->tail = (uint32_t)i;
     lane->rq_in[k] = 1;
+    ++s->ready_counts[k];
 }
 static void rq_remove_locked(OresNativeActorScheduler* s, size_t i, int k) {
     ActorLane* lane = &s->actors[i];
+    ReadyQueue* queue = actor_ready_queue(s, i, k);
     if (!lane->rq_in[k]) abort();
-    if (lane->rq_prev[k] == RQ_NIL) s->rq_head[k] = lane->rq_next[k];
+    if (lane->rq_prev[k] == RQ_NIL) queue->head = lane->rq_next[k];
     else s->actors[lane->rq_prev[k]].rq_next[k] = lane->rq_next[k];
-    if (lane->rq_next[k] == RQ_NIL) s->rq_tail[k] = lane->rq_prev[k];
+    if (lane->rq_next[k] == RQ_NIL) queue->tail = lane->rq_prev[k];
     else s->actors[lane->rq_next[k]].rq_prev[k] = lane->rq_prev[k];
     lane->rq_next[k] = lane->rq_prev[k] = RQ_NIL;
     lane->rq_in[k] = 0;
+    --s->ready_counts[k];
 }
 /* Re-derive lane i's ready-queue membership from its state. Call after any
  * change to active/queued/has_control/wake_ready. Returns 1 when the lane
@@ -480,27 +500,29 @@ static int rq_sync_locked(OresNativeActorScheduler* s, size_t i) {
     return added;
 }
 static int rq_any_locked(const OresNativeActorScheduler* s) {
-    return s->rq_head[TURN_CONTROL] != RQ_NIL
-        || s->rq_head[TURN_WAKE] != RQ_NIL
-        || s->rq_head[TURN_TASK] != RQ_NIL
-        || s->rq_head[TURN_CLEANUP] != RQ_NIL
-        || s->rq_head[TURN_COOPERATE] != RQ_NIL
-        || s->rq_head[TURN_DATA] != RQ_NIL;
+    for (int k = 0; k < TURN_CLASSES; ++k)
+        if (s->ready_counts[k]) return 1;
+    return 0;
 }
 #ifdef ORESLANG_NATIVE_SCHED_VALIDATE
 /* Test-only O(N) cross-check that every queue matches lane state exactly. */
 static void rq_validate_locked(OresNativeActorScheduler* s) {
     for (int k = 0; k < TURN_CLASSES; ++k) {
         size_t linked = 0;
-        uint32_t prev = RQ_NIL;
-        for (uint32_t i = s->rq_head[k]; i != RQ_NIL; i = s->actors[i].rq_next[k]) {
-            if (i >= s->actor_count || !s->actors[i].rq_in[k]
-                    || s->actors[i].rq_prev[k] != prev
-                    || ++linked > s->actor_count)
-                abort();
-            prev = i;
+        const int sharded = sharded_ready_class(s, k);
+        for (size_t home = 0; home < (sharded ? s->worker_count : 1); ++home) {
+            ReadyQueue* queue = sharded ? &s->carrier_slots[home].queues[k] : &s->queues[k];
+            uint32_t prev = RQ_NIL;
+            for (uint32_t i = queue->head; i != RQ_NIL; i = s->actors[i].rq_next[k]) {
+                if (i >= s->actor_count || !s->actors[i].rq_in[k]
+                        || s->actors[i].rq_prev[k] != prev
+                        || actor_ready_queue(s, i, k) != queue
+                        || ++linked > s->actor_count)
+                    abort();
+                prev = i;
+            }
+            if (queue->tail != prev) abort();
         }
-        if (s->rq_tail[k] != prev) abort();
         size_t wanted = 0;
         for (size_t i = 0; i < s->actor_count; ++i) {
             const ActorLane* lane = &s->actors[i];
@@ -508,7 +530,7 @@ static void rq_validate_locked(OresNativeActorScheduler* s) {
             if (lane_wants_class(lane, k) != lane->rq_in[k]) abort();
             wanted += lane->rq_in[k];
         }
-        if (wanted != linked) abort();
+        if (wanted != linked || s->ready_counts[k] != linked) abort();
     }
 }
 #define RQ_VALIDATE(s) rq_validate_locked(s)
@@ -543,7 +565,7 @@ enum { AFFINITY_WINDOW_DEFAULT = 8, AFFINITY_WINDOW_MAX = 64, AFFINITY_MAX_HEAD_
  * consecutive times, then it is taken regardless (bounded FIFO deviation).
  * Never leaves a runnable turn waiting for a particular carrier. */
 static size_t pick_affine_locked(OresNativeActorScheduler* s, int k, size_t self) {
-    const uint32_t head = s->rq_head[k];
+    const uint32_t head = s->queues[k].head;
     /* With only one started carrier, scanning actor queue nodes cannot
      * improve locality and only pollutes L1/L2. Keep FIFO until a second
      * physical worker has actually started. */
@@ -566,30 +588,60 @@ static size_t pick_affine_locked(OresNativeActorScheduler* s, int k, size_t self
     s->head_skips[k] = 0;
     return head;
 }
+enum { MAX_LOCAL_CLAIMS = 4 };
+static size_t pick_ready_locked(OresNativeActorScheduler* s, int k, CarrierSlot* slot) {
+    if (!sharded_ready_class(s, k)) return pick_affine_locked(s, k, slot->index);
+    const uint32_t local = slot->queues[k].head;
+    if (local != RQ_NIL && slot->local_claims[k] < MAX_LOCAL_CLAIMS) return local;
+    /* A home is a placement hint. Scan the configured slots, including
+     * homes whose pthread has not been started yet. No work waits for it. */
+    size_t victim = slot->next_victim[k];
+    for (size_t visited = 0; visited < s->worker_count; ++visited) {
+        const uint32_t peer = s->carrier_slots[victim].queues[k].head;
+        if (victim != slot->index && peer != RQ_NIL) return peer;
+        if (++victim == s->worker_count) victim = 0;
+    }
+    /* Caller holds the lock and ready_counts advertised this class. */
+    if (local == RQ_NIL) abort();
+    return local;
+}
+
+/* Update fairness and diagnostics only once the physical turn is granted. */
+static void record_ready_claim_locked(OresNativeActorScheduler* s, int k,
+        size_t actor, CarrierSlot* slot) {
+    if (!sharded_ready_class(s, k)) return;
+    const size_t home = actor % s->worker_count;
+    if (home == slot->index) {
+        if (slot->local_claims[k] < MAX_LOCAL_CLAIMS) ++slot->local_claims[k];
+        return;
+    }
+    slot->local_claims[k] = 0;
+    slot->next_victim[k] = (home + 1) % s->worker_count;
+    if (s->stolen_turns != UINT64_MAX) ++s->stolen_turns;
+}
 static int find_ready(OresNativeActorScheduler* s, size_t* actor, int* kind,
-        size_t recent_actor, unsigned consecutive, size_t self) {
-    if (s->rq_head[TURN_CONTROL] != RQ_NIL) {
+        size_t recent_actor, unsigned consecutive, CarrierSlot* slot) {
+    if (s->ready_counts[TURN_CONTROL]) {
         /* Supervisor CONTROL stays strict FIFO: priority, not locality. */
-        *actor = s->rq_head[TURN_CONTROL]; *kind = TURN_CONTROL;
+        *actor = s->queues[TURN_CONTROL].head; *kind = TURN_CONTROL;
         return 1;
     }
-    if (s->rq_head[TURN_WAKE] != RQ_NIL) {
-        /* Resumed continuations prefer the carrier that suspended them. */
-        *actor = pick_affine_locked(s, TURN_WAKE, self); *kind = TURN_WAKE;
+    if (s->ready_counts[TURN_WAKE]) {
+        *actor = pick_ready_locked(s, TURN_WAKE, slot); *kind = TURN_WAKE;
         return 1;
     }
-    if (s->rq_head[TURN_TASK] != RQ_NIL) {
-        *actor = pick_affine_locked(s, TURN_TASK, self); *kind = TURN_TASK;
+    if (s->ready_counts[TURN_TASK]) {
+        *actor = pick_ready_locked(s, TURN_TASK, slot); *kind = TURN_TASK;
         return 1;
     }
-    if (s->rq_head[TURN_CLEANUP] != RQ_NIL) {
-        *actor = s->rq_head[TURN_CLEANUP]; *kind = TURN_CLEANUP;
+    if (s->ready_counts[TURN_CLEANUP]) {
+        *actor = s->queues[TURN_CLEANUP].head; *kind = TURN_CLEANUP;
         return 1;
     }
-    const int data_ready = s->rq_head[TURN_DATA] != RQ_NIL;
-    if (s->rq_head[TURN_COOPERATE] != RQ_NIL) {
+    const int data_ready = s->ready_counts[TURN_DATA] != 0;
+    if (s->ready_counts[TURN_COOPERATE]) {
         if (!data_ready || s->prefer_cooperate) {
-            *actor = pick_affine_locked(s, TURN_COOPERATE, self);
+            *actor = pick_ready_locked(s, TURN_COOPERATE, slot);
             *kind = TURN_COOPERATE;
             return 1;
         }
@@ -601,8 +653,8 @@ static int find_ready(OresNativeActorScheduler* s, size_t* actor, int* kind,
         *actor = recent_actor; *kind = TURN_DATA;
         return 1;
     }
-    if (s->rq_head[TURN_DATA] != RQ_NIL) {
-        *actor = pick_affine_locked(s, TURN_DATA, self); *kind = TURN_DATA;
+    if (data_ready) {
+        *actor = pick_ready_locked(s, TURN_DATA, slot); *kind = TURN_DATA;
         return 1;
     }
     return 0;
@@ -759,7 +811,7 @@ static void run_carrier(CarrierSlot* slot,
             if (s->timer_wheel && s->timer_wheel->size) (void)poll_timers_locked(s);
             /* WAKE (I/O): bounded-rate nonblocking readiness poll while busy. */
             if (s->io_armed) (void)poll_io_nonblocking_locked(s);
-            int found = find_ready(s, &i, &kind, recent_actor, consecutive, slot->index);
+            int found = find_ready(s, &i, &kind, recent_actor, consecutive, slot);
             if (found && (!s->physical_turn_gate
                     || ores_native_turn_gate_try_acquire(s->physical_turn_gate))) {
                 gate_held = s->physical_turn_gate != NULL;
@@ -836,7 +888,8 @@ static void run_carrier(CarrierSlot* slot,
                 atomic_fetch_sub_explicit(&gate->waiting, 1, memory_order_acq_rel);
             }
         }
-        if (s->rq_head[TURN_DATA] != RQ_NIL && s->rq_head[TURN_COOPERATE] != RQ_NIL) {
+        record_ready_claim_locked(s, kind, i, slot);
+        if (s->ready_counts[TURN_DATA] && s->ready_counts[TURN_COOPERATE]) {
             if (kind == TURN_COOPERATE) s->prefer_cooperate = 0;
             if (kind == TURN_DATA) s->prefer_cooperate = 1;
         }
@@ -1194,10 +1247,13 @@ OresNativeActorScheduler* ores_native_actor_scheduler_open_with_options(
             || (wake_callback && !s->wake_slots)
             || !s->threads || !s->carrier_slots)
         goto allocation_failed;
-    for (size_t w = 0; w < workers; ++w)
+    for (size_t w = 0; w < workers; ++w) {
         s->carrier_slots[w] = (CarrierSlot){ .scheduler = s, .index = w };
+        for (int k = 0; k < TURN_CLASSES; ++k)
+            s->carrier_slots[w].queues[k] = (ReadyQueue){RQ_NIL, RQ_NIL};
+    }
     for (int k = 0; k < TURN_CLASSES; ++k)
-        s->rq_head[k] = s->rq_tail[k] = RQ_NIL;
+        s->queues[k] = (ReadyQueue){RQ_NIL, RQ_NIL};
     atomic_init(&s->work_epoch, 0);
     s->domain = allocate_scheduler_domain();
     if (!s->domain) goto allocation_failed;
@@ -1385,7 +1441,8 @@ static int pristine_locked(const OresNativeActorScheduler* s) {
 int ores_native_actor_scheduler_configure_queue_policy(
         OresNativeActorScheduler* s, OresNativeQueuePolicy policy) {
     if (!s || executing == s || (policy != ORES_NATIVE_QUEUE_AUTO
-            && policy != ORES_NATIVE_QUEUE_ROUND_ROBIN)) return 0;
+            && policy != ORES_NATIVE_QUEUE_ROUND_ROBIN
+            && policy != ORES_NATIVE_QUEUE_WORK_STEALING)) return 0;
     lock(s);
     const int ok = pristine_locked(s);
     if (ok) s->queue_policy = policy;
@@ -1399,6 +1456,13 @@ int ores_native_actor_scheduler_queue_policy(
     *out = s->queue_policy;
     unlock(s);
     return 1;
+}
+uint64_t ores_native_actor_scheduler_stolen_turns(OresNativeActorScheduler* s) {
+    if (!s) return 0;
+    lock(s);
+    const uint64_t count = s->stolen_turns;
+    unlock(s);
+    return count;
 }
 int ores_native_actor_scheduler_configure_idle_spin(
         OresNativeActorScheduler* s, uint32_t spin_ns) {
