@@ -144,6 +144,13 @@ fn publish(root:&Path,bytes:&[u8])->Result<(),String>{
 /// read, compile, link and publish. Stale abandoned locks require offline
 /// operator recovery. No independent anti-rollback or hostile-writer claim.
 pub fn build_persistent(clang:&Path,root:&Path,scope:&str,pin:&[u8;32],source:&str,cold:bool)->Result<NativeBuild,String>{
+    build_persistent_checked(clang,root,scope,pin,source,cold,|_|Ok(()))
+}
+/// Trusted host validation while the cooperative writer lock is held.
+/// No persistent bytes change when validation rejects the linked candidate.
+/// The callback must not modify the cache or installation; it is not a sandbox.
+pub fn build_persistent_checked(clang:&Path,root:&Path,scope:&str,pin:&[u8;32],source:&str,cold:bool,
+    validate:impl FnOnce(&NativeBuild)->Result<(),String>)->Result<NativeBuild,String>{
     let _lock=acquire(root)?;
     let mut session=NativeObjectSession::new(clang)?;
     let id=identity(&session,scope,pin)?;
@@ -154,7 +161,7 @@ pub fn build_persistent(clang:&Path,root:&Path,scope:&str,pin:&[u8;32],source:&s
     if !cold{
         if let Some(bytes)=&old{session.previous=decode(bytes,&id)?;}
     }
-    let mut result=session.build(source,cold)?;
+    let mut result=session.build_checked(source,cold,validate)?;
     if identity(&session,scope,pin)?!=id{return Err(error("installation changed during build"));}
     if result.retained{
         match encode(&id,&session.previous){
