@@ -590,6 +590,38 @@ int ores_native_vm_actor_is_current_wake(
         && ores_native_actor_scheduler_is_current_wake(
             vm->schedulers[domain], ticket);
 }
+int ores_native_vm_configure_channels(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        uint32_t count, uint32_t capacity) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_configure_channels(vm->schedulers[domain], count, capacity);
+}
+int ores_native_vm_actor_arm_channel_read(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        uint32_t id, OresNativeWakeTicket ticket) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_arm_channel_read(vm->schedulers[domain], id, ticket);
+}
+int ores_native_vm_actor_arm_channel_write(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        uint32_t id, OresNativeWakeTicket ticket, int64_t value) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_arm_channel_write(vm->schedulers[domain], id, ticket, value);
+}
+int ores_native_vm_actor_cancel_channel_wait(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeWakeTicket ticket) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_cancel_channel_wait(vm->schedulers[domain], ticket);
+}
+int ores_native_vm_close_channel(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        uint32_t id) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_close_channel(vm->schedulers[domain], id);
+}
+OresNativeChannelWakeResult ores_native_vm_actor_current_channel_result(
+        OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeWakeTicket ticket, int64_t* out_value) {
+    return vm && valid_domain(domain)
+        ? ores_native_actor_scheduler_current_channel_result(vm->schedulers[domain], ticket, out_value)
+        : ORES_NATIVE_CHANNEL_NONE;
+}
 size_t ores_native_vm_actor_outstanding_wake_loans(
         OresNativeVM* vm, enum OresNativeVMDomain domain,
         OresNativeActorRef producer) {

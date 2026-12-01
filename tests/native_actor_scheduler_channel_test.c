@@ -1,0 +1,290 @@
+/* Actual native scheduler/wake ABI. No guest-language lowering is asserted. */
+#define _POSIX_C_SOURCE 200809L
+#include "oreslang/runtime/NativeActorScheduler.h"
+#include "oreslang/runtime/NativeOresVM.h"
+
+#include <stdint.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+#define CHECK(x) do { if (!(x)) { \
+    fprintf(stderr, "CHANNEL_WAKE_FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); \
+    abort(); \
+} } while (0)
+
+enum { ACTORS = 9, COMMANDS = 66, CHANNEL_WAIT_LIMIT = 64 };
+enum Operation { MARK, READ, WRITE };
+typedef struct {
+    enum Operation operation;
+    uint32_t channel;
+    int64_t value;
+    uint64_t timeout_ns;
+    int expect_rejection;
+    OresNativeWakeTicket ticket;
+    atomic_int armed, resumed;
+    OresNativeWakeOutcome outcome;
+    OresNativeChannelWakeResult result;
+    int64_t observed;
+} Command;
+
+typedef struct {
+    OresNativeActorScheduler* scheduler;
+    OresNativeActorRef actors[ACTORS];
+    Command commands[COMMANDS];
+} Fixture;
+
+static void wait_for(atomic_int* flag) {
+    const struct timespec pause = {0, 1000000};
+    for (int i = 0; i < 5000; ++i) {
+        if (atomic_load_explicit(flag, memory_order_acquire)) return;
+        nanosleep(&pause, NULL);
+    }
+    CHECK(0 && "carrier did not make progress");
+}
+
+static void on_data(void* raw, size_t actor, uint64_t id) {
+    Fixture* f = raw;
+    CHECK(actor < ACTORS && id && id <= COMMANDS);
+    Command* c = &f->commands[id - 1];
+    CHECK(ores_native_actor_scheduler_is_current_actor(f->scheduler, f->actors[actor]));
+    if (c->operation != MARK) {
+        CHECK(ores_native_actor_scheduler_reserve_wake(f->scheduler,
+            f->actors[actor], f->actors[actor], id, 1, 1, 1, &c->ticket));
+        const int admitted = c->operation == READ
+            ? ores_native_actor_scheduler_arm_channel_read(
+                f->scheduler, c->channel, c->ticket)
+            : ores_native_actor_scheduler_arm_channel_write(
+                f->scheduler, c->channel, c->ticket, c->value);
+        CHECK(admitted == !c->expect_rejection);
+        if (!admitted) CHECK(ores_native_actor_scheduler_cancel_wake(f->scheduler, c->ticket));
+        CHECK(!atomic_load_explicit(&c->resumed, memory_order_relaxed));
+        if (c->timeout_ns) CHECK(ores_native_actor_scheduler_arm_wake_timer(
+            f->scheduler, c->ticket, c->timeout_ns));
+    }
+    atomic_store_explicit(&c->armed, 1, memory_order_release);
+}
+
+static void on_wake(void* raw, size_t actor, OresNativeWakeTicket ticket,
+                    OresNativeWakeOutcome outcome) {
+    Fixture* f = raw;
+    CHECK(actor < ACTORS && ticket.continuation_slot
+        && ticket.continuation_slot <= COMMANDS);
+    CHECK(ores_native_actor_scheduler_is_current_actor(f->scheduler, f->actors[actor]));
+    Command* c = &f->commands[ticket.continuation_slot - 1];
+    CHECK(atomic_load_explicit(&c->armed, memory_order_acquire));
+    CHECK(!atomic_load_explicit(&c->resumed, memory_order_relaxed));
+    OresNativeWakeTicket stale = ticket;
+    ++stale.slot_generation;
+    CHECK(ores_native_actor_scheduler_current_channel_result(
+        f->scheduler, stale, NULL) == ORES_NATIVE_CHANNEL_NONE);
+    c->observed = INT64_C(917);
+    c->outcome = outcome;
+    c->result = ores_native_actor_scheduler_current_channel_result(
+        f->scheduler, ticket, &c->observed);
+    atomic_store_explicit(&c->resumed, 1, memory_order_release);
+}
+
+static void open_fixture(Fixture* f, uint32_t capacity) {
+    f->scheduler = ores_native_actor_scheduler_open_with_wakes(
+        ACTORS, 8, 1, on_data, NULL, NULL, on_wake, f);
+    CHECK(f->scheduler);
+    CHECK(!ores_native_actor_scheduler_configure_channels(f->scheduler, 2, UINT32_MAX));
+    CHECK(ores_native_actor_scheduler_configure_channels(f->scheduler, 2, capacity));
+    CHECK(!ores_native_actor_scheduler_configure_channels(f->scheduler, 2, capacity));
+    CHECK(ores_native_actor_scheduler_configure_timers(f->scheduler, 8));
+    for (size_t i = 0; i < ACTORS; ++i) {
+        f->actors[i] = ores_native_actor_scheduler_spawn(f->scheduler, i);
+        CHECK(f->actors[i].generation);
+    }
+    for (size_t i = 0; i < COMMANDS; ++i) {
+        atomic_init(&f->commands[i].armed, 0);
+        atomic_init(&f->commands[i].resumed, 0);
+    }
+}
+
+static void close_fixture(Fixture* f) {
+    ores_native_actor_scheduler_retire(f->scheduler);
+    CHECK(ores_native_actor_scheduler_drain(f->scheduler));
+    CHECK(ores_native_actor_scheduler_try_destroy(f->scheduler));
+}
+
+static Command* submit(Fixture* f, size_t actor, uint64_t id,
+                       enum Operation op, uint32_t channel, int64_t value, uint64_t timeout) {
+    Command* c = &f->commands[id - 1];
+    c->operation = op;
+    c->channel = channel;
+    c->value = value;
+    c->timeout_ns = timeout;
+    CHECK(ores_native_actor_scheduler_send(f->scheduler, f->actors[actor], id));
+    wait_for(&c->armed);
+    return c;
+}
+
+static void expect(Command* c, OresNativeChannelWakeResult result,
+                   OresNativeWakeOutcome outcome, int64_t value) {
+    wait_for(&c->resumed);
+    CHECK(c->outcome == outcome);
+    CHECK(c->result == result);
+    CHECK(c->observed == (result == ORES_NATIVE_CHANNEL_READ ? value : 917));
+}
+
+static void test_rendezvous_and_park(void) {
+    Fixture f = {0};
+    open_fixture(&f, 0);
+    Command* reader = submit(&f, 0, 1, READ, 0, 0, UINT64_C(30000000000));
+    /* The only carrier can execute an unrelated actor while this read waits. */
+    (void)submit(&f, 2, 2, MARK, 0, 0, 0);
+    CHECK(!atomic_load_explicit(&reader->resumed, memory_order_acquire));
+    CHECK(ores_native_actor_scheduler_current_channel_result(
+        f.scheduler, reader->ticket, NULL) == ORES_NATIVE_CHANNEL_NONE);
+    Command* writer = submit(&f, 1, 3, WRITE, 0, INT64_MIN, 0);
+    expect(reader, ORES_NATIVE_CHANNEL_READ, ORES_NATIVE_WAKE_READY, INT64_MIN);
+    expect(writer, ORES_NATIVE_CHANNEL_WRITTEN, ORES_NATIVE_WAKE_READY, 0);
+    CHECK(ores_native_actor_scheduler_pending_timers(f.scheduler) == 0);
+
+    Command* blocked_writer = submit(&f, 1, 4, WRITE, 1, -55, 0);
+    (void)submit(&f, 2, 5, MARK, 0, 0, 0);
+    CHECK(!atomic_load_explicit(&blocked_writer->resumed, memory_order_acquire));
+    Command* second_reader = submit(&f, 0, 6, READ, 1, 0, 0);
+    expect(second_reader, ORES_NATIVE_CHANNEL_READ, ORES_NATIVE_WAKE_READY, -55);
+    expect(blocked_writer, ORES_NATIVE_CHANNEL_WRITTEN, ORES_NATIVE_WAKE_READY, 0);
+    CHECK(!ores_native_actor_scheduler_cancel_channel_wait(f.scheduler, reader->ticket));
+    close_fixture(&f);
+}
+
+static void test_buffer_fifo_close(void) {
+    Fixture f = {0};
+    open_fixture(&f, 1);
+    Command* first = submit(&f, 0, 1, WRITE, 0, 11, 0);
+    expect(first, ORES_NATIVE_CHANNEL_WRITTEN, ORES_NATIVE_WAKE_READY, 0);
+    Command* second = submit(&f, 1, 2, WRITE, 0, 22, 0);
+    Command* third = submit(&f, 0, 3, WRITE, 0, 33, 0);
+    CHECK(!atomic_load_explicit(&second->resumed, memory_order_acquire));
+    expect(submit(&f, 2, 4, READ, 0, 0, 0),
+           ORES_NATIVE_CHANNEL_READ, ORES_NATIVE_WAKE_READY, 11);
+    expect(second, ORES_NATIVE_CHANNEL_WRITTEN, ORES_NATIVE_WAKE_READY, 0);
+    CHECK(!atomic_load_explicit(&third->resumed, memory_order_acquire));
+    CHECK(ores_native_actor_scheduler_close_channel(f.scheduler, 0));
+    CHECK(!ores_native_actor_scheduler_close_channel(f.scheduler, 0));
+    expect(third, ORES_NATIVE_CHANNEL_CLOSED, ORES_NATIVE_WAKE_FAILED, 0);
+    expect(submit(&f, 2, 5, READ, 0, 0, 0),
+           ORES_NATIVE_CHANNEL_READ, ORES_NATIVE_WAKE_READY, 22);
+    expect(submit(&f, 2, 6, READ, 0, 0, 0),
+           ORES_NATIVE_CHANNEL_EOF, ORES_NATIVE_WAKE_READY, 0);
+    close_fixture(&f);
+}
+
+static void test_cancel_timeout_stop(void) {
+    Fixture f = {0};
+    open_fixture(&f, 0);
+    Command* cancelled = submit(&f, 0, 1, READ, 0, 0, 0);
+    Command* stopped = submit(&f, 1, 2, READ, 0, 0, 0);
+    CHECK(ores_native_actor_scheduler_cancel_channel_wait(f.scheduler, cancelled->ticket));
+    CHECK(!ores_native_actor_scheduler_cancel_channel_wait(f.scheduler, cancelled->ticket));
+    expect(cancelled, ORES_NATIVE_CHANNEL_NONE, ORES_NATIVE_WAKE_CANCELLED, 0);
+
+    CHECK(ores_native_actor_scheduler_stop_sealed(f.scheduler, f.actors[1]));
+    CHECK(ores_native_actor_scheduler_outstanding_wake_loans(f.scheduler, f.actors[1]) == 0);
+    CHECK(!ores_native_actor_scheduler_cancel_channel_wait(f.scheduler, stopped->ticket));
+
+    Command* timeout = submit(&f, 0, 3, READ, 0, 0, UINT64_C(10000000));
+    expect(timeout, ORES_NATIVE_CHANNEL_NONE, ORES_NATIVE_WAKE_READY, 0);
+    Command* writer = submit(&f, 2, 4, WRITE, 0, 42, 0);
+    CHECK(!atomic_load_explicit(&writer->resumed, memory_order_acquire));
+    expect(submit(&f, 0, 5, READ, 0, 0, 0),
+           ORES_NATIVE_CHANNEL_READ, ORES_NATIVE_WAKE_READY, 42);
+    expect(writer, ORES_NATIVE_CHANNEL_WRITTEN, ORES_NATIVE_WAKE_READY, 0);
+    CHECK(!atomic_load_explicit(&stopped->resumed, memory_order_acquire));
+
+    Command* pending = submit(&f, 0, 6, READ, 1, 0, 0);
+    CHECK(ores_native_actor_scheduler_close_channel(f.scheduler, 1));
+    expect(pending, ORES_NATIVE_CHANNEL_EOF, ORES_NATIVE_WAKE_READY, 0);
+    close_fixture(&f);
+}
+
+static void test_channel_quota_refunds_credit(void) {
+    Fixture f = {0};
+    open_fixture(&f, 0);
+    for (uint64_t i = 0; i < CHANNEL_WAIT_LIMIT; ++i) {
+        (void)submit(&f, i / ORES_NATIVE_WAKE_CREDITS_PER_ACTOR, i + 1, READ, 0, 0, 0);
+    }
+    f.commands[CHANNEL_WAIT_LIMIT].expect_rejection = 1;
+    const size_t extra_actor = CHANNEL_WAIT_LIMIT / ORES_NATIVE_WAKE_CREDITS_PER_ACTOR;
+    (void)submit(&f, extra_actor, CHANNEL_WAIT_LIMIT + 1, READ, 0, 0, 0);
+    CHECK(ores_native_actor_scheduler_outstanding_wake_loans(f.scheduler, f.actors[extra_actor]) == 0);
+    CHECK(ores_native_actor_scheduler_cancel_channel_wait(f.scheduler, f.commands[0].ticket));
+    expect(&f.commands[0], ORES_NATIVE_CHANNEL_NONE, ORES_NATIVE_WAKE_CANCELLED, 0);
+    Command* replacement = submit(&f, extra_actor, CHANNEL_WAIT_LIMIT + 2, READ, 0, 0, 0);
+    CHECK(ores_native_actor_scheduler_close_channel(f.scheduler, 0));
+    for (size_t i = 1; i < CHANNEL_WAIT_LIMIT; ++i)
+        expect(&f.commands[i], ORES_NATIVE_CHANNEL_EOF, ORES_NATIVE_WAKE_READY, 0);
+    expect(replacement, ORES_NATIVE_CHANNEL_EOF, ORES_NATIVE_WAKE_READY, 0);
+    close_fixture(&f);
+}
+
+typedef struct {
+    OresNativeVM* vm;
+    enum OresNativeVMDomain domain;
+    OresNativeActorRef actor;
+    atomic_int resumed;
+} VmChannel;
+
+static void on_vm_data(void* raw, size_t slot, uint64_t id) {
+    VmChannel* f = raw;
+    CHECK(slot == 0 && id);
+    OresNativeWakeTicket ticket;
+    CHECK(ores_native_vm_actor_reserve_wake(f->vm, f->domain, f->actor, f->actor,
+        id, 1, 1, 1, &ticket));
+    CHECK(!ores_native_vm_actor_arm_channel_write(
+        f->vm, ORES_NATIVE_VM_MAIN, 0, ticket, 70));
+    CHECK(ores_native_vm_actor_arm_channel_write(f->vm, f->domain, 0, ticket, 70));
+    CHECK(!atomic_load_explicit(&f->resumed, memory_order_relaxed));
+}
+
+static void on_vm_wake(void* raw, size_t slot, OresNativeWakeTicket ticket,
+                       OresNativeWakeOutcome outcome) {
+    VmChannel* f = raw;
+    CHECK(slot == 0 && outcome == ORES_NATIVE_WAKE_READY);
+    CHECK(ores_native_vm_actor_current_channel_result(f->vm, ORES_NATIVE_VM_MAIN,
+        ticket, NULL) == ORES_NATIVE_CHANNEL_NONE);
+    CHECK(ores_native_vm_actor_current_channel_result(f->vm, f->domain,
+        ticket, NULL) == ORES_NATIVE_CHANNEL_WRITTEN);
+    atomic_store_explicit(&f->resumed, 1, memory_order_release);
+}
+
+static void test_vm_domain_fence(void) {
+    VmChannel f = { .domain = ORES_NATIVE_VM_TRUSTED_PRIVATE };
+    atomic_init(&f.resumed, 0);
+    OresNativeVMConfig cfg = {0};
+    OresNativeVMWakeConfig wakes = {0};
+    for (int i = 0; i < ORES_NATIVE_VM_DOMAIN_COUNT; ++i) {
+        cfg.domains[i] = (OresNativeVMDomainConfig) {
+            .actor_slots = 1, .mailbox_capacity = 4, .carrier_workers = 1,
+            .on_message = on_vm_data, .context = &f
+        };
+        wakes.domains[i] = on_vm_wake;
+    }
+    f.vm = ores_native_vm_open_with_wakes(&cfg, &wakes);
+    CHECK(f.vm);
+    CHECK(ores_native_vm_configure_channels(f.vm, ORES_NATIVE_VM_MAIN, 1, 0));
+    CHECK(ores_native_vm_configure_channels(f.vm, f.domain, 1, 1));
+    f.actor = ores_native_vm_spawn(f.vm, f.domain, 0);
+    CHECK(f.actor.generation);
+    CHECK(ores_native_vm_try_send(f.vm, f.domain, f.actor, 1) == ORES_NATIVE_SEND_ACCEPTED);
+    wait_for(&f.resumed);
+    CHECK(ores_native_vm_started_carriers(f.vm, ORES_NATIVE_VM_MAIN) == 0);
+    CHECK(ores_native_vm_close_channel(f.vm, f.domain, 0));
+    CHECK(ores_native_vm_close(f.vm));
+}
+
+int main(void) {
+    test_rendezvous_and_park();
+    test_buffer_fifo_close();
+    test_cancel_timeout_stop();
+    test_channel_quota_refunds_credit();
+    test_vm_domain_fence();
+    puts("NATIVE_SCHEDULER_CHANNEL_WAKE_PASS");
+    return 0;
+}

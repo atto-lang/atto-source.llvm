@@ -214,6 +214,19 @@ OresNativeWakePublishStatus ores_native_vm_actor_publish_wake(
 int ores_native_vm_actor_is_current_wake(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeWakeTicket ticket);
+/* Channel slots are bound to one VM scheduling domain at bootstrap. */
+int ores_native_vm_configure_channels(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t channels, uint32_t capacity_per_channel);
+int ores_native_vm_actor_arm_channel_read(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t channel, OresNativeWakeTicket ticket);
+int ores_native_vm_actor_arm_channel_write(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t channel, OresNativeWakeTicket ticket, int64_t value);
+int ores_native_vm_actor_cancel_channel_wait(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeWakeTicket ticket);
+int ores_native_vm_close_channel(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t channel);
+OresNativeChannelWakeResult ores_native_vm_actor_current_channel_result(
+    OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket, int64_t* out_value);
 size_t ores_native_vm_actor_outstanding_wake_loans(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeActorRef producer);

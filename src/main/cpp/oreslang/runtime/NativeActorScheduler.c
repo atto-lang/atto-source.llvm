@@ -59,7 +59,20 @@ typedef enum {
     WAKE_EMPTY = 0, WAKE_RESERVED = 1, WAKE_TRANSFERRED = 2,
     WAKE_READY = 3, WAKE_EXECUTING = 4
 } WakeState;
+typedef struct WakeCredit WakeCredit;
 typedef struct {
+    WakeCredit* head;
+    WakeCredit* tail;
+    uint32_t count;
+} ChannelWaitQueue;
+typedef struct {
+    ChannelWaitQueue readers;
+    ChannelWaitQueue writers;
+    int64_t* buffer;
+    uint32_t head, buffered;
+    int closed;
+} SchedulerChannel;
+struct WakeCredit {
     OresNativeWakeTicket ticket;
     OresNativeWakeOutcome outcome;
     WakeState state;
@@ -74,7 +87,12 @@ typedef struct {
      * and the readiness mask delivered with its READY publication. */
     uint32_t io_watch;
     uint32_t io_revents;
-} WakeCredit;
+    ChannelWaitQueue* channel_queue;
+    WakeCredit* channel_prev;
+    WakeCredit* channel_next;
+    int64_t channel_value;
+    OresNativeChannelWakeResult channel_result;
+};
 /* Preallocated DATA receipt escrow; separate from WAKE and supervisor CONTROL.
  * The caller's logical guest turn may outlive its native DATA callback. */
 typedef enum { RETAINED_EMPTY=0, RETAINED_IN_CALLBACK=1, RETAINED_PENDING=2
@@ -234,6 +252,9 @@ struct OresNativeActorScheduler {
     uint32_t* io_owner_credit;    /* producer wake credit */
     uint64_t io_last_poll;
     uint64_t io_delivered, io_cancelled;
+    SchedulerChannel* channels;
+    int64_t* channel_storage;
+    uint32_t channel_count, channel_capacity;
 };
 /* Account for retained DATA without charging its active carrier twice. */
 static size_t actor_data_occupancy(const ActorLane* lane) {
@@ -558,18 +579,34 @@ static void spin_for_work(OresNativeActorScheduler* s, uint64_t epoch,
         if ((n & 63u) == 0 && monotonic_ns() >= deadline) return;
     }
 }
-/* STOP/retire wins over a pending deadline: release timer-owned wake loans
- * at once, without guest code, so a long timer cannot hold back terminal
- * state. Same accounting as release_wake_locked, minus its re-entry. */
-static void drop_lane_timers_locked(OresNativeActorScheduler* s, size_t i) {
+static void detach_channel_wait_locked(WakeCredit* w) {
+    ChannelWaitQueue* queue = w->channel_queue;
+    if (!queue) return;
+    if (w->channel_prev) w->channel_prev->channel_next = w->channel_next;
+    else queue->head = w->channel_next;
+    if (w->channel_next) w->channel_next->channel_prev = w->channel_prev;
+    else queue->tail = w->channel_prev;
+    --queue->count;
+    w->channel_queue = NULL;
+    w->channel_prev = w->channel_next = NULL;
+}
+
+/* Scheduler-owned waits have no external owner to release them after STOP.
+ * Unlink them before returning the wake credit or reporting terminal state. */
+static void drop_lane_waits_locked(OresNativeActorScheduler* s, size_t i) {
     ActorLane* lane = &s->actors[i];
-    if ((!s->timer_wheel && !s->io_enabled) || !lane->wakes || !lane->wake_live) return;
+    if ((!s->timer_wheel && !s->io_enabled && !s->channels)
+            || !lane->wakes || !lane->wake_live) return;
     for (size_t k = 0; k < ORES_NATIVE_WAKE_CREDITS_PER_ACTOR; ++k) {
         WakeCredit* w = &lane->wakes[k];
-        if (!w->timer && !w->io_watch) continue;
+        if (!w->timer && !w->io_watch && !w->channel_queue) continue;
         if (w->state != WAKE_TRANSFERRED || !s->reserved_wakes) abort();
-        if (w->timer) (void)ores_timer_wheel_cancel(s->timer_wheel, w->timer);
+        if (w->timer) {
+            (void)ores_timer_wheel_cancel(s->timer_wheel, w->timer);
+            ++s->timers_cancelled;
+        }
         if (w->io_watch) { io_release_watch_locked(s, w->io_watch); ++s->io_cancelled; }
+        detach_channel_wait_locked(w);
         w->timer = 0;
         w->io_watch = 0;
         --s->reserved_wakes;
@@ -577,12 +614,11 @@ static void drop_lane_timers_locked(OresNativeActorScheduler* s, size_t i) {
         w->state = WAKE_EMPTY;
         w->ticket = (OresNativeWakeTicket){0};
         w->originating_data_mail = 0;
-        ++s->timers_cancelled;
     }
 }
 static void maybe_finish_stopped_locked(OresNativeActorScheduler* s, size_t i) {
     ActorLane* lane = &s->actors[i];
-    if (lane->retired) drop_lane_timers_locked(s, i);
+    if (lane->retired) drop_lane_waits_locked(s, i);
     if (!lane->retired || lane->active || lane_has_work(lane)
             || lane->failure_state == 1 || lane->failure_state == 2
             || lane->wake_live || lane->retained_live || lane->cleanup_failed || lane->resource_loans)
@@ -607,6 +643,7 @@ static void release_wake_locked(OresNativeActorScheduler* s,
         io_release_watch_locked(s, credit->io_watch);
         credit->io_watch = 0;
     }
+    detach_channel_wait_locked(credit);
     --s->reserved_wakes;
     --lane->wake_live;
     credit->state = WAKE_EMPTY;
@@ -1658,6 +1695,8 @@ int ores_native_actor_scheduler_reserve_wake(
         w->timer = 0;
         w->io_watch = 0;
         w->io_revents = 0;
+        w->channel_value = 0;
+        w->channel_result = ORES_NATIVE_CHANNEL_NONE;
         ++s->reserved_wakes;
         ++lane->wake_live;
         *out = w->ticket;
@@ -1725,7 +1764,7 @@ int ores_native_actor_scheduler_abort_transferred_wake(
     unlock(s);
     return ok;
 }
-/* Publication core shared by producer threads and the carrier TIMERS phase.
+/* Publication core shared by explicit completions and scheduler wait sources.
  * Caller holds the lock and passes the matching TRANSFERRED credit. */
 static OresNativeWakePublishStatus publish_wake_locked(
         OresNativeActorScheduler* s, WakeCredit* w, OresNativeWakeOutcome outcome) {
@@ -1740,6 +1779,7 @@ static OresNativeWakePublishStatus publish_wake_locked(
         io_release_watch_locked(s, w->io_watch);
         w->io_watch = 0;
     }
+    detach_channel_wait_locked(w);
     ActorLane* lane = &s->actors[ticket.producer.actor_slot];
     if (s->retired || lane->retired) {
         /* STOP wins: consume the physical wake loan without executing guest
@@ -1778,6 +1818,182 @@ OresNativeWakePublishStatus ores_native_actor_scheduler_publish_wake(
     if (w && w->state == WAKE_TRANSFERRED) st = publish_wake_locked(s, w, outcome);
     unlock(s);
     return st;
+}
+
+int ores_native_actor_scheduler_configure_channels(
+        OresNativeActorScheduler* s, uint32_t count, uint32_t capacity) {
+    enum { MAX_CHANNELS = 4096, MAX_CHANNEL_VALUES = 1 << 20 };
+    if (!s || !count || count > MAX_CHANNELS || capacity > MAX_CHANNEL_VALUES / count)
+        return 0;
+    lock(s);
+    int ok = s->wake_callback && !s->channels && !s->retired && !s->started_workers;
+    if (ok) {
+        SchedulerChannel* channels = calloc(count, sizeof(*channels));
+        int64_t* storage = capacity ? calloc((size_t)count * capacity, sizeof(*storage)) : NULL;
+        ok = channels && (!capacity || storage);
+        if (ok) {
+            for (uint32_t i = 0; i < count && capacity; ++i)
+                channels[i].buffer = storage + (size_t)i * capacity;
+            s->channels = channels;
+            s->channel_storage = storage;
+            s->channel_count = count;
+            s->channel_capacity = capacity;
+        } else {
+            free(channels);
+            free(storage);
+        }
+    }
+    unlock(s);
+    return ok;
+}
+
+static int queue_channel_wait_locked(ChannelWaitQueue* queue, WakeCredit* w) {
+    enum { MAX_CHANNEL_WAITERS = 64 };
+    if (queue->count == MAX_CHANNEL_WAITERS) return 0;
+    w->channel_queue = queue;
+    w->channel_prev = queue->tail;
+    if (queue->tail) queue->tail->channel_next = w;
+    else queue->head = w;
+    queue->tail = w;
+    ++queue->count;
+    return 1;
+}
+
+static void publish_channel_locked(OresNativeActorScheduler* s, WakeCredit* w,
+        OresNativeChannelWakeResult result) {
+    w->channel_result = result;
+    const OresNativeWakeOutcome outcome = result == ORES_NATIVE_CHANNEL_CLOSED
+        ? ORES_NATIVE_WAKE_FAILED : ORES_NATIVE_WAKE_READY;
+    if (publish_wake_locked(s, w, outcome) != ORES_NATIVE_WAKE_PUBLISHED)
+        abort(); /* Channel tickets are live self-tickets under the same lock. */
+}
+
+static void channel_buffer_write_locked(OresNativeActorScheduler* s,
+        SchedulerChannel* channel, int64_t value) {
+    const uint32_t tail = (channel->head + channel->buffered) % s->channel_capacity;
+    channel->buffer[tail] = value;
+    ++channel->buffered;
+}
+
+static int channel_read_locked(OresNativeActorScheduler* s,
+        SchedulerChannel* channel, WakeCredit* reader) {
+    WakeCredit* writer = channel->writers.head;
+    if (channel->buffered) {
+        reader->channel_value = channel->buffer[channel->head];
+        channel->buffer[channel->head] = 0;
+        channel->head = (channel->head + 1) % s->channel_capacity;
+        --channel->buffered;
+        if (writer) {
+            /* Give the oldest blocked writer the released cell before any
+             * newer write can enter. The buffered value wins the read. */
+            channel_buffer_write_locked(s, channel, writer->channel_value);
+            publish_channel_locked(s, writer, ORES_NATIVE_CHANNEL_WRITTEN);
+        }
+        publish_channel_locked(s, reader, ORES_NATIVE_CHANNEL_READ);
+    } else if (writer) {
+        reader->channel_value = writer->channel_value;
+        publish_channel_locked(s, reader, ORES_NATIVE_CHANNEL_READ);
+        publish_channel_locked(s, writer, ORES_NATIVE_CHANNEL_WRITTEN);
+    } else if (channel->closed) {
+        publish_channel_locked(s, reader, ORES_NATIVE_CHANNEL_EOF);
+    } else {
+        return queue_channel_wait_locked(&channel->readers, reader);
+    }
+    return 1;
+}
+
+static int channel_write_locked(OresNativeActorScheduler* s,
+        SchedulerChannel* channel, WakeCredit* writer) {
+    WakeCredit* reader = channel->readers.head;
+    if (channel->closed) {
+        publish_channel_locked(s, writer, ORES_NATIVE_CHANNEL_CLOSED);
+    } else if (reader) {
+        reader->channel_value = writer->channel_value;
+        publish_channel_locked(s, reader, ORES_NATIVE_CHANNEL_READ);
+        publish_channel_locked(s, writer, ORES_NATIVE_CHANNEL_WRITTEN);
+    } else if (channel->buffered < s->channel_capacity) {
+        channel_buffer_write_locked(s, channel, writer->channel_value);
+        publish_channel_locked(s, writer, ORES_NATIVE_CHANNEL_WRITTEN);
+    } else {
+        return queue_channel_wait_locked(&channel->writers, writer);
+    }
+    return 1;
+}
+
+static int arm_channel(OresNativeActorScheduler* s, uint32_t id,
+        OresNativeWakeTicket ticket, int write, int64_t value) {
+    if (!ores_native_actor_scheduler_is_current_actor(s, ticket.producer)
+            || ticket.target.scheduler_domain != ticket.producer.scheduler_domain
+            || ticket.target.actor_slot != ticket.producer.actor_slot
+            || ticket.target.generation != ticket.producer.generation)
+        return 0;
+    lock(s);
+    WakeCredit* w = id < s->channel_count ? matching_wake_locked(s, ticket) : NULL;
+    int ok = w && w->state == WAKE_RESERVED && !s->retired
+        && !s->actors[ticket.producer.actor_slot].retired;
+    if (ok) {
+        w->state = WAKE_TRANSFERRED;
+        w->channel_value = value;
+        ok = write ? channel_write_locked(s, &s->channels[id], w)
+                   : channel_read_locked(s, &s->channels[id], w);
+        if (!ok) {
+            w->state = WAKE_RESERVED;
+            w->channel_value = 0;
+        }
+    }
+    unlock(s);
+    return ok;
+}
+
+int ores_native_actor_scheduler_arm_channel_read(
+        OresNativeActorScheduler* s, uint32_t id, OresNativeWakeTicket ticket) {
+    return arm_channel(s, id, ticket, 0, 0);
+}
+
+int ores_native_actor_scheduler_arm_channel_write(
+        OresNativeActorScheduler* s, uint32_t id, OresNativeWakeTicket ticket, int64_t value) {
+    return arm_channel(s, id, ticket, 1, value);
+}
+
+int ores_native_actor_scheduler_cancel_channel_wait(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket) {
+    if (!s) return 0;
+    lock(s);
+    WakeCredit* w = matching_wake_locked(s, ticket);
+    const int ok = w && w->channel_queue != NULL;
+    if (ok) (void)publish_wake_locked(s, w, ORES_NATIVE_WAKE_CANCELLED);
+    unlock(s);
+    return ok;
+}
+
+int ores_native_actor_scheduler_close_channel(OresNativeActorScheduler* s, uint32_t id) {
+    if (!s) return 0;
+    lock(s);
+    SchedulerChannel* channel = id < s->channel_count ? &s->channels[id] : NULL;
+    const int ok = channel && !channel->closed && !s->retired;
+    if (ok) {
+        channel->closed = 1;
+        while (channel->writers.head)
+            publish_channel_locked(s, channel->writers.head, ORES_NATIVE_CHANNEL_CLOSED);
+        /* A reader can only be waiting when the ring is empty. Existing
+         * buffered values remain available to readers that arrive later. */
+        while (channel->readers.head)
+            publish_channel_locked(s, channel->readers.head, ORES_NATIVE_CHANNEL_EOF);
+    }
+    unlock(s);
+    return ok;
+}
+
+OresNativeChannelWakeResult ores_native_actor_scheduler_current_channel_result(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int64_t* out_value) {
+    if (!ores_native_actor_scheduler_is_current_wake(s, ticket))
+        return ORES_NATIVE_CHANNEL_NONE;
+    lock(s);
+    WakeCredit* w = matching_wake_locked(s, ticket);
+    const OresNativeChannelWakeResult result = w ? w->channel_result : ORES_NATIVE_CHANNEL_NONE;
+    if (result == ORES_NATIVE_CHANNEL_READ && out_value) *out_value = w->channel_value;
+    unlock(s);
+    return result;
 }
 /* ---- TIMERS phase (contracts/v1/TIMER_ENGINE_V1.md) ------------------- */
 static uint64_t timer_now_locked(const OresNativeActorScheduler* s) {
@@ -2166,7 +2382,7 @@ int ores_native_actor_scheduler_arm_wake_io(
         return 0;
     lock(s);
     WakeCredit* w = s->io_enabled ? matching_wake_locked(s, ticket) : NULL;
-    int ok = w && w->state == WAKE_TRANSFERRED && !w->io_watch && !s->retired
+    int ok = w && w->state == WAKE_TRANSFERRED && !w->io_watch && !w->channel_queue && !s->retired
         && !s->actors[ticket.producer.actor_slot].retired && s->io_free >= 0;
     /* One watch per descriptor: kqueue would silently merge a second filter
      * registration, so reject duplicates on every platform. */
@@ -2936,6 +3152,8 @@ int ores_native_actor_scheduler_try_destroy(OresNativeActorScheduler* s) {
         free(s->io_next); free(s->io_fd); free(s->io_generation);
         free(s->io_events); free(s->io_owner_slot); free(s->io_owner_credit);
     }
+    free(s->channel_storage);
+    free(s->channels);
     for (size_t i = 0; i < s->actor_count; ++i)
         if (!ores_execution_destroy(&s->actors[i].authority)) abort();
     free(s->carrier_slots);

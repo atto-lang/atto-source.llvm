@@ -416,6 +416,38 @@ int ores_native_actor_scheduler_cancel_wake_io(
 uint32_t ores_native_actor_scheduler_current_wake_io_events(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 size_t ores_native_actor_scheduler_pending_io_watches(OresNativeActorScheduler* scheduler);
+/* Trusted, same-domain scalar channel slots. Configure before starting any
+ * carrier. A zero buffer capacity gives rendezvous; positive capacity gives
+ * FIFO buffering. The compiler/runtime owns slot binding and type admission.
+ *
+ * An owning carrier arms a RESERVED self-ticket. Success transfers the
+ * credit and either commits the operation or queues it without blocking.
+ * Each channel admits up to 64 pending reads or writes. On failure the
+ * caller still owns the RESERVED ticket. Pending waits may
+ * share a deadline with a timer, but cannot share a kernel readiness watch.
+ * Publication, cancellation, channel close and STOP share arbitration.
+ * No producer thread calls guest code or keeps a pointer to its frame. */
+typedef enum {
+    ORES_NATIVE_CHANNEL_NONE = 0,
+    ORES_NATIVE_CHANNEL_READ,
+    ORES_NATIVE_CHANNEL_WRITTEN,
+    ORES_NATIVE_CHANNEL_EOF,
+    ORES_NATIVE_CHANNEL_CLOSED
+} OresNativeChannelWakeResult;
+int ores_native_actor_scheduler_configure_channels(
+    OresNativeActorScheduler* scheduler, uint32_t channels, uint32_t capacity_per_channel);
+int ores_native_actor_scheduler_arm_channel_read(
+    OresNativeActorScheduler* scheduler, uint32_t channel, OresNativeWakeTicket ticket);
+int ores_native_actor_scheduler_arm_channel_write(
+    OresNativeActorScheduler* scheduler, uint32_t channel, OresNativeWakeTicket ticket, int64_t value);
+int ores_native_actor_scheduler_cancel_channel_wait(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
+int ores_native_actor_scheduler_close_channel(
+    OresNativeActorScheduler* scheduler, uint32_t channel);
+/* Only the authenticated WAKE turn can read its committed result. A timer
+ * or cancellation has result NONE. Only READ writes *out_value. */
+OresNativeChannelWakeResult ores_native_actor_scheduler_current_channel_result(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int64_t* out_value);
 uint64_t ores_native_actor_scheduler_timers_fired(OresNativeActorScheduler* scheduler);
 size_t ores_native_actor_scheduler_outstanding_wake_loans(
     OresNativeActorScheduler* scheduler, OresNativeActorRef producer);

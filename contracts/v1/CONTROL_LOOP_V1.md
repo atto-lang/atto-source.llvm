@@ -56,9 +56,21 @@ disarms the others, under the scheduler lock:
 | explicit completion | (producer thread) | `abort_transferred_wake` | `publish_wake(outcome)` |
 | deadline | `arm_wake_timer(ticket, delay)` | `cancel_wake_timer` → CANCELLED | READY, I/O mask 0 |
 | readiness | `arm_wake_io(ticket, fd, events)` | `cancel_wake_io` → CANCELLED | READY, I/O mask = delivered events |
+| scalar channel operation | `arm_channel_read` / `arm_channel_write` with a RESERVED self-ticket | `cancel_channel_wait` → CANCELLED | READ, WRITTEN or EOF on READY, CLOSED on FAILED |
 
 Arming both a deadline and readiness on one ticket gives read-with-deadline:
 the continuation checks `current_wake_io_events()` (0 means the deadline won).
+
+The native scalar channel path binds a fixed set of channel slots to one
+scheduler domain at startup. It commits either a rendezvous or a bounded
+FIFO buffer operation under the scheduler lock. A pending operation uses the
+existing wake credit and relinquishes its carrier. A deadline can compete
+with the channel. Kernel readiness uses a separate ticket. A failed arm
+leaves reservation ownership with the caller. A committed result is visible
+only on the authenticated WAKE dispatch for that ticket. Close drains
+buffered values before EOF and fails pending writes. STOP unlinks waits
+without executing guest code. Compiler lowering still needs to bind
+source-level channel handles and actor frames to this runtime surface.
 
 ## `run()` loop invariants
 
@@ -78,9 +90,9 @@ the continuation checks `current_wake_io_events()` (0 means the deadline won).
 - **Reactor never runs guest code.** It only publishes wakes.
 - **Bounded draining.** Expired timers and ready events are processed in
   bounded batches.
-- **STOP wins.** STOP or retire releases timer- and I/O-owned wake loans
-  immediately (deregistering descriptors) without running guest code, so a
-  long deadline or a silent socket never holds back terminal state.
+- **STOP wins.** STOP or retire releases timer, I/O and channel wake loans
+  immediately without running guest code, unlinking the associated wait
+  or deregistering its descriptor.
   Generation fencing makes stale events inert.
 - **No per-operation allocation.** Timer and watch tables are preallocated
   with fixed capacity, and handles are `(generation << 32) | (index + 1)`.

@@ -5204,6 +5204,20 @@ if(BUILD_TESTING)
         COMMAND oreslang-native-actor-scheduler-timer-test)
     set_tests_properties(native_actor_scheduler_timers_phase PROPERTIES TIMEOUT 60)
 
+    add_executable(oreslang-native-actor-scheduler-channel-test
+        tests/native_actor_scheduler_channel_test.c
+        src/main/cpp/oreslang/runtime/NativeActorFuture.c
+        src/main/cpp/oreslang/runtime/NativeOresVM.c
+        src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
+    target_include_directories(oreslang-native-actor-scheduler-channel-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_link_libraries(oreslang-native-actor-scheduler-channel-test PRIVATE Threads::Threads)
+    target_compile_options(oreslang-native-actor-scheduler-channel-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+    add_test(NAME native_actor_scheduler_channel_wake
+        COMMAND oreslang-native-actor-scheduler-channel-test)
+    set_tests_properties(native_actor_scheduler_channel_wake PROPERTIES TIMEOUT 30)
+
     # I/O PARK of the native actor scheduler (contracts/v1/CONTROL_LOOP_V1.md):
     # readiness watches on wake tickets delivered by carriers (keeper blocked
     # in epoll/kqueue with the next timer deadline as timeout), read-with-
