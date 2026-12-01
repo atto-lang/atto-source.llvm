@@ -458,6 +458,26 @@ int ores_native_actor_scheduler_observe_data_suspend(
 int ores_native_actor_scheduler_current_wake_data_release(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket,
     OresNativeDataReleaseObservation* out);
+/* Generalized release observation for explicitly nominated DATA, TASK or
+ * READY WAKE turns. The originating execution is the physical dispatch ID
+ * in this scheduler domain, not the guest's persistent logical Task ID.
+ * CONTROL, cleanup, external producers and different dispatches cannot
+ * nominate a ticket. The DATA-only API above remains DATA-only. */
+typedef enum {
+    ORES_NATIVE_RELEASE_SOURCE_DATA = 1,
+    ORES_NATIVE_RELEASE_SOURCE_TASK = 2,
+    ORES_NATIVE_RELEASE_SOURCE_WAKE = 3
+} OresNativeReleaseSource;
+typedef struct {
+    OresNativeDataReleaseObservation timing;
+    uint64_t originating_dispatch;
+    OresNativeReleaseSource source;
+} OresNativeTurnReleaseObservation;
+int ores_native_actor_scheduler_observe_turn_suspend(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
+int ores_native_actor_scheduler_current_wake_turn_release(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket,
+    OresNativeTurnReleaseObservation* out);
 uint32_t ores_native_actor_scheduler_current_wake_io_events(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 size_t ores_native_actor_scheduler_pending_io_watches(OresNativeActorScheduler* scheduler);
