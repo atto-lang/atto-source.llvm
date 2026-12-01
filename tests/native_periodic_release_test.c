@@ -28,9 +28,11 @@ int main(void) {
     assert(!ores_native_periodic_next(limit, 1, 0, limit, &result));
     assert(!ores_native_periodic_next(0, 1, 0, limit + 1, &result));
     assert(!ores_native_periodic_next(0, 1, 0, 0, NULL));
+    assert(!ores_native_periodic_next(0, 1, 0, limit, &result));
+    assert(!ores_native_periodic_next(0, 1, limit - 1, 0, &result));
     assert(result.index == 11 && result.release_ns == 22 && result.skipped == 33);
-    assert(ores_native_periodic_next(0, 1, 0, limit, &result));
-    assert(result.index == limit && result.release_ns == limit && result.skipped == limit - 1);
-    printf("NATIVE_PERIODIC_RELEASE_PASS cases=%" PRIu64 " boundary=9\n", cases);
+    assert(ores_native_periodic_next(0, 1, 0, limit - 1, &result));
+    assert(result.index == limit - 1 && result.release_ns == limit - 1 && result.skipped == limit - 2);
+    printf("NATIVE_PERIODIC_RELEASE_PASS cases=%" PRIu64 " boundary=11\n", cases);
     return 0;
 }
