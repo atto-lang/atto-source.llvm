@@ -521,6 +521,17 @@ fn main() {
     ] {
         harness.reject(&work.0, &CHANNEL_FUTURES.replace(before, after));
     }
+    // The failed write has a queued receipt to revoke and another frame
+    // to retire. A stale completion must never enter the failed guest.
+    let failed_channel = CHANNEL_FUTURES.replace("values << 1;",
+        "values << (9223372036854775807 + 1);");
+    let guest = harness.compile(&work.0, &failed_channel, "2");
+    for modes in [&["--single-threaded"][..], &[]] {
+        let output = collect(Command::new(&guest).args(modes)
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+        assert_eq!(output.status.code(), Some(125), "{modes:?} {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
     harness.reject(&work.0, &TIMERS.replace("pub susp ", "pub "));
     harness.reject(&work.0, &COMBINED.replace("readable(0)", "readable(1)"));
     harness.reject(
