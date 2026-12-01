@@ -384,6 +384,17 @@ int ores_native_actor_scheduler_configure_timers(
     OresNativeActorScheduler* scheduler, uint32_t capacity);
 int ores_native_actor_scheduler_arm_wake_timer(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, uint64_t delay_ns);
+/* Trusted host monotonic time since this scheduler's timer configuration.
+ * Epochs must be sampled from this scheduler; they are not wall-clock timestamps.
+ * A periodic wake arms the latest due release or the next future release, with
+ * skipped count, using the existing transferred ticket. No implicit repeat.
+ * Output remains unchanged on denial. No guest callback or new allocation. */
+int ores_native_actor_scheduler_timer_clock(
+    OresNativeActorScheduler* scheduler, uint64_t* out_ns);
+int ores_native_actor_scheduler_arm_periodic_wake(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket,
+    uint64_t epoch_ns, uint64_t period_ns, uint64_t last_index,
+    uint64_t* out_index, uint64_t* out_skipped);
 int ores_native_actor_scheduler_cancel_wake_timer(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 size_t ores_native_actor_scheduler_pending_timers(OresNativeActorScheduler* scheduler);
