@@ -1293,9 +1293,11 @@ public:
         require("("); require(")"); require(":"); require("int");
         if (accept("using")) { require("io"); require(","); require("suspend"); }
         require("{");
-        if (token_.text != "val") {
-            while (parse_continuation_step(task.root, true)) {}
-            require("return"); task.root.result = continuation_scalar({}); require(";");
+        if (token_.text != "val" || peek_next().text != "Channel") {
+            ContinuationLocals scalars;
+            std::unordered_set<std::string> seen;
+            parse_continuation_statements(task.root, true, scalars, seen);
+            require("return"); task.root.result = continuation_scalar(scalars); require(";");
             return finish_continuation_program(std::move(task));
         }
         require("val"); require("Channel"); int_parameter();
@@ -1314,27 +1316,27 @@ public:
         const auto child = identifier();
         if (child == channel) fail("native task cannot shadow its channel");
         require("="); require("task"); int_parameter(); require("{");
+        ContinuationLocals child_scalars;
+        std::unordered_set<std::string> child_names{channel, child};
         std::size_t writes = 0;
         while (token_.text != "return") {
-            if (parse_continuation_step(task.child, false)) continue;
-            if (task.child.steps.size() >= ORES_SOURCE_CONT_FRAME_SLOTS)
-                fail("native channel task exceeds bounded frame");
+            parse_continuation_statements(task.child, false, child_scalars, child_names);
+            if (token_.text == "return") break;
             if (accept("writech")) { same_channel(channel); require(","); }
             else { same_channel(channel); direction("<"); }
-            task.child.steps.push_back({Operation::Write, {}, continuation_scalar({})});
+            append_continuation_step(task.child,
+                {Operation::Write, {}, continuation_scalar(child_scalars)});
             ++writes;
             require(";");
         }
         if (writes == 0) fail("native channel task requires at least one write");
-        require("return"); task.child.result = continuation_scalar({});
+        require("return"); task.child.result = continuation_scalar(child_scalars);
         require(";"); require("}"); require(";");
 
         std::unordered_set<std::string> seen{channel, child};
-        std::unordered_set<std::string> scalars;
+        ContinuationLocals scalars;
         for (std::size_t i = 0; i < writes; ++i) {
-            while (parse_continuation_step(task.root, true)) {}
-            if (task.root.steps.size() >= ORES_SOURCE_CONT_FRAME_SLOTS)
-                fail("native continuation frame exceeds its step limit");
+            parse_continuation_statements(task.root, true, scalars, seen);
             std::string outcome;
             if (accept("val")) {
                 outcome = identifier();
@@ -1360,20 +1362,18 @@ public:
             for (int i = 0; i < 2; ++i) { require("."); require("unwrap"); require("("); require(")"); }
             require(";");
             if (!seen.insert(received).second) fail("duplicate native channel task binding");
-            scalars.insert(received);
-            task.root.steps.push_back({Operation::Read, std::move(received), {}});
+            scalars.emplace(received, false);
+            append_continuation_step(task.root, {Operation::Read, std::move(received), {}});
         }
-        while (parse_continuation_step(task.root, true)) {}
-        if (task.root.steps.size() >= ORES_SOURCE_CONT_FRAME_SLOTS)
-            fail("native continuation frame exceeds its step limit");
+        parse_continuation_statements(task.root, true, scalars, seen, true);
         auto joined = typed_immutable_binding();
         if (!seen.insert(joined).second) fail("duplicate native channel task binding");
-        scalars.insert(joined);
+        scalars.emplace(joined, false);
         require("="); require("await");
         if (identifier() != child) fail("native channel task requires awaiting its own child");
         require(";");
-        task.root.steps.push_back({Operation::Join, std::move(joined), {}});
-        while (parse_continuation_step(task.root, true)) {}
+        append_continuation_step(task.root, {Operation::Join, std::move(joined), {}});
+        parse_continuation_statements(task.root, true, scalars, seen);
         require("return"); task.root.result = continuation_scalar(scalars); require(";");
         return finish_continuation_program(std::move(task));
     }
@@ -1385,6 +1385,81 @@ public:
         Program program;
         program.native_continuation = std::move(task);
         return program;
+    }
+
+    // Visible names and their mutability. Nested blocks copy visibility
+    // while reserving distinct slots for the lifetime of the activation.
+    using ContinuationLocals = std::unordered_map<std::string, bool>;
+
+    void append_continuation_step(NativeContinuationProgram::Activation& activation,
+                                  NativeContinuationProgram::Step step) {
+        if (activation.steps.size() >= ORES_SOURCE_CONT_MAX_STEPS)
+            fail("native continuation exceeds its control-flow limit");
+        activation.steps.push_back(std::move(step));
+    }
+
+    void parse_continuation_statements(NativeContinuationProgram::Activation& activation,
+            bool root, ContinuationLocals& locals, std::unordered_set<std::string>& reserved,
+            bool stop_at_join = false, unsigned depth = 0) {
+        using Operation = NativeContinuationProgram::Operation;
+        if (depth == 16) fail("native continuation block nesting limit exceeded");
+        for (;;) {
+            if (parse_continuation_step(activation, root)) continue;
+            const bool loop = token_.text == "while";
+            if (loop || token_.text == "if") {
+                advance();
+                require("(");
+                auto condition = continuation_scalar(locals, ScalarType::Bool);
+                require(")");
+                const std::size_t branch = activation.steps.size();
+                append_continuation_step(activation, {Operation::Branch, {}, std::move(condition)});
+                auto block = [&] {
+                    require("{");
+                    auto scoped = locals;
+                    parse_continuation_statements(activation, root, scoped, reserved, false, depth + 1);
+                    require("}");
+                };
+                block();
+                if (loop) {
+                    append_continuation_step(activation, {Operation::Backedge, {}, {}, 0, branch});
+                    activation.steps[branch].target = activation.steps.size();
+                } else {
+                    if (accept("else")) {
+                        const std::size_t jump = activation.steps.size();
+                        append_continuation_step(activation, {Operation::Jump, {}, {}});
+                        activation.steps[branch].target = activation.steps.size();
+                        block();
+                        activation.steps[jump].target = activation.steps.size();
+                    } else {
+                        activation.steps[branch].target = activation.steps.size();
+                    }
+                    require("fi");
+                }
+                continue;
+            }
+            const bool declare = (token_.text == "let" || token_.text == "val")
+                && peek_next().text == "int";
+            if (declare && stop_at_join && token_.text == "val") {
+                Lexer probe = lexer_;
+                (void)probe.next(); // int
+                (void)probe.next(); // result name
+                if (probe.next().text == "=" && probe.next().text == "await") return;
+            }
+            if (!declare && (token_.kind != Kind::Identifier || peek_next().text != "=")) return;
+            const bool mutable_local = token_.text == "let";
+            if (declare) { advance(); require("int"); }
+            auto name = identifier();
+            if (declare) {
+                if (!reserved.insert(name).second) fail("duplicate native continuation binding");
+            } else if (!locals.count(name) || !locals.at(name)) {
+                fail("native continuation assignment requires a mutable local");
+            }
+            require("=");
+            auto value = continuation_scalar(locals);
+            require(";");
+            if (declare) locals.emplace(name, mutable_local);
+            append_continuation_step(activation, {Operation::Store, std::move(name), std::move(value)});
+        }
     }
 
     std::uint64_t duration_literal_ns() {
@@ -1429,18 +1504,16 @@ public:
             (next == "sleep" || next == "std" || next == "readable");
         const bool cooperate = token_.text == "rt" && next == "cooperate";
         if (!awaits && !cooperate && token_.text != "sleep_blocking") return false;
-        if (activation.steps.size() >= ORES_SOURCE_CONT_FRAME_SLOTS)
-            fail("native continuation frame exceeds its step limit");
         if (cooperate) {
             require("rt"); require("cooperate"); require(";");
-            activation.steps.push_back({Operation::Cooperate, {}, {}});
+            append_continuation_step(activation, {Operation::Cooperate, {}, {}});
             return true;
         }
         if (awaits) require("await");
         if (accept("readable")) {
             if (!root) fail("native readable requires trusted root stdin");
             require("("); require("0"); require(")"); require(";");
-            activation.steps.push_back({Operation::Readable, {}, {}});
+            append_continuation_step(activation, {Operation::Readable, {}, {}});
             return true;
         }
         if (awaits) {
@@ -1452,26 +1525,37 @@ public:
         require("(");
         const auto delay = duration_literal_ns();
         require(")"); require(";");
-        activation.steps.push_back({Operation::Sleep, {}, {}, delay});
+        append_continuation_step(activation, {Operation::Sleep, {}, {}, delay});
         return true;
     }
 
-    std::unique_ptr<Expression> continuation_scalar(const std::unordered_set<std::string>& locals) {
+    std::unique_ptr<Expression> continuation_scalar(
+            const ContinuationLocals& locals, ScalarType result = ScalarType::I64) {
         auto value = expression();
         auto is_scalar = [&](auto&& self, const Expression& node, unsigned depth) -> bool {
             if (depth == 64) return false;
             switch (node.kind) {
                 case Expression::Kind::Integer: return true;
+                case Expression::Kind::Boolean: return true;
                 case Expression::Kind::Variable: return locals.count(node.name) != 0;
                 case Expression::Kind::Negate: return self(self, *node.left, depth + 1);
+                case Expression::Kind::LogicalNot: return self(self, *node.left, depth + 1);
                 case Expression::Kind::Add:
                 case Expression::Kind::Subtract:
                 case Expression::Kind::Multiply:
+                case Expression::Kind::Equal: case Expression::Kind::NotEqual:
+                case Expression::Kind::Less: case Expression::Kind::LessEqual:
+                case Expression::Kind::Greater: case Expression::Kind::GreaterEqual:
+                case Expression::Kind::LogicalAnd: case Expression::Kind::LogicalOr:
                     return self(self, *node.left, depth + 1) && self(self, *node.right, depth + 1);
                 default: return false;
             }
         };
-        if (!is_scalar(is_scalar, *value, 0)) fail("native continuation requires an owned integer expression");
+        if (!is_scalar(is_scalar, *value, 0)) fail("native continuation requires an owned scalar expression");
+        std::unordered_map<std::string, ScalarType> types;
+        for (const auto& local : locals) types.emplace(local.first, ScalarType::I64);
+        if (validate_scalar_expression(*value, types, {}) != result)
+            fail("native continuation scalar expression type mismatch");
         return value;
     }
 
@@ -10129,6 +10213,7 @@ private:
                     fn.name.rfind("ores_actor_i64_heap_", 0) == 0 ||
                     fn.name.rfind("oreslang_source_actor_", 0) == 0 ||
                     fn.name.rfind("oreslang_source_task_", 0) == 0 ||
+                    fn.name.rfind("oreslang_source_continuation_", 0) == 0 ||
                     fn.name.rfind("oreslang_actor_", 0) == 0 ||
                     fn.name.rfind("oreslang_wasm_actor_", 0) == 0 ||
                     fn.name.rfind("oreslang_rt_gen_", 0) == 0 ||
@@ -11724,13 +11809,18 @@ bool native_continuation_ahead(std::string_view source) {
     if (!matches(token, "{")) return false;
     token = scan.next();
     if (matches(token, "sleep_blocking")) return true;
+    if (matches(token, "while") || matches(token, "if")) return true;
     if (matches(token, "rt")) return matches(scan.next(), "cooperate");
     if (matches(token, "await")) {
         const auto target = scan.next();
         return matches(target, "sleep") || matches(target, "std") || matches(target, "readable");
     }
-    if (!matches(token, "val")) return false;
-    for (auto word : {"Channel", "<", "int", ">"})
+    const bool immutable = matches(token, "val");
+    if (!immutable && !matches(token, "let")) return false;
+    const auto type = scan.next();
+    if (matches(type, "int")) return true;
+    if (!immutable || !matches(type, "Channel")) return false;
+    for (auto word : {"<", "int", ">"})
         if (!matches(scan.next(), word)) return false;
     return true;
 }

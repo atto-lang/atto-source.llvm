@@ -129,7 +129,7 @@ typedef enum {
 OresNativeSendStatus ores_native_actor_scheduler_try_send(
     OresNativeActorScheduler* scheduler, OresNativeActorRef actor, uint64_t payload);
 /* Trusted runtime continuation admission from a physical actor DATA, WAKE
- * or TASK turn only (never CONTROL, root threads, foreign actors or producers).
+ * or runnable continuation turn only (never CONTROL or foreign producers).
  * Payload is an opaque runtime-owned continuation handle, not guest data.
  * Returns immediately; no inline execution, new pool, or blocking await.
  * STOP rejects new admission and routes previously queued continuations to
@@ -149,6 +149,12 @@ typedef enum {
 OresNativeTaskAdmissionStatus ores_native_actor_scheduler_try_schedule_task(
     OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
     uint64_t task_handle);
+/* Runnable handoff of the current activation. One pending handle per actor,
+ * dispatched through the TASK callbacks. Contested turns alternate with DATA
+ * while CONTROL, WAKE and independently admitted tasks retain priority. */
+OresNativeTaskAdmissionStatus ores_native_actor_scheduler_try_schedule_cooperation(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+    uint64_t continuation_handle);
 /* Trusted host-only admission receipt. On ACCEPTED, returns the exact native
  * DATA sequence minted under the scheduler lock for this target incarnation.
  * On denial, out_sequence is set to 0; NULL is invalid. This is not a guest

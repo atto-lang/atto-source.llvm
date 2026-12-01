@@ -31,6 +31,36 @@ const TIMERS: &str = r#"pub susp fnc main(): int {
 }
 "#;
 
+const COOPERATIVE_LOOP: &str = r#"pub suspends fnc main(): int {
+    val Channel<int> data = Channel.new<int>(0);
+    val TaskFuture<int> child = task<int> {
+        let int rounds = 0;
+        while (rounds < 3) {
+            await std.time.sleep(0ns);
+            rounds = rounds + 1;
+        }
+        writech data, 40;
+        return rounds - 2;
+    };
+    let int count = 0;
+    let int tally = 0;
+    while (count < 1700) {
+        count = count + 1;
+        if (count == 1100) {
+            val int one = 1;
+            rt cooperate;
+            tally = tally + one;
+        } else {
+            tally = tally + 0;
+        } fi
+    }
+    data >> val message;
+    val int received = message.unwrap().unwrap();
+    val int joined = await child;
+    return received + joined + tally + count - 1700;
+}
+"#;
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -193,6 +223,29 @@ fn main() {
             output.stderr,
             b"timer_wakes=2 io_wakes=0 cooperations=1\ncaller_carrier=1 spawned_carriers=0\n"
         );
+        let guest = harness.compile(&work.0, COOPERATIVE_LOOP, opt);
+        for mode in [
+            "--single-threaded",
+            "--carriers=1",
+            "--scheduler=round-robin",
+        ] {
+            let output = collect(
+                Command::new(&guest)
+                    .args([mode, "--report-waits"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
+            assert_eq!(output.status.code(), Some(42), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let expected = if mode == "--single-threaded" {
+                "timer_wakes=3 io_wakes=0 cooperations=4\nsibling_started_during_cooperation=1\ncaller_carrier=1 spawned_carriers=0\n"
+            } else {
+                "timer_wakes=3 io_wakes=0 cooperations=4\n"
+            };
+            assert_eq!(output.stderr, expected.as_bytes(), "{mode} {output:?}");
+        }
     }
     for wrong in [
         "-1ms",
@@ -214,5 +267,18 @@ fn main() {
     harness.reject(
         &work.0,
         &TIMERS.replace("rt cooperate;", "critical { rt cooperate; }"),
+    );
+    for (needle, unsafe_source) in [
+        ("while (count < 1700)", "while (count)"),
+        ("val int one = 1;", "val int one = &count;"),
+        ("tally + count - 1700", "tally + one - 1700"),
+        ("let int count = 0;", "val int count = 0;"),
+    ] {
+        harness.reject(&work.0, &COOPERATIVE_LOOP.replace(needle, unsafe_source));
+    }
+    harness.reject(
+        &work.0,
+        "pub fnc oreslang_source_continuation_arm(): int { return 0; }\n\
+         pub fnc main(): int { return 0; }\n",
     );
 }

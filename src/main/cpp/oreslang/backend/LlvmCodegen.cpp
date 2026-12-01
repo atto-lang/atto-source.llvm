@@ -8,6 +8,7 @@
 #include "oreslang/frontend/NativeScalarSpecialization.hpp"
 #include "oreslang/runtime/TargetAbi.hpp"
 #include "oreslang/runtime/SourceContinuation.h"
+#include "oreslang/runtime/SourceCooperationQuantum.h"
 #include "oreslang/runtime/OresIsolateAbi.h"
 #include "oreslang/runtime/SourceIdentityV1.hpp"
 
@@ -103,7 +104,7 @@ struct RegionMoveLowering {
     // native owned region stores their values as opaque generation tokens.
     const std::unordered_set<std::string>* native_box_names = nullptr;
     bool hosted_trap_arithmetic = false;
-    llvm::BasicBlock* actor_task_arithmetic_failure = nullptr;
+    llvm::BasicBlock* checked_arithmetic_failure = nullptr;
 };
 
 llvm::Value* receiver_array_region(const Expression& receiver, const RegionMoveLowering* moves) {
@@ -558,7 +559,7 @@ llvm::Value* lower(const Expression& expr,
             auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::ssub_with_overflow,
                 llvm::ConstantInt::get(i64, 0), value, "neg",
-                moves ? moves->actor_task_arithmetic_failure : nullptr);
+                moves ? moves->checked_arithmetic_failure : nullptr);
         }
         case Expression::Kind::Abs: {
             auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
@@ -569,7 +570,7 @@ llvm::Value* lower(const Expression& expr,
             auto* negated = checked_signed_arithmetic(
                 builder, llvm::Intrinsic::ssub_with_overflow,
                 llvm::ConstantInt::get(i64, 0), value, "abs.neg",
-                moves ? moves->actor_task_arithmetic_failure : nullptr);
+                moves ? moves->checked_arithmetic_failure : nullptr);
             auto* negative = builder.CreateICmpSLT(
                 value, llvm::ConstantInt::get(i64, 0), "abs.negative");
             return builder.CreateSelect(negative, negated, value, "abs");
@@ -613,19 +614,19 @@ llvm::Value* lower(const Expression& expr,
                 return builder.CreateCall(runtime, {left, right}, "string.concat");
             }
             return checked_signed_arithmetic(builder, llvm::Intrinsic::sadd_with_overflow,
-                left, right, "add", moves ? moves->actor_task_arithmetic_failure : nullptr);
+                left, right, "add", moves ? moves->checked_arithmetic_failure : nullptr);
         }
         case Expression::Kind::Subtract: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::ssub_with_overflow,
-                left, right, "sub", moves ? moves->actor_task_arithmetic_failure : nullptr);
+                left, right, "sub", moves ? moves->checked_arithmetic_failure : nullptr);
         }
         case Expression::Kind::Multiply: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::smul_with_overflow,
-                left, right, "mul", moves ? moves->actor_task_arithmetic_failure : nullptr);
+                left, right, "mul", moves ? moves->checked_arithmetic_failure : nullptr);
         }
         case Expression::Kind::ShiftLeft:
         case Expression::Kind::ShiftRight:
@@ -642,7 +643,7 @@ llvm::Value* lower(const Expression& expr,
             // and oversized distances BEFORE any shift instruction exists.
             auto* module = builder.GetInsertBlock()->getModule();
             auto* parent = builder.GetInsertBlock()->getParent();
-            auto* failure = moves ? moves->actor_task_arithmetic_failure : nullptr;
+            auto* failure = moves ? moves->checked_arithmetic_failure : nullptr;
             auto* invalid = failure ? failure : llvm::BasicBlock::Create(
                 builder.getContext(), "shift.distance.invalid", parent);
             auto* valid = llvm::BasicBlock::Create(
@@ -1031,24 +1032,35 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
                                llvm::BasicBlock* start) {
         b.SetInsertPoint(start);
         std::unordered_map<std::string, llvm::Value*> locals;
-        for (std::size_t i = 0; i < activation.steps.size(); ++i) {
-            const auto& binding = activation.steps[i].binding;
-            if (!binding.empty())
-                locals.emplace(binding, b.CreateInBoundsGEP(i64, frame, b.getInt32(i), binding));
+        const bool has_backedge = std::any_of(activation.steps.begin(), activation.steps.end(),
+            [](const auto& operation) { return operation.operation == Operation::Backedge; });
+        llvm::Value* reductions = nullptr;
+        if (has_backedge) {
+            reductions = b.CreateAlloca(i32, nullptr, "dispatch.backedges");
+            b.CreateStore(b.getInt32(0), reductions);
         }
+        for (const auto& operation : activation.steps) {
+            const auto& binding = operation.binding;
+            if (binding.empty() || locals.count(binding)) continue;
+            if (locals.size() >= ORES_SOURCE_CONT_FRAME_SLOTS)
+                throw std::runtime_error("native continuation exceeds its scalar frame slots");
+            locals.emplace(binding, b.CreateInBoundsGEP(
+                i64, frame, b.getInt32(locals.size()), binding));
+        }
+        std::vector<llvm::BasicBlock*> code;
+        for (std::size_t i = 0; i <= activation.steps.size(); ++i)
+            code.push_back(llvm::BasicBlock::Create(context, start->getName() + ".step", step));
         auto* resume = b.CreateSwitch(pc, invalid, activation.steps.size() + 1);
-        for (std::size_t i = 0; i <= activation.steps.size(); ++i) {
-            auto* state = llvm::BasicBlock::Create(context, start->getName() + ".resume", step);
-            resume->addCase(b.getInt32(i), state);
-            b.SetInsertPoint(state);
-            if (i != 0 && !activation.steps[i - 1].binding.empty())
-                b.CreateStore(input, locals.at(activation.steps[i - 1].binding));
-            if (i == activation.steps.size()) {
-                b.CreateStore(lower(*activation.result, b, i64, locals, {}, {}), result);
-                b.CreateRet(b.getInt32(ORES_SOURCE_CONT_DONE));
-                continue;
-            }
+        resume->addCase(b.getInt32(0), code.front());
+        RegionMoveLowering arithmetic;
+        arithmetic.checked_arithmetic_failure = invalid;
+        auto lower_scalar = [&](const Expression& expression) {
+            return lower(expression, b, i64, locals, {}, {}, &arithmetic);
+        };
+        for (std::size_t i = 0; i < activation.steps.size(); ++i) {
             const auto& operation = activation.steps[i];
+            auto* next = code[i + 1];
+            b.SetInsertPoint(code[i]);
             std::uint32_t opcode = 0;
             switch (operation.operation) {
                 case Operation::Read: opcode = ORES_SOURCE_CONT_READ; break;
@@ -1066,12 +1078,54 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
                     services |= ORES_SOURCE_CONT_TASKS;
                     opcode = ORES_SOURCE_CONT_COOPERATE;
                     break;
+                case Operation::Store:
+                    b.CreateStore(lower_scalar(*operation.value), locals.at(operation.binding));
+                    b.CreateBr(next);
+                    continue;
+                case Operation::Branch:
+                    b.CreateCondBr(b.CreateICmpNE(lower_scalar(*operation.value), b.getInt64(0)),
+                        next, code.at(operation.target));
+                    continue;
+                case Operation::Jump:
+                    b.CreateBr(code.at(operation.target));
+                    continue;
+                case Operation::Backedge: {
+                    services |= ORES_SOURCE_CONT_TASKS;
+                    opcode = ORES_SOURCE_CONT_COOPERATE;
+                    next = code.at(operation.target);
+                    auto* committed = b.CreateAdd(b.CreateLoad(i32, reductions),
+                        b.getInt32(1), "dispatch.backedges.committed");
+                    b.CreateStore(committed, reductions);
+                    auto* exhausted = llvm::BasicBlock::Create(context, "backedge.cooperate", step);
+                    // Only a committed backedge consumes the dispatch budget.
+                    // The loop returns to the scheduler at the cap, with all
+                    // live scalar state already stored in its activation.
+                    b.CreateCondBr(b.CreateICmpULT(committed,
+                        b.getInt32(runtime::SourceCooperationQuantum::kMaxBackedgesPerDispatch)),
+                        next, exhausted);
+                    b.SetInsertPoint(exhausted);
+                    break;
+                }
             }
             llvm::Value* payload = b.getInt64(operation.delay_ns);
-            if (operation.value)
-                payload = lower(*operation.value, b, i64, locals, {}, {});
-            b.CreateRet(b.CreateCall(arm, {scope, lane, b.getInt32(i + 1), b.getInt32(opcode), payload}));
+            if (operation.value) payload = lower_scalar(*operation.value);
+            const auto state = b.getInt32(i + 1);
+            b.CreateRet(b.CreateCall(arm, {scope, lane, state, b.getInt32(opcode), payload}));
+            // Only scheduler reentry can assign a delivered result. Ordinary
+            // control-flow edges directly enter the following operation.
+            if (!operation.binding.empty()) {
+                auto* delivery = llvm::BasicBlock::Create(context, "resume.delivery", step);
+                resume->addCase(state, delivery);
+                b.SetInsertPoint(delivery);
+                b.CreateStore(input, locals.at(operation.binding));
+                b.CreateBr(next);
+            } else {
+                resume->addCase(state, next);
+            }
         }
+        b.SetInsertPoint(code.back());
+        b.CreateStore(lower_scalar(*activation.result), result);
+        b.CreateRet(b.getInt32(ORES_SOURCE_CONT_DONE));
     };
     emit_activation(task.root, root);
     if (child) emit_activation(task.child, child);
@@ -3978,13 +4032,13 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             // TASK returns a checked scalar into the actor arena. The guest's
             // explicit 'return await' is entered on the later WAKE turn.
             RegionMoveLowering task_context;
-            task_context.actor_task_arithmetic_failure =
+            task_context.checked_arithmetic_failure =
                 llvm::BasicBlock::Create(context, "task.arithmetic.failure", handler);
             auto* result = lower(*actor.on_message.source_tasks.front().result,
                 builder, i64, noStorage, noStorage, noFunctions, &task_context);
             builder.CreateStore(result, handler->getArg(0));
             builder.CreateRet(builder.getInt32(1));
-            builder.SetInsertPoint(task_context.actor_task_arithmetic_failure);
+            builder.SetInsertPoint(task_context.checked_arithmetic_failure);
             builder.CreateRet(builder.getInt32(0));
             builder.SetInsertPoint(llvm::BasicBlock::Create(context, "entry", resume->second));
             builder.CreateRet(resume->second->getArg(0));

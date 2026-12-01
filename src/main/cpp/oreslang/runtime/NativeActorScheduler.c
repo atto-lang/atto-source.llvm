@@ -106,12 +106,16 @@ typedef struct {
     uint64_t execution_id;
     RetainedDataState state;
 } RetainedDataCredit;
+/* Turn classes double as dispatch kinds and ready-queue indexes. */
+enum { TURN_DATA, TURN_TASK, TURN_WAKE, TURN_CONTROL, TURN_CLEANUP,
+       TURN_COOPERATE, TURN_CLASSES };
 typedef struct {
     uint64_t* messages; /* fixed ring, assigned at scheduler startup */
     uint64_t* mail_sequences; /* monotonic admission ordinal per ring entry */
     size_t head, tail, queued;
     uint64_t* tasks; /* actor-owned continuation handles, never user DATA */
     size_t task_head, task_tail, task_queued;
+    uint64_t cooperate_handle; /* one runnable handoff from this actor's lease */
     unsigned active;
     pthread_t carrier_owner; /* owning physical worker while active */
     unsigned carrier_owner_valid;
@@ -148,15 +152,12 @@ typedef struct {
     /* Intrusive ready-queue links, one per turn class (see TURN_*). A lane is
      * linked into class k exactly when it is idle and has class-k work, so a
      * carrier finds its next turn in O(1) instead of scanning every lane. */
-    uint32_t rq_next[5], rq_prev[5];
-    unsigned char rq_in[5];
+    uint32_t rq_next[TURN_CLASSES], rq_prev[TURN_CLASSES];
+    unsigned char rq_in[TURN_CLASSES];
     /* Carrier slot that ran this lane's last turn, plus one (0 = none). A
      * soft placement hint only: it never grants the carrier any authority. */
     uint32_t last_carrier1;
 } ActorLane;
-/* Turn classes double as the dispatch `kind` and as ready-queue indexes.
- * Supervisor CONTROL outranks WAKE which outranks DATA. */
-enum { TURN_DATA = 0, TURN_TASK = 1, TURN_WAKE = 2, TURN_CONTROL = 3, TURN_CLEANUP = 4, TURN_CLASSES = 5 };
 #define RQ_NIL UINT32_MAX
 enum { MAX_CARRIERS = 128, MAX_IDLE_SPIN_NS = 1000000 };
 typedef enum {
@@ -185,6 +186,7 @@ struct OresNativeActorScheduler {
     pthread_t caller_thread;        /* fixed at caller-driven open */
     size_t outstanding, runnable_lanes;
     uint32_t rq_head[TURN_CLASSES], rq_tail[TURN_CLASSES];
+    int prefer_cooperate; /* DATA gets the first contested turn */
     /* Carrier affinity (CONTINUATION_LOCALITY_V1 rule 5): a carrier picks a
      * lane it ran last from the first affinity_window entries of a WAKE,
      * TASK or DATA queue. head_skips bounds how often a queue head can be
@@ -197,7 +199,7 @@ struct OresNativeActorScheduler {
      * count actor-carrier switches, NOT hardware cache misses or ownership
      * transfers. No allocation, syscall, or extra hot-path atomic. */
     uint64_t carrier_migrations;
-    uint64_t continuation_migrations; /* WAKE / TASK only */
+    uint64_t continuation_migrations; /* WAKE, TASK or COOPERATE */
     /* Carriers parked in pthread_cond_wait(ready) / busy-polling work_epoch.
      * Both change only under `lock`, which is what makes skipping a signal
      * safe: a producer that sees a spinner knows it will re-check under the
@@ -355,7 +357,7 @@ static void publish_terminal_locked(
     if (!lane->spawned || lane->terminal_valid
             || !lane->retired || lane->active || lane->queued || lane->has_control
             || lane->failure_state == 1 || lane->failure_state == 2
-            || lane->wake_live || lane->wake_ready || lane->task_queued
+            || lane->wake_live || lane->wake_ready || lane->task_queued || lane->cooperate_handle
             || lane->retained_live || lane->cleanup_failed || lane->resource_loans)
         return;
     if (ores_execution_phase(&lane->authority) != ORES_EXEC_TERMINATED)
@@ -394,7 +396,8 @@ int ores_native_actor_scheduler_test_set_next_execution(
 }
 #endif
 static int lane_has_work(const ActorLane* lane) {
-    return lane->queued || lane->task_queued || lane->has_control || lane->wake_ready
+    return lane->queued || lane->task_queued || lane->cooperate_handle
+        || lane->has_control || lane->wake_ready
         || lane->failure_head != RQ_NIL || lane->cleanup_ready;
 }
 static int lane_wants_class(const ActorLane* lane, int k) {
@@ -402,6 +405,7 @@ static int lane_wants_class(const ActorLane* lane, int k) {
     return k == TURN_CONTROL ? (lane->has_control != 0 || lane->failure_head != RQ_NIL)
          : k == TURN_WAKE ? lane->wake_ready != 0
          : k == TURN_TASK ? lane->task_queued != 0
+         : k == TURN_COOPERATE ? lane->cooperate_handle != 0
          : k == TURN_CLEANUP ? lane->cleanup_ready != 0
          : lane->queued != 0 && !lane->retained_live;
 }
@@ -448,6 +452,7 @@ static int rq_any_locked(const OresNativeActorScheduler* s) {
         || s->rq_head[TURN_WAKE] != RQ_NIL
         || s->rq_head[TURN_TASK] != RQ_NIL
         || s->rq_head[TURN_CLEANUP] != RQ_NIL
+        || s->rq_head[TURN_COOPERATE] != RQ_NIL
         || s->rq_head[TURN_DATA] != RQ_NIL;
 }
 #ifdef ORESLANG_NATIVE_SCHED_VALIDATE
@@ -548,6 +553,14 @@ static int find_ready(OresNativeActorScheduler* s, size_t* actor, int* kind,
     if (s->rq_head[TURN_CLEANUP] != RQ_NIL) {
         *actor = s->rq_head[TURN_CLEANUP]; *kind = TURN_CLEANUP;
         return 1;
+    }
+    const int data_ready = s->rq_head[TURN_DATA] != RQ_NIL;
+    if (s->rq_head[TURN_COOPERATE] != RQ_NIL) {
+        if (!data_ready || s->prefer_cooperate) {
+            *actor = pick_affine_locked(s, TURN_COOPERATE, self);
+            *kind = TURN_COOPERATE;
+            return 1;
+        }
     }
     if (s->queue_policy == ORES_NATIVE_QUEUE_AUTO
             && recent_actor < s->actor_count && consecutive < 2
@@ -789,6 +802,10 @@ static void run_carrier(CarrierSlot* slot,
                 atomic_fetch_sub_explicit(&gate->waiting, 1, memory_order_acq_rel);
             }
         }
+        if (s->rq_head[TURN_DATA] != RQ_NIL && s->rq_head[TURN_COOPERATE] != RQ_NIL) {
+            if (kind == TURN_COOPERATE) s->prefer_cooperate = 0;
+            if (kind == TURN_DATA) s->prefer_cooperate = 1;
+        }
         consecutive = (i == recent_actor && kind == TURN_DATA)
                 ? (consecutive < 2 ? consecutive + 1 : 2) : 1;
         recent_actor = i;
@@ -799,7 +816,7 @@ static void run_carrier(CarrierSlot* slot,
          * held; never consult OS thread ids or add global cache-line writes. */
         if (previous_carrier1 && previous_carrier1 != current_carrier1) {
             if (s->carrier_migrations != UINT64_MAX) ++s->carrier_migrations;
-            if ((kind == TURN_WAKE || kind == TURN_TASK)
+            if ((kind == TURN_WAKE || kind == TURN_TASK || kind == TURN_COOPERATE)
                     && s->continuation_migrations != UINT64_MAX)
                 ++s->continuation_migrations;
         }
@@ -813,7 +830,7 @@ static void run_carrier(CarrierSlot* slot,
         OresNativeRetainedDataTicket cleanup_ticket = {0};
         int typed_failure = 0;
         size_t failure_child = SIZE_MAX;
-        int task_cancelled = kind == TURN_TASK && lane->retired;
+        const int task_cancelled = (kind == TURN_TASK || kind == TURN_COOPERATE) && lane->retired;
         if (kind == TURN_CONTROL) {
             /* Terminal failure receipts preempt generic CONTROL and USER. */
             if (lane->failure_head != RQ_NIL) {
@@ -859,6 +876,10 @@ static void run_carrier(CarrierSlot* slot,
             active_wake->claimed_clock_valid = observe_wake_clock(&active_wake->claimed_ns);
             active_wake->state = WAKE_EXECUTING;
             --lane->wake_ready;
+        } else if (kind == TURN_COOPERATE) {
+            payload = lane->cooperate_handle;
+            if (!payload) abort();
+            lane->cooperate_handle = 0;
         } else if (kind == TURN_TASK) {
             if (!lane->task_queued || !lane->tasks) abort();
             payload = lane->tasks[lane->task_head];
@@ -922,7 +943,7 @@ static void run_carrier(CarrierSlot* slot,
             s->control_callback(s->context, i, payload);
         else if (kind == TURN_WAKE)
             s->wake_callback(s->context, i, wake_ticket, wake_outcome);
-        else if (kind == TURN_TASK) {
+        else if (kind == TURN_TASK || kind == TURN_COOPERATE) {
             /* Already admitted tasks must receive cleanup, not guest code,
              * when STOP won before their physical turn. */
             if (task_cancelled)
@@ -1603,8 +1624,9 @@ static OresNativeSendStatus try_send_impl(
     unlock(s);
     return status;
 }
-OresNativeTaskAdmissionStatus ores_native_actor_scheduler_try_schedule_task(
-        OresNativeActorScheduler* s, OresNativeActorRef actor, uint64_t task_handle) {
+static OresNativeTaskAdmissionStatus schedule_actor_task(
+        OresNativeActorScheduler* s, OresNativeActorRef actor, uint64_t task_handle,
+        int cooperation) {
     if (!s || !task_handle || !actor.scheduler_domain)
         return ORES_NATIVE_TASK_INVALID_ACTOR;
     if (!s->task_callback || !s->task_cancel_callback)
@@ -1615,7 +1637,7 @@ OresNativeTaskAdmissionStatus ores_native_actor_scheduler_try_schedule_task(
      * or a foreign Future, reactor, root Task or another actor. */
     if (executing_kind == TURN_CONTROL
             || (executing_kind != TURN_DATA && executing_kind != TURN_TASK
-                    && executing_kind != TURN_WAKE)
+                    && executing_kind != TURN_COOPERATE && executing_kind != TURN_WAKE)
             || !ores_native_actor_scheduler_is_current_actor(s, actor))
         return ORES_NATIVE_TASK_FOREIGN_CARRIER;
 
@@ -1627,7 +1649,8 @@ OresNativeTaskAdmissionStatus ores_native_actor_scheduler_try_schedule_task(
         ActorLane* lane = &s->actors[actor.actor_slot];
         if (s->retired || lane->retired) {
             status = ORES_NATIVE_TASK_STOPPED;
-        } else if (lane->task_queued >= ORES_NATIVE_TASK_SLOTS_PER_ACTOR) {
+        } else if (cooperation ? lane->cooperate_handle != 0
+                              : lane->task_queued >= ORES_NATIVE_TASK_SLOTS_PER_ACTOR) {
             status = ORES_NATIVE_TASK_MAILBOX_FULL;
         } else if (!accepted_capacity_available(s)
                 /* size_t: UINT64_MAX made this guard dead on 32-bit hosts */
@@ -1638,10 +1661,14 @@ OresNativeTaskAdmissionStatus ores_native_actor_scheduler_try_schedule_task(
             /* Caller currently owns the actor lane, so its scheduler already
              * has a live carrier; no new pthread, supervisor worker, or
              * inline callback is ever introduced by task admission. */
-            lane->tasks[lane->task_tail] = task_handle;
-            if (++lane->task_tail == ORES_NATIVE_TASK_SLOTS_PER_ACTOR)
-                lane->task_tail = 0;
-            ++lane->task_queued;
+            if (cooperation) {
+                lane->cooperate_handle = task_handle;
+            } else {
+                lane->tasks[lane->task_tail] = task_handle;
+                if (++lane->task_tail == ORES_NATIVE_TASK_SLOTS_PER_ACTOR)
+                    lane->task_tail = 0;
+                ++lane->task_queued;
+            }
             ++s->reserved_executions;
             ++s->outstanding;
             ++s->accepted;
@@ -1652,6 +1679,16 @@ OresNativeTaskAdmissionStatus ores_native_actor_scheduler_try_schedule_task(
     }
     unlock(s);
     return status;
+}
+
+OresNativeTaskAdmissionStatus ores_native_actor_scheduler_try_schedule_task(
+        OresNativeActorScheduler* s, OresNativeActorRef actor, uint64_t task_handle) {
+    return schedule_actor_task(s, actor, task_handle, 0);
+}
+
+OresNativeTaskAdmissionStatus ores_native_actor_scheduler_try_schedule_cooperation(
+        OresNativeActorScheduler* s, OresNativeActorRef actor, uint64_t task_handle) {
+    return schedule_actor_task(s, actor, task_handle, 1);
 }
 
 OresNativeSendStatus ores_native_actor_scheduler_try_send(
@@ -2799,7 +2836,8 @@ static int stop_locked(
          * runnable-lane set when its queued user mail is sealed away.
          */
         if (!lane->active && !lane->has_control && !lane->wake_ready
-                && !lane->task_queued && !lane->cleanup_ready && lane->failure_head == RQ_NIL) {
+                && !lane->task_queued && !lane->cooperate_handle
+                && !lane->cleanup_ready && lane->failure_head == RQ_NIL) {
             if (!s->runnable_lanes) abort();
             --s->runnable_lanes;
         }

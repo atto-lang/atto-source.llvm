@@ -662,12 +662,14 @@ struct InvertedSourceMain {
 
 // Closed scalar task scope. Both activations store only owned i64 values.
 struct NativeContinuationProgram {
-    enum class Operation { Read, Write, Join, Sleep, Readable, Cooperate };
+    enum class Operation { Read, Write, Join, Sleep, Readable, Cooperate,
+                           Store, Branch, Jump, Backedge };
     struct Step {
         Operation operation;
         std::string binding;
         std::unique_ptr<Expression> value;
         std::uint64_t delay_ns = 0;
+        std::size_t target = 0; // branch false arm or unconditional jump
     };
     struct Activation {
         std::vector<Step> steps;
