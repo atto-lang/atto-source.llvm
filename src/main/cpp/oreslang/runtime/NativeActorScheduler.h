@@ -439,6 +439,25 @@ typedef struct {
 int ores_native_actor_scheduler_current_wake_timing(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket,
     OresNativeWakeTiming* out);
+/* Trusted host lowering may nominate ONE transferred wake issued in its
+ * current DATA turn as the logical suspension candidate. Reservation alone
+ * does not imply suspension. Observation never grants execution authority.
+ * At generation-checked execution-claim release, the scheduler classifies
+ * pending versus already-published under its existing publication lock.
+ * No receipt is available for unmarked, stale or dropped tickets. */
+typedef enum {
+    ORES_NATIVE_DATA_RELEASE_PENDING = 1,
+    ORES_NATIVE_DATA_RELEASE_ALREADY_PUBLISHED = 2
+} OresNativeDataReleaseKind;
+typedef struct {
+    uint64_t released_ns;
+    OresNativeDataReleaseKind kind;
+} OresNativeDataReleaseObservation;
+int ores_native_actor_scheduler_observe_data_suspend(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
+int ores_native_actor_scheduler_current_wake_data_release(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket,
+    OresNativeDataReleaseObservation* out);
 uint32_t ores_native_actor_scheduler_current_wake_io_events(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 size_t ores_native_actor_scheduler_pending_io_watches(OresNativeActorScheduler* scheduler);
