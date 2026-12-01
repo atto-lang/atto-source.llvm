@@ -1018,6 +1018,10 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
         llvm::FunctionType::get(i32, {ptr, i32, i32, i32, i64}, false));
     auto run = module.getOrInsertFunction("oreslang_source_continuation_run",
         llvm::FunctionType::get(i32, {i32, ptr, i32, i32, ptr}, false));
+    llvm::FunctionCallee join;
+    if (task.child.result && !task.async_iterator)
+        join = module.getOrInsertFunction("oreslang_source_continuation_join",
+            llvm::FunctionType::get(i32, {ptr, i32, i32, ptr}, false));
     llvm::FunctionCallee leave_critical;
     if (task.critical_gate)
         leave_critical = module.getOrInsertFunction("oreslang_source_continuation_leave_critical",
@@ -1049,8 +1053,10 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
     b.SetInsertPoint(invalid);
     b.CreateRet(b.getInt32(ORES_SOURCE_CONT_FAILED));
 
-    std::uint32_t services = child ? ORES_SOURCE_CONT_CHANNELS : 0;
+    std::uint32_t services = (task.data_channel || task.async_iterator)
+        ? ORES_SOURCE_CONT_CHANNELS : 0;
     if (task.async_iterator) services |= ORES_SOURCE_CONT_ITERATOR;
+    else if (child) services |= ORES_SOURCE_CONT_SCALAR_JOIN;
     if (task.critical_gate) services |= ORES_SOURCE_CONT_CRITICAL_GATE;
     if (task.channel_futures) services |= ORES_SOURCE_CONT_CHANNEL_FUTURES;
     auto emit_activation = [&](const NativeContinuationProgram::Activation& activation,
@@ -1133,7 +1139,22 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
                     }
                     continue;
                 }
-                case Operation::Join: opcode = ORES_SOURCE_CONT_JOIN; break;
+                case Operation::Join: {
+                    const auto state = b.getInt32(i + 1);
+                    auto* output = locals.at(operation.binding);
+                    auto* status = b.CreateCall(join, {scope, lane, state, output});
+                    auto* suspend = llvm::BasicBlock::Create(context, "join.pending", step);
+                    b.CreateCondBr(b.CreateICmpEQ(status, b.getInt32(ORES_SOURCE_CONT_ENTERED)),
+                        next, suspend);
+                    b.SetInsertPoint(suspend);
+                    b.CreateRet(status);
+                    auto* delivery = llvm::BasicBlock::Create(context, "join.delivery", step);
+                    resume->addCase(state, delivery);
+                    b.SetInsertPoint(delivery);
+                    b.CreateStore(input, output);
+                    b.CreateBr(next);
+                    continue;
+                }
                 case Operation::IteratorNext: opcode = ORES_SOURCE_CONT_ITER_NEXT; break;
                 case Operation::IteratorClose: opcode = ORES_SOURCE_CONT_ITER_CLOSE; break;
                 case Operation::Yield: opcode = ORES_SOURCE_CONT_ITER_YIELD; break;

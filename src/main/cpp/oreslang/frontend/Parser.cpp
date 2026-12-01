@@ -1297,31 +1297,40 @@ public:
                 task.critical_gate = true;
             }
         }
-        if (token_.text != "val" || peek_next().text != "Channel") {
+        const bool has_channel = token_.text == "val" && peek_next().text == "Channel";
+        continuation_has_child_ = has_channel ||
+            (token_.text == "val" && peek_next().text == "TaskFuture");
+        if (!continuation_has_child_) {
             ContinuationLocals scalars;
             std::unordered_set<std::string> seen{continuation_gate_};
             parse_continuation_statements(task.root, true, scalars, seen);
             require("return"); task.root.result = continuation_scalar(scalars); require(";");
             return finish_continuation_program(std::move(task));
         }
-        require("val"); require("Channel"); int_parameter();
-        const auto channel = identifier();
-        if (channel == continuation_gate_) fail("native continuation gate cannot be shadowed");
-        require("="); require("Channel"); require("."); require("new"); int_parameter();
-        require("(");
-        if (token_.kind != Kind::Integer) fail("native channel capacity requires an integer literal");
-        const auto capacity = primary();
-        if (capacity->kind != Expression::Kind::Integer || capacity->integer < 0 ||
-                capacity->integer > ORES_SOURCE_CONT_MAX_CAPACITY)
-            fail("native channel capacity must be an integer literal from 0 through 64");
-        task.capacity = static_cast<std::uint32_t>(capacity->integer);
-        require(")"); require(";");
+        std::string channel;
+        if (has_channel) {
+            task.data_channel = true;
+            require("val"); require("Channel"); int_parameter();
+            channel = identifier();
+            if (channel == continuation_gate_) fail("native continuation gate cannot be shadowed");
+            require("="); require("Channel"); require("."); require("new"); int_parameter();
+            require("(");
+            if (token_.kind != Kind::Integer) fail("native channel capacity requires an integer literal");
+            const auto capacity = primary();
+            if (capacity->kind != Expression::Kind::Integer || capacity->integer < 0 ||
+                    capacity->integer > ORES_SOURCE_CONT_MAX_CAPACITY)
+                fail("native channel capacity must be an integer literal from 0 through 64");
+            task.capacity = static_cast<std::uint32_t>(capacity->integer);
+            require(")"); require(";");
+        }
 
         require("val"); require("TaskFuture"); int_parameter();
         const auto child = identifier();
         if (child == channel || child == continuation_gate_)
             fail("native task cannot shadow its channel or gate");
         require("="); require("task"); int_parameter(); require("{");
+        if (!has_channel)
+            return parse_structured_scalar_child(std::move(task), child);
         auto probe = lexer_;
         for (auto token = token_; token.kind != Kind::End;) {
             const auto next = probe.next();
@@ -1386,8 +1395,56 @@ public:
         if (identifier() != child) fail("native channel task requires awaiting its own child");
         require(";");
         append_continuation_step(task.root, {Operation::Join, std::move(joined), {}});
+        continuation_join_seen_ = true;
         parse_continuation_statements(task.root, true, scalars, seen);
         require("return"); task.root.result = continuation_scalar(scalars); require(";");
+        return finish_continuation_program(std::move(task));
+    }
+
+    Program parse_structured_scalar_child(NativeContinuationProgram task, const std::string& child) {
+        using Operation = NativeContinuationProgram::Operation;
+        const std::unordered_set<std::string> authorities{
+            "sleep", "sleep_blocking", "readable", "std"
+        };
+        if (authorities.count(child) || authorities.count(continuation_gate_))
+            fail("native structured scope cannot shadow a runtime intrinsic");
+        auto reserved = authorities;
+        reserved.insert(child);
+        reserved.insert(continuation_gate_);
+        auto child_names = reserved;
+        ContinuationLocals child_locals;
+        parse_continuation_statements(task.child, false, child_locals, child_names);
+        require_return_marker();
+        task.child.result = continuation_scalar(child_locals);
+        require(";"); require("}"); require(";");
+
+        ContinuationLocals root_locals;
+        parse_continuation_statements(task.root, true, root_locals, reserved, true);
+        const auto join_child = [&](const std::string& binding) {
+            require("await");
+            if (identifier() != child) fail("native structured scope must join its own child");
+            require(";");
+            append_continuation_step(task.root, {Operation::Join, binding, {}});
+            continuation_join_seen_ = true;
+        };
+        if (accept("return") || accept("^")) {
+            const std::string slot = "$joined_child";
+            join_child(slot);
+            task.root.result = make_expression(Expression::Kind::Variable, token_.offset);
+            task.root.result->name = slot;
+        } else {
+            require("val"); require("int");
+            const auto binding = identifier();
+            if (!reserved.insert(binding).second) fail("duplicate native continuation binding");
+            require("=");
+            join_child(binding);
+            root_locals.emplace(binding, ContinuationLocal{});
+            parse_continuation_statements(task.root, true, root_locals, reserved, true);
+            if (token_.text == "val") fail("E_TASK_RESULT_CONSUMED: child already joined");
+            require_return_marker();
+            task.root.result = continuation_scalar(root_locals);
+            require(";");
+        }
         return finish_continuation_program(std::move(task));
     }
 
@@ -1659,7 +1716,9 @@ public:
                 continue;
             }
             if (guarded && accept("return")) {
-                if (!root) fail("native channel producer must preserve its terminal return");
+                if (!root) fail("native continuation child must preserve its terminal return");
+                if (continuation_has_child_ && !continuation_join_seen_)
+                    fail("native structured scope cannot return from a guard before joining its child");
                 auto value = continuation_scalar(locals);
                 require(";");
                 if (token_.text != "}") fail("unreachable statement after critical return");
@@ -11876,6 +11935,8 @@ private:
     // Inside a native actor on_message body: `self.field` names the actor field.
     bool actor_handler_active_ = false;
     bool native_iterator_projection_ = false;
+    bool continuation_has_child_ = false;
+    bool continuation_join_seen_ = false;
     std::string continuation_gate_;
     std::string extension_receiver_alias_;
     std::string extension_method_name_;
@@ -12108,6 +12169,19 @@ bool native_continuation_ahead(std::string_view source) {
     if (!immutable && !matches(token, "let")) return false;
     const auto type = scan.next();
     if (matches(type, "int")) return true;
+    if (immutable && matches(type, "TaskFuture")) {
+        for (auto word : {"<", "int", ">"})
+            if (!matches(scan.next(), word)) return false;
+        if (scan.next().kind != Kind::Identifier) return false;
+        for (auto word : {"=", "task", "<", "int", ">", "{"})
+            if (!matches(scan.next(), word)) return false;
+        const auto body = scan.next();
+        // Keep legacy return-only producers on their existing ABI. Bodies
+        // containing continuation steps previously had no executable path.
+        return matches(body, "await") || matches(body, "sleep_blocking") ||
+            matches(body, "rt") || matches(body, "let") || matches(body, "val") ||
+            matches(body, "while") || matches(body, "if");
+    }
     if (immutable && type.kind == Kind::Identifier && !matches(type, "Channel"))
         return matches(scan.next(), "=") && matches(scan.next(), "SharedMutex");
     if (!immutable || !matches(type, "Channel")) return false;

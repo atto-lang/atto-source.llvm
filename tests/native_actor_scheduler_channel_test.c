@@ -408,7 +408,137 @@ static void test_vm_domain_fence(void) {
     CHECK(ores_native_vm_close(f.vm));
 }
 
+enum { JOIN_ROOT, JOIN_CHILD, JOIN_OBSERVER, JOIN_LANES };
+typedef struct {
+    OresNativeActorScheduler* scheduler;
+    OresNativeActorRef actors[JOIN_LANES];
+    atomic_int joined, armed, returned, release_child, observer_ran;
+    int fast_join, terminal_before_arm;
+    OresNativeWakeOutcome outcome;
+} ScalarJoinFixture;
+
+static void on_join_data(void* raw, size_t lane, uint64_t payload) {
+    ScalarJoinFixture* f = raw;
+    CHECK(payload == 1);
+    if (lane == JOIN_OBSERVER) {
+        atomic_store(&f->observer_ran, 1);
+    } else if (lane == JOIN_CHILD) {
+        CHECK(ores_native_actor_scheduler_complete_scalar_child(f->scheduler, INT64_MIN));
+        CHECK(!ores_native_actor_scheduler_complete_scalar_child(f->scheduler, 2));
+        atomic_store(&f->returned, 1);
+        wait_for(&f->release_child);
+    } else {
+        CHECK(lane == JOIN_ROOT);
+        CHECK(!ores_native_actor_scheduler_complete_scalar_child(f->scheduler, 2));
+        int64_t value = 7;
+        if (f->fast_join) {
+            CHECK(ores_native_actor_scheduler_try_scalar_join(f->scheduler, &value)
+                == ORES_NATIVE_SCALAR_JOIN_READY && value == INT64_MIN);
+            CHECK(ores_native_actor_scheduler_try_scalar_join(f->scheduler, &value)
+                == ORES_NATIVE_SCALAR_JOIN_DENIED);
+            f->outcome = ORES_NATIVE_WAKE_READY;
+            atomic_store(&f->armed, 1);
+            atomic_store(&f->joined, 1);
+            return;
+        }
+        if (!f->terminal_before_arm) {
+            CHECK(ores_native_actor_scheduler_try_scalar_join(f->scheduler, &value)
+                == ORES_NATIVE_SCALAR_JOIN_PENDING && value == 7);
+        }
+        OresNativeWakeTicket ticket, duplicate;
+        const OresNativeActorRef ref = f->actors[lane];
+        CHECK(ores_native_actor_scheduler_reserve_wake(f->scheduler, ref, ref, 1, 1, 1, 1, &ticket));
+        CHECK(ores_native_actor_scheduler_arm_scalar_join(f->scheduler, ticket));
+        CHECK(ores_native_actor_scheduler_publish_wake(f->scheduler, ticket, ORES_NATIVE_WAKE_READY)
+            == ORES_NATIVE_WAKE_INVALID);
+        CHECK(!ores_native_actor_scheduler_abort_transferred_wake(f->scheduler, ticket));
+        CHECK(!ores_native_actor_scheduler_arm_wake_timer(f->scheduler, ticket, 1));
+        CHECK(ores_native_actor_scheduler_reserve_wake(f->scheduler, ref, ref, 2, 1, 1, 1, &duplicate));
+        CHECK(!ores_native_actor_scheduler_arm_scalar_join(f->scheduler, duplicate));
+        CHECK(ores_native_actor_scheduler_cancel_wake(f->scheduler, duplicate));
+        atomic_store(&f->armed, 1);
+    }
+}
+
+static void on_join_wake(void* raw, size_t lane, OresNativeWakeTicket ticket,
+                        OresNativeWakeOutcome outcome) {
+    ScalarJoinFixture* f = raw;
+    CHECK(lane == JOIN_ROOT && atomic_load(&f->armed) && !atomic_load(&f->joined));
+    CHECK(ores_native_actor_scheduler_poll_done(f->scheduler, f->actors[JOIN_CHILD]));
+    CHECK(ores_native_actor_scheduler_current_wake_reason(f->scheduler, ticket)
+        == ORES_NATIVE_REASON_TASK_JOIN);
+    int64_t value = 7;
+    OresNativeWakeTicket stale = ticket;
+    ++stale.slot_generation;
+    CHECK(!ores_native_actor_scheduler_current_scalar_join(f->scheduler, stale, &value));
+    CHECK(value == 7);
+    CHECK(ores_native_actor_scheduler_current_scalar_join(f->scheduler, ticket, &value)
+        == (outcome == ORES_NATIVE_WAKE_READY));
+    CHECK(value == (outcome == ORES_NATIVE_WAKE_READY ? INT64_MIN : 7));
+    CHECK(!ores_native_actor_scheduler_current_scalar_join(f->scheduler, ticket, &value));
+    f->outcome = outcome;
+    atomic_store(&f->joined, 1);
+}
+
+static void test_scalar_join(void) {
+    enum { WAIT_FOR_LOAN, CHILD_FIRST_FAST, CHILD_FIRST_ARM, STOP_PARENT, STOP_CHILD };
+    for (int scenario = WAIT_FOR_LOAN; scenario <= STOP_CHILD; ++scenario) {
+        ScalarJoinFixture f = {0};
+        f.fast_join = scenario == CHILD_FIRST_FAST;
+        f.terminal_before_arm = scenario == CHILD_FIRST_ARM;
+        f.scheduler = ores_native_actor_scheduler_open_with_wakes(
+            JOIN_LANES, 1, 1, on_join_data, NULL, NULL, on_join_wake, &f);
+        CHECK(f.scheduler);
+        CHECK(ores_native_actor_scheduler_configure_timers(f.scheduler, 1));
+        for (size_t i = 0; i < JOIN_LANES; ++i) f.actors[i] = ores_native_actor_scheduler_spawn(f.scheduler, i);
+        const OresNativeActorRef parent = f.actors[JOIN_ROOT], child = f.actors[JOIN_CHILD];
+        CHECK(ores_native_actor_scheduler_bind_scalar_join(f.scheduler, parent, child));
+        CHECK(!ores_native_actor_scheduler_bind_scalar_join(f.scheduler, parent, child));
+
+        if (f.fast_join || f.terminal_before_arm) {
+            atomic_store(&f.release_child, 1);
+            CHECK(ores_native_actor_scheduler_send(f.scheduler, child, 1));
+            wait_for(&f.returned);
+            CHECK(ores_native_actor_scheduler_wait_done(f.scheduler, child));
+        }
+        if (scenario == WAIT_FOR_LOAN) CHECK(ores_native_actor_scheduler_retain_resource(f.scheduler, child));
+        CHECK(ores_native_actor_scheduler_send(f.scheduler, parent, 1));
+        wait_for(&f.armed);
+        if (scenario == WAIT_FOR_LOAN) {
+            CHECK(ores_native_actor_scheduler_send(f.scheduler, child, 1));
+            wait_for(&f.returned);
+            CHECK(!atomic_load(&f.joined));
+            atomic_store(&f.release_child, 1);
+            CHECK(ores_native_actor_scheduler_send(f.scheduler, f.actors[JOIN_OBSERVER], 1));
+            wait_for(&f.observer_ran);
+            CHECK(!atomic_load(&f.joined));
+            CHECK(ores_native_actor_scheduler_release_resource(f.scheduler, child));
+        } else if (scenario == STOP_PARENT) {
+            CHECK(ores_native_actor_scheduler_stop_sealed(f.scheduler, parent));
+            CHECK(ores_native_actor_scheduler_wait_done(f.scheduler, parent));
+            CHECK(ores_native_actor_scheduler_outstanding_wake_loans(f.scheduler, parent) == 0);
+            atomic_store(&f.release_child, 1);
+            CHECK(ores_native_actor_scheduler_send(f.scheduler, child, 1));
+            wait_for(&f.returned);
+            CHECK(ores_native_actor_scheduler_wait_done(f.scheduler, child));
+        } else if (scenario == STOP_CHILD) {
+            CHECK(ores_native_actor_scheduler_stop_sealed(f.scheduler, child));
+        }
+        if (scenario != STOP_PARENT) {
+            wait_for(&f.joined);
+            CHECK(f.outcome == (scenario == STOP_CHILD ? ORES_NATIVE_WAKE_FAILED : ORES_NATIVE_WAKE_READY));
+        }
+        ores_native_actor_scheduler_retire(f.scheduler);
+        CHECK(ores_native_actor_scheduler_drain(f.scheduler));
+        CHECK(ores_native_actor_scheduler_wakes_completed(f.scheduler)
+            == (uint64_t)(!f.fast_join && scenario != STOP_PARENT));
+        if (scenario == STOP_PARENT) CHECK(!atomic_load(&f.joined));
+        CHECK(ores_native_actor_scheduler_try_destroy(f.scheduler));
+    }
+}
+
 int main(void) {
+    test_scalar_join();
     test_critical_stop(STOP_HOLDER);
     test_critical_stop(STOP_QUEUED);
     test_critical_stop(STOP_DORMANT);

@@ -526,6 +526,26 @@ int ores_native_actor_scheduler_arm_critical(
 int ores_native_actor_scheduler_claim_critical(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 int ores_native_actor_scheduler_leave_critical(OresNativeActorScheduler* scheduler);
+/* One same-domain scalar child result per scheduler. Bind before dispatch.
+ * Only the child may complete and the bound parent may reserve one self-WAKE.
+ * A successful result is published after physical child retirement. STOP
+ * of the parent revokes a pending ticket. STOP of the child without a
+ * result wakes the live parent with failure. No data channel is allocated. */
+int ores_native_actor_scheduler_bind_scalar_join(OresNativeActorScheduler* scheduler,
+    OresNativeActorRef parent, OresNativeActorRef child);
+typedef enum {
+    ORES_NATIVE_SCALAR_JOIN_DENIED = 0,
+    ORES_NATIVE_SCALAR_JOIN_READY,
+    ORES_NATIVE_SCALAR_JOIN_PENDING
+} OresNativeScalarJoinEntry;
+OresNativeScalarJoinEntry ores_native_actor_scheduler_try_scalar_join(
+    OresNativeActorScheduler* scheduler, int64_t* value);
+int ores_native_actor_scheduler_arm_scalar_join(OresNativeActorScheduler* scheduler,
+    OresNativeWakeTicket ticket);
+int ores_native_actor_scheduler_complete_scalar_child(OresNativeActorScheduler* scheduler,
+    int64_t value);
+int ores_native_actor_scheduler_current_scalar_join(OresNativeActorScheduler* scheduler,
+    OresNativeWakeTicket ticket, int64_t* value);
 uint64_t ores_native_actor_scheduler_timers_fired(OresNativeActorScheduler* scheduler);
 size_t ores_native_actor_scheduler_outstanding_wake_loans(
     OresNativeActorScheduler* scheduler, OresNativeActorRef producer);

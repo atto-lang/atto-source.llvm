@@ -678,6 +678,7 @@ struct NativeContinuationProgram {
         std::unique_ptr<Expression> result;
     };
     std::uint32_t capacity = 0;
+    bool data_channel = false;
     bool async_iterator = false;
     bool critical_gate = false;
     bool channel_futures = false;

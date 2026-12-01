@@ -146,6 +146,18 @@ const CRITICAL_FAST: &str = r#"pub suspends fnc main(): int {
 }
 "#;
 
+const SCALAR_CHILD: &str = include_str!("fixtures/native-scalar-child-critical.atto");
+const TIMED_CHILD: &str = r#"pub suspends fnc main(): int {
+    val TaskFuture<int> child = task<int> {
+        val int value = 42;
+        rt cooperate;
+        await std.time.sleep(1ms);
+        return value;
+    };
+    return await child;
+}
+"#;
+
 const CRITICAL_CONTENDED: &str = r#"pub suspends fnc main(): int {
     val gate = SharedMutex.new(0);
     val Channel<int> data = Channel.new<int>(0);
@@ -230,14 +242,14 @@ impl Harness {
         );
     }
 
-    fn compile_critical_control(&self, work: &Path, opt: &str) -> PathBuf {
+    fn compile_critical_control(&self, work: &Path, text: &str, opt: &str) -> PathBuf {
         let root = self.driver.parent().unwrap().parent().unwrap();
         let cpp = root.join("src/main/cpp");
         let runtime = cpp.join("oreslang/runtime");
         let source = work.join("critical.atto");
         let ir = work.join("critical.ll");
         let guest = work.join("critical");
-        fs::write(&source, CRITICAL_CONTENDED).unwrap();
+        fs::write(&source, text).unwrap();
         let lowered = Command::new(&self.compiler)
             .args(["--target=host"])
             .arg(source)
@@ -369,7 +381,7 @@ fn socket_wait(guest: &Path, option: &str, iterator: bool) {
     assert_eq!(final_report, expected);
 }
 
-fn critical_socket_wait(guest: &Path) {
+fn critical_socket_wait(guest: &Path, scalar_child: bool) {
     let (mut peer, inherited) = UnixStream::pair().unwrap();
     let (diagnostics, report) = UnixStream::pair().unwrap();
     diagnostics
@@ -397,8 +409,15 @@ fn critical_socket_wait(guest: &Path) {
     reader.read_to_string(&mut diagnostics).unwrap();
     assert_eq!(output.status.code(), Some(42), "{output:?} {diagnostics}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    assert_eq!(diagnostics,
-        "observer-ran-while-guard-held\ntimer_wakes=0 io_wakes=1 cooperations=0\ncritical_fast=1 critical_wakes=1\n");
+    if scalar_child {
+        assert!(diagnostics.starts_with(
+            "observer-ran-while-guard-held\ntimer_wakes=1 io_wakes=1 cooperations=0\ncritical_fast=1 critical_wakes=1\n"), "{diagnostics}");
+        assert!(diagnostics.ends_with("join_fast=1 join_wakes=0\n")
+            || diagnostics.ends_with("join_fast=0 join_wakes=1\n"), "{diagnostics}");
+    } else {
+        assert_eq!(diagnostics,
+            "observer-ran-while-guard-held\ntimer_wakes=0 io_wakes=1 cooperations=0\ncritical_fast=1 critical_wakes=1\n");
+    }
 }
 
 fn main() {
@@ -412,6 +431,23 @@ fn main() {
     };
     let work = Scratch::new();
     for opt in ["0", "2"] {
+        for (source, cooperations) in [(SCALAR_CHILD, 0), (TIMED_CHILD, 1)] {
+            let guest = harness.compile(&work.0, source, opt);
+            for modes in [&["--single-threaded"][..], &["--carriers=1"], &[], &["--scheduler=round-robin"]] {
+                let output = collect(Command::new(&guest)
+                    .args(modes).arg("--report-waits")
+                    .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+                assert_eq!(output.status.code(), Some(42), "{modes:?} {output:?}");
+                let diagnostics = std::str::from_utf8(&output.stderr).unwrap();
+                assert!(diagnostics.contains(&format!("timer_wakes=1 io_wakes=0 cooperations={cooperations}\n"))
+                    && (diagnostics.contains("join_fast=1 join_wakes=0\n")
+                        || diagnostics.contains("join_fast=0 join_wakes=1\n")), "{diagnostics}");
+                if modes == ["--single-threaded"] && cooperations == 1 {
+                    assert!(diagnostics.contains("join_fast=0 join_wakes=1\n"), "{diagnostics}");
+                }
+                assert!(output.stdout.is_empty(), "{output:?}");
+            }
+        }
         let guest = harness.compile(&work.0, CRITICAL_FAST, opt);
         let output = collect(
             Command::new(guest)
@@ -424,7 +460,9 @@ fn main() {
         assert_eq!(output.status.code(), Some(42), "{output:?}");
         assert_eq!(output.stderr,
             b"timer_wakes=0 io_wakes=0 cooperations=0\ncritical_fast=2 critical_wakes=0\ncaller_carrier=1 spawned_carriers=0\n");
-        critical_socket_wait(&harness.compile_critical_control(&work.0, opt));
+        critical_socket_wait(&harness.compile_critical_control(&work.0, CRITICAL_CONTENDED, opt), false);
+        let controlled_scalar_child = SCALAR_CHILD.replace("  let int sum", "  await readable(0);\n  let int sum");
+        critical_socket_wait(&harness.compile_critical_control(&work.0, &controlled_scalar_child, opt), true);
         let guest = harness.compile(&work.0, COMBINED, opt);
         socket_wait(&guest, "--single-threaded", false);
         socket_wait(&guest, "--carriers=1", false);
@@ -604,6 +642,22 @@ fn main() {
             &work.0,
             &CRITICAL_FAST.replace("result = result + 2;", invalid),
         );
+    }
+    for (needle, invalid) in [
+        ("await child;", "await sum;"),
+        ("return sum + joined + 3;", "val int duplicate = await child; return duplicate;"),
+        ("sum = sum + 2;", "return sum;"),
+        ("item = item + 2;", "item = item + sum;"),
+    ] {
+        harness.reject(&work.0, &SCALAR_CHILD.replace(needle, invalid));
+    }
+    let child_overflow = SCALAR_CHILD.replace("item + 2", "9223372036854775807 + item");
+    let guest = harness.compile(&work.0, &child_overflow, "2");
+    for mode in ["--single-threaded", "--scheduler=round-robin"] {
+        let output = collect(Command::new(&guest).args([mode, "--report-waits"])
+            .stderr(Stdio::piped()).spawn().unwrap());
+        assert_eq!(output.status.code(), Some(125), "{output:?}");
+        assert!(String::from_utf8(output.stderr).unwrap().contains("join_fast=0 join_wakes=0\n"));
     }
     let overflow =
         CRITICAL_FAST.replace("result = result + 2;", "result = 9223372036854775807 + 1;");
