@@ -193,6 +193,41 @@ mod tests{
         build_persistent(&clang(),root,"workspace:example",pin,source,cold)
     }
     #[test]
+    fn persistent_checked_publication_preserves_absent_and_prior(){
+        let scratch=Scratch::new().unwrap();let root=&scratch.0;
+        let path=root.join("generation.bin");
+        let reject=|candidate:&NativeBuild|{
+            assert_eq!(run(&candidate.executable),42);
+            Err("host rejected initial".into())
+        };
+        assert_eq!(build_persistent_checked(&clang(),root,"workspace:example",&[1;32],A,false,reject).unwrap_err(),"host rejected initial");
+        assert!(!path.exists());
+        assert!(!root.join(".generation.lock").exists());
+        build(root,A,&[1;32],false).unwrap();
+        let old=fs::read(&path).unwrap();
+        let inode=fs::metadata(&path).unwrap().ino();
+        let edit=A.replace("x + 39","x + 40");
+        let reject_edit=|candidate:&NativeBuild|{
+            assert_eq!((candidate.compiled,candidate.reused),(1,3));
+            assert_eq!(run(&candidate.executable),43);
+            Err("host rejected edit".into())
+        };
+        assert_eq!(build_persistent_checked(&clang(),root,"workspace:example",&[1;32],&edit,false,reject_edit).unwrap_err(),"host rejected edit");
+        assert_eq!(fs::read(&path).unwrap(),old);
+        assert_eq!(fs::metadata(&path).unwrap().ino(),inode);
+        assert_eq!(build(root,A,&[1;32],false).unwrap().reused,4);
+        let accepted=build_persistent_checked(&clang(),root,"workspace:example",&[1;32],&edit,false,|candidate|{
+            assert_eq!(run(&candidate.executable),43);Ok(())
+        }).unwrap();
+        assert_eq!((accepted.compiled,accepted.reused),(1,3));
+        let warm=build_persistent_checked(&clang(),root,"workspace:example",&[1;32],&edit,false,|candidate|{
+            assert_eq!((candidate.compiled,candidate.reused),(0,4));
+            assert_eq!(run(&candidate.executable),43);Ok(())
+        }).unwrap();
+        assert_eq!(warm.reused,4);
+        println!("LLVM_CHECKED_PERSISTENT|initial=absent|edit=preserved|warm_hit=validated|guest=42/43");
+    }
+    #[test]
     fn persistent_restart_native_guest(){
         if let Some(root)=std::env::var_os("ATTO_NATIVE_RESTART_ROOT"){
             let r=build(Path::new(&root),REVERSED,&[1;32],false).unwrap();
