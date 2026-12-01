@@ -660,7 +660,25 @@ struct InvertedSourceMain {
     std::vector<InvertedSourceOperation> operations;
 };
 
+// Closed scalar task scope. Both activations store only owned i64 values.
+struct NativeChannelTask {
+    enum class Operation { Read, Write, Join };
+    struct Step {
+        Operation operation;
+        std::string binding;
+        std::unique_ptr<Expression> value;
+    };
+    struct Activation {
+        std::vector<Step> steps;
+        std::unique_ptr<Expression> result;
+    };
+    std::uint32_t capacity = 0;
+    Activation root;
+    Activation child;
+};
+
 struct Program {
+    std::optional<NativeChannelTask> native_channel_task;
     // Host compilation authority, injected by the trusted CLI/loader only.
     // Source code cannot forge this bit; parsed programs default denied.
     bool foreign_i64_granted = false;

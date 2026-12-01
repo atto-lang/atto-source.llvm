@@ -7,6 +7,7 @@
 #include "oreslang/frontend/CallableSelector.hpp"
 #include "oreslang/frontend/NativeScalarSpecialization.hpp"
 #include "oreslang/runtime/TargetAbi.hpp"
+#include "oreslang/runtime/SourceChannelTask.h"
 #include "oreslang/runtime/OresIsolateAbi.h"
 #include "oreslang/runtime/SourceIdentityV1.hpp"
 
@@ -985,6 +986,90 @@ llvm::Value* lower(const Expression& expr,
     throw std::runtime_error("invalid expression kind while lowering LLVM IR");
 }
 
+std::string emit_native_channel_task(const NativeChannelTask& task) {
+    using Operation = NativeChannelTask::Operation;
+    llvm::LLVMContext context;
+    llvm::Module module("oreslang-channel-task", context);
+    llvm::IRBuilder<> b(context);
+    auto* i32 = b.getInt32Ty();
+    auto* i64 = b.getInt64Ty();
+    auto* ptr = b.getPtrTy();
+    auto arm = module.getOrInsertFunction("oreslang_channel_task_arm",
+        llvm::FunctionType::get(i32, {ptr, i32, i32, i32, i64}, false));
+    auto run = module.getOrInsertFunction("oreslang_channel_task_run",
+        llvm::FunctionType::get(i32, {i32, ptr, i32, ptr}, false));
+    auto* step = llvm::Function::Create(
+        llvm::FunctionType::get(i32, {ptr, i32, i32, ptr, i64, ptr}, false),
+        llvm::Function::InternalLinkage, "__oreslang_channel_step", module);
+    auto* scope = step->getArg(0);
+    auto* lane = step->getArg(1);
+    auto* pc = step->getArg(2);
+    auto* frame = step->getArg(3);
+    auto* input = step->getArg(4);
+    auto* result = step->getArg(5);
+    auto* entry = llvm::BasicBlock::Create(context, "entry", step);
+    auto* root = llvm::BasicBlock::Create(context, "root", step);
+    auto* child = llvm::BasicBlock::Create(context, "child", step);
+    auto* invalid = llvm::BasicBlock::Create(context, "invalid", step);
+    b.SetInsertPoint(entry);
+    auto* dispatch = b.CreateSwitch(lane, invalid, 2);
+    dispatch->addCase(b.getInt32(ORES_CHANNEL_TASK_ROOT), root);
+    dispatch->addCase(b.getInt32(ORES_CHANNEL_TASK_CHILD), child);
+    b.SetInsertPoint(invalid);
+    b.CreateRet(b.getInt32(ORES_CHANNEL_TASK_FAILED));
+
+    auto emit_activation = [&](const NativeChannelTask::Activation& activation,
+                               llvm::BasicBlock* start) {
+        b.SetInsertPoint(start);
+        std::unordered_map<std::string, llvm::Value*> locals;
+        for (std::size_t i = 0; i < activation.steps.size(); ++i) {
+            const auto& binding = activation.steps[i].binding;
+            if (!binding.empty())
+                locals.emplace(binding, b.CreateInBoundsGEP(i64, frame, b.getInt32(i), binding));
+        }
+        auto* resume = b.CreateSwitch(pc, invalid, activation.steps.size() + 1);
+        for (std::size_t i = 0; i <= activation.steps.size(); ++i) {
+            auto* state = llvm::BasicBlock::Create(context, start->getName() + ".resume", step);
+            resume->addCase(b.getInt32(i), state);
+            b.SetInsertPoint(state);
+            if (i != 0 && !activation.steps[i - 1].binding.empty())
+                b.CreateStore(input, locals.at(activation.steps[i - 1].binding));
+            if (i == activation.steps.size()) {
+                b.CreateStore(lower(*activation.result, b, i64, locals, {}, {}), result);
+                b.CreateRet(b.getInt32(ORES_CHANNEL_TASK_DONE));
+                continue;
+            }
+            const auto& operation = activation.steps[i];
+            std::uint32_t opcode = 0;
+            switch (operation.operation) {
+                case Operation::Read: opcode = ORES_CHANNEL_TASK_READ; break;
+                case Operation::Write: opcode = ORES_CHANNEL_TASK_WRITE; break;
+                case Operation::Join: opcode = ORES_CHANNEL_TASK_JOIN; break;
+            }
+            llvm::Value* payload = b.getInt64(0);
+            if (operation.value)
+                payload = lower(*operation.value, b, i64, locals, {}, {});
+            b.CreateRet(b.CreateCall(arm, {scope, lane, b.getInt32(i + 1), b.getInt32(opcode), payload}));
+        }
+    };
+    emit_activation(task.root, root);
+    emit_activation(task.child, child);
+
+    auto* main = llvm::Function::Create(llvm::FunctionType::get(i32, {i32, ptr}, false),
+        llvm::Function::ExternalLinkage, "main", module);
+    b.SetInsertPoint(llvm::BasicBlock::Create(context, "entry", main));
+    b.CreateRet(b.CreateCall(run, {main->getArg(0), main->getArg(1), b.getInt32(task.capacity), step}));
+
+    std::string diagnostics;
+    llvm::raw_string_ostream errors(diagnostics);
+    if (llvm::verifyModule(module, &errors))
+        throw std::runtime_error("invalid native channel continuation IR: " + errors.str());
+    std::string result_ir;
+    llvm::raw_string_ostream output(result_ir);
+    module.print(output, nullptr);
+    return output.str();
+}
+
 } // namespace
 
 static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32_target,
@@ -997,6 +1082,14 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                                   bool tenant_vm_guest,
                                   const std::unordered_set<std::string>& interface_declarations,
                                   const char* hosted_linux_triple = nullptr, std::string* cfg_functions = nullptr) {
+    if (source.native_channel_task) {
+        if (wasm32_target || cortex_m_target || bounded_allocator_provider ||
+                !isolate_entry.empty() || actor_region_v1 || tenant_vm_guest ||
+                !checked_routines.empty() || !checked_sites.empty() ||
+                !interface_declarations.empty() || hosted_linux_triple || cfg_functions)
+            throw std::runtime_error("native channel task requires ordinary hosted AOT");
+        return emit_native_channel_task(*source.native_channel_task);
+    }
     if (hosted_linux_triple && (wasm32_target || cortex_m_target || bounded_allocator_provider ||
             tenant_vm_guest || !isolate_entry.empty() || actor_region_v1 ||
             !checked_routines.empty() || !checked_sites.empty() || !interface_declarations.empty()))

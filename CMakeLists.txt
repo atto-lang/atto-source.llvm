@@ -8393,6 +8393,11 @@ if(BUILD_TESTING AND ORE_CLANG)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trap-int-overflow-terminal.atto"
                 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compile-aot.sh")
         set_tests_properties(native_trap_int_guest_aot_o0_o2 PROPERTIES TIMEOUT 240)
+        add_test(NAME native_source_channel_task_aot
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_channel_task_aot.sh"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${ORE_NO_GC_IR_AUDIT}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compile-aot.sh")
+        set_tests_properties(native_source_channel_task_aot PROPERTIES TIMEOUT 120)
     else()
         add_test(NAME native_no_gc_ir_audit_unit COMMAND "${CMAKE_COMMAND}" -E false)
     endif()

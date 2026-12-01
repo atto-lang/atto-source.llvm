@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+compiler="${1:?compiler}"
+clang="${2:?clang}"
+auditor="${3:?IR auditor}"
+aot="${4:?AOT driver}"
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+export ORESLANG_LLVMC="$compiler" CLANG="$clang" ORES_NO_GC_IR_AUDIT="$auditor"
+
+cat > "$work/channel.atto" <<'ATTO'
+pub suspends fnc main(): int {
+    val Channel<int> pipe = Channel.new<int>(0);
+    val TaskFuture<int> producer = task<int> {
+        writech pipe, 40;
+        pipe << 1;
+        pipe << 0;
+        return 2;
+    };
+    pipe >> val first;
+    val int left = first.unwrap().unwrap();
+    val second = readch pipe;
+    val int right = second.unwrap().unwrap();
+    val third << pipe;
+    val int zero = third.unwrap().unwrap();
+    val int count = await producer;
+    return left + 2 * right + 17 * zero + count - 2;
+}
+ATTO
+
+"$compiler" --check "$work/channel.atto"
+"$compiler" --target=host "$work/channel.atto" > "$work/channel.ll"
+grep -Fq 'switch i32' "$work/channel.ll"
+grep -Fq 'call i32 @oreslang_channel_task_arm(' "$work/channel.ll"
+grep -Fq 'call i32 @oreslang_channel_task_run(' "$work/channel.ll"
+
+expect_exit() {
+    local expected="$1" status=0
+    shift
+    "$@" || status=$?
+    if [[ "$status" != "$expected" ]]; then
+        echo "expected exit $expected, observed $status from $*" >&2
+        return 1
+    fi
+}
+for capacity in 0 1 64; do
+    sed "s/new<int>(0)/new<int>($capacity)/" "$work/channel.atto" > "$work/selected.atto"
+    for opt in 0 2; do
+        ORESLANG_LLVM_AOT_OPT_LEVEL="$opt" bash "$aot" "$work/selected.atto" "$work/guest"
+        expect_exit 42 "$work/guest"
+        expect_exit 42 "$work/guest" --scheduler=round-robin
+        expect_exit 42 "$work/guest" --carriers=1
+        expect_exit 42 "$work/guest" --carriers=1 --scheduler=round-robin
+    done
+done
+expect_exit 64 "$work/guest" --scheduler=unknown
+
+reject() {
+    sed "$1" "$work/channel.atto" > "$work/rejected.atto"
+    if "$compiler" --target=host "$work/rejected.atto" > "$work/rejected.ll"; then
+        echo "unsupported source was accepted after edit $1" >&2
+        return 1
+    fi
+    test ! -s "$work/rejected.ll"
+}
+reject 's/suspends //'
+reject 's/new<int>(0)/new<int>(65)/'
+reject 's/readch pipe/readch unknown/'
+reject 's/await producer/await pipe/'
+reject 's/first.unwrap().unwrap()/first/'
+reject 's/>>/> >/'
+reject 's/writech pipe, 40/writech pipe, borrow! left/'
+reject 's/writech pipe, 40/writech pipe, 40 "+" 2/'
+reject '/pipe << 0;/d'
+reject 's/return left/await producer; return left/'
+
+for profile in sealed-scalar-v1 sealed-class-fields-v1; do
+    if "$compiler" "--aot-profile=$profile" "$work/channel.atto" > "$work/rejected.ll"; then
+        echo "unsupported profile $profile accepted native channel continuations" >&2
+        exit 1
+    fi
+    test ! -s "$work/rejected.ll"
+done
+if "$compiler" --target=wasm32 "$work/channel.atto" > "$work/rejected.ll"; then
+    echo "wasm32 accepted hosted channel continuations" >&2
+    exit 1
+fi
+test ! -s "$work/rejected.ll"

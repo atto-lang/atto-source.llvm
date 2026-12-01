@@ -2,6 +2,7 @@
 #include "llvm/Support/SHA256.h"
 #include "oreslang/frontend/CallableSelector.hpp"
 #include "oreslang/frontend/ChannelGuestGate.hpp"
+#include "oreslang/runtime/SourceChannelTask.h"
 #include "oreslang/frontend/Parser.hpp"
 #include "oreslang/frontend/NamedRecursiveScalarSource.hpp"
 #include "oreslang/frontend/SourceInput.hpp"
@@ -248,12 +249,15 @@ bool reserved(std::string_view name) {
     return std::find(std::begin(words), std::end(words), name) != std::end(words);
 }
 
+enum class ChannelLexing { Reject, Probe, ClosedTask };
+
 class Lexer {
 public:
     explicit Lexer(std::string_view source, std::size_t unsafe_base_offset = 0,
-                   bool allow_pointer_int = false)
+                   bool allow_pointer_int = false,
+                   ChannelLexing channel_lexing = ChannelLexing::Reject)
         : source_(source), unsafe_base_offset_(unsafe_base_offset),
-          allow_pointer_int_(allow_pointer_int) {}
+          allow_pointer_int_(allow_pointer_int), channel_lexing_(channel_lexing) {}
 
     Token next() {
         for (;;) {
@@ -292,6 +296,9 @@ public:
         }
         const std::size_t start = at_;
         const char ch = source_[at_];
+        if (channel_lexing_ == ChannelLexing::ClosedTask &&
+                (ch == '"' || ch == '\'' || static_cast<unsigned char>(ch) == 0x60))
+            throw std::runtime_error("native scalar channel task forbids quoted or template tokens");
         // Exact non-letter UTF-8 aliases share the existing suspension
         // effect and native admission gates. Never rewrite source trivia.
         if (source_.substr(at_, 3) == "\xE2\xA7\x96" ||
@@ -337,7 +344,7 @@ public:
             // accidentally make a typed receive/send appear supported.
             // This is the canonical tokenizing path: quoted literals and
             // comments cannot manufacture this check.
-            if (first == "Channel" &&
+            if (channel_lexing_ == ChannelLexing::Reject && first == "Channel" &&
                     frontend::looks_like_channel_int(source_, at_)) {
                 throw std::runtime_error(
                     "CHANNEL_GUEST_UNSUPPORTED: native LLVM requires checked "
@@ -580,6 +587,7 @@ private:
     std::size_t unsafe_base_offset_ = 0;
     std::size_t at_ = 0;
     bool allow_pointer_int_ = false; // only the exact opt-in closed-world profile
+    ChannelLexing channel_lexing_;
 };
 
 std::unique_ptr<Expression> make_expression(Expression::Kind kind,
@@ -1164,9 +1172,10 @@ public:
                     bool verified_namespace_metadata_only = false,
                     std::size_t unsafe_base_offset = 0,
                     bool experimental_pointer_int_aot = false, int language_version = 0,
-                    bool relative_import_unit = false)
+                    bool relative_import_unit = false, bool native_channel_task = false)
         : source_(source),
-          lexer_(source, unsafe_base_offset, experimental_pointer_int_aot),
+          lexer_(source, unsafe_base_offset, experimental_pointer_int_aot,
+                 native_channel_task ? ChannelLexing::ClosedTask : ChannelLexing::Reject),
           token_(lexer_.next()),
           unsafe_base_offset_(unsafe_base_offset),
           experimental_owned_int_(experimental_owned_int),
@@ -1258,6 +1267,124 @@ public:
         if(token_.kind!=Kind::End)fail("E_NAMED_STAGE_PROFILE: standalone main required");
         if(!valid(stage))fail("E_NAMED_STAGE_GRAPH: invalid closed scalar graph");
         return plan;
+    }
+
+    Program parse_native_channel_task() {
+        if (source_.size() > 16384) fail("native channel task source budget exceeded");
+        using Operation = NativeChannelTask::Operation;
+        NativeChannelTask task;
+        auto int_parameter = [&] { require("<"); require("int"); require(">"); };
+        auto typed_immutable_binding = [&] {
+            require("val");
+            require("int");
+            return identifier();
+        };
+        auto same_channel = [&](const std::string& name) {
+            if (identifier() != name) fail("native channel task requires its own channel endpoint");
+        };
+        auto direction = [&](std::string_view angle) {
+            const auto next = peek_next();
+            if (token_.text != angle || next.text != angle || next.offset != token_.offset + 1)
+                fail("native channel I/O requires adjacent direction tokens");
+            advance(); advance();
+        };
+
+        require("pub"); require("suspends"); require("fnc"); require("main");
+        require("("); require(")"); require(":"); require("int");
+        if (accept("using")) { require("io"); require(","); require("suspend"); }
+        require("{");
+        require("val"); require("Channel"); int_parameter();
+        const auto channel = identifier();
+        require("="); require("Channel"); require("."); require("new"); int_parameter();
+        require("(");
+        if (token_.kind != Kind::Integer) fail("native channel capacity requires an integer literal");
+        const auto capacity = primary();
+        if (capacity->kind != Expression::Kind::Integer || capacity->integer < 0 ||
+                capacity->integer > ORES_CHANNEL_TASK_MAX_CAPACITY)
+            fail("native channel capacity must be an integer literal from 0 through 64");
+        task.capacity = static_cast<std::uint32_t>(capacity->integer);
+        require(")"); require(";");
+
+        require("val"); require("TaskFuture"); int_parameter();
+        const auto child = identifier();
+        if (child == channel) fail("native task cannot shadow its channel");
+        require("="); require("task"); int_parameter(); require("{");
+        while (token_.text != "return") {
+            if (task.child.steps.size() == ORES_CHANNEL_TASK_FRAME_SLOTS - 1)
+                fail("native channel task exceeds bounded frame");
+            if (accept("writech")) { same_channel(channel); require(","); }
+            else { same_channel(channel); direction("<"); }
+            task.child.steps.push_back({Operation::Write, {}, channel_scalar({})});
+            require(";");
+        }
+        if (task.child.steps.empty()) fail("native channel task requires at least one write");
+        require("return"); task.child.result = channel_scalar({});
+        require(";"); require("}"); require(";");
+
+        std::unordered_set<std::string> seen{channel, child};
+        std::unordered_set<std::string> scalars;
+        for (std::size_t i = 0; i < task.child.steps.size(); ++i) {
+            std::string outcome;
+            if (accept("val")) {
+                outcome = identifier();
+                if (accept("=")) {
+                    require("readch");
+                } else {
+                    direction("<");
+                }
+                same_channel(channel);
+            } else {
+                same_channel(channel);
+                direction(">");
+                require("val");
+                outcome = identifier();
+            }
+            if (!seen.insert(outcome).second) fail("duplicate native channel task binding");
+            require(";");
+            // Keep the checked result in source. In this closed scope only a
+            // committed read can reach this unwrap; a terminal wake fails.
+            auto received = typed_immutable_binding();
+            require("=");
+            if (identifier() != outcome) fail("native channel task must explicitly unwrap its read outcome");
+            for (int i = 0; i < 2; ++i) { require("."); require("unwrap"); require("("); require(")"); }
+            require(";");
+            if (!seen.insert(received).second) fail("duplicate native channel task binding");
+            scalars.insert(received);
+            task.root.steps.push_back({Operation::Read, std::move(received), {}});
+        }
+        auto joined = typed_immutable_binding();
+        if (!seen.insert(joined).second) fail("duplicate native channel task binding");
+        scalars.insert(joined);
+        require("="); require("await");
+        if (identifier() != child) fail("native channel task requires awaiting its own child");
+        require(";");
+        task.root.steps.push_back({Operation::Join, std::move(joined), {}});
+        require("return"); task.root.result = channel_scalar(scalars); require(";");
+        require("}");
+        if (token_.kind != Kind::End) fail("native channel task requires standalone main");
+
+        Program program;
+        program.native_channel_task = std::move(task);
+        return program;
+    }
+
+    std::unique_ptr<Expression> channel_scalar(const std::unordered_set<std::string>& locals) {
+        auto value = expression();
+        auto is_scalar = [&](auto&& self, const Expression& node, unsigned depth) -> bool {
+            if (depth == 64) return false;
+            switch (node.kind) {
+                case Expression::Kind::Integer: return true;
+                case Expression::Kind::Variable: return locals.count(node.name) != 0;
+                case Expression::Kind::Negate: return self(self, *node.left, depth + 1);
+                case Expression::Kind::Add:
+                case Expression::Kind::Subtract:
+                case Expression::Kind::Multiply:
+                    return self(self, *node.left, depth + 1) && self(self, *node.right, depth + 1);
+                default: return false;
+            }
+        };
+        if (!is_scalar(is_scalar, *value, 0)) fail("native channel task requires an owned integer expression");
+        return value;
     }
 
     Program parse() {
@@ -11492,6 +11619,27 @@ void reject_unlowered_mutex_constructor(std::string_view source,
     }
 }
 
+// The general lexer continues rejecting Channel<int>. Only the exact
+// standalone root header can reach the closed task-scope parser.
+bool native_channel_task_ahead(std::string_view source) {
+    Lexer scan(source, 0, false, ChannelLexing::Probe);
+    auto matches = [](Token token, std::string_view word) {
+        return (token.kind == Kind::Identifier || token.kind == Kind::Symbol) && token.text == word;
+    };
+    for (auto word : {"pub", "suspends", "fnc", "main", "(", ")", ":", "int"})
+        if (!matches(scan.next(), word)) return false;
+    auto token = scan.next();
+    if (matches(token, "using")) {
+        for (auto word : {"io", ",", "suspend"})
+            if (!matches(scan.next(), word)) return false;
+        token = scan.next();
+    }
+    if (!matches(token, "{")) return false;
+    for (auto word : {"val", "Channel", "<", "int", ">"})
+        if (!matches(scan.next(), word)) return false;
+    return true;
+}
+
 // Narrow current-main forward port of the alias-only Ensemble admission
 // case from #575. Do not reserve ordinary user methods named try_publish.
 void reject_unlowered_ensemble_publication(std::string_view source,
@@ -11540,6 +11688,12 @@ Program parse_verified_namespace_source_unresolved(
 Program parse_unresolved_program(std::string_view source, bool experimental_owned_int,
                       bool experimental_rt_scalar_loop, bool experimental_pointer_int_aot,
                       int language_version, bool relative_import_unit) {
+    if (!relative_import_unit && !experimental_pointer_int_aot &&
+            !experimental_owned_int && !experimental_rt_scalar_loop &&
+            native_channel_task_ahead(source)) {
+        return Parser(source, false, false, false, 0, false, language_version,
+                      false, true).parse_native_channel_task();
+    }
     reject_unlowered_mutex_constructor(source, experimental_pointer_int_aot);
     reject_unlowered_ensemble_publication(source, experimental_pointer_int_aot);
     Program program = Parser(source, experimental_owned_int,
@@ -11555,6 +11709,9 @@ Program parse_unresolved_program(std::string_view source, bool experimental_owne
 }
 
 void resolve_and_validate_program(Program& program) {
+    // parse_native_channel_task verifies scalar ownership, endpoint identity,
+    // single observation and matched sends/receives before admitting the plan.
+    if (program.native_channel_task) return;
     if (program.pointer_int_plan) {
         if (!program.functions.empty() || !program.actors.empty() ||
                 !program.classes.empty() || !program.imports.empty() ||
