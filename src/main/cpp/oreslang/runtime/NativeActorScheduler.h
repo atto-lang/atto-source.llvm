@@ -31,6 +31,17 @@ typedef enum {
     ORES_NATIVE_WAKE_CANCELLED = 2,
     ORES_NATIVE_WAKE_FAILED = 3
 } OresNativeWakeOutcome;
+/* Candidate semantic reason IDs (atto-spec#429). Not profiler wire tags.
+ * Metadata does not grant wake authority or imply an observed guest park. */
+typedef enum {
+    ORES_NATIVE_REASON_NONE = 0, ORES_NATIVE_REASON_FUTURE_WAIT = 1,
+    ORES_NATIVE_REASON_CHANNEL_WAIT = 2, ORES_NATIVE_REASON_IO_WAIT = 3,
+    ORES_NATIVE_REASON_TIMER_WAIT = 4, ORES_NATIVE_REASON_ACTOR_WAIT = 5,
+    ORES_NATIVE_REASON_LOCK_WAIT = 6, ORES_NATIVE_REASON_RESOURCE_WAIT = 7,
+    ORES_NATIVE_REASON_BACKPRESSURE = 8, ORES_NATIVE_REASON_COOPERATIVE_YIELD = 9,
+    ORES_NATIVE_REASON_DEBUGGER_PAUSE = 10, ORES_NATIVE_REASON_TASK_JOIN = 11,
+    ORES_NATIVE_REASON_SELECT_WAIT = 12, ORES_NATIVE_REASON_UNKNOWN_WAIT = 13
+} OresNativeSuspensionReason;
 typedef struct {
     OresNativeActorRef producer;
     OresNativeActorRef target;
@@ -412,6 +423,11 @@ int ores_native_actor_scheduler_configure_io(
 int ores_native_actor_scheduler_arm_wake_io(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd, uint32_t events);
 int ores_native_actor_scheduler_cancel_wake_io(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
+/* Authenticated current WAKE only. NONE outside that callback.
+ * I/O with an optional deadline keeps IO_WAIT regardless of the winner.
+ * Unclassified explicit publications retain UNKNOWN_WAIT. */
+OresNativeSuspensionReason ores_native_actor_scheduler_current_wake_reason(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 uint32_t ores_native_actor_scheduler_current_wake_io_events(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
