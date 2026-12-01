@@ -14,6 +14,37 @@ run_guest() {
   test ! -s "$work/stderr"
   echo "VRTL_LLVM_DSP_V2 name=$name result=42"
 }
+# Exercise explicit local mutation independently of the DSP fixture.
+cat > "$work/set-positive.atto" <<'ATTO'
+pub fnc update(int n): int {
+    let int q = 1;
+    if n eq 1 then set q = q + 40; fi
+    if n eq 0 then set q = q + 100; fi
+    return q;
+}
+pub fnc main(): int {
+    if update(1) neq 41 then return 1; fi
+    if update(0) neq 101 then return 2; fi
+    if update(2) neq 1 then return 3; fi
+    return 42;
+}
+ATTO
+run_guest set-positive
+for invalid in \
+  'const q = 1; set q = 2;' \
+  'set q = 2;' \
+  'let int q = 1; set q = true;' \
+  'let int q = 1; let int r = 2; set q = r = 3;'; do
+  printf 'pub fnc main(): int { %s return 42; }\n' "$invalid" > "$work/set-negative.atto"
+  rm -f "$work/negative"
+  if "$compiler" "$work/set-negative.atto" -o "$work/negative"; then
+    echo "Unexpected explicit assignment admission: $invalid" >&2
+    exit 1
+  fi
+  test ! -e "$work/negative"
+done
+echo 'VRTL_LLVM_EXPLICIT_SET negative_cases=4'
+
 cat tests/fixtures/vrtl-dsp-canonical.atto > "$work/canonical.atto"
 printf '\npub fnc main(): int { return vrtl_dsp_fixture(); }\n' >> "$work/canonical.atto"
 run_guest canonical
