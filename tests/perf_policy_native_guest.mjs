@@ -92,6 +92,14 @@ const cases={
  ]
 };
 assert.equal(Object.values(cases).flat().length,53);
+ // Fail closed on duplicated, omitted or modified rows, even if the total stays 53.
+ const operation={perf_should_sample:'sample',perf_valid_probe:'probe',perf_duration_ns:'duration',perf_can_record:'admit',perf_next_dropped:'drop'};
+ const canonicalRows=Object.entries(cases).flatMap(([name,rows])=>rows.map(([args,want])=>
+   operation[name]+'|'+args.replaceAll('(-9223372036854775807 - 1)','-9223372036854775808').replaceAll(' ','')+'|'+String(want)));
+ assert.equal(new Set(canonicalRows).size,53,'duplicate canonical policy vector');
+ assert.equal(hash(canonicalRows.sort().join('\n')+'\n'),
+   'ffdd3332e72c6b66d9acf15f1889c1366703c417c457b1630734645247f9b2b8',
+   'canonical profiler policy inventory drift');
 const compiler=process.env.ORESLANG_LLVMC, auditor=process.env.ORES_NO_GC_IR_AUDIT;
 assert.ok(compiler&&auditor,'real built compiler and IR auditor required');
 const compilerSha=hash(readFileSync(compiler)),auditorSha=hash(readFileSync(auditor));
