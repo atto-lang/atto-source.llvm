@@ -373,7 +373,7 @@ fn socket_wait(guest: &Path, option: &str, iterator: bool) {
     let mut expected = if iterator {
         String::from("timer_wakes=1 io_wakes=1 cooperations=0\n")
     } else {
-        String::from("timer_wakes=1 io_wakes=1 cooperations=1\n")
+        String::from("timer_wakes=1 io_wakes=1 cooperations=1\nchannel_fast=1 channel_wakes=1\n")
     };
     if option == "--single-threaded" {
         expected.push_str("caller_carrier=1 spawned_carriers=0\n");
@@ -416,7 +416,7 @@ fn critical_socket_wait(guest: &Path, scalar_child: bool) {
             || diagnostics.ends_with("join_fast=0 join_wakes=1\n"), "{diagnostics}");
     } else {
         assert_eq!(diagnostics,
-            "observer-ran-while-guard-held\ntimer_wakes=0 io_wakes=1 cooperations=0\ncritical_fast=1 critical_wakes=1\n");
+            "observer-ran-while-guard-held\ntimer_wakes=0 io_wakes=1 cooperations=0\ncritical_fast=1 critical_wakes=1\nchannel_fast=1 channel_wakes=1\n");
     }
 }
 
@@ -531,9 +531,9 @@ fn main() {
             assert_eq!(output.status.code(), Some(42), "{output:?}");
             assert!(output.stdout.is_empty(), "{output:?}");
             let expected = if mode == "--single-threaded" {
-                "timer_wakes=3 io_wakes=0 cooperations=4\nsibling_started_during_cooperation=1\ncaller_carrier=1 spawned_carriers=0\n"
+                "timer_wakes=3 io_wakes=0 cooperations=4\nsibling_started_during_cooperation=1\nchannel_fast=1 channel_wakes=1\ncaller_carrier=1 spawned_carriers=0\n"
             } else {
-                "timer_wakes=3 io_wakes=0 cooperations=4\n"
+                "timer_wakes=3 io_wakes=0 cooperations=4\nchannel_fast=1 channel_wakes=1\n"
             };
             assert_eq!(output.stderr, expected.as_bytes(), "{mode} {output:?}");
         }

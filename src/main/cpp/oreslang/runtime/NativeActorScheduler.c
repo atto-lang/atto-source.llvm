@@ -1786,17 +1786,14 @@ static WakeCredit* matching_wake_locked(
         return NULL;
     return w;
 }
-int ores_native_actor_scheduler_reserve_wake(
+static WakeCredit* reserve_wake_locked(
         OresNativeActorScheduler* s, OresNativeActorRef producer,
         OresNativeActorRef target, uint64_t continuation_slot,
         uint64_t continuation_generation, uint64_t code_generation,
-        uint64_t descriptor_generation, OresNativeWakeTicket* out) {
-    if (!s || !out) return 0;
-    *out = (OresNativeWakeTicket){0};
+        uint64_t descriptor_generation) {
     if (!target.scheduler_domain || !target.generation || !continuation_slot
             || !continuation_generation || !code_generation || !descriptor_generation)
-        return 0;
-    lock(s);
+        return NULL;
     int ok = !s->retired && s->wake_callback && matching(s, producer)
         && target.scheduler_domain == s->domain
         && matching(s, target) && !s->actors[target.actor_slot].retired
@@ -1853,10 +1850,23 @@ int ores_native_actor_scheduler_reserve_wake(
         w->published_clock_valid = w->claimed_clock_valid = 0;
         ++s->reserved_wakes;
         ++lane->wake_live;
-        *out = w->ticket;
     }
+    return ok ? w : NULL;
+}
+
+int ores_native_actor_scheduler_reserve_wake(
+        OresNativeActorScheduler* s, OresNativeActorRef producer,
+        OresNativeActorRef target, uint64_t continuation_slot,
+        uint64_t continuation_generation, uint64_t code_generation,
+        uint64_t descriptor_generation, OresNativeWakeTicket* out) {
+    if (!s || !out) return 0;
+    *out = (OresNativeWakeTicket){0};
+    lock(s);
+    WakeCredit* wake = reserve_wake_locked(s, producer, target, continuation_slot,
+        continuation_generation, code_generation, descriptor_generation);
+    if (wake) *out = wake->ticket;
     unlock(s);
-    return ok;
+    return wake != NULL;
 }
 /* Verify a WAKE ticket was genuinely RESERVED during THIS authenticated
  * originating DATA-mail turn, not constructed from matching actor IDs or a
@@ -2287,11 +2297,13 @@ static void channel_buffer_write_locked(OresNativeActorScheduler* s,
     ++channel->buffered;
 }
 
-static int channel_read_locked(OresNativeActorScheduler* s,
-        SchedulerChannel* channel, WakeCredit* reader) {
+/* Commit a transfer. A caller that already owns a Future credit gets a
+ * completion publication. A ready direct caller reads its result here. */
+static OresNativeChannelWakeResult channel_read_locked(OresNativeActorScheduler* s,
+        SchedulerChannel* channel, WakeCredit* reader, int64_t* value) {
     WakeCredit* writer = channel->writers.head;
     if (channel->buffered) {
-        reader->channel_value = channel->buffer[channel->head];
+        *value = channel->buffer[channel->head];
         channel->buffer[channel->head] = 0;
         channel->head = (channel->head + 1) % s->channel_capacity;
         --channel->buffered;
@@ -2301,35 +2313,36 @@ static int channel_read_locked(OresNativeActorScheduler* s,
             channel_buffer_write_locked(s, channel, writer->channel_value);
             publish_channel_locked(s, writer, ORES_NATIVE_CHANNEL_WRITTEN);
         }
-        publish_channel_locked(s, reader, ORES_NATIVE_CHANNEL_READ);
+        if (reader) publish_channel_locked(s, reader, ORES_NATIVE_CHANNEL_READ);
     } else if (writer) {
-        reader->channel_value = writer->channel_value;
-        publish_channel_locked(s, reader, ORES_NATIVE_CHANNEL_READ);
+        *value = writer->channel_value;
+        if (reader) publish_channel_locked(s, reader, ORES_NATIVE_CHANNEL_READ);
         publish_channel_locked(s, writer, ORES_NATIVE_CHANNEL_WRITTEN);
     } else if (channel->closed) {
-        publish_channel_locked(s, reader, ORES_NATIVE_CHANNEL_EOF);
+        if (reader) publish_channel_locked(s, reader, ORES_NATIVE_CHANNEL_EOF);
+        return ORES_NATIVE_CHANNEL_EOF;
     } else {
-        return queue_channel_wait_locked(&channel->readers, reader);
+        return ORES_NATIVE_CHANNEL_NONE;
     }
-    return 1;
+    return ORES_NATIVE_CHANNEL_READ;
 }
 
-static int channel_write_locked(OresNativeActorScheduler* s,
-        SchedulerChannel* channel, WakeCredit* writer) {
+static OresNativeChannelWakeResult channel_write_locked(OresNativeActorScheduler* s,
+        SchedulerChannel* channel, WakeCredit* writer, int64_t value) {
     WakeCredit* reader = channel->readers.head;
     if (channel->closed) {
-        publish_channel_locked(s, writer, ORES_NATIVE_CHANNEL_CLOSED);
+        if (writer) publish_channel_locked(s, writer, ORES_NATIVE_CHANNEL_CLOSED);
+        return ORES_NATIVE_CHANNEL_CLOSED;
     } else if (reader) {
-        reader->channel_value = writer->channel_value;
+        reader->channel_value = value;
         publish_channel_locked(s, reader, ORES_NATIVE_CHANNEL_READ);
-        publish_channel_locked(s, writer, ORES_NATIVE_CHANNEL_WRITTEN);
     } else if (channel->buffered < s->channel_capacity) {
-        channel_buffer_write_locked(s, channel, writer->channel_value);
-        publish_channel_locked(s, writer, ORES_NATIVE_CHANNEL_WRITTEN);
+        channel_buffer_write_locked(s, channel, value);
     } else {
-        return queue_channel_wait_locked(&channel->writers, writer);
+        return ORES_NATIVE_CHANNEL_NONE;
     }
-    return 1;
+    if (writer) publish_channel_locked(s, writer, ORES_NATIVE_CHANNEL_WRITTEN);
+    return ORES_NATIVE_CHANNEL_WRITTEN;
 }
 
 static int arm_channel(OresNativeActorScheduler* s, uint32_t id,
@@ -2347,16 +2360,55 @@ static int arm_channel(OresNativeActorScheduler* s, uint32_t id,
         w->state = WAKE_TRANSFERRED;
         w->reason = ORES_NATIVE_REASON_CHANNEL_WAIT;
         w->channel_value = value;
-        ok = write ? channel_write_locked(s, &s->channels[id], w)
-                   : channel_read_locked(s, &s->channels[id], w);
-        if (!ok) {
-            w->state = WAKE_RESERVED;
-            w->reason = ORES_NATIVE_REASON_UNKNOWN_WAIT;
-            w->channel_value = 0;
+        SchedulerChannel* channel = &s->channels[id];
+        const OresNativeChannelWakeResult result = write
+            ? channel_write_locked(s, channel, w, value)
+            : channel_read_locked(s, channel, w, &w->channel_value);
+        if (result == ORES_NATIVE_CHANNEL_NONE) {
+            ok = queue_channel_wait_locked(write ? &channel->writers : &channel->readers, w);
+            if (!ok) {
+                w->state = WAKE_RESERVED;
+                w->reason = ORES_NATIVE_REASON_UNKNOWN_WAIT;
+                w->channel_value = 0;
+            }
         }
     }
     unlock(s);
     return ok;
+}
+
+OresNativeChannelWakeResult ores_native_actor_scheduler_channel_transfer_i64(
+        OresNativeActorScheduler* s, uint32_t id, OresNativeActorRef actor,
+        OresNativeChannelContinuation continuation, uint32_t write, int64_t input, int64_t* output) {
+    if (write > 1 || (!write && !output)
+        || !continuation.slot || !continuation.generation
+        || !continuation.code_generation || !continuation.descriptor_generation
+        || !ores_native_actor_scheduler_is_current_actor(s, actor))
+        return ORES_NATIVE_CHANNEL_NONE;
+    lock(s);
+    OresNativeChannelWakeResult result = ORES_NATIVE_CHANNEL_NONE;
+    if (id < s->channel_count && !s->retired && !s->actors[actor.actor_slot].retired) {
+        SchedulerChannel* channel = &s->channels[id];
+        result = write ? channel_write_locked(s, channel, NULL, input)
+                       : channel_read_locked(s, channel, NULL, output);
+        if (result == ORES_NATIVE_CHANNEL_NONE) {
+            /* No counterpart can race between this miss and registration. */
+            WakeCredit* wake = reserve_wake_locked(s, actor, actor, continuation.slot,
+                continuation.generation, continuation.code_generation, continuation.descriptor_generation);
+            if (wake) {
+                if (queue_channel_wait_locked(write ? &channel->writers : &channel->readers, wake)) {
+                    wake->state = WAKE_TRANSFERRED;
+                    wake->reason = ORES_NATIVE_REASON_CHANNEL_WAIT;
+                    wake->channel_value = input;
+                    result = ORES_NATIVE_CHANNEL_PARKED;
+                } else {
+                    release_wake_locked(s, (size_t)actor.actor_slot, wake);
+                }
+            }
+        }
+    }
+    unlock(s);
+    return result;
 }
 
 int ores_native_actor_scheduler_arm_channel_read(

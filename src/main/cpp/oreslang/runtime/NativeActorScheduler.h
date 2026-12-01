@@ -490,8 +490,19 @@ typedef enum {
     ORES_NATIVE_CHANNEL_READ,
     ORES_NATIVE_CHANNEL_WRITTEN,
     ORES_NATIVE_CHANNEL_EOF,
-    ORES_NATIVE_CHANNEL_CLOSED
+    ORES_NATIVE_CHANNEL_CLOSED,
+    ORES_NATIVE_CHANNEL_PARKED /* returned only by a direct transfer */
 } OresNativeChannelWakeResult;
+typedef struct {
+    uint64_t slot, generation, code_generation, descriptor_generation;
+} OresNativeChannelContinuation;
+/* An authenticated carrier commits a ready operation under the channel
+ * lock. Only an unavailable open channel reserves and queues a self-WAKE.
+ * PARKED transfers ownership of the wait to the scheduler. Only an
+ * immediate READ modifies output. The scheduler retains no output pointer. */
+OresNativeChannelWakeResult ores_native_actor_scheduler_channel_transfer_i64(
+    OresNativeActorScheduler* scheduler, uint32_t channel, OresNativeActorRef actor,
+    OresNativeChannelContinuation continuation, uint32_t write, int64_t input, int64_t* output);
 int ores_native_actor_scheduler_configure_channels(
     OresNativeActorScheduler* scheduler, uint32_t channels, uint32_t capacity_per_channel);
 int ores_native_actor_scheduler_arm_channel_read(

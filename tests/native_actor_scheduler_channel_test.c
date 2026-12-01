@@ -15,7 +15,10 @@
 } } while (0)
 
 enum { ACTORS = 9, COMMANDS = 66, CHANNEL_WAIT_LIMIT = 64 };
-enum Operation { MARK, READ, WRITE, DEFER_CLOSE, CRITICAL_HOLD, CRITICAL_WAIT, CRITICAL_PROBE };
+enum Operation {
+    MARK, READ, WRITE, DIRECT_READ, DIRECT_WRITE, DEFER_CLOSE,
+    CRITICAL_HOLD, CRITICAL_WAIT, CRITICAL_PROBE
+};
 typedef struct {
     enum Operation operation;
     uint32_t channel;
@@ -27,6 +30,8 @@ typedef struct {
     OresNativeWakeOutcome outcome;
     OresNativeChannelWakeResult result;
     int64_t observed;
+    OresNativeChannelWakeResult direct_result;
+    int64_t direct_value;
 } Command;
 
 typedef struct {
@@ -88,7 +93,13 @@ static void on_data(void* raw, size_t actor, uint64_t id) {
         if (f->hold_waiter) wait_for(&f->allow_wait_return);
         return;
     }
-    if (c->operation != MARK) {
+    if (c->operation == DIRECT_READ || c->operation == DIRECT_WRITE) {
+        c->direct_value = INT64_C(917);
+        c->direct_result = ores_native_actor_scheduler_channel_transfer_i64(
+            f->scheduler, c->channel, f->actors[actor],
+            (OresNativeChannelContinuation){id, 1, 1, 1},
+            c->operation == DIRECT_WRITE, c->value, &c->direct_value);
+    } else if (c->operation != MARK) {
         CHECK(ores_native_actor_scheduler_reserve_wake(f->scheduler,
             f->actors[actor], f->actors[actor], id, 1, 1, 1, &c->ticket));
         const int admitted = c->operation == READ
@@ -127,6 +138,11 @@ static void on_wake(void* raw, size_t actor, OresNativeWakeTicket ticket,
         c->outcome = outcome;
         atomic_store_explicit(&c->resumed, 1, memory_order_release);
         return;
+    }
+    if (c->operation == DIRECT_READ || c->operation == DIRECT_WRITE) {
+        CHECK(c->direct_result == ORES_NATIVE_CHANNEL_PARKED);
+        CHECK(ores_native_actor_scheduler_current_wake_reason(f->scheduler, ticket)
+            == ORES_NATIVE_REASON_CHANNEL_WAIT);
     }
     OresNativeWakeTicket stale = ticket;
     ++stale.slot_generation;
@@ -303,6 +319,52 @@ static void test_buffer_fifo_close(void) {
     expect(submit(&f, 2, 6, READ, 0, 0, 0),
            ORES_NATIVE_CHANNEL_EOF, ORES_NATIVE_WAKE_READY, 0);
     close_fixture(&f);
+}
+
+static Command* direct(Fixture* f, size_t actor, uint64_t id, enum Operation op,
+        int64_t input, OresNativeChannelWakeResult result, int64_t output) {
+    Command* c = submit(f, actor, id, op, 0, input, 0);
+    CHECK(c->direct_result == result);
+    CHECK(c->direct_value == (result == ORES_NATIVE_CHANNEL_READ ? output : 917));
+    return c;
+}
+
+static void test_channel_transfer_current_turn(void) {
+    Fixture buffered = {0};
+    open_fixture_with_workers(&buffered, 1, 2);
+    CHECK(ores_native_actor_scheduler_channel_transfer_i64(buffered.scheduler, 0,
+        buffered.actors[0], (OresNativeChannelContinuation){1, 1, 1, 1}, 1, -1, NULL)
+        == ORES_NATIVE_CHANNEL_NONE);
+    direct(&buffered, 0, 1, DIRECT_WRITE, 40, ORES_NATIVE_CHANNEL_WRITTEN, 0);
+    Command* older = direct(&buffered, 1, 2, DIRECT_WRITE, INT64_MIN, ORES_NATIVE_CHANNEL_PARKED, 0);
+    Command* newer = direct(&buffered, 0, 3, DIRECT_WRITE, 42, ORES_NATIVE_CHANNEL_PARKED, 0);
+    CHECK(ores_native_actor_scheduler_wakes_completed(buffered.scheduler) == 0);
+    direct(&buffered, 2, 4, DIRECT_READ, 0, ORES_NATIVE_CHANNEL_READ, 40);
+    expect(older, ORES_NATIVE_CHANNEL_WRITTEN, ORES_NATIVE_WAKE_READY, 0);
+    CHECK(!atomic_load_explicit(&newer->resumed, memory_order_acquire));
+    direct(&buffered, 2, 5, DIRECT_READ, 0, ORES_NATIVE_CHANNEL_READ, INT64_MIN);
+    expect(newer, ORES_NATIVE_CHANNEL_WRITTEN, ORES_NATIVE_WAKE_READY, 0);
+    CHECK(ores_native_actor_scheduler_close_channel(buffered.scheduler, 0));
+    direct(&buffered, 2, 6, DIRECT_READ, 0, ORES_NATIVE_CHANNEL_READ, 42);
+    direct(&buffered, 2, 7, DIRECT_READ, 0, ORES_NATIVE_CHANNEL_EOF, 0);
+    direct(&buffered, 2, 8, DIRECT_WRITE, -1, ORES_NATIVE_CHANNEL_CLOSED, 0);
+    ores_native_actor_scheduler_retire(buffered.scheduler);
+    CHECK(ores_native_actor_scheduler_drain(buffered.scheduler));
+    CHECK(ores_native_actor_scheduler_wakes_completed(buffered.scheduler) == 2);
+    CHECK(ores_native_actor_scheduler_try_destroy(buffered.scheduler));
+
+    Fixture rendezvous = {0};
+    open_fixture_with_workers(&rendezvous, 0, 2);
+    Command* reader = direct(&rendezvous, 0, 1, DIRECT_READ, 0, ORES_NATIVE_CHANNEL_PARKED, 0);
+    direct(&rendezvous, 1, 2, DIRECT_WRITE, 42, ORES_NATIVE_CHANNEL_WRITTEN, 0);
+    expect(reader, ORES_NATIVE_CHANNEL_READ, ORES_NATIVE_WAKE_READY, 42);
+    Command* writer = direct(&rendezvous, 2, 3, DIRECT_WRITE, INT64_MAX, ORES_NATIVE_CHANNEL_PARKED, 0);
+    direct(&rendezvous, 1, 4, DIRECT_READ, 0, ORES_NATIVE_CHANNEL_READ, INT64_MAX);
+    expect(writer, ORES_NATIVE_CHANNEL_WRITTEN, ORES_NATIVE_WAKE_READY, 0);
+    ores_native_actor_scheduler_retire(rendezvous.scheduler);
+    CHECK(ores_native_actor_scheduler_drain(rendezvous.scheduler));
+    CHECK(ores_native_actor_scheduler_wakes_completed(rendezvous.scheduler) == 2);
+    CHECK(ores_native_actor_scheduler_try_destroy(rendezvous.scheduler));
 }
 
 static void test_cancel_timeout_stop(void) {
@@ -546,6 +608,7 @@ int main(void) {
     test_close_retires_before_eof();
     test_rendezvous_and_park();
     test_buffer_fifo_close();
+    test_channel_transfer_current_turn();
     test_cancel_timeout_stop();
     test_channel_quota_refunds_credit();
     test_vm_domain_fence();

@@ -32,6 +32,7 @@ typedef struct {
     int critical_active;
     uint64_t wait_generation;
     unsigned timer_wakes, io_wakes, cooperations, join_fast, join_wakes;
+    unsigned channel_fast, channel_wakes;
     unsigned critical_fast, critical_wakes;
     ChannelReceipt receipts[ORES_SOURCE_CONT_MAX_CHANNEL_FUTURES];
     uint32_t awaiting_receipt;
@@ -258,6 +259,38 @@ int oreslang_source_continuation_join(void* opaque, uint32_t lane, uint32_t next
     }
     if (entry != ORES_NATIVE_SCALAR_JOIN_PENDING) return ORES_SOURCE_CONT_FAILED;
     return arm(scope, a, next_pc, ORES_SOURCE_CONT_JOIN, 0);
+}
+
+int oreslang_source_continuation_channel(void* opaque, uint32_t lane, uint32_t next_pc,
+        uint32_t operation, int64_t input, int64_t* output) {
+    Scope* scope = opaque;
+    if (!scope || !(scope->services & ORES_SOURCE_CONT_CHANNELS) ||
+            (scope->services & ORES_SOURCE_CONT_ITERATOR) || lane > ORES_SOURCE_CONT_CHILD ||
+            next_pc == 0 || next_pc > ORES_SOURCE_CONT_MAX_STEPS ||
+            (operation != ORES_SOURCE_CONT_READ && operation != ORES_SOURCE_CONT_WRITE))
+        return ORES_SOURCE_CONT_FAILED;
+    const int write = operation == ORES_SOURCE_CONT_WRITE;
+    if (!(scope->services & ORES_SOURCE_CONT_CHANNEL_FUTURES) &&
+            lane != (write ? ORES_SOURCE_CONT_CHILD : ORES_SOURCE_CONT_ROOT))
+        return ORES_SOURCE_CONT_FAILED;
+    Activation* a = &scope->activations[lane];
+    if (a->pending || a->awaiting_receipt || a->critical_active || a->wait_generation == UINT64_MAX)
+        return ORES_SOURCE_CONT_FAILED;
+    const uint64_t generation = a->wait_generation + 1;
+    const OresNativeChannelWakeResult result = ores_native_actor_scheduler_channel_transfer_i64(
+        scope->scheduler, DATA_CHANNEL, a->ref,
+        (OresNativeChannelContinuation){next_pc, generation, 1, 1}, write, input, output);
+    if (result == (write ? ORES_NATIVE_CHANNEL_WRITTEN : ORES_NATIVE_CHANNEL_READ)) {
+        ++a->channel_fast;
+        return ORES_SOURCE_CONT_ENTERED;
+    }
+    /* This checked source profile unwraps both read-result layers. EOF
+     * and closed writes therefore take its existing terminal failure path. */
+    if (result != ORES_NATIVE_CHANNEL_PARKED) return ORES_SOURCE_CONT_FAILED;
+    a->pc = next_pc;
+    a->wait_generation = generation;
+    a->pending = operation;
+    return ORES_SOURCE_CONT_PARKED;
 }
 
 static Activation* channel_future_owner(Scope* scope, uint32_t lane, uint32_t id) {
@@ -532,10 +565,12 @@ static void resume(void* opaque, size_t lane, OresNativeWakeTicket ticket,
         case ORES_SOURCE_CONT_READ:
             matched = ores_native_actor_scheduler_current_channel_result(
                 scope->scheduler, ticket, &input) == ORES_NATIVE_CHANNEL_READ;
+            if (matched) ++a->channel_wakes;
             break;
         case ORES_SOURCE_CONT_WRITE:
             matched = ores_native_actor_scheduler_current_channel_result(
                 scope->scheduler, ticket, &input) == ORES_NATIVE_CHANNEL_WRITTEN;
+            if (matched) ++a->channel_wakes;
             break;
         case ORES_SOURCE_CONT_JOIN:
             matched = ores_native_actor_scheduler_current_scalar_join(
@@ -732,6 +767,10 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
             fprintf(stderr, "channel_submissions=%u channel_completions=%u\n",
                 scope->activations[0].channel_submissions + scope->activations[1].channel_submissions,
                 scope->activations[0].channel_completions + scope->activations[1].channel_completions);
+        if ((services & ORES_SOURCE_CONT_CHANNELS) && !(services & ORES_SOURCE_CONT_ITERATOR))
+            fprintf(stderr, "channel_fast=%u channel_wakes=%u\n",
+                scope->activations[0].channel_fast + scope->activations[1].channel_fast,
+                scope->activations[0].channel_wakes + scope->activations[1].channel_wakes);
         if ((services & ORES_SOURCE_CONT_SCALAR_JOIN) && !(services & ORES_SOURCE_CONT_CHANNELS))
             fprintf(stderr, "join_fast=%u join_wakes=%u\n",
                 scope->activations[0].join_fast, scope->activations[0].join_wakes);

@@ -43,6 +43,8 @@ int oreslang_source_continuation_arm(void* scope, uint32_t lane, uint32_t next_p
                              uint32_t operation, int64_t value);
 int oreslang_source_continuation_join(void* scope, uint32_t lane, uint32_t next_pc,
                                     int64_t* value);
+int oreslang_source_continuation_channel(void* scope, uint32_t lane, uint32_t next_pc,
+                                       uint32_t operation, int64_t input, int64_t* output);
 int oreslang_source_continuation_leave_critical(void* scope, uint32_t lane);
 int oreslang_source_continuation_begin_channel_future(void* scope, uint32_t lane,
     uint32_t id, uint32_t write, int64_t value);

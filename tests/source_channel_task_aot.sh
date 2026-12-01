@@ -32,7 +32,7 @@ ATTO
 "$compiler" --check "$work/channel.atto"
 "$compiler" --target=host "$work/channel.atto" > "$work/channel.ll"
 grep -Fq 'switch i32' "$work/channel.ll"
-grep -Fq 'call i32 @oreslang_source_continuation_arm(' "$work/channel.ll"
+grep -Fq 'call i32 @oreslang_source_continuation_channel(' "$work/channel.ll"
 grep -Fq 'call i32 @oreslang_source_continuation_run(' "$work/channel.ll"
 
 expect_exit() {
@@ -44,14 +44,36 @@ expect_exit() {
         return 1
     fi
 }
+expect_transfers() {
+    local capacity="$1" fast wakes
+    shift
+    if ! expect_exit 42 "$work/guest" --report-waits "$@" 2>"$work/waits"; then
+        cat "$work/waits" >&2
+        return 1
+    fi
+    local report
+    report="$(cat "$work/waits")"
+    if [[ "$report" =~ channel_fast=([0-9]+)\ channel_wakes=([0-9]+) ]]; then
+        fast="${BASH_REMATCH[1]}" wakes="${BASH_REMATCH[2]}"
+        if (( fast + wakes == 6 )) &&
+            (( capacity != 0 || fast == 3 )) &&
+            (( capacity != 64 || fast >= 3 )); then
+            return 0
+        fi
+    fi
+    echo "unexpected transfer counts at capacity $capacity with $*: $report" >&2
+    return 1
+}
 for capacity in 0 1 64; do
     sed "s/new<int>(0)/new<int>($capacity)/" "$work/channel.atto" > "$work/selected.atto"
     for opt in 0 2; do
         ORESLANG_LLVM_AOT_OPT_LEVEL="$opt" bash "$aot" "$work/selected.atto" "$work/guest"
-        expect_exit 42 "$work/guest"
-        expect_exit 42 "$work/guest" --scheduler=round-robin
-        expect_exit 42 "$work/guest" --carriers=1
-        expect_exit 42 "$work/guest" --carriers=1 --scheduler=round-robin
+        expect_transfers "$capacity"
+        expect_transfers "$capacity" --scheduler=round-robin
+        expect_transfers "$capacity" --carriers=1
+        expect_transfers "$capacity" --carriers=1 --scheduler=round-robin
+        expect_transfers "$capacity" --single-threaded
+        grep -Fxq 'caller_carrier=1 spawned_carriers=0' "$work/waits"
     done
 done
 expect_exit 64 "$work/guest" --scheduler=unknown
