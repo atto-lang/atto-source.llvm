@@ -118,12 +118,23 @@ static void fair_run(void* raw, size_t actor, uint64_t message) {
     ++f->count;
 }
 
-static void test_single_carrier_fairness(void) {
+static void test_single_carrier_fairness(OresNativeQueuePolicy policy) {
     Fairness f = {0};
     OresNativeActorScheduler* s = ores_native_actor_scheduler_open(
         FAIR_ACTORS, FAIR_MESSAGES, 1, fair_run, &f);
     check(s != NULL);
+    OresNativeQueuePolicy observed = ORES_NATIVE_QUEUE_ROUND_ROBIN;
+    check(ores_native_actor_scheduler_queue_policy(s, &observed));
+    check(observed == ORES_NATIVE_QUEUE_AUTO);
+    check(!ores_native_actor_scheduler_configure_queue_policy(s, (OresNativeQueuePolicy)1));
+    check(!ores_native_actor_scheduler_configure_queue_policy(s, (OresNativeQueuePolicy)3));
+    check(!ores_native_actor_scheduler_configure_queue_policy(s, (OresNativeQueuePolicy)11));
+    check(!ores_native_actor_scheduler_configure_queue_policy(s, (OresNativeQueuePolicy)-1));
+    check(ores_native_actor_scheduler_configure_queue_policy(s, policy));
+    check(ores_native_actor_scheduler_queue_policy(s, &observed) && observed == policy);
     check(ores_native_actor_scheduler_prestart_carriers(s));
+    check(!ores_native_actor_scheduler_configure_queue_policy(s, ORES_NATIVE_QUEUE_AUTO));
+    check(ores_native_actor_scheduler_queue_policy(s, &observed) && observed == policy);
     OresNativeActorRef refs[FAIR_ACTORS];
     for (size_t i = 0; i < FAIR_ACTORS; ++i) {
         refs[i] = ores_native_actor_scheduler_spawn(s, i);
@@ -141,7 +152,7 @@ static void test_single_carrier_fairness(void) {
     atomic_store_explicit(&f.release, 1, memory_order_release);
     check(ores_native_actor_scheduler_drain(s));
     check(f.count == FAIR_ACTORS * FAIR_MESSAGES);
-    check(f.longest <= 2);
+    check(f.longest <= (policy == ORES_NATIVE_QUEUE_ROUND_ROBIN ? 1u : 2u));
     for (size_t i = 0; i < FAIR_ACTORS; ++i) {
         check(f.next[i] == FAIR_MESSAGES);
         check(f.first[i] < 2 * FAIR_ACTORS);
@@ -155,7 +166,8 @@ static void test_single_carrier_fairness(void) {
 }
 
 int main(void) {
-    test_single_carrier_fairness();
+    test_single_carrier_fairness(ORES_NATIVE_QUEUE_AUTO);
+    test_single_carrier_fairness(ORES_NATIVE_QUEUE_ROUND_ROBIN);
     State s = {0};
     s.submitter_thread = pthread_self();
     atomic_store(&s.require_worker_dispatch, 1);
