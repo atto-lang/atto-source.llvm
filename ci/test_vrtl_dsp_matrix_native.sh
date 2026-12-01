@@ -56,3 +56,27 @@ run_guest "$name"
 test "$cases" = 158
 test "$executions" = 26
 echo "VRTL_LLVM_DSP fixture_checks=12 cases=$cases optimizations=2 executions=$executions failures=0"
+
+# Check the same checked-local assignment authority used by the DSP source.
+# No output IR may be published for an invalid assignment.
+for lane in immutable unbound wrong_type; do
+  case "$lane" in
+    immutable) body='const int q = 1; set q = 42; return q;' ;;
+    unbound) body='set absent = 42; return 42;' ;;
+    wrong_type) body='let int q = 1; set q = true; return q;' ;;
+  esac
+  printf 'pub fnc main(): int { %s }\n' "$body" > "$work/$lane.atto"
+  if "$compiler" "$work/$lane.atto" -o "$work/$lane.ll" --emit-llvm > "$work/$lane.out" 2> "$work/$lane.err"; then
+    echo "invalid set admitted: $lane" >&2
+    exit 1
+  fi
+  test ! -e "$work/$lane.ll"
+  test -s "$work/$lane.err"
+  case "$lane" in
+    immutable) grep -E 'E_IMMUTABLE' "$work/$lane.err" ;;
+    unbound) grep -E 'E_UNBOUND' "$work/$lane.err" ;;
+    wrong_type) grep -E 'E_TYPE' "$work/$lane.err" ;;
+  esac
+  echo "VRTL_LLVM_SET_REJECT lane=$lane"
+done
+echo 'VRTL_LLVM_SET_NEGATIVE_PASS cases=3'
