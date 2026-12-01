@@ -18,7 +18,7 @@ static void rejects(const std::string& source, std::string_view diagnostic) {
 int main() {
     for (std::string_view spelling : {"suspends", "susp", "\xE2\xA7\x96", "\xE2\x88\x82"}) {
         const std::string effect(spelling);
-        rejects("pub " + effect + " fnc helper(): int { return 42; }",
+        rejects(effect + " fnc helper(): int { return 42; }",
                 "native suspends declaration requires suspension-aware");
         const auto actor = std::string("define actor Worker as { let total: int = 0; pub ") +
             effect + " mtd on_message(int n): int { let Task<int> child = task { return 21 * 2; }; return await child; } } "
