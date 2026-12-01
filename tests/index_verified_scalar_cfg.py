@@ -50,6 +50,73 @@ with tempfile.TemporaryDirectory() as temp:
         print("CFG_RECEIPT " + json.dumps(receipt, separators=(",", ":")))
         print("GUEST_RESULT fixture=%s value=%d source_sha256=%s guest_sha256=%s" %
               (name, guest.returncode, receipt["source_sha256"], hashlib.sha256(exe.read_bytes()).hexdigest()))
+    # Public root main must share the same verified CFG and ordinary native
+    # emission path. Exercise dynamic operands so constant folding cannot
+    # masquerade as evidence that a checked arithmetic operation was emitted.
+    arithmetic_cases = [
+        ("add", "a + b", "40, 2", "CheckedAdd", 42),
+        ("subtract", "a - b", "44, 2", "CheckedSubtract", 42),
+        ("multiply", "a * b", "6, 7", "CheckedMultiply", 42),
+        ("intermediate", "(a + b) - b", "9223372036854775807, 1",
+         "CheckedAdd", None),
+    ]
+    for name, expression, args, opcode, expected in arithmetic_cases:
+        text = (
+            "fnc calculate(int a, int b): int { return " + expression + "; }\n"
+            "pub fnc main(): int { return calculate(" + args + "); }\n"
+        )
+        src = root / (name + ".atto")
+        src.write_bytes(text.encode("utf-8"))
+        unit = "src/" + name + ".atto"
+        cfg = run(compiler, "--index-cfg-v1", str(src), unit)
+        assert cfg.returncode == 0 and not cfg.stderr, cfg
+        receipt = json.loads(cfg.stdout)
+        assert receipt["producer"] == "atto-source.llvm"
+        assert receipt["schema"] == "atto-index-scalar-cfg-v1"
+        assert receipt["scope"] == "normal-flow-scalar-ssa"
+        assert receipt["source_sha256"] == hashlib.sha256(src.read_bytes()).hexdigest()
+        assert receipt["unit"] == unit
+        assert cfg.stdout == run(compiler, "--index-cfg-v1", str(src), unit).stdout
+        fn = next(f for f in receipt["functions"] if f["name"] == "calculate")
+        ops = [o for block in fn["blocks"] for o in block["ops"]]
+        checked = [o for o in ops if o["op"].startswith("Checked")]
+        assert checked[0]["op"] == opcode and checked[0]["left"] == 0 and checked[0]["right"] == 1
+        if expected is None:
+            assert [o["op"] for o in checked] == ["CheckedAdd", "CheckedSubtract"]
+            assert checked[1]["left"] == checked[0]["id"]
+        else:
+            assert len(checked) == 1
+        # Declaration-only admission is unchanged; public CFG is opt-in.
+        denied = run(compiler, "--index-facts-v1", str(src), unit)
+        assert denied.returncode != 0 and not denied.stdout, denied
+        ir = run(compiler, str(src))
+        assert ir.returncode == 0 and ir.stdout, ir.stderr
+        ll = root / (name + ".ll")
+        ll.write_bytes(ir.stdout)
+        for opt in ("-O0", "-O2"):
+            exe = root / (name + opt)
+            linked = run(clang, opt, str(ll), "-o", str(exe))
+            assert linked.returncode == 0 and exe.is_file(), linked.stderr
+            guest = run(str(exe))
+            if expected is None:
+                # llvm.trap is terminal; POSIX subprocess reports a signal
+                # as a negative return code, not an ordinary guest value.
+                assert guest.returncode < 0 and not guest.stdout, guest
+            else:
+                assert guest.returncode == expected and not guest.stdout and not guest.stderr, guest
+            print("CHECKED_CFG_NATIVE fixture=%s opt=%s status=%d source_sha256=%s guest_sha256=%s" %
+                  (name, opt, guest.returncode, receipt["source_sha256"],
+                   hashlib.sha256(exe.read_bytes()).hexdigest()))
+    # Unsupported division projection is distinct from native runtime support.
+    # Never accept missing CFG obligations as evidence of division safety.
+    for args in ("84, 2", "42, 0"):
+        src = root / "division.atto"
+        src.write_text("fnc calculate(int a, int b): int { return a / b; }\n"
+                       "pub fnc main(): int { return calculate(" + args + "); }\n",
+                       encoding="utf-8")
+        rejected = run(compiler, "--index-cfg-v1", str(src), "src/division.atto")
+        assert rejected.returncode != 0 and not rejected.stdout, rejected
+    print("CHECKED_CFG_NATIVE positives=3 terminal_overflow=1 native_executions=8 division_projection_rejections=2")
     for text, unit in [
         ("fnc main():int{return missing;}", "src/bad.atto"),
         ("fnc main():int{return true;}", "src/bad.atto"),
