@@ -1241,7 +1241,7 @@ fn main() {
             "record-return-moved-local" => Some("record return requires"),
             "record-return-not-os-status" => Some("OS entrypoint requires"),
             "record-return-unknown-type" => Some("unknown record class"),
-            "wrong-console-type" => Some("stdio requires string, int or bool"),
+            "wrong-console-type" => Some("native Array<int> is non-Copy and cannot escape"),
             _ => None,
         };
         if let Some(boundary) = expected_boundary {
