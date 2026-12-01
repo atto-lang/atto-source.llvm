@@ -1,5 +1,6 @@
 #include "oreslang/types/NativeNumericErrorAbi.hpp"
 #include "oreslang/backend/LlvmCodegen.hpp"
+#include "oreslang/backend/IndexVerifiedLlvmCfgV1.hpp"
 #include "oreslang/backend/PointerIntCodegen.hpp"
 #include "oreslang/backend/NativeFlatClasses.hpp"
 #include "oreslang/types/NativeSumTypes.hpp"
@@ -995,7 +996,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                                   const std::vector<CheckedLogSiteV1>& checked_sites,
                                   bool tenant_vm_guest,
                                   const std::unordered_set<std::string>& interface_declarations,
-                                  const char* hosted_linux_triple = nullptr) {
+                                  const char* hosted_linux_triple = nullptr, std::string* cfg_functions = nullptr) {
     if (hosted_linux_triple && (wasm32_target || cortex_m_target || bounded_allocator_provider ||
             tenant_vm_guest || !isolate_entry.empty() || actor_region_v1 ||
             !checked_routines.empty() || !checked_sites.empty() || !interface_declarations.empty()))
@@ -4321,6 +4322,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         errors.flush();
         throw std::runtime_error("invalid generated LLVM module: " + diagnostics);
     }
+    if (cfg_functions) *cfg_functions = index_llvm_cfg_v1::functions(source, module);
     std::string result;
     llvm::raw_string_ostream output(result);
     module.print(output, nullptr);
@@ -4338,6 +4340,19 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target,
     return emit_verified_llvm_ir_impl(source, wasm32_target, cortex_m_target,
         bounded_allocator_provider, isolate_entry, actor_region_v1,
         checked_routines, checked_sites, tenant_vm_guest, {}, hosted_linux_triple);
+}
+
+std::string emit_verified_scalar_cfg_v1(const Program& source, std::string_view text, std::string_view unit) {
+    // Reuse the existing closed-declaration gate; the actual body is obtained
+    // from verified LLVM instructions, not the declaration facts.
+    (void)index_facts_v1::declarations(source,text,unit,/*allow_public_cfg=*/true);
+    std::string functions;
+    (void)emit_verified_llvm_ir_impl(source,false,false,false,{},false,{},{},false,{},nullptr,&functions);
+    if (functions.empty()) throw std::runtime_error("lowering did not reach CFG receipt hook");
+    const auto digest=package_interface::sha256(std::vector<std::uint8_t>(text.begin(),text.end()));
+    return "{\"schema\":\"atto-index-scalar-cfg-v1\",\"producer\":\"atto-source.llvm\",\"unit\":"+
+        index_facts_v1::json_unit(unit)+",\"source_sha256\":"+index_facts_v1::json_ascii(digest)+
+        ",\"scope\":\"normal-flow-scalar-ssa\",\"functions\":["+functions+"]}";
 }
 
 std::string emit_verified_scalar_namespace_consumer(

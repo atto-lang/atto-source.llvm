@@ -220,6 +220,8 @@ ORES_TW_API bool ores_timer_wheel_is_live(const OresTimerWheel* w, uint64_t hand
 
 ORES_TW_API size_t ores_timer_wheel_poll(OresTimerWheel* w, uint64_t now_ns,
                              OresTimerExpired* out, size_t max) {
+    /* Reject a missing positive-budget output buffer before touching the wheel. */
+    if (max != 0 && !out) return 0;
     ores_tw_advance(w, now_ns);
     size_t n = 0;
     while (n < max && w->head[ORES_TW_DUE] != ORES_TW_NIL) {
