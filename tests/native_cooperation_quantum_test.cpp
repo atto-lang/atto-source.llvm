@@ -328,7 +328,26 @@ static void configured_duration_and_acknowledgement() {
     cap.beginDispatch();
     require(!cap.hasPendingHandoff());
 }
+// Small signed representations promote to int before arithmetic. Narrowing
+// the unsigned difference before widening must preserve the mathematical delta.
+struct NarrowClock {
+    using duration = std::chrono::duration<std::int16_t, std::milli>;
+    using time_point = std::chrono::time_point<NarrowClock>;
+};
+static void narrow_clock_elapsed_subtraction() {
+    for (int start : {-32768,-32767,-123,-1,0,1,123,32766,32767}) {
+        for (int now : {-32768,-32767,-123,-1,0,1,123,32766,32767}) {
+            const auto expected = now < start ? std::numeric_limits<std::uint64_t>::max()
+                : static_cast<std::uint64_t>(static_cast<std::int32_t>(now)
+                                             - static_cast<std::int32_t>(start));
+            require(oreslang::runtime::detail::elapsedClockTicksOrMax<NarrowClock>(
+                NarrowClock::time_point(NarrowClock::duration(now)),
+                NarrowClock::time_point(NarrowClock::duration(start))) == expected);
+        }
+    }
+}
 int main() {
+    narrow_clock_elapsed_subtraction();
     configured_budget_and_latched_debt();
     configured_duration_and_acknowledgement();
     short_dispatches_preserve_poll_phase();
