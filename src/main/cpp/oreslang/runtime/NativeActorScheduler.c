@@ -3642,6 +3642,18 @@ int ores_native_actor_scheduler_retain_current_data(
     unlock(s);
     return ok;
 }
+int ores_native_actor_scheduler_is_current_retained_data(
+        OresNativeActorScheduler* s, OresNativeRetainedDataTicket ticket) {
+    if (!s || (executing_kind != TURN_TASK && executing_kind != TURN_COOPERATE
+            && executing_kind != TURN_WAKE && executing_kind != TURN_CLEANUP)
+            || !ores_native_actor_scheduler_is_current_actor(s, ticket.actor)) return 0;
+    lock(s);
+    const RetainedDataCredit* credit = matching_retained_locked(s, ticket);
+    const int ok = credit && credit->state == RETAINED_PENDING;
+    unlock(s);
+    return ok;
+}
+
 static int settle_retained_data(
         OresNativeActorScheduler* s, OresNativeRetainedDataTicket ticket,
         int abandoned) {

@@ -27,7 +27,9 @@
 typedef struct {
     OresLogicalFrameV1 frame;
     OresNativeWakeTicket wake;
+    OresNativeWakeTicket timer;
     OresNativeRetainedDataTicket data;
+    size_t next_step;
 } SourceActorAwait;
 
 typedef struct {
@@ -41,6 +43,11 @@ typedef struct {
     OresSourceActorMessage on_message;
     OresSourceActorTaskBody task_body;
     OresSourceActorTaskResume task_resume;
+    const OresSourceActorTaskStep* task_steps;
+    size_t task_step_count;
+#ifdef ORESLANG_SOURCE_ACTOR_TESTING
+    atomic_uint_fast64_t test_timer_arms;
+#endif
     /* Accessed only under this actor's authenticated physical lease. */
     SourceActorAwait awaiting;
     atomic_int initialized;
@@ -732,6 +739,7 @@ static void suspend_for_child(SourceActor* actor) {
             actor->ref, logical.generation) == ORES_NATIVE_TASK_ACCEPTED
         && ores_native_vm_retain_current_data(group.vm, ORES_NATIVE_VM_MAIN, &pending.data)) {
         /* No callback for this actor can run until the DATA lease is released. */
+        ensure(ores_logical_frames_v1_park(actor->logical_frames, logical));
         actor->awaiting = pending;
         return;
     }
@@ -741,12 +749,62 @@ static void suspend_for_child(SourceActor* actor) {
     /* If admission had queued TASK before retain failed, it sees no frame. */
     finish_message(actor, 0, ORES_SOURCE_ACTOR_FAILURE_FRAME);
 }
+static void claim_child_frame(SourceActor* actor, const SourceActorAwait* pending) {
+    ensure(ores_native_vm_is_current_retained_data(group.vm, ORES_NATIVE_VM_MAIN, pending->data));
+    ensure(ores_logical_frames_v1_claim_parked(actor->logical_frames, pending->frame.turn));
+}
+
+static void publish_child_result(SourceActor* actor, int ok) {
+    const OresNativeWakePublishStatus status = ores_native_vm_actor_publish_wake(
+        group.vm, ORES_NATIVE_VM_MAIN, actor->awaiting.wake,
+        ok ? ORES_NATIVE_WAKE_READY : ORES_NATIVE_WAKE_FAILED);
+    ensure(status == ORES_NATIVE_WAKE_PUBLISHED || status == ORES_NATIVE_WAKE_PRODUCER_RETIRED);
+}
+
+static void fail_child_task(SourceActor* actor) {
+    if (ores_native_vm_actor_transfer_wake(group.vm, ORES_NATIVE_VM_MAIN, actor->awaiting.wake))
+        publish_child_result(actor, 0);
+}
+
+static int arm_child_timer(SourceActor* actor, uint64_t delay_ns) {
+    SourceActorAwait* pending = &actor->awaiting;
+    OresNativeWakeTicket timer;
+    ensure(!pending->timer.slot_generation);
+    if (!ores_native_vm_actor_reserve_wake(group.vm, ORES_NATIVE_VM_MAIN,
+            actor->ref, actor->ref, 2, pending->frame.turn.generation,
+            SOURCE_ACTOR_BOOTSTRAP_CODE_GENERATION, pending->next_step, &timer))
+        return 0;
+    if (!ores_native_vm_actor_transfer_wake(group.vm, ORES_NATIVE_VM_MAIN, timer)) {
+        (void)ores_native_vm_actor_cancel_wake(group.vm, ORES_NATIVE_VM_MAIN, timer);
+        return 0;
+    }
+    if (!ores_native_vm_actor_arm_wake_timer(group.vm, ORES_NATIVE_VM_MAIN, timer, delay_ns)) {
+        (void)ores_native_vm_actor_abort_transferred_wake(group.vm, ORES_NATIVE_VM_MAIN, timer);
+        return 0;
+    }
+    /* Publication can race this assignment. The actor's physical TASK
+     * claim prevents a WAKE from entering until this turn has returned. */
+    pending->timer = timer;
+#ifdef ORESLANG_SOURCE_ACTOR_TESTING
+    atomic_fetch_add_explicit(&actor->test_timer_arms, 1, memory_order_release);
+#endif
+    return 1;
+}
 
 static void run_child_task(void* raw, size_t slot, uint64_t generation) {
     ensure(raw == &group && slot != SOURCE_GROUP_ROOT_SLOT);
     SourceActor* actor = lookup(slot);
     SourceActorAwait* pending = &actor->awaiting;
     if (!pending->data.execution_id || generation != pending->frame.turn.generation) return;
+    if (pending->next_step < actor->task_step_count) {
+        const OresSourceActorTaskStep step = actor->task_steps[pending->next_step++];
+        const int admitted = step.kind == ORES_SOURCE_ACTOR_TASK_SLEEP
+            ? arm_child_timer(actor, step.delay_ns)
+            : ores_native_vm_try_schedule_cooperation(group.vm, ORES_NATIVE_VM_MAIN,
+                actor->ref, generation) == ORES_NATIVE_TASK_ACCEPTED;
+        if (!admitted) fail_child_task(actor);
+        return;
+    }
     if (!ores_native_vm_actor_transfer_wake(group.vm, ORES_NATIVE_VM_MAIN, pending->wake))
         return; /* STOP cleanup owns the suspended frame and the reserved wake. */
 
@@ -754,12 +812,13 @@ static void run_child_task(void* raw, size_t slot, uint64_t generation) {
      * parent's return slot survives in its actor arena across TASK and WAKE. */
     int64_t value = 0;
     const int ok = actor->task_body(&value);
-    if (ok) ensure(ores_logical_frames_v1_write(
-        actor->logical_frames, pending->frame, 0, &value, sizeof(value)));
-    const OresNativeWakePublishStatus status = ores_native_vm_actor_publish_wake(
-        group.vm, ORES_NATIVE_VM_MAIN, pending->wake,
-        ok ? ORES_NATIVE_WAKE_READY : ORES_NATIVE_WAKE_FAILED);
-    ensure(status == ORES_NATIVE_WAKE_PUBLISHED || status == ORES_NATIVE_WAKE_PRODUCER_RETIRED);
+    if (ok) {
+        claim_child_frame(actor, pending);
+        ensure(ores_logical_frames_v1_write(
+            actor->logical_frames, pending->frame, 0, &value, sizeof(value)));
+        ensure(ores_logical_frames_v1_park(actor->logical_frames, pending->frame.turn));
+    }
+    publish_child_result(actor, ok);
 }
 
 static void cancel_child_task(void* raw, size_t slot, uint64_t generation) {
@@ -775,8 +834,19 @@ static void resume_child_wait(void* raw, size_t slot,
     const SourceActorAwait pending = actor->awaiting;
     if (!pending.data.execution_id
         || atomic_load_explicit(&actor->stop_requested, memory_order_acquire)) return;
+    if (pending.timer.slot_generation && wake.slot == pending.timer.slot
+            && wake.slot_generation == pending.timer.slot_generation) {
+        ensure(ores_native_vm_actor_is_current_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.timer));
+        actor->awaiting.timer = (OresNativeWakeTicket){0};
+        if (outcome != ORES_NATIVE_WAKE_READY ||
+                ores_native_vm_try_schedule_task(group.vm, ORES_NATIVE_VM_MAIN,
+                    actor->ref, pending.frame.turn.generation) != ORES_NATIVE_TASK_ACCEPTED)
+            fail_child_task(actor);
+        return;
+    }
     ensure(wake.slot == pending.wake.slot && wake.slot_generation == pending.wake.slot_generation);
     ensure(ores_native_vm_actor_is_current_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.wake));
+    claim_child_frame(actor, &pending);
     int64_t value = 0;
     if (outcome == ORES_NATIVE_WAKE_READY) {
         if (!ores_native_vm_actor_is_current_ready_wake(
@@ -801,6 +871,9 @@ static int cleanup_child_wait(void* raw, size_t slot, OresNativeRetainedDataTick
         || pending.data.slot_generation != ticket.slot_generation
         || pending.data.slot != ticket.slot) return 0;
     (void)ores_native_vm_actor_cancel_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.wake);
+    if (pending.timer.slot_generation)
+        (void)ores_native_vm_actor_abort_transferred_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.timer);
+    claim_child_frame(actor, &pending);
     if (!ores_logical_frames_v1_cancel(actor->logical_frames, pending.frame.turn)) return 0;
     actor->awaiting = (SourceActorAwait){0};
     return 1;
@@ -929,6 +1002,8 @@ static void open_group_locked(void) {
     tasks.on_task_cancel[ORES_NATIVE_VM_MAIN] = cancel_child_task;
     group.vm = ores_native_vm_open_with_wakes_and_tasks(&cfg, &wakes, &tasks);
     ensure(group.vm != NULL);
+    /* A retained receive has at most one armed child timer. */
+    ensure(ores_native_vm_configure_timers(group.vm, ORES_NATIVE_VM_MAIN, SOURCE_GROUP_ROOT_SLOT));
     ensure(ores_native_vm_configure_retained_cleanup(
         group.vm, ORES_NATIVE_VM_MAIN, cleanup_child_wait));
     /* Match the Java VM CONTROL bootstrap barrier: one native master loop is
@@ -959,7 +1034,7 @@ static SourceActor* spawn_actor(
         OresSourceActorInit constructor,
         OresSourceActorMessage on_message,
         OresSourceActorTaskBody task_body, OresSourceActorTaskResume task_resume,
-        uint64_t fields) {
+        uint64_t fields, const OresSourceActorTaskStep* steps, size_t step_count) {
     ensure(constructor != NULL && fields >= 1 && fields <= 4096);
     group_lock();
     if (!group.vm) open_group_locked();
@@ -990,6 +1065,11 @@ static SourceActor* spawn_actor(
     instance->on_message = on_message;
     instance->task_body = task_body;
     instance->task_resume = task_resume;
+    instance->task_steps = steps;
+    instance->task_step_count = step_count;
+#ifdef ORESLANG_SOURCE_ACTOR_TESTING
+    atomic_init(&instance->test_timer_arms, 0);
+#endif
 
     /*
      * SourceActor is dynamically allocated. Initialize every C11 atomic
@@ -1052,7 +1132,7 @@ static SourceActor* spawn_actor(
 
 void* oreslang_source_actor_spawn(OresSourceActorInit constructor,
         OresSourceActorMessage on_message, uint64_t fields) {
-    return spawn_actor(constructor, on_message, NULL, NULL, fields);
+    return spawn_actor(constructor, on_message, NULL, NULL, fields, NULL, 0);
 }
 
 /* Checked identity is a minted value, not an encoded host pointer. The
@@ -1069,14 +1149,34 @@ static OresSourceActorId checked_actor_id(SourceActor* actor) {
 
 OresSourceActorId oreslang_source_actor_spawn_id(OresSourceActorInit constructor,
         OresSourceActorMessage on_message, uint64_t fields) {
-    return checked_actor_id(spawn_actor(constructor, on_message, NULL, NULL, fields));
+    return checked_actor_id(spawn_actor(constructor, on_message, NULL, NULL, fields, NULL, 0));
 }
 
 OresSourceActorId oreslang_source_actor_spawn_task_id(OresSourceActorInit constructor,
         OresSourceActorTaskBody body, OresSourceActorTaskResume resume, uint64_t fields) {
     ensure(body && resume);
-    return checked_actor_id(spawn_actor(constructor, NULL, body, resume, fields));
+    return checked_actor_id(spawn_actor(constructor, NULL, body, resume, fields, NULL, 0));
 }
+OresSourceActorId oreslang_source_actor_spawn_planned_task_id(OresSourceActorInit constructor,
+        OresSourceActorTaskBody body, OresSourceActorTaskResume resume, uint64_t fields,
+        const OresSourceActorTaskStep* steps, uint64_t step_count) {
+    ensure(body && resume && steps && step_count && step_count <= ORES_SOURCE_ACTOR_TASK_MAX_STEPS);
+    for (size_t i = 0; i < step_count; ++i)
+        ensure(steps[i].kind == ORES_SOURCE_ACTOR_TASK_SLEEP ||
+            (steps[i].kind == ORES_SOURCE_ACTOR_TASK_COOPERATE && !steps[i].delay_ns));
+    return checked_actor_id(spawn_actor(constructor, NULL, body, resume, fields, steps, (size_t)step_count));
+}
+
+#ifdef ORESLANG_SOURCE_ACTOR_TESTING
+uint64_t oreslang_source_actor_test_timer_arms(OresSourceActorId identity) {
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    const uint64_t arms = actor
+        ? atomic_load_explicit(&actor->test_timer_arms, memory_order_acquire) : 0;
+    group_unlock();
+    return arms;
+}
+#endif
 
 int oreslang_source_actor_try_send_id(
         OresSourceActorId identity, int64_t payload) {

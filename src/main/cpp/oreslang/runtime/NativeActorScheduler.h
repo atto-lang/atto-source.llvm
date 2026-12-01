@@ -227,6 +227,8 @@ typedef struct {
 } OresNativeRetainedDataTicket;
 int ores_native_actor_scheduler_retain_current_data(
     OresNativeActorScheduler* scheduler, OresNativeRetainedDataTicket* out);
+int ores_native_actor_scheduler_is_current_retained_data(
+    OresNativeActorScheduler* scheduler, OresNativeRetainedDataTicket ticket);
 int ores_native_actor_scheduler_complete_retained_data(
     OresNativeActorScheduler* scheduler, OresNativeRetainedDataTicket ticket);
 int ores_native_actor_scheduler_abandon_retained_data(

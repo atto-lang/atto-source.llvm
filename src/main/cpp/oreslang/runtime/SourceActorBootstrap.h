@@ -18,6 +18,15 @@ typedef int64_t (*OresSourceActorMessage)(
  * A producer reports checked arithmetic failure with 0 and no result. */
 typedef int (*OresSourceActorTaskBody)(int64_t* result);
 typedef int64_t (*OresSourceActorTaskResume)(int64_t result);
+enum {
+    ORES_SOURCE_ACTOR_TASK_SLEEP = 1,
+    ORES_SOURCE_ACTOR_TASK_COOPERATE = 2,
+    ORES_SOURCE_ACTOR_TASK_MAX_STEPS = 32
+};
+typedef struct {
+    uint64_t kind;
+    uint64_t delay_ns;
+} OresSourceActorTaskStep;
 typedef int64_t (*OresSourceActorContinuation)(void* actor);
 typedef uint64_t OresSourceActorId;
 typedef int64_t (*OresSourceActorIdContinuation)(OresSourceActorId actor);
@@ -76,6 +85,7 @@ uint64_t oreslang_source_actor_test_terminal_notices(void);
 uint64_t oreslang_source_actor_test_panic_notices(void);
 uint64_t oreslang_source_actor_test_stopped_notices(void);
 uint64_t oreslang_source_actor_test_last_panic_code(void);
+uint64_t oreslang_source_actor_test_timer_arms(OresSourceActorId actor);
 #endif
 
 void* oreslang_source_actor_spawn(OresSourceActorInit initializer,
@@ -104,6 +114,11 @@ OresSourceActorId oreslang_source_actor_spawn_task_id(
     OresSourceActorInit initializer,
     OresSourceActorTaskBody body, OresSourceActorTaskResume resume,
     uint64_t fields);
+/* Compiler-owned immutable plan lives with the code image. */
+OresSourceActorId oreslang_source_actor_spawn_planned_task_id(
+    OresSourceActorInit initializer, OresSourceActorTaskBody body,
+    OresSourceActorTaskResume resume, uint64_t fields,
+    const OresSourceActorTaskStep* steps, uint64_t step_count);
 int oreslang_source_actor_ready_status_id(OresSourceActorId actor);
 /* Returns 1 on admitted message, 0 for invalid/revoked/closed/full.
  * The compiler can use the fail-stop variant until Result lowering exists. */

@@ -175,6 +175,9 @@ OresNativeSendStatus ores_native_vm_try_send(
 OresNativeTaskAdmissionStatus ores_native_vm_try_schedule_task(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeActorRef actor, uint64_t task_handle);
+OresNativeTaskAdmissionStatus ores_native_vm_try_schedule_cooperation(
+    OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeActorRef actor, uint64_t task_handle);
 /* Reject supervisor stop until all its registered direct children have
  * drained AND their terminal notices have been admitted to priority CONTROL.
  * VM-wide retirement still drains previously accepted actor work, but it
@@ -199,6 +202,8 @@ int ores_native_vm_configure_retained_cleanup(OresNativeVM*, enum OresNativeVMDo
     OresNativeActorRetainedCleanupFn);
 int ores_native_vm_retain_current_data(OresNativeVM*, enum OresNativeVMDomain,
     OresNativeRetainedDataTicket*);
+int ores_native_vm_is_current_retained_data(OresNativeVM*, enum OresNativeVMDomain,
+    OresNativeRetainedDataTicket);
 int ores_native_vm_complete_retained_data(OresNativeVM*, enum OresNativeVMDomain,
     OresNativeRetainedDataTicket);
 /* Trusted runtime continuation-wake escrow. Source guest code cannot mint
@@ -230,6 +235,10 @@ int ores_native_vm_actor_is_current_wake(
     OresNativeWakeTicket ticket);
 int ores_native_vm_actor_is_current_ready_wake(
     OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket);
+int ores_native_vm_configure_timers(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t capacity);
+int ores_native_vm_actor_arm_wake_timer(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeWakeTicket ticket, uint64_t delay_ns);
 /* Channel slots are bound to one VM scheduling domain at bootstrap. */
 int ores_native_vm_configure_channels(OresNativeVM* vm, enum OresNativeVMDomain domain,
     uint32_t channels, uint32_t capacity_per_channel);

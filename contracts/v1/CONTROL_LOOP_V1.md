@@ -117,6 +117,13 @@ the worker ceiling, started workers and successful steals in mode 3.
 Native VM hosts can set the policy of each cold domain independently.
 Peer selection reads only the ready queues of that domain.
 
+The compiled scalar actor receiver supports a capture-free child task with
+typed literal timer waits and `rt cooperate` before the result. The retained
+receive keeps its actor-owned logical frame while the worker is released.
+A later TASK, WAKE or cleanup turn authenticates that exact receive before
+claiming the parked frame. STOP cancels the child's outstanding timer and
+scrubs the frame before physical retirement.
+
 | Backend | Scheduler | TIMERS | WAKE (I/O) | PARK |
 |---|---|---|---|---|
 | llvm | NativeActorScheduler (C11, multi-carrier) | in-scheduler wheel (#1149/#1167) | in-scheduler epoll/kqueue watches (this PR) | keeper in poller, timeout = next deadline (this PR) |

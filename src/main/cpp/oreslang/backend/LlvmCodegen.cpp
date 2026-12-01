@@ -8,6 +8,7 @@
 #include "oreslang/frontend/NativeScalarSpecialization.hpp"
 #include "oreslang/runtime/TargetAbi.hpp"
 #include "oreslang/runtime/SourceContinuation.h"
+#include "oreslang/runtime/SourceActorBootstrap.h"
 #include "oreslang/runtime/SourceCooperationQuantum.h"
 #include "oreslang/runtime/OresIsolateAbi.h"
 #include "oreslang/runtime/SourceIdentityV1.hpp"
@@ -1550,7 +1551,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     // tokens, including in scalar-only modules without declared actors.
     for (const auto& fn : source.functions)
         if (fn.name.compare(0, sizeof("oreslang_source_actor_frame_") - 1,
-                            "oreslang_source_actor_frame_") == 0)
+                            "oreslang_source_actor_frame_") == 0 ||
+                fn.name == "oreslang_source_actor_spawn_planned_task_id")
             throw std::runtime_error("reserved native actor frame ABI symbol collision");
 
     for (const auto& actor : source.actors) {
@@ -1562,6 +1564,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             if (method.actor_task_await_name.empty() || method.source_tasks.size() != 1 ||
                     !method.source_tasks.front().awaited || !method.source_tasks.front().result ||
                     method.source_tasks.front().name != method.actor_task_await_name ||
+                    method.source_tasks.front().steps.size() > ORES_SOURCE_ACTOR_TASK_MAX_STEPS ||
                     !method.locals.empty() || !method.actor_field_writes.empty())
                 throw std::runtime_error("invalid typed native actor task plan");
         }
@@ -2025,11 +2028,12 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     llvm::FunctionCallee fieldInit, fieldInitMutable, fieldRead, fieldWrite;
     // All compiler-generated source actor references are non-address
     // 64-bit incarnation IDs, including root CONTROL await callbacks.
-    llvm::FunctionCallee sourceSpawn, sourceSpawnTask, sourceSend, sourceStop, sourceRequestStop,
+    llvm::FunctionCallee sourceSpawn, sourceSpawnTask, sourceSpawnPlannedTask, sourceSend, sourceStop, sourceRequestStop,
         sourceAwaitReady, sourceAwaitDone;
     llvm::FunctionCallee actorScopedNew, actorScopedDrop;
     llvm::FunctionCallee actorFramePush, actorFrameStore, actorFrameLoad, actorFramePop;
     std::unordered_map<std::string, llvm::Function*> actorInits, actorHandlers, actorTaskResumes;
+    std::unordered_map<std::string, llvm::GlobalVariable*> actorTaskPlans;
     if (!source.actors.empty() && wasm32_target && tenant_vm_guest) {
         // References are i64 here, and name actors only within the caller's own VM. Each import is
         // checked against exactly this signature when the guest is admitted.
@@ -2093,6 +2097,27 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             } else {
                 sourceSpawnTask = module.getOrInsertFunction("oreslang_source_actor_spawn_task_id",
                     llvm::FunctionType::get(i64, {native_ptr, native_ptr, native_ptr, i64}, false));
+                const auto& steps = actor.on_message.source_tasks.front().steps;
+                if (!steps.empty()) {
+                    sourceSpawnPlannedTask = module.getOrInsertFunction(
+                        "oreslang_source_actor_spawn_planned_task_id",
+                        llvm::FunctionType::get(i64,
+                            {native_ptr, native_ptr, native_ptr, i64, native_ptr, i64}, false));
+                    auto* entry = llvm::StructType::get(context, {i64, i64});
+                    std::vector<llvm::Constant*> entries;
+                    for (const auto& step : steps) {
+                        const auto kind = step.kind == SourceTaskI64Binding::Step::Kind::Sleep
+                            ? ORES_SOURCE_ACTOR_TASK_SLEEP : ORES_SOURCE_ACTOR_TASK_COOPERATE;
+                        entries.push_back(llvm::ConstantStruct::get(entry, {
+                            llvm::ConstantInt::get(i64, kind),
+                            llvm::ConstantInt::get(i64, step.delay_ns)}));
+                    }
+                    auto* plan_type = llvm::ArrayType::get(entry, entries.size());
+                    auto* plan = new llvm::GlobalVariable(module, plan_type, true,
+                        llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(plan_type, entries),
+                        prefix + "task_steps");
+                    actorTaskPlans.emplace(actor.name, plan);
+                }
                 actorHandlers.emplace(actor.name, llvm::Function::Create(
                     llvm::FunctionType::get(i32, {native_ptr}, false),
                     llvm::Function::ExternalLinkage, prefix + "task_body", module));
@@ -2350,12 +2375,20 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             auto* fields = llvm::ConstantInt::get(i64,
                 actor->fields.size() + actor->on_message.locals.size());
             const auto continuation = actorTaskResumes.find(spawn.actor_type);
-            auto* ref = continuation == actorTaskResumes.end()
-                ? builder.CreateCall(sourceSpawn, {ctor, handler, fields},
-                    spawn.name + ".actor.checked.id")
-                : builder.CreateCall(sourceSpawnTask,
-                    {ctor, handler, builder.CreatePointerCast(continuation->second, native_ptr), fields},
-                    spawn.name + ".actor.checked.id");
+            llvm::Value* ref;
+            const auto name = spawn.name + ".actor.checked.id";
+            if (continuation == actorTaskResumes.end()) {
+                ref = builder.CreateCall(sourceSpawn, {ctor, handler, fields}, name);
+            } else {
+                auto* resume = builder.CreatePointerCast(continuation->second, native_ptr);
+                const auto plan = actorTaskPlans.find(spawn.actor_type);
+                if (plan == actorTaskPlans.end())
+                    ref = builder.CreateCall(sourceSpawnTask, {ctor, handler, resume, fields}, name);
+                else
+                    ref = builder.CreateCall(sourceSpawnPlannedTask, {ctor, handler, resume, fields,
+                        builder.CreatePointerCast(plan->second, native_ptr),
+                        llvm::ConstantInt::get(i64, actor->on_message.source_tasks.front().steps.size())}, name);
+            }
             actorRefs.emplace(spawn.name, ref);
         };
         for (const auto& spawn : fn.actor_spawns)
