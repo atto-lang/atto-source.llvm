@@ -28,7 +28,7 @@ jobs:
           rustc --version
           cmake -G Ninja -S . -B "$RUNNER_TEMP/perf-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
           cmake --build "$RUNNER_TEMP/perf-build" --target oreslang-llvmc oreslang-no-gc-ir-audit-build --parallel 2
-      - name: Execute 41 scalar policy cases at both native optimization levels
+      - name: Execute 53 scalar policy cases at both native optimization levels
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           ORESLANG_LLVMC: ${{ runner.temp }}/perf-build/oreslang-llvmc
