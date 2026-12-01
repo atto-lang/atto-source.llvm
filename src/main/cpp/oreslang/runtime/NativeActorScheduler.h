@@ -7,6 +7,8 @@ typedef struct OresNativePhysicalTurnGate OresNativePhysicalTurnGate;
 extern "C" {
 #endif
 typedef struct OresNativeActorScheduler OresNativeActorScheduler;
+struct OresTimerWheel;
+struct OresTimerWheelStorage;
 /* uint32_t intrusive queue indices support bounded million-slot schedulers. */
 enum { ORES_NATIVE_SCHEDULER_MAX_ACTORS = 1 << 20 };
 typedef struct {
@@ -382,6 +384,14 @@ int ores_native_actor_scheduler_is_current_ready_wake(
  * retire releases timer-owned wake loans immediately (no guest callback). */
 int ores_native_actor_scheduler_configure_timers(
     OresNativeActorScheduler* scheduler, uint32_t capacity);
+/* Trusted bootstrap alternative: borrows both the wheel object and its arrays.
+ * The caller must exclusively retain all storage until successful scheduler
+ * destruction. No direct wheel access while configured. Fresh or destroyed
+ * wheel only; no handles survive reuse. Does not claim pthread internals are
+ * allocation-free. Failed configuration does not transfer ownership. */
+int ores_native_actor_scheduler_configure_timers_with_storage(
+    OresNativeActorScheduler* scheduler, struct OresTimerWheel* wheel,
+    const struct OresTimerWheelStorage* storage);
 int ores_native_actor_scheduler_arm_wake_timer(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, uint64_t delay_ns);
 int ores_native_actor_scheduler_cancel_wake_timer(
