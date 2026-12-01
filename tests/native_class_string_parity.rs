@@ -1147,7 +1147,7 @@ fn main() {
         ),
         (
             "wrong-console-type",
-            "pub fnc main():int{val Option<int> value=Some(42);stdio.print(value);return 0;}".to_owned(),
+            "fnc choose(bool first):Option<int>{if first;then return Some(42);fi return None;}pub fnc main():int{stdio.print(choose(true));return 0;}".to_owned(),
             foo.to_owned(),
         ),
         (
