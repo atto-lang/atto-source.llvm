@@ -6,6 +6,7 @@ on:
       - 'tests/perf_policy_native_guest.mjs'
       - 'tests/formal/perf-sampling-equivalence.smt2'
       - 'tests/formal/guarded-positive-divisor.smt2'
+      - 'tests/formal/sampling-power-of-two-i64.smt2'
       - 'tests/guarded_remainder_admission.sh'
       - '.github/workflows/perf-policy-native-guest.yml'
       - 'scripts/compile-aot.sh'
@@ -48,6 +49,11 @@ jobs:
           printf 'unsat\nunsat\nunsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/divisor.expected"
           timeout 30s z3 -smt2 "$proof" | tee "$RUNNER_TEMP/divisor.actual"
           diff -u "$RUNNER_TEMP/divisor.expected" "$RUNNER_TEMP/divisor.actual"
+          proof=tests/formal/sampling-power-of-two-i64.smt2
+          test "$(git hash-object "$proof")" = '9f91f609327995e8f6d189880eaaea2d607a3731'
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/power-of-two.expected"
+          timeout 30s z3 -smt2 "$proof" | tee "$RUNNER_TEMP/power-of-two.actual"
+          diff -u "$RUNNER_TEMP/power-of-two.expected" "$RUNNER_TEMP/power-of-two.actual"
       - name: Guarded remainder strict admission controls
         run: bash tests/guarded_remainder_admission.sh "$RUNNER_TEMP/perf-build/oreslang-llvmc"
       - name: Execute 53 scalar policy cases at both native optimization levels
