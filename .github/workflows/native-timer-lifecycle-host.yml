@@ -14,7 +14,7 @@ on:
       - 'tests/native_actor_scheduler_timer_test.c'
       - '.github/workflows/native-timer-lifecycle-host.yml'
   push:
-    branches: ['feat/scheduler-borrowed-timers-20261130']
+    branches: ['integration/timer-storage-periodic-20261202']
 permissions:
   contents: read
 jobs:
@@ -55,9 +55,9 @@ jobs:
           test "$(git hash-object tests/native_timer_wheel_storage_test.c)" = f690f7a202ee9f45409a2ef1be2a1862e84cbf12
           "$cc" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -pedantic -fno-builtin -Isrc/main/cpp tests/native_timer_wheel_storage_test.c src/main/cpp/oreslang/runtime/NativeTimerWheel.c -Wl,--wrap=calloc -Wl,--wrap=free -o "$RUNNER_TEMP/storage"
           "$RUNNER_TEMP/storage"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.c)" = c776990dac5a1dd6f6607409eeb4f0685661fe02
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.h)" = c15bfc2f45af26abf35b524b753bd120e9417a3d
-          test "$(git hash-object tests/native_actor_scheduler_timer_test.c)" = 5894977f79ff0422d3bd9055f33d03bf957ef3e3
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.c)" = ff0285fe52282634d592523ebfb6345cf8f75c12
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.h)" = 6250dfb0998d968edfce8acc9a34c5921b90c4a5
+          test "$(git hash-object tests/native_actor_scheduler_timer_test.c)" = 51d3d9d0c5b06289faf1133807838c61d5095d34
           "$cc" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -pedantic -pthread -Isrc/main/cpp tests/native_actor_scheduler_timer_test.c src/main/cpp/oreslang/runtime/NativeActorScheduler.c -o "$RUNNER_TEMP/scheduler"
           timeout 90 "$RUNNER_TEMP/scheduler" | tee "$RUNNER_TEMP/scheduler.log"
           test "$(grep -xc 'NATIVE_SCHEDULER_TIMER_STORAGE_PASS mode=owned' "$RUNNER_TEMP/scheduler.log")" = 1
