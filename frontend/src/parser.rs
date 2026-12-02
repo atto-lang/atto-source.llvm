@@ -1785,6 +1785,20 @@ impl Parser {
                 self.terminator()?;
                 Ok(Stmt::Throw(error, pos))
             }
+            // Contextual explicit assignment to an existing local. Reuse the
+            // existing Stmt::Assign checker/lowering, including mutability,
+            // type and scope checks; do not admit new lvalue forms here.
+            Some("set") if matches!(self.peek_at(1), Tok::Ident(_))
+                && *self.peek_at(2) == Tok::Assign =>
+            {
+                self.advance();
+                let stmt = self.parse_simple_assign()?;
+                if *self.peek() == Tok::Assign {
+                    return Err(unsupported(self.pos(), "chained assignment"));
+                }
+                self.terminator()?;
+                Ok(stmt)
+            }
             Some("guard") => self.parse_guard(),
             Some("if") => self.parse_if(),
             Some("while") => {
@@ -2177,6 +2191,29 @@ impl Parser {
 
     /// A value-producing return-position match reuses the existing checked
     /// exhaustive Match lowering rather than creating a second evaluator.
+    // Restricted lexical result proof for return-position lowering.
+    // Reject unsupported CFG shapes rather than allowing a missing arm result
+    // to become ordinary callable fallthrough. Ordinary procedural match
+    // is unaffected. Typed checking still validates the result itself.
+    fn return_match_arm_has_result(body: &[Stmt]) -> bool {
+        let Some((last, prefix)) = body.split_last() else { return false; };
+        // A preceding loop transfer or nested return must not bypass the
+        // terminal result. Keep this first slice intentionally fail-closed.
+        if !prefix.iter().all(|stmt| matches!(stmt,
+            Stmt::Bind { .. } | Stmt::Assign { .. } | Stmt::FieldAssign { .. } | Stmt::Expr(_))) {
+            return false;
+        }
+        match last {
+            Stmt::Return(Some(_), _) => true,
+            Stmt::Block(inner) => Self::return_match_arm_has_result(inner),
+            Stmt::If { arms, otherwise: Some(other), .. } =>
+                !arms.is_empty()
+                    && arms.iter().all(|(_, branch)| Self::return_match_arm_has_result(branch))
+                    && Self::return_match_arm_has_result(other),
+            _ => false,
+        }
+    }
+
     fn parse_return_match(&mut self, pos: Pos) -> R<Stmt> {
         self.expect_word("match")?;
         let subject = self.parse_expr()?;
@@ -2205,7 +2242,12 @@ impl Parser {
             self.expect(Tok::Arrow, "'->' in a return match arm")?;
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
-                self.parse_block()?
+                let body = self.parse_block()?;
+                if !Self::return_match_arm_has_result(&body) {
+                    return Err(Diagnostic::new(apos, "E_RETURN",
+                        "braced return match arm must produce a value on every normal path"));
+                }
+                body
             } else {
                 let value = self.parse_expr()?;
                 vec![Stmt::Return(Some(value), apos)]

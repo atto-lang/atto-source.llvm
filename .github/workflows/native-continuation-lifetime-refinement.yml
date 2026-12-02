@@ -1,0 +1,55 @@
+name: Native continuation lifetime and refinement host gate
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.*'
+      - 'tests/native_continuation_*test.cpp'
+      - 'verification/formal/continuation_lifetime_v1.cpp'
+      - 'verification/formal/continuation_release_rank_v2.smt2'
+      - '.github/workflows/native-continuation-lifetime-refinement.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [gcc, clang]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute host lifetime model and runtime replay
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CONFIG: ${{ matrix.config }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD 'HEAD^{tree}'
+          case "$CONFIG" in
+            gcc) cc=gcc; cxx=g++; flags=(-O2);;
+            clang) cc=clang; cxx=clang++; flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all);;
+            *) exit 2;;
+          esac
+          "$cc" -std=c11 "${flags[@]}" -I src/main/cpp -pthread -c src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c -o "$RUNNER_TEMP/heap.o"
+          "$cxx" -std=c++20 "${flags[@]}" -Wall -Wextra -Wpedantic -Werror -I src/main/cpp -pthread tests/native_continuation_heap_retirement_test.cpp "$RUNNER_TEMP/heap.o" -o "$RUNNER_TEMP/heap"
+          timeout 90 "$RUNNER_TEMP/heap"
+          for test in transition_replay races; do
+            "$cxx" -std=c++20 "${flags[@]}" -Wall -Wextra -Wpedantic -Werror -I src/main/cpp -pthread "tests/native_continuation_${test}_test.cpp" -o "$RUNNER_TEMP/$test"
+            timeout 120 "$RUNNER_TEMP/$test"
+          done
+          "$cxx" -std=c++20 "${flags[@]}" -Wall -Wextra -Wpedantic -Werror verification/formal/continuation_lifetime_v1.cpp -o "$RUNNER_TEMP/lifetime"
+          timeout 90 "$RUNNER_TEMP/lifetime" both
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          timeout 30 z3 verification/formal/continuation_release_rank_v2.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          echo CONTINUATION_RELEASE_RANK_MODEL_PASS
+          git diff --exit-code HEAD
