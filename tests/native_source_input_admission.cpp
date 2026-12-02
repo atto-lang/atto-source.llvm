@@ -71,6 +71,39 @@ void check_two_byte_language() {
     }
 }
 
+// Independent encoder plus code-point policy: exhaust the Unicode code-point
+// domain and verify the byte offset after both ASCII and multibyte prefixes.
+std::string encode_code_point(unsigned cp) {
+    std::string result;
+    if (cp < 0x80) result.push_back(static_cast<char>(cp));
+    else {
+        const unsigned width = cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+        const unsigned lead = width == 2 ? 0xc0 : width == 3 ? 0xe0 : 0xf0;
+        result.push_back(static_cast<char>(lead | (cp >> (6 * (width - 1)))));
+        for (unsigned i = width - 1; i > 0; --i)
+            result.push_back(static_cast<char>(0x80 | ((cp >> (6 * (i - 1))) & 0x3f)));
+    }
+    return result;
+}
+
+void check_unicode_code_point_domain() {
+    const std::string prefix = "x" + encode_code_point(0x1f600);
+    for (unsigned cp = 0; cp <= 0x10ffff; ++cp) {
+        const auto encoded = encode_code_point(cp);
+        std::string expected;
+        if (cp == 0) expected = "native source contains NUL byte at byte offset 5";
+        else if (cp == 27 || cp == 127)
+            expected = "native source contains terminal control byte at byte offset 5";
+        else if (cp >= 0xd800 && cp <= 0xdfff)
+            expected = "native source is not valid UTF-8 at byte offset 6";
+        else if (cp == 0x061c || cp == 0x200e || cp == 0x200f ||
+                 (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069))
+            expected = "source contains bidirectional Unicode control at byte offset 5";
+        check(observed_source_error(prefix + encoded) == expected,
+              "Unicode code-point admission or byte offset mismatch");
+    }
+}
+
 int main() {
     try {
         const fs::path dir = fs::temp_directory_path() /
@@ -190,7 +223,12 @@ int main() {
                           "native source is not valid UTF-8 at byte offset 0");
         rejects_source_at(std::string("\xf4\x90\x80\x80", 4),
                           "native source is not valid UTF-8 at byte offset 1");
+        rejects_source_at(std::string("/* \x1b */", 7),
+                          "native source contains terminal control byte at byte offset 3");
+        rejects_source_at(std::string("// \x7f\n", 5),
+                          "native source contains terminal control byte at byte offset 3");
         check_two_byte_language();
+        check_unicode_code_point_domain();
         rejects([&] { require_valid_source_utf8(std::string("\xC0\xAF", 2)); },
                 "overlong UTF-8 admitted");
         rejects([&] { require_valid_source_utf8(std::string("ab\0cd", 5)); },
