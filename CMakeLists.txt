@@ -47,12 +47,27 @@ function(atto_add_static_source_log_ir_abi_test target test_name)
     TIMEOUT 20)
 endfunction()
 
+# Host-only coverage metadata and receipt checks; no guest insertion claim.
+function(atto_add_coverage_host_v1_tests)
+  foreach(name IN ITEMS probe_plan retained_probe actor_aggregate cohort)
+    set(target "atto_coverage_${name}_v1_host_test")
+    add_executable(${target} "tests/coverage_${name}_v1_test.cpp")
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/backend")
+    target_compile_features(${target} PRIVATE cxx_std_17)
+    target_compile_options(${target} PRIVATE
+      $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wconversion -Wpedantic -Werror>)
+    add_test(NAME coverage_${name}_v1_host_only COMMAND ${target})
+    set_tests_properties(coverage_${name}_v1_host_only PROPERTIES TIMEOUT 20)
+  endforeach()
+endfunction()
+
 # Source identity cold-path admission can be tested without an LLVM SDK.
 # This is HOST-ONLY, not compiler-inserted Atto guest instrumentation.
 option(ATTO_SOURCE_IDS_HOST_ONLY
   "Build only the standalone native source-ID descriptor verification" OFF)
 if(ATTO_SOURCE_IDS_HOST_ONLY)
   include(CTest)
+  atto_add_coverage_host_v1_tests()
 
   # Source-free registry metadata contract. This validates classification and
   # canonical identity only; it does not prove guest/LLVM lowering.
@@ -690,6 +705,9 @@ if(ATTO_TEST_INTERFACE_CONSUMER)
 endif()
 
 include(CTest)
+if(BUILD_TESTING)
+    atto_add_coverage_host_v1_tests()
+endif()
 
 # core/range and core/cell are embedded from stdlib/LIBRARIES.txt
 # (cmake/AttoLibraryEmbed.cmake); no separate snapshot check is needed.
