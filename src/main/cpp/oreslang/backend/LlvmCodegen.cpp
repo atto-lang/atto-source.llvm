@@ -1,4 +1,5 @@
 #include "oreslang/types/NativeNumericErrorAbi.hpp"
+#include "oreslang/types/ActorSendOrder.hpp"
 #include "oreslang/backend/LlvmCodegen.hpp"
 #include "oreslang/backend/IndexVerifiedLlvmCfgV1.hpp"
 #include "oreslang/backend/ContinuationCheckpointGraphV1.hpp"
@@ -1644,6 +1645,20 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             throw std::runtime_error("parallel actor LLVM lowering requires compiler-proven per-turn actor state isolation");
         }
     }
+    // The scalar bootstrap emitter lowers ordinary statements and actor
+    // actions in distinct phases. Even if a future frontend or staged AST
+    // admits mixed operations, this backend must not silently reorder them.
+    for (const auto& fn : source.functions) {
+        validate_actor_send_order(fn);
+        const bool actor_bootstrap = !fn.actor_spawns.empty() ||
+            !fn.actor_actions.empty() || !fn.actor_sends.empty() ||
+            !fn.actor_stops.empty() || !fn.ready_await_actor.empty() ||
+            !fn.done_await_actor.empty();
+        if (actor_bootstrap && (!fn.statements.empty() || !fn.early_returns.empty()))
+            throw std::runtime_error(
+                "native actor bootstrap mixed statement/action ordering requires checked lowering");
+    }
+
     if (wasm32_target && cortex_m_target) throw std::runtime_error("conflicting LLVM target selectors");
     if (source.functions.size() == 1 && source.functions.front().scalar_while) {
         if (wasm32_target || hosted_linux_triple || !source.classes.empty() || !source.actors.empty())

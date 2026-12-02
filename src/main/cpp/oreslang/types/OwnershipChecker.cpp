@@ -1,4 +1,5 @@
 #include "oreslang/types/OwnershipChecker.hpp"
+#include "oreslang/types/ActorSendOrder.hpp"
 #include "oreslang/types/PointerIntOwnership.hpp"
 #include "oreslang/types/NativeClassLayout.hpp"
 #include "oreslang/frontend/CallableSelector.hpp"
@@ -1278,7 +1279,46 @@ void validate_i64_ownership(Program& program) {
                 throw std::runtime_error("ownership violation: unsupported conditional arm effect");
             }
         };
-        for (const auto& stmt : function.statements) {
+        // Recover the lexical effect ordering from the earlier #501
+        // ownership fix, using current main's actor-action inventory. This
+        // covers top-level statements and admitted actor sends; it does not
+        // establish general CFG, local-initializer or channel ABI lowering.
+        validate_actor_send_order(function);
+        struct LexicalEffect {
+            std::size_t offset;
+            const Statement* statement;
+            const ActorSend* send;
+        };
+        std::vector<LexicalEffect> lexical_effects;
+        lexical_effects.reserve(function.statements.size() + function.actor_actions.size());
+        for (const auto& statement : function.statements)
+            lexical_effects.push_back({statement.offset, &statement, nullptr});
+        for (const auto& action : function.actor_actions) {
+            if (action.kind == ActorAction::Kind::Send) {
+                const auto& send = function.actor_sends.at(action.index);
+                lexical_effects.push_back({send.offset, nullptr, &send});
+            }
+        }
+        // No-send functions retain their existing statement traversal,
+        // including any compiler-synthesized statements with equal offsets.
+        if (!function.actor_sends.empty()) {
+            std::stable_sort(lexical_effects.begin(), lexical_effects.end(),
+                [](const LexicalEffect& left, const LexicalEffect& right) {
+                    return left.offset < right.offset;
+                });
+        }
+        for (std::size_t i = 1; i < lexical_effects.size(); ++i) {
+            const auto& prev = lexical_effects[i - 1];
+            const auto& next = lexical_effects[i];
+            if (prev.offset == next.offset && (prev.send || next.send))
+                throw std::runtime_error("ownership violation: ambiguous actor send source order");
+        }
+        for (const auto& effect : lexical_effects) {
+            if (effect.send) {
+                check_value(*effect.send->payload, locals, functions);
+                continue;
+            }
+            const auto& stmt = *effect.statement;
             if (stmt.kind == Statement::Kind::Defer) {
                 if (!structured_exits.empty()) throw std::runtime_error("defer after structured return requires path-specific registration");
                 deferred_effects.push_back(&stmt);
@@ -1317,14 +1357,7 @@ void validate_i64_ownership(Program& program) {
             if (stmt.kind == Statement::Kind::ScopedLocal)
                 root_names.insert(stmt.branch_local->name);
         }
-        // Actor sends transfer scalar payloads in lexical send/stop order.
-        // Do not let the backend load moved locals or leak raw borrow pointers.
-        for (const auto& action : function.actor_actions) {
-            if (action.kind == ActorAction::Kind::Send) {
-                const auto& send = function.actor_sends.at(action.index);
-                check_value(*send.payload, locals, functions);
-            }
-        }
+
         auto check_deferred_exit = [&](Locals& path) {
             for (auto it = deferred_effects.rbegin(); it != deferred_effects.rend(); ++it) {
                 const Statement& cleanup = **it;

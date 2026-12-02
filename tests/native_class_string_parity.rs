@@ -868,7 +868,10 @@ fn main() {
                 (&unrelated, "output must be absent or a regular non-symlink file"),
                 (&hard, "must not alias"),
             ] {
-                let rejected = run(Command::new(driver).env("ORESLANG_LLVMC", &fake_compiler)
+                // The configured driver is a Bash source file, like the
+                // top-level macOS matrix invocation; its checkout mode need
+                // not be executable. Keep the real alias guard in this test.
+                let rejected = run(Command::new("bash").arg(driver).env("ORESLANG_LLVMC", &fake_compiler)
                     .env("CLANG", &fake_clang).arg(&source).arg(destination));
                 let stderr = String::from_utf8_lossy(&rejected.stderr);
                 assert_eq!(rejected.status.code(), Some(64), "AOT alias guard for {}: {stderr}", destination.display());
@@ -903,7 +906,7 @@ fn main() {
             let binary = scratch.0.join(format!("standalone-{case_index}"));
             assert!(!binary.exists(), "stale standalone case {case_index}");
             fs::write(&path, source).unwrap();
-            let built = run(Command::new(driver)
+            let built = run(Command::new("bash").arg(driver)
                 .env("ORESLANG_LLVMC", fs::canonicalize(&compiler).unwrap())
                 .env("CLANG", &clang).arg(&path).arg(&binary));
             assert!(built.status.success(), "AOT driver case {case_index}: {}", String::from_utf8_lossy(&built.stderr));
