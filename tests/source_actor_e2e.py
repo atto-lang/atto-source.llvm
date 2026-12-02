@@ -162,7 +162,12 @@ def main():
         "source-actor-spawn-missing-stop.ores": "actor reference must be stopped",
         "source-actor-typed-ref-mismatch.ores": "ActorRef<T> type mismatch",
         "source-actor-typed-ref-nonspawn.ores": "ActorRef<T> requires spawn initializer",
-        "source-future-typed-unimplemented.ores": "Future<T> requires native continuation lowering",
+        # The historical name-first spelling is rejected by the scalar parser.
+        "source-future-typed-unimplemented.ores": "expected 'int'",
+        # Exercise the semantic boundary using current type-first syntax.
+        "source-future-unsupported-bool.ores": "Future<T> requires native continuation lowering",
+        "source-future-int-without-pipeline.ores":
+            "native Future<int> pipeline v1 requires at least one |> stage",
         "source-actor-await-unknown.ores": "await get_ready requires a live direct ActorRef receiver",
         "source-actor-await-get-done.ores": "actor effects after await get_done are unsupported",
         "source-actor-await-worker-twice.ores": "native source supports only one direct ActorRef lifecycle await",
@@ -228,12 +233,15 @@ def main():
         result = run([args.compiler, *flags, str(fixtures / name)])
         assert result.returncode != 0 and diagnostic in result.stderr, (name, diagnostic, result.stderr)
         if name in {
+            "source-future-typed-unimplemented.ores",
+            "source-future-unsupported-bool.ores",
+            "source-future-int-without-pipeline.ores",
             "source-actor-send-owned-array-reject.ores",
             "source-actor-send-borrowed-array-reject.ores",
             "source-actor-send-unmoved-array-reject.ores",
         }:
             # A crash with a matching diagnostic is not a semantic rejection.
-            assert result.returncode == 1, ("buffer payload reject must exit 1", name, result.returncode)
+            assert result.returncode == 1, ("semantic rejection must exit 1", name, result.returncode)
             assert "AddressSanitizer" not in result.stderr and "Segmentation fault" not in result.stderr, name
         assert not result.stdout.strip(), ("unsafe LLVM IR emitted for rejected source", name)
     print(f"PASS {len(negatives)} no-IR actor ownership and await boundary cases", flush=True)

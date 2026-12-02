@@ -1,5 +1,6 @@
 #include "oreslang/backend/LlvmCodegen.hpp"
 #include "oreslang/frontend/AttoIndexDeclarationsV1.hpp"
+#include "oreslang/backend/GradualArrayBoundsV1.hpp"
 #include "oreslang/backend/CountedReadyGuest.hpp"
 #include "oreslang/backend/DurableCounterV1Guest.hpp"
 #include "oreslang/backend/DurableScalarV1Guest.hpp"
@@ -544,6 +545,33 @@ static void require_actor_region_v1_aot_graph(const oreslang::Program& program) 
 }
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "--verify-bounds-v1") {
+        if (argc != 5 || argv[3][0] == '-' ||
+                (std::string_view(argv[2]) != "report" && std::string_view(argv[2]) != "require")) {
+            std::cerr << "usage: oreslang-llvmc --verify-bounds-v1 report|require SOURCE CALLABLE\n";
+            return 2;
+        }
+        try {
+            constexpr std::size_t limit = 64u * 1024u;
+            const auto expected = capture_source_identity(argv[3], limit, "bounds source too large");
+            const auto source = read_regular_source(argv[3], limit, "bounds source too large", nullptr, &expected);
+            require_valid_source_utf8(source);
+            if (source.find("// ores:") != std::string::npos)
+                throw std::runtime_error("E_VERIFY_BOUNDS_UNSUPPORTED: target directives require separate admission");
+            const auto program = oreslang::parse_program(source);
+            const auto ir = oreslang::emit_verified_llvm_ir(program);
+            const bool require = std::string_view(argv[2]) == "require";
+            const auto report = oreslang::gradual_array_bounds_v1::verify(program, source, argv[4], require);
+            std::cout.exceptions(std::ios::badbit | std::ios::failbit);
+            if (require) std::cout << ir;
+            else std::cout << report << '\n';
+            std::cout.flush();
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "oreslang-llvmc: " << error.what() << '\n';
+            return 1;
+        }
+    }
     // Dedicated opt-in host-side projection. No ordinary compilation path,
     // output artifact, CLI capability, or runtime is changed by this mode.
     if (argc > 1 && (std::string_view(argv[1]) == "--index-facts-v1" || std::string_view(argv[1]) == "--index-cfg-v1")) {
