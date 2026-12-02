@@ -67,8 +67,60 @@ static void invalid(unsigned which) {
     if (which == 7) (void)oreslang_int_array_length(s, old_a);
     _exit(77);
 }
+/* Exercise repeated transfer through the same source and destination
+ * variables, alternating a denied and committed publication. Each failed
+ * transaction leaves both slots and the original owner unchanged. */
+static void reuse_slots(void) {
+    OresNativeIntArrayRegion *s = oreslang_int_array_region_open(), *d = oreslang_int_array_region_open();
+    uint64_t a = 0, x = 0;
+    uint64_t *src[] = {&a}, *dst[] = {&x};
+    uint64_t previous = 0;
+    for (unsigned iteration = 0; iteration < 4; ++iteration) {
+        uint64_t occupied[64];
+        for (unsigned i = 0; i < 64; ++i) {
+            occupied[i] = oreslang_int_array_new(d);
+            oreslang_int_array_add(d, occupied[i], 1000 + i);
+        }
+        a = oreslang_int_array_new(s);
+        CHECK(a != 0 && a != previous);
+        oreslang_int_array_add(s, a, 40 + iteration);
+        const uint64_t original = a;
+        /* Quota denial and later commit must both be allocation-free.
+         * Repeated denial must not consume destination capacity or owner. */
+        oreslang_int_array_test_fail_after(0);
+        for (unsigned attempt = 0; attempt < 3; ++attempt) {
+            CHECK(oreslang_int_array_try_transfer_many(s, d, 1, dst, src) == ORES_NATIVE_ARRAY_LIMIT);
+            CHECK(a == original && x == 0);
+            CHECK(oreslang_int_array_get(s, a, 0) == (int64_t)(40 + iteration));
+            for (unsigned i = 0; i < 64; ++i) {
+                CHECK(oreslang_int_array_length(d, occupied[i]) == 1);
+                CHECK(oreslang_int_array_get(d, occupied[i], 0) == (int64_t)(1000 + i));
+            }
+        }
+        oreslang_int_array_test_fail_after(-1);
+        CHECK(a == original && x == 0);
+        CHECK(oreslang_int_array_get(s, a, 0) == (int64_t)(40 + iteration));
+        oreslang_int_array_drop(d, occupied[63]);
+        oreslang_int_array_test_fail_after(0);
+        CHECK(oreslang_int_array_try_transfer_many(s, d, 1, dst, src) == ORES_NATIVE_ARRAY_OK);
+        oreslang_int_array_test_fail_after(-1);
+        CHECK(a == 0 && x == original);
+        CHECK(oreslang_int_array_get(d, x, 0) == (int64_t)(40 + iteration));
+        oreslang_int_array_drop(d, x);
+        previous = x;
+        x = 0;
+        for (unsigned i = 0; i < 63; ++i) {
+            CHECK(oreslang_int_array_length(d, occupied[i]) == 1);
+            CHECK(oreslang_int_array_get(d, occupied[i], 0) == (int64_t)(1000 + i));
+            oreslang_int_array_drop(d, occupied[i]);
+        }
+    }
+    oreslang_int_array_region_close(s);
+    oreslang_int_array_region_close(d);
+}
 int main(void) {
     success(); quota(0); quota(1);
+    reuse_slots();
     for (unsigned i = 0; i != 8; ++i) {
         pid_t child = fork(); CHECK(child >= 0);
         if (!child) invalid(i);

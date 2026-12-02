@@ -1,0 +1,4 @@
+pub fnc main(): int {
+    const Future<bool> pending = true;
+    return 42;
+}

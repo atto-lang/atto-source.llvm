@@ -1,0 +1,54 @@
+name: Checked native incremental generation publication
+on:
+  pull_request:
+    paths:
+      - 'src/incremental_object*.rs'
+      - 'src/main.rs'
+      - 'frontend/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'verification/formal/native-*publication*.smt2'
+      - '.github/workflows/native-checked-generation-publication.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  exact-head:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and install tools
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD 'HEAD^{tree}'
+          rustc --version
+          sudo apt-get update -qq
+          sudo apt-get install -y clang z3
+          clang --version
+          z3 --version
+      - name: Prove abstract publication phases and negative controls
+        run: |
+          set -euo pipefail
+          z3 verification/formal/native-checked-generation-publication.smt2 > "$RUNNER_TEMP/model-original"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/model-expected"
+          diff -u "$RUNNER_TEMP/model-expected" "$RUNNER_TEMP/model-original"
+          z3 verification/formal/native-publication-phases.smt2 > "$RUNNER_TEMP/model-phases"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/model-expected"
+          diff -u "$RUNNER_TEMP/model-expected" "$RUNNER_TEMP/model-phases"
+          echo 'PUBLICATION_MODEL_PASS original=7 phases=8'
+      - name: Execute real linked native guests and retention regressions
+        run: |
+          set -euo pipefail
+          export ATTO_TEST_CLANG="$(command -v clang)"
+          cargo test --locked --bin atto-llvm incremental_objects:: -- --nocapture 2>&1 | tee "$RUNNER_TEMP/native-publication.log"
+          grep -F 'LLVM_CHECKED_MEMORY|' "$RUNNER_TEMP/native-publication.log"
+          grep -F 'LLVM_CHECKED_PERSISTENT|' "$RUNNER_TEMP/native-publication.log"
+          git diff --exit-code HEAD
