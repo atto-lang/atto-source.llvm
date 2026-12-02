@@ -17,6 +17,22 @@ Only lexical `let mut Array<int>` owners are admitted, with `add(value)`,
 `get(index)`, `set(index,value)` and `.size`. Their region is private to
 the synchronous function; array handles are opaque i64 tokens used only for
 trusted ABI calls. A zero-argument `new Array<int>()` allocates a fresh array.
+
+The [gradual bounds fixture](../tests/fixtures/gradual-bounds/copy-prefix.atto)
+copies up to two elements into a native array. Run the ordinary compiler to
+emit checked IR, or select the callable explicitly:
+
+```sh
+oreslang-llvmc --verify-bounds-v1 report tests/fixtures/gradual-bounds/copy-prefix.atto copy_prefix
+oreslang-llvmc --verify-bounds-v1 require tests/fixtures/gradual-bounds/copy-prefix.atto copy_prefix > required.ll
+```
+
+The report lists source locations, index intervals and the length of each
+accessed receiver. The required build emits the ordinary checked IR only
+after all selected bounds obligations are proved. The pilot covers
+`get` after successful `add` operations on resolved lexical owners
+and only the admitted acyclic control flow. The runtime ABI still checks
+every access.
 Arrays are dropped in reverse lexical order on ordinary/guarded returns,
 followed by region close. No guest reference or element pointer escapes.
 
