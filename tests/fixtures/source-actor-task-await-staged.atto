@@ -1,5 +1,4 @@
-// Typed actor-owned Task await is staged in the AST but must NOT emit IR
-// until the compiler can generate a suspended handler continuation.
+// Typed actor-owned Task await emits a child and a separate resume entry.
 define actor Worker as {
   let total: int = 0;
   pub suspends fnc on_message(int n): int {

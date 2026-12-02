@@ -135,7 +135,7 @@ if grep -Eq 'declare .*@(oreslang_source_actor_|ores_actor_)' "$work/program.ll"
     "$rt/ActorOwnedI64Heap.c" "$rt/NativeActorScheduler.c" "$rt/NativeOresVM.c"
     "$rt/NativeActorFuture.c" "$rt/SourceActorBootstrap.c"
     "$rt/NativeExecutionContextStore.c" "$rt/NativeContinuationStore.c"
-    "$rt/NativeAwaitTraceBridge.c" "$rt/NativeLogicalTrace.c")
+    "${rt}/NativeAwaitTraceBridge.c" "$rt/NativeLogicalTrace.c" "$rt/NativeActorLogicalFramesV1.c")
 fi
 # Native source Task<int> has a runtime ABI even when there is no actor import.
 # Link it on the normal AOT path, not only the bespoke source Task test.
@@ -160,6 +160,10 @@ if grep -Eq 'declare .*@oreslang_source_task_(start_i64|await_i64|runtime_shutdo
   if [[ "$scheduler_linked" == 0 ]]; then
     runtime_sources+=("$scheduler_source")
   fi
+fi
+if grep -Eq 'declare .*@oreslang_source_continuation_run\(' "$work/program.ll"; then
+  rt="$root/src/main/cpp/oreslang/runtime"
+  runtime_sources+=("$rt/SourceContinuation.c" "$rt/NativeActorScheduler.c")
 fi
 # Full guest AOT + zero-tracing-GC requires a closed *linked* runtime graph,
 # not merely an LLVM IR screen. Preserve the existing string, record, array,

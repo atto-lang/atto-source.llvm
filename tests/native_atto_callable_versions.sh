@@ -35,6 +35,10 @@ compile_and_run v1_marked 1 'pub fnc main() -> int :: 1, 42 end'
 compile_and_run v2_marked 2 'pub fnc main() -> int :: 1, 42 end'
 compile_and_run v2_return 2 'pub fnc main() -> int return 42; end'
 compile_and_run v2_caret 2 'pub fnc main() -> int ^ 42; end'
+compile_and_run angle_entry 2 'pub fnc <int> main() { return 42; }'
+compile_and_run angle_helper 2 'fnc <int> twice(int x) { return x*2; } pub fnc main():int { return twice(21); }'
+reject_without_ir angle_duplicate_colon 2 'pub fnc <int> main(): int { return 42; }' E_RETURN_ANNOTATION
+reject_without_ir angle_duplicate_arrow 2 'pub fnc <int> main()-> int { return 42; }' E_RETURN_ANNOTATION
 reject_without_ir v2_unmarked 2 'pub fnc main() -> int 1, 42 end' E_LANGUAGE_VERSION
 reject_without_ir v1_semicolon 1 'pub fnc main() -> int 1; 42 end' 'comma'
 reject_without_ir v2_semicolon_colon 2 'pub fnc main() -> int :: 1; 42 end' 'comma'
@@ -53,4 +57,4 @@ fi
 test ! -s "$work/dup.ll"
 grep -F E_LANGUAGE_VERSION "$work/dup.err" >/dev/null
 
-echo 'ATTO_LLVM_CALLABLE_VERSION_NATIVE_PASS|guest=5|negative=9|full_parity=false'
+echo 'ATTO_LLVM_CALLABLE_VERSION_NATIVE_PASS|guest=7|negative=11|full_parity=false'

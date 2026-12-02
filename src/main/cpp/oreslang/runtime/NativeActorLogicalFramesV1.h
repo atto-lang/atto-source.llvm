@@ -28,6 +28,11 @@ OresNativeActorLogicalFramesV1* ores_logical_frames_v1_open(
     uint32_t max_depth, uint32_t frame_bytes);
 int ores_logical_frames_v1_begin(OresNativeActorLogicalFramesV1*,
     uint64_t owner, uint64_t incarnation, OresLogicalTurnV1* out);
+/* Parking removes physical frame access while retaining the logical turn.
+ * Only a trusted scheduler callback may claim it after authenticating the
+ * exact retained receive. This ABI is never exposed to guest code. */
+int ores_logical_frames_v1_park(OresNativeActorLogicalFramesV1*, OresLogicalTurnV1);
+int ores_logical_frames_v1_claim_parked(OresNativeActorLogicalFramesV1*, OresLogicalTurnV1);
 int ores_logical_frames_v1_push(OresNativeActorLogicalFramesV1*,
     OresLogicalTurnV1, OresLogicalFrameV1* out);
 int ores_logical_frames_v1_read(OresNativeActorLogicalFramesV1*,

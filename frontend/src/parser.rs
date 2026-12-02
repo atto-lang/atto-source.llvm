@@ -1471,10 +1471,18 @@ impl Parser {
             }
         }
         let named_keyword = self.eat_word("fnc") || self.eat_word("routine");
-        // Return-first is a declaration-only context. Keep '<' and '-' as
-        // independent expression tokens: 1<-2 remains 1 < -2.
+        // At file root, mtd on a return-first header is receiverless.
+        // Explicit receiver declarations stay on their existing target path.
+        let wrapped_mtd = self.is_word("mtd") && *self.peek_at(1) == Tok::Lt
+            && self.toks.get(self.i + 1).is_some_and(|next| {
+                let marker = self.pos();
+                next.pos.line != marker.line || next.pos.col != marker.col + 3
+            });
+        let explicit_mtd = !named_keyword && self.is_word("mtd")
+            && (wrapped_mtd || (*self.peek_at(1) != Tok::Lt && !self.return_first_marker_here()));
+        if explicit_mtd { self.advance(); }
         let return_first = self.return_first_marker_here();
-        if !named_keyword && !return_first {
+        if !named_keyword && !return_first && *self.peek() != Tok::Lt {
             if let Some(w) = self.word_at(0) {
                 if UNSUPPORTED_STMT.contains(&w) || matches!(w, "val" | "let" | "const") {
                     return Err(unsupported(self.pos(), &format!("top-level '{w}'")));
@@ -1493,10 +1501,16 @@ impl Parser {
         } else {
             false
         };
-        let angle_type = named_keyword && self.eat(&Tok::Lt);
+        let angle_type = self.eat(&Tok::Lt);
+        let mut angle_separator = false;
         let prefix_type = if angle_type {
             let ty = self.parse_type()?;
             self.expect(Tok::Gt, "'>' after prefix return type")?;
+            if *self.peek() == Tok::Bullet
+                || (*self.peek() == Tok::Lt && *self.peek_at(1) == Tok::Minus) {
+                self.consume_return_first_marker()?;
+                angle_separator = true;
+            }
             Some(ty)
         } else if return_first {
             let ty = self.parse_type_with_return_marker(true)?;
@@ -1525,7 +1539,7 @@ impl Parser {
                 "a 'fnc *gen' declaration must return Generator<int> in this frontend stage"));
         }
         self.in_generator = is_generator;
-        let body = if return_first {
+        let body = if return_first || (angle_type && (!named_keyword || angle_separator || explicit_mtd)) {
             self.parse_return_first_body()?
         } else if self.eat(&Tok::ColonColon) {
             // Compatibility slice: explicit parenthesized scalar expression
@@ -1771,6 +1785,20 @@ impl Parser {
                 self.terminator()?;
                 Ok(Stmt::Throw(error, pos))
             }
+            // Contextual explicit assignment to an existing local. Reuse the
+            // existing Stmt::Assign checker/lowering, including mutability,
+            // type and scope checks; do not admit new lvalue forms here.
+            Some("set") if matches!(self.peek_at(1), Tok::Ident(_))
+                && *self.peek_at(2) == Tok::Assign =>
+            {
+                self.advance();
+                let stmt = self.parse_simple_assign()?;
+                if *self.peek() == Tok::Assign {
+                    return Err(unsupported(self.pos(), "chained assignment"));
+                }
+                self.terminator()?;
+                Ok(stmt)
+            }
             Some("guard") => self.parse_guard(),
             Some("if") => self.parse_if(),
             Some("while") => {
@@ -1801,6 +1829,11 @@ impl Parser {
                 Ok(Stmt::Continue(pos))
             }
             Some("match") => self.parse_match(false),
+            Some("switch") => self.parse_scalar_colon_switch(false),
+            Some("do") if self.word_at(1) == Some("switch") => {
+                self.advance();
+                self.parse_scalar_colon_switch(true)
+            }
             Some("do") if self.word_at(1) == Some("sync") && self.word_at(2) == Some("task") => {
                 // Check the explicit payload before parsing the body. A
                 // nonvoid annotation is always E_TASK_RETURN_TYPE, even if
@@ -1829,7 +1862,7 @@ impl Parser {
                 self.advance();
                 self.parse_match(true)
             }
-            Some("do") if matches!(self.word_at(1), Some("switch" | "select" | "nb")) => {
+            Some("do") if matches!(self.word_at(1), Some("select" | "nb")) => {
                 Err(unsupported(pos, &format!("'do {}'", self.word_at(1).unwrap())))
             }
             Some("sync") if self.word_at(1) == Some("task") =>
@@ -2212,6 +2245,108 @@ impl Parser {
     /// Java Parser.parseMatch. Canonical `match x over on P -> { } end`
     /// (or `over { on P { } }`); legacy `match [first] x [;] P -> { } end`
     /// with `else` as the catch-all. `do match` requires `over`.
+    // Restricted imperative scalar switch. The checked Match IR already
+    // retains one typed subject slot and one body per literal group. No guest
+    // Pattern object or array is introduced. Require default in this slice.
+    fn parse_scalar_colon_switch(&mut self, procedural: bool) -> R<Stmt> {
+        let pos = self.pos();
+        self.expect_word("switch")?;
+        let subject = self.parse_expr()?;
+        self.expect_word("over")?;
+        let braced = self.eat(&Tok::LBrace);
+        if !procedural && !braced {
+            return Err(Diagnostic::new(pos, "E_SYNTAX",
+                "imperative colon switch requires 'do switch' or 'switch over { ... }'"));
+        }
+        let mut arms = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut fallback = false;
+        loop {
+            if (braced && *self.peek() == Tok::RBrace) || (!braced && self.is_word("end")) { break; }
+            if *self.peek() == Tok::Eof { return Err(self.expected("switch closing delimiter")); }
+            self.grow(1)?;
+            let at = self.pos();
+            if fallback { return Err(Diagnostic::new(at, "E_MATCH", "default must be the final switch arm")); }
+            let mut guard = None;
+            let pattern = if self.eat_word("default") {
+                fallback = true;
+                Pattern::Wild
+            } else {
+                self.expect_word("case")?;
+                // A bare comparison is a predicate, never a bool value
+                // label. Retain the checker-owned guard and source order.
+                let offset = usize::from(*self.peek() == Tok::Minus);
+                let literal_start = matches!(self.peek_at(offset), Tok::Int(_));
+                let literal_group = literal_start && matches!(self.peek_at(offset + 1), Tok::Colon | Tok::Comma);
+                if !literal_group {
+                    let pred = self.parse_expr()?;
+                    let simple = |e: &Expr| matches!(&e.kind, ExprKind::Int(Some(_)) | ExprKind::Var(_))
+                        || matches!(&e.kind, ExprKind::Unary(UnOp::Neg, inner)
+                            if matches!(&inner.kind, ExprKind::Int(_)));
+                    if !matches!(&pred.kind, ExprKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, lhs, rhs)
+                        if simple(lhs) && simple(rhs)) {
+                        return Err(unsupported(at, "switch predicate requires a comparison of scalar names or integer literals"));
+                    }
+                    if *self.peek() != Tok::Colon {
+                        return Err(self.expected("':' after switch predicate (no mixed case lists)"));
+                    }
+                    guard = Some(pred);
+                    Pattern::Wild
+                } else {
+                let mut labels = Vec::new();
+                loop {
+                    if labels.len() >= 64 || seen.len() >= 256 {
+                        return Err(Diagnostic::new(at, "E_SOURCE_LIMIT", "scalar switch label limit"));
+                    }
+                    let label_pos = self.pos();
+                    let negative = self.eat(&Tok::Minus);
+                    let value = match self.peek().clone() {
+                        Tok::Int(Some(v)) => if negative { -(v as i64) } else { v as i64 },
+                        Tok::Int(None) if negative => i64::MIN,
+                        Tok::Int(None) => return Err(Diagnostic::new(label_pos, "E_INTEGER_RANGE", "integer literal out of range")),
+                        _ => return Err(unsupported(label_pos, "colon switch currently requires integer literal labels")),
+                    };
+                    self.advance();
+                    if !seen.insert(value) {
+                        return Err(Diagnostic::new(label_pos, "E_MATCH", "duplicate integer switch label"));
+                    }
+                    labels.push(value);
+                    if !self.eat(&Tok::Comma) { break; }
+                }
+                Pattern::InInts(labels)
+                }
+            };
+            self.expect(Tok::Colon, "':' after scalar switch label")?;
+            self.enter()?;
+
+            let body = (|| -> R<Vec<Stmt>> {
+                let mut body = Vec::new();
+                loop {
+                    if self.is_word("case") || self.is_word("default")
+                        || (braced && *self.peek() == Tok::RBrace)
+                        || (!braced && self.is_word("end")) { break; }
+                    if *self.peek() == Tok::Eof || *self.peek() == Tok::RBrace || self.is_word("end") {
+                        return Err(self.expected("matching switch delimiter"));
+                    }
+                    body.push(self.parse_stmt()?);
+                }
+                if body.is_empty() { return Err(self.expected("nonempty switch arm body")); }
+                Ok(body)
+            })();
+
+            self.leave();
+            arms.push(MatchArm { pattern, guard, body: body?, pos: at });
+        }
+        if braced { self.expect(Tok::RBrace, "'}' to close switch")?; }
+        else { self.expect_word("end")?; }
+        self.height -= arms.len() as u32;
+        self.eat(&Tok::Semi);
+        if seen.is_empty() || !fallback {
+            return Err(Diagnostic::new(pos, "E_MATCH", "scalar switch requires at least one integer case and a final default in this profile"));
+        }
+        Ok(Stmt::Match { subject, arms, pos })
+    }
+
     fn parse_match(&mut self, procedural: bool) -> R<Stmt> {
         let pos = self.pos();
         self.expect_word("match")?;
