@@ -703,7 +703,7 @@ int main(void) {
     // STOP before the irreversible wake transfer wins without fabricating a
     // resume. The reserved wake and NIO resource claim are both consumed, and
     // physical DONE becomes observable only after that cleanup.
-    {
+    for (int order = 0; order < 3; ++order) {
         OwnedActorNioAwaitProbe probe = {
             .vm = NULL,
             .domain = ORES_NATIVE_VM_MAIN,
@@ -746,17 +746,45 @@ int main(void) {
         await_probe_flag(&probe.attempted, "attempted");
         check(atomic_load_explicit(&probe.accepted, memory_order_acquire));
 
-        check(ores_native_vm_stop_sealed(
-            actor_vm, ORES_NATIVE_VM_MAIN, probe.actor));
+        check(atomic_load_explicit(&probe.duplicate_rejected, memory_order_acquire));
+        check(ores_native_vm_actor_outstanding_wake_loans(
+            actor_vm, ORES_NATIVE_VM_MAIN, probe.actor) == 1);
+        OresNativeActorNioCompletion terminal = {0};
+        // Cover STOP before completion, READY delivered before STOP, and
+        // CANCELLED delivered before STOP. In all cases the host deliberately
+        // retains the completion without transferring wake authority.
+        if (order == 0) {
+            check(ores_native_vm_stop_sealed(
+                actor_vm, ORES_NATIVE_VM_MAIN, probe.actor));
+            check(!ores_native_vm_poll_done(
+                actor_vm, ORES_NATIVE_VM_MAIN, probe.actor));
+            check(ores_native_vm_nio_try_cancel_actor(
+                actor_vm, probe.await.watch));
+            terminal = await_actor_completion(actor_vm);
+        } else {
+            if (order == 1)
+                check(write(actor_pipe[1], "r", 1) == 1);
+            else
+                check(ores_native_vm_nio_try_cancel_actor(
+                    actor_vm, probe.await.watch));
+            terminal = await_actor_completion(actor_vm);
+            check(ores_native_vm_stop_sealed(
+                actor_vm, ORES_NATIVE_VM_MAIN, probe.actor));
+        }
+        check(terminal.io.outcome == (order == 1
+            ? ORES_NATIVE_NIO_READY : ORES_NATIVE_NIO_CANCELLED));
         check(!ores_native_vm_poll_done(
             actor_vm, ORES_NATIVE_VM_MAIN, probe.actor));
-        check(ores_native_vm_nio_try_cancel_actor(
-            actor_vm, probe.await.watch));
-        OresNativeActorNioCompletion terminal =
-            await_actor_completion(actor_vm);
-        check(terminal.io.outcome == ORES_NATIVE_NIO_CANCELLED);
+        check(!ores_native_vm_nio_ack_actor_completion(actor_vm, terminal));
+        check(!ores_native_vm_poll_done(
+            actor_vm, ORES_NATIVE_VM_MAIN, probe.actor));
+        check(ores_native_vm_actor_outstanding_wake_loans(
+            actor_vm, ORES_NATIVE_VM_MAIN, probe.actor) == 1);
+        check(atomic_load_explicit(&probe.wakes, memory_order_acquire) == 0);
         check(ores_native_vm_nio_dispatch_actor_await(actor_vm, terminal)
             == ORES_NATIVE_NIO_AWAIT_PRODUCER_RETIRED);
+        check(ores_native_vm_nio_dispatch_actor_await(actor_vm, terminal)
+            == ORES_NATIVE_NIO_AWAIT_INVALID);
         check(atomic_load_explicit(&probe.wakes, memory_order_acquire) == 0);
         check(ores_native_vm_actor_outstanding_wake_loans(
             actor_vm, ORES_NATIVE_VM_MAIN, probe.actor) == 0);
@@ -766,6 +794,7 @@ int main(void) {
         close(actor_pipe[0]);
         close(actor_pipe[1]);
         check(ores_native_vm_close(actor_vm));
+        fprintf(stderr, "NIO_STOP_BEFORE_TRANSFER_PASS order=%d\n", order);
     }
 
     fprintf(stderr, "NIO_STAGE close-await\n");
