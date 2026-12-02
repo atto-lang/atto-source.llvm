@@ -86,6 +86,7 @@ static OresNativeWakeTicket arm(Fixture* f, size_t a, uint64_t id, uint64_t dela
     CHECK(ores_native_actor_scheduler_transfer_wake(f->s, t));
     f->armed_at[id] = now_ns();
     f->delay[id] = delay;
+    CHECK(!ores_native_actor_scheduler_arm_wake_timer(f->s, t, UINT64_MAX));
     CHECK(ores_native_actor_scheduler_arm_wake_timer(f->s, t, delay));
     return t;
 }
@@ -229,7 +230,44 @@ static void test_retire_with_pending_timers(void) {
     free(f);
 }
 
+static void test_periodic_wake(void) {
+    Fixture* f = open_fixture(1);
+    const uint64_t before = now_ns();
+    uint64_t epoch = 0, index = 0, skipped = 0;
+    CHECK(ores_native_actor_scheduler_timer_clock(f->s, &epoch));
+    OresNativeWakeTicket t;
+    CHECK(ores_native_actor_scheduler_reserve_wake(
+        f->s, f->actors[0], f->actors[0], 1, 1, 1, 1, &t));
+    CHECK(ores_native_actor_scheduler_transfer_wake(f->s, t));
+    CHECK(!ores_native_actor_scheduler_arm_periodic_wake(
+        f->s, t, epoch, 0, 0, &index, &skipped));
+    CHECK(index == 0 && skipped == 0);
+    CHECK(ores_native_actor_scheduler_arm_periodic_wake(
+        f->s, t, epoch, 20 * MS, 0, &index, &skipped));
+    CHECK(index >= 1 && skipped == index - 1);
+    await_wake(f, 0, 3000);
+    CHECK(atomic_load(&f->outcome[0]) == ORES_NATIVE_WAKE_READY);
+    CHECK(atomic_load(&f->fired_at[0]) >= before + index * 20 * MS);
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+
+    CHECK(ores_native_actor_scheduler_reserve_wake(
+        f->s, f->actors[0], f->actors[0], 2, 1, 1, 1, &t));
+    CHECK(ores_native_actor_scheduler_transfer_wake(f->s, t));
+    CHECK(ores_native_actor_scheduler_arm_periodic_wake(
+        f->s, t, epoch, 3600 * 1000 * MS, 0, &index, &skipped));
+    CHECK(index == 1 && skipped == 0);
+    CHECK(!ores_native_actor_scheduler_arm_periodic_wake(
+        f->s, t, epoch, 20 * MS, 0, &index, &skipped));
+    CHECK(index == 1 && skipped == 0);
+    CHECK(ores_native_actor_scheduler_cancel_wake_timer(f->s, t));
+    await_wake(f, 1, 3000);
+    CHECK(atomic_load(&f->outcome[1]) == ORES_NATIVE_WAKE_CANCELLED);
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+    close_fixture(f);
+}
+
 int main(void) {
+    test_periodic_wake();
     test_sleep_from_data_turn();
     test_earlier_arm_wakes_keeper_and_cancel_race();
     test_stop_releases_timer_loan();

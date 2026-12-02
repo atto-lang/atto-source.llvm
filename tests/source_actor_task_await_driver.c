@@ -1,0 +1,150 @@
+#define _POSIX_C_SOURCE 200809L
+#include "oreslang/runtime/SourceActorBootstrap.h"
+
+#include <assert.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <time.h>
+
+int compiled_source_main(void);
+void oreslang_actor_Worker_init(OresActorI64Heap*, uint64_t, uint64_t);
+int oreslang_actor_Worker_task_body(int64_t*);
+int64_t oreslang_actor_Worker_task_resume(int64_t);
+void oreslang_actor_Overflow_init(OresActorI64Heap*, uint64_t, uint64_t);
+int oreslang_actor_Overflow_task_body(int64_t*);
+int64_t oreslang_actor_Overflow_task_resume(int64_t);
+void oreslang_actor_Timed_init(OresActorI64Heap*, uint64_t, uint64_t);
+void oreslang_actor_Parked_init(OresActorI64Heap*, uint64_t, uint64_t);
+int oreslang_actor_Parked_task_body(int64_t*);
+
+typedef struct {
+    OresSourceActorInit init;
+    OresSourceActorTaskBody body;
+    OresSourceActorTaskResume resume;
+    const OresSourceActorTaskStep* steps;
+    uint64_t count;
+} CompiledPlan;
+static CompiledPlan timed_plan, parked_plan;
+
+OresSourceActorId test_capture_compiled_task_plan(OresSourceActorInit init,
+        OresSourceActorTaskBody body, OresSourceActorTaskResume resume, uint64_t fields,
+        const OresSourceActorTaskStep* steps, uint64_t count) {
+    assert(init == oreslang_actor_Timed_init || init == oreslang_actor_Parked_init);
+    CompiledPlan* plan = init == oreslang_actor_Timed_init ? &timed_plan : &parked_plan;
+    assert(!plan->steps);
+    *plan = (CompiledPlan){init, body, resume, steps, count};
+    return oreslang_source_actor_spawn_planned_task_id(init, body, resume, fields, steps, count);
+}
+
+static atomic_int parked_bodies, parked_resumes;
+
+static int parked_body(int64_t* result) {
+    atomic_fetch_add(&parked_bodies, 1);
+    return oreslang_actor_Parked_task_body(result);
+}
+
+static int64_t parked_resume(int64_t result) {
+    atomic_fetch_add(&parked_resumes, 1);
+    return parked_plan.resume(result);
+}
+
+static atomic_int slow_task_entered, let_task_retire, slow_resume_calls;
+
+static int delayed_body(int64_t* result) {
+    assert(atomic_fetch_add(&slow_task_entered, 1) == 0);
+    while (!atomic_load(&let_task_retire)) sched_yield();
+    return oreslang_actor_Worker_task_body(result);
+}
+
+static int64_t delayed_resume(int64_t result) {
+    atomic_fetch_add(&slow_resume_calls, 1);
+    return oreslang_actor_Worker_task_resume(result);
+}
+
+static time_t start;
+
+static void poll(void) {
+    struct timespec now;
+    assert(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+    assert(now.tv_sec - start < 10);
+    sched_yield();
+}
+
+static OresSourceActorMessageReceipt receipt(OresSourceActorId actor) {
+    OresSourceActorMessageReceipt result;
+    assert(oreslang_source_actor_message_receipt_id(actor, &result));
+    return result;
+}
+
+int main(void) {
+    /* Exercise the actual compiler-driven spawn/send/stop entry as well. */
+    assert(compiled_source_main() == 42);
+
+    struct timespec now;
+    assert(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+    start = now.tv_sec;
+    assert(timed_plan.count == 3 && timed_plan.steps[0].kind == ORES_SOURCE_ACTOR_TASK_SLEEP);
+    assert(timed_plan.steps[0].delay_ns == 0);
+    assert(timed_plan.steps[1].kind == ORES_SOURCE_ACTOR_TASK_COOPERATE);
+    assert(timed_plan.steps[2].kind == ORES_SOURCE_ACTOR_TASK_SLEEP);
+    assert(timed_plan.steps[2].delay_ns == 1000000);
+    assert(parked_plan.count == 1 && parked_plan.steps[0].delay_ns == UINT64_C(30000000000));
+    OresSourceActorId parked = oreslang_source_actor_spawn_planned_task_id(
+        parked_plan.init, parked_body, parked_resume, 1, parked_plan.steps, parked_plan.count);
+    OresSourceActorId timed = oreslang_source_actor_spawn_planned_task_id(
+        timed_plan.init, timed_plan.body, timed_plan.resume, 1, timed_plan.steps, timed_plan.count);
+    assert(oreslang_source_actor_try_send_id(parked, 1));
+    while (oreslang_source_actor_test_timer_arms(parked) != 1) poll();
+    assert(oreslang_source_actor_try_send_id(parked, 2));
+    assert(oreslang_source_actor_try_send_id(timed, 1));
+    assert(oreslang_source_actor_try_send_id(timed, 2));
+    while (receipt(timed).processed_callbacks < 2) poll();
+    assert(oreslang_source_actor_test_timer_arms(timed) == 4);
+    OresSourceActorMessageReceipt timed_done = receipt(timed);
+    assert(timed_done.successful_messages == 2 && timed_done.last_success_result == 42);
+    assert(!receipt(parked).processed_callbacks);
+    assert(oreslang_source_actor_try_request_stop_id(parked));
+    oreslang_source_actor_join_done_id(parked);
+    poll(); /* Join must finish well before the outstanding 30-second timer. */
+    assert(!atomic_load(&parked_bodies) && !atomic_load(&parked_resumes));
+    oreslang_source_actor_stop_id(timed);
+    puts("compiled actor timer, cooperation and STOP verified");
+
+    const OresSourceActorId slow = oreslang_source_actor_spawn_task_id(
+        oreslang_actor_Worker_init, delayed_body, delayed_resume, 1);
+    const OresSourceActorId fast = oreslang_source_actor_spawn_task_id(
+        oreslang_actor_Worker_init, oreslang_actor_Worker_task_body,
+        oreslang_actor_Worker_task_resume, 1);
+    const OresSourceActorId overflow = oreslang_source_actor_spawn_task_id(
+        oreslang_actor_Overflow_init, oreslang_actor_Overflow_task_body,
+        oreslang_actor_Overflow_task_resume, 1);
+    assert(oreslang_source_actor_try_send_id(slow, 1));
+    while (!atomic_load(&slow_task_entered)) poll();
+    assert(oreslang_source_actor_try_send_id(slow, 2));
+    assert(oreslang_source_actor_try_send_id(fast, 3));
+    assert(oreslang_source_actor_try_send_id(fast, 4));
+    assert(oreslang_source_actor_try_send_id(overflow, 5));
+    while (receipt(fast).processed_callbacks < 2 || !receipt(overflow).stop_requested) poll();
+    const OresSourceActorMessageReceipt completed = receipt(fast);
+    assert(completed.successful_messages == 2 && completed.last_success_result == 42);
+    assert(!completed.failed_messages);
+    const OresSourceActorMessageReceipt failure = receipt(overflow);
+    assert(failure.processed_callbacks == 1 && failure.failed_messages == 1);
+    assert(!failure.successful_messages && failure.failure_code == ORES_SOURCE_ACTOR_FAILURE_TASK);
+    assert(!receipt(slow).processed_callbacks);
+    assert(atomic_load(&slow_resume_calls) == 0);
+
+    assert(oreslang_source_actor_try_request_stop_id(slow));
+    atomic_store(&let_task_retire, 1);
+    oreslang_source_actor_join_done_id(slow);
+    assert(atomic_load(&slow_resume_calls) == 0);
+    oreslang_source_actor_join_done_id(overflow);
+    while (!oreslang_source_actor_test_panic_notices()) poll();
+    assert(oreslang_source_actor_test_panic_notices() == 1);
+    assert(oreslang_source_actor_test_last_panic_code() == ORES_SOURCE_ACTOR_FAILURE_TASK);
+    oreslang_source_actor_stop_id(fast);
+    assert(!oreslang_source_actor_message_receipt_id(slow, &(OresSourceActorMessageReceipt){0}));
+    puts("compiled actor TASK/WAKE verified");
+    return 0;
+}
