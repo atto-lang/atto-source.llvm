@@ -1019,6 +1019,14 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
         llvm::FunctionType::get(i32, {ptr, i32, i32, i32, i64}, false));
     auto run = module.getOrInsertFunction("oreslang_source_continuation_run",
         llvm::FunctionType::get(i32, {i32, ptr, i32, i32, ptr}, false));
+    static_assert(ORES_SOURCE_CONT_QUANTUM_DEFAULT ==
+        runtime::SourceCooperationQuantum::kMaxBackedgesPerDispatch);
+    static_assert(ORES_SOURCE_CONT_QUANTUM_MIN ==
+        runtime::SourceCooperationQuantum::kMinConfiguredBackedges);
+    static_assert(ORES_SOURCE_CONT_QUANTUM_MAX ==
+        runtime::SourceCooperationQuantum::kMaxConfiguredBackedges);
+    auto quantum = module.getOrInsertFunction("oreslang_source_continuation_quantum",
+        llvm::FunctionType::get(i32, {ptr}, false));
     llvm::FunctionCallee join;
     if (task.child.result && !task.async_iterator)
         join = module.getOrInsertFunction("oreslang_source_continuation_join",
@@ -1072,7 +1080,10 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
         const bool has_backedge = std::any_of(activation.steps.begin(), activation.steps.end(),
             [](const auto& operation) { return operation.operation == Operation::Backedge; });
         llvm::Value* reductions = nullptr;
+        llvm::Value* dispatch_quantum = nullptr;
         if (has_backedge) {
+            services |= ORES_SOURCE_CONT_REDUCTIONS;
+            dispatch_quantum = b.CreateCall(quantum, {scope}, "dispatch.quantum");
             reductions = b.CreateAlloca(i32, nullptr, "dispatch.backedges");
             b.CreateStore(b.getInt32(0), reductions);
         }
@@ -1227,8 +1238,7 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
                     // Only a committed backedge consumes the dispatch budget.
                     // The loop returns to the scheduler at the cap, with all
                     // live scalar state already stored in its activation.
-                    b.CreateCondBr(b.CreateICmpULT(committed,
-                        b.getInt32(runtime::SourceCooperationQuantum::kMaxBackedgesPerDispatch)),
+                    b.CreateCondBr(b.CreateICmpULT(committed, dispatch_quantum),
                         next, exhausted);
                     b.SetInsertPoint(exhausted);
                     break;
@@ -3192,7 +3202,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         lower_arm = [&](const std::vector<Statement>& arm) {
             const auto scope_start = active_scopes.size();
             for (const auto& action : arm) {
-                if (builder.GetInsertBlock()->getTerminator()) break;
+                if (native_block_has_terminator(builder.GetInsertBlock())) break;
                 if (action.kind == Statement::Kind::ForEach || action.kind == Statement::Kind::ForIndex || action.kind == Statement::Kind::Conditional || action.kind == Statement::Kind::Return || action.kind == Statement::Kind::UsingTelemetrySpan || action.kind == Statement::Kind::Loop || action.kind == Statement::Kind::Break || action.kind == Statement::Kind::Continue) {
                     lower_control(action); continue;
                 }
@@ -3208,7 +3218,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             }
             while (active_scopes.size() > scope_start) {
                 const auto scope = active_scopes.back(); active_scopes.pop_back();
-                if (!builder.GetInsertBlock()->getTerminator()) end_scope(scope);
+                if (!native_block_has_terminator(builder.GetInsertBlock())) end_scope(scope);
                 else forget_scope(scope);
             }
         };
@@ -3233,7 +3243,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 loop_targets.emplace_back(header, exit);
                 lower_arm(stmt.then_statements);
                 loop_targets.pop_back();
-                if (!builder.GetInsertBlock()->getTerminator())
+                if (!native_block_has_terminator(builder.GetInsertBlock()))
                     builder.CreateBr(header);
                 builder.SetInsertPoint(exit);
                 return;
@@ -3251,7 +3261,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 active_telemetry_scopes.push_back(token);
                 lower_arm(stmt.then_statements);
                 active_telemetry_scopes.pop_back();
-                if (!builder.GetInsertBlock()->getTerminator())
+                if (!native_block_has_terminator(builder.GetInsertBlock()))
                     builder.CreateCall(telemetryEnd, {token});
                 return;
             }
@@ -3277,7 +3287,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 auto* condition = lower(*stmt.condition, builder, i64, storage, field_storage, declarations, &region_moves);
                 builder.CreateCondBr(builder.CreateICmpNE(condition, llvm::ConstantInt::get(i64, 0)), body, exit);
                 builder.SetInsertPoint(body); lower_arm(stmt.then_statements);
-                if (!builder.GetInsertBlock()->getTerminator()) {
+                if (!native_block_has_terminator(builder.GetInsertBlock())) {
                     auto* next = lower(*stmt.loop_step, builder, i64, storage, field_storage, declarations, &region_moves);
                     builder.CreateStore(next, counter.address); builder.CreateBr(header);
                 }
@@ -3299,7 +3309,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 auto* element = builder.CreateCall(arrayGet, {selected, handle, index});
                 auto scope = scoped_value(*stmt.branch_local, element); active_scopes.push_back(scope);
                 lower_arm(stmt.then_statements); active_scopes.pop_back();
-                if (!builder.GetInsertBlock()->getTerminator()) {
+                if (!native_block_has_terminator(builder.GetInsertBlock())) {
                     end_scope(scope);
                     auto* next = builder.CreateAdd(index, llvm::ConstantInt::get(i64, 1));
                     auto* tail = builder.GetInsertBlock(); builder.CreateBr(header); index->addIncoming(next, tail);
@@ -3317,8 +3327,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             auto* no = llvm::BasicBlock::Create(context, "if.else", function);
             auto* join = llvm::BasicBlock::Create(context, "if.merge", function);
             builder.CreateCondBr(builder.CreateICmpNE(condition, llvm::ConstantInt::get(i64, 0)), yes, no);
-            builder.SetInsertPoint(yes); lower_arm(stmt.then_statements); const bool yes_live = !builder.GetInsertBlock()->getTerminator(); if (yes_live) builder.CreateBr(join);
-            builder.SetInsertPoint(no); lower_arm(stmt.else_statements); const bool no_live = !builder.GetInsertBlock()->getTerminator(); if (no_live) builder.CreateBr(join);
+            builder.SetInsertPoint(yes); lower_arm(stmt.then_statements); const bool yes_live = !native_block_has_terminator(builder.GetInsertBlock()); if (yes_live) builder.CreateBr(join);
+            builder.SetInsertPoint(no); lower_arm(stmt.else_statements); const bool no_live = !native_block_has_terminator(builder.GetInsertBlock()); if (no_live) builder.CreateBr(join);
             builder.SetInsertPoint(join); if (!yes_live && !no_live) builder.CreateUnreachable();
         };
         if (fn.caught_throw_value) {
@@ -3351,7 +3361,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 deferred_effects.push_back(&stmt);
                 continue;
             }
-            if (builder.GetInsertBlock()->getTerminator()) break;
+            if (native_block_has_terminator(builder.GetInsertBlock())) break;
             if (stmt.kind == Statement::Kind::ScopedLocal) {
                 const auto& local = *stmt.branch_local;
                 auto* value = (local.initializer && !local.int_array)
@@ -3724,7 +3734,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 if (!fn.returns_void) builder.CreateStore(value, return_snapshot);
                 builder.CreateBr(cleanup);
             };
-            if (!builder.GetInsertBlock()->getTerminator()) {
+            if (!native_block_has_terminator(builder.GetInsertBlock())) {
                 for (const auto& guard : fn.early_returns) {
                     llvm::Value* conditionValue = nullptr;
                     if (guard.condition) {
