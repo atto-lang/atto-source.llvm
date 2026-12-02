@@ -5,10 +5,19 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/BasicBlock.h"
+#include "llvm/IR/Instruction.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Module.h"
 
 namespace oreslang {
+// LLVM 23 getTerminator() assumes a well-formed, terminated block.
+// During incremental lowering the block may still be empty or end in an
+// ordinary instruction. Inspect the instruction kind before branching.
+inline bool native_block_has_terminator(const llvm::BasicBlock* block) {
+    return block && !block->empty() && block->back().isTerminator();
+}
+
 inline llvm::Type* native_pointer_type(llvm::LLVMContext& context, llvm::Type* pointee) {
     // Pointers are opaque from LLVM 17: getPointerTo() already returned this
     // `ptr` type, and it is deprecated (-Werror) from LLVM 21.
