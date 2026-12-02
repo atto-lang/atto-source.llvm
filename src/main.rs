@@ -10,6 +10,9 @@ pub mod incremental_declaration_id;
 mod owned_unwind;
 mod effect_check;
 mod native_readonly;
+// Experimental host-only native object cache; not enabled by the CLI.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod incremental_objects;
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
@@ -71,6 +74,8 @@ struct FunctionEmitter<'a> {
     slots: Vec<Type>,
     // Only copied scalar parameters whose slots are never written use incoming SSA.
     direct_params: Vec<bool>,
+    stable_symbols: Option<&'a [String]>,
+    direct_callees: std::collections::BTreeSet<String>,
 }
 
 impl<'a> FunctionEmitter<'a> {
@@ -89,7 +94,7 @@ impl<'a> FunctionEmitter<'a> {
         Self::scan_parameter_writes(&func.body, &mut direct_params);
         Ok(Self {
             program, func, out: String::new(), counter: 0,
-            terminated: false, block_name: String::new(), slots, direct_params,
+            terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None, direct_callees: Default::default(),
         })
     }
 
@@ -115,6 +120,13 @@ impl<'a> FunctionEmitter<'a> {
                 TStmt::GlobalSet(_, _) | TStmt::Expr(_) | TStmt::Return(_) => {}
                 _ => direct.fill(false),
             }
+        }
+    }
+
+    fn symbol(&self, index: usize) -> Result<String, String> {
+        match self.stable_symbols {
+            Some(symbols) => symbols.get(index).cloned().ok_or("E_INCREMENTAL_OBJECT: missing checked symbol".into()),
+            None => Ok(format!("atto_func_{index}")),
         }
     }
 
@@ -280,12 +292,14 @@ impl<'a> FunctionEmitter<'a> {
                     pieces.push(format!("{ty} {v}"));
                 }
                 let rty = scalar_type(fun.ret)?;
+                let symbol = self.symbol(*index as usize)?;
+                if self.stable_symbols.is_some() { self.direct_callees.insert(symbol.clone()); }
                 if rty == "void" {
-                    self.instr(format!("call void @atto_func_{}({})", index, pieces.join(", ")));
+                    self.instr(format!("call void @{symbol}({})", pieces.join(", ")));
                     Ok(String::new())
                 } else {
                     let tmp = self.id("v");
-                    self.instr(format!("%{tmp} = call {rty} @atto_func_{}({})", index, pieces.join(", ")));
+                    self.instr(format!("%{tmp} = call {rty} @{symbol}({})", pieces.join(", ")));
                     Ok(format!("%{tmp}"))
                 }
             }
@@ -525,13 +539,19 @@ impl<'a> FunctionEmitter<'a> {
         Ok(())
     }
 
-    fn emit(mut self, index: usize) -> Result<String, String> {
+    fn emit(self, index: usize) -> Result<String, String> {
+        self.emit_with_callees(index).map(|(body, _)| body)
+    }
+
+    fn emit_with_callees(mut self, index: usize) -> Result<(String, std::collections::BTreeSet<String>), String> {
         let return_ty = scalar_type(self.func.ret)?;
         let mut args = Vec::new();
         for (i, t) in self.func.params.iter().enumerate() {
             args.push(format!("{} %arg{i}", scalar_type(*t)?));
         }
-        let _ = writeln!(self.out, "define internal {return_ty} @atto_func_{index}({}) {{", args.join(", "));
+        let symbol = self.symbol(index)?;
+        let linkage = if self.stable_symbols.is_some() { "hidden" } else { "internal" };
+        let _ = writeln!(self.out, "define {linkage} {return_ty} @{symbol}({}) {{", args.join(", "));
         self.label("entry");
         let all_slots = self.slots.clone();
         for (idx, ty) in all_slots.into_iter().enumerate() {
@@ -556,7 +576,7 @@ impl<'a> FunctionEmitter<'a> {
             self.terminated = true;
         }
         let _ = writeln!(self.out, "}}");
-        Ok(self.out)
+        Ok((self.out, self.direct_callees))
     }
 }
 
@@ -780,6 +800,17 @@ fn compile_ir_with_effect_profile(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
 ) -> Result<String, String> {
+    compile_ir_impl(source, profile, effect_profile, None)
+}
+
+fn compile_ir_impl(
+    source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>,
+    mut partitions: Option<&mut Vec<String>>,
+) -> Result<String, String> {
+    if partitions.is_some() && (profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
+        return Err("E_INCREMENTAL_OBJECT: closed core profile required".into());
+    }
     if source.len() > atto_compiler::SOURCE_CAP {
         return Err("E_SOURCE_LIMIT: native Atto input exceeds 64 KiB".into());
     }
@@ -904,8 +935,47 @@ fn compile_ir_with_effect_profile(
              declare void @atto_actor_finish()\n\n"
         );
     }
+    let core_prelude = if partitions.is_some() { out.clone() } else { String::new() };
+    let mut declarations = std::collections::BTreeMap::new();
+    let mut symbols = Vec::new();
+    if partitions.is_some() {
+        if typed.funcs.len() > 128 {
+            return Err("E_INCREMENTAL_OBJECT: function count exceeds 128".into());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for func in &typed.funcs {
+            // Exact UTF-8 bytes, not a lossy sanitization or hash. The typed
+            // closed module must supply a unique bounded function name.
+            if func.name.is_empty() || func.name.len() > 128 || !seen.insert(func.name.as_str()) {
+                return Err("E_INCREMENTAL_OBJECT: duplicate or oversized checked function name".into());
+            }
+            let mut symbol = String::from("atto_decl_");
+            for byte in func.name.bytes() { let _ = write!(symbol, "{byte:02x}"); }
+            let args = func.params.iter().map(|t| scalar_type(*t)).collect::<Result<Vec<_>,_>>()?;
+            declarations.insert(symbol.clone(),format!("declare hidden {} @{symbol}({})\n",
+                scalar_type(func.ret)?, args.join(", ")));
+            symbols.push(symbol);
+        }
+    }
     for (idx, func) in typed.funcs.iter().enumerate() {
-        out.push_str(&FunctionEmitter::new(&typed, func)?.emit(idx)?);
+        let mut emitter = FunctionEmitter::new(&typed, func)?;
+        if partitions.is_some() { emitter.stable_symbols = Some(&symbols); }
+        let (body, direct_callees) = emitter.emit_with_callees(idx)?;
+        if let Some(parts) = partitions.as_deref_mut() {
+            let mut part = core_prelude.clone();
+            // The checked call-emission path records every emitted direct
+            // function reference, including calls inside arguments/branches.
+            // A self-call uses the definition; unrelated declarations cannot
+            // affect exact partition bytes. No textual IR scanning.
+            for callee in &direct_callees {
+                if callee != &symbols[idx] {
+                    part.push_str(declarations.get(callee)
+                        .ok_or("E_INCREMENTAL_OBJECT: missing direct callee ABI")?);
+                }
+            }
+            parts.push(part + &body);
+        }
+        out.push_str(&body);
         out.push('\n');
     }
     if native_actor_mode {
@@ -958,10 +1028,21 @@ fn compile_ir_with_effect_profile(
     }
     let finish = if native_actor_mode { "  call void @atto_actor_finish()\n" }
         else { "" };
+    let wrapper_start = out.len();
+    let entry_symbol = if partitions.is_some() {
+        symbols.get(typed.main as usize).cloned().ok_or("E_INCREMENTAL_OBJECT: missing entry symbol")?
+    } else { format!("atto_func_{}",typed.main) };
     let _ = writeln!(out,
-        "define i32 @main() {{\nentry:\n  %answer = call i64 @atto_func_{}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
-        typed.main, finish
+        "define i32 @main() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
+        finish
     );
+    if let Some(parts) = partitions {
+        let mut wrapper = core_prelude;
+        wrapper.push_str(declarations.get(&entry_symbol)
+            .ok_or("E_INCREMENTAL_OBJECT: missing entry ABI")?);
+        wrapper.push_str(&out[wrapper_start..]);
+        parts.push(wrapper);
+    }
     Ok(out)
 }
 
@@ -1428,6 +1509,20 @@ mod native_readonly_tests {
         assert!(!ir.contains("alloca ptr") && !ir.contains("store ptr") && !ir.contains("load ptr"));
         assert!(!ir.contains("noalias"));
         assert!(compile_ir(&SOURCE.replace("// atto-ownership: borrow-default-v1\n", "")).is_err());
+    }
+
+    #[test]
+    fn native_readonly_receipt_tracks_typed_objects_and_direct_calls() {
+        let ir = compile_ir(SOURCE).expect("readonly source");
+        assert!(ir.contains("; ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=16 guest_call_depth=3 heap_ops=0"));
+        let leaf = SOURCE.replace("return forward(p) + get(p);", "return get(p) + get(p);");
+        let ir = compile_ir(&leaf).expect("shallower reachable call graph");
+        assert!(ir.contains("; ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=16 guest_call_depth=2 heap_ops=0"));
+        let wider = SOURCE.replace("pub let int value = 21;", "pub let int value = 21; pub let int extra = 0;");
+        let ir = compile_ir(&wider).expect("wider readonly object");
+        assert!(ir.contains("; ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=24 guest_call_depth=3 heap_ops=0"));
+        let denied = SOURCE.replace("return p.value;", "return p.unknown;");
+        assert!(compile_ir(&denied).is_err());
     }
 
     #[test]

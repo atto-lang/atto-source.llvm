@@ -193,7 +193,7 @@ inline bool body_facts(const Function& f, const std::set<std::string>& ids,
 }
 
 inline std::string declarations(const Program& program, std::string_view source,
-                                std::string_view unit) {
+                                std::string_view unit, bool allow_public_cfg = false) {
     if (!logical_unit(unit)) throw std::runtime_error("index pilot invalid logical unit");
     if (!program.imports.empty() || !program.namespace_imports.empty() ||
         !program.module.empty() || !program.namespace_name.empty() ||
@@ -222,7 +222,7 @@ inline std::string declarations(const Program& program, std::string_view source,
     std::set<std::string> identities;
     for (const auto& f : program.functions) {
         if (f.parameters.size() > 1024 || !ascii_identifier(f.name) || !f.method_owner.empty() || f.native_internal ||
-            f.foreign_import || !f.c_export_u32_symbol.empty() || f.exported ||
+            f.foreign_import || !f.c_export_u32_symbol.empty() || (f.exported && !allow_public_cfg) ||
             !f.generic_parameters.empty() || !f.return_class.empty() ||
             !f.return_sum.empty() || !f.pending_return_type_alias.empty() ||
             f.async_source_i64 || f.scalar_while || !f.source_tasks.empty() ||

@@ -1,0 +1,46 @@
+name: Native timer lifecycle host-only
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeTimerWheel.c'
+      - 'src/main/cpp/oreslang/runtime/NativeTimerWheel.h'
+      - 'src/main/cpp/oreslang/runtime/NativeTimerWheelImpl.inc'
+      - 'tests/native_timer_wheel_noalloc_test.c'
+      - 'tests/native_timer_wheel_lifecycle_test.c'
+      - '.github/workflows/native-timer-lifecycle-host.yml'
+  push:
+    branches: ['test/native-timer-lifecycle-parity-20261130']
+permissions:
+  contents: read
+jobs:
+  host-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [gcc, clang-sanitized]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify and test timer components
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD 'HEAD^{tree}'
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheel.c)" = 63868d8dd42e2410a2b9eed73e9cad1ab5f77392
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheel.h)" = 47b79d6633563ac969e8c99f20c5c99527054f0e
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheelImpl.inc)" = ce5b38352e76e63f66e31ad5519439af57c4a586
+          test "$(git hash-object tests/native_timer_wheel_noalloc_test.c)" = d8d745c399c9f6eaa345561cd7bb8d5af80d9816
+          test "$(git hash-object tests/native_timer_wheel_lifecycle_test.c)" = d2bb6b939df1da7268afbf83f679f385d0511262
+          case "$CONFIG" in
+            gcc) cc=gcc; flags=(-O2);;
+            clang-sanitized) cc=clang; flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all);;
+            *) exit 1;;
+          esac
+          "$cc" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -pedantic -fno-builtin -Isrc/main/cpp tests/native_timer_wheel_lifecycle_test.c src/main/cpp/oreslang/runtime/NativeTimerWheel.c -Wl,--wrap=calloc -Wl,--wrap=free -o "$RUNNER_TEMP/lifecycle"
+          "$RUNNER_TEMP/lifecycle"
+          "$cc" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -pedantic -fno-builtin -Isrc/main/cpp tests/native_timer_wheel_noalloc_test.c src/main/cpp/oreslang/runtime/NativeTimerWheel.c -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=aligned_alloc -Wl,--wrap=free -o "$RUNNER_TEMP/noalloc"
+          "$RUNNER_TEMP/noalloc"
