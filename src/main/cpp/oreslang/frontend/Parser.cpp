@@ -6599,6 +6599,18 @@ private:
                     actions.push_back(scoped_local());
                     continue;
                 }
+                // Contextual `set name = expr` shares the existing scalar-write checks.
+                // A callable named set(...) and legacy statement forms are unchanged.
+                if (token_.text == "set" && peek_next().kind == Kind::Identifier) {
+                    advance();
+                    statement.kind = Statement::Kind::ScalarWrite;
+                    statement.receiver = identifier();
+                    require("=");
+                    statement.expression = expression();
+                    require(";");
+                    actions.push_back(std::move(statement));
+                    continue;
+                }
                 auto target = primary();
                 Expression::Kind compound_kind = Expression::Kind::ShiftLeft;
                 if (target->kind == Expression::Kind::Variable && token_.text == "^^=") {
@@ -7538,6 +7550,18 @@ private:
                 value.actor_stops.push_back(reference);
                 value.actor_actions.push_back({ActorAction::Kind::Stop,
                                                value.actor_stops.size() - 1});
+                continue;
+            }
+            // Contextual `set name = expr` shares the existing scalar-write checks.
+            // A callable named set(...) and legacy statement forms are unchanged.
+            if (token_.text == "set" && peek_next().kind == Kind::Identifier) {
+                advance();
+                statement.kind = Statement::Kind::ScalarWrite;
+                statement.receiver = identifier();
+                require("=");
+                statement.expression = expression();
+                require(";");
+                value.statements.push_back(std::move(statement));
                 continue;
             }
             auto action = primary();
