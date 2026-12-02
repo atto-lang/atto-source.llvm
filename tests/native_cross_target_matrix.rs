@@ -345,6 +345,8 @@ fn run(program: &str, args: &[&str]) -> Option<(i32, Vec<u8>, String)> {
 // All other processes retain the ordinary fail-closed signal/timeout policy.
 const EXPECTED_PANIC_FIXTURE: &str = "tests/fixtures/atto_parity_syntax/expect_err.atto";
 const EXPECTED_ARITHMETIC_TRAPS: &[&str] = &[
+    // Exact reviewed compound-shift fixture requires the same checked trap.
+    "tests/fixtures/compound-shift-assign-trap.atto",
     "tests/fixtures/logical-punctuation-v1/and-reached-rhs-trap.atto",
     "tests/fixtures/logical-punctuation-v1/or-reached-rhs-trap.atto",
     "tests/fixtures/logical-punctuation-v1/xor-eager-trap.atto",

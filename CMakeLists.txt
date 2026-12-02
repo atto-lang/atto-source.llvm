@@ -7589,6 +7589,7 @@ if(BUILD_TESTING)
                 COMMAND "${Python3_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_multi_actor_carrier_aot.py"
                     --compiler "$<TARGET_FILE:oreslang-llvmc>"
+                    --clang "${ORE_CLANG}"
                     --clangxx "${ORE_CLANGXX}"
                     --fast "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-rt-scalar-step-positive.ores"
                     --slow "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-rt-scalar-multi-actor-slow.ores"
@@ -7596,6 +7597,10 @@ if(BUILD_TESTING)
                     --source-root "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
             set_tests_properties(native_multi_actor_compiled_round_robin_fairness
                 PROPERTIES TIMEOUT 150)
+            add_test(NAME native_multi_actor_aot_driver_controls
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_multi_actor_carrier_aot_driver_test.py")
+            set_tests_properties(native_multi_actor_aot_driver_controls PROPERTIES TIMEOUT 30 LABELS "harness-only")
         endif()
 
         add_executable(oreslang-carrier-supervisor-test
@@ -11132,4 +11137,11 @@ if(BUILD_TESTING)
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
   add_test(NAME continuation_lifetime_and_release_rank_model COMMAND continuation_lifetime_reference both)
   set_tests_properties(continuation_lifetime_and_release_rank_model PROPERTIES TIMEOUT 60 LABELS "host-only;formal")
+  add_executable(continuation_lifetime_reference_ndebug verification/formal/continuation_lifetime_v1.cpp)
+  target_compile_features(continuation_lifetime_reference_ndebug PRIVATE cxx_std_20)
+  target_compile_definitions(continuation_lifetime_reference_ndebug PRIVATE NDEBUG)
+  target_compile_options(continuation_lifetime_reference_ndebug PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+  add_test(NAME continuation_lifetime_and_release_rank_model_ndebug COMMAND continuation_lifetime_reference_ndebug both)
+  set_tests_properties(continuation_lifetime_and_release_rank_model_ndebug PROPERTIES TIMEOUT 60 LABELS "host-only;formal")
 endif()
