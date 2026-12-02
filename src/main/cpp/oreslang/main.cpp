@@ -222,7 +222,7 @@ static void require_sealed_scalar_aot_graph(const oreslang::Program& program,
                                              bool allow_class_fields = false) {
     using namespace oreslang;
     namespace detail = oreslang::realtime_detail;
-    if (!program.actors.empty() ||
+    if (program.native_continuation || !program.actors.empty() ||
         (!allow_class_fields && !program.classes.empty()) ||
         !program.generators.empty() || !program.cooperative_loops.empty() ||
         !program.imports.empty() || !program.contracts.empty() ||
@@ -1628,6 +1628,11 @@ int main(int argc, char** argv) {
         if (sealed_scalar_aot) require_sealed_scalar_aot_graph(ast);
         if (sealed_class_fields_aot) require_sealed_scalar_aot_graph(ast, true);
         if (actor_region_v1_aot) require_actor_region_v1_aot_graph(ast);
+
+        if (ast.native_continuation &&
+                (tree_shake || native_hard_rt_profile || rt_check_only || rt_report_seen ||
+                 constraint_descriptors_only))
+            throw std::runtime_error("native channel continuation ABI requires ordinary hosted AOT");
 
         if (frontend_check_only) {
             // Source decoding, import admission and supported-subset parsing
