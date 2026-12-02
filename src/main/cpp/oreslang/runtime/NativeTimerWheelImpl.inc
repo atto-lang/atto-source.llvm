@@ -26,6 +26,7 @@ static uint64_t ores_tw_make_handle(const OresTimerWheel* w, int32_t i) {
 }
 
 static int32_t ores_tw_index_of(const OresTimerWheel* w, uint64_t handle) {
+    if (!w || !w->capacity) return -1;
     uint64_t low = handle & 0xffffffffu;
     if (low == 0 || low > w->capacity) return -1;
     int32_t i = (int32_t)(low - 1);
@@ -154,28 +155,28 @@ static void ores_tw_advance(OresTimerWheel* w, uint64_t now) {
     ores_tw_drain_current(w, false);
 }
 
-ORES_TW_API void ores_timer_wheel_destroy(OresTimerWheel* w);
-ORES_TW_API bool ores_timer_wheel_init(OresTimerWheel* w, uint32_t capacity,
-                           uint64_t tick_ns, uint64_t now_ns) {
-    if (!w || capacity == 0 || capacity > INT32_MAX || tick_ns == 0) return false;
+ORES_TW_API bool ores_timer_wheel_init_with_storage(OresTimerWheel* w,
+                                        OresTimerWheelStorage storage,
+                                        uint64_t tick_ns, uint64_t now_ns) {
+    if (!w || !storage.capacity || storage.capacity > INT32_MAX || !tick_ns ||
+        !storage.deadline || !storage.payload || !storage.next || !storage.prev ||
+        !storage.where || !storage.generation) return false;
     memset(w, 0, sizeof(*w));
     w->tick_ns = tick_ns;
     w->now_ns = now_ns;
     w->current_tick = now_ns / tick_ns;
-    w->capacity = capacity;
-    w->deadline = calloc(capacity, sizeof(uint64_t));
-    w->payload = calloc(capacity, sizeof(uint64_t));
-    w->next = calloc(capacity, sizeof(int32_t));
-    w->prev = calloc(capacity, sizeof(int32_t));
-    w->where = calloc(capacity, sizeof(int32_t));
-    w->generation = calloc(capacity, sizeof(uint32_t));
-    if (!w->deadline || !w->payload || !w->next || !w->prev || !w->where || !w->generation) {
-        ores_timer_wheel_destroy(w);
-        return false;
-    }
+    w->capacity = storage.capacity;
+    w->deadline = storage.deadline;
+    w->payload = storage.payload;
+    w->next = storage.next;
+    w->prev = storage.prev;
+    w->where = storage.where;
+    w->generation = storage.generation;
     for (int k = 0; k < ORES_TIMER_WHEEL_LISTS; k++) w->head[k] = w->tail[k] = ORES_TW_NIL;
     w->free_head = ORES_TW_NIL;
-    for (int64_t i = (int64_t)capacity - 1; i >= 0; i--) {
+    for (int64_t i = (int64_t)storage.capacity - 1; i >= 0; i--) {
+        w->deadline[i] = w->payload[i] = 0;
+        w->prev[i] = ORES_TW_NIL;
         w->generation[i] = 1;
         w->where[i] = ORES_TW_FREE;
         w->next[i] = w->free_head;
@@ -184,19 +185,40 @@ ORES_TW_API bool ores_timer_wheel_init(OresTimerWheel* w, uint32_t capacity,
     return true;
 }
 
+ORES_TW_API bool ores_timer_wheel_init(OresTimerWheel* w, uint32_t capacity,
+                           uint64_t tick_ns, uint64_t now_ns) {
+    if (!w || capacity == 0 || capacity > INT32_MAX || tick_ns == 0) return false;
+    OresTimerWheelStorage storage = {0};
+    storage.capacity = capacity;
+    storage.deadline = calloc(capacity, sizeof(uint64_t));
+    storage.payload = calloc(capacity, sizeof(uint64_t));
+    storage.next = calloc(capacity, sizeof(int32_t));
+    storage.prev = calloc(capacity, sizeof(int32_t));
+    storage.where = calloc(capacity, sizeof(int32_t));
+    storage.generation = calloc(capacity, sizeof(uint32_t));
+    if (!ores_timer_wheel_init_with_storage(w, storage, tick_ns, now_ns)) {
+        free(storage.deadline); free(storage.payload); free(storage.next);
+        free(storage.prev); free(storage.where); free(storage.generation);
+        memset(w, 0, sizeof(*w));
+        w->free_head = ORES_TW_NIL;
+        return false;
+    }
+    w->owns_storage = true;
+    return true;
+}
+
 ORES_TW_API void ores_timer_wheel_destroy(OresTimerWheel* w) {
     if (!w) return;
-    free(w->deadline); free(w->payload); free(w->next);
-    free(w->prev); free(w->where); free(w->generation);
-    w->deadline = w->payload = NULL;
-    w->next = w->prev = w->where = NULL;
-    w->generation = NULL;
-    w->capacity = w->size = 0;
+    if (w->owns_storage) {
+        free(w->deadline); free(w->payload); free(w->next);
+        free(w->prev); free(w->where); free(w->generation);
+    }
+    memset(w, 0, sizeof(*w));
     w->free_head = ORES_TW_NIL;
 }
 
 ORES_TW_API uint64_t ores_timer_wheel_arm(OresTimerWheel* w, uint64_t deadline_ns, uint64_t payload) {
-    if (deadline_ns == ORES_TIMER_NO_DEADLINE || w->free_head == ORES_TW_NIL) return 0;
+    if (!w || !w->capacity || deadline_ns == ORES_TIMER_NO_DEADLINE || w->free_head == ORES_TW_NIL) return 0;
     int32_t i = w->free_head;
     w->free_head = w->next[i];
     w->deadline[i] = deadline_ns;
@@ -221,7 +243,7 @@ ORES_TW_API bool ores_timer_wheel_is_live(const OresTimerWheel* w, uint64_t hand
 ORES_TW_API size_t ores_timer_wheel_poll(OresTimerWheel* w, uint64_t now_ns,
                              OresTimerExpired* out, size_t max) {
     /* Reject a missing positive-budget output buffer before touching the wheel. */
-    if (max != 0 && !out) return 0;
+    if (!w || !w->capacity || (max != 0 && !out)) return 0;
     ores_tw_advance(w, now_ns);
     size_t n = 0;
     while (n < max && w->head[ORES_TW_DUE] != ORES_TW_NIL) {
@@ -237,6 +259,7 @@ ORES_TW_API size_t ores_timer_wheel_poll(OresTimerWheel* w, uint64_t now_ns,
 }
 
 ORES_TW_API uint64_t ores_timer_wheel_next_deadline_ns(OresTimerWheel* w) {
+    if (!w || !w->capacity) return ORES_TIMER_NO_DEADLINE;
     if (w->head[ORES_TW_DUE] != ORES_TW_NIL)
         return w->now_ns == ORES_TIMER_NO_DEADLINE ? ORES_TIMER_NO_DEADLINE - 1 : w->now_ns;
     uint64_t best = ORES_TW_NONE;
