@@ -6276,22 +6276,66 @@ private:
                     } while (list && accept(","));
                     if (list) require("]");
                 }
-                const auto operand = signed_integer_literal();
+                auto operand = expression();
                 require(";");
-                const bool approved = explicit_selector ?
-                    std::find(selectors.begin(), selectors.end(), operand) != selectors.end() : operand != 0;
+                // A typed source-inaccessible branch-local captures exactly
+                // one operand evaluation. All comparisons and success return
+                // read that slot; rejection exits the lexical scope normally.
+                const std::string slot = "$conditional-return." + std::to_string(offset);
+                auto read_slot = [&]() {
+                    auto e = make_expression(Expression::Kind::Variable, offset);
+                    e->name = slot;
+                    return e;
+                };
+                auto literal = [&](std::int64_t v) {
+                    auto e = make_expression(Expression::Kind::Integer, offset);
+                    e->integer = v;
+                    return e;
+                };
+                auto compare = [&](Expression::Kind kind, std::int64_t v) {
+                    auto e = make_expression(kind, offset);
+                    e->left = read_slot();
+                    e->right = literal(v);
+                    return e;
+                };
+                Statement scope;
+                scope.kind = Statement::Kind::Conditional;
+                scope.offset = offset;
+                scope.condition = make_expression(Expression::Kind::Boolean, offset);
+                scope.condition->boolean = true;
+                Statement binding;
+                binding.kind = Statement::Kind::ScopedLocal;
+                binding.offset = offset;
+                binding.branch_local = std::make_unique<LocalBinding>();
+                binding.branch_local->name = slot;
+                binding.branch_local->offset = offset;
+                binding.branch_local->scalar_type = ScalarType::I64;
+                binding.branch_local->initializer = std::move(operand);
+                scope.then_statements.push_back(std::move(binding));
                 Statement conditional;
                 conditional.kind = Statement::Kind::Conditional;
                 conditional.offset = offset;
-                conditional.condition = make_expression(Expression::Kind::Boolean, offset);
-                conditional.condition->boolean = approved;
+                if (!explicit_selector) {
+                    conditional.condition = compare(Expression::Kind::NotEqual, 0);
+                } else {
+                    for (auto v : selectors) {
+                        auto predicate = compare(Expression::Kind::Equal, v);
+                        if (!conditional.condition) conditional.condition = std::move(predicate);
+                        else {
+                            auto combined = make_expression(Expression::Kind::LogicalOr, offset);
+                            combined->left = std::move(conditional.condition);
+                            combined->right = std::move(predicate);
+                            conditional.condition = std::move(combined);
+                        }
+                    }
+                }
                 Statement terminal;
                 terminal.kind = Statement::Kind::Return;
                 terminal.offset = offset;
-                terminal.expression = make_expression(Expression::Kind::Integer, offset);
-                terminal.expression->integer = operand;
+                terminal.expression = read_slot();
                 conditional.then_statements.push_back(std::move(terminal));
-                value.statements.push_back(std::move(conditional));
+                scope.then_statements.push_back(std::move(conditional));
+                value.statements.push_back(std::move(scope));
                 continue;
             }
             if (token_.text == "while" && experimental_rt_scalar_loop_) {
