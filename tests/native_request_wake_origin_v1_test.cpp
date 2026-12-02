@@ -130,9 +130,11 @@ void exercise_ready_cancelled_and_stale_wakes() {
         == ORES_NATIVE_WAKE_PUBLISHED);
     wait_counter(s, 1, true);
     assert(s.requests[0]->get_copy(s.trace) == std::string("resumed-ready"));
-    // Host-owned request data survives an unrelated READY wake; access
-    // through the other wake lease remains denied.
+    // This is the trusted host inspecting the raw request contexts, not a WAKE
+    // continuation. Neither captured wake gate may authorize an external turn.
     assert(!s.leases[0]->authorized());
+    assert(!s.leases[1]->authorized());
+    assert(!s.leases[0]->get_copy(s.trace));
     assert(!s.leases[1]->get_copy(s.trace));
     assert(s.requests[1]->get_copy(s.trace) == std::string("original-request"));
     assert(ores_native_actor_scheduler_transfer_wake(
