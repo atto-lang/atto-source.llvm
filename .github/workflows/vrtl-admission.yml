@@ -1,0 +1,40 @@
+name: Virtual device native scalar parity
+on:
+  pull_request:
+    paths:
+      - tests/fixtures/vrtl_admission.atto
+      - .github/workflows/vrtl-admission.yml
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Compile and execute exact guest
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD HEAD^{tree}
+          test "$(git hash-object tests/fixtures/vrtl_admission.atto)" = "87cbbdcabc55fb25ffda29c54519769fd7f0a339"
+          rustc --version
+          clang --version
+          cargo build --locked --offline --release --bin atto-llvm
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cp tests/fixtures/vrtl_admission.atto "$work/main.atto"
+          printf '\npub fnc main(): int { return vrtl_fixture(); }\n' >> "$work/main.atto"
+          target/release/atto-llvm "$work/main.atto" -o "$work/guest"
+          set +e
+          timeout 10s "$work/guest"
+          status=$?
+          set -e
+          test "$status" = 42
+          echo "VRTL_GUEST_EXECUTED backend=llvm result=42"

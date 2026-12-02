@@ -182,3 +182,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME linux_udp_datagram_host_loopback COMMAND atto_host_udp_loopback_test)
   set_tests_properties(linux_udp_datagram_host_loopback PROPERTIES TIMEOUT 15)
 endif()
+
+# Parametric bundle semantics host component, not guest execution.
+add_executable(atto_parametric_bundle_host_test tests/parametric_bundle_refinement_test.cpp)
+target_include_directories(atto_parametric_bundle_host_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include/atto")
+target_compile_features(atto_parametric_bundle_host_test PRIVATE cxx_std_17)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(atto_parametric_bundle_host_test PRIVATE -Wall -Wextra -Werror -pedantic)
+endif()
+add_test(NAME parametric_bundle_host_reference COMMAND atto_parametric_bundle_host_test)
+set_tests_properties(parametric_bundle_host_reference PROPERTIES TIMEOUT 15)
+
+# Bounded independent oracle; host binder only, not compiler guest certification.
+add_executable(atto_parametric_bundle_bounded_refinement_test tests/parametric_bundle_bounded_refinement_test.cpp)
+target_include_directories(atto_parametric_bundle_bounded_refinement_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include/atto")
+target_compile_features(atto_parametric_bundle_bounded_refinement_test PRIVATE cxx_std_17)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(atto_parametric_bundle_bounded_refinement_test PRIVATE -Wall -Wextra -Werror -pedantic)
+endif()
+add_test(NAME parametric_bundle_bounded_refinement COMMAND atto_parametric_bundle_bounded_refinement_test)
+set_tests_properties(parametric_bundle_bounded_refinement PROPERTIES TIMEOUT 30)
+
