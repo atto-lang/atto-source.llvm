@@ -6252,23 +6252,30 @@ private:
         while ((token_.text != "return" && token_.text != "^")) {
             if (token_.text == "^?" || token_.text == "return?" ||
                     token_.text == "^?=" || token_.text == "return?=") {
-                // Closed i64 lexical callable slice only. Never reinterpret
+                // Closed i64/bool lexical callable slice only. Never reinterpret
                 // tagged/owned/effectful or local-result control as scalar return.
                 if (!owner.empty() || value.returns_void || !value.return_class.empty() ||
                         !value.return_sum.empty() || !value.pending_return_type_alias.empty() ||
-                        !value.generic_parameters.empty() || value.return_type != ScalarType::I64 ||
+                        !value.generic_parameters.empty() || (value.return_type != ScalarType::I64 &&
+                        value.return_type != ScalarType::Bool) ||
                         value.has_declared_effects || terminal_try_finally ||
                         return_guards_started || value.scalar_while)
-                    fail("conditional return requires closed i64 lexical callable lowering");
+                    fail("conditional return requires closed scalar lexical callable lowering");
                 if (++branch_count > 128) fail("native conditional return branch limit exceeded");
                 const auto offset = token_.offset;
                 const bool explicit_selector = token_.text.back() == '=';
                 advance();
+                const bool returns_bool = value.return_type == ScalarType::Bool;
                 std::vector<std::int64_t> selectors;
                 if (explicit_selector) {
                     const bool list = accept("[");
                     do {
-                        const auto selector = signed_integer_literal();
+                        std::int64_t selector;
+                        if (returns_bool) {
+                            if (accept("true")) selector = 1;
+                            else if (accept("false")) selector = 0;
+                            else fail("conditional return bool selector requires a bool literal");
+                        } else selector = signed_integer_literal();
                         if (selectors.size() >= 64 ||
                                 std::find(selectors.begin(), selectors.end(), selector) != selectors.end())
                             fail("conditional return duplicate selector or selector limit");
@@ -6288,8 +6295,10 @@ private:
                     return e;
                 };
                 auto literal = [&](std::int64_t v) {
-                    auto e = make_expression(Expression::Kind::Integer, offset);
-                    e->integer = v;
+                    auto e = make_expression(returns_bool ? Expression::Kind::Boolean :
+                        Expression::Kind::Integer, offset);
+                    if (returns_bool) e->boolean = v != 0;
+                    else e->integer = v;
                     return e;
                 };
                 auto compare = [&](Expression::Kind kind, std::int64_t v) {
@@ -6309,25 +6318,27 @@ private:
                 binding.branch_local = std::make_unique<LocalBinding>();
                 binding.branch_local->name = slot;
                 binding.branch_local->offset = offset;
-                binding.branch_local->scalar_type = ScalarType::I64;
+                binding.branch_local->scalar_type = value.return_type;
                 binding.branch_local->initializer = std::move(operand);
                 scope.then_statements.push_back(std::move(binding));
                 Statement conditional;
                 conditional.kind = Statement::Kind::Conditional;
                 conditional.offset = offset;
                 if (!explicit_selector) {
-                    conditional.condition = compare(Expression::Kind::NotEqual, 0);
+                    conditional.condition = returns_bool ? read_slot() : compare(Expression::Kind::NotEqual, 0);
                 } else {
-                    for (auto v : selectors) {
-                        auto predicate = compare(Expression::Kind::Equal, v);
-                        if (!conditional.condition) conditional.condition = std::move(predicate);
-                        else {
-                            auto combined = make_expression(Expression::Kind::LogicalOr, offset);
-                            combined->left = std::move(conditional.condition);
-                            combined->right = std::move(predicate);
-                            conditional.condition = std::move(combined);
-                        }
-                    }
+                    // Balanced tree bounds membership depth at 64 selectors.
+                    // Leaves compare only a single typed saved operand.
+                    auto membership = [&](auto&& self, std::size_t start, std::size_t count)
+                            -> std::unique_ptr<Expression> {
+                        if (count == 1) return compare(Expression::Kind::Equal, selectors[start]);
+                        const auto left = count / 2;
+                        auto combined = make_expression(Expression::Kind::LogicalOr, offset);
+                        combined->left = self(self, start, left);
+                        combined->right = self(self, start + left, count - left);
+                        return combined;
+                    };
+                    conditional.condition = membership(membership, 0, selectors.size());
                 }
                 Statement terminal;
                 terminal.kind = Statement::Kind::Return;
