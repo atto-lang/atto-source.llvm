@@ -674,6 +674,32 @@ llvm::Value* lower(const Expression& expr,
                 return builder.CreateAShr(left, distance, "shift.signed.right");
             return builder.CreateLShr(left, distance, "shift.unsigned.right");
         }
+        case Expression::Kind::Divide: {
+            if (!expr.left || !expr.right)
+                throw std::runtime_error("native integer division requires two operands");
+            // Keep recoverable and resumable failure semantics out of this
+            // terminal-only slice rather than accidentally bypassing cleanup.
+            if (moves && moves->checked_failure)
+                throw std::runtime_error("E_DIVISION_PROFILE_UNSUPPORTED: dynamic division in checked continuation");
+            auto* lhs = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
+            auto* rhs = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
+            auto* parent = builder.GetInsertBlock()->getParent();
+            auto* failed = llvm::BasicBlock::Create(builder.getContext(), "div.trap", parent);
+            auto* proceed = llvm::BasicBlock::Create(builder.getContext(), "div.ok", parent);
+            auto* zero = builder.CreateICmpEQ(rhs, llvm::ConstantInt::get(i64, 0));
+            auto* overflow = builder.CreateAnd(
+                builder.CreateICmpEQ(lhs, llvm::ConstantInt::getSigned(i64, INT64_MIN)),
+                builder.CreateICmpEQ(rhs, llvm::ConstantInt::getSigned(i64, -1)));
+            auto* fault = builder.CreateOr(zero, overflow, "div.fault");
+            builder.CreateCondBr(fault, failed, proceed);
+            builder.SetInsertPoint(failed);
+            builder.CreateCall(native_trap(*parent->getParent()));
+            builder.CreateUnreachable();
+            builder.SetInsertPoint(proceed);
+            // Defined even in a constant-folded unreachable success block.
+            auto* safe = builder.CreateSelect(fault, llvm::ConstantInt::get(i64, 1), rhs);
+            return builder.CreateSDiv(lhs, safe, "div");
+        }
         case Expression::Kind::Remainder:
         case Expression::Kind::Modulo: {
             if (!expr.left || !expr.right)
