@@ -8122,9 +8122,8 @@ private:
     std::unique_ptr<Expression> product() {
         auto left = unary();
         while (token_.text == "*" || token_.text == "/" || token_.text == "%") {
-            // The merged Atto contract defines signed int/int as truncating
-            // integer division. Admit only operands proven literal and safe
-            // before emission; dynamic typed error lowering is a separate gate.
+            // Signed int/int truncates toward zero. Preserve literal diagnostics;
+            // ordinary dynamic scalar division has a checked terminal fault edge.
             if (token_.text == "%")
                 fail("'%' is reserved and is not AttoLang source syntax; "
                      "use Integer.rem(a, b) or Integer.mod(a, b)");
@@ -8145,18 +8144,21 @@ private:
                 };
                 const auto a = signed_literal(*left);
                 const auto b = signed_literal(*right);
-                if (!a || !b)
-                    fail("E_DIVISION_PROFILE_UNSUPPORTED: dynamic signed division requires checked typed error lowering");
-                if (*b == 0)
-                    fail("E_DIVISION_BY_ZERO: signed integer divisor is zero");
-                if (*a == std::numeric_limits<std::int64_t>::min() && *b == -1)
-                    fail("E_DIVISION_OVERFLOW: signed integer quotient exceeds i64");
-                auto quotient = make_expression(Expression::Kind::Integer, offset);
-                quotient->integer = *a / *b;
-                left = std::move(quotient);
-                continue;
+                if (a && b) {
+                    if (*b == 0)
+                        fail("E_DIVISION_BY_ZERO: signed integer divisor is zero");
+                    if (*a == std::numeric_limits<std::int64_t>::min() && *b == -1)
+                        fail("E_DIVISION_OVERFLOW: signed integer quotient exceeds i64");
+                    auto quotient = make_expression(Expression::Kind::Integer, offset);
+                    quotient->integer = *a / *b;
+                    left = std::move(quotient);
+                    continue;
+                }
+                if (left->kind == Expression::Kind::Boolean || right->kind == Expression::Kind::Boolean ||
+                    left->kind == Expression::Kind::String || right->kind == Expression::Kind::String)
+                    fail("E_DIVISION_PROFILE_UNSUPPORTED: signed division requires integer operands");
             }
-            auto expr = make_expression(Expression::Kind::Multiply, offset);
+            auto expr = make_expression(division ? Expression::Kind::Divide : Expression::Kind::Multiply, offset);
             expr->left = std::move(left);
             expr->right = std::move(right);
             left = std::move(expr);
@@ -10030,6 +10032,7 @@ private:
             case Expression::Kind::Add:
             case Expression::Kind::Subtract:
             case Expression::Kind::Multiply:
+            case Expression::Kind::Divide:
             case Expression::Kind::Remainder:
             case Expression::Kind::ShiftLeft:
             case Expression::Kind::ShiftRight:
@@ -10317,6 +10320,7 @@ private:
             }
             case Expression::Kind::Subtract:
             case Expression::Kind::Multiply:
+            case Expression::Kind::Divide:
             case Expression::Kind::Remainder:
             case Expression::Kind::ShiftLeft:
             case Expression::Kind::ShiftRight:

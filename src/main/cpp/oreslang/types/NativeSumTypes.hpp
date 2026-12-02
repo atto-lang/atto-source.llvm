@@ -384,7 +384,7 @@ inline void resolve_native_sums(Program& program) {
         // Array/class ownership admission and ordinary scalar checks unchanged.
         if (e.kind == E::Console && !left.sum.empty())
             throw std::runtime_error("stdio requires string, int or bool");
-        if ((e.kind == E::Add || e.kind == E::Subtract || e.kind == E::Multiply ||
+        if ((e.kind == E::Add || e.kind == E::Subtract || e.kind == E::Multiply || e.kind == E::Divide ||
                 e.kind == E::Negate) && (!left.sum.empty() || !right.sum.empty()))
             throw std::runtime_error("native tagged Option/Result is not an integer arithmetic operand");
         for (auto& arg : e.arguments) expression(*arg, env, {});
