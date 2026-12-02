@@ -13,7 +13,8 @@ define module core as
     // The guard makes the divisor positive and the key nonnegative.
     // Divisibility is equivalent to zero signed remainder; avoid quotient
     // lowering and an unnecessary multiplication without changing the policy.
-    return Integer.rem(sample_key, every_n) == 0;
+    // Keep the positivity witness local to the divisor for strict AOT analysis.
+    return Integer.rem(sample_key, (every_n > 0 ? every_n : 1)) == 0;
   }
 
   pub fnc perf_duration_ns(int started_ns, int finished_ns): int {
