@@ -29,29 +29,44 @@ void rejects_source_at(std::string_view source, std::string_view expected) {
     throw std::runtime_error("invalid source was admitted");
 }
 
-bool admitted(std::string_view input) {
-    try { require_valid_source_utf8(input); return true; }
-    catch (const std::runtime_error&) { return false; }
+std::string observed_source_error(std::string_view input) {
+    try { require_valid_source_utf8(input); }
+    catch (const std::runtime_error& failure) { return failure.what(); }
+    return {};
 }
 
-bool allowed_ascii(unsigned byte) {
-    return byte < 0x80 && byte != 0 && byte != 0x1b && byte != 0x7f;
+std::string model_one_byte(unsigned byte, unsigned offset) {
+    const std::string suffix = " at byte offset " + std::to_string(offset);
+    if (byte == 0) return "native source contains NUL byte" + suffix;
+    if (byte == 27 || byte == 127) return "native source contains terminal control byte" + suffix;
+    if (byte >= 128) return "native source is not valid UTF-8" + suffix;
+    return {};
 }
 
-// Exhaustive bounded language check: all 65,536 two-byte inputs against
-// an independent ASCII / two-byte UTF-8 grammar and U+061C denial.
+std::string model_two_bytes(unsigned first, unsigned second) {
+    if (first < 128) {
+        const auto error = model_one_byte(first, 0);
+        return error.empty() ? model_one_byte(second, 1) : error;
+    }
+    if (first >= 194 && first <= 223) {
+        if (second < 128 || second > 191) return "native source is not valid UTF-8 at byte offset 1";
+        if (first == 216 && second == 156) return "source contains bidirectional Unicode control at byte offset 0";
+        return {};
+    }
+    return "native source is not valid UTF-8 at byte offset 0";
+}
+
+// Exhaustively check the exact diagnostic, not merely acceptance, over the
+// complete one- and two-byte input domain, including mixed-error precedence.
 void check_two_byte_language() {
     for (unsigned a = 0; a < 256; ++a) {
         const char single[] = {static_cast<char>(a)};
-        check(admitted(std::string_view(single, 1)) == allowed_ascii(a),
-              "one-byte source grammar mismatch");
+        check(observed_source_error(std::string_view(single, 1)) == model_one_byte(a, 0),
+              "one-byte source diagnostic mismatch");
         for (unsigned b = 0; b < 256; ++b) {
             const char input[] = {static_cast<char>(a), static_cast<char>(b)};
-            const bool expected = (allowed_ascii(a) && allowed_ascii(b)) ||
-                (a >= 0xc2 && a <= 0xdf && b >= 0x80 && b <= 0xbf &&
-                 !(a == 0xd8 && b == 0x9c));
-            check(admitted(std::string_view(input, 2)) == expected,
-                  "two-byte source grammar mismatch");
+            check(observed_source_error(std::string_view(input, 2)) == model_two_bytes(a, b),
+                  "two-byte source diagnostic mismatch");
         }
     }
 }
@@ -163,6 +178,18 @@ int main() {
         require_valid_source_utf8(std::string("\xf4\x8f\xbf\xbf", 4));
         require_valid_source_utf8(std::string("e\xcc\x81", 3));
         require_valid_source_utf8("\"\\u001b\"");
+        rejects_source_at(std::string("\"a\0\"", 4),
+                          "native source contains NUL byte at byte offset 2");
+        rejects_source_at(std::string("/* caf\xc3\xa9 */\0", 12),
+                          "native source contains NUL byte at byte offset 11");
+        rejects_source_at(std::string("\xe0\x80\x80", 3),
+                          "native source is not valid UTF-8 at byte offset 1");
+        rejects_source_at(std::string("x\xf0\x90\x80", 4),
+                          "native source is not valid UTF-8 at byte offset 1");
+        rejects_source_at(std::string("\xc0\xaf", 2),
+                          "native source is not valid UTF-8 at byte offset 0");
+        rejects_source_at(std::string("\xf4\x90\x80\x80", 4),
+                          "native source is not valid UTF-8 at byte offset 1");
         check_two_byte_language();
         rejects([&] { require_valid_source_utf8(std::string("\xC0\xAF", 2)); },
                 "overlong UTF-8 admitted");
