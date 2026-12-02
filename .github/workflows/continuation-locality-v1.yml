@@ -33,8 +33,8 @@ jobs:
           rustc --edition=2021 -D warnings --test contracts/v2/test_continuation_locality_v1.rs -o /tmp/continuation-locality-tests
           /tmp/continuation-locality-tests
   native-llvm-actor-test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -44,10 +44,29 @@ jobs:
         env:
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
-      - name: Native compiler toolchain availability
-        run: command -v cmake && command -v clang && command -v llvm-config
+      - name: Provision LLVM 19 and record toolchain identity
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-19 llvm-19-dev llvm-19-tools cmake ninja-build build-essential libssl-dev libffi-dev zlib1g-dev python3
+          test "$(llvm-config-19 --version | cut -d. -f1)" = 19
+          test -d "$(llvm-config-19 --cmakedir)"
+          test -x /usr/lib/llvm-19/bin/clang
+          test -x /usr/lib/llvm-19/bin/clang++
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+          dpkg-query -W clang-19 llvm-19-dev llvm-19-tools
+          rustc --version
       - name: Build native actor, continuation and source-compiled Oreslang tests
         run: |
-          cmake -S . -B build-locality -DCMAKE_BUILD_TYPE=Debug -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build build-locality --target oreslang-llvmc oreslang-source-task-i64-e2e-build oreslang-native-actor-ready-queue-test oreslang-native-continuation-wake-escrow-test oreslang-native-continuation-ready-resume-test oreslang-source-actor-await-trace-runtime-test -j2
-          ctest --test-dir build-locality --no-tests=error --output-on-failure -R 'native_actor_nonblocking_ready_queue|native_continuation_wake_escrow_stop_cancel_aba|native_continuation_ready_cancel_resume_race|native_source_task_i64_compiled_execution|source_actor_await_trace_runtime|source_actor_compiled_native_lifecycle'
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          test -z "$(git status --porcelain)"
+          clang --version
+          llvm-config-19 --version
+          git log -1 --format='%H %T'
+          cmake -S . -B "$RUNNER_TEMP/build-locality" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config-19 --cmakedir)" -DORE_CLANG=/usr/lib/llvm-19/bin/clang -DORE_CLANGXX=/usr/lib/llvm-19/bin/clang++
+          cmake --build "$RUNNER_TEMP/build-locality" --target oreslang-llvmc oreslang-source-task-i64-e2e-build oreslang-native-actor-ready-queue-test oreslang-native-continuation-wake-escrow-test oreslang-native-continuation-ready-resume-test oreslang-source-actor-await-trace-runtime-test oreslang-source-continuation-aot-test-build -j2
+          for name in native_actor_nonblocking_ready_queue native_continuation_wake_escrow_stop_cancel_aba native_continuation_ready_cancel_resume_race native_source_task_i64_compiled_execution source_actor_await_trace_runtime source_actor_compiled_native_lifecycle source_actor_compiled_task_await_release source_actor_compiled_task_await_sanitize native_source_continuation_aot; do
+            ctest --test-dir "$RUNNER_TEMP/build-locality" --no-tests=error --output-on-failure -R "^${name}$"
+          done
+          test -z "$(git status --porcelain)"
