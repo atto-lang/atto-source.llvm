@@ -6259,22 +6259,26 @@ private:
             // Canonical AttoNATS validates early before creating token
             // arrays. This ordered, scoped lexical owner must share the
             // same checked String/Array region semantics as an initial val.
-            // Do not generalize inferred val to untyped scalars/classes.
+            // Preserve the exact split_literal owner shape; all other inferred
+            // initializers must pass the existing checked scalar inference.
             if (!mutable_slot && mutable_referent &&
                     token_.kind == Kind::Identifier &&
                     [&] { Lexer look = lexer_; return look.next().text == "="; }()) {
                 local->name = identifier();
                 require("=");
                 local->initializer = expression();
-                if (!local->initializer ||
-                        local->initializer->kind != Expression::Kind::ArrayCall ||
-                        local->initializer->name != "split_literal" ||
-                        !local->initializer->left ||
-                        local->initializer->arguments.size() != 1)
-                    fail("inferred ordered val requires String.split_literal(String)");
-                local->int_array = true;
-                local->array_element_type = ScalarType::String;
-                local->owner_mutable = true;
+                if (local->initializer &&
+                        local->initializer->kind == Expression::Kind::ArrayCall &&
+                        local->initializer->name == "split_literal" &&
+                        local->initializer->left &&
+                        local->initializer->arguments.size() == 1) {
+                    local->int_array = true;
+                    local->array_element_type = ScalarType::String;
+                    local->owner_mutable = true;
+                } else {
+                    local->inferred_scalar = true;
+                    local->owner_mutable = false;
+                }
                 require(";");
                 statement.branch_local = std::move(local);
                 return statement;
@@ -11489,10 +11493,14 @@ private:
                 scalar_types.emplace(binding.name, binding.scalar_type);
             }
 
-            std::function<void(const Statement&, TypeMap&, AssignableMap&)> check_statement_types;
-            check_statement_types = [&](const Statement& stmt, TypeMap& env, AssignableMap& assignable) {
+            using ScopedNominals = std::unordered_set<std::string>;
+            std::function<void(const Statement&, TypeMap&, AssignableMap&, ScopedNominals&)> check_statement_types;
+            check_statement_types = [&](const Statement& stmt, TypeMap& env, AssignableMap& assignable,
+                                        ScopedNominals& nominals) {
                 auto scoped_type = [&](const LocalBinding& local, TypeMap& scope,
-                                       AssignableMap& permissions) {
+                                       AssignableMap& permissions, ScopedNominals& scoped_nominals) {
+                    if (local.int_array || local.heap_owned || !local.class_name.empty() || !local.sum_type.empty())
+                        scoped_nominals.insert(local.name);
                     scope.emplace(local.name, local.scalar_type);
                     permissions.emplace(local.name, local.assignable);
                     if (local.int_array) scope.emplace(local.name + ".$element", local.array_element_type);
@@ -11503,24 +11511,27 @@ private:
                 };
                 if (stmt.kind == Statement::Kind::UsingTelemetrySpan) {
                     TypeMap body = env; AssignableMap body_assignable = assignable;
+                    ScopedNominals body_nominals = nominals;
                     for (const auto& action : stmt.then_statements)
-                        check_statement_types(action, body, body_assignable);
+                        check_statement_types(action, body, body_assignable, body_nominals);
                     return;
                 }
                 if (stmt.kind == Statement::Kind::ForIndex) {
                     require_scalar(*stmt.branch_local->initializer, ScalarType::I64, "index initializer", env);
                     TypeMap body = env; AssignableMap body_assignable = assignable;
-                    scoped_type(*stmt.branch_local, body, body_assignable);
+                    ScopedNominals body_nominals = nominals;
+                    scoped_type(*stmt.branch_local, body, body_assignable, body_nominals);
                     require_scalar(*stmt.condition, ScalarType::Bool, "index condition", body);
                     require_scalar(*stmt.loop_step, ScalarType::I64, "index update", body);
                     for (const auto& action : stmt.then_statements)
-                        check_statement_types(action, body, body_assignable);
+                        check_statement_types(action, body, body_assignable, body_nominals);
                     return;
                 }
                 if (stmt.kind == Statement::Kind::Loop) {
                     TypeMap body = env; AssignableMap body_assignable = assignable;
+                    ScopedNominals body_nominals = nominals;
                     for (const auto& action : stmt.then_statements)
-                        check_statement_types(action, body, body_assignable);
+                        check_statement_types(action, body, body_assignable, body_nominals);
                     return;
                 }
                 if (stmt.kind == Statement::Kind::Break ||
@@ -11532,9 +11543,10 @@ private:
                 if (stmt.kind == Statement::Kind::ForEach) {
                     (void)validate_scalar_expression(*stmt.expression, env, functions);
                     TypeMap body = env; AssignableMap body_assignable = assignable;
-                    scoped_type(*stmt.branch_local, body, body_assignable);
+                    ScopedNominals body_nominals = nominals;
+                    scoped_type(*stmt.branch_local, body, body_assignable, body_nominals);
                     for (const auto& action : stmt.then_statements)
-                        check_statement_types(action, body, body_assignable);
+                        check_statement_types(action, body, body_assignable, body_nominals);
                     return;
                 }
                 if (stmt.kind == Statement::Kind::Conditional) {
@@ -11551,10 +11563,11 @@ private:
                     TypeMap else_env = env;
                     AssignableMap then_assignable = assignable;
                     AssignableMap else_assignable = assignable;
+                    ScopedNominals then_nominals = nominals, else_nominals = nominals;
                     for (const auto& action : stmt.then_statements)
-                        check_statement_types(action, then_env, then_assignable);
+                        check_statement_types(action, then_env, then_assignable, then_nominals);
                     for (const auto& action : stmt.else_statements)
-                        check_statement_types(action, else_env, else_assignable);
+                        check_statement_types(action, else_env, else_assignable, else_nominals);
                     return;
                 }
                 if (stmt.kind == Statement::Kind::ArrayCommitFilled) {
@@ -11571,13 +11584,25 @@ private:
                         if (local.inferred_scalar) {
                             check_scalar_cast_sources(*local.initializer, 1);
                             check_inferred_scalar_shape(*local.initializer, 1);
+                            // Root inference already rejects owner/nominal handles.
+                            // Ordered locals need the same check in their lexical scope.
+                            const auto check_scope = [&](const auto& self, const Expression& expr) -> void {
+                                if (expr.kind == Expression::Kind::Variable && nominals.count(expr.name))
+                                    throw std::runtime_error("native inferred scalar cannot erase scoped nominal type of '" + expr.name + "'");
+                                const auto child = [&](const auto& ptr) { if (ptr) self(self, *ptr); };
+                                child(expr.left); child(expr.right); child(expr.condition);
+                                child(expr.condition_lhs); child(expr.condition_rhs);
+                                child(expr.when_true); child(expr.when_false);
+                                for (const auto& arg : expr.arguments) child(arg);
+                            };
+                            check_scope(check_scope, *local.initializer);
                             local.scalar_type = validate_scalar_expression(
                                 *local.initializer, env, functions);
                         } else
                             require_scalar(*local.initializer, local.scalar_type,
                                 "native branch-local initializer", env);
                     }
-                    scoped_type(local, env, assignable);
+                    scoped_type(local, env, assignable, nominals);
                     return;
                 }
                 if (stmt.kind == Statement::Kind::FieldWrite ||
@@ -11614,8 +11639,9 @@ private:
                 if (stmt.expression)
                     (void)validate_scalar_expression(*stmt.expression, env, functions);
             };
+            ScopedNominals root_ordered_nominals;
             for (const auto& stmt : fn.statements)
-                check_statement_types(stmt, scalar_types, scalar_assignable);
+                check_statement_types(stmt, scalar_types, scalar_assignable, root_ordered_nominals);
 
             for (const auto& action : fn.actor_actions) {
                 if (action.kind == ActorAction::Kind::Send)
