@@ -1,0 +1,34 @@
+name: Conditional checked scalar set model
+on:
+  pull_request:
+    paths:
+      - 'tests/formal/native-conditional-set.smt2'
+      - '.github/workflows/native-conditional-set-model.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute abstract model and require counterexample controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD 'HEAD^{tree}'
+          test "$(git hash-object tests/formal/native-conditional-set.smt2)" = d9cd74e9a3a30740a447c51af9e9c53cfec92d42
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/set.expected"
+          timeout 30s z3 -smt2 tests/formal/native-conditional-set.smt2 | tee "$RUNNER_TEMP/set.actual"
+          diff -u "$RUNNER_TEMP/set.expected" "$RUNNER_TEMP/set.actual"
+          echo 'CONDITIONAL_SET_MODEL_PASS 7/7 (abstract model only)'
+          git diff --exit-code HEAD

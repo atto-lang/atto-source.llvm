@@ -77,6 +77,18 @@ for CC in gcc clang; do
     -I"$ROOT/src/main/cpp" "$ROOT/tests/native_execution_authority_test.c" \
     -o "$OUT/execution-authority-$CC"
   "$OUT/execution-authority-$CC"
+  "$CC" -std=c11 -O2 -pthread -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+    -I"$ROOT/src/main/cpp/oreslang/runtime" \
+    "$ROOT/tests/native_suspension_release_authority_test.c" \
+    -o "$OUT/suspension-release-authority-$CC"
+  "$OUT/suspension-release-authority-$CC"
+  # Real scheduler observation, not the standalone atomic candidate.
+  "$CC" -std=c11 -O2 -pthread -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+    -I"$ROOT/src/main/cpp" \
+    "$ROOT/src/main/cpp/oreslang/runtime/NativeActorScheduler.c" \
+    "$ROOT/tests/native_actor_scheduler_io_test.c" \
+    -o "$OUT/scheduler-io-release-$CC"
+  "$OUT/scheduler-io-release-$CC"
 done
 
 # Real native scheduler C11 integration. This is not a synthetic model:
@@ -118,6 +130,13 @@ done
 if [ "${ORES_SCOPED_LOCAL_RUN_SANITIZERS:-0}" = "1" ]; then
   for CC in gcc clang; do
     if ! command -v "$CC" >/dev/null 2>&1; then continue; fi
+    "$CC" -std=c11 -O1 -g -pthread -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+      -fsanitize=address,undefined -fno-omit-frame-pointer \
+      -I"$ROOT/src/main/cpp/oreslang/runtime" \
+      "$ROOT/tests/native_suspension_release_authority_test.c" \
+      -o "$OUT/asan-suspension-release-authority-$CC"
+    ASAN_OPTIONS="detect_leaks=1:abort_on_error=1" \
+      "$OUT/asan-suspension-release-authority-$CC"
     for testfile in native_original_data_mail_sequence_v1_test native_data_mail_stop_v1_test; do
       "$CC" -std=c11 -O1 -g -pthread -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
         -fsanitize=address,undefined -fno-omit-frame-pointer \
