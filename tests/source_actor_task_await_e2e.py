@@ -10,7 +10,7 @@ import tempfile
 def run(command):
     result = subprocess.run(command, text=True, capture_output=True, timeout=35)
     if result.returncode:
-        raise RuntimeError(f"{command}\n{result.stdout}\n{result.stderr}")
+        raise RuntimeError(f"{command} exited {result.returncode}\n{result.stdout}\n{result.stderr}")
     return result
 
 
@@ -29,6 +29,8 @@ def main():
     runtime = cpp / "oreslang/runtime"
     ir = run([args.compiler, str(tests / "fixtures/source-actor-task-await-aot.atto")]).stdout
     assert "call i64 @oreslang_source_actor_spawn_task_id(" in ir
+    assert ir.count("call i64 @oreslang_source_actor_spawn_planned_task_id(") == 2
+    assert "@oreslang_actor_Timed_task_steps = private constant" in ir
     assert "define i32 @oreslang_actor_Worker_task_body(" in ir
     assert "define i64 @oreslang_actor_Worker_task_resume(" in ir
     assert "define i32 @oreslang_actor_Overflow_task_body(" in ir
@@ -39,6 +41,9 @@ def main():
 
     # Keep the compiler-generated program callable alongside the test's driver.
     ir = ir.replace("define i32 @main(", "define i32 @compiled_source_main(", 1)
+    # Observe the immutable plans passed by the actual compiler-generated
+    # main, then pass them unchanged to the production runtime.
+    ir = ir.replace("@oreslang_source_actor_spawn_planned_task_id(", "@test_capture_compiled_task_plan(")
     sources = (
         "ActorOwnedI64Heap", "NativeActorScheduler", "NativeOresVM", "NativeActorFuture",
         "SourceActorBootstrap", "NativeActorLogicalFramesV1", "NativeExecutionContextStore",
@@ -60,6 +65,7 @@ def main():
         ])
         output = run([str(guest)])
         assert "compiled actor TASK/WAKE verified" in output.stdout
+        assert "compiled actor timer, cooperation and STOP verified" in output.stdout
         assert "accepted=2 processed=0 abandoned=2" in output.stderr
         assert "accepted=2 processed=2 abandoned=0 last=42 successful=2 failed=0" in output.stderr
         print(output.stdout, end="")

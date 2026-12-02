@@ -283,8 +283,14 @@ struct ActorSpawnBinding {
 };
 
 struct SourceTaskI64Binding {
+    struct Step {
+        enum class Kind { Sleep, Cooperate };
+        Kind kind;
+        std::uint64_t delay_ns;
+    };
     std::string name;
     std::unique_ptr<Expression> result;
+    std::vector<Step> steps;
     std::size_t offset = 0;
     bool awaited = false;
 };

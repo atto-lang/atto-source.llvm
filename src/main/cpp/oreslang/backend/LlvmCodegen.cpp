@@ -8,6 +8,7 @@
 #include "oreslang/frontend/NativeScalarSpecialization.hpp"
 #include "oreslang/runtime/TargetAbi.hpp"
 #include "oreslang/runtime/SourceContinuation.h"
+#include "oreslang/runtime/SourceActorBootstrap.h"
 #include "oreslang/runtime/SourceCooperationQuantum.h"
 #include "oreslang/runtime/OresIsolateAbi.h"
 #include "oreslang/runtime/SourceIdentityV1.hpp"
@@ -1018,6 +1019,14 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
         llvm::FunctionType::get(i32, {ptr, i32, i32, i32, i64}, false));
     auto run = module.getOrInsertFunction("oreslang_source_continuation_run",
         llvm::FunctionType::get(i32, {i32, ptr, i32, i32, ptr}, false));
+    static_assert(ORES_SOURCE_CONT_QUANTUM_DEFAULT ==
+        runtime::SourceCooperationQuantum::kMaxBackedgesPerDispatch);
+    static_assert(ORES_SOURCE_CONT_QUANTUM_MIN ==
+        runtime::SourceCooperationQuantum::kMinConfiguredBackedges);
+    static_assert(ORES_SOURCE_CONT_QUANTUM_MAX ==
+        runtime::SourceCooperationQuantum::kMaxConfiguredBackedges);
+    auto quantum = module.getOrInsertFunction("oreslang_source_continuation_quantum",
+        llvm::FunctionType::get(i32, {ptr}, false));
     llvm::FunctionCallee join;
     if (task.child.result && !task.async_iterator)
         join = module.getOrInsertFunction("oreslang_source_continuation_join",
@@ -1071,7 +1080,10 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
         const bool has_backedge = std::any_of(activation.steps.begin(), activation.steps.end(),
             [](const auto& operation) { return operation.operation == Operation::Backedge; });
         llvm::Value* reductions = nullptr;
+        llvm::Value* dispatch_quantum = nullptr;
         if (has_backedge) {
+            services |= ORES_SOURCE_CONT_REDUCTIONS;
+            dispatch_quantum = b.CreateCall(quantum, {scope}, "dispatch.quantum");
             reductions = b.CreateAlloca(i32, nullptr, "dispatch.backedges");
             b.CreateStore(b.getInt32(0), reductions);
         }
@@ -1226,8 +1238,7 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
                     // Only a committed backedge consumes the dispatch budget.
                     // The loop returns to the scheduler at the cap, with all
                     // live scalar state already stored in its activation.
-                    b.CreateCondBr(b.CreateICmpULT(committed,
-                        b.getInt32(runtime::SourceCooperationQuantum::kMaxBackedgesPerDispatch)),
+                    b.CreateCondBr(b.CreateICmpULT(committed, dispatch_quantum),
                         next, exhausted);
                     b.SetInsertPoint(exhausted);
                     break;
@@ -1550,7 +1561,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     // tokens, including in scalar-only modules without declared actors.
     for (const auto& fn : source.functions)
         if (fn.name.compare(0, sizeof("oreslang_source_actor_frame_") - 1,
-                            "oreslang_source_actor_frame_") == 0)
+                            "oreslang_source_actor_frame_") == 0 ||
+                fn.name == "oreslang_source_actor_spawn_planned_task_id")
             throw std::runtime_error("reserved native actor frame ABI symbol collision");
 
     for (const auto& actor : source.actors) {
@@ -1562,6 +1574,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             if (method.actor_task_await_name.empty() || method.source_tasks.size() != 1 ||
                     !method.source_tasks.front().awaited || !method.source_tasks.front().result ||
                     method.source_tasks.front().name != method.actor_task_await_name ||
+                    method.source_tasks.front().steps.size() > ORES_SOURCE_ACTOR_TASK_MAX_STEPS ||
                     !method.locals.empty() || !method.actor_field_writes.empty())
                 throw std::runtime_error("invalid typed native actor task plan");
         }
@@ -2025,11 +2038,12 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     llvm::FunctionCallee fieldInit, fieldInitMutable, fieldRead, fieldWrite;
     // All compiler-generated source actor references are non-address
     // 64-bit incarnation IDs, including root CONTROL await callbacks.
-    llvm::FunctionCallee sourceSpawn, sourceSpawnTask, sourceSend, sourceStop, sourceRequestStop,
+    llvm::FunctionCallee sourceSpawn, sourceSpawnTask, sourceSpawnPlannedTask, sourceSend, sourceStop, sourceRequestStop,
         sourceAwaitReady, sourceAwaitDone;
     llvm::FunctionCallee actorScopedNew, actorScopedDrop;
     llvm::FunctionCallee actorFramePush, actorFrameStore, actorFrameLoad, actorFramePop;
     std::unordered_map<std::string, llvm::Function*> actorInits, actorHandlers, actorTaskResumes;
+    std::unordered_map<std::string, llvm::GlobalVariable*> actorTaskPlans;
     if (!source.actors.empty() && wasm32_target && tenant_vm_guest) {
         // References are i64 here, and name actors only within the caller's own VM. Each import is
         // checked against exactly this signature when the guest is admitted.
@@ -2093,6 +2107,27 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             } else {
                 sourceSpawnTask = module.getOrInsertFunction("oreslang_source_actor_spawn_task_id",
                     llvm::FunctionType::get(i64, {native_ptr, native_ptr, native_ptr, i64}, false));
+                const auto& steps = actor.on_message.source_tasks.front().steps;
+                if (!steps.empty()) {
+                    sourceSpawnPlannedTask = module.getOrInsertFunction(
+                        "oreslang_source_actor_spawn_planned_task_id",
+                        llvm::FunctionType::get(i64,
+                            {native_ptr, native_ptr, native_ptr, i64, native_ptr, i64}, false));
+                    auto* entry = llvm::StructType::get(context, {i64, i64});
+                    std::vector<llvm::Constant*> entries;
+                    for (const auto& step : steps) {
+                        const auto kind = step.kind == SourceTaskI64Binding::Step::Kind::Sleep
+                            ? ORES_SOURCE_ACTOR_TASK_SLEEP : ORES_SOURCE_ACTOR_TASK_COOPERATE;
+                        entries.push_back(llvm::ConstantStruct::get(entry, {
+                            llvm::ConstantInt::get(i64, kind),
+                            llvm::ConstantInt::get(i64, step.delay_ns)}));
+                    }
+                    auto* plan_type = llvm::ArrayType::get(entry, entries.size());
+                    auto* plan = new llvm::GlobalVariable(module, plan_type, true,
+                        llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(plan_type, entries),
+                        prefix + "task_steps");
+                    actorTaskPlans.emplace(actor.name, plan);
+                }
                 actorHandlers.emplace(actor.name, llvm::Function::Create(
                     llvm::FunctionType::get(i32, {native_ptr}, false),
                     llvm::Function::ExternalLinkage, prefix + "task_body", module));
@@ -2350,12 +2385,20 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             auto* fields = llvm::ConstantInt::get(i64,
                 actor->fields.size() + actor->on_message.locals.size());
             const auto continuation = actorTaskResumes.find(spawn.actor_type);
-            auto* ref = continuation == actorTaskResumes.end()
-                ? builder.CreateCall(sourceSpawn, {ctor, handler, fields},
-                    spawn.name + ".actor.checked.id")
-                : builder.CreateCall(sourceSpawnTask,
-                    {ctor, handler, builder.CreatePointerCast(continuation->second, native_ptr), fields},
-                    spawn.name + ".actor.checked.id");
+            llvm::Value* ref;
+            const auto name = spawn.name + ".actor.checked.id";
+            if (continuation == actorTaskResumes.end()) {
+                ref = builder.CreateCall(sourceSpawn, {ctor, handler, fields}, name);
+            } else {
+                auto* resume = builder.CreatePointerCast(continuation->second, native_ptr);
+                const auto plan = actorTaskPlans.find(spawn.actor_type);
+                if (plan == actorTaskPlans.end())
+                    ref = builder.CreateCall(sourceSpawnTask, {ctor, handler, resume, fields}, name);
+                else
+                    ref = builder.CreateCall(sourceSpawnPlannedTask, {ctor, handler, resume, fields,
+                        builder.CreatePointerCast(plan->second, native_ptr),
+                        llvm::ConstantInt::get(i64, actor->on_message.source_tasks.front().steps.size())}, name);
+            }
             actorRefs.emplace(spawn.name, ref);
         };
         for (const auto& spawn : fn.actor_spawns)
@@ -3159,7 +3202,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         lower_arm = [&](const std::vector<Statement>& arm) {
             const auto scope_start = active_scopes.size();
             for (const auto& action : arm) {
-                if (builder.GetInsertBlock()->getTerminator()) break;
+                if (native_block_has_terminator(builder.GetInsertBlock())) break;
                 if (action.kind == Statement::Kind::ForEach || action.kind == Statement::Kind::ForIndex || action.kind == Statement::Kind::Conditional || action.kind == Statement::Kind::Return || action.kind == Statement::Kind::UsingTelemetrySpan || action.kind == Statement::Kind::Loop || action.kind == Statement::Kind::Break || action.kind == Statement::Kind::Continue) {
                     lower_control(action); continue;
                 }
@@ -3175,7 +3218,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             }
             while (active_scopes.size() > scope_start) {
                 const auto scope = active_scopes.back(); active_scopes.pop_back();
-                if (!builder.GetInsertBlock()->getTerminator()) end_scope(scope);
+                if (!native_block_has_terminator(builder.GetInsertBlock())) end_scope(scope);
                 else forget_scope(scope);
             }
         };
@@ -3200,7 +3243,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 loop_targets.emplace_back(header, exit);
                 lower_arm(stmt.then_statements);
                 loop_targets.pop_back();
-                if (!builder.GetInsertBlock()->getTerminator())
+                if (!native_block_has_terminator(builder.GetInsertBlock()))
                     builder.CreateBr(header);
                 builder.SetInsertPoint(exit);
                 return;
@@ -3218,7 +3261,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 active_telemetry_scopes.push_back(token);
                 lower_arm(stmt.then_statements);
                 active_telemetry_scopes.pop_back();
-                if (!builder.GetInsertBlock()->getTerminator())
+                if (!native_block_has_terminator(builder.GetInsertBlock()))
                     builder.CreateCall(telemetryEnd, {token});
                 return;
             }
@@ -3244,7 +3287,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 auto* condition = lower(*stmt.condition, builder, i64, storage, field_storage, declarations, &region_moves);
                 builder.CreateCondBr(builder.CreateICmpNE(condition, llvm::ConstantInt::get(i64, 0)), body, exit);
                 builder.SetInsertPoint(body); lower_arm(stmt.then_statements);
-                if (!builder.GetInsertBlock()->getTerminator()) {
+                if (!native_block_has_terminator(builder.GetInsertBlock())) {
                     auto* next = lower(*stmt.loop_step, builder, i64, storage, field_storage, declarations, &region_moves);
                     builder.CreateStore(next, counter.address); builder.CreateBr(header);
                 }
@@ -3266,7 +3309,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 auto* element = builder.CreateCall(arrayGet, {selected, handle, index});
                 auto scope = scoped_value(*stmt.branch_local, element); active_scopes.push_back(scope);
                 lower_arm(stmt.then_statements); active_scopes.pop_back();
-                if (!builder.GetInsertBlock()->getTerminator()) {
+                if (!native_block_has_terminator(builder.GetInsertBlock())) {
                     end_scope(scope);
                     auto* next = builder.CreateAdd(index, llvm::ConstantInt::get(i64, 1));
                     auto* tail = builder.GetInsertBlock(); builder.CreateBr(header); index->addIncoming(next, tail);
@@ -3284,8 +3327,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             auto* no = llvm::BasicBlock::Create(context, "if.else", function);
             auto* join = llvm::BasicBlock::Create(context, "if.merge", function);
             builder.CreateCondBr(builder.CreateICmpNE(condition, llvm::ConstantInt::get(i64, 0)), yes, no);
-            builder.SetInsertPoint(yes); lower_arm(stmt.then_statements); const bool yes_live = !builder.GetInsertBlock()->getTerminator(); if (yes_live) builder.CreateBr(join);
-            builder.SetInsertPoint(no); lower_arm(stmt.else_statements); const bool no_live = !builder.GetInsertBlock()->getTerminator(); if (no_live) builder.CreateBr(join);
+            builder.SetInsertPoint(yes); lower_arm(stmt.then_statements); const bool yes_live = !native_block_has_terminator(builder.GetInsertBlock()); if (yes_live) builder.CreateBr(join);
+            builder.SetInsertPoint(no); lower_arm(stmt.else_statements); const bool no_live = !native_block_has_terminator(builder.GetInsertBlock()); if (no_live) builder.CreateBr(join);
             builder.SetInsertPoint(join); if (!yes_live && !no_live) builder.CreateUnreachable();
         };
         if (fn.caught_throw_value) {
@@ -3318,7 +3361,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 deferred_effects.push_back(&stmt);
                 continue;
             }
-            if (builder.GetInsertBlock()->getTerminator()) break;
+            if (native_block_has_terminator(builder.GetInsertBlock())) break;
             if (stmt.kind == Statement::Kind::ScopedLocal) {
                 const auto& local = *stmt.branch_local;
                 auto* value = (local.initializer && !local.int_array)
@@ -3691,7 +3734,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 if (!fn.returns_void) builder.CreateStore(value, return_snapshot);
                 builder.CreateBr(cleanup);
             };
-            if (!builder.GetInsertBlock()->getTerminator()) {
+            if (!native_block_has_terminator(builder.GetInsertBlock())) {
                 for (const auto& guard : fn.early_returns) {
                     llvm::Value* conditionValue = nullptr;
                     if (guard.condition) {

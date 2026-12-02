@@ -483,6 +483,13 @@ OresNativeTaskAdmissionStatus ores_native_vm_try_schedule_task(
             vm->schedulers[domain], actor, task_handle)
         : ORES_NATIVE_TASK_INVALID_ACTOR;
 }
+OresNativeTaskAdmissionStatus ores_native_vm_try_schedule_cooperation(
+        OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeActorRef actor, uint64_t task_handle) {
+    return vm && valid_domain(domain)
+        ? ores_native_actor_scheduler_try_schedule_cooperation(vm->schedulers[domain], actor, task_handle)
+        : ORES_NATIVE_TASK_INVALID_ACTOR;
+}
 
 static int vm_stop(
         OresNativeVM* vm,
@@ -568,6 +575,12 @@ int ores_native_vm_complete_retained_data(
     return vm && valid_domain(domain)
         && ores_native_actor_scheduler_complete_retained_data(vm->schedulers[domain], ticket);
 }
+int ores_native_vm_is_current_retained_data(
+        OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeRetainedDataTicket ticket) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_is_current_retained_data(vm->schedulers[domain], ticket);
+}
 
 int ores_native_vm_actor_reserve_wake(
         OresNativeVM* vm, enum OresNativeVMDomain domain,
@@ -627,6 +640,16 @@ int ores_native_vm_actor_is_current_ready_wake(
         OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket) {
     return vm && valid_domain(domain)
         && ores_native_actor_scheduler_is_current_ready_wake(vm->schedulers[domain], ticket);
+}
+int ores_native_vm_configure_timers(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        uint32_t capacity) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_configure_timers(vm->schedulers[domain], capacity);
+}
+int ores_native_vm_actor_arm_wake_timer(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeWakeTicket ticket, uint64_t delay_ns) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_arm_wake_timer(vm->schedulers[domain], ticket, delay_ns);
 }
 int ores_native_vm_configure_channels(OresNativeVM* vm, enum OresNativeVMDomain domain,
         uint32_t count, uint32_t capacity) {

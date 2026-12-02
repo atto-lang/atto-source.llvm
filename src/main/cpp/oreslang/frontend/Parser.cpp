@@ -3,6 +3,7 @@
 #include "oreslang/frontend/CallableSelector.hpp"
 #include "oreslang/frontend/ChannelGuestGate.hpp"
 #include "oreslang/runtime/SourceContinuation.h"
+#include "oreslang/runtime/SourceActorBootstrap.h"
 #include "oreslang/frontend/Parser.hpp"
 #include "oreslang/frontend/NamedRecursiveScalarSource.hpp"
 #include "oreslang/frontend/SourceInput.hpp"
@@ -3736,6 +3737,23 @@ private:
             require("=");
             require("task");
             require("{");
+            while (token_.text == "await" || token_.text == "rt") {
+                if (task.steps.size() == ORES_SOURCE_ACTOR_TASK_MAX_STEPS)
+                    fail("ATTO_TASK_E_ACTOR_STEP_BUDGET: too many actor child suspension steps");
+                using Step = SourceTaskI64Binding::Step;
+                if (accept("rt")) {
+                    require("cooperate");
+                    task.steps.push_back({Step::Kind::Cooperate, 0});
+                } else {
+                    require("await");
+                    if (accept("std")) { require("."); require("time"); require("."); }
+                    require("sleep");
+                    require("(");
+                    task.steps.push_back({Step::Kind::Sleep, duration_literal_ns()});
+                    require(")");
+                }
+                require(";");
+            }
             require("return");
             task.result = expression();
             require(";");
