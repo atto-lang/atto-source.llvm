@@ -4100,10 +4100,9 @@ if(BUILD_TESTING)
         dispatch-invalid-nb-switch.ores
         --diagnostic "native nb match/switch is invalid: nb applies to channel/select operations, not dispatch arms")
 
-    # Signed int/int is truncating division. The first native slice admits
-    # only proven signed literals; retain the dynamic source as a refusal.
-    oreslang_contract_test(native_dynamic_division_unavailable numeric-division-float-reject.ores
-        --diagnostic "E_DIVISION_PROFILE_UNSUPPORTED")
+    # Ordinary signed scalar division now checks dynamic faults before sdiv.
+    oreslang_contract_test(native_dynamic_division_terminal numeric-division-float-reject.ores
+        --run 4 --clang "${ORE_CLANG}")
     oreslang_contract_test(native_literal_division_precedence numeric-division-precedence-reject.ores
         --run 13 --clang "${ORE_CLANG}")
     oreslang_contract_test(native_literal_division_signed numeric-division-signed.atto
