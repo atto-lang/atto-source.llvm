@@ -5,6 +5,7 @@ on:
       - 'contracts/replay_stream_v1/**'
       - 'tests/formal/ReplayAckOrder.smt2'
       - 'tests/run-replay-contract-native.sh'
+      - 'tests/rt-fail-native-admission.sh'
       - '.github/workflows/replay-contract-native.yml'
       - 'src/main/cpp/oreslang/**'
       - 'scripts/compile-aot.sh'
@@ -30,7 +31,8 @@ jobs:
           test "$(git hash-object contracts/replay_stream_v1/native-replay-stream-contract.atto)" = 'dba2ab0b181d92ca7882f974261a04d1496b58e2'
           test "$(git hash-object contracts/replay_stream_v1/replay_stream.atto)" = 'd223d1ac27c0684214173a8d87429f5aae5484ec'
           test "$(git hash-object tests/formal/ReplayAckOrder.smt2)" = '65e65999bb4509a694942c3fa8371f02d0caec2f'
-          test "$(git hash-object tests/run-replay-contract-native.sh)" = 'fb1a84eb2082db4be89b9b1f6ca363d76af6268d'
+          test "$(git hash-object tests/run-replay-contract-native.sh)" = 'bb2152c4474af5515570fe8a8cb81f89e544ca1d'
+          test "$(git hash-object tests/rt-fail-native-admission.sh)" = '831e759c6a1da4a12ff6d92249fafb56a340e855'
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build z3 binutils file
           actual="$(timeout 30s z3 -smt2 tests/formal/ReplayAckOrder.smt2)"
@@ -43,6 +45,8 @@ jobs:
           cmake -G Ninja -S . -B "$RUNNER_TEMP/replay-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
           cmake --build "$RUNNER_TEMP/replay-build" --target oreslang-llvmc oreslang-no-gc-ir-audit-build --parallel 2
           sha256sum "$RUNNER_TEMP/replay-build/oreslang-llvmc" "$RUNNER_TEMP/replay-build/oreslang-no-gc-ir-audit"
+      - name: Qualify explicit failure rejection and ordinary native control flow
+        run: bash tests/rt-fail-native-admission.sh "$RUNNER_TEMP/replay-build/oreslang-llvmc" clang
       - name: Compile and execute native guest at O0 and O2
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}

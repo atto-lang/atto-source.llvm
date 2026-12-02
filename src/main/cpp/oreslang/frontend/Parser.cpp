@@ -6471,6 +6471,7 @@ private:
                 }
                 if (token_.text == "rt") {
                     advance();
+                    reject_unlowered_rt_fail();
                     if (token_.text == "cooperate") {
                         throw std::runtime_error(
                             "native rt cooperate requires verified heap-owned continuation lowering"
@@ -7509,6 +7510,7 @@ private:
             if (token_.text == "rt") {
                 const auto intrinsic_offset = token_.offset;
                 advance();
+                reject_unlowered_rt_fail();
                 if (accept("array_commit_filled")) {
                     // Restricted, compiler-only transaction over four
                     // owned array fields in declaration order.
@@ -8287,6 +8289,7 @@ private:
         if (token_.text == "rt") {
             const auto offset = token_.offset;
             advance();
+            reject_unlowered_rt_fail();
 
             bool mutable_borrow = false;
             std::string operation(token_.text);
@@ -12038,6 +12041,11 @@ private:
         last_token_end_ = token_.offset + token_.text.size();
         token_ = lexer_.next();
         if (!at_spawn_close) reject_unlowered_with_update();
+    }
+    void reject_unlowered_rt_fail() const {
+        if (token_.kind == Kind::Identifier && token_.text == "fail") {
+            fail("native rt fail requires verified exceptional unwind and cleanup lowering");
+        }
     }
     [[noreturn]] void fail(const std::string& reason) const {
         if (token_.text == "gpu" || token_.text == "cpu" || token_.text == "quantum") {
