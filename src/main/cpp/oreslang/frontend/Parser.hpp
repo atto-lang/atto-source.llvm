@@ -52,7 +52,7 @@ struct Expression {
         LogicalAnd, LogicalOr, LogicalXor,
         Conditional, Cast, ClosedRecur,
         Call, ArrayCall, RecordConstruct, SumConstruct, SumAccess, Copy, DeepCopy, Take, Share, Borrow, BorrowMut, Field,
-        ShiftLeft, ShiftRight, ShiftUnsignedRight
+        ShiftLeft, ShiftRight, ShiftUnsignedRight, Divide
     };
     Kind kind;
     std::size_t offset = 0;
@@ -283,8 +283,14 @@ struct ActorSpawnBinding {
 };
 
 struct SourceTaskI64Binding {
+    struct Step {
+        enum class Kind { Sleep, Cooperate };
+        Kind kind;
+        std::uint64_t delay_ns;
+    };
     std::string name;
     std::unique_ptr<Expression> result;
+    std::vector<Step> steps;
     std::size_t offset = 0;
     bool awaited = false;
 };
@@ -660,7 +666,34 @@ struct InvertedSourceMain {
     std::vector<InvertedSourceOperation> operations;
 };
 
+// Closed scalar task scope. Both activations store only owned i64 values.
+struct NativeContinuationProgram {
+    enum class Operation { Read, Write, Join, Sleep, Readable, Cooperate,
+                           Store, Branch, Jump, Backedge, IteratorNext, IteratorClose, Yield,
+                           CriticalEnter, CriticalLeave, CriticalReturn,
+                           BeginRead, BeginWrite, AwaitChannel };
+    struct Step {
+        Operation operation;
+        std::string binding;
+        std::unique_ptr<Expression> value;
+        std::uint64_t delay_ns = 0;
+        std::size_t target = 0; // branch destination or frame-local channel receipt
+    };
+    struct Activation {
+        std::vector<Step> steps;
+        std::unique_ptr<Expression> result;
+    };
+    std::uint32_t capacity = 0;
+    bool data_channel = false;
+    bool async_iterator = false;
+    bool critical_gate = false;
+    bool channel_futures = false;
+    Activation root;
+    Activation child;
+};
+
 struct Program {
+    std::optional<NativeContinuationProgram> native_continuation;
     // Host compilation authority, injected by the trusted CLI/loader only.
     // Source code cannot forge this bit; parsed programs default denied.
     bool foreign_i64_granted = false;

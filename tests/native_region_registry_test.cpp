@@ -42,13 +42,18 @@ int main() {
     const ActorHeapIdentity invalidRuntime{0, 1, 7};
     const ActorHeapIdentity invalidEpoch{1, 1, 0};
     std::uint32_t actorZeroBacking = 77;
-    const auto zeroGrant = issue(NativeRegionRegistry::Trust::Trusted,
-        actorZero, 4, 1, &actorZeroBacking, sizeof(actorZeroBacking),
-        TrustedPointerWindow::Mode::ReadOnly);
-    if (registry.at<std::uint32_t>(zeroGrant, actorZero).load(actorZero) != 77)
-        throw std::runtime_error("valid actor zero grant rejected");
-    NativeRegionRegistryTestAccess::fence_actor(registry, actorZero);
-    reject([&] { (void)registry.at<std::uint32_t>(zeroGrant, actorZero); });
+    {
+        // Keep independent fixture setup separate from the identity census below.
+        NativeRegionRegistry zeroRegistry;
+        const auto zeroGrant = NativeRegionRegistryTestAccess::issue(zeroRegistry,
+            NativeRegionRegistry::Trust::Trusted, actorZero, 4, 1,
+            &actorZeroBacking, sizeof(actorZeroBacking),
+            TrustedPointerWindow::Mode::ReadOnly);
+        if (zeroRegistry.at<std::uint32_t>(zeroGrant, actorZero).load(actorZero) != 77)
+            throw std::runtime_error("valid actor zero grant rejected");
+        NativeRegionRegistryTestAccess::fence_actor(zeroRegistry, actorZero);
+        reject([&] { (void)zeroRegistry.at<std::uint32_t>(zeroGrant, actorZero); });
+    }
     for (const ActorHeapIdentity bad : {invalidRuntime, invalidEpoch}) {
         bool rejectedInvalid = false;
         try {

@@ -3068,6 +3068,18 @@ if(BUILD_TESTING)
         set_tests_properties(native_sealed_aot_link_closure_sourcefree
             PROPERTIES TIMEOUT 45)
     endif()
+    add_test(NAME native_index_declarations_v1_partial
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/index_declarations_v1.py"
+            "$<TARGET_FILE:oreslang-llvmc>")
+    set_tests_properties(native_index_declarations_v1_partial PROPERTIES TIMEOUT 90)
+    if(ORE_CLANG)
+        add_test(NAME native_index_verified_scalar_cfg
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/index_verified_scalar_cfg.py"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
+        set_tests_properties(native_index_verified_scalar_cfg PROPERTIES TIMEOUT 120)
+    endif()
     # Positive compiler-only contracts must assemble the emitted IR, not just
     # accept an expected substring after the textual ModuleID header.
     if(ORE_CLANG)
@@ -3115,6 +3127,11 @@ if(BUILD_TESTING)
     endif()
     find_program(ORE_NODE NAMES node nodejs)
     if(ORE_CLANG AND ORE_NODE)
+        add_test(NAME native_index_checked_branch_cfg
+            COMMAND "${ORE_NODE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/index-checked-branch-cfg.mjs"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
+        set_tests_properties(native_index_checked_branch_cfg PROPERTIES TIMEOUT 120)
         add_test(NAME wasm32_source_class_ownership_runtime
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm32_owned_classes_matrix.py"
@@ -4083,10 +4100,9 @@ if(BUILD_TESTING)
         dispatch-invalid-nb-switch.ores
         --diagnostic "native nb match/switch is invalid: nb applies to channel/select operations, not dispatch arms")
 
-    # Signed int/int is truncating division. The first native slice admits
-    # only proven signed literals; retain the dynamic source as a refusal.
-    oreslang_contract_test(native_dynamic_division_unavailable numeric-division-float-reject.ores
-        --diagnostic "E_DIVISION_PROFILE_UNSUPPORTED")
+    # Ordinary signed scalar division now checks dynamic faults before sdiv.
+    oreslang_contract_test(native_dynamic_division_terminal numeric-division-float-reject.ores
+        --run 4 --clang "${ORE_CLANG}")
     oreslang_contract_test(native_literal_division_precedence numeric-division-precedence-reject.ores
         --run 13 --clang "${ORE_CLANG}")
     oreslang_contract_test(native_literal_division_signed numeric-division-signed.atto
@@ -4575,7 +4591,7 @@ if(BUILD_TESTING)
     oreslang_contract_test(native_actor_canonical_lifecycle_unsupported
         source-actor-lifecycle-canonical-unsupported.ores
         --diagnostic "native ActorMail<T> receive and actor outputs require typed message and mailbox lowering")
-    # Optional instance method marker: fnc, method, and no marker all lower
+    # Optional instance method marker: fnc, mtd, and no marker all lower
     # to the same native supported on_message(int) handler.
     oreslang_contract_test(native_actor_explicit_method source-actor-method-keyword.ores
         --ir "oreslang_source_actor_spawn")
@@ -4592,23 +4608,25 @@ if(BUILD_TESTING)
         actor-frame-abi-forgery-reject.atto --diagnostic "reserved native runtime ABI symbol 'oreslang_source_actor_frame_push'")
     oreslang_contract_test(native_actor_suspending_method_gate source-actor-suspend-method-reject.ores
         --diagnostic "native suspends actor method requires continuation lowering")
-    # Compiler-staged actor Task/await AST. Every staged positive *must* be
-    # rejected by codegen until the actor-owned continuation frame exists.
-    # These are semantic negative acceptance gates, NOT guest execution.
-    oreslang_contract_test(native_actor_task_await_staged_no_ir
+    # Hosted actor Task/await emits a child and a separate resume entry.
+    # The Wasm backend still has no matching actor continuation ABI.
+    oreslang_contract_test(native_actor_task_await_hosted
         source-actor-task-await-staged.atto
-        --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
-    oreslang_contract_test(native_actor_task_await_method_staged_no_ir
+        --ir "@oreslang_actor_Worker_task_resume")
+    oreslang_contract_test(native_actor_task_await_method_hosted
         source-actor-task-await-method-staged.atto
-        --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
-    oreslang_contract_test(native_actor_task_await_short_staged_no_ir
+        --ir "@oreslang_actor_Worker_task_resume")
+    oreslang_contract_test(native_actor_task_await_short_hosted
         source-actor-task-await-short-staged.atto
-        --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
-    oreslang_contract_test(native_actor_task_await_hourglass_staged_no_ir
+        --ir "@oreslang_actor_Worker_task_resume")
+    oreslang_contract_test(native_actor_task_await_hourglass_hosted
         source-actor-task-await-hourglass-staged.atto
-        --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
-    oreslang_contract_test(native_actor_task_await_partial_staged_no_ir
+        --ir "@oreslang_actor_Worker_task_resume")
+    oreslang_contract_test(native_actor_task_await_partial_hosted
         source-actor-task-await-partial-staged.atto
+        --ir "@oreslang_actor_Worker_task_resume")
+    oreslang_contract_test(native_actor_task_await_wasm_reject
+        source-actor-task-await-staged.atto --target wasm32
         --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
     oreslang_contract_test(native_actor_task_await_capture_reject
         source-actor-task-await-capture-reject.atto
@@ -4778,6 +4796,15 @@ if(BUILD_TESTING)
     set_tests_properties(source_actor_await_trace_runtime PROPERTIES TIMEOUT 30)
 
     if(ORE_CLANG)
+        foreach(profile IN ITEMS release sanitize)
+            add_test(NAME source_actor_compiled_task_await_${profile}
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_actor_task_await_e2e.py"
+                    --compiler "$<TARGET_FILE:oreslang-llvmc>"
+                    --clang "${ORE_CLANG}" --profile "${profile}"
+                    --root "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties(source_actor_compiled_task_await_${profile} PROPERTIES TIMEOUT 90)
+        endforeach()
         add_test(NAME source_actor_compiled_native_lifecycle
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_actor_e2e.py"
@@ -5191,6 +5218,39 @@ if(BUILD_TESTING)
     add_test(NAME native_actor_scheduler_timers_phase
         COMMAND oreslang-native-actor-scheduler-timer-test)
     set_tests_properties(native_actor_scheduler_timers_phase PROPERTIES TIMEOUT 60)
+
+    add_executable(oreslang-native-actor-scheduler-channel-test
+        tests/native_actor_scheduler_channel_test.c
+        src/main/cpp/oreslang/runtime/NativeActorFuture.c
+        src/main/cpp/oreslang/runtime/NativeOresVM.c
+        src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
+    target_include_directories(oreslang-native-actor-scheduler-channel-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_link_libraries(oreslang-native-actor-scheduler-channel-test PRIVATE Threads::Threads)
+    target_compile_options(oreslang-native-actor-scheduler-channel-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+    add_test(NAME native_actor_scheduler_channel_wake
+        COMMAND oreslang-native-actor-scheduler-channel-test)
+    set_tests_properties(native_actor_scheduler_channel_wake PROPERTIES TIMEOUT 30)
+
+    # I/O PARK of the native actor scheduler (contracts/v1/CONTROL_LOOP_V1.md):
+    # readiness watches on wake tickets delivered by carriers (keeper blocked
+    # in epoll/kqueue with the next timer deadline as timeout), read-with-
+    # deadline, cancel/readiness arbitration, STOP deregistration, busy-carrier
+    # delivery, 256 concurrent watches. Linux epoll and Darwin/FreeBSD kqueue.
+    if(CMAKE_SYSTEM_NAME MATCHES "Linux|Darwin|FreeBSD")
+        add_executable(oreslang-native-actor-scheduler-io-test
+            tests/native_actor_scheduler_io_test.c
+            src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
+        target_include_directories(oreslang-native-actor-scheduler-io-test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+        target_link_libraries(oreslang-native-actor-scheduler-io-test PRIVATE Threads::Threads)
+        target_compile_options(oreslang-native-actor-scheduler-io-test PRIVATE
+            -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+        add_test(NAME native_actor_scheduler_io_park
+            COMMAND oreslang-native-actor-scheduler-io-test)
+        set_tests_properties(native_actor_scheduler_io_park PROPERTIES TIMEOUT 60)
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         add_executable(oreslang-native-timer-wheel-noalloc-test
             tests/native_timer_wheel_noalloc_test.c
@@ -8348,6 +8408,28 @@ if(BUILD_TESTING AND ORE_CLANG)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trap-int-overflow-terminal.atto"
                 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compile-aot.sh")
         set_tests_properties(native_trap_int_guest_aot_o0_o2 PROPERTIES TIMEOUT 240)
+        add_test(NAME native_source_channel_task_aot
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_channel_task_aot.sh"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${ORE_NO_GC_IR_AUDIT}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compile-aot.sh")
+        set_tests_properties(native_source_channel_task_aot PROPERTIES TIMEOUT 120)
+        set(ORE_CONTINUATION_AOT_TEST "${CMAKE_CURRENT_BINARY_DIR}/oreslang-source-continuation-aot-test")
+        add_custom_command(
+            OUTPUT "${ORE_CONTINUATION_AOT_TEST}"
+            COMMAND "${ORE_NO_GC_RUSTC}" --edition=2021 -D warnings
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_continuation_aot.rs"
+                -o "${ORE_CONTINUATION_AOT_TEST}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_continuation_aot.rs"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-continuation-channel-futures.atto"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-scalar-child-critical.atto"
+            VERBATIM)
+        add_custom_target(oreslang-source-continuation-aot-test-build ALL
+            DEPENDS "${ORE_CONTINUATION_AOT_TEST}" oreslang-no-gc-ir-audit-build oreslang-llvmc)
+        add_test(NAME native_source_continuation_aot
+            COMMAND "${ORE_CONTINUATION_AOT_TEST}"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${ORE_NO_GC_IR_AUDIT}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compile-aot.sh")
+        set_tests_properties(native_source_continuation_aot PROPERTIES TIMEOUT 120)
     else()
         add_test(NAME native_no_gc_ir_audit_unit COMMAND "${CMAKE_COMMAND}" -E false)
     endif()
@@ -9922,6 +10004,20 @@ if(BUILD_TESTING)
     add_test(NAME native_select_continuation_multi_owner_settlement
         COMMAND atto-native-select-continuation-multi-owner-test)
     set_tests_properties(native_select_continuation_multi_owner_settlement PROPERTIES TIMEOUT 60)
+
+    # Isolated host allocation instrumentation, not compiler guest qualification.
+    add_executable(atto-native-select-continuation-allocation-test
+        tests/native_select_continuation_allocation_test.cpp)
+    target_include_directories(atto-native-select-continuation-allocation-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-native-select-continuation-allocation-test PRIVATE cxx_std_20)
+    target_compile_options(atto-native-select-continuation-allocation-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    target_link_libraries(atto-native-select-continuation-allocation-test PRIVATE Threads::Threads)
+    add_test(NAME native_select_continuation_ordinary_allocations_host
+        COMMAND atto-native-select-continuation-allocation-test)
+    set_tests_properties(native_select_continuation_ordinary_allocations_host PROPERTIES
+        TIMEOUT 60 LABELS "host-only;continuation;allocation")
 endif()
 
 # C ABI bridge over the fixed two-arm NativeSelectArbiter (host-only).
@@ -10935,4 +11031,57 @@ if(BUILD_TESTING AND UNIX)
         COMMAND oreslang-native-domain-runtime-test)
     set_tests_properties(native_actor_domain_live_heap_and_loan_fencing PROPERTIES TIMEOUT 30)
 
+endif()
+
+# Focused allocation-avoiding continuation host regression (not guest parity).
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    add_executable(atto-native-select-continuation-admission-test
+        tests/native_select_continuation_admission_test.cpp)
+    target_include_directories(atto-native-select-continuation-admission-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-native-select-continuation-admission-test PRIVATE cxx_std_20)
+    target_compile_options(atto-native-select-continuation-admission-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    target_link_libraries(atto-native-select-continuation-admission-test PRIVATE Threads::Threads)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+      target_compile_definitions(atto-native-select-continuation-admission-test PRIVATE ATTO_LINKER_ALLOC_PROBE=1)
+      target_compile_options(atto-native-select-continuation-admission-test PRIVATE -fno-builtin)
+      target_link_options(atto-native-select-continuation-admission-test PRIVATE
+        -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc
+        -Wl,--wrap=aligned_alloc -Wl,--wrap=posix_memalign)
+    endif()
+    add_test(NAME atto-native-select-continuation-admission-test COMMAND atto-native-select-continuation-admission-test)
+    set_tests_properties(atto-native-select-continuation-admission-test PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
+endif()
+
+# Selectable channel lifetime and ordering host regressions.
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    add_executable(oreslang-native-selectable-channel-lifetime-test
+        tests/native_selectable_channel_lifetime_test.cpp)
+    target_include_directories(oreslang-native-selectable-channel-lifetime-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-native-selectable-channel-lifetime-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-native-selectable-channel-lifetime-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-native-selectable-channel-lifetime-test PRIVATE Threads::Threads)
+    add_test(NAME native_selectable_channel_lifetime
+        COMMAND oreslang-native-selectable-channel-lifetime-test)
+    set_tests_properties(native_selectable_channel_lifetime PROPERTIES TIMEOUT 30)
+
+    add_executable(oreslang-native-selectable-channel-order-test tests/native_selectable_channel_order_test.cpp)
+    target_include_directories(oreslang-native-selectable-channel-order-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-native-selectable-channel-order-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-native-selectable-channel-order-test PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-native-selectable-channel-order-test PRIVATE Threads::Threads)
+    add_test(NAME native_selectable_channel_order COMMAND oreslang-native-selectable-channel-order-test)
+    set_tests_properties(native_selectable_channel_order PROPERTIES TIMEOUT 30)
+
+    add_executable(oreslang-native-selectable-channel-batch-test tests/native_selectable_channel_batch_test.cpp)
+    target_include_directories(oreslang-native-selectable-channel-batch-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-native-selectable-channel-batch-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-native-selectable-channel-batch-test PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-native-selectable-channel-batch-test PRIVATE Threads::Threads)
+    add_test(NAME native_selectable_channel_batch COMMAND oreslang-native-selectable-channel-batch-test)
+    set_tests_properties(native_selectable_channel_batch PROPERTIES TIMEOUT 60)
 endif()
