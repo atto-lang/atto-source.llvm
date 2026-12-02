@@ -10,6 +10,8 @@ pub mod incremental_declaration_id;
 mod owned_unwind;
 mod effect_check;
 mod native_readonly;
+// Explicit host-side experimental API; no default CLI activation.
+pub mod incremental_core;
 // Experimental host-only native object cache; not enabled by the CLI.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod incremental_objects;
