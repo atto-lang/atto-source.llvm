@@ -3127,6 +3127,11 @@ if(BUILD_TESTING)
     endif()
     find_program(ORE_NODE NAMES node nodejs)
     if(ORE_CLANG AND ORE_NODE)
+        add_test(NAME native_index_checked_branch_cfg
+            COMMAND "${ORE_NODE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/index-checked-branch-cfg.mjs"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
+        set_tests_properties(native_index_checked_branch_cfg PROPERTIES TIMEOUT 120)
         add_test(NAME wasm32_source_class_ownership_runtime
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm32_owned_classes_matrix.py"
