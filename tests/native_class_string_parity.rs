@@ -13,6 +13,14 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+// This option names the repository's Bash AOT driver. Invoke the
+// interpreter explicitly, so a checkout with a non-executable script
+// still exercises the actual driver and all its admission checks.
+fn aot_command(driver: &str) -> Command {
+    let mut command = Command::new("bash");
+    command.arg(driver);
+    command
+}
 fn run(command: &mut Command) -> Output {
     command
         .output()
@@ -868,7 +876,7 @@ fn main() {
                 (&unrelated, "output must be absent or a regular non-symlink file"),
                 (&hard, "must not alias"),
             ] {
-                let rejected = run(Command::new(driver).env("ORESLANG_LLVMC", &fake_compiler)
+                let rejected = run(aot_command(driver).env("ORESLANG_LLVMC", &fake_compiler)
                     .env("CLANG", &fake_clang).arg(&source).arg(destination));
                 let stderr = String::from_utf8_lossy(&rejected.stderr);
                 assert_eq!(rejected.status.code(), Some(64), "AOT alias guard for {}: {stderr}", destination.display());
@@ -903,7 +911,7 @@ fn main() {
             let binary = scratch.0.join(format!("standalone-{case_index}"));
             assert!(!binary.exists(), "stale standalone case {case_index}");
             fs::write(&path, source).unwrap();
-            let built = run(Command::new(driver)
+            let built = run(aot_command(driver)
                 .env("ORESLANG_LLVMC", fs::canonicalize(&compiler).unwrap())
                 .env("CLANG", &clang).arg(&path).arg(&binary));
             assert!(built.status.success(), "AOT driver case {case_index}: {}", String::from_utf8_lossy(&built.stderr));
