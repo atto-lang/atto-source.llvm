@@ -198,18 +198,18 @@ inline std::string read_regular_source(
 
 // Reject malformed Unicode (overlong encodings, surrogates, truncated input and
 // code points above U+10FFFF) and binary NUL before native parser admission.
-// Keep the original diagnostic category but identify the offending byte.
-// Never echo untrusted source bytes into compiler diagnostics.
-inline std::runtime_error ores_invalid_source_byte(
-    const char* category, std::size_t offset) {
-    return std::runtime_error(std::string(category) + " at byte offset " +
-                              std::to_string(offset));
+// Preserve the diagnostic category and never echo untrusted bytes. For a
+// truncated sequence, report the lead byte; for a complete sequence with
+// an invalid continuation, report that continuation byte.
+inline std::runtime_error ores_invalid_source_byte(const char* category, std::size_t offset) {
+    return std::runtime_error(std::string(category) + " at byte offset " + std::to_string(offset));
 }
-
 inline void require_valid_source_utf8(std::string_view source) {
     for (std::size_t i = 0; i < source.size();) {
         const auto lead = static_cast<unsigned char>(source[i]);
         if (lead == 0) throw ores_invalid_source_byte("native source contains NUL byte", i);
+        if (lead == 0x1b || lead == 0x7f)
+            throw std::runtime_error("native source contains terminal control byte");
         if (lead <= 0x7f) { ++i; continue; }
 
         std::size_t continuation_count = 0;
@@ -238,6 +238,19 @@ inline void require_valid_source_utf8(std::string_view source) {
                 throw ores_invalid_source_byte("native source is not valid UTF-8", i + j);
             }
         }
+        // Trojan Source: reject bidi marks/overrides/isolates even in comments.
+        // The UTF-8 sequence is already validated above.
+        if ((lead == 0xd8 && static_cast<unsigned char>(source[i + 1]) == 0x9c) ||
+            (lead == 0xe2 &&
+              ((static_cast<unsigned char>(source[i + 1]) == 0x80 &&
+                 (static_cast<unsigned char>(source[i + 2]) == 0x8e ||
+                  static_cast<unsigned char>(source[i + 2]) == 0x8f ||
+                  (static_cast<unsigned char>(source[i + 2]) >= 0xaa &&
+                   static_cast<unsigned char>(source[i + 2]) <= 0xae))) ||
+               (static_cast<unsigned char>(source[i + 1]) == 0x81 &&
+                static_cast<unsigned char>(source[i + 2]) >= 0xa6 &&
+                static_cast<unsigned char>(source[i + 2]) <= 0xa9))))
+            throw std::runtime_error("source contains bidirectional Unicode control");
         i += continuation_count + 1;
     }
 }

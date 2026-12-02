@@ -18,15 +18,46 @@ template<class F> void rejects(F&& operation, const char* reason) {
     try { operation(); } catch (const std::runtime_error&) { rejected = true; }
     check(rejected, reason);
 }
+std::string observed_source_error(std::string_view source) {
+    try { require_valid_source_utf8(source); }
+    catch (const std::runtime_error& failure) { return failure.what(); }
+    return {};
+}
 void rejects_source_at(std::string_view source, std::string_view expected) {
-    try {
-        require_valid_source_utf8(source);
-    } catch (const std::runtime_error& failure) {
-        check(std::string_view(failure.what()) == expected,
-              "UTF-8 source rejection offset or category mismatched");
-        return;
+    check(observed_source_error(source) == expected,
+          "source rejection offset or category mismatched");
+}
+// Independent finite reference for the complete domain of one- and two-byte
+// inputs. Longer encodings necessarily truncate within this domain.
+std::string model_one_byte(unsigned byte, unsigned offset) {
+    if (byte == 0) return "native source contains NUL byte at byte offset " + std::to_string(offset);
+    if (byte == 27 || byte == 127) return "native source contains terminal control byte";
+    if (byte >= 128) return "native source is not valid UTF-8 at byte offset " + std::to_string(offset);
+    return {};
+}
+std::string model_two_bytes(unsigned first, unsigned second) {
+    if (first < 128) {
+        const auto error = model_one_byte(first, 0);
+        return error.empty() ? model_one_byte(second, 1) : error;
     }
-    throw std::runtime_error("malformed UTF-8 source was admitted");
+    if (first >= 194 && first <= 223) {
+        if (second < 128 || second > 191) return "native source is not valid UTF-8 at byte offset 1";
+        if (first == 216 && second == 156) return "source contains bidirectional Unicode control";
+        return {};
+    }
+    return "native source is not valid UTF-8 at byte offset 0";
+}
+void check_short_source_domain() {
+    for (unsigned first = 0; first < 256; ++first) {
+        const char one = static_cast<char>(first);
+        check(observed_source_error(std::string_view(&one, 1)) == model_one_byte(first, 0),
+              "one-byte source model disagreement");
+        for (unsigned second = 0; second < 256; ++second) {
+            const char pair[] = {static_cast<char>(first), static_cast<char>(second)};
+            check(observed_source_error(std::string_view(pair, 2)) == model_two_bytes(first, second),
+                  "two-byte source model disagreement");
+        }
+    }
 }
 int main() {
     try {
@@ -108,14 +139,13 @@ int main() {
 #endif
         check(!ores_source_stat_stable(before, altered), "mtime change accepted");
         require_valid_source_utf8("valid ASCII");
-        // Shared 19-case corpus boundary extensions; compiler-host checks only.
         require_valid_source_utf8(std::string("\xF4\x8F\xBF\xBF", 4));
         require_valid_source_utf8(std::string("e\xCC\x81", 3));
         rejects_source_at(std::string("\0", 1),
                           "native source contains NUL byte at byte offset 0");
         rejects_source_at(std::string("\"a\0\"", 4),
                           "native source contains NUL byte at byte offset 2");
-        rejects_source_at(std::string("/* café */\0", 12),
+        rejects_source_at(std::string("/* caf\xC3\xA9 */\0", 12),
                           "native source contains NUL byte at byte offset 11");
         rejects_source_at(std::string("\xE0\x80\x80", 3),
                           "native source is not valid UTF-8 at byte offset 1");
@@ -123,22 +153,32 @@ int main() {
                           "native source is not valid UTF-8 at byte offset 1");
         rejects_source_at(std::string("x\xF0\x90\x80", 4),
                           "native source is not valid UTF-8 at byte offset 1");
-
-        rejects_source_at(std::string("ab\\0cd", 5),
+        rejects_source_at(std::string("ab\0cd", 5),
                           "native source contains NUL byte at byte offset 2");
-        rejects_source_at(std::string("\\xC0\\xAF", 2),
+        rejects_source_at(std::string("\xC0\xAF", 2),
                           "native source is not valid UTF-8 at byte offset 0");
-        rejects_source_at(std::string("ok\\xE2\\x82", 4),
+        rejects_source_at(std::string("ok\xE2\x82", 4),
                           "native source is not valid UTF-8 at byte offset 2");
-        rejects_source_at(std::string("x\\xE2\\x28\\xA1", 4),
+        rejects_source_at(std::string("x\xE2\x28\xA1", 4),
                           "native source is not valid UTF-8 at byte offset 2");
-        rejects_source_at(std::string("\\xED\\xA0\\x80", 3),
+        rejects_source_at(std::string("\xED\xA0\x80", 3),
                           "native source is not valid UTF-8 at byte offset 1");
-
+        rejects_source_at(std::string("\xF4\x90\x80\x80", 4),
+                          "native source is not valid UTF-8 at byte offset 1");
+        rejects_source_at(std::string("\xE2\x80\xAE", 3),
+                          "source contains bidirectional Unicode control");
+        rejects_source_at(std::string("a\x1b", 2),
+                          "native source contains terminal control byte");
+        check_short_source_domain();
         rejects([&] { require_valid_source_utf8(std::string("\xC0\xAF", 2)); },
                 "overlong UTF-8 admitted");
         rejects([&] { require_valid_source_utf8(std::string("ab\0cd", 5)); },
                 "binary NUL admitted");
+        rejects([&] { require_valid_source_utf8(std::string("/*\x1b*/", 5)); },
+                "ESC inside comment was admitted");
+        rejects([&] { require_valid_source_utf8(std::string("\"\x7f\"", 3)); },
+                "DEL inside literal was admitted");
+        require_valid_source_utf8("\t\r\nordinary ASCII");
         // A regular-file size check must apply to both the exact buffer edge
         // and growth past that edge, not merely small fixture files.
         const auto large = dir / "buffer-boundary.ores";
