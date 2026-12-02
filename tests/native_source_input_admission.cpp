@@ -18,6 +18,44 @@ template<class F> void rejects(F&& operation, const char* reason) {
     try { operation(); } catch (const std::runtime_error&) { rejected = true; }
     check(rejected, reason);
 }
+void rejects_source_at(std::string_view source, std::string_view expected) {
+    try {
+        require_valid_source_utf8(source);
+    } catch (const std::runtime_error& failure) {
+        check(std::string_view(failure.what()) == expected,
+              "source rejection offset or category mismatched");
+        return;
+    }
+    throw std::runtime_error("invalid source was admitted");
+}
+
+bool admitted(std::string_view input) {
+    try { require_valid_source_utf8(input); return true; }
+    catch (const std::runtime_error&) { return false; }
+}
+
+bool allowed_ascii(unsigned byte) {
+    return byte < 0x80 && byte != 0 && byte != 0x1b && byte != 0x7f;
+}
+
+// Exhaustive bounded language check: all 65,536 two-byte inputs against
+// an independent ASCII / two-byte UTF-8 grammar and U+061C denial.
+void check_two_byte_language() {
+    for (unsigned a = 0; a < 256; ++a) {
+        const char single[] = {static_cast<char>(a)};
+        check(admitted(std::string_view(single, 1)) == allowed_ascii(a),
+              "one-byte source grammar mismatch");
+        for (unsigned b = 0; b < 256; ++b) {
+            const char input[] = {static_cast<char>(a), static_cast<char>(b)};
+            const bool expected = (allowed_ascii(a) && allowed_ascii(b)) ||
+                (a >= 0xc2 && a <= 0xdf && b >= 0x80 && b <= 0xbf &&
+                 !(a == 0xd8 && b == 0x9c));
+            check(admitted(std::string_view(input, 2)) == expected,
+                  "two-byte source grammar mismatch");
+        }
+    }
+}
+
 int main() {
     try {
         const fs::path dir = fs::temp_directory_path() /
@@ -98,6 +136,34 @@ int main() {
 #endif
         check(!ores_source_stat_stable(before, altered), "mtime change accepted");
         require_valid_source_utf8("valid ASCII");
+        rejects_source_at(std::string("\0", 1),
+                          "native source contains NUL byte at byte offset 0");
+        rejects_source_at(std::string("ab\0cd", 5),
+                          "native source contains NUL byte at byte offset 2");
+        rejects_source_at(std::string("a\x80", 2),
+                          "native source is not valid UTF-8 at byte offset 1");
+        rejects_source_at(std::string("x\xe2\x28\xa1", 4),
+                          "native source is not valid UTF-8 at byte offset 2");
+        rejects_source_at(std::string("ok\xe2\x82", 4),
+                          "native source is not valid UTF-8 at byte offset 2");
+        rejects_source_at(std::string("\xed\xa0\x80", 3),
+                          "native source is not valid UTF-8 at byte offset 1");
+        rejects_source_at(std::string("x\r\n\x1b", 4),
+                          "native source contains terminal control byte at byte offset 3");
+        rejects_source_at(std::string("/* caf\xc3\xa9 */\x7f", 12),
+                          "native source contains terminal control byte at byte offset 11");
+        rejects_source_at(std::string("\x1b\0", 2),
+                          "native source contains terminal control byte at byte offset 0");
+        rejects_source_at(std::string("\0\x7f", 2),
+                          "native source contains NUL byte at byte offset 0");
+        rejects_source_at(std::string("x\xe2\x80\xae", 4),
+                          "source contains bidirectional Unicode control at byte offset 1");
+        rejects_source_at(std::string("x\xd8\x9c", 3),
+                          "source contains bidirectional Unicode control at byte offset 1");
+        require_valid_source_utf8(std::string("\xf4\x8f\xbf\xbf", 4));
+        require_valid_source_utf8(std::string("e\xcc\x81", 3));
+        require_valid_source_utf8("\"\\u001b\"");
+        check_two_byte_language();
         rejects([&] { require_valid_source_utf8(std::string("\xC0\xAF", 2)); },
                 "overlong UTF-8 admitted");
         rejects([&] { require_valid_source_utf8(std::string("ab\0cd", 5)); },
