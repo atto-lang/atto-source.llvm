@@ -9,6 +9,7 @@
 #define MAX_DEPTH 256u
 #define MAX_FRAME_BYTES 1024u
 #define MAX_TOTAL_BYTES (16u * 1024u * 1024u)
+enum { TURN_FREE, TURN_BOUND, TURN_PARKED };
 
 typedef struct {
     pthread_t carrier;
@@ -52,12 +53,15 @@ static size_t index_of(const OresNativeActorLogicalFramesV1* s,
                        uint32_t slot, uint32_t depth) {
     return (size_t)slot * s->max_depth + depth;
 }
-static int valid_turn(const OresNativeActorLogicalFramesV1* s,
-                      OresLogicalTurnV1 t) {
-    if (t.slot >= s->max_turns || !t.generation || t.owner != s->owner ||
-        t.incarnation != s->incarnation || t.domain != s->domain) return 0;
+static int matches_turn(const OresNativeActorLogicalFramesV1* s, OresLogicalTurnV1 t) {
+    return t.slot < s->max_turns && t.generation && t.owner == s->owner &&
+        t.incarnation == s->incarnation && t.domain == s->domain &&
+        s->turns[t.slot].generation == t.generation;
+}
+static int valid_turn(const OresNativeActorLogicalFramesV1* s, OresLogicalTurnV1 t) {
+    if (!matches_turn(s, t)) return 0;
     const TurnSlot* slot = &s->turns[t.slot];
-    return slot->active && slot->generation == t.generation &&
+    return slot->active == TURN_BOUND &&
         pthread_equal(slot->carrier, pthread_self());
 }
 static int valid_frame(const OresNativeActorLogicalFramesV1* s,
@@ -96,18 +100,38 @@ int ores_logical_frames_v1_begin(OresNativeActorLogicalFramesV1* s,
         /* No second active turn on this carrier: no accidental token alias. */
         int already = 0;
         for (uint32_t i = 0; i < s->max_turns; ++i)
-            if (s->turns[i].active && pthread_equal(s->turns[i].carrier, pthread_self()))
+            if (s->turns[i].active == TURN_BOUND && pthread_equal(s->turns[i].carrier, pthread_self()))
                 already = 1;
         if (!already) for (uint32_t i = 0; i < s->max_turns; ++i) {
             TurnSlot* t = &s->turns[i];
             if (t->active || t->generation == UINT64_MAX) continue;
-            ++t->generation; t->active = 1; t->depth = 0;
+            ++t->generation; t->active = TURN_BOUND; t->depth = 0;
             t->carrier = pthread_self();
             *out = (OresLogicalTurnV1){owner, incarnation, s->domain, i, t->generation};
             ok = 1; break;
         }
     }
     unlock(s); return ok;
+}
+int ores_logical_frames_v1_park(OresNativeActorLogicalFramesV1* s, OresLogicalTurnV1 t) {
+    if (!lock(s)) return 0;
+    const int ok = valid_turn(s, t);
+    if (ok) s->turns[t.slot].active = TURN_PARKED;
+    unlock(s);
+    return ok;
+}
+int ores_logical_frames_v1_claim_parked(OresNativeActorLogicalFramesV1* s, OresLogicalTurnV1 t) {
+    if (!lock(s)) return 0;
+    int ok = matches_turn(s, t) && s->turns[t.slot].active == TURN_PARKED;
+    for (uint32_t i = 0; ok && i < s->max_turns; ++i)
+        if (s->turns[i].active == TURN_BOUND && pthread_equal(s->turns[i].carrier, pthread_self()))
+            ok = 0;
+    if (ok) {
+        s->turns[t.slot].carrier = pthread_self();
+        s->turns[t.slot].active = TURN_BOUND;
+    }
+    unlock(s);
+    return ok;
 }
 int ores_logical_frames_v1_push(OresNativeActorLogicalFramesV1* s,
         OresLogicalTurnV1 t, OresLogicalFrameV1* out) {
@@ -167,7 +191,7 @@ static int finish(OresNativeActorLogicalFramesV1* s, OresLogicalTurnV1 t,
         wipe(s->bytes + start * s->frame_bytes,
              (size_t)s->max_depth * s->frame_bytes);
         s->turns[t.slot].depth = 0;
-        s->turns[t.slot].active = 0;
+        s->turns[t.slot].active = TURN_FREE;
         /* generation never resets, so stale handle cannot revalidate */
     }
     unlock(s); return ok;

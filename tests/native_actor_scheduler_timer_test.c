@@ -86,6 +86,7 @@ static OresNativeWakeTicket arm(Fixture* f, size_t a, uint64_t id, uint64_t dela
     CHECK(ores_native_actor_scheduler_transfer_wake(f->s, t));
     f->armed_at[id] = now_ns();
     f->delay[id] = delay;
+    CHECK(!ores_native_actor_scheduler_arm_wake_timer(f->s, t, UINT64_MAX));
     CHECK(ores_native_actor_scheduler_arm_wake_timer(f->s, t, delay));
     return t;
 }
