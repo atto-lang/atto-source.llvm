@@ -11103,3 +11103,33 @@ if(BUILD_TESTING)
     add_test(NAME native_selectable_channel_batch COMMAND oreslang-native-selectable-channel-batch-test)
     set_tests_properties(native_selectable_channel_batch PROPERTIES TIMEOUT 60)
 endif()
+
+# Host-native continuation refinement and conditional reclamation, not guest lowering.
+if(BUILD_TESTING)
+  find_package(Threads REQUIRED)
+  add_executable(atto-native-continuation-heap-retirement-test
+    tests/native_continuation_heap_retirement_test.cpp
+    src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c)
+  target_include_directories(atto-native-continuation-heap-retirement-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+  target_compile_features(atto-native-continuation-heap-retirement-test PRIVATE cxx_std_20 c_std_11)
+  target_link_libraries(atto-native-continuation-heap-retirement-test PRIVATE Threads::Threads)
+  add_test(NAME native_continuation_heap_retirement_host COMMAND atto-native-continuation-heap-retirement-test)
+  set_tests_properties(native_continuation_heap_retirement_host PROPERTIES TIMEOUT 60 LABELS "host-only;continuation")
+  foreach(name IN ITEMS transition_replay races)
+    set(target "native_continuation_${name}_test")
+    add_executable(${target} "tests/${target}.cpp")
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    target_link_libraries(${target} PRIVATE Threads::Threads)
+    target_compile_options(${target} PRIVATE
+      $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME ${target} COMMAND ${target})
+    set_tests_properties(${target} PROPERTIES TIMEOUT 120 LABELS "host-only;continuation")
+  endforeach()
+  add_executable(continuation_lifetime_reference verification/formal/continuation_lifetime_v1.cpp)
+  target_compile_features(continuation_lifetime_reference PRIVATE cxx_std_20)
+  target_compile_options(continuation_lifetime_reference PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+  add_test(NAME continuation_lifetime_and_release_rank_model COMMAND continuation_lifetime_reference both)
+  set_tests_properties(continuation_lifetime_and_release_rank_model PROPERTIES TIMEOUT 60 LABELS "host-only;formal")
+endif()
