@@ -480,6 +480,70 @@ static void test_stale_wait_ticket_after_credit_reuse(void) {
     close_fixture(f);
 }
 
+typedef struct {
+    OresNativeActorScheduler* scheduler;
+    pthread_t owner;
+    unsigned dispatched, after_turn;
+} CallerFixture;
+
+static void on_caller_data(void* opaque, size_t actor, uint64_t payload) {
+    CallerFixture* f = opaque;
+    CHECK(pthread_equal(f->owner, pthread_self()));
+    CHECK(actor == 0 && payload == 42 && f->dispatched == 0);
+    CHECK(ores_native_actor_scheduler_is_current_carrier(f->scheduler));
+    CHECK(!ores_native_actor_scheduler_run_on_caller(f->scheduler, NULL, NULL));
+    ++f->dispatched;
+    ores_native_actor_scheduler_retire(f->scheduler);
+}
+
+static void after_caller_data(void* opaque) {
+    CallerFixture* f = opaque;
+    CHECK(pthread_equal(f->owner, pthread_self()));
+    CHECK(!ores_native_actor_scheduler_is_any_current_carrier());
+    CHECK(ores_native_actor_scheduler_completed(f->scheduler) == 1);
+    CHECK(!ores_native_actor_scheduler_try_destroy(f->scheduler));
+    ++f->after_turn;
+}
+
+static void* foreign_caller(void* opaque) {
+    CallerFixture* f = opaque;
+    CHECK(!ores_native_actor_scheduler_run_on_caller(f->scheduler, NULL, NULL));
+    return NULL;
+}
+
+static void test_caller_driver_owns_lifecycle(void) {
+    CallerFixture f = { .owner = pthread_self() };
+    OresNativeActorSchedulerOptions options = {
+        .actor_count = 1, .per_actor_capacity = 1, .workers = 2,
+        .on_message = on_caller_data, .ctx = &f
+    };
+    CHECK(!ores_native_actor_scheduler_open_on_caller(&options));
+
+    options.workers = 1;
+    f.scheduler = ores_native_actor_scheduler_open_on_caller(&options);
+    CHECK(f.scheduler);
+    CHECK(!ores_native_actor_scheduler_prestart_carriers(f.scheduler));
+    CHECK(!ores_native_actor_scheduler_spawn_ready(f.scheduler, 0).scheduler_domain);
+    OresNativeActorRef actor = ores_native_actor_scheduler_spawn(f.scheduler, 0);
+    CHECK(actor.scheduler_domain);
+    CHECK(ores_native_actor_scheduler_send(f.scheduler, actor, 42));
+    CHECK(ores_native_actor_scheduler_started_carriers(f.scheduler) == 0);
+    CHECK(!ores_native_actor_scheduler_drain(f.scheduler));
+    CHECK(f.dispatched == 0);
+
+    // A foreign host thread may submit work but cannot claim the caller loop.
+    pthread_t foreign;
+    CHECK(pthread_create(&foreign, NULL, foreign_caller, &f) == 0);
+    CHECK(pthread_join(foreign, NULL) == 0);
+    CHECK(ores_native_actor_scheduler_run_on_caller(f.scheduler, after_caller_data, &f));
+    CHECK(f.dispatched == 1 && f.after_turn == 1);
+    CHECK(!ores_native_actor_scheduler_run_on_caller(f.scheduler, NULL, NULL));
+    CHECK(ores_native_actor_scheduler_started_carriers(f.scheduler) == 0);
+    CHECK(ores_native_actor_scheduler_wait_done(f.scheduler, actor));
+    CHECK(ores_native_actor_scheduler_drain(f.scheduler));
+    CHECK(ores_native_actor_scheduler_try_destroy(f.scheduler));
+}
+
 static void test_data_release_publication_order(void) {
     Fixture* f = open_fixture(2, 0);
     OresNativeWakeTicket external = ticket(f, 0, 52);
@@ -502,6 +566,7 @@ static void test_data_release_publication_order(void) {
 
 int main(void) {
     test_data_release_publication_order();
+    test_caller_driver_owns_lifecycle();
     test_stale_wait_ticket_after_credit_reuse();
     test_readiness_wakes_parked_keeper();
     test_read_with_deadline();
