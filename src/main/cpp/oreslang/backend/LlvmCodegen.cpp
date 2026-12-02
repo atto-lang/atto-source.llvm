@@ -1,6 +1,7 @@
 #include "oreslang/types/NativeNumericErrorAbi.hpp"
 #include "oreslang/backend/LlvmCodegen.hpp"
 #include "oreslang/backend/IndexVerifiedLlvmCfgV1.hpp"
+#include "oreslang/backend/ContinuationCheckpointGraphV1.hpp"
 #include "oreslang/backend/PointerIntCodegen.hpp"
 #include "oreslang/backend/NativeFlatClasses.hpp"
 #include "oreslang/types/NativeSumTypes.hpp"
@@ -24,6 +25,7 @@
 
 #include "llvm/Config/llvm-config.h"
 #include "llvm/IR/BasicBlock.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
@@ -1107,6 +1109,7 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
     else if (child) services |= ORES_SOURCE_CONT_SCALAR_JOIN;
     if (task.critical_gate) services |= ORES_SOURCE_CONT_CRITICAL_GATE;
     if (task.channel_futures) services |= ORES_SOURCE_CONT_CHANNEL_FUTURES;
+    std::unordered_map<const llvm::BasicBlock*, const llvm::BasicBlock*> checkpoint_exits;
     auto emit_activation = [&](const NativeContinuationProgram::Activation& activation,
                                llvm::BasicBlock* start) {
         b.SetInsertPoint(start);
@@ -1273,8 +1276,10 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
                     // Only a committed backedge consumes the dispatch budget.
                     // The loop returns to the scheduler at the cap, with all
                     // live scalar state already stored in its activation.
+                    const auto* checkpoint = b.GetInsertBlock();
                     b.CreateCondBr(b.CreateICmpULT(committed, dispatch_quantum),
                         next, exhausted);
+                    checkpoint_exits.emplace(checkpoint, exhausted);
                     b.SetInsertPoint(exhausted);
                     break;
                 }
@@ -1319,6 +1324,28 @@ std::string emit_native_continuation(const NativeContinuationProgram& task) {
     llvm::raw_string_ostream errors(diagnostics);
     if (llvm::verifyModule(module, &errors))
         throw std::runtime_error("invalid native continuation IR: " + errors.str());
+    // Verify the actual emitted step CFG, including resume and failure
+    // branches, before returning IR. Only the committed reduction gates
+    // emitted above are eligible cuts; ordinary immediate-ready paths are not.
+    std::unordered_map<const llvm::BasicBlock*, std::size_t> block_ids;
+    for (const auto& block : *step) block_ids.emplace(&block, block_ids.size());
+    std::vector<std::vector<std::size_t>> graph(block_ids.size());
+    std::vector<bool> cuts(block_ids.size(), false);
+    for (const auto& block : *step) {
+        const auto id = block_ids.at(&block);
+        for (const auto* successor : llvm::successors(&block))
+            graph[id].push_back(block_ids.at(successor));
+        const auto gate = checkpoint_exits.find(&block);
+        if (gate == checkpoint_exits.end()) continue;
+        const auto* branch = llvm::dyn_cast<llvm::BranchInst>(block.getTerminator());
+        if (!branch || !branch->isConditional() ||
+                branch->getSuccessor(1) != gate->second ||
+                !llvm::isa<llvm::ReturnInst>(gate->second->getTerminator()))
+            throw std::runtime_error("invalid emitted continuation checkpoint gate");
+        cuts[id] = true;
+    }
+    if (!checkpoint_graph_v1::allCyclesCrossCheckpoint(graph, cuts))
+        throw std::runtime_error("native continuation CFG has a cycle without a reduction checkpoint");
     std::string result_ir;
     llvm::raw_string_ostream output(result_ir);
     module.print(output, nullptr);
