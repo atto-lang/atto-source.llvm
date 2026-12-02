@@ -44,6 +44,8 @@ class Contract(unittest.TestCase):
             ('wrong count',s.replace('ashr i64 %a.read, %n.read','ashr i64 %a.read, %a.read')),
             ('masked count',s.replace('  %value =','  %masked = and i64 %n.read, 63\n  %value =').replace('ashr i64 %a.read, %n.read','ashr i64 %a.read, %masked')),
             ('wrong return',s.replace('ret i64 %value','ret i64 %a')),
+            ('extra side effect',s.replace('  %value =','  store i64 %n, ptr %a.slot, align 4\n  %value =')),
+            ('missing trap',s.replace('call void @llvm.trap()\n  unreachable','ret i64 0')),
             ('wrong failure',s.replace('call void @llvm.trap()','call void @other()')+'declare void @other()\n'),
             ('overalignment',s.replace('load i64, ptr %a.slot, align 4','load i64, ptr %a.slot, align 16')),
             ('wrong slot',s.replace('store i64 %n, ptr %n.slot','store i64 %a, ptr %n.slot')),

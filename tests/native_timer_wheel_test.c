@@ -145,6 +145,28 @@ static void test_due_at_clock_ceiling(void) {
     ores_timer_wheel_destroy(&w);
 }
 
+static void test_poll_missing_output_preserves_pending(void) {
+    OresTimerWheel w;
+    CHECK(ores_timer_wheel_init(&w, 3, 1, 0));
+    uint64_t first = ores_timer_wheel_arm(&w, 10, 1);
+    uint64_t second = ores_timer_wheel_arm(&w, 10, 2);
+    uint64_t third = ores_timer_wheel_arm(&w, 10, 3);
+    CHECK(first && second && third);
+    CHECK(ores_timer_wheel_poll(&w, 10, NULL, 3) == 0);
+    CHECK(w.now_ns == 0 && w.size == 3);
+    CHECK(ores_timer_wheel_is_live(&w, first) && ores_timer_wheel_is_live(&w, second)
+          && ores_timer_wheel_is_live(&w, third));
+    CHECK(ores_timer_wheel_poll(&w, 10, NULL, 0) == 0);
+    CHECK(w.now_ns == 10 && w.size == 3);
+    CHECK(ores_timer_wheel_poll(&w, 20, NULL, 1) == 0);
+    CHECK(w.now_ns == 10 && w.size == 3);
+    CHECK(poll1(&w, 10, 1) == 1 && out[0].handle == first && out[0].payload == 1);
+    CHECK(poll1(&w, 10, 3) == 2 && out[0].handle == second && out[0].payload == 2
+          && out[1].handle == third && out[1].payload == 3);
+    CHECK(w.size == 0 && ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
+    ores_timer_wheel_destroy(&w);
+}
+
 static void test_bounded_fifo(void) {
     OresTimerWheel w;
     CHECK(ores_timer_wheel_init(&w, 1024, MS, 0));
@@ -343,14 +365,140 @@ static void test_cancel_earliest_overflow_epoch(void) {
     CHECK(ores_timer_wheel_arm(&w, far, 2) != 0);
     CHECK(ores_timer_wheel_next_deadline_ns(&w) == (UINT64_C(1) << 60));
     CHECK(ores_timer_wheel_cancel(&w, first));
+    CHECK(!ores_timer_wheel_is_live(&w, first));
     CHECK(ores_timer_wheel_next_deadline_ns(&w) == (UINT64_C(1) << 61));
     CHECK(poll1(&w, near, 8) == 0);
     CHECK(poll1(&w, far, 8) == 1 && out[0].payload == 2);
-    CHECK(w.size == 0);
+    CHECK(w.size == 0 && ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
+    CHECK(poll1(&w, far, 8) == 0);
     ores_timer_wheel_destroy(&w);
 }
 
+/* Canceling one timer must not discard another in the same overflow epoch.
+ * Rearming a freed slot in an earlier epoch must not resurrect stale handles. */
+static void test_overflow_epoch_rearm(void) {
+    OresTimerWheel w;
+    CHECK(ores_timer_wheel_init(&w, 3, 1, 0));
+    const uint64_t near = UINT64_C(1) << 60;
+    const uint64_t far = (UINT64_C(1) << 61) + 127;
+    const uint64_t earlier = (UINT64_C(1) << 59) + 17;
+    uint64_t a = ores_timer_wheel_arm(&w, near + 65, 1);
+    uint64_t b = ores_timer_wheel_arm(&w, near + 127, 2);
+    uint64_t c = ores_timer_wheel_arm(&w, far, 3);
+    CHECK(a != 0 && b != 0 && c != 0);
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == near);
+    CHECK(ores_timer_wheel_cancel(&w, a));
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == near);
+    CHECK(ores_timer_wheel_is_live(&w, b));
+    CHECK(ores_timer_wheel_cancel(&w, b));
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == (UINT64_C(1) << 61));
+    uint64_t d = ores_timer_wheel_arm(&w, earlier, 4);
+    CHECK(d != 0 && d != b && d != a);
+    CHECK(!ores_timer_wheel_cancel(&w, a) && !ores_timer_wheel_cancel(&w, b));
+    CHECK(ores_timer_wheel_is_live(&w, d));
+    CHECK(ores_timer_wheel_next_deadline_ns(&w) == (UINT64_C(1) << 59));
+    CHECK(poll1(&w, earlier - 1, 3) == 0);
+    CHECK(poll1(&w, earlier, 3) == 1 && out[0].payload == 4 && out[0].handle == d);
+    CHECK(!ores_timer_wheel_is_live(&w, d));
+    CHECK(poll1(&w, near + 127, 3) == 0);
+    CHECK(poll1(&w, far - 1, 3) == 0);
+    CHECK(poll1(&w, far, 3) == 1 && out[0].payload == 3 && out[0].handle == c);
+    CHECK(w.size == 0 && ores_timer_wheel_next_deadline_ns(&w) == ORES_TIMER_NO_DEADLINE);
+    ores_timer_wheel_destroy(&w);
+}
+
+/* Exhaustively replay a small abstract live-timer model against the real
+ * wheel. All ten actions are explored at every step in each of two
+ * initial clock epochs. The oracle does not depend on wheel buckets
+ * or generation encoding. Ordering across different
+ * deadlines is deliberately not assumed within an implementation tick. */
+static void test_bounded_trace_refinement(void) {
+    enum { ACTIONS = 10, DEPTH = 5, TRACES = 100000, EPOCHS = 2 };
+    typedef struct { uint64_t handle, deadline, payload; bool live; } Record;
+    uint64_t transitions = 0;
+    for (unsigned epoch = 0; epoch < EPOCHS; ++epoch) {
+      const uint64_t initial = epoch == 0 ? 0 : UINT64_MAX - 3;
+      for (unsigned trace = 0; trace < TRACES; ++trace) {
+        OresTimerWheel w;
+        CHECK(ores_timer_wheel_init(&w, 2, 1, initial));
+        Record records[DEPTH] = {0};
+        unsigned code = trace;
+        uint64_t now = initial;
+        unsigned count = 0;
+        for (unsigned step = 0; step < DEPTH; ++step) {
+            unsigned action = code % ACTIONS;
+            code /= ACTIONS;
+            if (action < 3) {
+                uint64_t deadline = action == 0 ? now : action == 1 ? (now < UINT64_MAX - 1 ? now + 1 : UINT64_MAX - 1) : UINT64_MAX - 1;
+                if (deadline == UINT64_MAX) deadline--;
+                uint64_t handle = ores_timer_wheel_arm(&w, deadline, step + 1);
+                CHECK((handle != 0) == (count < 2));
+                if (handle) {
+                    for (unsigned j = 0; j < step; ++j) CHECK(handle != records[j].handle);
+                    records[step] = (Record){handle, deadline, step + 1, true};
+                    count++;
+                }
+            } else if (action < 5) {
+                /* Cancel oldest or newest recorded handle, including stale handles. */
+                int index = -1;
+                for (unsigned j = 0; j < step; ++j)
+                    if (records[j].handle && (index < 0 || action == 4)) index = (int)j;
+                uint64_t handle = index < 0 ? 0 : records[index].handle;
+                bool live = index >= 0 && records[index].live;
+                CHECK(ores_timer_wheel_cancel(&w, handle) == live);
+                if (live) { records[index].live = false; count--; }
+            } else if (action == 9) {
+                /* Sentinel is not a usable deadline even with free slots. */
+                CHECK(ores_timer_wheel_arm(&w, ORES_TIMER_NO_DEADLINE, step + 1) == 0);
+            } else {
+                uint64_t requested = action == 5 ? now : action == 6 ? 0 :
+                    action == 7 ? UINT64_MAX : (now == UINT64_MAX ? now : now + 1);
+                size_t budget = action == 5 ? 0 : action == 7 ? 2 : 1;
+                if (requested > now) now = requested;
+                size_t due = 0;
+                for (unsigned j = 0; j < step; ++j)
+                    if (records[j].live && records[j].deadline <= now) due++;
+                size_t n = poll1(&w, requested, budget);
+                CHECK(n == (due < budget ? due : budget));
+                for (size_t k = 0; k < n; ++k) {
+                    bool found = false;
+                    for (unsigned j = 0; j < step; ++j) {
+                        Record* r = &records[j];
+                        if (r->live && r->handle == out[k].handle) {
+                            CHECK(r->deadline <= now && r->deadline == out[k].deadline_ns);
+                            CHECK(r->payload == out[k].payload);
+                            /* Equal deadlines preserve lexical arm order. */
+                            for (unsigned earlier = 0; earlier < j; ++earlier)
+                                CHECK(!records[earlier].live || records[earlier].deadline != r->deadline);
+                            r->live = false; count--; found = true; break;
+                        }
+                    }
+                    CHECK(found);
+                }
+            }
+            CHECK(w.now_ns == now && w.size == count);
+            uint64_t earliest = UINT64_MAX;
+            for (unsigned j = 0; j <= step; ++j) {
+                Record* r = &records[j];
+                if (!r->handle) continue;
+                CHECK(ores_timer_wheel_is_live(&w, r->handle) == r->live);
+                if (r->live && r->deadline < earliest) earliest = r->deadline;
+            }
+            uint64_t next = ores_timer_wheel_next_deadline_ns(&w);
+            CHECK((next == ORES_TIMER_NO_DEADLINE) == (count == 0));
+            if (count) CHECK(next <= (earliest < now ? now : earliest));
+            transitions++;
+        }
+        ores_timer_wheel_destroy(&w);
+    }
+    }
+    CHECK(transitions == UINT64_C(1000000));
+    puts("TIMER_BOUNDED_REFINEMENT epochs=2 traces=200000 transitions=1000000");
+}
+
 int main(void) {
+    test_bounded_trace_refinement();
+    test_overflow_epoch_rearm();
     test_far_overflow_skips_empty_epochs();
     test_cancel_earliest_overflow_epoch();
     test_fires_at_deadline();
@@ -360,6 +508,7 @@ int main(void) {
     test_stale_handles();
     test_generation_exhaustion_and_reserved_deadline();
     test_due_at_clock_ceiling();
+    test_poll_missing_output_preserves_pending();
     test_bounded_fifo();
     test_clock_regression();
     test_one_million();

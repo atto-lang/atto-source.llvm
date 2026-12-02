@@ -300,6 +300,8 @@ pub enum Pattern {
     Variant(String, String),
     /// Tagged built-in ADT variant, optionally binding the payload.
     Adt(String, Option<String>),
+    /// Parser-owned approval arm; never accepted as an authored pattern.
+    Approval { binding: String, selectors: Option<(Vec<i64>, Vec<bool>)> },
 }
 
 #[derive(Clone, Debug)]
