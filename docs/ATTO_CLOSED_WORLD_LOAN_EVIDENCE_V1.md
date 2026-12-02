@@ -192,3 +192,238 @@ remain closed pending a separately compiler-backed proof. No optimized
 machine-code or guest execution proof is promoted, and all broad ownership
 and guest flags remain false. Until actual source-org runner admission
 executes nonzero steps, new assertions are AUTHORED / NOT_EXECUTED.
+
+## Candidate typed CFG Reinitialize.write_id ↔ real StoreInst bridge (2026-11-07)
+
+New NativeIrReinitializeWriteBridge.hpp supplies a fail-closed, host-level
+candidate verification function. It first verifies the independent
+source-to-Llvm-StoreInst exact ledger, then independently runs the existing
+ownership CFG fixed-point validator and checks every reachable Reinitialize
+write_id against a compiler-minted StoreInst ticket, the same exact source
+Function, the emitted LLVM Function and canonical field place. It rejects
+zero, missing, repeated, unreachable, forged, wrong-field and wrong-function
+claims. No candidate is allowed to invent the ticket or substitute a
+source-only marker for a real live StoreInst.
+
+IMPORTANT: The source compiler does not yet publish a complete typed MIR CFG
+with all moved-field reinitialization operations to codegen. This new
+bridge is NOT called by production emit_verified_llvm_ir; the generated
+graph fixtures are synthetic host checks only. A candidate bridge can
+validate a supplied reinit claim, but cannot prove that no other source
+reinitialization was omitted. It also does not prove LoanId/SSA use closure,
+optimization behavior, cancellation or guest parity. Every wide-scope
+proof flag remains false and no guest execution is claimed.
+
+The existing LLVM source-field-write host CTest is expanded from 74 to
+114 authored assertions (88 negative and 26 positive/nonpromoting), adding
+40 cases for candidate write-ID binding. Its registered test name and
+build target now end in _114. There are still precisely 16 focused CTests
+with exact inventory/JUnit gate and a separate 50 compiler-backed AttoLang
+/Clang fixture matrix. No test is marked executed until a source-org
+runner has admitted the exact head and recorded nonzero steps.
+
+## Verified-source tree-shake reissue and candidate native-store ticket audit
+
+CLI compatibility audit discovered a real integration regression:
+`--tree-shake` validates and emits the whole Program, then removes
+unreachable functions and emits a second time. That removal invalidates
+new compilation-unit, function and Statement IDs. The compiler now
+validates the original seal, retains only a compiler-computed subset
+of original sealed function IDs, and reissues a fresh compilation-unit
+epoch, contiguous function IDs, structural paths and source counts.
+Pruning failure revokes the unit's codegen authority; arbitrary
+post-validation source mutation still fails closed. This is a trusted
+compiler-only transformation, not an input-controlled resealing escape.
+
+Source-node host test expanded to 85 authored cases: 57 negative
+mutations and 28 nonpromoting controls, adding pre-corruption,
+unknown retained IDs, both keep/drop directions, nested path,
+cleanup identity and consecutive reissue tests. The other direct
+source-store host test has 114 authored cases (88 negative, 26
+controls), including candidate CFG-to-LLVM Reinitialize.write_id
+correlation tests. Both tests are covered by the same exact 16-CTest
+inventory and the independent 50-program compiler guest matrix.
+
+No production MIR code currently supplies the complete reinitialization
+CFG to the candidate store bridge. Accordingly typed-MIR completeness,
+guest execution, LoanId coverage and optimizer correctness remain
+explicitly false/unproven. All new cases are authored, NOT_EXECUTED.
+
+### Production compiler/Clang tree-shake identity reseal gate
+
+The previously existing `native_tree_shaking_direct_calls` CTest now runs
+as its own mandatory executed gate in the ownership workflow, separate
+from 16 focused host CTests and the 50 real ownership compiler fixtures.
+It exercises a new source where an unreachable function *precedes* main
+and an invoked helper; deleting the earlier function forces new source
+FunctionId and structural NodeId paths before the second LLVM emission.
+The script requires successful production compiler output, no dead symbol,
+a retained helper, a real Clang-linked binary and exit code 42.
+The marker `ATTO_TREE_SHAKE_SOURCE_RESEAL=COMPILER_CLANG_GUEST_EXECUTED`
+and CTest JUnit receipt are checked on exact head. A CTest-registration
+only check or host-only model run must not substitute for actual execution.
+No successful run has been observed; current runner-admission failures
+leave the guest claim explicitly UNVERIFIED.
+
+## Compiler-owned checked reinitialization StoreInst bridge v1
+
+Actual native OwnershipChecker now marks a straight-line, definitely moved
+scalar class field only after its RHS expression passes ownership checking
+and a subsequent direct field assignment restores it. No marker is minted
+for normal field writes, arrays, nested aggregates, conditional, loop,
+caught-throw cleanup or scoped-local effects. Revalidation clears claims.
+
+After validation, SourceNodeIdentity seals the checked write as an immutable
+source-local Reinitialize.write_id equal to its compiler-minted NodeId.
+Pruning/resealing reissues this identity for retained functions; the checker
+fact must exist before LLVM codegen. The FieldWriteLedger binds the ID to
+the actual emitted preoptimization StoreInst, attaching unit/write-ID LLVM
+metadata. A reverse module scan rejects missing, malformed, cloned and
+orphaned reinitialization tags. Production codegen now executes a new
+verify_source_checked_reinitialize_stores check with independent source
+AST census, physical LLVM function/store identity and a bounded moved->owned
+CFG operation transition using the checker-minted WriteId.
+
+The bounded graph does not represent complete source control flow. Full
+typed-MIR completeness, LoanId/SSA use coverage, optimized-code correctness
+and guest proof flags remain false. Other CFG and cleanup effects cannot be
+promoted through this local operation bridge.
+
+Regression host suite expands 114 to 154 authored cases (28 additional
+negative mutations plus 12 nonpromoting controls). The source-node test
+remains 85 cases and the exact focused test inventory remains 16 CTests.
+Separate gates require 50 genuine source/Clang ownership fixtures and the
+tree-shake compiler-linked guest.
+
+The new `.atto` real-compiler guest verifies moved-field reinit metadata
+and a Clang-linked executable exit code 42, an ordinary field write without
+reinit metadata with the same exit code, and compile-time rejection of an
+unrestored moved-field read. It has exact-name CTest/JUnit verification and
+two-guests-one-rejection marker; it cannot be satisfied by a host-only test.
+All work is AUTHORED / NOT_EXECUTED until a real exact-head runner executes.
+
+## Checker-owned straight-line MIR operation inventory / compile repair
+
+Compile-focused audit found the function ownership-checking loop was
+`for (const auto& function : program.functions)` despite PR #1556 now
+writing an admission marker to its `Statement`. The loop is changed to
+a mutable Function reference, and <iterator> is included explicitly for
+std::distance used by the bounded source statement provenance mapping.
+
+Source ownership checker independently records each safely verified
+straight-line moved-field restoration in a Function-level vector of
+CheckedSourceReinitializeOperation: source statement index, canonical
+place and exact source offset. This is separate from per-Statement admission
+metadata and independent of LLVM StoreInst receipts. It is populated
+only during successful semantic ownership checking, after RHS checking.
+Revalidation clears both statement markers and vector evidence.
+
+Validated AST sealing gives each operation the exact compiler-minted
+source WriteId and validates unique indices, place, offset, and checked
+statement status. Before returning IR, production verification walks
+this compiler-created operation inventory (not a synthetic host graph)
+and requires a one-to-one match to emitted actual LLVM StoreInst
+provenance. Every marked statement must have exactly one semantic
+operation and vice versa. The trusted tree-shaking transformer reissues
+operation WriteIds when it reissues the compilation-unit/source IDs.
+
+This is still a straight-line reinit subset, not a complete typed-MIR
+control-flow graph; no loan-use/SSA, exception, suspension, optimization,
+actor cancellation or whole-program ownership completeness is claimed.
+All broad proof flags remain false.
+
+Host source field-write tests expand from 154 to 170 authored cases
+(12 negative mutations plus 4 controls), including source-operation
+deletion/duplication, wrong statement ordinal, wrong field/offset,
+forged/zero WriteId and unclaimed/ordinary write claims. Existing 16
+focused CTests, 85 source identity checks, 50 native compiler guests,
+tree shake guest and two-reinit-guests-plus-rejection gate remain mandatory.
+No successful executed test receipts exist while runner admission
+reports zero steps; this work must stay draft until actual compile/tests.
+
+## Complete restricted straight-line ownership MIR trace (scope v1)
+
+New `types/StraightLineSourceMir.hpp` replays the admitted scalar
+class-field/lexical-local subset in original source order as a compiler
+produced `ownership::Graph`. It independently enumerates class-field
+initialization, local expression reads and `rt take` field moves, direct
+field writes (distinguishing `WriteOwned` from checker-issued
+`Reinitialize.write_id`), scalar local writes and eager return reads.
+An unmodeled call, conditional/lazy result, branch, loop, borrow,
+exception, cleanup, array handle, actor operation or suspended task
+returns `nullopt`: proof not complete. It does not silently drop unknown
+source effects or invent predecessor states. The `ownership::verify`
+fixed-point checker enforces definite move-to-owned transitions,
+read-after-move rejection and prohibition of writing through live loans.
+
+Production `NativeIrSourceCheckedReinitialize` now invokes this builder
+for each source Function and reconciles every restricted-slice checked
+`Reinitialize.write_id` with the independent semantic inventory and
+LLVM source-to-StoreInst ledger. The result carries a *separately named*
+restricted-source-completeness counter, not full typed-MIR or SSA proof.
+Broad LoanId, optimizer, guest and cross-backend flags remain false.
+
+Added 32 authored host-only regression cases: 12 valid modeled controls,
+12 negative mutations/ownership violations and 8 unsupported-scope
+fail-closed controls. The exact-name focused matrix now requires
+17 distinct CTests and JUnit receipts; 50 real `.atto`/Clang compiler
+fixtures, the dedicated reinitialization native guests, and tree-shake
+guest remain unchanged. A successful CTest source-slice model is not
+evidence of optimized guest ownership correctness. Until source-org
+runner admission executes actual steps, all new cases are NOT_EXECUTED.
+
+## 2026-11-07 audit: source-shape and mutability fence
+
+The first restricted linear-MIR implementation sealed Statement indices and
+structural paths but did NOT seal the ownership-relevant `Function.locals`,
+`Function.result`, or `ClassDecl.fields` and their scalar initializer
+expressions. A post-validation rewrite of those inputs could reuse a valid
+SourceUnitId and receive an unwarranted restricted-source completeness
+result. New `SourceMirEffectShape.hpp` creates a bounded in-process
+fingerprint across the relevant source/function/class expression tree,
+scalar types, mutability, class layout and source-effect shape. A candidate
+function is fingerprinted during validated-source identity sealing and
+checked again before codegen. Ordinary compiler tree shaking validates the
+prior shape and reissues fingerprints and IDs on its approved transformation.
+An unsupported source cannot become an authenticated candidate merely by
+being mutated after sealing. FNV is explicitly NOT a cryptographic capability
+or protection against arbitrary native memory corruption.
+
+The MIR builder now requires that scoped evidence was actually fingerprinted,
+refuses String scalar/field/return handles and final class fields, and
+requires mutable class owners for direct field writes and explicitly
+assignable scalar locals for direct scalar writes. Normal immutable reads
+can still be modeled when all other restrictions hold.
+
+The host fixture is expanded from 32 to 58 authored assertions: 16 new
+post-seal source-shape mutation denials, six unsupported type/mutability
+controls, and four valid/reseal/nonpromoting controls. Existing unsupported
+cases are now constructed before sealing: a post-seal alteration is a stale
+source identity error, not a silent unsupported-case result. The focused
+exact-name CTest/JUnit suite still requires 17 distinct tests; 50
+compiler-backed AttoLang/Clang fixtures and dedicated reinit/tree-shake
+guest gates remain separate and required.
+
+This is a *restricted normal-flow source operation* check, not a proof
+of LoanId use-def closure, exception/overflow exit paths, optimized binary
+behavior, or actor lifetime. All broad proof flags remain false. The
+new assertions have been AUTHORED but not executed while Actions reports
+steps=null. Do not merge on source/host declaration-only evidence.
+
+### Additional fail-closed effect qualification
+
+The bounded source-MIR whitelist now additionally excludes generic functions,
+pending actor ready/future tokens, sum-value returns, declared effect
+contracts, explicit/parameterized class constructors, local class-move
+origins, sum types and record-array fields. These are not silently
+treated as ordinary scalar effects. The source effect fingerprint includes
+generic parameter identities, ready-future tokens, return-sum/effect
+metadata and native-internal source attributes, so post-validation
+changes cannot convert previously unsupported functions into admitted
+restricted-source traces without invalidating the source seal.
+
+Host suite increased 58 to 74 authored assertions (4 post-seal metadata
+mutation rejections plus 12 unsupported-source controls). CTest count
+remains 17 with unchanged exact-name JUnit gate; 50 compiler-backed
+fixtures and separate real native guests are still required. All
+additional checks remain NOT_EXECUTED pending runner admission.

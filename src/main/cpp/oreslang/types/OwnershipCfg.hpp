@@ -49,7 +49,7 @@ using State = std::map<std::string, PlaceState>;
 
 struct Operation {
     enum class Kind {
-        Initialize, Reinitialize, Read, Move, Drop, DropIfOwned,
+        Initialize, Reinitialize, WriteOwned, Read, Move, Drop, DropIfOwned,
         ReadObject, MoveObject, BorrowShared, BorrowExclusive,
         UseSharedLoan, UseExclusiveLoan, ReleaseShared, ReleaseExclusive,
         Suspend
@@ -141,9 +141,52 @@ inline bool is_loan_token_operation(Operation::Kind kind) {
     }
 }
 
+// apply() consumes normalized state; verify() normalizes legacy entry loans
+// first. Do not let direct callers erase inconsistent loan metadata.
+inline void validate_normalized_place_state(const std::string& name,
+        const PlaceState& value) {
+    if (!value.possible || (value.possible &
+            static_cast<ValueMask>(~(kOwned | kMoved | kUninitialized | kDropped))))
+        violation(name, "invalid CFG ownership mask");
+    if (value.shared_loans > 65535 ||
+            value.shared_loans != value.shared_loan_ids.size() ||
+            value.exclusive_loan != value.exclusive_loan_id.has_value() ||
+            (value.shared_loans && value.exclusive_loan))
+        violation(name, "inconsistent normalized CFG loan state");
+    if ((value.shared_loans || value.exclusive_loan) && value.possible != kOwned)
+        violation(name, "live loan on non-owned CFG place");
+    if (value.shared_loans > 1 && value.shared_loan_ids.count(0))
+        violation(name, "anonymous loan mixed with named loans");
+}
+
+// A normalized state is also a global loan ledger, not independent
+// per-place ledgers. A token (including the single legacy zero token)
+// must identify exactly one live loan throughout the state.
+inline std::set<std::uint64_t> validate_normalized_state(const State& state) {
+    validate_disjoint_place_layout(state);
+    std::set<std::uint64_t> live;
+    for (const auto& item : state) {
+        validate_normalized_place_state(item.first, item.second);
+        for (const auto token : item.second.shared_loan_ids)
+            if (!live.insert(token).second)
+                violation(item.first, "duplicate live CFG loan identity");
+        if (item.second.exclusive_loan_id &&
+                !live.insert(*item.second.exclusive_loan_id).second)
+            violation(item.first, "duplicate live CFG loan identity");
+    }
+    return live;
+}
+
 inline void apply(Operation op, State& state, std::uint64_t site_id = 0) {
     // Keep direct helper callers as safe as verify(Graph), not just the CFG path.
-    validate_disjoint_place_layout(state);
+    const auto live = validate_normalized_state(state);
+    if ((op.kind == Operation::Kind::BorrowShared ||
+            op.kind == Operation::Kind::BorrowExclusive) &&
+            live.count(op.loan_id.value_or(site_id)))
+        violation(op.place, "loan identity already live in CFG state");
+    if (op.kind == Operation::Kind::Reinitialize &&
+            op.write_id && live.count(*op.write_id))
+        violation(op.place, "write-site ticket aliases live loan identity");
     if (op.loan_id && !is_loan_token_operation(op.kind))
         violation(op.place, "loan identity on non-loan operation");
     if (op.write_id && op.kind != Operation::Kind::Reinitialize)
@@ -204,6 +247,14 @@ inline void apply(Operation op, State& state, std::uint64_t site_id = 0) {
                 violation(op.place, "reinitialization requires a definitely moved, unborrowed place");
             value.possible = kOwned;
             return;
+        case Operation::Kind::WriteOwned:
+            // Ordinary source assignment does not reinitialize a moved
+            // place. It requires a currently owned, unborrowed destination;
+            // unlike Read it cannot overlap a shared loan.
+            require_owned(op.place, value);
+            if (value.shared_loans || value.exclusive_loan)
+                violation(op.place, "write overlaps live loan");
+            return;
         case Operation::Kind::Read:
             require_owned(op.place, value);
             if (value.exclusive_loan) violation(op.place, "read overlaps mutable loan");
@@ -260,7 +311,7 @@ inline void apply(Operation op, State& state, std::uint64_t site_id = 0) {
             if (!value.shared_loans) violation(op.place, "unmatched shared loan release");
             if (!op.loan_id && value.shared_loan_ids.size() != 1)
                 violation(op.place, "shared loan release requires unambiguous provenance");
-            const auto to_release = op.loan_id.value_or(*value.shared_loan_ids.begin());
+            const auto to_release = op.loan_id ? *op.loan_id : *value.shared_loan_ids.begin();
             if (!value.shared_loan_ids.erase(to_release))
                 violation(op.place, "shared loan release has foreign provenance");
             --value.shared_loans;
@@ -284,8 +335,11 @@ inline void apply(Operation op, State& state, std::uint64_t site_id = 0) {
 inline bool join_into(State& target, const State& incoming) {
     if (target.size() != incoming.size())
         throw std::runtime_error("ownership violation: inconsistent CFG place sets");
-    bool changed = false;
-    for (auto& pair : target) {
+    validate_normalized_state(target);
+    validate_normalized_state(incoming);
+    // Validate the complete join before mutating any destination place.
+    // An inconsistent later predecessor must not leave a half-joined state.
+    for (const auto& pair : target) {
         const auto other = incoming.find(pair.first);
         if (other == incoming.end())
             violation(pair.first, "missing CFG predecessor place");
@@ -296,7 +350,11 @@ inline bool join_into(State& target, const State& incoming) {
                 pair.second.shared_loan_ids != other->second.shared_loan_ids ||
                 pair.second.exclusive_loan_id != other->second.exclusive_loan_id)
             violation(pair.first, "different live loan provenance at CFG join");
-        ValueMask merged = static_cast<ValueMask>(pair.second.possible | other->second.possible);
+    }
+    bool changed = false;
+    for (auto& pair : target) {
+        const auto& other = incoming.at(pair.first);
+        ValueMask merged = static_cast<ValueMask>(pair.second.possible | other.possible);
         if (merged != pair.second.possible) {
             pair.second.possible = merged;
             changed = true;

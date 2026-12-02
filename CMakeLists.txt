@@ -218,29 +218,58 @@ if(BUILD_TESTING)
         COMMAND oreslang-native-source-field-store-ledger-75-test)
     # Independent production source-AST direct FieldWrite inventory,
     # cross-checked against the emitted LLVM StoreInst provenance ledger.
-    # 60 negative and 14 positive host cases, including reverse-tag and
+    # 128 negative and 42 positive host cases, including reverse-tag and
     # source-to-native-function declaration cross-checks. No guest NLL proof.
-    add_executable(oreslang-native-source-fieldwrite-coverage-74-test
-        tests/native_source_fieldwrite_coverage_74_test.cpp)
-    target_include_directories(oreslang-native-source-fieldwrite-coverage-74-test PRIVATE
+    add_executable(oreslang-native-source-fieldwrite-coverage-170-test
+        tests/native_source_fieldwrite_coverage_170_test.cpp)
+    target_include_directories(oreslang-native-source-fieldwrite-coverage-170-test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp"
         "${LLVM_INCLUDE_DIRS}")
-    target_compile_options(oreslang-native-source-fieldwrite-coverage-74-test PRIVATE
+    target_compile_options(oreslang-native-source-fieldwrite-coverage-170-test PRIVATE
         -Wall -Wextra -Wpedantic -Werror)
-    target_link_libraries(oreslang-native-source-fieldwrite-coverage-74-test PRIVATE
+    target_link_libraries(oreslang-native-source-fieldwrite-coverage-170-test PRIVATE
         ${ORE_LLVM_LIBS})
-    add_test(NAME native_ownership_source_fieldwrite_coverage_74
-        COMMAND oreslang-native-source-fieldwrite-coverage-74-test)
+    add_test(NAME native_ownership_source_fieldwrite_coverage_170
+        COMMAND oreslang-native-source-fieldwrite-coverage-170-test)
     # Parsed/validated AttoLang source node identity seal; pure host C++.
     # No mocked LLVM stores or guest parity claim.
-    add_executable(oreslang-source-node-identity-65-test
-        tests/native_source_node_identity_65_test.cpp)
-    target_include_directories(oreslang-source-node-identity-65-test PRIVATE
+    add_executable(oreslang-source-node-identity-85-test
+        tests/native_source_node_identity_85_test.cpp)
+    target_include_directories(oreslang-source-node-identity-85-test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
-    target_compile_options(oreslang-source-node-identity-65-test PRIVATE
+    target_compile_options(oreslang-source-node-identity-85-test PRIVATE
         -Wall -Wextra -Wpedantic -Werror)
-    add_test(NAME native_ownership_source_node_identity_65
-        COMMAND oreslang-source-node-identity-65-test)
+    add_test(NAME native_ownership_source_node_identity_85
+        COMMAND oreslang-source-node-identity-85-test)
+    # Complete *only for the whitelisted straight-line class field source*
+    # sublanguage; host-only trace/CFG proof, never an LLVM guest receipt.
+    add_executable(oreslang-native-straight-line-mir-74-test
+        tests/native_straight_line_mir_74_test.cpp)
+    target_include_directories(oreslang-native-straight-line-mir-74-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-straight-line-mir-74-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_ownership_straight_line_source_mir_74
+        COMMAND oreslang-native-straight-line-mir-74-test)
+    # Negative auxiliary-effects suite, distinct from real LLVM guest gates.
+    add_executable(oreslang-native-straight-line-aux-admission-24-test
+        tests/native_straight_line_mir_aux_admission_24_test.cpp)
+    target_include_directories(oreslang-native-straight-line-aux-admission-24-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-straight-line-aux-admission-24-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+    add_test(NAME native_ownership_straight_line_aux_admission_24
+        COMMAND oreslang-native-straight-line-aux-admission-24-test)
+    # Bounded source-shape and disjoint-place metadata negative admission.
+    add_executable(oreslang-native-straight-line-metadata-20-test
+        tests/native_straight_line_mir_metadata_20_test.cpp)
+    target_include_directories(oreslang-native-straight-line-metadata-20-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-straight-line-metadata-20-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+    add_test(NAME native_ownership_straight_line_metadata_20
+        COMMAND oreslang-native-straight-line-metadata-20-test)
+
 
     # Compiler-level trait projection contract: closed-world HasFuture dispatch
     # for native ActorRef readiness and its one-shot Future<void> token.
@@ -611,6 +640,15 @@ if(BUILD_TESTING)
             --compiler "$<TARGET_FILE:oreslang-llvmc>"
             --clang "${ORE_SOURCE_I64_CLANG}")
     set_tests_properties(native_tree_shaking_direct_calls PROPERTIES TIMEOUT 120)
+    # Source-checker moved-field restoration: real AttoLang compiler emits
+    # checked LLVM StoreInst metadata, Clang links and native code executes.
+    add_test(NAME native_source_checked_reinitialize_guest
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_source_checked_reinitialize_guest.py"
+            --compiler "$<TARGET_FILE:oreslang-llvmc>"
+            --clang "${ORE_SOURCE_I64_CLANG}")
+    set_tests_properties(native_source_checked_reinitialize_guest
+        PROPERTIES TIMEOUT 180)
     # Self-test for a measurement-only compile benchmark. No performance
     # threshold is asserted in CI: runner timing is not reproducible.
     add_test(NAME native_compile_benchmark_harness_selftest

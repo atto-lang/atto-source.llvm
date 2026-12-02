@@ -309,6 +309,61 @@ int main() {
     assert(direct.at("x").shared_loans == 0 &&
            !direct.at("x").exclusive_loan);
 
+    // Direct operations consume normalized states. Legacy anonymous input
+    // is normalized only by verify(), not by arbitrary helper calls.
+    State malformed_direct = {{"x", {kOwned, 1, false}}};
+    assert(rejected([&] { apply({Kind::ReleaseShared, "x", 55}, malformed_direct); }));
+    assert(malformed_direct.at("x").shared_loans == 1);
+    assert(malformed_direct.at("x").shared_loan_ids.empty());
+    malformed_direct.at("x") = {kOwned, 2, false, {55}};
+    assert(rejected([&] { apply({Kind::ReleaseShared, "x", 55}, malformed_direct); }));
+    malformed_direct.at("x") = {kMoved, 1, false, {55}};
+    assert(rejected([&] { apply({Kind::ReleaseShared, "x", 55}, malformed_direct); }));
+    malformed_direct.at("x") = {kOwned, 0, true};
+    assert(rejected([&] { apply(op(Kind::ReleaseExclusive, "x"), malformed_direct); }));
+    malformed_direct.at("x") = {kOwned, 0, false, {55}};
+    assert(rejected([&] { apply(op(Kind::Read, "x"), malformed_direct); }));
+    malformed_direct.at("x") = {kOwned, 1, false, {55}};
+    apply({Kind::ReleaseShared, "x", 55}, malformed_direct);
+    assert(malformed_direct.at("x") == cell(kOwned));
+
+    // Direct helpers must preserve global loan identity and reject
+    // malformed states before any observable state mutation.
+    State duplicate_live = {{"a", {kOwned, 1, false, {91}}},
+                            {"b", {kOwned, 0, true, {}, 91}}};
+    const State duplicate_before = duplicate_live;
+    assert(rejected([&] { apply(op(Kind::Read, "a"), duplicate_live); }));
+    assert(duplicate_live == duplicate_before);
+    State anonymous_twice = {{"a", {kOwned, 1, false, {0}}},
+                             {"b", {kOwned, 0, true, {}, 0}}};
+    assert(rejected([&] { apply(op(Kind::Read, "a"), anonymous_twice); }));
+    State direct_global = {{"a", {kOwned, 1, false, {91}}},
+                           {"b", cell(kOwned)}, {"c", cell(kMoved)}};
+    const State global_before = direct_global;
+    assert(rejected([&] { apply({Kind::BorrowShared, "b", 91}, direct_global); }));
+    assert(rejected([&] { apply({Kind::BorrowExclusive, "b", 91}, direct_global); }));
+    assert(rejected([&] { apply(op(Kind::BorrowShared, "b"), direct_global, 91); }));
+    assert(rejected([&] { apply({Kind::Reinitialize, "c", std::nullopt, 91}, direct_global); }));
+    assert(direct_global == global_before);
+    apply({Kind::BorrowExclusive, "b", 92}, direct_global);
+    apply({Kind::ReleaseExclusive, "b", 92}, direct_global);
+    apply({Kind::Reinitialize, "c", std::nullopt, 93}, direct_global);
+    assert(direct_global.at("c").possible == kOwned);
+
+    // The earlier place would widen, but the later place disagrees on
+    // provenance. A failed join must not partially widen the destination.
+    State join_target = {{"a", cell(kOwned)}, {"z", {kOwned, 1, false, {91}}}};
+    State join_input = {{"a", cell(kMoved)}, {"z", {kOwned, 1, false, {92}}}};
+    const State join_before = join_target;
+    assert(rejected([&] { join_into(join_target, join_input); }));
+    assert(join_target == join_before);
+    join_input.at("z").shared_loan_ids = {91};
+    assert(join_into(join_target, join_input));
+    assert(join_target.at("a").possible == (kOwned | kMoved));
+    assert(!join_into(join_target, join_input));
+    assert(rejected([&] { join_into(duplicate_live, duplicate_before); }));
+    assert(duplicate_live == duplicate_before);
+
     // Drop with unknown ownership is an error unless the compiler emits
     // a runtime flag; the abstract flag-gated transfer remains explicit.
     Graph maybe_drop;
@@ -323,6 +378,32 @@ int main() {
     maybe_drop.blocks[3].operations = {op(Kind::DropIfOwned, "x")};
     const auto dropped = verify(maybe_drop);
     assert(dropped.outgoing[3]->at("x").possible == (kMoved | kDropped));
+
+    // Exhaust the entire nonempty ownership powerset. Conditional drop
+    // must preserve uninitialized/moved/dropped alternatives and must
+    // distribute over joins. No runtime flag/codegen receipt is implied.
+    for (unsigned a = 1; a < 16; ++a) {
+        State one = {{"x", cell(static_cast<ValueMask>(a))}};
+        apply(op(Kind::DropIfOwned, "x"), one);
+        ValueMask expected = 0;
+        for (auto concrete : {kUninitialized, kOwned, kMoved, kDropped})
+            if (a & concrete) expected = static_cast<ValueMask>(
+                expected | (concrete == kOwned ? kDropped : concrete));
+        assert(one.at("x").possible == expected);
+        auto twice = one;
+        apply(op(Kind::DropIfOwned, "x"), twice);
+        assert(twice == one);
+        for (unsigned b = 1; b < 16; ++b) {
+            State joined = {{"x", cell(static_cast<ValueMask>(a))}};
+            State rhs = {{"x", cell(static_cast<ValueMask>(b))}};
+            join_into(joined, rhs);
+            apply(op(Kind::DropIfOwned, "x"), joined);
+            apply(op(Kind::DropIfOwned, "x"), rhs);
+            State separate = one;
+            join_into(separate, rhs);
+            assert(joined == separate);
+        }
+    }
 
     // Malformed abstract states and contradictory loans must not be
     // accepted simply because the CFG has no reads or writes.
