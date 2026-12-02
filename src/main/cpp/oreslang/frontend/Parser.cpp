@@ -5707,6 +5707,10 @@ private:
                 token_.text == "string" || token_.text == "String" ||
                 token_.text == "mut" || token_.text == "stdio" ||
                 (token_.text == "process" && peek_next().text == ".") || array_effect_ahead()) {
+            if (at_literal_transfer_binding()) {
+                value.locals.push_back(literal_transfer_binding());
+                continue;
+            }
             if (native_box_local()) continue;
             // Typed Future<void> is admitted ONLY as a linear lexical alias
             // for one already-spawned ActorRef.get_ready() lifecycle promise.
@@ -6246,6 +6250,10 @@ private:
         auto scoped_local = [&]() {
             Statement statement; statement.kind = Statement::Kind::ScopedLocal;
             statement.offset = token_.offset;
+            if (at_literal_transfer_binding()) {
+                statement.branch_local = std::make_unique<LocalBinding>(literal_transfer_binding());
+                return statement;
+            }
             const bool default_readonly =
                 token_.text == "int" || token_.text == "bool" ||
                 token_.text == "string" || token_.text == "String";
@@ -6599,6 +6607,10 @@ private:
                     actions.push_back(scoped_local());
                     continue;
                 }
+                if (at_literal_transfer_set()) {
+                    actions.push_back(literal_transfer_set());
+                    continue;
+                }
                 auto target = primary();
                 Expression::Kind compound_kind = Expression::Kind::ShiftLeft;
                 if (target->kind == Expression::Kind::Variable && token_.text == "^^=") {
@@ -6651,6 +6663,8 @@ private:
 
             const bool delimited = accept("|");
             auto subject = expression();
+            const std::string scalar_subject_name = subject->kind == Expression::Kind::Variable
+                ? subject->name : std::string{};
             if (delimited) require("|");
             if (!native_pure_scalar_tree(*subject))
                 fail("native procedural dispatch subject must be a replay-safe scalar expression");
@@ -6698,6 +6712,38 @@ private:
             bool has_fallback = false;
             std::unordered_set<std::string> seen;
             std::string structural_field;
+            // Initial colon profile: delimited scalar switch with one explicit
+            // return per arm. Reuse ordinary checked Return and Conditional AST.
+            // Keep existing arrow suites and the match path unchanged.
+            int switch_arm_style = 0;
+            auto switch_body = [&](bool predicate) -> std::vector<Statement> {
+                const bool colon = accept(":");
+                const int style = colon ? 2 : 1;
+                if (switch_arm_style && switch_arm_style != style)
+                    fail("native scalar switch cannot mix colon and arrow suites");
+                switch_arm_style = style;
+                if (!colon) {
+                    if (predicate) fail("native scalar predicate case requires a colon suite");
+                    require("->"); require("{");
+                    auto body = branch_arm(false, false); require("}");
+                    return body;
+                }
+                if (!delimited) fail("native colon switch requires a delimited scalar subject");
+                Statement statement;
+                statement.offset = token_.offset;
+                if (!accept_return_marker())
+                    fail("native colon switch currently requires one explicit return per case");
+                if (!value.return_class.empty())
+                    fail("structured class return requires ownership-aware exit lowering");
+                statement.kind = Statement::Kind::Return;
+                if (!value.returns_void) statement.expression = expression();
+                require(";");
+                if (token_.text != "case" && token_.text != "default" && token_.text != "end")
+                    fail("native colon switch currently requires one explicit return per case");
+                std::vector<Statement> body;
+                body.push_back(std::move(statement));
+                return body;
+            };
 
             while (token_.text != "end") {
                 if (arms.size() + (has_fallback ? 1u : 0u) >= 32)
@@ -6764,11 +6810,31 @@ private:
                     if (has_fallback)
                         fail("native do switch case cannot appear after default");
                     std::unique_ptr<Expression> condition;
+                    bool predicate = false;
                     do {
                         auto constant = expression();
                         const std::string key = native_dispatch_constant_key(*constant);
-                        if (key.empty())
-                            fail("native do switch case must be a scalar compile-time constant");
+                        if (key.empty()) {
+                            using K = Expression::Kind;
+                            const auto kind = constant->kind;
+                            const bool relational = kind == K::Less || kind == K::LessEqual
+                                || kind == K::Greater || kind == K::GreaterEqual;
+                            // Only a single direct named subject compared with a
+                            // signed integer literal. Replace the source read by
+                            // the existing once-initialized snapshot; never infer
+                            // predicate mode from an arbitrary boolean expression.
+                            if (!delimited || condition || scalar_subject_name.empty()
+                                || !relational || !constant->left || !constant->right
+                                || constant->left->kind != K::Variable
+                                || constant->left->name != scalar_subject_name
+                                || native_dispatch_constant_key(*constant->right).rfind("int:", 0) != 0
+                                || token_.text != ":")
+                                fail("native do switch case must be a scalar compile-time constant or direct colon subject comparison");
+                            constant->left = clone_native_expression(*subject);
+                            condition = std::move(constant);
+                            predicate = true;
+                            break;
+                        }
                         if (!seen.insert(key).second)
                             fail("duplicate native do switch case");
                         condition = native_dispatch_or(
@@ -6776,18 +6842,16 @@ private:
                             native_dispatch_equal(*subject, *constant),
                             constant->offset);
                     } while (accept(","));
-                    require("->"); require("{");
                     Arm arm;
                     arm.condition = std::move(condition);
-                    arm.body = branch_arm(false, false); require("}");
+                    arm.body = switch_body(predicate);
                     arms.push_back(std::move(arm));
                     continue;
                 }
                 if (accept("default")) {
                     if (has_fallback)
                         fail("native do switch can contain only one default arm");
-                    require("->"); require("{");
-                    fallback = branch_arm(false, false); require("}");
+                    fallback = switch_body(false);
                     has_fallback = true;
                     continue;
                 }
@@ -7538,6 +7602,10 @@ private:
                 value.actor_stops.push_back(reference);
                 value.actor_actions.push_back({ActorAction::Kind::Stop,
                                                value.actor_stops.size() - 1});
+                continue;
+            }
+            if (at_literal_transfer_set()) {
+                value.statements.push_back(literal_transfer_set());
                 continue;
             }
             auto action = primary();
@@ -9569,6 +9637,70 @@ private:
         if (token_.text != "private") return false;
         Lexer lookahead = lexer_;
         return lookahead.next().text == "abstract";
+    }
+
+    // Contiguous arrow recognition is limited to declaration/statement
+    // boundaries. Comparisons and callable punctuation keep their grammar.
+    static bool binding_arrow_pair(const Token& first, const Token& second) {
+        return first.text == "<" && second.text == "-" && first.offset + 1 == second.offset;
+    }
+    bool at_literal_transfer_binding() const {
+        if (token_.text != "let") return false;
+        Lexer probe = lexer_;
+        auto name = probe.next();
+        if (name.text == "int" || name.text == "bool") name = probe.next();
+        if (name.kind != Kind::Identifier) return false;
+        const auto first = probe.next();
+        const auto second = probe.next();
+        return binding_arrow_pair(first, second);
+    }
+    bool at_literal_transfer_set() const {
+        if (token_.text != "set") return false;
+        Lexer probe = lexer_;
+        if (probe.next().kind != Kind::Identifier) return false;
+        const auto first = probe.next();
+        const auto second = probe.next();
+        return binding_arrow_pair(first, second);
+    }
+    void require_binding_arrow() {
+        if (!binding_arrow_pair(token_, peek_next()))
+            fail("E_OWNERSHIP: expected contiguous binding transfer arrow");
+        require("<"); require("-");
+    }
+    std::unique_ptr<Expression> literal_transfer_rhs() {
+        auto rhs = expression();
+        if (!rhs || (rhs->kind != Expression::Kind::Integer &&
+                     rhs->kind != Expression::Kind::Boolean))
+            fail("E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal");
+        return rhs;
+    }
+    LocalBinding literal_transfer_binding() {
+        LocalBinding binding;
+        binding.offset = token_.offset;
+        require("let");
+        binding.assignable = true;
+        binding.owner_mutable = true;
+        if (accept("int")) binding.scalar_type = ScalarType::I64;
+        else if (accept("bool")) binding.scalar_type = ScalarType::Bool;
+        else binding.inferred_scalar = true;
+        binding.name = identifier();
+        require_binding_arrow();
+        binding.initializer = literal_transfer_rhs();
+        require(";");
+        // All ordinary local declaration checks remain authoritative.
+        class_literal_locals_.erase(binding.name);
+        return binding;
+    }
+    Statement literal_transfer_set() {
+        Statement statement;
+        statement.offset = token_.offset;
+        statement.kind = Statement::Kind::ScalarWrite;
+        require("set");
+        statement.receiver = identifier();
+        require_binding_arrow();
+        statement.expression = literal_transfer_rhs();
+        require(";");
+        return statement;
     }
 
     bool accept(std::string_view text) {
