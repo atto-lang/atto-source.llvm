@@ -9,6 +9,7 @@ on:
       - 'tests/formal/sampling-power-of-two-i64.smt2'
       - 'tests/formal/remainder-step-i64.smt2'
       - 'tests/formal/remainder-induction.smt2'
+      - 'tests/formal/remainder-uniqueness.smt2'
       - 'tests/guarded_remainder_admission.sh'
       - '.github/workflows/perf-policy-native-guest.yml'
       - 'scripts/compile-aot.sh'
@@ -66,6 +67,11 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/remainder-induction.expected"
           timeout 30s z3 -smt2 "$proof" | tee "$RUNNER_TEMP/remainder-induction.actual"
           diff -u "$RUNNER_TEMP/remainder-induction.expected" "$RUNNER_TEMP/remainder-induction.actual"
+          proof=tests/formal/remainder-uniqueness.smt2
+          test "$(git hash-object "$proof")" = '50cf03dc94315affb3e33a9e1261e6041d0036c9'
+          printf '%s\n' unsat unsat unsat sat sat > "$RUNNER_TEMP/remainder-uniqueness.expected"
+          timeout 30s z3 -smt2 "$proof" | tee "$RUNNER_TEMP/remainder-uniqueness.actual"
+          diff -u "$RUNNER_TEMP/remainder-uniqueness.expected" "$RUNNER_TEMP/remainder-uniqueness.actual"
       - name: Guarded remainder strict admission controls
         run: bash tests/guarded_remainder_admission.sh "$RUNNER_TEMP/perf-build/oreslang-llvmc"
       - name: Execute 53 scalar policy cases at both native optimization levels
