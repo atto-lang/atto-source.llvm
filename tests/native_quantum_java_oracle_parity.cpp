@@ -22,7 +22,7 @@ struct Clock {
     using period = std::nano;
     using duration = std::chrono::nanoseconds;
     using time_point = std::chrono::time_point<Clock>;
-    static constexpr bool is_steady = true;
+    [[maybe_unused]] static constexpr bool is_steady = true;
     static inline I value{};
     static inline U reads{};
     static time_point now() noexcept {
