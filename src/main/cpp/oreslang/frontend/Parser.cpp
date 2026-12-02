@@ -315,6 +315,11 @@ public:
             // Existing nb-select recognition is intentionally unchanged
             // until native select lowering supports that grammar.
             const auto first = source_.substr(start, at_ - start);
+            if (first == "return" && at_ < source_.size() && source_[at_] == '?') {
+                ++at_;
+                if (at_ < source_.size() && source_[at_] == '=') ++at_;
+                return {Kind::Symbol, source_.substr(start, at_ - start), start};
+            }
             // Transfer aliases require the same complete-bang ASCII separator
             // as the Rust frontend. Comparisons and bare identifiers are inert.
             if ((first == "take" || first == "move") &&
@@ -488,6 +493,10 @@ public:
         if (source_.substr(at_, 3) == "^^=") {
             at_ += 3;
             return {Kind::Symbol, source_.substr(start, 3), start};
+        }
+        if (source_.substr(at_, 3) == "^?=" || source_.substr(at_, 2) == "^?") {
+            at_ += source_.substr(at_, 3) == "^?=" ? 3 : 2;
+            return {Kind::Symbol, source_.substr(start, at_ - start), start};
         }
         // Contiguous comparison/logical operators are single tokens, matching
         // the Java/Graal precedence grammar.
@@ -6241,6 +6250,50 @@ private:
         bool terminal_try_finally = false;
         std::size_t branch_count = 0;
         while ((token_.text != "return" && token_.text != "^")) {
+            if (token_.text == "^?" || token_.text == "return?" ||
+                    token_.text == "^?=" || token_.text == "return?=") {
+                // Closed i64 lexical callable slice only. Never reinterpret
+                // tagged/owned/effectful or local-result control as scalar return.
+                if (!owner.empty() || value.returns_void || !value.return_class.empty() ||
+                        !value.return_sum.empty() || !value.pending_return_type_alias.empty() ||
+                        !value.generic_parameters.empty() || value.return_type != ScalarType::I64 ||
+                        value.has_declared_effects || terminal_try_finally ||
+                        return_guards_started || value.scalar_while)
+                    fail("conditional return requires closed i64 lexical callable lowering");
+                if (++branch_count > 128) fail("native conditional return branch limit exceeded");
+                const auto offset = token_.offset;
+                const bool explicit_selector = token_.text.back() == '=';
+                advance();
+                std::vector<std::int64_t> selectors;
+                if (explicit_selector) {
+                    const bool list = accept("[");
+                    do {
+                        const auto selector = signed_integer_literal();
+                        if (selectors.size() >= 64 ||
+                                std::find(selectors.begin(), selectors.end(), selector) != selectors.end())
+                            fail("conditional return duplicate selector or selector limit");
+                        selectors.push_back(selector);
+                    } while (list && accept(","));
+                    if (list) require("]");
+                }
+                const auto operand = signed_integer_literal();
+                require(";");
+                const bool approved = explicit_selector ?
+                    std::find(selectors.begin(), selectors.end(), operand) != selectors.end() : operand != 0;
+                Statement conditional;
+                conditional.kind = Statement::Kind::Conditional;
+                conditional.offset = offset;
+                conditional.condition = make_expression(Expression::Kind::Boolean, offset);
+                conditional.condition->boolean = approved;
+                Statement terminal;
+                terminal.kind = Statement::Kind::Return;
+                terminal.offset = offset;
+                terminal.expression = make_expression(Expression::Kind::Integer, offset);
+                terminal.expression->integer = operand;
+                conditional.then_statements.push_back(std::move(terminal));
+                value.statements.push_back(std::move(conditional));
+                continue;
+            }
             if (token_.text == "while" && experimental_rt_scalar_loop_) {
                 if (value.scalar_while || value.locals.size() != 1 ||
                         !value.statements.empty() || !value.early_returns.empty() ||
