@@ -4,6 +4,7 @@
  * Native host test, not a compiled .atto guest test. */
 #define _POSIX_C_SOURCE 200809L
 #include "oreslang/runtime/NativeActorScheduler.h"
+#include "oreslang/runtime/NativeTimerWheel.h"
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -29,7 +30,13 @@ static void sleep_ms(long ms) {
     nanosleep(&ts, NULL);
 }
 
+enum { TIMER_CAP = 4096 };
+static int borrowed_mode;
 typedef struct {
+    OresTimerWheel wheel;
+    uint64_t deadlines[TIMER_CAP], payloads[TIMER_CAP];
+    int32_t next[TIMER_CAP], prev[TIMER_CAP], where[TIMER_CAP];
+    uint32_t generations[TIMER_CAP];
     OresNativeActorScheduler* s;
     OresNativeActorRef actors[ACTORS];
     /* per timer id */
@@ -109,8 +116,19 @@ static Fixture* open_fixture(size_t workers) {
         ACTORS, 16, workers, on_data, NULL, NULL, on_wake, f);
     CHECK(f->s);
     CHECK(!ores_native_actor_scheduler_arm_wake_timer(f->s, (OresNativeWakeTicket){0}, MS));
-    CHECK(ores_native_actor_scheduler_configure_timers(f->s, 4096));
-    CHECK(!ores_native_actor_scheduler_configure_timers(f->s, 4096)); /* once */
+    OresTimerWheelStorage storage = {TIMER_CAP, f->deadlines, f->payloads,
+        f->next, f->prev, f->where, f->generations};
+    OresTimerWheelStorage invalid = storage;
+    invalid.capacity = 0;
+    CHECK(!ores_native_actor_scheduler_configure_timers_with_storage(f->s, &f->wheel, &invalid));
+    CHECK(f->wheel.capacity == 0);
+    if (borrowed_mode) {
+        CHECK(ores_native_actor_scheduler_configure_timers_with_storage(f->s, &f->wheel, &storage));
+    } else {
+        CHECK(ores_native_actor_scheduler_configure_timers(f->s, TIMER_CAP));
+    }
+    CHECK(!ores_native_actor_scheduler_configure_timers(f->s, TIMER_CAP));
+    CHECK(!ores_native_actor_scheduler_configure_timers_with_storage(f->s, &f->wheel, &storage));
     for (size_t a = 0; a < ACTORS; ++a) {
         f->actors[a] = ores_native_actor_scheduler_spawn(f->s, a);
         CHECK(f->actors[a].scheduler_domain);
@@ -122,6 +140,7 @@ static void close_fixture(Fixture* f) {
     ores_native_actor_scheduler_retire(f->s);
     CHECK(ores_native_actor_scheduler_drain(f->s));
     CHECK(ores_native_actor_scheduler_try_destroy(f->s));
+    CHECK(f->wheel.capacity == 0 && f->wheel.deadline == NULL);
     free(f);
 }
 
@@ -227,6 +246,7 @@ static void test_retire_with_pending_timers(void) {
     CHECK(ores_native_actor_scheduler_pending_timers(f->s) == 0);
     CHECK(ores_native_actor_scheduler_drain(f->s));
     CHECK(ores_native_actor_scheduler_try_destroy(f->s));
+    CHECK(f->wheel.capacity == 0 && f->wheel.deadline == NULL);
     free(f);
 }
 
@@ -267,13 +287,16 @@ static void test_periodic_wake(void) {
 }
 
 int main(void) {
-    test_periodic_wake();
-    test_sleep_from_data_turn();
-    test_earlier_arm_wakes_keeper_and_cancel_race();
-    test_stop_releases_timer_loan();
-    test_busy_carrier_still_fires();
-    test_many_timers();
-    test_retire_with_pending_timers();
+    for (borrowed_mode = 0; borrowed_mode < 2; ++borrowed_mode) {
+        test_periodic_wake();
+        test_sleep_from_data_turn();
+        test_earlier_arm_wakes_keeper_and_cancel_race();
+        test_stop_releases_timer_loan();
+        test_busy_carrier_still_fires();
+        test_many_timers();
+        test_retire_with_pending_timers();
+        printf("NATIVE_SCHEDULER_TIMER_STORAGE_PASS mode=%s\n", borrowed_mode ? "borrowed" : "owned");
+    }
     puts("NATIVE_SCHEDULER_TIMERS_PASS");
     return 0;
 }
