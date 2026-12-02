@@ -568,6 +568,15 @@ llvm::Value* lower(const Expression& expr,
             return storage.at(expr.left->name);
         }
         case Expression::Kind::Negate: {
+            // A nonnegative signed-i64 literal has no evaluation effects and
+            // its mathematical negation is always representable. Keep this
+            // narrow constant case out of the runtime checked block chain.
+            // Negative literal operands (in particular INT64_MIN), variables
+            // and all other expressions still use checked runtime negation.
+            if (expr.left && expr.left->kind == Expression::Kind::Integer &&
+                    expr.left->integer >= 0) {
+                return llvm::ConstantInt::getSigned(i64, -expr.left->integer);
+            }
             auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::ssub_with_overflow,
                 llvm::ConstantInt::get(i64, 0), value, "neg",
