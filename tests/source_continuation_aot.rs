@@ -542,7 +542,36 @@ fn main() {
             output.stderr,
             b"timer_wakes=2 io_wakes=0 cooperations=1\ncaller_carrier=1 spawned_carriers=0\n"
         );
+        let no_loop = harness.compile(&work.0, TIMERS, opt);
+        let description = collect(Command::new(&no_loop).arg("--describe-scheduler")
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+        assert_eq!(description.status.code(), Some(0));
+        assert!(String::from_utf8(description.stdout).unwrap().contains("\"supported\":false"));
+        let unsupported = collect(Command::new(&no_loop).arg("--scheduler-quantum=512")
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+        assert_eq!(unsupported.status.code(), Some(64));
+        assert!(unsupported.stdout.is_empty());
         let guest = harness.compile(&work.0, COOPERATIVE_LOOP, opt);
+        let description = collect(Command::new(&guest).arg("--describe-scheduler")
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+        assert_eq!(description.status.code(), Some(0));
+        assert!(description.stderr.is_empty());
+        assert_eq!(String::from_utf8(description.stdout).unwrap(),
+            "{\"schema\":\"atto.scheduler.capabilities.v1\",\"profile\":\"llvm-scalar-continuation\",\"modes\":[0,2,3],\"threads\":{\"min\":1,\"max\":10},\"quantum\":{\"supported\":true,\"min\":128,\"max\":65536,\"default\":512},\"clock_modes\":[],\"caller_driven\":true}\n");
+        #[cfg(target_os = "linux")]
+        {
+            // /dev/full makes the required report fail without a signal.
+            // A valid guest returns 42; failed report admission returns 125.
+            let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+            let probe = collect(Command::new(&guest).arg("--describe-scheduler")
+                .stdout(Stdio::from(full)).stderr(Stdio::piped()).spawn().unwrap());
+            assert_eq!(probe.status.code(), Some(125));
+            let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+            let launch = collect(Command::new(&guest)
+                .args(["--single-threaded", "--report-scheduler"])
+                .stdout(Stdio::piped()).stderr(Stdio::from(full)).spawn().unwrap());
+            assert_eq!(launch.status.code(), Some(125));
+        }
         // Same AOT executable, only runtime settings change. There are 1099
         // committed root backedges before explicit cooperation at count 1100,
         // then 601 after it. The child has only three timer-delimited edges.
@@ -550,7 +579,7 @@ fn main() {
             let flag = format!("--scheduler-quantum={quantum}");
             let output = collect(Command::new(&guest)
                 .args(["--single-threaded", "--scheduler-threads=1", "--scheduler-mode=3",
-                    "--report-waits", flag.as_str()])
+                    "--report-waits", "--report-scheduler", flag.as_str()])
                 .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
             assert_eq!(output.status.code(), Some(42), "{quantum} {output:?}");
             assert!(output.stdout.is_empty());
@@ -558,6 +587,8 @@ fn main() {
             assert!(report.contains(&format!(
                 "timer_wakes=3 io_wakes=0 cooperations={expected}\n")), "{report}");
             assert!(report.contains("caller_carrier=1 spawned_carriers=0"), "{report}");
+            let expected_config = format!("{{\"schema\":\"atto.scheduler.effective.v1\",\"mode\":3,\"thread_limit\":1,\"quantum\":{quantum},\"quantum_active\":true,\"caller_driven\":true}}");
+            assert_eq!(report.lines().next(), Some(expected_config.as_str()));
         }
         for flags in [
             &["--scheduler-quantum=127"][..], &["--scheduler-quantum=65537"],
@@ -566,6 +597,8 @@ fn main() {
             &["--scheduler-quantum=512", "--scheduler-quantum=512"],
             &["--scheduler-threads=1", "--carriers=1"],
             &["--scheduler-threads=11"], &["--single-threaded", "--scheduler-threads=2"],
+            &["--describe-scheduler", "--scheduler-quantum=512"],
+            &["--report-scheduler", "--report-scheduler"],
         ] {
             let output = collect(Command::new(&guest).args(flags)
                 .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());

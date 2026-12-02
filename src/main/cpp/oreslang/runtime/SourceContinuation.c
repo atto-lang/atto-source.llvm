@@ -681,8 +681,30 @@ static int parse_quantum(const char* text, uint32_t* out) {
     return 1;
 }
 
+/* Versioned, deliberately narrow capability contract. A caller must bind
+ * this response to the exact trusted executable it will launch. This is not
+ * a signature, permission grant, or general native backend capability. */
+static int describe_scheduler(uint32_t services) {
+    const int reductions = (services & ORES_SOURCE_CONT_REDUCTIONS) != 0;
+    const int written = printf("{\"schema\":\"atto.scheduler.capabilities.v1\","
+           "\"profile\":\"llvm-scalar-continuation\","
+           "\"modes\":[0,2,3],\"threads\":{\"min\":1,\"max\":10},"
+           "\"quantum\":{\"supported\":%s,\"min\":%u,\"max\":%u,\"default\":%u},"
+           "\"clock_modes\":[],\"caller_driven\":true}\n",
+           reductions ? "true" : "false",
+           (unsigned)ORES_SOURCE_CONT_QUANTUM_MIN,
+           (unsigned)ORES_SOURCE_CONT_QUANTUM_MAX,
+           (unsigned)ORES_SOURCE_CONT_QUANTUM_DEFAULT);
+    return written >= 0 && fflush(stdout) == 0 ? 0 : FAILED_EXIT;
+}
+
 int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
                                      uint32_t services, OresSourceContinuationStep compiled_step) {
+    if (!compiled_step || capacity > ORES_SOURCE_CONT_MAX_CAPACITY ||
+            ores_native_actor_scheduler_is_any_current_carrier())
+        return FAILED_EXIT;
+    if (argc == 2 && strcmp(argv[1], "--describe-scheduler") == 0)
+        return describe_scheduler(services);
     size_t workers = ores_native_cpu_effective();
     if (workers > 10) workers = 10;
     OresNativeQueuePolicy policy = ORES_NATIVE_QUEUE_AUTO;
@@ -691,6 +713,7 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
     int explicit_limit = 0;
     int explicit_policy = 0;
     int explicit_quantum = 0;
+    int report_scheduler = 0;
     uint32_t reduction_quantum = ORES_SOURCE_CONT_QUANTUM_DEFAULT;
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
@@ -718,6 +741,8 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
         } else if (strncmp(arg, "--scheduler-quantum=", 20) == 0) {
             if (explicit_quantum++ || !parse_quantum(arg + 20, &reduction_quantum))
                 goto invalid_options;
+        } else if (strcmp(arg, "--report-scheduler") == 0) {
+            if (report_scheduler++) goto invalid_options;
         } else if (strcmp(argv[i], "--report-waits") == 0) {
             report = 1;
         } else {
@@ -728,9 +753,8 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
         if (explicit_limit && workers != 1) goto invalid_options;
         workers = 1;
     }
-    if (!compiled_step || capacity > ORES_SOURCE_CONT_MAX_CAPACITY ||
-            ores_native_actor_scheduler_is_any_current_carrier())
-        return FAILED_EXIT;
+    if (explicit_quantum && !(services & ORES_SOURCE_CONT_REDUCTIONS))
+        goto invalid_options;
     /* Saved guest state lives in a scope-owned allocation from bootstrap
      * through physical retirement. Wait and resume reuse these frames. */
     Scope* scope = calloc(1, sizeof(*scope));
@@ -777,8 +801,24 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
                     ores_native_actor_scheduler_configure_io(scope->scheduler, 1)) &&
                 (!(services & ORES_SOURCE_CONT_CRITICAL_GATE) ||
                     ores_native_actor_scheduler_configure_critical(scope->scheduler))) {
-            for (size_t lane = 0; lane < activation_count; ++lane)
-                scope->activations[lane].ref = ores_native_actor_scheduler_spawn(scope->scheduler, lane);
+            /* Report admitted configuration before publishing guest work.
+             * A worker ceiling is not a claim that every carrier started. */
+            int report_ok = 1;
+            if (report_scheduler) {
+                OresNativeQueuePolicy effective;
+                if (!ores_native_actor_scheduler_queue_policy(scope->scheduler, &effective)
+                        || effective != policy) abort();
+                report_ok = fprintf(stderr, "{\"schema\":\"atto.scheduler.effective.v1\","
+                    "\"mode\":%u,\"thread_limit\":%zu,\"quantum\":%u,"
+                    "\"quantum_active\":%s,\"caller_driven\":%s}\n",
+                    (unsigned)effective, workers, reduction_quantum,
+                    (services & ORES_SOURCE_CONT_REDUCTIONS) ? "true" : "false",
+                    caller_driven ? "true" : "false") >= 0 && fflush(stderr) == 0;
+            }
+            if (report_ok) {
+                for (size_t lane = 0; lane < activation_count; ++lane)
+                    scope->activations[lane].ref = ores_native_actor_scheduler_spawn(scope->scheduler, lane);
+            }
 
             if (scope->activations[0].ref.scheduler_domain &&
                     (activation_count == 1 || scope->activations[1].ref.scheduler_domain) &&
@@ -840,6 +880,7 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
 invalid_options:
     fputs("expected --single-threaded, --carriers=1..10 or --scheduler-threads=1..10, "
           "--scheduler-quantum=128..65536, "
-          "--scheduler-mode=auto|round-robin|work-stealing or --report-waits\n", stderr);
+          "--scheduler-mode=auto|round-robin|work-stealing, --report-waits, "
+          "--report-scheduler or standalone --describe-scheduler\n", stderr);
     return 64;
 }
