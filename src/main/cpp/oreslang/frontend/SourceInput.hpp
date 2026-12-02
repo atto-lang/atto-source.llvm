@@ -198,12 +198,19 @@ inline std::string read_regular_source(
 
 // Reject malformed Unicode (overlong encodings, surrogates, truncated input and
 // code points above U+10FFFF) and binary NUL before native parser admission.
+// Report byte positions without echoing untrusted source text.
+inline std::runtime_error ores_invalid_source_byte(
+    const char* category, std::size_t offset) {
+    return std::runtime_error(std::string(category) + " at byte offset " +
+                              std::to_string(offset));
+}
+
 inline void require_valid_source_utf8(std::string_view source) {
     for (std::size_t i = 0; i < source.size();) {
         const auto lead = static_cast<unsigned char>(source[i]);
-        if (lead == 0) throw std::runtime_error("native source contains NUL byte");
+        if (lead == 0) throw ores_invalid_source_byte("native source contains NUL byte", i);
         if (lead == 0x1b || lead == 0x7f)
-            throw std::runtime_error("native source contains terminal control byte");
+            throw ores_invalid_source_byte("native source contains terminal control byte", i);
         if (lead <= 0x7f) { ++i; continue; }
 
         std::size_t continuation_count = 0;
@@ -220,16 +227,16 @@ inline void require_valid_source_utf8(std::string_view source) {
             if (lead == 0xf0) min_first = 0x90;
             if (lead == 0xf4) max_first = 0x8f;
         } else {
-            throw std::runtime_error("native source is not valid UTF-8");
+            throw ores_invalid_source_byte("native source is not valid UTF-8", i);
         }
         if (source.size() - i <= continuation_count) {
-            throw std::runtime_error("native source is not valid UTF-8");
+            throw ores_invalid_source_byte("native source is not valid UTF-8", i);
         }
         for (std::size_t j = 1; j <= continuation_count; ++j) {
             const auto byte = static_cast<unsigned char>(source[i + j]);
             if (byte < (j == 1 ? min_first : 0x80) ||
                 byte > (j == 1 ? max_first : 0xbf)) {
-                throw std::runtime_error("native source is not valid UTF-8");
+                throw ores_invalid_source_byte("native source is not valid UTF-8", i + j);
             }
         }
         // Trojan Source: reject bidi marks/overrides/isolates even in comments.
@@ -244,7 +251,7 @@ inline void require_valid_source_utf8(std::string_view source) {
                (static_cast<unsigned char>(source[i + 1]) == 0x81 &&
                 static_cast<unsigned char>(source[i + 2]) >= 0xa6 &&
                 static_cast<unsigned char>(source[i + 2]) <= 0xa9))))
-            throw std::runtime_error("source contains bidirectional Unicode control");
+            throw ores_invalid_source_byte("source contains bidirectional Unicode control", i);
         i += continuation_count + 1;
     }
 }
