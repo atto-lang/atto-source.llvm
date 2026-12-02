@@ -7263,8 +7263,10 @@ private:
                         fail("native terminal try supports only guarded return branches");
                     if (return_guards_started)
                         fail("native conditional statements cannot follow return guards");
-                    if (++branch_count > 8)
-                        fail("native conditional CFG limit exceeded (8)");
+                    // Match the existing finite structured-return/guard budget.
+                    // The separate nested-arm depth and size limits remain unchanged.
+                    if (++branch_count > 128)
+                        fail("native conditional CFG limit exceeded (128)");
                     Statement conditional;
                     conditional.kind = Statement::Kind::Conditional;
                     conditional.offset = offset;
