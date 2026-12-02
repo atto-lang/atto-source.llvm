@@ -162,9 +162,10 @@ def main():
         "source-actor-spawn-missing-stop.ores": "actor reference must be stopped",
         "source-actor-typed-ref-mismatch.ores": "ActorRef<T> type mismatch",
         "source-actor-typed-ref-nonspawn.ores": "ActorRef<T> requires spawn initializer",
-        # The historical name-first spelling is rejected by the scalar parser.
-        "source-future-typed-unimplemented.ores": "expected 'int'",
-        # Exercise the semantic boundary using current type-first syntax.
+        # The integrated parser recognizes this name-first declaration and
+        # rejects unsupported Future lowering at the semantic boundary.
+        "source-future-typed-unimplemented.ores": "Future<T> requires native continuation lowering",
+        # Independently exercise the type-first and pipeline admission boundaries.
         "source-future-unsupported-bool.ores": "Future<T> requires native continuation lowering",
         "source-future-int-without-pipeline.ores":
             "native Future<int> pipeline v1 requires at least one |> stage",
