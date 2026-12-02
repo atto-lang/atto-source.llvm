@@ -12,7 +12,7 @@
  * tick differs from the current tick. Arm/cancel are O(1); advancing jumps
  * between occupied slots via per-level occupancy bitmaps.
  *
- * Records live in one slab allocated at init (capacity fixed thereafter).
+ * Records live in six fixed-capacity arrays, owned or caller-provided.
  * Handles are (generation << 32) | (index + 1); 0 is never valid. A slot's
  * generation advances when the record is freed; exhausted slots retire instead
  * of recycling a stale handle.
@@ -46,12 +46,26 @@ typedef struct OresTimerExpired {
     uint64_t deadline_ns;
 } OresTimerExpired;
 
+/* Borrowed arrays must each have at least capacity elements, be correctly
+ * aligned, mutually disjoint and disjoint from the wheel, and remain writable
+ * until destroy. One serialized owner only; no handle survives reinitialization. */
+typedef struct OresTimerWheelStorage {
+    uint32_t capacity;
+    uint64_t* deadline;
+    uint64_t* payload;
+    int32_t* next;
+    int32_t* prev;
+    int32_t* where;
+    uint32_t* generation;
+} OresTimerWheelStorage;
+
 typedef struct OresTimerWheel {
     uint64_t tick_ns;
     uint64_t current_tick;
     uint64_t now_ns;
     uint32_t capacity;
     uint32_t size;
+    bool owns_storage;
     int32_t free_head;
     int32_t event_level;
     uint64_t* deadline;
@@ -66,9 +80,13 @@ typedef struct OresTimerWheel {
 } OresTimerWheel;
 
 #ifndef ORES_TW_NO_PROTOTYPES
-/* Allocates the slab once. Returns false on bad arguments or OOM. */
+/* Allocates six arrays at initialization. Returns false on bad arguments or OOM. */
 bool ores_timer_wheel_init(OresTimerWheel* w, uint32_t capacity,
                            uint64_t tick_ns, uint64_t now_ns);
+/* No allocation or free. Invalid descriptors leave w and storage unchanged.
+ * Initialize a fresh or destroyed wheel only. Destroy never frees borrowed arrays. */
+bool ores_timer_wheel_init_with_storage(OresTimerWheel* w, OresTimerWheelStorage storage,
+                                        uint64_t tick_ns, uint64_t now_ns);
 void ores_timer_wheel_destroy(OresTimerWheel* w);
 
 /* Absolute monotonic deadline. Returns 0 when no reusable slot remains or

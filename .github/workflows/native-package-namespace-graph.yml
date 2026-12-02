@@ -22,8 +22,8 @@ permissions:
 jobs:
   verified-production-parser-ctest:
     # Builds real Parser.cpp, MethodResolver and type checker against LLVM.
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -48,20 +48,24 @@ jobs:
             test "$(git hash-object "$path")" = "$(git rev-parse "HEAD:$path")"
           done
           echo "EXACT_PARSER_HEAD=$EXPECTED_HEAD EXACT_TREE=$(git rev-parse 'HEAD^{tree}')"
-      - name: Require LLVM development ABI and OpenSSL Crypto
+      - name: Provision LLVM 18 development ABI and OpenSSL Crypto
         shell: bash
         run: |
           set -euo pipefail
-          command -v llvm-config
-          llvm-config --version
-          test -d "$(llvm-config --cmakedir)"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm-18-dev libssl-dev pkg-config cmake
+          command -v llvm-config-18
+          llvm-config-18 --version
+          test "$(llvm-config-18 --version | cut -d. -f1)" = 18
+          test -d "$(llvm-config-18 --cmakedir)"
           pkg-config --exists openssl
+          pkg-config --modversion openssl
       - name: Build real-Parser.cpp namespace host tests
         shell: bash
         run: |
           set -euo pipefail
           cmake -S . -B build/namespace-v2 -DBUILD_TESTING=ON \
-            -DLLVM_DIR="$(llvm-config --cmakedir)"
+            -DLLVM_DIR="$(llvm-config-18 --cmakedir)"
           cmake --build build/namespace-v2 --parallel 2 --target \
             oreslang-native-verified-namespace-parser-v2-test \
             oreslang-native-verified-namespace-real-parser-v2-test
@@ -69,7 +73,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ctest --test-dir build/namespace-v2 --output-on-failure \
+          ctest --test-dir build/namespace-v2 --output-on-failure --no-tests=error \
             -R 'native_verified_namespace_.*parser_v2_host_only'
   host-only-gcc-clang:
     runs-on: ubuntu-latest
