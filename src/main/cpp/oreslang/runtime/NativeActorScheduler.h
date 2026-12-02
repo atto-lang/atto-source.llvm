@@ -74,6 +74,19 @@ typedef struct {
     uint64_t abandoned_user_messages;
     uint64_t abandoned_control_messages;
 } OresNativeActorTerminalState;
+#ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1
+#include "oreslang/runtime/NativeCoverageLifecycleV1.h"
+/* Opt-in trusted host census, not guest coverage. Configure before any spawn,
+ * with a bounded lifetime (not live-slot) quota. Allocates only at bootstrap. */
+int ores_native_actor_scheduler_coverage_configure_v1(
+    OresNativeActorScheduler* s, size_t lifetime_capacity,
+    const uint8_t map[32], const uint8_t session[32]);
+int ores_native_actor_scheduler_coverage_freeze_v1(OresNativeActorScheduler* s);
+OresCoverageLifecycleStatusV1 ores_native_actor_scheduler_coverage_snapshot_v1(
+    OresNativeActorScheduler* s, OresCoverageLifecycleReportV1* out);
+OresCoverageLifecycleStatusV1 ores_native_actor_scheduler_coverage_publish_v1(
+    OresNativeActorScheduler* s, OresCoverageLifecycleReportV1* out);
+#endif
 enum { ORES_NATIVE_CONTROL_PANIC = 1, ORES_NATIVE_CONTROL_CANCELLED = 2,
        ORES_NATIVE_CONTROL_STOPPED = 3 };
 typedef struct {
