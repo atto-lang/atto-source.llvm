@@ -55,6 +55,8 @@ const REQUIRED_RUNTIME_GUESTS: &[(&str, i32, &[u8])] = &[
     ("tests/fixtures/source-task-i64-await.atto", 42, b""),
     ("tests/fixtures/class-explicit-array-constructor.atto", 42, b""),
     ("tests/fixtures/native-class-string/copy-option-v1.atto", 0, b"7:42:true:true:true:true:9"),
+    ("tests/fixtures/native-continuation-channel-futures.atto", 42, b""),
+    ("tests/fixtures/native-scalar-child-critical.atto", 42, b""),
 ];
 // These are explicitly reviewed non-executable units, not successful guests.
 // Any other missing main is a qualification failure, never an implicit skip.
@@ -69,6 +71,13 @@ const NON_ENTRY_UNITS: &[&str] = &[
     "tests/fixtures/atto_parity_syntax/import_fnc/parity.atto",
     "tests/fixtures/core_baremetal/app.atto",
     "tests/fixtures/telemetry-hybrid.atto",
+    // Reviewed scalar helper modules; each intentionally lacks main.
+    "tests/fixtures/portable-bounds-v1/bounds.atto",
+    "tests/fixtures/vrtl-compute.atto",
+    "tests/fixtures/vrtl-dsp-canonical.atto",
+    "tests/fixtures/vrtl-dsp-v2.atto",
+    "tests/fixtures/vrtl-dsp.atto",
+    "tests/fixtures/vrtl_admission.atto",
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -106,6 +115,8 @@ const RUNTIME_FILES: &[&str] = &[
     "NativeActorLogicalFramesV1.c",
     // Owned Array<int> class fields and native telemetry spans.
     "NativeIntArrayRegion.c", "NativeTelemetrySpan.c",
+    // Source continuations are actual executable guests, not skipped modules.
+    "SourceContinuation.c",
 ];
 
 struct Options {
