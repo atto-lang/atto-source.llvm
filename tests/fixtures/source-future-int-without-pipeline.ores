@@ -1,0 +1,9 @@
+async fnc source(): int {
+    return 42;
+}
+
+pub fnc main(): int {
+    let Future<int> pending = source();
+    let int result = await pending;
+    return result;
+}
