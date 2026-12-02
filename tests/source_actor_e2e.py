@@ -158,6 +158,7 @@ def main():
         "source-actor-scoped-owned-escape-reject.ores":
             "native actor owned temporary return requires pure scalar expression",
         "source-actor-static-method-reject.ores": "static method is invalid",
+        "source-actor-obsolete-method-reject.ores": "obsolete method introducer; use mtd",
         "source-actor-typed-field-reject.ores": "native final actor fields require typed field initialization and ownership lowering",
         "source-actor-spawn-missing-stop.ores": "actor reference must be stopped",
         "source-actor-typed-ref-mismatch.ores": "ActorRef<T> type mismatch",
