@@ -2,8 +2,12 @@
 // Experimental trusted host adapter; NOT a guest ABI or hard-real-time path.
 // Owns its slab exclusively. Never expose an Offset32 or a payload pointer.
 #include "oreslang/runtime/ActorSlabHeap.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
