@@ -131,16 +131,27 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
     Ok(Closed{selector,selected,cells,ops})
 }
 
-fn build(c:Closed)->String {
+fn build(c:Closed, heap32:bool)->String {
     let n=c.cells.len();
     let mut out=String::from("@.fmt = private unnamed_addr constant [6 x i8] c\"%lld\\0A\\00\"\ndeclare i32 @printf(ptr, ...)\n\n");
+    if heap32 {
+        out.push_str("declare ptr @atto_sequence_heap32_acquire(i64)\ndeclare void @atto_sequence_heap32_release(ptr)\n");
+    }
     // Source selector has no effects or captures. Preserve a real typed call.
     // No source identifier enters emitted LLVM names.
     let _ = writeln!(out,"define internal i64 @seq_selector() {{\nentry:\n  ret i64 {}\n}}", c.selected);
     let _ = &c.selector;
     out.push_str("define hidden i32 @atto_sequence_run(i64 %selected) {\nentry:\n");
+    if heap32 {
+        let _=writeln!(out,"  %heap = call ptr @atto_sequence_heap32_acquire(i64 {})\n  %missing = icmp eq ptr %heap, null\n  br i1 %missing, label %heap_denied, label %heap_init\nheap_denied:\n  ret i32 12\nheap_init:",n*8);
+    }
     for (i,v) in c.cells.iter().enumerate() {
-        let _=writeln!(out,"  %cell{i} = alloca i64, align 8\n  store i64 {v}, ptr %cell{i}, align 8");
+        if heap32 {
+            let _=writeln!(out,"  %cell{i} = getelementptr i8, ptr %heap, i64 {}",i*8);
+        } else {
+            let _=writeln!(out,"  %cell{i} = alloca i64, align 8");
+        }
+        let _=writeln!(out,"  store i64 {v}, ptr %cell{i}, align 8");
     }
     for (k,op) in c.ops.into_iter().enumerate() {
         let (index,write)=match op { Op::Read(i)=>(i,None), Op::Write(i,v)=>(i,Some(v)) };
@@ -160,11 +171,14 @@ fn build(c:Closed)->String {
         }
         let _=writeln!(out,"next{k}:");
     }
-    let _=writeln!(out,"  ret i32 0\nindex_denied:\n  ret i32 {INDEX_PANIC}\n}}");
+    if heap32 {out.push_str("  call void @atto_sequence_heap32_release(ptr %heap)\n");}
+    out.push_str("  ret i32 0\nindex_denied:\n");
+    if heap32 {out.push_str("  call void @atto_sequence_heap32_release(ptr %heap)\n");}
+    let _=writeln!(out,"  ret i32 {INDEX_PANIC}\n}}");
     out.push_str("define i32 @main() {\nentry:\n  %selected = call i64 @seq_selector()\n  %status = call i32 @atto_sequence_run(i64 %selected)\n  ret i32 %status\n}\n");
     out
 }
-pub fn try_lower(tokens:&[Token])->R<Option<String>> {
+pub fn try_lower(tokens:&[Token],heap32:bool)->R<Option<String>> {
     let has_index=tokens.windows(2).any(|w|matches!((&w[0].tok,&w[1].tok),
         (Tok::Ident(_),Tok::LBracket)));
     let has_sequence=tokens.windows(2).any(|w|matches!((&w[0].tok,&w[1].tok),
@@ -177,5 +191,5 @@ pub fn try_lower(tokens:&[Token])->R<Option<String>> {
         (Tok::Ident(a),Tok::Ident(b),Tok::LParen,Tok::RParen,Tok::Colon|Tok::Arrow,Tok::Ident(c))
         if a=="fnc"&&b=="main"&&c=="void"));
     if !has_index||!has_sequence||!void_main { return Ok(None); }
-    Ok(Some(build(parse(&mut Cursor{tokens,at:0})?)))
+    Ok(Some(build(parse(&mut Cursor{tokens,at:0})?,heap32)))
 }

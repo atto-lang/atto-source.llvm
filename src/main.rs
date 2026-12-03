@@ -862,14 +862,18 @@ fn compile_ir_with_effect_profile(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
 ) -> Result<String, String> {
-    compile_ir_impl(source, profile, effect_profile, None)
+    compile_ir_impl(source, profile, effect_profile, None, false)
 }
 
 fn compile_ir_impl(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
     mut partitions: Option<&mut Vec<String>>,
+    sequence_heap32: bool,
 ) -> Result<String, String> {
+    if sequence_heap32 && (profile != LibraryProfile::Hosted || effect_profile.is_some() || partitions.is_some() || source.lines().next() == Some("// atto-ownership: borrow-default-v1")) {
+        return Err("E_SEQUENCE_HEAP32: incompatible source/profile".into());
+    }
     if partitions.is_some() && (profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
         return Err("E_INCREMENTAL_OBJECT: closed core profile required".into());
     }
@@ -905,10 +909,11 @@ fn compile_ir_impl(
     // freestanding/partition gates. Other source retains the normal path.
     if profile == LibraryProfile::Hosted && effect_profile.is_none() && partitions.is_none()
         && source.lines().next() != Some("// atto-ownership: borrow-default-v1") {
-        if let Some(ir) = sequence_index_guest::try_lower(&toks).map_err(|e| e.to_string())? {
+        if let Some(ir) = sequence_index_guest::try_lower(&toks, sequence_heap32).map_err(|e| e.to_string())? {
             return Ok(ir);
         }
     }
+    if sequence_heap32 { return Err("E_SEQUENCE_HEAP32: requires closed scalar sequence profile".into()); }
     let (toks, linked_http) = link_registered_http_import(toks, profile)?;
     // The explicit source profile selects a separate closed native proof.
     // Never alter the legacy checker or freestanding/effect admission.
@@ -1242,11 +1247,13 @@ fn cli() -> Result<(), String> {
         ),
     };
     let mut emit_only = false;
+    let mut sequence_heap32 = false;
     let mut profile = LibraryProfile::Hosted;
     let mut effect_profile = None;
     for option in options {
         match option.as_str() {
             "--emit-llvm" if !emit_only => emit_only = true,
+            "--sequence-heap32-ir-v1" if !sequence_heap32 => sequence_heap32 = true,
             "--freestanding-core" if profile == LibraryProfile::Hosted =>
                 profile = LibraryProfile::FreestandingCore,
             x if x.starts_with("--effect-check=") && effect_profile.is_none() => {
@@ -1264,7 +1271,8 @@ fn cli() -> Result<(), String> {
         return Err("E_SOURCE: input must have the .atto extension".into());
     }
     let content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
-    let ir = compile_ir_with_effect_profile(&content, profile, effect_profile)?;
+    if sequence_heap32 && !emit_only {return Err("E_SEQUENCE_HEAP32: explicit IR-only mode requires --emit-llvm and trusted host adapter".into());}
+    let ir = compile_ir_impl(&content, profile, effect_profile, None, sequence_heap32)?;
     let (staged, mut stage_file) = OutputStage::create(
         std::path::Path::new(src), std::path::Path::new(out)
     )?;
