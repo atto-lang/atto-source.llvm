@@ -133,11 +133,10 @@ fn build(c:Closed)->String {
     // No source identifier enters emitted LLVM names.
     let _ = writeln!(out,"define internal i64 @seq_selector() {{\nentry:\n  ret i64 {}\n}}", c.selected);
     let _ = &c.selector;
-    out.push_str("define i32 @main() {\nentry:\n");
+    out.push_str("define hidden i32 @atto_sequence_run(i64 %selected) {\nentry:\n");
     for (i,v) in c.cells.iter().enumerate() {
         let _=writeln!(out,"  %cell{i} = alloca i64, align 8\n  store i64 {v}, ptr %cell{i}, align 8");
     }
-    out.push_str("  %selected = call i64 @seq_selector()\n");
     for (k,op) in c.ops.into_iter().enumerate() {
         let (index,write)=match op { Op::Read(i)=>(i,None), Op::Write(i,v)=>(i,Some(v)) };
         let raw=match index {Index::Local=>"%selected".to_string(),Index::Literal(v)=>v.to_string()};
@@ -157,6 +156,7 @@ fn build(c:Closed)->String {
         let _=writeln!(out,"next{k}:");
     }
     let _=writeln!(out,"  ret i32 0\nindex_denied:\n  ret i32 {INDEX_PANIC}\n}}");
+    out.push_str("define i32 @main() {\nentry:\n  %selected = call i64 @seq_selector()\n  %status = call i32 @atto_sequence_run(i64 %selected)\n  ret i32 %status\n}\n");
     out
 }
 pub fn try_lower(tokens:&[Token])->R<Option<String>> {

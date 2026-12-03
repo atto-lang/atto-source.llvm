@@ -903,7 +903,8 @@ fn compile_ir_impl(
     }
     // The closed hosted sequence profile must never bypass strict effect or
     // freestanding/partition gates. Other source retains the normal path.
-    if profile == LibraryProfile::Hosted && effect_profile.is_none() && partitions.is_none() {
+    if profile == LibraryProfile::Hosted && effect_profile.is_none() && partitions.is_none()
+        && source.lines().next() != Some("// atto-ownership: borrow-default-v1") {
         if let Some(ir) = sequence_index_guest::try_lower(&toks).map_err(|e| e.to_string())? {
             return Ok(ir);
         }
