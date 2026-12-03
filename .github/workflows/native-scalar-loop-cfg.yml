@@ -1,0 +1,32 @@
+name: Native standalone scalar loop CFG
+on:
+  pull_request:
+    paths:
+      - 'src/main.rs'
+      - 'frontend/src/**'
+      - 'tests/native_scalar_loop_cfg.sh'
+      - '.github/workflows/native-scalar-loop-cfg.yml'
+permissions:
+  contents: read
+jobs:
+  scalar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute checked loop regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cargo test --locked --offline
+          cargo build --locked --offline --release --bin atto-llvm
+          bash tests/native_scalar_loop_cfg.sh target/release/atto-llvm
+          bash ci/test_vrtl_dsp_v2.sh target/release/atto-llvm
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
