@@ -4114,7 +4114,29 @@ if(BUILD_TESTING)
         --diagnostic "duplicate native value switch case")
     oreslang_contract_test(native_value_dispatch_type_mismatch_rejected
         dispatch-value-arm-type-mismatch.ores
-        --diagnostic "ternary arms require a common scalar type")
+        --diagnostic "impossible native cast")
+    oreslang_contract_test(native_dispatch_result_whole_default_mismatch
+        dispatch-result-whole-default-mismatch.ores
+        --diagnostic "impossible native cast")
+    oreslang_contract_test(native_dispatch_result_leading_angle_mismatch
+        dispatch-result-leading-angle-mismatch.ores
+        --diagnostic "impossible native cast")
+    oreslang_contract_test(native_dispatch_result_leading_angle_conflict
+        dispatch-result-leading-angle-conflict.ores
+        --diagnostic "native value match arm result annotation conflicts with declared match result")
+    oreslang_contract_test(native_dispatch_result_unselected_mismatch
+        dispatch-result-unselected-mismatch.ores
+        --diagnostic "impossible native cast")
+    oreslang_contract_test(native_dispatch_result_leading_angle_ir
+        dispatch-result-leading-angle-run.ores --ir "ternary.merge")
+    oreslang_contract_test(native_dispatch_result_leading_angle_inferred_ir
+        dispatch-result-leading-angle-inferred-run.ores --ir "ternary.merge")
+    if(ORE_CLANG)
+        oreslang_contract_test(native_dispatch_result_leading_angle_runtime
+            dispatch-result-leading-angle-run.ores --run 42 --clang "${ORE_CLANG}")
+        oreslang_contract_test(native_dispatch_result_leading_angle_inferred_runtime
+            dispatch-result-leading-angle-inferred-run.ores --run 42 --clang "${ORE_CLANG}")
+    endif()
     oreslang_contract_test(native_dispatch_replay_unsafe_subject_rejected
         dispatch-replay-unsafe-subject.ores
         --diagnostic "native value switch subject must be a replay-safe scalar expression")

@@ -8409,12 +8409,32 @@ private:
         return value;
     }
 
-    void consume_optional_value_match_result_type() {
-        if (!accept("<")) return;
-        if (!accept("int") && !accept("bool") &&
-                !accept("string") && !accept("String"))
-            fail("native value match result annotation supports int, bool or String");
+    ScalarType parse_dispatch_scalar_result_type() {
+        if (token_.kind != Kind::Identifier)
+            fail("native value dispatch requires a scalar result type");
+        if (accept("int")) return ScalarType::I64;
+        if (accept("bool")) return ScalarType::Bool;
+        if (accept("string") || accept("String")) return ScalarType::String;
+        fail("native value match result annotation supports int, bool or String");
+    }
+
+    std::optional<ScalarType> consume_optional_value_match_result_type() {
+        if (!accept("<")) return std::nullopt;
+        const auto type = parse_dispatch_scalar_result_type();
         require(">");
+        return type;
+    }
+
+    // Reuse the existing checked identity-only scalar typing expression.
+    // Its validator requires the exact operand type; no runtime conversion
+    // is admitted. Apply to each arm before lowering the conditional join.
+    std::unique_ptr<Expression> constrain_dispatch_result(
+            std::unique_ptr<Expression> value, std::optional<ScalarType> type) {
+        if (!type) return value;
+        auto proof = make_expression(Expression::Kind::Cast, value->offset);
+        proof->cast_target = *type;
+        proof->left = std::move(value);
+        return proof;
     }
 
     std::unique_ptr<Expression> value_switch_expression() {
@@ -8536,7 +8556,7 @@ private:
     std::unique_ptr<Expression> value_match_expression(std::unique_ptr<Expression> injected = nullptr) {
         const auto offset = token_.offset;
         require("match");
-        consume_optional_value_match_result_type();
+        const auto declared_result = consume_optional_value_match_result_type();
         const bool pipeline = static_cast<bool>(injected);
         auto subject = pipeline ? std::move(injected) : expression();
         // Conditional lowering clones its subject. Until a dedicated match
@@ -8552,10 +8572,14 @@ private:
         const bool braced = accept("{");
         const std::string_view close = braced ? "}" : "end";
         auto arm_value = [&]() {
+            const auto leading = consume_optional_value_match_result_type();
+            if (leading && declared_result && *leading != *declared_result)
+                fail("native value match arm result annotation conflicts with declared match result");
             auto result = token_.text == "{"
                 ? dispatch_value_arm("native value match") : expression();
             if (!accept(",")) accept(";");
-            return result;
+            return constrain_dispatch_result(std::move(result),
+                leading ? leading : declared_result);
         };
 
         struct Arm {
