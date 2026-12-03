@@ -31,7 +31,7 @@ const invocations=[...guest.matchAll(new RegExp('^\\s*%[A-Za-z0-9$._-]+ = call i
 assert.equal(invocations.length,calls);
 for(const invocation of invocations){const operands=invocation[1]?invocation[1].split(', '):[];assert.equal(operands.length,arity+captures);}
 for(let i=0;i<captures;i++){
-  const slot='%"?\\$atto_snapshot\\$'+i+'\\.stack\\.owned"?';
+  const slot='%"?\\$atto_snapshot_'+i+'\\.stack\\.owned"?';
   const stores=[...guest.matchAll(new RegExp('^\\s*store i64 [^,]+, (?:ptr|i64\\*) '+slot+'(?:, align [0-9]+)?$','gm'))];
   assert.equal(stores.length,1); assert.ok(stores[0].index<invocations[0].index);
   for(const invocation of invocations){

@@ -5106,7 +5106,8 @@ private:
                 for (std::size_t i = 0; i < stored.captures.size(); ++i) {
                     LocalBinding snapshot;
                     snapshot.offset = definition_offset;
-                    snapshot.name = "$atto_snapshot$" + std::to_string(i);
+                    // CFG private roots allow one leading $, followed by a portable identifier.
+                    snapshot.name = "$atto_snapshot_" + std::to_string(i);
                     snapshot.scalar_type = ScalarType::I64;
                     snapshot.initializer = make_expression(Expression::Kind::Variable, definition_offset);
                     snapshot.initializer->name = stored.captures[i];
