@@ -109,6 +109,15 @@ negative grouped_spaced_fat 'pub fnc main(): int { return (|| (= > int) -> 42)()
 negative grouped_wrong_type 'pub fnc main(): int { return (|| (: bool) -> 42)(); }'
 negative grouped_duplicate 'pub fnc main(): int { return (|| (: int) => int -> 42)(); }'
 negative grouped_missing_result 'pub fnc main(): int { return (|| (: int) -> { return; })(); }'
-test "$ok" -eq 60
-test "$reject" -eq 15
+positive postfix_expr '(|| -> 20 - 3 as <int>)()' 17
+positive postfix_block '(|| -> { return 3 + 2 * 13; } as <int>)()' 29
+positive postfix_arrow '(-> (3 + 2) * 13 as <int>)()' 65
+negative postfix_type 'pub fnc main(): int { return (|| -> 42 as <bool>)(); }'
+negative postfix_duplicate 'pub fnc main(): int { return (|| (: int) -> 42 as <int>)(); }'
+negative postfix_legacy_duplicate 'pub fnc main(): int { return (|| -> int { return 42; } as <int>)(); }'
+negative postfix_twice 'pub fnc main(): int { return (|| -> 42 as <int> as <int>)(); }'
+negative postfix_nested 'pub fnc main(): int { return (|| -> (42 as <int>))(); }'
+negative postfix_missing_close 'pub fnc main(): int { return (|| -> 42 as <int)(); }'
+test "$ok" -eq 66
+test "$reject" -eq 21
 echo "NATIVE_CLOSED_NULLARY_CALLABLE guest_runs=$ok rejections=$reject"
