@@ -17,6 +17,8 @@ struct Hooks final : SupervisorControlTurn::Hooks {
     bool restart_ok = true;
     bool fail_once = false;
     bool stop_throws = false;
+    bool restart_throws = false;
+    bool escalate_throws = false;
     int stop_calls = 0;
     SupervisorControlTurn::StopReceipt stop_receipt =
             SupervisorControlTurn::StopReceipt::Acknowledged;
@@ -53,9 +55,12 @@ struct Hooks final : SupervisorControlTurn::Hooks {
     }
     void on_escalate(const SupervisorFailureLane::Failure&) override {
         order.push_back("escalate");
+        if (escalate_throws) throw std::runtime_error("ambiguous escalation");
     }
     bool on_restart(const SupervisorFailureLane::Failure&) override {
-        order.push_back("restart"); return restart_ok;
+        order.push_back("restart");
+        if (restart_throws) throw std::runtime_error("ambiguous restart");
+        return restart_ok;
     }
     SupervisorControlTurn::StopReceipt on_stop(
             const SupervisorFailureLane::Failure&) override {
@@ -347,7 +352,82 @@ int main() {
     concurrentStop.confirm_stopped(heldChild);
     CHECK(!concurrentStop.stop_quarantined());
 
-    return 0;
+    // All lifecycle effects, not just STOP, must retain exact escrow when
+    // a callback throws after a potentially committed side effect.
+    using Effect = SupervisorControlTurn::Effect;
+    const auto reject = [](auto fn) {
+        bool rejected = false;
+        try { fn(); } catch (const std::logic_error&) { rejected = true; }
+        CHECK(rejected);
+    };
+    SupervisorControlTurn ambiguousRestart(2, 2);
+    Hooks restartHooks;
+    restartHooks.next = SupervisorControlTurn::Decision::Restart;
+    restartHooks.restart_throws = true;
+    Key restartChild{"restart-uncertain", 1};
+    Key nextChild{"next-child", 1};
+    ambiguousRestart.reserve_child(restartChild);
+    ambiguousRestart.reserve_child(nextChild);
+    CHECK(ambiguousRestart.publish_child(restartChild, Kind::Panic, "panic"));
+    bool restartThrew = false;
+    try { (void)ambiguousRestart.admit_turn(restartHooks, true); }
+    catch (const std::runtime_error&) { restartThrew = true; }
+    CHECK(restartThrew && ambiguousRestart.effect_quarantined());
+    CHECK(!ambiguousRestart.stop_quarantined());
+    CHECK(ambiguousRestart.restarts_used() == 1);
+    CHECK(ambiguousRestart.pending_count() == 0);
+    CHECK(ambiguousRestart.publish_child(nextChild, Kind::Panic, "panic"));
+    const auto restartReceipt = ambiguousRestart.pending_effect();
+    CHECK(restartReceipt && restartReceipt->kind == Effect::Restart);
+    const auto beforeRetry = restartHooks.order.size();
+    reject([&]{ (void)ambiguousRestart.admit_turn(restartHooks, true); });
+    CHECK(restartHooks.order.size() == beforeRetry);
+    reject([&]{ ambiguousRestart.confirm_stopped(restartChild); });
+    auto wrongKind = *restartReceipt;
+    wrongKind.kind = Effect::Escalate;
+    reject([&]{ ambiguousRestart.confirm_effect(wrongKind); });
+    ambiguousRestart.confirm_effect(*restartReceipt);
+    CHECK(ambiguousRestart.reserved_count() == 1);
+    CHECK(!ambiguousRestart.effect_quarantined());
+    reject([&]{ ambiguousRestart.confirm_effect(*restartReceipt); });
+
+    // False restart is definite nonapplication; a subsequent escalation
+    // failure must retain escalation (not restart) and never rerun either.
+    restartHooks.restart_throws = false;
+    restartHooks.restart_ok = false;
+    restartHooks.escalate_throws = true;
+    bool escalationThrew = false;
+    try { (void)ambiguousRestart.admit_turn(restartHooks, false); }
+    catch (const std::runtime_error&) { escalationThrew = true; }
+    CHECK(escalationThrew && ambiguousRestart.effect_quarantined());
+    const auto escalationReceipt = ambiguousRestart.pending_effect();
+    CHECK(escalationReceipt && escalationReceipt->kind == Effect::Escalate);
+    CHECK(ambiguousRestart.restarts_used() == 2);
+    CHECK(ambiguousRestart.reserved_count() == 1);
+    reject([&]{ ambiguousRestart.confirm_effect(*restartReceipt); });
+    const auto beforeEscalation = restartHooks.order.size();
+    reject([&]{ (void)ambiguousRestart.admit_turn(restartHooks, false); });
+    CHECK(restartHooks.order.size() == beforeEscalation);
+
+    // Same numeric attempt in a different lane is not authority.
+    SupervisorControlTurn otherEffect(1);
+    Hooks otherHooks;
+    otherHooks.next = SupervisorControlTurn::Decision::Escalate;
+    otherHooks.escalate_throws = true;
+    otherEffect.reserve_child(nextChild);
+    CHECK(otherEffect.publish_child(nextChild, Kind::Panic, "panic"));
+    escalationThrew = false;
+    try { (void)otherEffect.admit_turn(otherHooks, false); }
+    catch (const std::runtime_error&) { escalationThrew = true; }
+    CHECK(escalationThrew);
+    const auto otherReceipt = otherEffect.pending_effect();
+    CHECK(otherReceipt && otherReceipt->kind == Effect::Escalate);
+    reject([&]{ ambiguousRestart.confirm_effect(*otherReceipt); });
+    reject([&]{ otherEffect.confirm_effect(*escalationReceipt); });
+    ambiguousRestart.confirm_effect(*escalationReceipt);
+    otherEffect.confirm_effect(*otherReceipt);
+    CHECK(ambiguousRestart.reserved_count() == 0 && otherEffect.reserved_count() == 0);
+
     // Independent host telemetry threads must be able to sample restart
     // counts while the supervisor's single CONTROL writer mutates them.
     // Without atomic counters this is a C++ data race, even though CONTROL
@@ -392,6 +472,5 @@ int main() {
     CHECK(concurrentMetrics.restarts_used() <= 3000);
     CHECK(concurrentMetrics.restarts_in_window() <= 64);
     CHECK(concurrentMetrics.reserved_count() == 0);
-
-
+    return 0;
 }

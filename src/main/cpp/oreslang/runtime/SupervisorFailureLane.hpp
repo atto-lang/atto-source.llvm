@@ -72,6 +72,9 @@ public:
             : lane_(std::move(lane)), attempt_(attempt), failure_(std::move(failure)) {}
     public:
         const Failure& notice() const noexcept { return failure_; }
+        bool same_attempt(const Delivery& other) const noexcept {
+            return lane_ && lane_ == other.lane_ && attempt_ == other.attempt_;
+        }
     };
 
     struct Handler {
