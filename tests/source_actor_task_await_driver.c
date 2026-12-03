@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "oreslang/runtime/SourceActorBootstrap.h"
+#include "oreslang/runtime/NativeOresVM.h"
 
 #include <assert.h>
 #include <sched.h>
@@ -38,6 +39,26 @@ OresSourceActorId test_capture_compiled_task_plan(OresSourceActorInit init,
 }
 
 static atomic_int parked_bodies, parked_resumes;
+static atomic_int hold_ready_check, ready_check_entered, release_ready_check, losing_resumes;
+
+int test_real_actor_is_current_ready_wake(
+    OresNativeVM*, enum OresNativeVMDomain, OresNativeWakeTicket);
+
+static void poll(void);
+
+int ores_native_vm_actor_is_current_ready_wake(
+        OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket) {
+    if (atomic_exchange(&hold_ready_check, 0)) {
+        atomic_store(&ready_check_entered, 1);
+        while (!atomic_load(&release_ready_check)) poll();
+    }
+    return test_real_actor_is_current_ready_wake(vm, domain, ticket);
+}
+
+static int64_t losing_resume(int64_t result) {
+    atomic_fetch_add(&losing_resumes, 1);
+    return timed_plan.resume(result);
+}
 
 static int parked_body(int64_t* result) {
     atomic_fetch_add(&parked_bodies, 1);
@@ -110,6 +131,21 @@ int main(void) {
     assert(!atomic_load(&parked_bodies) && !atomic_load(&parked_resumes));
     oreslang_source_actor_stop_id(timed);
     puts("compiled actor timer, cooperation and STOP verified");
+
+    /* The parent WAKE has an active physical turn. Force STOP to win at
+     * the READY authority check, then let cleanup claim the parked frame. */
+    atomic_store(&hold_ready_check, 1);
+    OresSourceActorId losing = oreslang_source_actor_spawn_planned_task_id(
+        timed_plan.init, timed_plan.body, losing_resume, 1, timed_plan.steps, timed_plan.count);
+    assert(oreslang_source_actor_try_send_id(losing, 1));
+    while (!atomic_load(&ready_check_entered)) poll();
+    assert(oreslang_source_actor_test_timer_arms(losing) == 2);
+    assert(oreslang_source_actor_try_request_stop_id(losing));
+    atomic_store(&release_ready_check, 1);
+    oreslang_source_actor_join_done_id(losing);
+    poll();
+    assert(!atomic_load(&losing_resumes));
+    puts("compiled actor revoked WAKE cleanup verified");
 
     const OresSourceActorId slow = oreslang_source_actor_spawn_task_id(
         oreslang_actor_Worker_init, delayed_body, delayed_resume, 1);

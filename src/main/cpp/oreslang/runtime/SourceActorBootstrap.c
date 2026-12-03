@@ -846,11 +846,14 @@ static void resume_child_wait(void* raw, size_t slot,
     }
     ensure(wake.slot == pending.wake.slot && wake.slot_generation == pending.wake.slot_generation);
     ensure(ores_native_vm_actor_is_current_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.wake));
+    /* STOP can revoke READY authority while this callback still owns the
+     * physical actor turn. Leave the frame parked for the cleanup turn. */
+    if (outcome == ORES_NATIVE_WAKE_READY &&
+            !ores_native_vm_actor_is_current_ready_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.wake))
+        return;
     claim_child_frame(actor, &pending);
     int64_t value = 0;
     if (outcome == ORES_NATIVE_WAKE_READY) {
-        if (!ores_native_vm_actor_is_current_ready_wake(
-                group.vm, ORES_NATIVE_VM_MAIN, pending.wake)) return;
         ensure(ores_logical_frames_v1_read(
             actor->logical_frames, pending.frame, 0, &value, sizeof(value)));
         value = actor->task_resume(value);
