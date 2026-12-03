@@ -8160,6 +8160,8 @@ private:
         Token t = token_;
         std::size_t depth = 0;
         for (std::size_t count = 0; count < 256; ++count) {
+            if (!block && depth == 0 && count != 0 &&
+                t.kind == Kind::Identifier && t.text == "as") return;
             if (t.kind == Kind::Symbol) {
                 if (t.text == "(") {
                     if (++depth > 32) break;
@@ -8199,14 +8201,23 @@ private:
         req("(");
         const bool pipes = sym("||");
         bool annotated = false;
-        if (pipes && sym(":")) {
-            word("int"); req("->"); annotated = true;
-        } else if (pipes && token_.kind == Kind::Symbol && token_.text == "=") {
-            const auto equal = token_.offset;
-            req("=");
-            if (token_.offset != equal + 1)
-                fail("NATIVE_CLOSED_LAMBDA_PROFILE: contiguous fat arrow required");
-            req(">"); word("int"); req("->"); annotated = true;
+        // After a complete nullary pipe head, only (: int) and (=> int)
+        // are grouped result clauses. The restricted profile admits int only.
+        // A selected malformed clause fails closed; it cannot become a body.
+        if (pipes && token_.kind == Kind::Symbol &&
+                (token_.text == ":" || token_.text == "=" || token_.text == "(")) {
+            const bool grouped = sym("(");
+            if (!sym(":")) {
+                const auto equal = token_.offset;
+                req("=");
+                if (token_.offset != equal + 1)
+                    fail("NATIVE_CLOSED_LAMBDA_PROFILE: contiguous fat arrow required");
+                req(">");
+            }
+            word("int");
+            if (grouped) req(")");
+            req("->");
+            annotated = true;
         } else if (!pipes || token_.kind != Kind::Symbol || token_.text != "{") {
             req("->");
         }
@@ -8234,6 +8245,7 @@ private:
         if (!annotated && token_.kind == Kind::Identifier && token_.text == "int" &&
                 peek_next().kind == Kind::Symbol && peek_next().text == "{") {
             advance();
+            annotated = true;
         }
         const bool block = sym("{");
         if (block) word("return");
@@ -8242,11 +8254,17 @@ private:
         helper.offset = offset;
         helper.native_internal = true;
         helper.return_type = ScalarType::I64;
-        helper.result = conditional();
+        // The preflight admits only literal additive/multiplicative arithmetic.
+        // Stop at the whole-body boundary, before the general cast parser.
+        helper.result = additive();
         const std::unordered_set<std::string> no_captures;
         if (!tuple_pattern_scalar(*helper.result, &no_captures))
             fail("NATIVE_CLOSED_LAMBDA_PROFILE: non-integer or captured body");
         if (block) { req(";"); req("}"); }
+        if (take(Kind::Identifier, "as")) {
+            if (annotated) fail("NATIVE_CLOSED_LAMBDA_PROFILE: duplicate result annotation");
+            req("<"); word("int"); req(">");
+        }
         req(")");
         if (!sym("(") || !sym(")"))
             fail("NATIVE_CLOSED_LAMBDA_PROFILE: immediate call with zero arguments required");
