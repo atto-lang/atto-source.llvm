@@ -110,8 +110,28 @@ negative stored '(|int x| -> x)'
 negative effect '(|int x| -> x + foo())(42)'
 negative computed_arg '(|int x| -> x)(40+2)'
 negative wrong_result '(|int x| : bool -> x)(42)'
-test "$ok" -eq 24
+# Owner-approved prefix result spellings (spec #458). Both use the
+# existing native typed helper and checked arithmetic path.
+positive prefix_angle '(<int> |int x| -> x*2)(21)' 42
+positive prefix_bullet '(int • |int x| -> x*2)(13)' 26
+positive prefix_name_first '(<int> |x: int| -> x-3)(20)' 17
+positive prefix_block '(int • |int x| -> { return x*2; })(9)' 18
+positive prefix_angle_nullary '(<int> || -> 31)()' 31
+positive prefix_bullet_nullary '(int • || -> 19)()' 19
+positive prefix_mixed '(<int> |int x,y: int| -> x-y)(20,3)' 17
+positive prefix_block_nullary '(int • || -> { return 42; })()' 42
+negative prefix_result_mismatch '(<bool> |int x| -> x)(42)'
+negative prefix_bullet_mismatch '(bool • |int x| -> x)(42)'
+negative prefix_body_mismatch '(int • |int x| -> true)(42)'
+negative prefix_duplicate '(<int> |int x| : int -> x)(42)'
+negative prefix_postfix_duplicate '(int • |int x| -> x as <int>)(42)'
+negative prefix_wrong_argument '(<int> |int x| -> x)(true)'
+negative prefix_missing_pipe '(int • (int x) -> x)(42)'
+negative prefix_missing_arrow '(<int> |int x| x)(42)'
+negative prefix_fallthrough '(int • || -> {})()'
+negative prefix_nullary_arity '(<int> || -> 42)(1)'
+test "$ok" -eq 40
 test "$traps" -eq 8
 negative nine_parameters '(|int a,int b,int c,int d,int e,int f,int g,int h,int i| -> i)(1,2,3,4,5,6,7,8,9)'
-test "$reject" -eq 12
+test "$reject" -eq 22
 echo "NATIVE_CLOSED_TYPED_CALLABLE guest_runs=$ok overflow_traps=$traps rejections=$reject"
