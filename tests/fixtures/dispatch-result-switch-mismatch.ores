@@ -1,0 +1,6 @@
+pub fnc main(): int {
+    return switch<int> 2 over
+        case 2 -> 42,
+        default -> true as <int>
+    end;
+}
