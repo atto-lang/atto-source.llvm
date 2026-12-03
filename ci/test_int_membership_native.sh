@@ -132,8 +132,15 @@ reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over p
 pass 'const Pattern[] ps = [on 5,on 7]; pub fnc main(): int { return match<int> 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
 reject 'pub fnc main(): int { return match<int> 5 over on 5 -> 42, _ -> false end; }' E_TYPE
 reject 'pub fnc main(): int { return match<bool> 5 over on 5 -> true, _ -> false end; }' E_TYPE
-test "$positive" = 46
-test "$negative" = 49
+pass 'const Pattern p = match |x| -> x eq 5 || x eq 4294967301; pub fnc main(): int { return match<int> 4294967301 over p -> 42, _ -> 0 end; }'
+pass 'const Pattern p = match |x| -> x eq 5 || x eq 4294967301; pub fnc main(): int { return match<int> 6 over p -> 0, _ -> 42 end; }'
+pass 'const Pattern[] ps = [on 1,match |x| -> x eq -9223372036854775808 || x eq 7]; pub fnc main(): int { return match<int> 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
+reject 'const Pattern p = match |x| -> y eq 5; pub fnc main(): int { return 42; }' E_PATTERN_NAME
+reject 'const Pattern p = match |x| -> x eq y; pub fnc main(): int { return 42; }' E_PATTERN_TYPE
+reject 'const Pattern p = match |x| -> x eq 5 || x eq 5; pub fnc main(): int { return 42; }' E_MATCH
+reject 'const Pattern p = match |x| -> x eq true; pub fnc main(): int { return 42; }' E_PATTERN_TYPE
+test "$positive" = 49
+test "$negative" = 53
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
 
 # Allocation-free scalar AOT profile: check both accepted spellings using the
