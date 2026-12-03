@@ -179,5 +179,41 @@ int main() {
     } catch (const std::invalid_argument&) { mismatched = true; }
     CHECK(mismatched && normalized.pending_count() == 0);
     normalized.retire_gracefully(key(103));
+    // Attempt-specific settlement: stale retries/ACKs cannot erase a new offer,
+    // foreign lane receipts cannot settle, and key-only legacy APIs fail closed.
+    Lane strict(2), other(1);
+    const auto id = key(200);
+    strict.reserve(id); other.reserve(id);
+    CHECK(strict.publish_preallocated(id, Lane::Kind::Panic, "first"));
+    CHECK(other.publish_preallocated(id, Lane::Kind::Panic, "other"));
+    auto first = strict.poll_attempt();
+    auto foreign = other.poll_attempt();
+    CHECK(first && foreign && first->notice().summary == "first");
+    const auto rejects = [](auto fn) {
+        bool rejected = false;
+        try { fn(); } catch (const std::logic_error&) { rejected = true; }
+        CHECK(rejected);
+    };
+    rejects([&]{ strict.ack(id); });
+    rejects([&]{ strict.retry(id); });
+    rejects([&]{ strict.ack(*foreign); });
+    strict.retry(*first);
+    auto second = strict.poll_attempt();
+    CHECK(second && second->notice().summary == "first");
+    rejects([&]{ strict.ack(*first); });
+    rejects([&]{ strict.retry(*first); });
+    CHECK(strict.reserved_count() == 1 && strict.pending_count() == 0);
+    strict.ack(*second);
+    rejects([&]{ strict.ack(*second); });
+    CHECK(strict.reserved_count() == 0);
+    // Even re-reserving the same host key cannot revive an old receipt.
+    strict.reserve(id);
+    CHECK(strict.publish_preallocated(id, Lane::Kind::Panic, "replacement"));
+    auto third = strict.poll_attempt();
+    CHECK(third);
+    rejects([&]{ strict.ack(*second); });
+    strict.ack(*third);
+    other.ack(*foreign);
+    CHECK(strict.reserved_count() == 0 && other.reserved_count() == 0);
     return 0;
 }

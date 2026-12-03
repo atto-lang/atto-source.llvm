@@ -113,12 +113,12 @@ public:
             std::atomic_flag& lease;
             ~Release() { lease.clear(std::memory_order_release); }
         } release{lease_};
-        if (!stop_pending_ || stop_pending_->id != child.id
-                || stop_pending_->generation != child.generation) {
+        if (!stop_pending_ || stop_pending_->notice().actor.id != child.id
+                || stop_pending_->notice().actor.generation != child.generation) {
             throw std::logic_error("unmatched native supervisor STOP receipt");
         }
         // Only trusted host code may assert authoritative STOP acknowledgment.
-        child_failures_.ack(child);
+        child_failures_.ack(*stop_pending_);
         stop_pending_.reset();
         stop_quarantined_.store(false, std::memory_order_release);
     }
@@ -163,27 +163,27 @@ public:
         if (stop_pending_) {
             throw std::logic_error("native supervisor STOP uncertain; reconcile before admitting a turn");
         }
-        const auto next = child_failures_.poll();
+        const auto next = child_failures_.poll_attempt();
         if (next) {
             bool stop_may_have_effects = false;
             try {
-                const auto decision = dispatch(hooks, *next);
+                const auto decision = dispatch(hooks, next->notice());
                 switch (decision) {
                     case Decision::Acknowledge:
                         break;
                     case Decision::Escalate:
-                        hooks.on_escalate(*next);
+                        hooks.on_escalate(next->notice());
                         break;
                     case Decision::Stop:
                         // Save the entire generation BEFORE calling an effectful
                         // host. If allocation fails here, the host was not called
                         // and ordinary CONTROL retry remains safe.
-                        stop_pending_ = next->actor;
+                        stop_pending_ = *next;
                         // Publish quarantine before any potentially effectful
                         // host callback, including callbacks on foreign threads.
                         stop_quarantined_.store(true, std::memory_order_release);
                         stop_may_have_effects = true;
-                        if (hooks.on_stop(*next) != StopReceipt::Acknowledged) {
+                        if (hooks.on_stop(next->notice()) != StopReceipt::Acknowledged) {
                             // Hold the event in-flight and the child slot
                             // reserved. A missing/uncertain receipt must not
                             // cause STOP re-execution or false resolution.
@@ -197,9 +197,9 @@ public:
                         // attempt still consumes its slot: retry storms must
                         // never bypass supervision policy.
                         if (!consume_restart_slot(restart_tick)) {
-                            hooks.on_escalate(*next);
-                        } else if (!hooks.on_restart(*next)) {
-                            hooks.on_escalate(*next);
+                            hooks.on_escalate(next->notice());
+                        } else if (!hooks.on_restart(next->notice())) {
+                            hooks.on_escalate(next->notice());
                         }
                         break;
                     default:
@@ -208,10 +208,10 @@ public:
                         // pre-reserved child failure and allow no progress.
                         // An exception thrown by escalation itself is still
                         // retried through the existing catch/retry boundary.
-                        hooks.on_escalate(*next);
+                        hooks.on_escalate(next->notice());
                         break;
                 }
-                child_failures_.ack(next->actor);
+                child_failures_.ack(*next);
                 if (stop_may_have_effects) {
                     stop_pending_.reset();
                     stop_quarantined_.store(false, std::memory_order_release);
@@ -219,7 +219,7 @@ public:
             } catch (...) {
                 // An effectful STOP may have succeeded before throwing:
                 // quarantine until the trusted host proves final disposition.
-                if (!stop_may_have_effects) child_failures_.retry(next->actor);
+                if (!stop_may_have_effects) child_failures_.retry(*next);
                 throw;
             }
             return Admitted::Control;
@@ -294,7 +294,7 @@ private:
     std::atomic_flag lease_ = ATOMIC_FLAG_INIT;
     // Supervisor logical-turn owned, not a guest ActorRef or public token.
     // Retained on uncertain or throwing STOP effects for explicit reconciliation.
-    std::optional<SupervisorFailureLane::ActorKey> stop_pending_;
+    std::optional<SupervisorFailureLane::Delivery> stop_pending_;
     std::atomic<bool> stop_quarantined_{false};
 
 };

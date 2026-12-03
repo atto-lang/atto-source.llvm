@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <memory>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -57,6 +59,19 @@ public:
             : actor(std::move(actor)), kind(kind),
               origin_kind(origin.value_or(kind)), origin_code(code),
               summary(std::move(summary)), parent_id(std::move(parent_id)) {}
+    };
+
+    // Opaque host-only delivery lease. Keeps the lane identity alive, not the
+    // lane itself or actor heap. Copying a receipt does not duplicate authority.
+    class Delivery {
+        friend class SupervisorFailureLane;
+        std::shared_ptr<const char> lane_;
+        std::uint64_t attempt_;
+        Failure failure_;
+        Delivery(std::shared_ptr<const char> lane, std::uint64_t attempt, Failure failure)
+            : lane_(std::move(lane)), attempt_(attempt), failure_(std::move(failure)) {}
+    public:
+        const Failure& notice() const noexcept { return failure_; }
     };
 
     struct Handler {
@@ -138,6 +153,8 @@ public:
         return true;
     }
 
+    // Compatibility path for trusted synchronous local callers only.
+    // A key-only ACK cannot settle a slot offered through poll_attempt().
     std::optional<Failure> poll() {
         std::lock_guard<std::mutex> lock(mu_);
         if (!head_) return std::nullopt;
@@ -156,10 +173,52 @@ public:
         return failure;
     }
 
+    std::optional<Delivery> poll_attempt() {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!head_) return std::nullopt;
+        Slot* slot = head_;
+        if (!slot->queued || slot->in_flight || !slot->has_event || slot->attempt != 0)
+            throw std::logic_error("supervisor queue invariant");
+        if (next_attempt_ == std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("CONTROL attempts exhausted; notice remains reserved");
+        const auto ticket = next_attempt_ + 1;
+        // Materialize before dequeue; allocation failure leaves slot reachable.
+        Delivery receipt(identity_, ticket, Failure{*slot->actor, slot->kind,
+            std::string(slot->summary.data(), slot->summary_length),
+            std::string(slot->parent_id.data(), slot->parent_length),
+            slot->origin_kind, slot->origin_code});
+        unlink_head();
+        slot->in_flight = true;
+        slot->attempt = ticket;
+        next_attempt_ = ticket;
+        return receipt;
+    }
+
+    void ack(const Delivery& receipt) {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto it = children_.find(receipt.failure_.actor);
+        if (receipt.lane_ != identity_ || it == children_.end() ||
+            !it->second.in_flight || it->second.attempt == 0 ||
+            it->second.attempt != receipt.attempt_)
+            throw std::logic_error("stale or foreign CONTROL attempt");
+        children_.erase(it);
+    }
+
+    void retry(const Delivery& receipt) {
+        std::lock_guard<std::mutex> lock(mu_);
+        Slot& slot = require(receipt.failure_.actor);
+        if (receipt.lane_ != identity_ || !slot.in_flight || slot.attempt == 0 ||
+            slot.attempt != receipt.attempt_)
+            throw std::logic_error("stale or foreign CONTROL attempt");
+        slot.attempt = 0;
+        slot.in_flight = false;
+        enqueue(slot);
+    }
+
     void ack(const ActorKey& actor) {
         std::lock_guard<std::mutex> lock(mu_);
         auto it = children_.find(actor);
-        if (it == children_.end() || !it->second.in_flight) {
+        if (it == children_.end() || !it->second.in_flight || it->second.attempt != 0) {
             throw std::logic_error("event is not in flight");
         }
         children_.erase(it);
@@ -168,7 +227,7 @@ public:
     void retry(const ActorKey& actor) {
         std::lock_guard<std::mutex> lock(mu_);
         Slot& slot = require(actor);
-        if (!slot.in_flight) throw std::logic_error("event is not in flight");
+        if (!slot.in_flight || slot.attempt != 0) throw std::logic_error("event is not in legacy flight");
         slot.in_flight = false;
         enqueue(slot);
     }
@@ -182,19 +241,19 @@ public:
     }
 
     bool dispatch_one(Handler& handler) {
-        auto event = poll();
+        auto event = poll_attempt();
         if (!event) return false;
         try {
-            switch (event->kind) {
-                case Kind::Throw: handler.on_throw(*event); break;
-                case Kind::Raise: handler.on_raise(*event); break;
-                case Kind::Panic: handler.on_panic(*event); break;
-                case Kind::Cancel: handler.on_cancel(*event); break;
-                case Kind::HostFailure: handler.on_host_failure(*event); break;
+            switch (event->notice().kind) {
+                case Kind::Throw: handler.on_throw(event->notice()); break;
+                case Kind::Raise: handler.on_raise(event->notice()); break;
+                case Kind::Panic: handler.on_panic(event->notice()); break;
+                case Kind::Cancel: handler.on_cancel(event->notice()); break;
+                case Kind::HostFailure: handler.on_host_failure(event->notice()); break;
             }
-            ack(event->actor);
+            ack(*event);
         } catch (...) {
-            retry(event->actor);
+            retry(*event);
             throw;
         }
         return true;
@@ -220,6 +279,7 @@ private:
         std::array<char, 128> parent_id{};
         std::size_t summary_length = 0;
         std::size_t parent_length = 0;
+        std::uint64_t attempt = 0; // zero is legacy/no attempt
         bool has_event = false;
         bool in_flight = false;
         bool queued = false;
@@ -299,6 +359,8 @@ private:
     }
 
     const std::size_t capacity_;
+    const std::shared_ptr<const char> identity_ = std::make_shared<const char>(0);
+    std::uint64_t next_attempt_ = 0;
     mutable std::mutex mu_;
     std::map<ActorKey, Slot> children_;
     Slot* head_ = nullptr;
