@@ -5,7 +5,6 @@ compiler=$1
 clang=$2
 validator="$(dirname -- "$0")/typed_callable_llvm_verifier.mjs"
 command -v node >/dev/null
-command -v python3 >/dev/null
 node "$validator"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -31,6 +30,12 @@ positive() {
         mul) params='["x","y"]'; args='["7","6"]'; ast='["mul",["param","x"],["param","y"]]' ;;
         minzero) params='["x","y"]'; args='["-9223372036854775808","0"]'; ast='["mul",["param","x"],["param","y"]]' ;;
         eight) params='["a","b","c","d","e","f","g","h"]'; args='["1","2","3","4","5","6","9223372036854775807","9223372036854775796"]'; ast='["sub",["param","g"],["param","h"]]' ;;
+        prefix_angle) params='["x"]'; args='["21"]'; ast='["mul",["param","x"],["lit","2"]]' ;;
+        prefix_bullet) params='["x"]'; args='["13"]'; ast='["mul",["param","x"],["lit","2"]]' ;;
+        prefix_name_first) params='["x"]'; args='["20"]'; ast='["sub",["param","x"],["lit","3"]]' ;;
+        prefix_block) params='["x"]'; args='["9"]'; ast='["mul",["param","x"],["lit","2"]]' ;;
+        prefix_mixed) params='["x","y"]'; args='["20","3"]'; ast='["sub",["param","x"],["param","y"]]' ;;
+
     esac
     if [[ -n "$ast" ]]; then
         node "$validator" "$work/$id.ll" '$atto_closed_typed$0' '__oreslang_guest_main' "$params" "$args" "$ast"
@@ -64,12 +69,16 @@ overflow() {
     node "$validator" "$work/$id.ll" '$atto_closed_typed$0' '__oreslang_guest_main' "$params" "$args" "$ast"
     for level in 0 2; do
         "$clang" "-O$level" -x ir "$work/$id.ll" -o "$work/$id-$level"
-        python3 - "$work/$id-$level" <<'PY'
-import signal, subprocess, sys
-p = subprocess.run([sys.argv[1]], capture_output=True, timeout=10)
-assert p.returncode in (-signal.SIGILL, -signal.SIGTRAP), p
-assert p.stdout == b'' and p.stderr == b'', p
-PY
+        node --input-type=module - "$work/$id-$level" <<'JS'
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+const p = spawnSync(process.argv[2], [], { timeout: 10000 });
+assert.ifError(p.error);
+assert.equal(p.status, null);
+assert.ok(['SIGILL', 'SIGTRAP'].includes(p.signal), String(p.signal));
+assert.equal(p.stdout.length, 0);
+assert.equal(p.stderr.length, 0);
+JS
         traps=$((traps+1))
     done
 }
@@ -119,8 +128,30 @@ negative effect_arg '(|int x| -> x)(foo())'
 negative string_arg '(|int x| -> x)("42")'
 negative named_arg '(|int x| -> x)(x:42)'
 negative wrong_result '(|int x| : bool -> x)(42)'
-test "$ok" -eq 36
+# Owner-approved prefix result spellings (spec #458). Both use the
+# existing native typed helper and checked arithmetic path.
+positive prefix_angle '(<int> |int x| -> x*2)(21)' 42
+positive prefix_bullet '(int • |int x| -> x*2)(13)' 26
+positive prefix_name_first '(<int> |x: int| -> x-3)(20)' 17
+positive prefix_block '(int • |int x| -> { return x*2; })(9)' 18
+positive prefix_angle_nullary '(<int> || -> 31)()' 31
+positive prefix_bullet_nullary '(int • || -> 19)()' 19
+positive prefix_mixed '(<int> |int x,y: int| -> x-y)(20,3)' 17
+positive prefix_block_nullary '(int • || -> { return 42; })()' 42
+negative prefix_result_mismatch '(<bool> |int x| -> x)(42)'
+negative prefix_bullet_mismatch '(bool • |int x| -> x)(42)'
+negative prefix_body_mismatch '(int • |int x| -> true)(42)'
+negative prefix_duplicate '(<int> |int x| : int -> x)(42)'
+negative prefix_postfix_duplicate '(int • |int x| -> x as <int>)(42)'
+negative prefix_wrong_argument '(<int> |int x| -> x)(true)'
+negative prefix_missing_pipe '(int • (int x) -> x)(42)'
+negative prefix_missing_arrow '(<int> |int x| x)(42)'
+negative prefix_fallthrough '(int • || -> {})()'
+negative prefix_nullary_arity '(<int> || -> 42)(1)'
+positive prefix_computed_angle '(<int> |int x| -> x*2)(3*7)' 42
+positive prefix_computed_bullet '(int • |int x,int y| -> x-y)(3*7,1+3)' 17
+test "$ok" -eq 56
 test "$traps" -eq 8
 negative nine_parameters '(|int a,int b,int c,int d,int e,int f,int g,int h,int i| -> i)(1,2,3,4,5,6,7,8,9)'
-test "$reject" -eq 15
+test "$reject" -eq 25
 echo "NATIVE_CLOSED_TYPED_CALLABLE guest_runs=$ok overflow_traps=$traps rejections=$reject"
