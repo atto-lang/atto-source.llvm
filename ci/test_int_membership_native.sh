@@ -17,10 +17,11 @@ pass() {
   clang -x ir -O2 -o "$work/guest" "$work/guest.ll"
   local status
   set +e
-  timeout 15s "$work/guest"
+  timeout 15s "$work/guest" > "$work/guest.stdout"
   status=$?
   set -e
   test "$status" = 42
+  if [[ "${2:-}" == silent ]]; then test ! -s "$work/guest.stdout"; fi
   positive=$((positive+1))
 }
 reject() {
@@ -158,8 +159,33 @@ reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, in [5,7] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_UNSUPPORTED
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(bool x): int { return match<int> x over P.Five -> 42, _ -> 0 end; } pub fnc main(): int { return classify(true); }' E_TYPE
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, _ -> false end; } pub fnc main(): int { return classify(5); }' E_TYPE
-test "$positive" = 56
-test "$negative" = 65
+pass 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42, Sign.Zero -> 0, Sign.Positive -> 1 end; } pub fnc main(): int { return classify(-9223372036854775808); }'
+pass 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42, Sign.Zero -> 0, Sign.Positive -> 1 end; } pub fnc main(): int { return classify(-1); }'
+pass 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 0, Sign.Zero -> 42, Sign.Positive -> 1 end; } pub fnc main(): int { return classify(0); }'
+pass 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 0, Sign.Zero -> 1, Sign.Positive -> 42 end; } pub fnc main(): int { return classify(1); }'
+pass 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 0, Sign.Zero -> 1, Sign.Positive -> 42 end; } pub fnc main(): int { return classify(9223372036854775807); }'
+pass 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Positive -> 42, Sign.Negative -> 0, Sign.Zero -> 1 end; } pub fnc main(): int { return classify(1); }'
+pass 'define enum P as Left -> on <= 0 Right -> on >= 1 end fnc classify(int x): int { return match<int> x over P.Left -> 42, P.Right -> 0 end; } pub fnc main(): int { return classify(0); }'
+pass 'define enum P as Small -> on 1..10 Alias -> P.Small end fnc classify(int x): int { return match<int> x over P.Alias -> 42, _ -> 0 end; } pub fnc main(): int { return classify(10); }'
+pass 'define enum P as Small -> on 1..10 end fnc classify(int x): int { return match<int> x over P.Small -> 0, _ -> 42 end; } pub fnc main(): int { return classify(11); }'
+pass 'define enum P as All -> on -9223372036854775808..9223372036854775807 end fnc classify(int x): int { return match<int> x over P.All -> 42 end; } pub fnc main(): int { return classify(0); }'
+pass 'define enum P as High -> on > 4294967296 end fnc classify(int x): int { return match<int> x over P.High -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }'
+pass 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc poison(): int { loop { } } fnc classify(int x): int { return match<int> x over Sign.Negative -> poison(), Sign.Zero -> 42, Sign.Positive -> poison() end; } pub fnc main(): int { return classify(0); }' silent
+reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> (1 / 0), Sign.Zero -> 42, Sign.Positive -> (1 / 0) end; } pub fnc main(): int { return classify(0); }' E_UNSUPPORTED
+reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42, Sign.Positive -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42, Sign.Zero -> 42, Sign.Positive -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as A -> on <= 0 B -> on >= 0 end fnc classify(int x): int { return match<int> x over P.A -> 42, P.B -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as A -> on 1..10 B -> on 5 end fnc classify(int x): int { return match<int> x over P.A -> 42, P.B -> 0, _ -> 1 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as A -> on 10..1 end fnc classify(int x): int { return match<int> x over P.A -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as A -> on > 9223372036854775807 end fnc classify(int x): int { return match<int> x over P.A -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as A -> on < -9223372036854775808 end fnc classify(int x): int { return match<int> x over P.A -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42, is int -> 0 end; } pub fnc main(): int { return classify(5); }' E_UNSUPPORTED
+reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative when false -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_UNSUPPORTED
+reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> false, Sign.Zero -> 42, Sign.Positive -> 42 end; } pub fnc main(): int { return classify(5); }' E_TYPE
+reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(bool x): int { return match<int> x over Sign.Negative -> 42, Sign.Zero -> 42, Sign.Positive -> 42 end; } pub fnc main(): int { return classify(true); }' E_TYPE
+reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42, in [1,2] -> 0, _ -> 1 end; } pub fnc main(): int { return classify(5); }' E_UNSUPPORTED
+test "$positive" = 68
+test "$negative" = 78
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
 
 # Allocation-free scalar AOT profile: check both accepted spellings using the
@@ -234,3 +260,16 @@ status=$?
 set -e
 test "$status" = 42
 echo "NAMED_PATTERN_NO_ALLOC_AOT undefined_symbols=0 return=$status"
+
+# Complete named range partition: strict allocation-free native check.
+printf '%s\n' 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42, Sign.Zero -> 0, Sign.Positive -> 1 end; } pub fnc main(): int { return classify(-9223372036854775808); }' > "$work/named-range.atto"
+"$compiler" "$work/named-range.atto" -o "$work/named-range.ll" --emit-llvm --freestanding-core --effect-check=no-alloc
+clang -x ir -O0 -c -o "$work/named-range.o" "$work/named-range.ll"
+test -z "$(nm -u "$work/named-range.o")"
+clang -x ir -O2 -o "$work/named-range" "$work/named-range.ll"
+set +e
+timeout 15s "$work/named-range"
+status=$?
+set -e
+test "$status" = 42
+echo "NAMED_RANGE_NO_ALLOC_AOT undefined_symbols=0 return=$status"
