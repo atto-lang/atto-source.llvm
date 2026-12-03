@@ -1,0 +1,9 @@
+pub fnc main(): int {
+    return switch 2 over
+        case -1 (: int) -> 11,
+        case 0 (=> int) -> 12,
+        case 1 -> <int> 13,
+        case 2 -> 40 + 2 as <int>,
+        default -> { return 0; } as <int>
+    end;
+}
