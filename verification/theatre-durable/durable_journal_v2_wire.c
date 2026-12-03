@@ -23,6 +23,10 @@ int main(void){
  snapshot(c,d);hex(d,out);require(strcmp(out,"a55eae846776bc9799fa7460aaa98af7b3c09bd62bb47244df70ef9268fefe02")==0);++checks;
  genesis("u","line",d);require(memcmp(g,d,32)!=0);++checks;genesis("t","other",d);require(memcmp(g,d,32)!=0);++checks;
  event(b,3,9,bb,1,d);require(memcmp(c,d,32)!=0);++checks;event(b,3,8,aa,1,d);require(memcmp(c,d,32)!=0);++checks;event(b,4,9,aa,1,d);require(memcmp(c,d,32)!=0);++checks;
+ // Shared high-version canonical vectors (independent SHA-256 reference).
+ event(g,UINT64_C(9007199254740992),1,abc,0,d);hex(d,out);require(strcmp(out,"343ba54007823101f33f4033c966f846d1b2bc4c56dad386cf2a71620fb04024")==0);++checks;
+ event(g,UINT64_C(9007199254740993),1,abc,0,d);hex(d,out);require(strcmp(out,"f7210034d9e22ffe733da7818523cc4966a6d3e528d9453b8f3ad4463ad60f4d")==0);++checks;
+ event(g,INT64_MAX,UINT32_MAX,abc,0,d);hex(d,out);require(strcmp(out,"f3d59f61919b4be12b2cc57502f0d8cf884871a188c64aaf546075011aad60f3")==0);++checks;
  memcpy(a,g,32);for(uint32_t n=1;n<=1024;++n){const unsigned char p[]={ (unsigned char)(n>>24),(unsigned char)(n>>16),(unsigned char)(n>>8),(unsigned char)n };event(a,n,1,p,4,b);require(memcmp(a,b,32)!=0);++checks;memcpy(a,b,32);}
  hex(a,out);require(strcmp(out,"a014a051a7ac540e9845405914a401be83af95c1d2566587913781ca782dda33")==0);++checks;
  printf("LLVM_JOURNAL_V2_HOST_PASS|checks=%u|chain=%s|guest_atto=0\n",checks,out);return 0;
