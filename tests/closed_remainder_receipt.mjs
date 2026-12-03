@@ -10,6 +10,7 @@ import {spawnSync} from 'node:child_process';
 assert.equal(process.argv.length,5);
 const [compiler,auditor,corpus]=process.argv.slice(2).map(x=>resolve(x));
 const runtime=resolve(dirname(fileURLToPath(import.meta.url)),'../src/main/cpp/oreslang/runtime/NativeRecordRegion.c');
+const stringRuntime=join(dirname(runtime),'NativeStringRegion.c');
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const expected=readFileSync(join(corpus,'expected.tsv'),'utf8');
 assert.equal(sha(expected),'e0005d15b6533df2353445992528dbbb77267b7b1625c3b5c762e7ef7c513ae1');
@@ -69,7 +70,10 @@ try{
         try{
           // No IR rewriting. The linker interposes only the allocation call,
           // forwards it unchanged, then reads the real stored record.
-          run('clang',['-O'+opt,'-Wno-override-module','-x','ir',ir,'-x','c','-std=c11',runtime,observer,'-Wl,--wrap=ores_record_new','-o',exe]);
+          // Match the production AOT driver's runtime dependency selection.
+          const runtimeSources=[runtime];
+          if(/^declare .*@ores_string_/m.test(emitted)) runtimeSources.push(stringRuntime);
+          run('clang',['-O'+opt,'-Wno-override-module','-x','ir',ir,'-x','c','-std=c11',...runtimeSources,observer,'-Wl,--wrap=ores_record_new','-o',exe]);
           const result=run(exe,[],42);
           const match=/^RESULT\t([01])\t(-?\d+)\t(\d+)\n$/.exec(result);
           assert.ok(match,'expected exactly one observed result record: '+result);
