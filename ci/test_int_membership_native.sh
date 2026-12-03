@@ -153,7 +153,7 @@ reject 'define enum P as A -> P.B B -> P.A end fnc classify(int x): int { return
 reject 'define enum P as A -> P.A end fnc classify(int x): int { return match<int> x over P.A -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_PATTERN_NAME
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five when false -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_UNSUPPORTED
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, in [5,7] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_UNSUPPORTED
-reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(bool x): int { return match<int> x over P.Five -> 42, _ -> 0 end; } pub fnc main(): int { return classify(true); }' E_MATCH
+reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(bool x): int { return match<int> x over P.Five -> 42, _ -> 0 end; } pub fnc main(): int { return classify(true); }' E_TYPE
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, _ -> false end; } pub fnc main(): int { return classify(5); }' E_TYPE
 test "$positive" = 55
 test "$negative" = 63
