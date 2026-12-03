@@ -484,9 +484,9 @@ static void actual_handle_history_refinement() {
         bool retired = false;
         auto snapshot = [&] {
             const auto t = heap.stats();
-            return std::array<std::uint64_t,9>{t.reserved_bytes,t.committed_bytes,t.metadata_bytes,
+            return std::array<std::uint64_t,10>{t.reserved_bytes,t.committed_bytes,t.metadata_bytes,
                 t.live_block_bytes,t.live_objects,t.live_pages,t.free_pages,t.quarantined_handles,
-                t.handle_ownership_bytes};
+                heap.ownership_metadata_bytes(),heap.ownership_metadata_reservation_bytes()};
         };
         for (unsigned op : ops) {
             const auto before = snapshot();
