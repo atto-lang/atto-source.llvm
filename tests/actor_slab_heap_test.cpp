@@ -230,6 +230,34 @@ static void ownership_metadata_budget() {
     std::puts("OWNERSHIP_METADATA_BUDGET_PASS profiles=3");
 }
 
+static void scoped_heap_authority() {
+    auto c = config(1 << 20, 1 << 20, 1, 2);
+    ActorSlabHeap a(c), b(c);
+    const auto x = a.allocate_scoped_handle(16);
+    const auto y = b.allocate_scoped_handle(16);
+    REQUIRE(x && y && x.value.word() == y.value.word());
+    const auto before = b.stats();
+    REQUIRE(b.resolve_scoped_handle(x.value).status == SlabStatus::InvalidRef);
+    REQUIRE(b.free_scoped_handle(x.value) == SlabStatus::InvalidRef);
+    REQUIRE(b.free_scoped_handle({}) == SlabStatus::InvalidRef);
+    REQUIRE(b.stats().live_objects == before.live_objects);
+    REQUIRE(b.resolve_scoped_handle(y.value));
+    const auto alias = x.value;
+    REQUIRE(a.free_scoped_handle(x.value) == SlabStatus::Ok);
+    const auto z = a.allocate_scoped_handle(16);
+    REQUIRE(z && a.free_scoped_handle(alias) == SlabStatus::StaleHandle);
+    REQUIRE(a.resolve_scoped_handle(z.value));
+    a.retire();
+    REQUIRE(a.resolve_scoped_handle(z.value).status == SlabStatus::Retired);
+    ActorSlabHeap restarted(c);
+    const auto fresh = restarted.allocate_scoped_handle(16);
+    REQUIRE(fresh && fresh.value.word() == x.value.word());
+    REQUIRE(restarted.free_scoped_handle(x.value) == SlabStatus::InvalidRef);
+    REQUIRE(restarted.resolve_scoped_handle(fresh.value));
+    REQUIRE(sizeof(ActorSlabHeap::Handle32) == 4);
+    std::puts("SCOPED_HEAP_AUTHORITY_PASS");
+}
+
 static void mixed_release_authority() {
     for (std::size_t size : {16u, 40u, 2048u, 3000u, 8192u}) {
         for (std::uint32_t capacity : {1u, 2u, 4u}) {
@@ -449,6 +477,7 @@ int main() {
     handles_fifo_stale_and_quarantine();
     handle_table_requires_live_entry();
     ownership_metadata_budget();
+    scoped_heap_authority();
     mixed_release_authority();
     stress_fragmentation();
     caller_buffer_and_retire();
