@@ -4,6 +4,7 @@ on:
     paths:
       - 'contracts/replay_stream_v1/**'
       - 'tests/formal/ReplayAckOrder.smt2'
+      - 'tests/formal/TerminalFailurePropagation.mjs'
       - 'tests/run-replay-contract-native.sh'
       - '.github/workflows/replay-contract-native.yml'
       - 'src/main/cpp/oreslang/**'
@@ -37,6 +38,11 @@ jobs:
           expected="$(printf '%s\n' unsat unsat unsat unsat unsat sat sat)"
           test "$actual" = "$expected"
           printf '%s\n' "$actual"
+      - name: Replay bounded terminal failure reference
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/formal/TerminalFailurePropagation.mjs)" = a4912c46c70863fa50f03caf2689b418aa841872
+          timeout 30 node tests/formal/TerminalFailurePropagation.mjs
       - name: Build real LLVM compiler and IR auditor
         run: |
           set -euo pipefail
