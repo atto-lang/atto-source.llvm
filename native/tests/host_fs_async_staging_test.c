@@ -163,6 +163,7 @@ static void test_budget(void) {
 }
 int main(void) {
     test_budget();
+    atomic_store(&calls, 0); /* isolate the staging allocation counter */
     atto_fs_broker broker = {0};
     broker.tenant_id = 7u;
     broker.generation = 3u;
