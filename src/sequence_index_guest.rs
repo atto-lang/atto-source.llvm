@@ -74,7 +74,12 @@ struct Closed {
 fn parse(p: &mut Cursor<'_>) -> R<Closed> {
     // An ordinary private zero-argument selector; source main calls it once.
     p.need("fnc")?;
+    let selector_pos = p.pos();
     let selector = p.name()?;
+    if atto_compiler::check::reserved_top_level_function_name(&selector) {
+        return Err(Diagnostic::new(selector_pos, "E_DUPLICATE",
+            format!("'{selector}' is a builtin and cannot be redefined")));
+    }
     p.expect(Tok::LParen)?; p.expect(Tok::RParen)?; p.result("int")?;
     p.expect(Tok::LBrace)?; p.need("return")?;
     let selected = p.integer()?;
