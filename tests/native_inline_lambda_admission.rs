@@ -88,5 +88,50 @@ fn main(){
             assert!(!r.status.success()&&r.stdout.is_empty());
         }
     }
+    // Shared conformance #912: intermediate overflow must survive tuple
+    // lowering and native optimization. These use literal input witnesses,
+    // not a host runtime-input ABI. Check full width in guest before exit.
+    let lo=i64::MIN; let hi=i64::MAX;
+    let pairs=[(4,2),(2,4),(-4,2),(0,lo),(0,hi),(hi/10,7),(lo/10,-8),
+        (hi/10,8),(lo/10,-9),(hi/10+1,-3),(lo/10-1,2),(hi,0),(lo,0)];
+    let literal=|n:i64| if n==lo {"(-9223372036854775807 - 1)".to_owned()} else {n.to_string()};
+    let mut counts=[0usize;3];
+    for (index,(a,b)) in pairs.into_iter().enumerate() {
+        let p=i128::from(a)*10;
+        let sum=p+i128::from(b);
+        let fits=|n:i128| n>=i128::from(lo)&&n<=i128::from(hi);
+        let category=if !fits(p) {1} else if !fits(sum) {2} else {0};
+        counts[category]+=1;
+        let stage=format!("({}, {}) |> |(x, y)| -> x * 10 + y",literal(a),literal(b));
+        // Compare i64 before converting the process result to 8 bits.
+        // The conditional operator is part of the native scalar profile.
+        let expr=if category==0 {
+            format!("(({}) == {}) ? 42 : 17",stage,literal(i64::try_from(sum).unwrap()))
+        } else {stage};
+        let source=format!("pub fnc main(): int {{ return {expr}; }}\n");
+        let cwd=dir.0.join(format!("checked-stage-{index}"));
+        let r=compile(&compiler,&cwd,&source);
+        assert!(r.status.success()&&r.stderr.is_empty(),"{index}: {r:?}");
+        let ir=String::from_utf8(r.stdout).unwrap();
+        assert!(ir.contains("atto_tuple_pattern"),"missing private tuple helper");
+        if category!=0 {assert!(ir.contains("llvm.trap"),"missing overflow path");}
+        fs::write(cwd.join("guest.ll"),ir).unwrap();
+        for opt in ["-O0","-O2"] {
+            let exe=cwd.join(format!("guest{opt}"));
+            let built=Command::new(&clang).arg(opt).arg(cwd.join("guest.ll")).arg("-o").arg(&exe).output().unwrap();
+            assert!(built.status.success(),"{index} {opt}: {built:?}");
+            let guest=Command::new(exe).current_dir(&cwd).output().unwrap();
+            assert!(guest.stdout.is_empty(),"{index}: {guest:?}");
+            if category==0 {
+                assert_eq!(guest.status.code(),Some(42),"{index}: {guest:?}");
+                assert!(guest.stderr.is_empty(),"{index}: {guest:?}");
+            } else {
+                #[cfg(unix)] {use std::os::unix::process::ExitStatusExt; assert_eq!(guest.status.signal(),Some(4),"{index}: {guest:?}");}
+                assert!(!guest.status.success(),"{index}: {guest:?}");
+            }
+        }
+    }
+    assert_eq!(counts,[7,4,2]);
+    println!("LLVM_CHECKED_TUPLE_STAGE_WITNESSES_PASS 26 native outcomes");
     println!("LLVM_TUPLE_NATIVE_PASS 13 shared + 5 extra positive at O0/O2, 11 negative and 4 discarded overflow outcomes");
 }
