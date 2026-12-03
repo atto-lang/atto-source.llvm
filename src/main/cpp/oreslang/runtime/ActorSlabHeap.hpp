@@ -68,6 +68,8 @@ struct ActorSlabHeapConfig final {
     // A smaller value is a deliberate workload profile (and makes exhaustion
     // testable); it never exceeds 32 - slot bits.
     std::uint32_t handle_generation_bits = 0;
+    // Independent cap for mixed-mode ownership bitmap payload only.
+    std::size_t ownership_metadata_budget = static_cast<std::size_t>(-1);
 };
 
 struct ActorSlabHeapStats final {
@@ -338,6 +340,11 @@ private:
                  : config.commit_granule / kPageBytes * kPageBytes;
         max_pages_ = static_cast<std::uint32_t>(reserve / kPageBytes);
         stats_.reserved_bytes = reserve;
+        if (config.handle_capacity != 0 &&
+            std::size_t{max_pages_} * kBitmapBytes > config.ownership_metadata_budget) {
+            retired_ = true;
+            return;
+        }
         // Construction-time host allocation (never on the fast path), counted.
         kinds_.reset(new (std::nothrow) std::uint8_t[max_pages_]());
         if (!kinds_) { retired_ = true; return; }
@@ -426,6 +433,13 @@ public:
 
     bool ok() const noexcept { return !retired_; }
     const ActorSlabHeapStats& stats() const noexcept { return stats_; }
+    // Sidecar payload, excluding host allocator overhead; not process RSS.
+    std::size_t ownership_metadata_bytes() const noexcept {
+        return handle_owned_ ? std::size_t{max_pages_} * kBitmapBytes : 0;
+    }
+    std::size_t ownership_metadata_reservation_bytes() const noexcept {
+        return ownership_metadata_bytes();
+    }
     std::uint32_t handle_slot_bits() const noexcept { return slot_bits_; }
     std::uint32_t handle_max_generation() const noexcept { return max_gen_; }
 

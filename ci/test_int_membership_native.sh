@@ -129,8 +129,18 @@ reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over p
 reject 'const Pattern p = on 5; pub fnc main(): int { return match 5 over p[0] -> 42, _ -> 0 end; }' E_PATTERN_TYPE
 reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps -> 42, _ -> 0 end; }' E_PATTERN_TYPE
 reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps[0] -> 42, ps[0] -> 0, _ -> 0 end; }' E_MATCH
-test "$positive" = 45
-test "$negative" = 47
+pass 'const Pattern[] ps = [on 5,on 7]; pub fnc main(): int { return match<int> 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
+pass 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match<int> get() over Some(n) -> n, None -> 0 end; }'
+pass 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match<int> get() over Some() -> 42, None -> 0 end; }'
+pass 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match get() over Some(_) -> 42, None -> 0 end; }'
+pass 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match get() over Some(n) when n > 100 -> 0, Some(n) when n eq 42 -> n, Some() -> 1, None -> 0 end; }'
+reject 'pub fnc main(): int { return match<int> 5 over on 5 -> 42, _ -> false end; }' E_TYPE
+reject 'pub fnc main(): int { return match<bool> 5 over on 5 -> true, _ -> false end; }' E_TYPE
+reject 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match get() over Some() -> n, None -> 0 end; }' E_UNBOUND
+reject 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match get() over Some() -> 42, None() -> 0 end; }' E_ARITY
+reject 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match get() over Some(n) when n > 0 -> n, None -> 0 end; }' E_MATCH
+test "$positive" = 50
+test "$negative" = 52
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
 
 # Allocation-free scalar AOT profile: check both accepted spellings using the
@@ -166,3 +176,16 @@ strict_status=$?
 set -e
 test "$strict_status" = 42
 echo "SCALAR_SWITCH_PREDICATE_NO_ALLOC_AOT undefined_symbols=0 return=$strict_status"
+
+# Direct indexed Pattern allocation-free native qualification.
+printf '%s\n' 'const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }' > "$work/strict-pattern.atto"
+"$compiler" "$work/strict-pattern.atto" -o "$work/strict-pattern.ll" --emit-llvm --freestanding-core --effect-check=no-alloc
+clang -x ir -O0 -c -o "$work/strict-pattern.o" "$work/strict-pattern.ll"
+test -z "$(nm -u "$work/strict-pattern.o")"
+clang -x ir -O2 -o "$work/strict-pattern" "$work/strict-pattern.ll"
+set +e
+timeout 15s "$work/strict-pattern"
+strict_status=$?
+set -e
+test "$strict_status" = 42
+echo "INDEXED_PATTERN_NO_ALLOC_AOT undefined_symbols=0 return=$strict_status"

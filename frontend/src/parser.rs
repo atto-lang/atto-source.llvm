@@ -2222,6 +2222,15 @@ impl Parser {
 
     fn parse_return_match(&mut self, pos: Pos) -> R<Stmt> {
         self.expect_word("match")?;
+        let result_type = if self.eat(&Tok::Lt) {
+            let at = self.pos();
+            let ty = self.parse_type()?;
+            self.expect(Tok::Gt, "'>' after match result type")?;
+            if !matches!(ty, Type::Int | Type::Bool | Type::Float | Type::Str) {
+                return Err(unsupported(at, "typed match result outside primitive profile"));
+            }
+            Some(ty)
+        } else { None };
         let subject = self.parse_expr()?;
         self.expect_word("over")?;
         let mut arms = Vec::new();
@@ -2249,6 +2258,9 @@ impl Parser {
             self.expect(Tok::Arrow, "'->' in a return match arm")?;
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
+                if result_type.is_some() {
+                    return Err(unsupported(apos, "braced typed match requires checked result-flow lowering"));
+                }
                 let body = self.parse_block()?;
                 if !Self::return_match_arm_has_result(&body) {
                     return Err(Diagnostic::new(apos, "E_RETURN",
@@ -2257,7 +2269,13 @@ impl Parser {
                 body
             } else {
                 let value = self.parse_expr()?;
-                vec![Stmt::Return(Some(value), apos)]
+                if let Some(ty) = result_type {
+                    // Compiler-private lexical binding enforces exact type;
+                    // source identifiers cannot contain NUL.
+                    let name = format!("\0match_result_{}", self.i);
+                    vec![Stmt::Bind { kind: BindKind::Val, name: name.clone(), ty: Some(ty), init: value, pos: apos },
+                         Stmt::Return(Some(Expr { kind: ExprKind::Var(name), pos: apos }), apos)]
+                } else { vec![Stmt::Return(Some(value), apos)] }
             };
             arms.push(MatchArm { pattern, guard, body, pos: apos });
             if braced {
@@ -2464,6 +2482,12 @@ impl Parser {
 
     fn parse_direct_pattern_arm(&mut self) -> R<Pattern> {
         let pos = self.pos();
+        if matches!(self.word_at(0), Some("Some" | "None" | "Ok" | "Err")) {
+            if self.word_at(0).is_some_and(|name| self.pattern_constants.contains_key(name)) {
+                return Err(Diagnostic::new(pos, "E_PATTERN_NAME", "ambiguous stored Pattern and ADT constructor name"));
+            }
+            return self.parse_pattern();
+        }
         if self.is_word("_") {
             self.advance();
             return Ok(Pattern::Wild);
@@ -2798,9 +2822,16 @@ impl Parser {
                 "Some" | "Ok" | "Err" => {
                     self.advance();
                     self.expect(Tok::LParen, "'(' after payload variant")?;
-                    let (name, _) = self.ident("a payload binding name")?;
-                    self.expect(Tok::RParen, "')' after payload binding")?;
-                    Ok(Pattern::Adt(w, Some(name)))
+                    let bind = if self.eat(&Tok::RParen) { None }
+                    else if self.eat_word("_") {
+                        self.expect(Tok::RParen, "')' after ignored payload")?;
+                        None
+                    } else {
+                        let (name, _) = self.ident("a payload binding or '_'")?;
+                        self.expect(Tok::RParen, "')' after payload binding")?;
+                        Some(name)
+                    };
+                    Ok(Pattern::Adt(w, bind))
                 },
                 "_" => {
                     self.advance();

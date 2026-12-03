@@ -199,6 +199,37 @@ static void handle_table_requires_live_entry() {
     std::puts("SLAB_LIVE_ENTRY_PASS generations=12285");
 }
 
+template<class Heap>
+static void ownership_metadata_budget_profile() {
+    constexpr std::size_t reserve = 1 << 20;
+    constexpr std::size_t charge = reserve / Heap::kPageBytes * 48;
+    auto c = config(reserve, reserve);
+    c.ownership_metadata_budget = 0;
+    Heap raw(c);
+    REQUIRE(raw.ok() && raw.ownership_metadata_bytes() == 0);
+    c.handle_capacity = 4;
+    c.handle_generation_bits = 2;
+    c.ownership_metadata_budget = charge - 1;
+    Heap denied(c);
+    REQUIRE(!denied.ok() && denied.ownership_metadata_bytes() == 0);
+    c.ownership_metadata_budget = charge;
+    Heap mixed(c);
+    REQUIRE(mixed.ok());
+    REQUIRE(mixed.ownership_metadata_reservation_bytes() == charge);
+    REQUIRE(mixed.ownership_metadata_bytes() == charge);
+    auto handle = mixed.allocate_handle(8192);
+    REQUIRE(handle && mixed.ownership_metadata_bytes() == charge);
+    REQUIRE(mixed.free_handle(handle.value) == SlabStatus::Ok);
+    mixed.retire();
+    REQUIRE(mixed.ownership_metadata_bytes() == 0 && mixed.ownership_metadata_reservation_bytes() == 0);
+}
+static void ownership_metadata_budget() {
+    ownership_metadata_budget_profile<ActorSlabHeap>();
+    ownership_metadata_budget_profile<oreslang::runtime::ActorSlabHeapSmall>();
+    ownership_metadata_budget_profile<oreslang::runtime::BasicActorSlabHeap<2048>>();
+    std::puts("OWNERSHIP_METADATA_BUDGET_PASS profiles=3");
+}
+
 static void mixed_release_authority() {
     for (std::size_t size : {16u, 40u, 2048u, 3000u, 8192u}) {
         for (std::uint32_t capacity : {1u, 2u, 4u}) {
@@ -417,6 +448,7 @@ int main() {
     budget_is_failure_atomic();
     handles_fifo_stale_and_quarantine();
     handle_table_requires_live_entry();
+    ownership_metadata_budget();
     mixed_release_authority();
     stress_fragmentation();
     caller_buffer_and_retire();
