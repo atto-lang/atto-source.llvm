@@ -160,6 +160,7 @@ inline void resolve_native_sums(Program& program) {
         bool array = false;
         ScalarType element = ScalarType::I64;
         std::string element_class{};
+        bool immutable_local_option = false;
     };
     using Env = std::unordered_map<std::string, Hint>;
     std::unordered_map<std::string, const ClassDecl*> classes;
@@ -167,7 +168,13 @@ inline void resolve_native_sums(Program& program) {
     for (const auto& cls : program.classes) classes.emplace(cls.name, &cls);
     for (const auto& fn : program.functions) functions.emplace(native_function_slot(fn.name, fn.parameters.size()), &fn);
     auto field_hint = [](const ClassField& f) { return Hint{f.scalar_type, f.sum_type, f.class_name, f.int_array, f.array_element_type, f.array_record_class}; };
-    auto local_hint = [](const LocalBinding& b) { return Hint{b.scalar_type, b.sum_type, b.class_name, b.int_array, b.array_element_type, b.array_record_class}; };
+    auto local_hint = [](const LocalBinding& b) {
+        return Hint{b.scalar_type, b.sum_type, b.class_name, b.int_array, b.array_element_type,
+            b.array_record_class, b.sum_type == "Option<int>" && !b.assignable &&
+            b.class_name.empty() && !b.int_array && !b.record_view && !b.native_box_i64};
+    };
+    // First slice: only plain synchronous top-level local initializers.
+    bool allow_option_projection = false;
     auto add_type = [&](NativeSumType::Kind kind, ScalarType value, ScalarType error = ScalarType::I64,
                         bool trap_error = false) {
         const auto name = native_sum_name(kind, value, error, trap_error);
@@ -315,11 +322,11 @@ inline void resolve_native_sums(Program& program) {
             // admitted lane. Fuse an immediately consumed Result status query
             // before any Result descriptor/allocation is created. Resolve the
             // original variable lexically; never select by expected type.
-            if (e.left->kind == E::SumConstruct && e.left->trap_origin &&
+            if (allow_option_projection && e.left->kind == E::SumConstruct && e.left->trap_origin &&
                     e.left->arguments.size() == 1 && e.left->arguments.front() &&
                     e.left->arguments.front()->kind == E::Variable) {
                 const auto found = env.find(e.left->arguments.front()->name);
-                if (found != env.end() && found->second.sum == "Option<int>" &&
+                if (found != env.end() && found->second.immutable_local_option && found->second.sum == "Option<int>" &&
                         found->second.cls.empty() && !found->second.array &&
                         found->second.scalar == ScalarType::I64) {
                     (void)fuse_native_option_trap_query(e, native_sum(program, found->second.sum));
@@ -423,12 +430,22 @@ inline void resolve_native_sums(Program& program) {
         }
         for (auto& field : cls.fields) if (field.initializer_expression) expression(*field.initializer_expression, env, field.sum_type);
     }
-    auto function = [&](Function& fn) {
+    auto function = [&](Function& fn, bool top_level) {
+        const bool projection_profile = top_level && fn.method_owner.empty() &&
+            fn.generic_parameters.empty() && !fn.foreign_import && !fn.async_source_i64 &&
+            !fn.scalar_while && fn.statements.empty() && fn.early_returns.empty() &&
+            !fn.caught_throw_value && fn.catch_binding.empty() && fn.caught_throw_defers.empty() &&
+            fn.source_tasks.empty() && fn.future_pipelines.empty() && fn.actor_task_await_name.empty() &&
+            fn.ready_await_actor.empty() && fn.done_await_actor.empty() && fn.ready_future_name.empty() &&
+            fn.actor_spawns.empty() && fn.actor_sends.empty() && fn.actor_stops.empty() &&
+            fn.actor_actions.empty() && fn.actor_field_writes.empty();
         Env env;
         for (const auto& p : fn.parameters) env.emplace(p.name, Hint{p.scalar_type, p.sum_type, p.class_name});
         for (auto& binding : fn.locals) {
             if (binding.initializer) {
+                allow_option_projection = projection_profile;
                 const auto actual = expression(*binding.initializer, env, binding.sum_type);
+                allow_option_projection = false;
                 if (actual.sum != binding.sum_type)
                     throw std::runtime_error("native local Option/Result initializer cannot implicitly wrap or erase tagged value");
             }
@@ -483,7 +500,7 @@ inline void resolve_native_sums(Program& program) {
                 throw std::runtime_error("native result cannot implicitly wrap or erase Option/Result");
         }
     };
-    for (auto& fn : program.functions) function(fn);
-    for (auto& actor : program.actors) function(actor.on_message);
+    for (auto& fn : program.functions) function(fn, true);
+    for (auto& actor : program.actors) function(actor.on_message, false);
 }
 }
