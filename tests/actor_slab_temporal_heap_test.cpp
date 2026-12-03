@@ -77,6 +77,27 @@ int main() {
       catch(int n) { CHECK(n==7); }
       auto next=c.acquire(*q,Mode::read); CHECK(next && next->read(0,out) && out==payload);
     }
+    // Nested independent leases must both unwind after STOP, while a denied
+    // inner conflicting acquisition must leave the outer lease intact.
+    for (unsigned i=0;i<128;++i) {
+        Heap c(config(),4096); auto a=c.allocate(4), b=c.allocate(4);
+        CHECK(a && b);
+        std::array<std::byte,1> value{static_cast<std::byte>(i)};
+        bool caught=false;
+        try {
+            auto x=c.acquire(*a,Mode::write); CHECK(x && x->write(0,value));
+            CHECK(!c.acquire(*a,Mode::read));
+            CHECK(c.stats().slab_live==2 && c.stats().open);
+            auto y=c.acquire(*b,Mode::read); CHECK(y);
+            c.stop();
+            CHECK(c.stats().slab_live==2 && c.stats().draining==2);
+            CHECK(x->read(0,out) && out==value);
+            CHECK(y->read(0,out) && out[0]==std::byte{0});
+            throw i;
+        } catch(unsigned n) { CHECK(n==i); caught=true; }
+        CHECK(caught && !c.stats().open && c.stats().slab_live==0 &&
+              c.stats().draining==0 && !c.stats().poisoned);
+    }
     // Two concurrent readers must independently pin storage; STOP cannot
     // reclaim it until both release. Writer admission is denied while pinned.
     for (unsigned i = 0; i < 100; ++i) {
@@ -119,5 +140,5 @@ int main() {
         CHECK(!c.acquire(*q,Mode::read) && c.stats().slab_live == 0 && !c.stats().poisoned);
     }
     CHECK(acquired + rejected == 300);
-    std::printf("ACTOR_SLAB_TEMPORAL_PASS races=300 dual_reader_stop=100 acquired=%u rejected=%u\n",acquired,rejected);
+    std::printf("ACTOR_SLAB_TEMPORAL_PASS races=300 dual_reader_stop=100 nested_stop_unwind=128 acquired=%u rejected=%u\n",acquired,rejected);
 }
