@@ -196,6 +196,7 @@ struct LocalBinding {
     bool heap_owned = false;
     bool native_box_i64 = false; // non-Copy Box<int> backed by native owned region
     bool int_array = false; // non-Copy owned i64-slot array local, no escape
+    std::vector<std::int64_t> array_literal_values; // bounded checked root i64 literals
     ScalarType array_element_type = ScalarType::I64; // int value or checked immutable String handle
     std::string array_record_class;
     bool record_view = false; // class-valued initializer: leaf view or uniquely owned array-containing call result
