@@ -5,6 +5,7 @@ on:
       - scripts/compile-aot.sh
       - tests/native_borrow_tail_forward.sh
       - tests/native_borrow_forward_machine.sh
+      - tests/arm64_borrow_forward_machine.sh
       - tests/fixtures/ownership-bang-v1/borrow-tail-forward.atto
       - tests/fixtures/ownership-bang-v1/borrow-class-forward.atto
       - tests/fixtures/ownership-bang-v1/borrow-multi-forward.atto
@@ -98,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-19 llvm-19-dev cmake ninja-build
+          sudo apt-get install -y --no-install-recommends clang-19 llvm-19-dev cmake ninja-build gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
           /usr/bin/clang-19 --version
       - name: Build source-owned oreslang-llvmc and mandatory no-GC IR auditor
         shell: bash
@@ -200,6 +201,7 @@ jobs:
           set -euo pipefail
           bash tests/native_borrow_tail_forward.sh "$RUNNER_TEMP/atto-llvm-compiler/oreslang-llvmc" /usr/bin/clang-19
           bash tests/native_borrow_forward_machine.sh "$RUNNER_TEMP/atto-llvm-compiler/oreslang-llvmc" /usr/bin/llc-19 /usr/bin/clang-19
+          bash tests/arm64_borrow_forward_machine.sh "$RUNNER_TEMP/atto-llvm-compiler/oreslang-llvmc" /usr/bin/llc-19 /usr/bin/aarch64-linux-gnu-gcc
       - name: Retain guest receipts separately from host-only smoke
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
