@@ -2,6 +2,7 @@
 // Runs on 64-bit and 32-bit hosts (see tests/native_heap_pointer_width_gate.rs).
 #include "oreslang/runtime/ActorSlabHeap.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -468,7 +469,97 @@ static void width_preflight() {
     REQUIRE(heap.stats().live_objects == before.live_objects);
 }
 
+// Identical bounded history inventory to Java #2763 and Rust #1090.
+static void actual_handle_history_refinement() {
+    using H = ActorSlabHeap::Handle32;
+    std::uint64_t comparisons = 0;
+    auto history = [&](const std::vector<unsigned>& ops, bool exhaust) {
+        auto c = config(16384, 16384, 2, 2);
+        c.commit_granule = 4096;
+        ActorSlabHeap heap(c);
+        REQUIRE(heap.ok());
+        REQUIRE(heap.handle_slot_bits() == 2 && heap.handle_max_generation() == 3);
+        std::vector<std::uint32_t> queue{1,2}, active;
+        std::array<std::uint32_t,3> issued{};
+        bool retired = false;
+        auto snapshot = [&] {
+            const auto t = heap.stats();
+            return std::array<std::uint64_t,10>{t.reserved_bytes,t.committed_bytes,t.metadata_bytes,
+                t.live_block_bytes,t.live_objects,t.live_pages,t.free_pages,t.quarantined_handles,
+                heap.ownership_metadata_bytes(),heap.ownership_metadata_reservation_bytes()};
+        };
+        for (unsigned op : ops) {
+            const auto before = snapshot();
+            if (op == 0) {
+                const auto r = heap.allocate_handle(16,8);
+                if (retired || queue.empty()) {
+                    REQUIRE(r.status == (retired ? SlabStatus::Retired : SlabStatus::HandleTableFull));
+                    REQUIRE(snapshot() == before);
+                } else {
+                    const auto slot = queue.front(); queue.erase(queue.begin());
+                    const auto expected = 4 * (++issued[slot]) + slot;
+                    REQUIRE(r && r.value.word == expected);
+                    active.push_back(expected);
+                }
+            } else if (op == 1 || op == 2) {
+                if (active.empty()) {
+                    REQUIRE(heap.free_handle(H{0}) == (retired ? SlabStatus::Retired : SlabStatus::InvalidRef));
+                    REQUIRE(snapshot() == before);
+                } else {
+                    const auto i = op == 1 ? active.begin() : active.end()-1;
+                    const auto word = *i;
+                    if (retired) {
+                        REQUIRE(heap.free_handle(H{word}) == SlabStatus::Retired);
+                        REQUIRE(snapshot() == before);
+                    } else {
+                        REQUIRE(heap.free_handle(H{word}) == SlabStatus::Ok);
+                        active.erase(i);
+                        const auto slot = word % 4;
+                        if (issued[slot] < 3) queue.push_back(slot);
+                    }
+                }
+            } else if (op == 3) {
+                REQUIRE(heap.free_handle(H{0}) == (retired ? SlabStatus::Retired : SlabStatus::InvalidRef));
+                REQUIRE(snapshot() == before);
+            } else if (op == 4) {
+                const auto expected = retired ? SlabStatus::Retired : queue.empty() ? SlabStatus::HandleTableFull : SlabStatus::InvalidSize;
+                REQUIRE(heap.allocate_handle(0,8).status == expected);
+                REQUIRE(snapshot() == before);
+            } else if (op == 5) {
+                heap.retire(); retired = true;
+            } else { REQUIRE(false); }
+            std::uint32_t first = 0;
+            for (std::uint32_t g=1; g<=3; ++g) for (std::uint32_t slot=1; slot<=2; ++slot) {
+                const auto word = 4*g+slot;
+                bool live = false;
+                for (auto w : active) if (w == word) live = true;
+                const auto r = heap.resolve_handle(H{word});
+                REQUIRE(r.status == (retired ? SlabStatus::Retired : live ? SlabStatus::Ok : SlabStatus::StaleHandle));
+                if (!retired && live) {
+                    REQUIRE(r.value.storage() != 0 && r.value.storage() != first);
+                    first = r.value.storage();
+                }
+                ++comparisons;
+            }
+            REQUIRE(heap.stats().live_objects == (retired ? 0 : active.size()));
+        }
+        if (exhaust) {
+            REQUIRE(heap.stats().quarantined_handles == 2);
+            REQUIRE(heap.stats().live_objects == 0);
+        }
+    };
+    for (unsigned n=0; n<7776; ++n) {
+        unsigned v=n; std::vector<unsigned> ops(5);
+        for (auto& op : ops) { op=v%6; v/=6; }
+        history(ops,false);
+    }
+    history({0,1,0,1,0,1,0,1,0,1,0,1,0},true);
+    REQUIRE(comparisons == 233358);
+    std::puts("HANDLE_HISTORY_PASS histories=7776 directed=1 comparisons=233358");
+}
+
 int main() {
+    actual_handle_history_refinement();
     width_preflight();
     basic_and_classes();
     page_packing_and_reuse();
