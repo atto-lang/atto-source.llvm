@@ -2719,6 +2719,25 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                         storage, field_storage, declarations, &region_moves);
                 }
                 llvm::Value* handle = new_checked_array(binding.name);
+                // Literal-only root arrays use the same checked owned region
+                // and pre-registered cleanup shadow as new Array<int>().
+                for (const auto value : binding.array_literal_values) {
+                    if (!array_region || !array_failure || !array_failure_status)
+                        throw std::runtime_error("native bracket array lacks owned region");
+                    auto* status = builder.CreateCall(arrayAdd,
+                        {array_region, handle, llvm::ConstantInt::getSigned(i64, value)},
+                        binding.name + ".literal.add.status");
+                    auto* ok = llvm::BasicBlock::Create(context,
+                        binding.name + ".literal.add.ok", function);
+                    auto* denied = llvm::BasicBlock::Create(context,
+                        binding.name + ".literal.add.denied", function);
+                    builder.CreateCondBr(builder.CreateICmpEQ(status,
+                        llvm::ConstantInt::get(status->getType(), 0)), ok, denied);
+                    builder.SetInsertPoint(denied);
+                    builder.CreateStore(status, array_failure_status);
+                    builder.CreateBr(array_failure);
+                    builder.SetInsertPoint(ok);
+                }
                 if (binding.initializer) {
                     if (!array_region || !array_failure || !array_failure_status)
                         throw std::runtime_error("native String split has no owned array region");
