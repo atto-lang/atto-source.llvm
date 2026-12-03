@@ -1,0 +1,244 @@
+{
+  "schemaVersion": 1,
+  "contract": "sealed-scalar-lifecycle-traces-v1",
+  "scope": "Draft host runtime operation corpus; not source syntax, scheduler refinement, or evidence of guest execution",
+  "extends": [
+    "namespace-actor-state-v1",
+    "sealed-actor-state-witness-reference-v2"
+  ],
+  "initial": {
+    "letInt": 0,
+    "valInt": 7,
+    "valBool": true,
+    "logicalSegments": 2,
+    "retired": false,
+    "physicallyQuiesced": false
+  },
+  "operationLegend": {
+    "R0/R1": "try read loan for logical segment 0/1",
+    "W0/W1": "try write loan for logical segment 0/1",
+    "release0/release1": "release current lexical loan",
+    "readValInt0/readValBool0": "read immutable value with current view; assert original 7/true",
+    "writeLetInt0": "attempt change mutable integer to 1; assert value changes only on ALLOW",
+    "writeValInt0/writeValBool0": "attempt change immutable field to 8/false; assert values unchanged on DENY",
+    "readStale0": "attempt access through previous released view",
+    "readForeign0": "attempt view access in foreign actor identity",
+    "readCurrent0": "read using current segment and view",
+    "stop": "first-phase retirement",
+    "quiesce": "physical task quiescence notification (also retires if live)",
+    "observeReclaimed": "observe storage reclamation without granting authority"
+  },
+  "receiptRequirements": [
+    "reset initial state per case",
+    "run real runtime operations, not replay expected values",
+    "assert denied operations preserve scalar values and loan ownership",
+    "record exact backend head/tree, actual test steps and per-case outcomes",
+    "record unsupported profile separately; no host-to-guest or native AOT promotion"
+  ],
+  "cases": [
+    {
+      "id": "rw_readers",
+      "operations": [
+        "R0",
+        "R1",
+        "W0",
+        "release0",
+        "release1",
+        "W0"
+      ],
+      "expected": [
+        "ALLOW",
+        "ALLOW",
+        "DENY",
+        "ALLOW",
+        "ALLOW",
+        "ALLOW"
+      ]
+    },
+    {
+      "id": "writer_exclusion",
+      "operations": [
+        "W0",
+        "R1",
+        "W1",
+        "release0",
+        "R1"
+      ],
+      "expected": [
+        "ALLOW",
+        "DENY",
+        "DENY",
+        "ALLOW",
+        "ALLOW"
+      ]
+    },
+    {
+      "id": "immutable_int_bool",
+      "operations": [
+        "W0",
+        "writeLetInt0",
+        "writeValInt0",
+        "writeValBool0",
+        "readValInt0",
+        "readValBool0"
+      ],
+      "expected": [
+        "ALLOW",
+        "ALLOW",
+        "DENY",
+        "DENY",
+        "ALLOW",
+        "ALLOW"
+      ]
+    },
+    {
+      "id": "readonly_mutation",
+      "operations": [
+        "R0",
+        "writeLetInt0",
+        "readValInt0"
+      ],
+      "expected": [
+        "ALLOW",
+        "DENY",
+        "ALLOW"
+      ]
+    },
+    {
+      "id": "stale_segment",
+      "operations": [
+        "R0",
+        "release0",
+        "R0",
+        "readStale0",
+        "readCurrent0"
+      ],
+      "expected": [
+        "ALLOW",
+        "ALLOW",
+        "ALLOW",
+        "DENY",
+        "ALLOW"
+      ]
+    },
+    {
+      "id": "foreign_actor",
+      "operations": [
+        "R0",
+        "readForeign0",
+        "readCurrent0"
+      ],
+      "expected": [
+        "ALLOW",
+        "DENY",
+        "ALLOW"
+      ]
+    },
+    {
+      "id": "stop_revokes",
+      "operations": [
+        "W0",
+        "stop",
+        "readCurrent0",
+        "writeLetInt0",
+        "R1",
+        "release0",
+        "observeReclaimed",
+        "quiesce",
+        "observeReclaimed"
+      ],
+      "expected": [
+        "ALLOW",
+        "ALLOW",
+        "DENY",
+        "DENY",
+        "DENY",
+        "ALLOW",
+        "FALSE",
+        "ALLOW",
+        "TRUE"
+      ]
+    },
+    {
+      "id": "quiescence_waits_loan",
+      "operations": [
+        "R0",
+        "quiesce",
+        "observeReclaimed",
+        "readCurrent0",
+        "release0",
+        "observeReclaimed"
+      ],
+      "expected": [
+        "ALLOW",
+        "ALLOW",
+        "FALSE",
+        "DENY",
+        "ALLOW",
+        "TRUE"
+      ]
+    },
+    {
+      "id": "empty_stop_not_reclaim",
+      "operations": [
+        "stop",
+        "observeReclaimed",
+        "quiesce",
+        "observeReclaimed"
+      ],
+      "expected": [
+        "ALLOW",
+        "FALSE",
+        "ALLOW",
+        "TRUE"
+      ]
+    }
+  ],
+  "backendEvidence": {
+    "java": {
+      "host": "NOT_EXECUTED",
+      "guest": "NOT_EXECUTED",
+      "nativeAot": "NOT_EXECUTED"
+    },
+    "llvm": {
+      "host": "NOT_EXECUTED",
+      "guest": "NOT_EXECUTED",
+      "nativeAot": "NOT_EXECUTED"
+    },
+    "rs": {
+      "host": "NOT_EXECUTED",
+      "guest": "NOT_EXECUTED",
+      "nativeAot": "NOT_EXECUTED"
+    },
+    "forge": {
+      "host": "NOT_EXECUTED",
+      "guest": "NOT_EXECUTED",
+      "nativeAot": "NOT_EXECUTED"
+    },
+    "net": {
+      "host": "NOT_EXECUTED",
+      "guest": "NOT_EXECUTED",
+      "nativeAot": "NOT_EXECUTED"
+    },
+    "wasm": {
+      "host": "NOT_EXECUTED",
+      "guest": "NOT_EXECUTED",
+      "nativeAot": "NOT_EXECUTED"
+    },
+    "js": {
+      "host": "NOT_EXECUTED",
+      "guest": "NOT_EXECUTED",
+      "nativeAot": "NOT_EXECUTED"
+    },
+    "cranelift": {
+      "host": "NOT_EXECUTED",
+      "guest": "NOT_EXECUTED",
+      "nativeAot": "NOT_EXECUTED"
+    },
+    "hdl": {
+      "host": "NOT_EXECUTED",
+      "guest": "NOT_EXECUTED",
+      "nativeAot": "NOT_EXECUTED"
+    }
+  }
+}

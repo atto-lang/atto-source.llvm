@@ -13,7 +13,8 @@
 //    rather than a large contiguous reservation.
 //  * Offset32 (`CompressedActorRef`, offset/8 + 1) is the default reference:
 //    no per-object metadata at all, for compiler-proven actor-local lifetimes.
-//    It detects foreign, freed and misaligned refs (bitmap), not ABA.
+//    It detects freed and misaligned refs (bitmap), not ABA or heap identity.
+//    Raw release is denied for Handle32-owned allocations.
 //  * Handle32 is the explicit alternative where stale-reference protection
 //    needs indirection: 8 bytes per handle-table entry, slot bits sized to the
 //    configured capacity, FIFO slot reuse so generations wear evenly, and an
@@ -67,6 +68,8 @@ struct ActorSlabHeapConfig final {
     // A smaller value is a deliberate workload profile (and makes exhaustion
     // testable); it never exceeds 32 - slot bits.
     std::uint32_t handle_generation_bits = 0;
+    // Independent cap for mixed-mode ownership bitmap payload only.
+    std::size_t ownership_metadata_budget = static_cast<std::size_t>(-1);
 };
 
 struct ActorSlabHeapStats final {
@@ -154,6 +157,8 @@ private:
 
     std::uint32_t max_pages_ = 0;
     std::unique_ptr<std::uint8_t[]> kinds_; // one byte per page, allocated once
+    // Optional sidecar: one bit per possible block, only in mixed heaps.
+    std::unique_ptr<std::uint8_t[]> handle_owned_;
     std::uint32_t high_water_pages_ = 0; // pages ever carved
     std::array<std::uint32_t, kClasses> partial_{}; // class -> first partial page + 1
     std::uint32_t free_runs_ = kNone;   // free page runs (page + 1)
@@ -186,8 +191,10 @@ private:
     SlabStatus commit_through(std::size_t end) noexcept {
         if (end <= committed_) return SlabStatus::Ok;
         if (end > reserve_) return SlabStatus::OutOfMemory;
-        std::size_t target = (end + granule_ - 1) / granule_ * granule_;
-        if (target > reserve_) target = reserve_;
+        // Round without overflowing size_t; clamp to the representable reserve.
+        const std::size_t remainder = end % granule_;
+        const std::size_t padding = remainder == 0 ? 0 : granule_ - remainder;
+        std::size_t target = padding > reserve_ - end ? reserve_ : end + padding;
         if (target > budget_) {
             if (end > budget_) return SlabStatus::BudgetExceeded;
             target = budget_;
@@ -311,6 +318,20 @@ private:
         return {SlabStatus::InvalidRef, {}};
     }
 
+    bool handle_owned(const Located& l) const noexcept {
+        if (!handle_owned_) return false;
+        const auto block = l.large ? 0u : l.block;
+        const auto i = std::size_t{l.page} * kBitmapBytes + (block >> 3);
+        return (handle_owned_[i] & (1u << (block & 7))) != 0;
+    }
+    void set_handle_owned(const Located& l, bool owned) noexcept {
+        const auto block = l.large ? 0u : l.block;
+        auto& byte = handle_owned_[std::size_t{l.page} * kBitmapBytes + (block >> 3)];
+        const auto mask = static_cast<std::uint8_t>(1u << (block & 7));
+        if (owned) byte = static_cast<std::uint8_t>(byte | mask);
+        else byte = static_cast<std::uint8_t>(byte & ~mask);
+    }
+
     void init(std::byte* base, std::size_t reserve, const ActorSlabHeapConfig& config) {
         base_ = base;
         reserve_ = reserve;
@@ -319,11 +340,19 @@ private:
                  : config.commit_granule / kPageBytes * kPageBytes;
         max_pages_ = static_cast<std::uint32_t>(reserve / kPageBytes);
         stats_.reserved_bytes = reserve;
+        if (config.handle_capacity != 0 &&
+            std::size_t{max_pages_} * kBitmapBytes > config.ownership_metadata_budget) {
+            retired_ = true;
+            return;
+        }
         // Construction-time host allocation (never on the fast path), counted.
         kinds_.reset(new (std::nothrow) std::uint8_t[max_pages_]());
         if (!kinds_) { retired_ = true; return; }
         stats_.metadata_bytes += max_pages_;
         if (config.handle_capacity == 0) return;
+        // Page count times bitmap bytes is bounded by the reserved span.
+        handle_owned_.reset(new (std::nothrow) std::uint8_t[std::size_t{max_pages_} * kBitmapBytes]());
+        if (!handle_owned_) { retired_ = true; return; }
         handle_capacity_ = config.handle_capacity;
         while ((std::uint64_t{1} << slot_bits_) <= handle_capacity_) ++slot_bits_;
         if (slot_bits_ >= 31) { retired_ = true; return; } // need >= 2 generation bits
@@ -336,8 +365,10 @@ private:
             gen_bits = config.handle_generation_bits;
         }
         max_gen_ = static_cast<std::uint32_t>((std::uint64_t{1} << gen_bits) - 1);
-        const std::size_t table = std::size_t{handle_capacity_} * sizeof(HandleEntry);
-        const auto pages = static_cast<std::uint32_t>((table + kHeaderBytes + kPageBytes - 1) / kPageBytes);
+        // Validate the full metadata extent before narrowing on 32-bit hosts.
+        const std::uint64_t table = std::uint64_t{handle_capacity_} * sizeof(HandleEntry) + kHeaderBytes;
+        if (table > reserve_) { retired_ = true; return; }
+        const auto pages = static_cast<std::uint32_t>((table + kPageBytes - 1) / kPageBytes);
         const auto run = take_pages(pages);
         if (!run) { retired_ = true; return; }
         PageHeader* h = page(run.value);
@@ -402,6 +433,13 @@ public:
 
     bool ok() const noexcept { return !retired_; }
     const ActorSlabHeapStats& stats() const noexcept { return stats_; }
+    // Sidecar payload, excluding host allocator overhead; not process RSS.
+    std::size_t ownership_metadata_bytes() const noexcept {
+        return handle_owned_ ? std::size_t{max_pages_} * kBitmapBytes : 0;
+    }
+    std::size_t ownership_metadata_reservation_bytes() const noexcept {
+        return ownership_metadata_bytes();
+    }
     std::uint32_t handle_slot_bits() const noexcept { return slot_bits_; }
     std::uint32_t handle_max_generation() const noexcept { return max_gen_; }
 
@@ -453,10 +491,15 @@ public:
         return encode(offset);
     }
 
-    SlabStatus free(Ref ref) noexcept {
+    SlabStatus free(Ref ref) noexcept { return free_internal(ref, false); }
+
+private:
+    SlabStatus free_internal(Ref ref, bool via_handle) noexcept {
         const auto at = locate(ref);
         if (!at) return at.status;
         const Located& l = at.value;
+        if (handle_owned(l) != via_handle) return SlabStatus::InvalidRef;
+        if (via_handle) set_handle_owned(l, false);
         PageHeader* h = page(l.page);
         if (l.large) {
             for (std::uint32_t p = 0; p < l.block; ++p)
@@ -494,6 +537,7 @@ public:
         return SlabStatus::Ok;
     }
 
+public:
     // Checked dereference: `bytes` must fit inside the live block.
     Result<void*> resolve(Ref ref, std::size_t bytes) const noexcept {
         const auto at = locate(ref);
@@ -513,6 +557,7 @@ public:
         HandleEntry& e = handles_[slot];
         free_slot_head_ = e.ref;
         if (free_slot_head_ == kNone) free_slot_tail_ = kNone;
+        set_handle_owned(locate(obj.value).value, true);
         e.ref = obj.value.storage();
         const auto generation = e.gen;
         e.gen |= kHandleLive;
@@ -528,13 +573,16 @@ public:
         const HandleEntry& e = handles_[slot1 - 1];
         if ((e.gen & kHandleLive) == 0 || (handle.word >> slot_bits_) != (e.gen & ~kHandleLive))
             return {SlabStatus::StaleHandle, {}};
-        return {SlabStatus::Ok, Ref::from_storage(e.ref)};
+        const auto ref = Ref::from_storage(e.ref);
+        const auto at = locate(ref);
+        if (!at || !handle_owned(at.value)) return {SlabStatus::StaleHandle, {}};
+        return {SlabStatus::Ok, ref};
     }
 
     SlabStatus free_handle(Handle32 handle) noexcept {
         const auto ref = resolve_handle(handle);
         if (!ref) return ref.status;
-        const SlabStatus s = free(ref.value);
+        const SlabStatus s = free_internal(ref.value, true);
         if (s != SlabStatus::Ok) return s;
         const std::uint32_t slot = (handle.word & ((std::uint32_t{1} << slot_bits_) - 1)) - 1;
         HandleEntry& e = handles_[slot];
@@ -585,6 +633,7 @@ public:
         base_ = nullptr;
         handles_ = nullptr;
         kinds_.reset();
+        handle_owned_.reset();
         retired_ = true;
         committed_ = 0;
         stats_ = ActorSlabHeapStats{};
@@ -592,9 +641,10 @@ public:
 
 private:
     Result<Ref> allocate_large(std::size_t bytes) noexcept {
-        if (bytes > reserve_) return {SlabStatus::OutOfMemory, {}};
+        if (reserve_ < kHeaderBytes || bytes > reserve_ - kHeaderBytes)
+            return {SlabStatus::OutOfMemory, {}};
         const std::size_t total = bytes + kHeaderBytes;
-        const auto pages = static_cast<std::uint32_t>((total + kPageBytes - 1) / kPageBytes);
+        const auto pages = static_cast<std::uint32_t>(total / kPageBytes + (total % kPageBytes != 0));
         const auto run = take_pages(pages);
         if (!run) return {run.status, {}};
         PageHeader* h = page(run.value);
