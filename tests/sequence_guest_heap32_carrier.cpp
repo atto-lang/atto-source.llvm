@@ -9,7 +9,7 @@
 #include <cstdio>
 #include <new>
 using oreslang::runtime::vm::ActorSlabHeap32;
-static std::array<std::uint8_t,65536> cage{};
+alignas(8) static std::array<std::uint8_t,65536> cage{};
 static ActorSlabHeap32 heap(32768);
 static std::uint32_t active=0, extent=0;
 static std::size_t news=0;
