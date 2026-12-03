@@ -84,6 +84,22 @@ if(BUILD_TESTING)
         PROPERTIES TIMEOUT 15)
 
     find_package(Threads REQUIRED)
+    # Host-only debug storage refinement; no executable guest dbg support.
+    if(UNIX AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+        add_executable(oreslang-native-debug-scalar-queue-v1-test
+            tests/debug_scalar_queue_v1_test.c
+            src/main/cpp/oreslang/runtime/DebugScalarQueueV1.c)
+        target_include_directories(oreslang-native-debug-scalar-queue-v1-test PRIVATE
+            src/main/cpp/oreslang/runtime)
+        set_target_properties(oreslang-native-debug-scalar-queue-v1-test PROPERTIES
+            C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+        target_compile_options(oreslang-native-debug-scalar-queue-v1-test PRIVATE
+            -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+        target_link_libraries(oreslang-native-debug-scalar-queue-v1-test PRIVATE Threads::Threads)
+        add_test(NAME native_debug_scalar_queue_v1_host_refinement
+            COMMAND oreslang-native-debug-scalar-queue-v1-test)
+        set_tests_properties(native_debug_scalar_queue_v1_host_refinement PROPERTIES TIMEOUT 90)
+    endif()
     add_executable(oreslang-native-string-region-test
         tests/native_string_region_test.c src/main/cpp/oreslang/runtime/NativeStringRegion.c)
     target_include_directories(oreslang-native-string-region-test PRIVATE src/main/cpp)
