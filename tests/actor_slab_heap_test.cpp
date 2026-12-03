@@ -357,7 +357,24 @@ static void small_page_profile() {
     REQUIRE(tiny.stats().live_pages * Small::kPageBytes < tiny4k.stats().live_pages * ActorSlabHeap::kPageBytes);
 }
 
+static void width_preflight() {
+    for (std::uint32_t capacity : {8192u, 1u << 29, (1u << 29) + 1, (1u << 30) - 1}) {
+        ActorSlabHeap rejected(config(64 * 1024, 64 * 1024, capacity));
+        REQUIRE(!rejected.ok());
+    }
+    auto c = config(64 * 1024, 4096);
+    c.commit_granule = std::numeric_limits<std::size_t>::max();
+    ActorSlabHeap heap(c);
+    REQUIRE(heap.ok());
+    REQUIRE(heap.allocate(16));
+    REQUIRE(heap.stats().committed_bytes == 4096);
+    const auto before = heap.stats();
+    REQUIRE(heap.allocate(64 * 1024).status == SlabStatus::OutOfMemory);
+    REQUIRE(heap.stats().live_objects == before.live_objects);
+}
+
 int main() {
+    width_preflight();
     basic_and_classes();
     page_packing_and_reuse();
     forged_and_interior_refs();
