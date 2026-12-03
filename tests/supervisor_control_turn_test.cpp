@@ -428,6 +428,77 @@ int main() {
     otherEffect.confirm_effect(*otherReceipt);
     CHECK(ambiguousRestart.reserved_count() == 0 && otherEffect.reserved_count() == 0);
 
+    // Trusted negative reconciliation must retire the attempt, not make the
+    // same ticket executable again. Exercise same child, generation and effect.
+    SupervisorControlTurn negativeStop(2);
+    Hooks negativeHooks;
+    negativeHooks.next = SupervisorControlTurn::Decision::Stop;
+    negativeHooks.stop_receipt = SupervisorControlTurn::StopReceipt::Uncertain;
+    Key retryStop{"negative-stop", 9};
+    Key sibling{"negative-sibling", 1};
+    negativeStop.reserve_child(retryStop);
+    negativeStop.reserve_child(sibling);
+    CHECK(negativeStop.publish_child(retryStop, Kind::Panic, "original"));
+    CHECK(negativeStop.admit_turn(negativeHooks, false) == SupervisorControlTurn::Admitted::Control);
+    const auto oldStop = negativeStop.pending_effect();
+    CHECK(oldStop && !oldStop->delivery.reoffered());
+    reject([&]{ negativeStop.confirm_not_applied(*otherReceipt); });
+    auto wrongStopKind = *oldStop;
+    wrongStopKind.kind = Effect::Restart;
+    reject([&]{ negativeStop.confirm_not_applied(wrongStopKind); });
+    CHECK(negativeStop.publish_child(sibling, Kind::Panic, "sibling"));
+    negativeStop.confirm_not_applied(*oldStop);
+    CHECK(!negativeStop.effect_quarantined() && negativeStop.urgent());
+    CHECK(negativeStop.reserved_count() == 2 && negativeStop.pending_count() == 2);
+    reject([&]{ negativeStop.confirm_effect(*oldStop); });
+    reject([&]{ negativeStop.confirm_not_applied(*oldStop); });
+    // Retried notice joins the FIFO tail; sibling makes progress first.
+    negativeHooks.next = SupervisorControlTurn::Decision::Acknowledge;
+    CHECK(negativeStop.admit_turn(negativeHooks, false) == SupervisorControlTurn::Admitted::Control);
+    CHECK(negativeStop.reserved_count() == 1 && negativeStop.pending_count() == 1);
+    negativeHooks.next = SupervisorControlTurn::Decision::Stop;
+    CHECK(negativeStop.admit_turn(negativeHooks, false) == SupervisorControlTurn::Admitted::Control);
+    const auto freshStop = negativeStop.pending_effect();
+    CHECK(freshStop && freshStop->delivery.reoffered());
+    CHECK(!freshStop->delivery.same_attempt(oldStop->delivery));
+    CHECK(freshStop->delivery.notice().summary == "original");
+    reject([&]{ negativeStop.confirm_effect(*oldStop); });
+    reject([&]{ negativeStop.confirm_not_applied(*oldStop); });
+    reject([&]{ negativeStop.confirm_stopped(retryStop); });
+    CHECK(negativeStop.stop_quarantined() && negativeStop.reserved_count() == 1);
+    negativeStop.confirm_effect(*freshStop);
+    CHECK(negativeStop.reserved_count() == 0 && !negativeStop.effect_quarantined());
+    CHECK(negativeHooks.stop_calls == 2);
+
+    // Failed restart reconciliation cannot refund the already charged policy
+    // budget. Reoffering at exhausted budget must escalate, not restart.
+    SupervisorControlTurn negativeRestart(1, 1);
+    Hooks negativeRestartHooks;
+    negativeRestartHooks.next = SupervisorControlTurn::Decision::Restart;
+    negativeRestartHooks.restart_throws = true;
+    Key restartAgain{"negative-restart", 1};
+    negativeRestart.reserve_child(restartAgain);
+    CHECK(negativeRestart.publish_child(restartAgain, Kind::Panic, "panic"));
+    bool negativeThrew = false;
+    try { (void)negativeRestart.admit_turn(negativeRestartHooks, false); }
+    catch (const std::runtime_error&) { negativeThrew = true; }
+    CHECK(negativeThrew && negativeRestart.restarts_used() == 1);
+    const auto oldRestart = negativeRestart.pending_effect();
+    CHECK(oldRestart && oldRestart->kind == Effect::Restart);
+    negativeRestart.confirm_not_applied(*oldRestart);
+    negativeRestartHooks.restart_throws = false;
+    negativeRestartHooks.escalate_throws = true;
+    negativeThrew = false;
+    try { (void)negativeRestart.admit_turn(negativeRestartHooks, false); }
+    catch (const std::runtime_error&) { negativeThrew = true; }
+    CHECK(negativeThrew && negativeRestart.restarts_used() == 1);
+    const auto newEscalation = negativeRestart.pending_effect();
+    CHECK(newEscalation && newEscalation->kind == Effect::Escalate);
+    CHECK(!newEscalation->delivery.same_attempt(oldRestart->delivery));
+    reject([&]{ negativeRestart.confirm_effect(*oldRestart); });
+    negativeRestart.confirm_effect(*newEscalation);
+    CHECK(negativeRestart.reserved_count() == 0);
+
     // Independent host telemetry threads must be able to sample restart
     // counts while the supervisor's single CONTROL writer mutates them.
     // Without atomic counters this is a C++ data race, even though CONTROL

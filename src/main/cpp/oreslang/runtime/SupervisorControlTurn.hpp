@@ -141,7 +141,27 @@ public:
         settle_effect();
     }
 
-    // Legacy trusted local STOP confirmation. Not suitable for remote ACK.
+    // Only a trusted host which has fenced the exact invocation and proved
+    // it did not apply may invoke this. Timeout/transport failure is NOT proof.
+    // Retire the receipt before making the original notice executable again.
+    // No restart-budget refund: repeated failures cannot bypass intensity policy.
+    void confirm_not_applied(const PendingEffect& receipt) {
+        if (lease_.test_and_set(std::memory_order_acquire))
+            throw std::logic_error("overlapping native supervisor recovery");
+        struct Release {
+            std::atomic_flag& lease;
+            ~Release() { lease.clear(std::memory_order_release); }
+        } release{lease_};
+        if (!effect_pending_ || receipt.kind != effect_pending_->kind ||
+            !effect_pending_->delivery.same_attempt(receipt.delivery))
+            throw std::logic_error("unmatched native supervisor effect receipt");
+        child_failures_.retry(effect_pending_->delivery);
+        effect_pending_.reset();
+        quarantined_.store(Effect::None, std::memory_order_release);
+    }
+
+    // Legacy trusted local STOP confirmation, first offer only. Not suitable
+    // for remote ACK; a reoffered notice requires the exact attempt receipt.
     void confirm_stopped(const SupervisorFailureLane::ActorKey& child) {
         if (lease_.test_and_set(std::memory_order_acquire))
             throw std::logic_error("overlapping native supervisor STOP reconciliation");
@@ -150,6 +170,7 @@ public:
             ~Release() { lease.clear(std::memory_order_release); }
         } release{lease_};
         if (!effect_pending_ || effect_pending_->kind != Effect::Stop ||
+            effect_pending_->delivery.reoffered() ||
             effect_pending_->delivery.notice().actor.id != child.id ||
             effect_pending_->delivery.notice().actor.generation != child.generation)
             throw std::logic_error("unmatched native supervisor STOP receipt");

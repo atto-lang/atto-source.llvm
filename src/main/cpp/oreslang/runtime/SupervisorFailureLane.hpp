@@ -68,10 +68,13 @@ public:
         std::shared_ptr<const char> lane_;
         std::uint64_t attempt_;
         Failure failure_;
-        Delivery(std::shared_ptr<const char> lane, std::uint64_t attempt, Failure failure)
-            : lane_(std::move(lane)), attempt_(attempt), failure_(std::move(failure)) {}
+        bool reoffered_;
+        Delivery(std::shared_ptr<const char> lane, std::uint64_t attempt, Failure failure, bool reoffered)
+            : lane_(std::move(lane)), attempt_(attempt), failure_(std::move(failure)), reoffered_(reoffered) {}
     public:
         const Failure& notice() const noexcept { return failure_; }
+        // A trusted compatibility key-only confirmation must never settle a reoffer.
+        bool reoffered() const noexcept { return reoffered_; }
         bool same_attempt(const Delivery& other) const noexcept {
             return lane_ && lane_ == other.lane_ && attempt_ == other.attempt_;
         }
@@ -173,6 +176,7 @@ public:
             slot->origin_kind, slot->origin_code};
         unlink_head();
         slot->in_flight = true;
+        slot->offered_before = true;
         return failure;
     }
 
@@ -189,11 +193,12 @@ public:
         std::optional<Delivery> receipt{Delivery(identity_, ticket, Failure{*slot->actor, slot->kind,
             std::string(slot->summary.data(), slot->summary_length),
             std::string(slot->parent_id.data(), slot->parent_length),
-            slot->origin_kind, slot->origin_code})};
+            slot->origin_kind, slot->origin_code}, slot->offered_before)};
         unlink_head();
         slot->in_flight = true;
         slot->attempt = ticket;
         slot->strict_only = true;
+        slot->offered_before = true;
         next_attempt_ = ticket;
         return receipt;
     }
@@ -285,6 +290,7 @@ private:
         std::size_t parent_length = 0;
         std::uint64_t attempt = 0; // zero is legacy/no attempt
         bool strict_only = false; // no downgrade after first strict offer
+        bool offered_before = false;
         bool has_event = false;
         bool in_flight = false;
         bool queued = false;
