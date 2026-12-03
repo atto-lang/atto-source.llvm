@@ -132,8 +132,15 @@ reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over p
 pass 'const Pattern[] ps = [on 5,on 7]; pub fnc main(): int { return match<int> 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
 reject 'pub fnc main(): int { return match<int> 5 over on 5 -> 42, _ -> false end; }' E_TYPE
 reject 'pub fnc main(): int { return match<bool> 5 over on 5 -> true, _ -> false end; }' E_TYPE
-test "$positive" = 46
-test "$negative" = 49
+pass 'const Pattern p = match |x| -> x eq 5 || x eq 4294967301; pub fnc main(): int { return match<int> 4294967301 over p -> 42, _ -> 0 end; }'
+pass 'const Pattern p = match |x| -> x eq 5 || x eq 4294967301; pub fnc main(): int { return match<int> 6 over p -> 0, _ -> 42 end; }'
+pass 'const Pattern[] ps = [on 1,match |x| -> x eq -9223372036854775808 || x eq 7]; pub fnc main(): int { return match<int> 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
+reject 'const Pattern p = match |x| -> y eq 5; pub fnc main(): int { return 42; }' E_PATTERN_NAME
+reject 'const Pattern p = match |x| -> x eq y; pub fnc main(): int { return 42; }' E_PATTERN_TYPE
+reject 'const Pattern p = match |x| -> x eq 5 || x eq 5; pub fnc main(): int { return 42; }' E_MATCH
+reject 'const Pattern p = match |x| -> x eq true; pub fnc main(): int { return 42; }' E_PATTERN_TYPE
+test "$positive" = 49
+test "$negative" = 53
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
 
 # Allocation-free scalar AOT profile: check both accepted spellings using the
@@ -182,3 +189,16 @@ strict_status=$?
 set -e
 test "$strict_status" = 42
 echo "INDEXED_PATTERN_NO_ALLOC_AOT undefined_symbols=0 return=$strict_status"
+
+# Verify the new matcher descriptor itself in the strict allocation-free profile.
+printf '%s\n' 'const Pattern p = match |x| -> x eq 5 || x eq 4294967301; fnc classify(int x): int { return match<int> x over p -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967301); }' > "$work/strict-matcher.atto"
+"$compiler" "$work/strict-matcher.atto" -o "$work/strict-matcher.ll" --emit-llvm --freestanding-core --effect-check=no-alloc
+clang -x ir -O0 -c -o "$work/strict-matcher.o" "$work/strict-matcher.ll"
+test -z "$(nm -u "$work/strict-matcher.o")"
+clang -x ir -O2 -o "$work/strict-matcher" "$work/strict-matcher.ll"
+set +e
+timeout 15s "$work/strict-matcher"
+strict_status=$?
+set -e
+test "$strict_status" = 42
+echo "CLOSED_MATCHER_NO_ALLOC_AOT undefined_symbols=0 return=$strict_status"
