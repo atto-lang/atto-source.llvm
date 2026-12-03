@@ -189,3 +189,16 @@ strict_status=$?
 set -e
 test "$strict_status" = 42
 echo "INDEXED_PATTERN_NO_ALLOC_AOT undefined_symbols=0 return=$strict_status"
+
+# Verify the new matcher descriptor itself in the strict allocation-free profile.
+printf '%s\n' 'const Pattern p = match |x| -> x eq 5 || x eq 4294967301; fnc classify(int x): int { return match<int> x over p -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967301); }' > "$work/strict-matcher.atto"
+"$compiler" "$work/strict-matcher.atto" -o "$work/strict-matcher.ll" --emit-llvm --freestanding-core --effect-check=no-alloc
+clang -x ir -O0 -c -o "$work/strict-matcher.o" "$work/strict-matcher.ll"
+test -z "$(nm -u "$work/strict-matcher.o")"
+clang -x ir -O2 -o "$work/strict-matcher" "$work/strict-matcher.ll"
+set +e
+timeout 15s "$work/strict-matcher"
+strict_status=$?
+set -e
+test "$strict_status" = 42
+echo "CLOSED_MATCHER_NO_ALLOC_AOT undefined_symbols=0 return=$strict_status"
