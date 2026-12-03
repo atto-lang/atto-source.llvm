@@ -29,5 +29,5 @@ jobs:
           clang -std=c17 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie "$src" -lcrypto -o "$RUNNER_TEMP/wire-san"
           ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/wire-san" | tee "$RUNNER_TEMP/wire-san.log"
           for log in wire wire-san; do
-            grep -Fx 'LLVM_JOURNAL_V2_HOST_PASS|checks=1032|chain=a014a051a7ac540e9845405914a401be83af95c1d2566587913781ca782dda33|guest_atto=0' "$RUNNER_TEMP/$log.log"
+            grep -Fx 'LLVM_JOURNAL_V2_HOST_PASS|checks=1035|chain=a014a051a7ac540e9845405914a401be83af95c1d2566587913781ca782dda33|guest_atto=0' "$RUNNER_TEMP/$log.log"
           done
