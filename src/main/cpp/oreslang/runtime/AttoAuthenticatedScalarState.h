@@ -61,13 +61,14 @@ typedef union atto_scalar_value { int64_t integer; bool boolean; } atto_scalar_v
  * read/write, not just an observational permission check, occurs before
  * releasing either lock. Contention returns RETRY without changing output.
  * A running ticket stays physically pinned after STOP but loses access. */
-static inline ores_std_sync_code atto_scalar_access(
-        atto_authenticated_scalar_state* s, OresNativeExecutionContextStore* store,
-        OresNativeExecutionHandle handle, OresNativeExecutionId expected,
+/* Trusted prebound identity; caller owns the live store reference.
+ * This helper takes only bounded metadata try-locks, not a store mutex. */
+static inline ores_std_sync_code atto_scalar_access_bound(
+        atto_authenticated_scalar_state* s, ores_state_task_identity identity,
         ores_std_ticket ticket, atto_scalar_field field, atto_scalar_op op,
         atto_scalar_value* value) {
-    ores_state_task_identity identity;
-    if (!value || !atto_scalar_bind(s, store, handle, expected, &identity))
+    if (!s || !value || !ores_state_task_identity_valid(identity) ||
+            !ores_state_region_valid(&s->region))
         return ORES_STD_SYNC_INVALID;
     if (!ores_state_region_enter_metadata(&s->region)) return ORES_STD_SYNC_RETRY;
     ores_std_sync_gate* gate = &s->region.gate;
@@ -97,5 +98,15 @@ static inline ores_std_sync_code atto_scalar_access(
     ores_std_leave_metadata(gate);
     ores_state_region_leave_metadata(&s->region);
     return result;
+}
+static inline ores_std_sync_code atto_scalar_access(
+        atto_authenticated_scalar_state* s, OresNativeExecutionContextStore* store,
+        OresNativeExecutionHandle handle, OresNativeExecutionId expected,
+        ores_std_ticket ticket, atto_scalar_field field, atto_scalar_op op,
+        atto_scalar_value* value) {
+    ores_state_task_identity identity;
+    if (!value || !atto_scalar_bind(s, store, handle, expected, &identity))
+        return ORES_STD_SYNC_INVALID;
+    return atto_scalar_access_bound(s, identity, ticket, field, op, value);
 }
 #endif

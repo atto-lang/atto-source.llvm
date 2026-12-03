@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'tests/scalar_scheduler_lifetime_test.c'
+      - 'src/main/cpp/oreslang/runtime/AttoScheduledScalarState.h'
       - 'src/main/cpp/oreslang/runtime/AttoAuthenticatedScalarState.h'
       - 'src/main/cpp/oreslang/runtime/NativeActorScheduler.c'
       - '.github/workflows/scalar-scheduler-lifetime.yml'
@@ -34,4 +35,5 @@ jobs:
           "$CC" -std=c11 "$OPT" -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp tests/scalar_scheduler_lifetime_test.c src/main/cpp/oreslang/runtime/NativeExecutionContextStore.c src/main/cpp/oreslang/runtime/NativeActorScheduler.c -o "$out/test"
           timeout 30 "$out/test" | tee "$out/result"
           grep -Fx 'SCALAR_SCHEDULER_LIFETIME=PASS' "$out/result"
+          grep -Fx 'SCHEDULER_STOP_FENCE_MODES=3 PASS' "$out/result"
           test -z "$(git status --porcelain)"
