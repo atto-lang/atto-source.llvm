@@ -186,8 +186,10 @@ private:
     SlabStatus commit_through(std::size_t end) noexcept {
         if (end <= committed_) return SlabStatus::Ok;
         if (end > reserve_) return SlabStatus::OutOfMemory;
-        std::size_t target = (end + granule_ - 1) / granule_ * granule_;
-        if (target > reserve_) target = reserve_;
+        // Round without overflowing size_t; clamp to the representable reserve.
+        const std::size_t remainder = end % granule_;
+        const std::size_t padding = remainder == 0 ? 0 : granule_ - remainder;
+        std::size_t target = padding > reserve_ - end ? reserve_ : end + padding;
         if (target > budget_) {
             if (end > budget_) return SlabStatus::BudgetExceeded;
             target = budget_;
@@ -336,8 +338,10 @@ private:
             gen_bits = config.handle_generation_bits;
         }
         max_gen_ = static_cast<std::uint32_t>((std::uint64_t{1} << gen_bits) - 1);
-        const std::size_t table = std::size_t{handle_capacity_} * sizeof(HandleEntry);
-        const auto pages = static_cast<std::uint32_t>((table + kHeaderBytes + kPageBytes - 1) / kPageBytes);
+        // Validate the full metadata extent before narrowing on 32-bit hosts.
+        const std::uint64_t table = std::uint64_t{handle_capacity_} * sizeof(HandleEntry) + kHeaderBytes;
+        if (table > reserve_) { retired_ = true; return; }
+        const auto pages = static_cast<std::uint32_t>((table + kPageBytes - 1) / kPageBytes);
         const auto run = take_pages(pages);
         if (!run) { retired_ = true; return; }
         PageHeader* h = page(run.value);
@@ -592,9 +596,10 @@ public:
 
 private:
     Result<Ref> allocate_large(std::size_t bytes) noexcept {
-        if (bytes > reserve_) return {SlabStatus::OutOfMemory, {}};
+        if (reserve_ < kHeaderBytes || bytes > reserve_ - kHeaderBytes)
+            return {SlabStatus::OutOfMemory, {}};
         const std::size_t total = bytes + kHeaderBytes;
-        const auto pages = static_cast<std::uint32_t>((total + kPageBytes - 1) / kPageBytes);
+        const auto pages = static_cast<std::uint32_t>(total / kPageBytes + (total % kPageBytes != 0));
         const auto run = take_pages(pages);
         if (!run) return {run.status, {}};
         PageHeader* h = page(run.value);
