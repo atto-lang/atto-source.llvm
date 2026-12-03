@@ -1861,6 +1861,28 @@ if(BUILD_TESTING)
 
 
 
+    # Status-only direct Option trap: independently exercise the AST helper
+    # on real compiler node types, and qualify actual AOT guest execution.
+    add_executable(oreslang-trap-option-projection-test
+        tests/formal/trap-option-projection-test.cpp)
+    target_include_directories(oreslang-trap-option-projection-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-trap-option-projection-test PRIVATE cxx_std_20)
+    target_compile_definitions(oreslang-trap-option-projection-test PRIVATE ATTO_PRODUCTION_AST=1)
+    add_test(NAME native_trap_option_projection_ast
+        COMMAND $<TARGET_FILE:oreslang-trap-option-projection-test>)
+    add_test(NAME native_trap_option_projection_guest_O0_O2
+        COMMAND "${CMAKE_COMMAND}"
+            "-DORES_TRAP_LLVM_CLI=$<TARGET_FILE:oreslang-llvmc>"
+            "-DORES_TRAP_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trap-option-projection-native.atto"
+            "-DORES_TRAP_AOT_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/scripts/compile-aot.sh"
+            "-DORES_TRAP_AUDITOR=${CMAKE_CURRENT_BINARY_DIR}/oreslang-no-gc-ir-audit"
+            "-DORES_TRAP_CLANG=clang"
+            "-DORES_TRAP_CASE=option_projection"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/trap_int_native_aot_execution.cmake")
+    set_tests_properties(native_trap_option_projection_ast PROPERTIES TIMEOUT 120)
+    set_tests_properties(native_trap_option_projection_guest_O0_O2 PROPERTIES TIMEOUT 300)
+
     # Hosted trap arithmetic recovers as Err; untrapped overflow still
     # signals in the independent native_trap_int_guest_aot_o0_o2 control.
     foreach(case IN ITEMS add sub mul neg nested_overflow rem_zero mod_zero rem_signed mod_signed rem_min mod_min div_zero div_overflow div_signed div_precedence)
@@ -4373,6 +4395,9 @@ if(BUILD_TESTING)
         --diagnostic "unsupported native sum method or arity")
     oreslang_contract_test(native_trap_result_idempotent_option_reject
         trap-result-idempotent-option-reject.atto
+        --diagnostic "native trap Option payload requires checked nested ownership ABI")
+    oreslang_contract_test(native_trap_option_projection_wrong_kind_reject
+        trap-option-projection-wrong-kind-reject.atto
         --diagnostic "native trap Option payload requires checked nested ownership ABI")
     oreslang_contract_test(native_trap_result_idempotent_wrong_type_reject
         trap-result-idempotent-wrong-type-reject.atto
