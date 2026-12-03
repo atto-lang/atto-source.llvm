@@ -1,0 +1,14 @@
+define class Data as
+  pub let int value = 42;
+  pub mtd read() -> int { return self.value; }
+  pub mtd relay() -> int { return self.read(); }
+  pub mtd relay_again() -> int { return self.relay(); }
+end
+fnc end_of_chain(borrow! Data data) -> int { return data.relay_again(); }
+fnc chain_three(borrow! Data data) -> int { return end_of_chain(data); }
+fnc chain_two(borrow! Data data) -> int { return chain_three(data); }
+fnc chain_one(borrow! Data data) -> int { return chain_two(data); }
+pub fnc main() -> int {
+  let Data data = new Data();
+  return chain_one(borrow! data);
+}

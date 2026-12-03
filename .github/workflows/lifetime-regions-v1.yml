@@ -1,0 +1,26 @@
+name: Bounded lifetime regions host proof
+on:
+  pull_request:
+    paths:
+      - 'native/include/atto/lifetime_regions_v1.hpp'
+      - 'verification/lifetime_regions_v1_test.cpp'
+      - '.github/workflows/lifetime-regions-v1.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git hash-object native/include/atto/lifetime_regions_v1.hpp)" = 'c553c1171fc2e2d6b086f79f0daf8f360ea55d58'
+          test "$(git hash-object verification/lifetime_regions_v1_test.cpp)" = '97e366f379494e01946a656582bcc67858d647e4'
+          g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Werror -Inative/include verification/lifetime_regions_v1_test.cpp -o "$RUNNER_TEMP/lt-gcc"
+          "$RUNNER_TEMP/lt-gcc"
+          clang++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -Inative/include verification/lifetime_regions_v1_test.cpp -o "$RUNNER_TEMP/lt-clang"
+          ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/lt-clang"
