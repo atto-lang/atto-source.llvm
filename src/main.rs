@@ -10,6 +10,7 @@ pub mod incremental_declaration_id;
 mod owned_unwind;
 mod effect_check;
 mod native_readonly;
+mod sequence_index_guest;
 // Explicit host-side experimental API; no default CLI activation.
 pub mod incremental_core;
 // Experimental host-only native object cache; not enabled by the CLI.
@@ -899,6 +900,14 @@ fn compile_ir_impl(
     }
     if profile == LibraryProfile::FreestandingCore {
         admit_freestanding_tokens(&toks)?;
+    }
+    // The closed hosted sequence profile must never bypass strict effect or
+    // freestanding/partition gates. Other source retains the normal path.
+    if profile == LibraryProfile::Hosted && effect_profile.is_none() && partitions.is_none()
+        && source.lines().next() != Some("// atto-ownership: borrow-default-v1") {
+        if let Some(ir) = sequence_index_guest::try_lower(&toks).map_err(|e| e.to_string())? {
+            return Ok(ir);
+        }
     }
     let (toks, linked_http) = link_registered_http_import(toks, profile)?;
     // The explicit source profile selects a separate closed native proof.
