@@ -12,6 +12,7 @@
 #include <limits>
 #include <string_view>
 #include <sys/wait.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 extern "C" std::int64_t atto_test_probe(std::int64_t, std::int64_t);
@@ -21,6 +22,10 @@ constexpr I lo = std::numeric_limits<I>::min(), hi = std::numeric_limits<I>::max
 
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
+    // Linux can route core dumps to a userspace collector even with RLIMIT_CORE=0.
+    // Disable dumpability for this test process and its children, preserving
+    // real SIGILL/waitpid observation without invoking a core collector.
+    if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) return 5;
     const std::string_view op(argv[1]);
     if (op != "add" && op != "sub" && op != "mul") return 2;
     std::size_t checked=0, traps=0;
