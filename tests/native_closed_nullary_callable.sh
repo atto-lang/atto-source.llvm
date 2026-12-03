@@ -66,6 +66,10 @@ positive arrow '(-> 6 * 7)()'
 positive pipes '(|| -> 42)()'
 positive colon '(|| : int -> 42)()'
 positive fat '(|| => int -> 42)()'
+positive grouped_colon '(|| (: int) -> 20 - 3)()' 17
+positive grouped_fat '(|| (=> int) -> 3 + 2 * 13)()' 29
+positive grouped_colon_block '(|| (: int) -> { return (3 + 2) * 13; })()' 65
+positive grouped_fat_block '(|| (=> int) -> { return 42; })()'
 positive angle '(-> <int> 42)()'
 positive grouped '(-> (int) 42)()'
 positive grouping '(-> (40 + 2))()'
@@ -99,6 +103,12 @@ negative spaced-fat 'pub fnc main(): int { return (|| = > int -> 42)(); }'
 negative quoted-type 'pub fnc main(): int { return (|| : "int" -> 42)(); }'
 negative quoted-return 'pub fnc main(): int { return (-> { "return" 42; })(); }'
 negative newline $'pub fnc main(): int { return (-> (int)\n42)(); }'
-test "$ok" -eq 52
-test "$reject" -eq 9
+negative grouped_empty 'pub fnc main(): int { return (|| (: ) -> 42)(); }'
+negative grouped_unclosed 'pub fnc main(): int { return (|| (=> int -> 42)(); }'
+negative grouped_spaced_fat 'pub fnc main(): int { return (|| (= > int) -> 42)(); }'
+negative grouped_wrong_type 'pub fnc main(): int { return (|| (: bool) -> 42)(); }'
+negative grouped_duplicate 'pub fnc main(): int { return (|| (: int) => int -> 42)(); }'
+negative grouped_missing_result 'pub fnc main(): int { return (|| (: int) -> { return; })(); }'
+test "$ok" -eq 60
+test "$reject" -eq 15
 echo "NATIVE_CLOSED_NULLARY_CALLABLE guest_runs=$ok rejections=$reject"
