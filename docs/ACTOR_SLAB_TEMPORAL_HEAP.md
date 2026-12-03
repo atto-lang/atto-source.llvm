@@ -8,7 +8,7 @@ This draft integrates directly against ActorSlabHeap from main 7fa48d33b6ef5eb13
 
 `c++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp tests/actor_slab_temporal_heap_test.cpp -o /tmp/atto-temporal && /tmp/atto-temporal`
 
-The new exact-head job matrix must execute GCC and Clang O1/O2 ASan/UBSan and GCC TSan. Negative cases: same numeric word in different heaps, stale generation, exhaustion, bounds, read-only write, writer conflicts, deferred free, STOP, owner teardown with surviving lease, 300 acquire/retirement races. No actual backend or guest PASS until execution receipt is available.
+The new exact-head job matrix must execute GCC and Clang O1/O2 ASan/UBSan and GCC TSan. Negative cases: same numeric word in different heaps, stale generation, exhaustion, bounds, read-only write, writer conflicts, deferred free, STOP, owner teardown with surviving lease, multi-slot STOP with one pinned object, moved-from lease denial, integer-wrap range denial, idempotent STOP/release, exception unwinding, 300 acquire/retirement races. No actual backend or guest PASS until execution receipt is available.
 
 ## Scope / remaining work
 
