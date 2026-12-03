@@ -28,10 +28,10 @@ audit() {
     # empty/missing symbols, padding in symbol extent, moves, spills, loads,
     # calls or jumps to other targets. A jump through PLT is not accepted.
     awk -v caller="$caller" -v target="$target" '
-      $0 ~ "^[[:xdigit:]]+ <" caller ">:$" { found++ }
+      /^[[:xdigit:]]+ </ && substr($0,index($0,"<")) == "<" caller ">:" { found++ }
       /^[[:space:]]*[[:xdigit:]]+:/ {
         count++
-        if ($0 ~ "[[:space:]]jmp[q]?[[:space:]]+[[:xdigit:]]+[[:space:]]+<" target ">[[:space:]]*$") correct++
+        if ($0 ~ "[[:space:]]jmp[q]?[[:space:]]+[[:xdigit:]]+[[:space:]]+<" && substr($0,index($0,"<")) == "<" target ">") correct++
       }
       END { if (found != 1 || count != 1 || correct != 1) exit 1 }
     ' "$tmp/dis"
@@ -56,4 +56,5 @@ for caller in swapped duplicated; do
     END { if (found != 1 || calls != 1 || bad || active) exit 1 }
   ' "$tmp/guest.ll"
 done
-echo 'PASS real emitted x86-64 machine-code forwarding (5 symbols, 3 guest executions); reordered and duplicate IR hint controls'
+audit borrow-receiver-chain.atto Data.relay:Data.read Data.relay_again:Data.relay end_of_chain:Data.relay_again chain_three:end_of_chain chain_two:chain_three chain_one:chain_two
+echo 'PASS real emitted x86-64 machine-code forwarding (11 symbols, 4 guest executions); receiver and transitive chain; reordered and duplicate IR hint controls'
