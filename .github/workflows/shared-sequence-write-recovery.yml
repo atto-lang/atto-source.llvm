@@ -1,0 +1,46 @@
+name: LLVM shared sequence write recovery native
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'CMakeLists.txt'
+      - 'scripts/compile-aot.sh'
+      - 'scripts/audit_no_gc_ir.rs'
+      - 'scripts/test-shared-sequence-write-recovery.sh'
+      - 'tests/shared-sequence-write-recovery-v1/**'
+      - '.github/workflows/shared-sequence-write-recovery.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build actual native compiler and qualify unchanged corpus
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-19 llvm-19-dev cmake ninja-build
+          cmake -S . -B "$RUNNER_TEMP/llvm-recovery" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm
+          cmake --build "$RUNNER_TEMP/llvm-recovery" --target oreslang-llvmc --parallel 2
+          rustc --edition=2021 -D warnings scripts/audit_no_gc_ir.rs -o "$RUNNER_TEMP/llvm-recovery/oreslang-no-gc-ir-audit"
+          rustc --edition=2021 -D warnings --test scripts/audit_no_gc_ir.rs -o "$RUNNER_TEMP/llvm-recovery/audit-tests"
+          "$RUNNER_TEMP/llvm-recovery/audit-tests" --test-threads=1
+          export ORESLANG_LLVMC="$RUNNER_TEMP/llvm-recovery/oreslang-llvmc"
+          export ORES_NO_GC_IR_AUDIT="$RUNNER_TEMP/llvm-recovery/oreslang-no-gc-ir-audit"
+          export CLANG=/usr/bin/clang-19
+          "$CLANG" --version
+          bash scripts/test-shared-sequence-write-recovery.sh
+      - name: Verify unchanged source
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
