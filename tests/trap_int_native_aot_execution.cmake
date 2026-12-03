@@ -16,7 +16,7 @@ endif()
 if(NOT DEFINED ORES_TRAP_CASE)
     set(ORES_TRAP_CASE "scalar")
 endif()
-if(NOT ORES_TRAP_CASE MATCHES "^(scalar|ok|err|nested|whitespace|arithmetic_add|arithmetic_sub|arithmetic_mul|arithmetic_neg|arithmetic_nested_overflow|arithmetic_rem_zero|arithmetic_mod_zero|arithmetic_rem_signed|arithmetic_mod_signed|arithmetic_rem_min|arithmetic_mod_min|arithmetic_div_zero|arithmetic_div_overflow|arithmetic_div_signed|arithmetic_div_precedence|numeric_error_identity)$")
+if(NOT ORES_TRAP_CASE MATCHES "^(scalar|ok|err|nested|whitespace|arithmetic_add|arithmetic_sub|arithmetic_mul|arithmetic_neg|arithmetic_nested_overflow|arithmetic_rem_zero|arithmetic_mod_zero|arithmetic_rem_signed|arithmetic_mod_signed|arithmetic_rem_min|arithmetic_mod_min|arithmetic_div_zero|arithmetic_div_overflow|arithmetic_div_signed|arithmetic_div_precedence|numeric_error_identity|option_projection)$")
     message(FATAL_ERROR "unknown native trap test case")
 endif()
 # Check the actual compiler output for the stable nominal arithmetic ID.
@@ -37,6 +37,22 @@ if(ORES_TRAP_CASE MATCHES "^arithmetic_(rem|mod|div)_")
     if(NOT arithmetic_ir MATCHES "br i1[^\n]*trap.division.zero.err" OR
             NOT arithmetic_ir MATCHES "65538, %trap.division.zero.err")
         message(FATAL_ERROR "missing checked divisor branch or nominal error ID 65538")
+    endif()
+endif()
+# The status-only projection must not materialize the intermediate Result.
+if(ORES_TRAP_CASE STREQUAL "option_projection")
+    execute_process(COMMAND "${ORES_TRAP_LLVM_CLI}" "${ORES_TRAP_SOURCE}"
+        RESULT_VARIABLE projection_status OUTPUT_VARIABLE projection_ir ERROR_VARIABLE projection_error
+        TIMEOUT 30)
+    if(NOT "${projection_status}" STREQUAL "0" OR
+            NOT projection_ir MATCHES "sum.tag.valid")
+        message(FATAL_ERROR "missing checked Option projection IR: ${projection_error}")
+    endif()
+    # Two Option constructors are the only record_new calls expected in this fixture.
+    string(REGEX MATCHALL "call[^\n]*@ores_[A-Za-z0-9_]*record_new[^(]*\\(" record_calls "${projection_ir}")
+    list(LENGTH record_calls record_count)
+    if(NOT record_count EQUAL 2)
+        message(FATAL_ERROR "expected exactly two original Option allocations, found ${record_count}")
     endif()
 endif()
 set(work "${CMAKE_CURRENT_BINARY_DIR}/native_trap_int_aot_exec_${ORES_TRAP_CASE}")
