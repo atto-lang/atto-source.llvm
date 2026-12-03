@@ -32,6 +32,7 @@
 #include "oreslang/runtime/ManagedRef.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -45,6 +46,18 @@
 #endif
 
 namespace oreslang::runtime {
+
+// Process-local monotonically issued identity, shared across page profiles.
+// Saturation denies new scoped issuance; zero is never an issuer.
+inline std::uint64_t next_slab_issuer() noexcept {
+    static std::atomic<std::uint64_t> last{0};
+    auto n = last.load(std::memory_order_relaxed);
+    while (n != std::numeric_limits<std::uint64_t>::max()) {
+        if (last.compare_exchange_weak(n, n + 1, std::memory_order_relaxed))
+            return n + 1;
+    }
+    return 0;
+}
 
 enum class SlabStatus : std::uint8_t {
     Ok,
@@ -95,6 +108,15 @@ public:
     struct Handle32 final {
         std::uint32_t word = 0;
         friend bool operator==(Handle32 a, Handle32 b) noexcept { return a.word == b.word; }
+    };
+    class ScopedHandle final {
+        friend class BasicActorSlabHeap;
+        std::uint64_t issuer_ = 0;
+        Handle32 handle_{};
+        ScopedHandle(std::uint64_t issuer, Handle32 h) noexcept : issuer_(issuer), handle_(h) {}
+    public:
+        ScopedHandle() noexcept = default;
+        std::uint32_t word() const noexcept { return handle_.word; }
     };
     template<class T> struct Result final {
         SlabStatus status = SlabStatus::InvalidRef;
@@ -154,6 +176,7 @@ private:
     std::size_t committed_ = 0;
     bool owns_mapping_ = false;
     bool retired_ = false;
+    const std::uint64_t issuer_ = next_slab_issuer();
 
     std::uint32_t max_pages_ = 0;
     std::unique_ptr<std::uint8_t[]> kinds_; // one byte per page, allocated once
@@ -562,6 +585,24 @@ public:
         const auto generation = e.gen;
         e.gen |= kHandleLive;
         return {SlabStatus::Ok, Handle32{(generation << slot_bits_) | (slot + 1)}};
+    }
+
+    Result<ScopedHandle> allocate_scoped_handle(std::size_t bytes, std::size_t align = 8) noexcept {
+        if (retired_) return {SlabStatus::Retired, {}};
+        if (!issuer_) return {SlabStatus::HandleTableFull, {}};
+        const auto h = allocate_handle(bytes, align);
+        if (!h) return {h.status, {}};
+        return {SlabStatus::Ok, ScopedHandle{issuer_, h.value}};
+    }
+    Result<Ref> resolve_scoped_handle(const ScopedHandle& h) const noexcept {
+        if (retired_) return {SlabStatus::Retired, {}};
+        if (!issuer_ || h.issuer_ != issuer_) return {SlabStatus::InvalidRef, {}};
+        return resolve_handle(h.handle_);
+    }
+    SlabStatus free_scoped_handle(const ScopedHandle& h) noexcept {
+        if (retired_) return SlabStatus::Retired;
+        if (!issuer_ || h.issuer_ != issuer_) return SlabStatus::InvalidRef;
+        return free_handle(h.handle_);
     }
 
     Result<Ref> resolve_handle(Handle32 handle) const noexcept {

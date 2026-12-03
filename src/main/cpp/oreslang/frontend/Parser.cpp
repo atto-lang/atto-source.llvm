@@ -3585,7 +3585,10 @@ private:
             if (!accept(")")) {
                 do {
                     Parameter::Mode mode = Parameter::Mode::Value;
-                    if (accept("borrow")) {
+                    if (token_.text == "borrow") {
+                        const auto marker_offset = token_.offset + token_.text.size();
+                        advance();
+                        if (token_.text == "!" && token_.offset == marker_offset) advance();
                         mode = accept("mut") ? Parameter::Mode::BorrowMut
                                              : Parameter::Mode::Borrow;
                     }
@@ -5286,7 +5289,12 @@ private:
                         name_first = true;
                     }
                 }
-                if (accept("borrow")) {
+                if (token_.text == "borrow") {
+                    const auto marker_offset = token_.offset + token_.text.size();
+                    advance();
+                    // Canonical attached bang is an alias for the existing
+                    // parameter ownership mode; a spaced bang is not a modifier.
+                    if (token_.text == "!" && token_.offset == marker_offset) advance();
                     parameter.mode = accept("mut") ? Parameter::Mode::BorrowMut
                                                     : Parameter::Mode::Borrow;
                 }
