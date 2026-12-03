@@ -1,0 +1,5 @@
+pub fnc main(): int {
+    val Option<bool> original = Some(true);
+    val bool status = (trap! original).is_ok();
+    return status ? 42 : 1;
+}
