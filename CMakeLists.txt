@@ -4137,6 +4137,36 @@ if(BUILD_TESTING)
         oreslang_contract_test(native_dispatch_result_leading_angle_inferred_runtime
             dispatch-result-leading-angle-inferred-run.ores --run 42 --clang "${ORE_CLANG}")
     endif()
+    oreslang_contract_test(native_dispatch_result_mixed_match_ir
+        dispatch-result-mixed-match-run.ores --ir "ternary.merge")
+    if(ORE_CLANG)
+        oreslang_contract_test(native_dispatch_result_mixed_match_runtime
+            dispatch-result-mixed-match-run.ores --run 42 --clang "${ORE_CLANG}")
+    endif()
+    oreslang_contract_test(native_dispatch_result_mixed_switch_ir
+        dispatch-result-mixed-switch-run.ores --ir "ternary.merge")
+    if(ORE_CLANG)
+        oreslang_contract_test(native_dispatch_result_mixed_switch_runtime
+            dispatch-result-mixed-switch-run.ores --run 42 --clang "${ORE_CLANG}")
+    endif()
+    oreslang_contract_test(native_dispatch_result_postfix_block_ir
+        dispatch-result-postfix-block-run.ores --ir "ternary.merge")
+    if(ORE_CLANG)
+        oreslang_contract_test(native_dispatch_result_postfix_block_runtime
+            dispatch-result-postfix-block-run.ores --run 42 --clang "${ORE_CLANG}")
+    endif()
+    oreslang_contract_test(native_dispatch_result_duplicate_annotation
+        dispatch-result-duplicate-annotation.ores --diagnostic "duplicate native dispatch result annotation")
+    oreslang_contract_test(native_dispatch_result_duplicate_leading
+        dispatch-result-duplicate-leading.ores --diagnostic "duplicate native dispatch result annotation")
+    oreslang_contract_test(native_dispatch_result_duplicate_postfix
+        dispatch-result-duplicate-postfix.ores --diagnostic "duplicate native dispatch result annotation")
+    oreslang_contract_test(native_dispatch_result_switch_mismatch
+        dispatch-result-switch-mismatch.ores --diagnostic "impossible native cast")
+    oreslang_contract_test(native_dispatch_result_split_fat_arrow
+        dispatch-result-split-fat-arrow.ores --diagnostic "native dispatch result clause requires contiguous fat arrow")
+    oreslang_contract_test(native_dispatch_result_missing_angle
+        dispatch-result-missing-angle.ores --diagnostic ">")
     oreslang_contract_test(native_dispatch_replay_unsafe_subject_rejected
         dispatch-replay-unsafe-subject.ores
         --diagnostic "native value switch subject must be a replay-safe scalar expression")
