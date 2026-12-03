@@ -159,7 +159,7 @@ public:
         std::lock_guard<std::mutex> lock(mu_);
         if (!head_) return std::nullopt;
         Slot* slot = head_;
-        if (!slot->queued || slot->in_flight || !slot->has_event) {
+        if (!slot->queued || slot->in_flight || !slot->has_event || slot->strict_only) {
             throw std::logic_error("supervisor queue invariant");
         }
         // Materialize before unlink. On allocation failure, CONTROL remains
@@ -183,13 +183,14 @@ public:
             throw std::overflow_error("CONTROL attempts exhausted; notice remains reserved");
         const auto ticket = next_attempt_ + 1;
         // Materialize before dequeue; allocation failure leaves slot reachable.
-        Delivery receipt(identity_, ticket, Failure{*slot->actor, slot->kind,
+        std::optional<Delivery> receipt{Delivery(identity_, ticket, Failure{*slot->actor, slot->kind,
             std::string(slot->summary.data(), slot->summary_length),
             std::string(slot->parent_id.data(), slot->parent_length),
-            slot->origin_kind, slot->origin_code});
+            slot->origin_kind, slot->origin_code})};
         unlink_head();
         slot->in_flight = true;
         slot->attempt = ticket;
+        slot->strict_only = true;
         next_attempt_ = ticket;
         return receipt;
     }
@@ -280,6 +281,7 @@ private:
         std::size_t summary_length = 0;
         std::size_t parent_length = 0;
         std::uint64_t attempt = 0; // zero is legacy/no attempt
+        bool strict_only = false; // no downgrade after first strict offer
         bool has_event = false;
         bool in_flight = false;
         bool queued = false;

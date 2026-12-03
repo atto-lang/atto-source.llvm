@@ -198,6 +198,8 @@ int main() {
     rejects([&]{ strict.retry(id); });
     rejects([&]{ strict.ack(*foreign); });
     strict.retry(*first);
+    rejects([&]{ (void)strict.poll(); });
+    CHECK(strict.pending_count() == 1 && strict.reserved_count() == 1);
     auto second = strict.poll_attempt();
     CHECK(second && second->notice().summary == "first");
     rejects([&]{ strict.ack(*first); });
