@@ -158,8 +158,20 @@ reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, in [5,7] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_UNSUPPORTED
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(bool x): int { return match<int> x over P.Five -> 42, _ -> 0 end; } pub fnc main(): int { return classify(true); }' E_TYPE
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, _ -> false end; } pub fnc main(): int { return classify(5); }' E_TYPE
-test "$positive" = 56
-test "$negative" = 65
+# Exercise the exact 64-alternative limit, with signed endpoints and a miss.
+pred=''
+for n in $(seq 0 61) -9223372036854775808 9223372036854775807; do
+  [[ -z "$pred" ]] || pred+=' || '
+  pred+="v eq $n"
+done
+for n in 0 31 61 -9223372036854775808 9223372036854775807; do
+  pass "const Pattern p = match |v| -> $pred; fnc classify(int v): int { return match<int> v over p -> 42, _ -> 0 end; } pub fnc main(): int { return classify($n); }"
+done
+pass "const Pattern p = match |v| -> $pred; fnc classify(int v): int { return match<int> v over p -> 0, _ -> 42 end; } pub fnc main(): int { return classify(4294967296); }"
+reject "const Pattern p = match |v| -> $pred || v eq 62; pub fnc main(): int { return 42; }" E_SOURCE_LIMIT
+reject "const Pattern p = match |v| -> ${pred% || *} || v eq 0; pub fnc main(): int { return 42; }" E_MATCH
+test "$positive" = 62
+test "$negative" = 67
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
 
 # Allocation-free scalar AOT profile: check both accepted spellings using the
