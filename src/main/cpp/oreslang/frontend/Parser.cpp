@@ -2586,6 +2586,16 @@ public:
             for (auto& helper : tuple_pattern_helpers_)
                 program.functions.push_back(std::move(helper));
         }
+        if (!leading_scalar_helpers_.empty()) {
+            if (wrapped_module || !program.module.empty() || !program.namespace_name.empty() ||
+                !program.imports.empty() || !program.namespace_imports.empty() ||
+                !program.exports.empty() || !program.classes.empty() || !program.actors.empty() ||
+                !program.generators.empty() || program.functions.size() != 1 ||
+                program.functions.front().name != "main")
+                fail("NATIVE_LEADING_LAMBDA_SCOPE: standalone scalar main required");
+            for (auto& helper : leading_scalar_helpers_)
+                program.functions.push_back(std::move(helper));
+        }
         if (wrapped_module) require("end");
         validate_actor_forwards(program);
         if (token_.kind != Kind::End) fail("unexpected trailing source");
@@ -5504,6 +5514,18 @@ private:
         if (owner.empty() && arrow_return_type && token_.text == "return")
             fail("native compact end-delimited callable requires '::' before same-line body");
         require("{");
+        if (leading_scalar_binding_ahead()) {
+            if (!owner.empty() || value.name != "main" || value.async_source_i64 ||
+                value.returns_void || value.return_type != ScalarType::I64 ||
+                !value.parameters.empty() || !value.generic_parameters.empty() ||
+                !value.return_class.empty() || !value.return_sum.empty() ||
+                !value.pending_return_type_alias.empty() || value.has_declared_effects ||
+                alias_extension)
+                fail("NATIVE_LEADING_LAMBDA_SCOPE: restricted synchronous scalar main");
+            parse_leading_scalar_binding(value);
+            require("}");
+            return value;
+        }
         if (aggregate_profile_ahead()) {
             if (!owner.empty() || value.name != "main" || value.async_source_i64 ||
                     value.returns_void || value.return_type != ScalarType::I64 ||
@@ -7744,6 +7766,196 @@ private:
                 return true;
             default: return false;
         }
+    }
+
+    std::unique_ptr<Expression> leading_scalar_body(
+            const std::unordered_set<std::string>& bindings,
+            std::size_t& budget, unsigned depth = 0, unsigned precedence = 0) {
+        using K = Expression::Kind;
+        if (depth > 32 || budget == 0)
+            fail("NATIVE_LEADING_LAMBDA_PROFILE: body limit");
+        --budget;
+        const auto offset = token_.offset;
+        const auto sym = [&](std::string_view spelling) {
+            return token_.kind == Kind::Symbol && token_.text == spelling;
+        };
+        std::unique_ptr<Expression> left;
+        if (sym("-")) {
+            advance();
+            // The signed minimum is an atomic literal: its positive
+            // magnitude is not a valid signed i64 operand.
+            if (token_.kind == Kind::Integer) {
+                std::string digits(token_.text);
+                if (!digits.empty() && digits.front() != '_' &&
+                    digits.back() != '_' && digits.find("__") == std::string::npos) {
+                    digits.erase(std::remove(digits.begin(), digits.end(), '_'), digits.end());
+                    digits.erase(0, digits.find_first_not_of('0'));
+                    if (digits == "9223372036854775808") {
+                        left = make_expression(K::Integer, offset);
+                        left->integer = std::numeric_limits<std::int64_t>::min();
+                        advance();
+                    }
+                }
+            }
+            if (!left) {
+                left = make_expression(K::Negate, offset);
+                left->left = leading_scalar_body(bindings, budget, depth + 1, 3);
+            }
+        } else if (sym("(")) {
+            advance();
+            left = leading_scalar_body(bindings, budget, depth + 1);
+            if (!sym(")")) fail("NATIVE_LEADING_LAMBDA_PROFILE: expected grouped operand close");
+            advance();
+        } else if (token_.kind == Kind::Integer) {
+            left = make_expression(K::Integer, offset);
+            left->integer = integer_literal();
+        } else if (token_.kind == Kind::Identifier &&
+                   bindings.count(std::string(token_.text))) {
+            left = make_expression(K::Variable, offset);
+            left->name = std::string(token_.text);
+            advance();
+        } else {
+            fail("NATIVE_LEADING_LAMBDA_PROFILE: expected integer or bound parameter");
+        }
+        for (;;) {
+            const unsigned binding = sym("*") ? 2u : (sym("+") || sym("-")) ? 1u : 0u;
+            if (binding == 0 || binding < precedence) return left;
+            if (budget == 0) fail("NATIVE_LEADING_LAMBDA_PROFILE: body limit");
+            --budget;
+            const auto kind = sym("*") ? K::Multiply : sym("+") ? K::Add : K::Subtract;
+            const auto op_offset = token_.offset;
+            advance();
+            auto op = make_expression(kind, op_offset);
+            op->left = std::move(left);
+            op->right = leading_scalar_body(bindings, budget, depth + 1, binding + 1);
+            left = std::move(op);
+        }
+    }
+
+    // Token-only lookahead. Recognize a leading result declaration after
+    // at most eight preceding plain const integer literal bindings.
+    bool leading_scalar_binding_ahead() {
+        if (token_.kind != Kind::Identifier || token_.text != "const") return false;
+        Lexer look = lexer_;
+        Token t = token_;
+        for (unsigned n = 0; n <= 8; ++n) {
+            if (t.kind != Kind::Identifier || t.text != "const") return false;
+            t = look.next();
+            if (t.kind != Kind::Identifier) return false;
+            t = look.next();
+            if (t.kind != Kind::Symbol || t.text != "=") return false;
+            t = look.next();
+            if (t.kind == Kind::Symbol && t.text == "<") return true;
+            if (t.kind == Kind::Identifier)
+                return look.next().text == "\xE2\x80\xA2";
+            if (t.kind == Kind::Symbol && t.text == "-") t = look.next();
+            if (t.kind != Kind::Integer || look.next().text != ";") return false;
+            t = look.next();
+        }
+        return false;
+    }
+
+    void parse_leading_scalar_binding(Function& value) {
+        std::unordered_set<std::string> locals;
+        std::string callable;
+        for (;;) {
+            require("const");
+            const auto offset = token_.offset;
+            auto name = identifier();
+            if (name == "_" || name == "self" || name == "arguments" ||
+                locals.count(name))
+                fail("NATIVE_LEADING_LAMBDA_PROFILE: invalid or duplicate binding");
+            require("=");
+            if (token_.text == "<" || token_.kind == Kind::Identifier) {
+                callable = std::move(name);
+                if (accept("<")) { require("int"); require(">"); }
+                else { require("int"); require("\xE2\x80\xA2"); }
+                break;
+            }
+            if (locals.size() >= 8)
+                fail("NATIVE_LEADING_LAMBDA_PROFILE: capture binding limit");
+            LocalBinding local;
+            local.offset = offset;
+            local.name = name;
+            local.scalar_type = ScalarType::I64;
+            local.initializer = make_expression(Expression::Kind::Integer, token_.offset);
+            local.initializer->integer = signed_integer_literal();
+            require(";");
+            locals.insert(name);
+            value.locals.push_back(std::move(local));
+        }
+        Function helper;
+        helper.offset = token_.offset;
+        helper.native_internal = true;
+        helper.return_type = ScalarType::I64;
+        std::unordered_set<std::string> formals;
+        if (!accept("||")) {
+            require("|");
+            do {
+                if (helper.parameters.size() >= 8)
+                    fail("NATIVE_LEADING_LAMBDA_PROFILE: arity limit");
+                std::string name;
+                if (accept("int")) name = identifier();
+                else { name = identifier(); require(":"); require("int"); }
+                if (name == "_" || name == "self" || name == "arguments" ||
+                    !formals.insert(name).second)
+                    fail("NATIVE_LEADING_LAMBDA_PROFILE: invalid or duplicate formal");
+                Parameter param;
+                param.name = std::move(name);
+                param.scalar_type = ScalarType::I64;
+                helper.parameters.push_back(std::move(param));
+            } while (accept(","));
+            require("|");
+        }
+        require("->");
+        const bool block = accept("{");
+        if (block) require("return");
+        auto scope = formals;
+        scope.insert(locals.begin(), locals.end());
+        std::size_t body_budget = 64;
+        helper.result = leading_scalar_body(scope, body_budget);
+        if (block) { require(";"); require("}"); }
+        require(";");
+        require_return_marker();
+        if (identifier() != callable)
+            fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal call must target local callable");
+        require("(");
+        auto call = make_expression(Expression::Kind::Call, helper.offset);
+        const auto explicit_arity = helper.parameters.size();
+        std::unordered_set<std::string> captured;
+        std::vector<std::string> capture_order;
+        std::function<void(const Expression&)> collect = [&](const Expression& e) {
+            if (e.kind == Expression::Kind::Variable &&
+                !formals.count(e.name) && captured.insert(e.name).second)
+                capture_order.push_back(e.name);
+            if (e.left) collect(*e.left);
+            if (e.right) collect(*e.right);
+        };
+        collect(*helper.result);
+        if (explicit_arity + capture_order.size() > 8)
+            fail("NATIVE_LEADING_LAMBDA_PROFILE: total scalar slots exceed eight");
+        const std::unordered_set<std::string> no_bindings;
+        std::size_t argument_budget = 128;
+        for (std::size_t i = 0; i < explicit_arity; ++i) {
+            if (i) require(",");
+            call->arguments.push_back(leading_scalar_body(no_bindings, argument_budget));
+        }
+        require(")");
+        require(";");
+        for (const auto& name : capture_order) {
+            Parameter param;
+            param.name = name;
+            param.scalar_type = ScalarType::I64;
+            helper.parameters.push_back(std::move(param));
+            auto read = make_expression(Expression::Kind::Variable, helper.offset);
+            read->name = name;
+            call->arguments.push_back(std::move(read));
+        }
+        helper.name = "$atto_leading_scalar$" + std::to_string(leading_scalar_helpers_.size());
+        call->name = helper.name;
+        call->argument_names.resize(call->arguments.size());
+        value.result = std::move(call);
+        leading_scalar_helpers_.push_back(std::move(helper));
     }
 
     std::unique_ptr<Expression> unary_tuple_pattern() {
@@ -12093,6 +12305,7 @@ private:
         std::unordered_map<std::string, ScalarType>> public_class_fields_;
     std::vector<Function> methods_;
     std::vector<Function> tuple_pattern_helpers_;
+    std::vector<Function> leading_scalar_helpers_;
     std::size_t tuple_pattern_depth_ = 0;
     bool experimental_owned_int_;
     bool experimental_rt_scalar_loop_;
