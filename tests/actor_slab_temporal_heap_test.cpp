@@ -20,6 +20,16 @@ int main() {
     bool denied = false;
     try { Heap too_small(config(), 0); } catch (const std::invalid_argument&) { denied = true; }
     CHECK(denied);
+    // The wrapper must retain the allocator-issued scoped handle, not synthesize
+    // release authority from the packed word. Exercise cross-issuer raw API too.
+    { ActorSlabHeap first(config(1)), second(config(1));
+      auto x=first.allocate_scoped_handle(1), y=second.allocate_scoped_handle(1);
+      CHECK(x && y && x.value.word()==y.value.word());
+      CHECK(!second.resolve_scoped_handle(x.value));
+      CHECK(second.free_scoped_handle(x.value)==SlabStatus::InvalidRef);
+      CHECK(first.free_scoped_handle(x.value)==SlabStatus::Ok);
+      CHECK(second.free_scoped_handle(y.value)==SlabStatus::Ok);
+    }
     Heap a(config(1), 4096), b(config(1), 4096);
     auto h = a.allocate(1), other = b.allocate(1);
     CHECK(h && other && !a.acquire(*other, Mode::read) && !b.acquire(*h, Mode::read));
