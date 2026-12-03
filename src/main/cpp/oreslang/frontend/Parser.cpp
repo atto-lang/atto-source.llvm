@@ -8036,6 +8036,10 @@ private:
         while (true) {
             // Match Java comparison precedence. A checked scalar identity cast
             // is a proof, never a numeric/string conversion or a bitcast.
+            // Angle result ascriptions belong to the complete dispatch arm,
+            // not the comparison-level ordinary cast. Unsupported uses
+            // outside that context remain unconsumed and fail closed.
+            if (starts_dispatch_postfix_result()) break;
             if (token_.text == "as") {
                 const auto offset = token_.offset;
                 advance();
@@ -8437,10 +8441,58 @@ private:
         return proof;
     }
 
+    bool starts_dispatch_postfix_result() const {
+        if (token_.kind != Kind::Identifier || token_.text != "as") return false;
+        const auto next = peek_next();
+        return next.kind == Kind::Symbol && next.text == "<";
+    }
+
+    std::optional<ScalarType> parse_dispatch_grouped_result() {
+        if (token_.kind != Kind::Symbol || token_.text != "(") return std::nullopt;
+        const auto next = peek_next();
+        if (next.kind != Kind::Symbol || (next.text != ":" && next.text != "="))
+            return std::nullopt;
+        require("(");
+        if (!accept(":")) {
+            const auto equal = token_.offset;
+            require("=");
+            if (token_.offset != equal + 1)
+                fail("native dispatch result clause requires contiguous fat arrow");
+            require(">");
+        }
+        const auto type = parse_dispatch_scalar_result_type();
+        require(")");
+        return type;
+    }
+
+    std::unique_ptr<Expression> checked_dispatch_arm(
+            std::string_view construct, std::optional<ScalarType> outer) {
+        auto type = parse_dispatch_grouped_result();
+        require("->");
+        const auto leading = consume_optional_value_match_result_type();
+        if (type && leading) fail("duplicate native dispatch result annotation");
+        if (leading) type = leading;
+        auto result = token_.kind == Kind::Symbol && token_.text == "{"
+            ? dispatch_value_arm(construct) : expression();
+        if (starts_dispatch_postfix_result()) {
+            if (type) fail("duplicate native dispatch result annotation");
+            require("as");
+            type = consume_optional_value_match_result_type();
+            if (starts_dispatch_postfix_result())
+                fail("duplicate native dispatch result annotation");
+        }
+        if (type && outer && *type != *outer)
+            fail("native value match arm result annotation conflicts with declared match result");
+        if (!accept(",")) accept(";");
+        return constrain_dispatch_result(std::move(result), type ? type : outer);
+    }
+
     std::unique_ptr<Expression> value_switch_expression() {
         const auto offset = token_.offset;
         require("switch");
+        const auto declared_result = consume_optional_value_match_result_type();
         auto subject = expression();
+        accept("over");
         if (!native_pure_scalar_tree(*subject))
             fail("native value switch subject must be a replay-safe scalar expression");
 
@@ -8471,18 +8523,16 @@ private:
                         native_dispatch_equal(*subject, *constant),
                         constant->offset);
                 } while (accept(","));
-                require("->");
                 arms.push_back({
                     std::move(condition),
-                    dispatch_value_arm("native value switch")
+                    checked_dispatch_arm("native value switch", declared_result)
                 });
                 continue;
             }
             if (accept("default")) {
                 if (fallback)
                     fail("native value switch can contain only one default arm");
-                require("->");
-                fallback = dispatch_value_arm("native value switch");
+                fallback = checked_dispatch_arm("native value switch", declared_result);
                 continue;
             }
             fail("expected 'case', 'default', or 'end' in native value switch");
@@ -8572,14 +8622,7 @@ private:
         const bool braced = accept("{");
         const std::string_view close = braced ? "}" : "end";
         auto arm_value = [&]() {
-            const auto leading = consume_optional_value_match_result_type();
-            if (leading && declared_result && *leading != *declared_result)
-                fail("native value match arm result annotation conflicts with declared match result");
-            auto result = token_.text == "{"
-                ? dispatch_value_arm("native value match") : expression();
-            if (!accept(",")) accept(";");
-            return constrain_dispatch_result(std::move(result),
-                leading ? leading : declared_result);
+            return checked_dispatch_arm("native value match", declared_result);
         };
 
         struct Arm {
@@ -8612,7 +8655,6 @@ private:
                     fail("native value match can contain only one default arm");
                 if (token_.text == "when" || token_.text == "as")
                     fail("native value match default arm cannot have a guard or binding");
-                require("->");
                 wildcard_fallback = wildcard;
                 fallback = arm_value();
                 continue;
@@ -8629,7 +8671,6 @@ private:
                     fail("native type match requires a statically proven int or bool literal subject");
                 if (token_.text == "as" || token_.text == "when")
                     fail("native scalar type match binding/guard requires dedicated pattern lowering");
-                require("->");
                 // The statically proven type exhausts all remaining values.
                 // Prior literal tests retain source priority.
                 wildcard_fallback = true;
@@ -8648,7 +8689,6 @@ private:
                 if (!seen.insert("field:" + field_test.field + ":" + field_test.key).second) {
                     fail("duplicate native structural field match pattern");
                 }
-                require("->");
                 arms.push_back({
                     std::move(field_test.condition),
                     arm_value(),
@@ -8670,7 +8710,6 @@ private:
                 fail("duplicate native value match pattern");
             if (token_.text == "as" || token_.text == "when")
                 fail("native scalar value match binding/guard patterns require dedicated pattern lowering");
-            require("->");
             arms.push_back({
                 native_dispatch_equal(*subject, *constant),
                 arm_value(),
