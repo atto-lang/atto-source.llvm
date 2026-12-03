@@ -31,6 +31,7 @@ struct LocalOwnership {
     bool record_view = false; // readonly materialized value, not an incoming loan
     bool mutable_owner = false; // lexical let mut or exclusive borrowed parameter
     bool assignable = false; // lexical slot replacement, not referent mutation
+    bool readonly_i64_value_parameter = false; // checked lexical parameter provenance
     std::size_t shared_loans = 0;
     bool exclusive_loan = false;
     // A subset of the aggregate loan counts identifies direct scalar slots
@@ -89,7 +90,8 @@ void check_trap_readonly_leaves(const Expression& expr, Locals& locals) {
         auto& source = local(expr, locals);
         if (source.mode != Mode::Value || source.moved || source.heap_owned ||
                 source.native_box_i64 || source.int_array || source.record_view ||
-                !source.class_name.empty() || source.mutable_owner || source.assignable ||
+                !source.class_name.empty() ||
+                (source.mutable_owner && !source.readonly_i64_value_parameter) || source.assignable ||
                 source.shared_loans || source.exclusive_loan ||
                 !source.direct_shared_loans.empty() || !source.direct_exclusive_loans.empty())
             reject(expr, "E_TRAP_READONLY_PROFILE: requires immutable unloaned by-value scalar");
@@ -808,6 +810,9 @@ void validate_i64_ownership(Program& program) {
             // their identifiers remain read-only. Borrowed parameters retain
             // caller loans. Const locals do not gain referent mutability.
             entry.mutable_owner = param.mode == Mode::Value;
+            entry.readonly_i64_value_parameter = param.mode == Mode::Value &&
+                param.class_name.empty() && param.sum_type.empty() &&
+                param.scalar_type == ScalarType::I64;
             // Parameter bindings are val slots even for exclusive loans.
             // Referent capability does not grant identifier reassignment.
             entry.class_name = param.class_name;
