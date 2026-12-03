@@ -24,10 +24,12 @@ printf 'a42truea42true\na 42 true\n\n\na  b\n-9223372036854775808 92233720368547
 for opt in 0 2; do
     ORESLANG_LLVM_AOT_OPT_LEVEL="$opt" bash "$root/scripts/compile-aot.sh" "$work/guest.atto" "$work/guest"
     set +e
-    timeout 20s "$work/guest" > "$work/stdout"
-    status=$?
+    timeout 20s "$work/guest" | cat > "$work/stdout"
+    status=("${PIPESTATUS[@]}")
     set -e
-    test "$status" = 42
+    printf 'guest exit=%s sink exit=%s\n' "${status[0]}" "${status[1]}"
+    test "${status[0]}" = 42
+    test "${status[1]}" = 0
     cmp "$work/expected" "$work/stdout"
     echo "PASS actual native stdio scalar guest O$opt"
 done
