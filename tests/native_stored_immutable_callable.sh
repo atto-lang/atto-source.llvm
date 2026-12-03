@@ -12,32 +12,37 @@ positive() {
     "$compiler" "$work/$id.atto" > "$work/$id.ll" 2> "$work/$id.err"
     test -s "$work/$id.ll"
     test ! -s "$work/$id.err"
-    PYTHONOPTIMIZE=0 python3 - "$work/$id.ll" "$calls" "$captures" "$arity" <<'PY'
-import re, sys
-ir = open(sys.argv[1], encoding='utf-8').read()
-calls, captures, arity = map(int, sys.argv[2:])
-sym = r'(?:"\$atto_stored_scalar\$0"|\$atto_stored_scalar\$0)'
-defs = re.findall(r'^define (?:internal|private) i64 @'+sym+r'\(([^\n]*)\)(?: !atto\.source\.routine_id\.v1 ![0-9]+)? \{$', ir, re.M)
-assert len(defs) == 1, 'one private stored helper required'
-params = defs[0].split(', ')
-assert len(params) == arity+captures and all(re.fullmatch(r'i64 %[A-Za-z0-9$._-]+',p) for p in params), 'scalar-only ABI'
-guest = re.findall(r'^define (?:internal |dso_local )?i64 @__oreslang_guest_main\(\)(?: !atto\.source\.routine_id\.v1 ![0-9]+)? \{\n(.*?)^\}', ir, re.M|re.S)
-assert len(guest) == 1
-guest = guest[0]
-invocations = list(re.finditer(r'^\s*%[A-Za-z0-9$._-]+ = call i64 @'+sym+r'\(([^\n]*)\)$', guest, re.M))
-assert len(invocations) == calls, 'wrong number of direct invocations'
-for i in range(captures):
-    slot = r'%"?\$atto_snapshot\$'+str(i)+r'\.stack\.owned"?'
-    stores = list(re.finditer(r'^\s*store i64 [^,]+, (?:ptr|i64\*) '+slot+r'(?:, align [0-9]+)?$',guest,re.M))
-    assert len(stores)==1 and stores[0].start()<invocations[0].start(), 'snapshot must be stored once before first call'
-    for invocation in invocations:
-        operand = invocation.group(1).split(', ')[i]
-        value = re.fullmatch(r'i64 (%[A-Za-z0-9$._-]+)', operand)
-        assert value, 'capture is not a scalar SSA'
-        loads = list(re.finditer(r'^\s*'+re.escape(value.group(1))+r' = load i64, (?:ptr|i64\*) '+slot+r'(?:, align [0-9]+)?$',guest,re.M))
-        assert len(loads)==1 and stores[0].end()<loads[0].start()<invocation.start(), 'capture does not come from definition snapshot'
-assert not re.search(r'@(?:malloc|calloc|realloc|aligned_alloc|posix_memalign|GC_malloc|llvm\.gcroot)\b',ir), 'allocator/GC symbol'
-PY
+    node --input-type=module - "$work/$id.ll" "$calls" "$captures" "$arity" <<'JS'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const [path,...counts]=process.argv.slice(2);
+const [calls,captures,arity]=counts.map(Number);
+const ir=readFileSync(path,'utf8');
+const sym='(?:"\\$atto_stored_scalar\\$0"|\\$atto_stored_scalar\\$0)';
+const defs=[...ir.matchAll(new RegExp('^define (?:internal|private) i64 @'+sym+'\\(([^\\n]*)\\)(?: !atto\\.source\\.routine_id\\.v1 ![0-9]+)? \\{$','gm'))];
+assert.equal(defs.length,1);
+const params=defs[0][1]?defs[0][1].split(', '):[];
+assert.equal(params.length,arity+captures);
+assert.ok(params.every(p=>/^i64 %[A-Za-z0-9$._-]+$/.test(p)));
+const guests=[...ir.matchAll(/^define (?:internal |dso_local )?i64 @__oreslang_guest_main\(\)(?: !atto\.source\.routine_id\.v1 ![0-9]+)? \{\n([\s\S]*?)^\}/gm)];
+assert.equal(guests.length,1);
+const guest=guests[0][1];
+const invocations=[...guest.matchAll(new RegExp('^\\s*%[A-Za-z0-9$._-]+ = call i64 @'+sym+'\\(([^\\n]*)\\)$','gm'))];
+assert.equal(invocations.length,calls);
+for(const invocation of invocations){const operands=invocation[1]?invocation[1].split(', '):[];assert.equal(operands.length,arity+captures);}
+for(let i=0;i<captures;i++){
+  const slot='%"?\\$atto_snapshot\\$'+i+'\\.stack\\.owned"?';
+  const stores=[...guest.matchAll(new RegExp('^\\s*store i64 [^,]+, (?:ptr|i64\\*) '+slot+'(?:, align [0-9]+)?$','gm'))];
+  assert.equal(stores.length,1); assert.ok(stores[0].index<invocations[0].index);
+  for(const invocation of invocations){
+    const operand=invocation[1].split(', ')[i];
+    const value=/^i64 (%[A-Za-z0-9$._-]+)$/.exec(operand);assert.ok(value);
+    const loads=[...guest.matchAll(new RegExp('^\\s*(%[A-Za-z0-9$._-]+) = load i64, (?:ptr|i64\\*) '+slot+'(?:, align [0-9]+)?$','gm'))].filter(m=>m[1]===value[1]);
+    assert.equal(loads.length,1);assert.ok(stores[0].index+stores[0][0].length<loads[0].index&&loads[0].index<invocation.index);
+  }
+}
+assert.ok(!/@(?:malloc|calloc|realloc|aligned_alloc|posix_memalign|GC_malloc|llvm\.gcroot)\b/.test(ir));
+JS
     for level in 0 2; do
         "$clang" "-O$level" -x ir "$work/$id.ll" -o "$work/$id-$level"
         status=0
@@ -74,6 +79,20 @@ negative nested 'val f = |int x| -> x; return f(f(42));'
 negative wrong_arity 'val f = |int x,int y| -> x+y; return f(42);'
 negative duplicate 'const int f = 10; val f = |int x| -> x; return f(42);'
 negative const_callable 'const int offset = 10; const f = |int x| -> x+offset; return f(32);'
-test "$ok" -eq 16
-test "$reject" -eq 8
+positive prefix_angle 'const f = <int> |int x| -> x * 2; return f(21);' 42 1 0 1
+positive prefix_bullet 'const f = int • |int x| -> x * 2; return f(13);' 26 1 0 1
+positive prefix_repeat 'const f = <int> |x: int| -> x * 2; return f(10)+f(11);' 42 2 0 1
+positive prefix_block 'const f = int • |int x| -> { return x*2; }; return f(9);' 18 1 0 1
+positive prefix_nullary 'const f = <int> || -> 31; return f();' 31 1 0 0
+positive prefix_bullet_nullary 'const f = int • || -> 19; return f();' 19 1 0 0
+negative prefix_capture 'const int offset = 10; const f = <int> |int x| -> x+offset; return f(32);'
+negative prefix_wrong_result 'const f = <bool> |int x| -> x; return f(42);'
+negative prefix_wrong_arg 'const f = int • |int x| -> x; return f(true);'
+negative prefix_duplicate 'const f = <int> |int x| : int -> x; return f(42);'
+negative prefix_tail_duplicate 'const f = int • |int x| -> x as <int>; return f(42);'
+negative prefix_escape 'const f = int • |int x| -> x; return f;'
+negative prefix_nullary_arity 'const f = <int> || -> 42; return f(1);'
+negative prefix_mutable 'let f = int • |int x| -> x; return f(42);'
+test "$ok" -eq 28
+test "$reject" -eq 16
 echo "NATIVE_STORED_IMMUTABLE_CALLABLE guest_runs=$ok rejections=$reject"
