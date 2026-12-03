@@ -44,4 +44,16 @@ audit() {
 }
 audit borrow-tail-forward.atto forward:inspect
 audit borrow-class-forward.atto process:calculate process_explicit:calculate
-echo 'PASS real emitted x86-64 machine-code forwarding (3 symbols, 2 guest executions)'
+audit borrow-multi-forward.atto forward_two:difference forward_six:sum_six
+# The compiler's conservative hint must not certify a reordered or duplicated
+# argument. Backend codegen may choose an ordinary legal tail call separately.
+for caller in swapped duplicated; do
+  awk -v name="$caller" '
+    $0 ~ "^define .*@" name "\\(" { found++; active=1 }
+    active && / (musttail|tail) call / { bad=1 }
+    active && /call i64 @difference/ { calls++ }
+    active && /^}/ { active=0 }
+    END { if (found != 1 || calls != 1 || bad || active) exit 1 }
+  ' "$tmp/guest.ll"
+done
+echo 'PASS real emitted x86-64 machine-code forwarding (5 symbols, 3 guest executions); reordered and duplicate IR hint controls'

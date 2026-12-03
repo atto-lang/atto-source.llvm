@@ -3808,9 +3808,11 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             if (!wasm32_target && !cortex_m_target && !bounded_allocator_provider &&
                 !tenant_vm_guest && source.actors.empty() && !awaited_result &&
                 !fn.returns_void && fn.result && fn.result->kind == Expression::Kind::Call &&
-                fn.parameters.size() == 1 &&
-                fn.parameters[0].mode != Parameter::Mode::Value &&
-                function->arg_size() == 1 && function->getArg(0)->getType()->isPointerTy() &&
+                !fn.parameters.empty() && fn.parameters.size() <= 6 &&
+                function->arg_size() == fn.parameters.size() &&
+                std::all_of(fn.parameters.begin(), fn.parameters.end(), [](const auto& p) {
+                    return p.mode != Parameter::Mode::Value;
+                }) &&
                 function->size() == 1) {
                 if (auto* call = llvm::dyn_cast_or_null<llvm::CallInst>(result)) {
                     auto* target = call->getCalledFunction();
@@ -3818,9 +3820,19 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                         call->getFunctionType() == function->getFunctionType() &&
                         call->getCallingConv() == function->getCallingConv() &&
                         call->getCallingConv() == target->getCallingConv() &&
-                        call->arg_size() == 1 && call->getArgOperand(0) == function->getArg(0) &&
+                        call->arg_size() == function->arg_size() &&
                         !call->hasOperandBundles() && call == &function->getEntryBlock().back()) {
+                        // Only positional identity. Reordering or duplicating
+                        // an incoming reference may be a legal call, but is
+                        // not this no-movement optimization. No ABI changes.
                         bool frame_free = true;
+                        for (unsigned i = 0; i < call->arg_size(); ++i) {
+                            if (!function->getArg(i)->getType()->isPointerTy() ||
+                                call->getArgOperand(i) != function->getArg(i)) {
+                                frame_free = false;
+                                break;
+                            }
+                        }
                         for (const auto& instruction : function->getEntryBlock()) {
                             // Class setup may have emitted unused field addresses.
                             // No loads, stores, allocation, calls, checks or cleanup
