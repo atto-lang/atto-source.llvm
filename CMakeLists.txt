@@ -113,6 +113,20 @@ if(BUILD_TESTING)
         add_test(NAME native_debug_image_port_v1_host_lifetime
             COMMAND oreslang-native-debug-image-port-v1-test)
         set_tests_properties(native_debug_image_port_v1_host_lifetime PROPERTIES TIMEOUT 90)
+        add_executable(oreslang-native-debug-image-port-model-v1-test
+            tests/debug_image_port_model_v1_test.c
+            src/main/cpp/oreslang/runtime/DebugImagePortV1.c
+            src/main/cpp/oreslang/runtime/DebugScalarQueueV1.c)
+        target_include_directories(oreslang-native-debug-image-port-model-v1-test PRIVATE
+            src/main/cpp/oreslang/runtime)
+        set_target_properties(oreslang-native-debug-image-port-model-v1-test PROPERTIES
+            C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+        target_compile_options(oreslang-native-debug-image-port-model-v1-test PRIVATE
+            -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+        target_link_libraries(oreslang-native-debug-image-port-model-v1-test PRIVATE Threads::Threads)
+        add_test(NAME native_debug_image_port_v1_model_refinement
+            COMMAND oreslang-native-debug-image-port-model-v1-test)
+        set_tests_properties(native_debug_image_port_v1_model_refinement PROPERTIES TIMEOUT 90)
     endif()
     add_executable(oreslang-native-string-region-test
         tests/native_string_region_test.c src/main/cpp/oreslang/runtime/NativeStringRegion.c)
