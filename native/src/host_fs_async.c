@@ -164,7 +164,10 @@ static void *worker_main(void *arg) {
         }
         pthread_mutex_lock(&s->lock);
         selected->used = rc ? 0u : used;
-        selected->outcome = rc;
+        /* EAGAIN from a completed broker operation is terminal, unlike
+         * poll-side lock contention or deferred read publication. Never
+         * retain a DONE slot forever or silently retry a filesystem write. */
+        selected->outcome = rc == -EAGAIN ? -EIO : rc;
         selected->state = DONE;
         if (selected->abandoned) release_job(selected);
     }
