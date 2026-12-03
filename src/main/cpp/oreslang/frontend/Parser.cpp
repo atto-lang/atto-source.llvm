@@ -8160,6 +8160,8 @@ private:
         Token t = token_;
         std::size_t depth = 0;
         for (std::size_t count = 0; count < 256; ++count) {
+            if (!block && depth == 0 && count != 0 &&
+                t.kind == Kind::Identifier && t.text == "as") return;
             if (t.kind == Kind::Symbol) {
                 if (t.text == "(") {
                     if (++depth > 32) break;
@@ -8243,6 +8245,7 @@ private:
         if (!annotated && token_.kind == Kind::Identifier && token_.text == "int" &&
                 peek_next().kind == Kind::Symbol && peek_next().text == "{") {
             advance();
+            annotated = true;
         }
         const bool block = sym("{");
         if (block) word("return");
@@ -8251,11 +8254,17 @@ private:
         helper.offset = offset;
         helper.native_internal = true;
         helper.return_type = ScalarType::I64;
-        helper.result = conditional();
+        // The preflight admits only literal additive/multiplicative arithmetic.
+        // Stop at the whole-body boundary, before the general cast parser.
+        helper.result = additive();
         const std::unordered_set<std::string> no_captures;
         if (!tuple_pattern_scalar(*helper.result, &no_captures))
             fail("NATIVE_CLOSED_LAMBDA_PROFILE: non-integer or captured body");
         if (block) { req(";"); req("}"); }
+        if (take(Kind::Identifier, "as")) {
+            if (annotated) fail("NATIVE_CLOSED_LAMBDA_PROFILE: duplicate result annotation");
+            req("<"); word("int"); req(">");
+        }
         req(")");
         if (!sym("(") || !sym(")"))
             fail("NATIVE_CLOSED_LAMBDA_PROFILE: immediate call with zero arguments required");
