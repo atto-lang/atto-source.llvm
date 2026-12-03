@@ -48,6 +48,25 @@ int main() {
       saved = c.acquire(*q,Mode::write); CHECK(saved && saved->write(0,payload)); }
     CHECK(saved && saved->read(0,out) && out == payload);
     saved.reset();
+    // STOP with two independent slots: reclaim only the unpinned one.
+    { Heap c(config(),4096); auto x=c.allocate(1), y=c.allocate(1); CHECK(x && y);
+      auto lease=c.acquire(*x,Mode::write); CHECK(lease && lease->write(0,payload));
+      auto moved=std::move(*lease);
+      CHECK(!lease->read(0,out) && !lease->write(0,payload));
+      c.stop(); c.stop();
+      CHECK(!c.stats().open && c.stats().slab_live==1 && c.stats().draining==1);
+      CHECK(!c.allocate(1) && !c.acquire(*x,Mode::read) && !c.acquire(*y,Mode::read));
+      CHECK(moved.read(0,out) && out==payload);
+      CHECK(!moved.read(std::numeric_limits<std::size_t>::max(),out));
+      moved.reset(); moved.reset();
+      CHECK(c.stats().slab_live==0 && c.stats().draining==0 && !c.stats().poisoned);
+    }
+    // Unwinding a live write lease must release it before subsequent admission.
+    { Heap c(config(),4096); auto q=c.allocate(1); CHECK(q);
+      try { auto lease=c.acquire(*q,Mode::write); CHECK(lease && lease->write(0,payload)); throw 7; }
+      catch(int n) { CHECK(n==7); }
+      auto next=c.acquire(*q,Mode::read); CHECK(next && next->read(0,out) && out==payload);
+    }
     // Deterministic both-order controls, followed by real concurrent races.
     unsigned acquired = 0, rejected = 0;
     for (unsigned i = 0; i < 300; ++i) {
