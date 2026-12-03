@@ -26,6 +26,26 @@ typedef struct atto_fs_host_actor {
 int atto_fs_async_create(atto_fs_async_service **out, atto_fs_broker *broker,
                          const atto_fs_host_actor *trusted_actor, unsigned max_jobs);
 void atto_fs_async_destroy(atto_fs_async_service *service);
+
+/* Optional trusted-host aggregate reservation, bound to one tenant
+ * incarnation. The host must share ONE budget across that tenant's services.
+ * These lifecycle APIs may block; never call on an actor carrier.
+ * Destroy the budget only after all creators have quiesced; returns -EBUSY
+ * while any reservation remains. Budget outlives every bound service.
+ * The legacy constructor above is host-only and does not charge a budget. */
+typedef struct atto_fs_async_budget atto_fs_async_budget;
+size_t atto_fs_async_reservation_bytes(unsigned max_jobs);
+int atto_fs_async_budget_create(atto_fs_async_budget **out, uint64_t tenant_id,
+                                uint64_t tenant_generation, size_t limit_bytes);
+int atto_fs_async_budget_destroy(atto_fs_async_budget *budget);
+int atto_fs_async_create_budgeted(atto_fs_async_service **out, atto_fs_broker *broker,
+                                  const atto_fs_host_actor *trusted_actor,
+                                  unsigned max_jobs, atto_fs_async_budget *budget);
+/* Reservations cover service object, worst-case path/payload buffers for
+ * all slots (including staging), and one broker read scratch buffer.
+ * Not a process RSS, thread-stack, allocator-overhead or tenant sandbox cap.
+ * Budget denial returns -ENOSPC before creating a service/worker.
+ * Revoke alone does not return capacity; destroy joins the worker first. */
 /* Trusted-host admission predicate only. Does NOT authenticate the caller:
  * compare this actor incarnation against the already admitted service owner.
  * Never expose this as a guest identity or permission oracle. */
