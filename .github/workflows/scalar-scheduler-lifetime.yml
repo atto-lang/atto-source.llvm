@@ -1,0 +1,37 @@
+name: Native scalar scheduler lifetime integration
+on:
+  pull_request:
+    paths:
+      - 'tests/scalar_scheduler_lifetime_test.c'
+      - 'src/main/cpp/oreslang/runtime/AttoAuthenticatedScalarState.h'
+      - 'src/main/cpp/oreslang/runtime/NativeActorScheduler.c'
+      - '.github/workflows/scalar-scheduler-lifetime.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+        opt: [-O0, -O2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute scheduler and real scalar state
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CC: ${{ matrix.cc }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          out="$(mktemp -d)"
+          trap 'rm -rf "$out"' EXIT
+          "$CC" -std=c11 "$OPT" -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp tests/scalar_scheduler_lifetime_test.c src/main/cpp/oreslang/runtime/NativeExecutionContextStore.c src/main/cpp/oreslang/runtime/NativeActorScheduler.c -o "$out/test"
+          timeout 30 "$out/test" | tee "$out/result"
+          grep -Fx 'SCALAR_SCHEDULER_LIFETIME=PASS' "$out/result"
+          test -z "$(git status --porcelain)"
