@@ -3800,6 +3800,42 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                     ? lower_return(*fn.result)
                     : nullptr);
             emit_lexical_cleanup();
+            // A synchronous same-signature forwarding call can reuse the incoming
+            // borrow argument register. Do not mark a call that can touch a new
+            // caller-frame slot, must run cleanup, or crosses a different ABI.
+            // 'tail' is a target-dependent optimization hint, not a musttail
+            // guarantee; the original calling convention remains unchanged.
+            if (!wasm32_target && !cortex_m_target && !bounded_allocator_provider &&
+                !tenant_vm_guest && source.actors.empty() && !awaited_result &&
+                !fn.returns_void && fn.result && fn.result->kind == Expression::Kind::Call &&
+                fn.parameters.size() == 1 &&
+                fn.parameters[0].mode != Parameter::Mode::Value &&
+                function->arg_size() == 1 && function->getArg(0)->getType()->isPointerTy() &&
+                function->size() == 1) {
+                if (auto* call = llvm::dyn_cast_or_null<llvm::CallInst>(result)) {
+                    auto* target = call->getCalledFunction();
+                    if (target && target != function && !target->isIntrinsic() &&
+                        call->getFunctionType() == function->getFunctionType() &&
+                        call->getCallingConv() == function->getCallingConv() &&
+                        call->getCallingConv() == target->getCallingConv() &&
+                        call->arg_size() == 1 && call->getArgOperand(0) == function->getArg(0) &&
+                        !call->hasOperandBundles() && call == &function->getEntryBlock().back()) {
+                        bool frame_free = true;
+                        for (const auto& instruction : function->getEntryBlock()) {
+                            // Class setup may have emitted unused field addresses.
+                            // No loads, stores, allocation, calls, checks or cleanup
+                            // may precede the forwarding call in this initial slice.
+                            if (&instruction != call &&
+                                !(llvm::isa<llvm::GetElementPtrInst>(instruction) &&
+                                  instruction.use_empty())) {
+                                frame_free = false;
+                                break;
+                            }
+                        }
+                        if (frame_free) call->setTailCallKind(llvm::CallInst::TCK_Tail);
+                    }
+                }
+            }
             if (fn.returns_void) builder.CreateRetVoid();
             else builder.CreateRet(result);
         } else {
