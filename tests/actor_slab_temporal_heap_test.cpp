@@ -1,0 +1,91 @@
+// Actual ActorSlabHeap-backed host regression, not compiled Atto guest evidence.
+#include "oreslang/runtime/ActorSlabTemporalHeap.hpp"
+#include <array>
+#include <barrier>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+using namespace oreslang::runtime;
+using Heap = ActorSlabTemporalHeap;
+using Mode = Heap::Mode;
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"line %d: %s\n",__LINE__,#x); std::abort(); } } while(0)
+static ActorSlabHeapConfig config(unsigned n = 2, unsigned bits = 3) {
+    ActorSlabHeapConfig c;
+    c.reserve_bytes = 65536; c.budget_bytes = 65536; c.commit_granule = 4096;
+    c.handle_capacity = n; c.handle_generation_bits = bits; return c;
+}
+static constexpr std::array<std::byte, 1> payload{std::byte{42}};
+int main() {
+    static_assert(sizeof(ActorSlabHeap::Handle32) == 4);
+    bool denied = false;
+    try { Heap too_small(config(), 0); } catch (const std::invalid_argument&) { denied = true; }
+    CHECK(denied);
+    Heap a(config(1), 4096), b(config(1), 4096);
+    auto h = a.allocate(1), other = b.allocate(1);
+    CHECK(h && other && !a.acquire(*other, Mode::read) && !b.acquire(*h, Mode::read));
+    auto w = a.acquire(*h, Mode::write);
+    CHECK(w && w->write(0, payload) && !w->write(1, payload));
+    CHECK(!a.acquire(*h, Mode::read) && !a.acquire(*h, Mode::write));
+    w.reset();
+    auto r1 = a.acquire(*h, Mode::read), r2 = a.acquire(*h, Mode::read);
+    CHECK(r1 && r2 && !r1->write(0,payload) && !a.acquire(*h, Mode::write));
+    CHECK(a.destroy(*h) && !a.destroy(*h) && !a.acquire(*h, Mode::read));
+    CHECK(a.stats().draining == 1 && a.stats().slab_live == 1 && !a.allocate(1));
+    std::array<std::byte,1> out{};
+    CHECK(r1->read(0,out) && out == payload);
+    r1.reset(); CHECK(a.stats().slab_live == 1);
+    r2.reset(); CHECK(a.stats().slab_live == 0);
+    auto fresh = a.allocate(1); CHECK(fresh && !a.acquire(*h,Mode::read));
+    { auto r = a.acquire(*fresh,Mode::read); CHECK(r && r->read(0,out) && out[0] == std::byte{0}); }
+    CHECK(a.destroy(*fresh));
+    // Exhaust 3-bit allocator generation. No stale handle can resurrect.
+    for (unsigned i = 0; i < 5; ++i) {
+        auto n = a.allocate(1); CHECK(n && !a.acquire(*h,Mode::read)); CHECK(a.destroy(*n));
+    }
+    CHECK(!a.allocate(1) && a.stats().slab_live == 0);
+    std::optional<Heap::Lease> saved;
+    { Heap c(config(),4096); auto q = c.allocate(1); CHECK(q);
+      saved = c.acquire(*q,Mode::write); CHECK(saved && saved->write(0,payload)); }
+    CHECK(saved && saved->read(0,out) && out == payload);
+    saved.reset();
+    // STOP with two independent slots: reclaim only the unpinned one.
+    { Heap c(config(),4096); auto x=c.allocate(1), y=c.allocate(1); CHECK(x && y);
+      auto lease=c.acquire(*x,Mode::write); CHECK(lease && lease->write(0,payload));
+      auto moved=std::move(*lease);
+      CHECK(!lease->read(0,out) && !lease->write(0,payload));
+      c.stop(); c.stop();
+      CHECK(!c.stats().open && c.stats().slab_live==1 && c.stats().draining==1);
+      CHECK(!c.allocate(1) && !c.acquire(*x,Mode::read) && !c.acquire(*y,Mode::read));
+      CHECK(moved.read(0,out) && out==payload);
+      CHECK(!moved.read(std::numeric_limits<std::size_t>::max(),out));
+      moved.reset(); moved.reset();
+      CHECK(c.stats().slab_live==0 && c.stats().draining==0 && !c.stats().poisoned);
+    }
+    // Unwinding a live write lease must release it before subsequent admission.
+    { Heap c(config(),4096); auto q=c.allocate(1); CHECK(q);
+      try { auto lease=c.acquire(*q,Mode::write); CHECK(lease && lease->write(0,payload)); throw 7; }
+      catch(int n) { CHECK(n==7); }
+      auto next=c.acquire(*q,Mode::read); CHECK(next && next->read(0,out) && out==payload);
+    }
+    // Deterministic both-order controls, followed by real concurrent races.
+    unsigned acquired = 0, rejected = 0;
+    for (unsigned i = 0; i < 300; ++i) {
+        Heap c(config(),4096); auto q = c.allocate(1); CHECK(q);
+        { auto writer = c.acquire(*q,Mode::write); CHECK(writer && writer->write(0,payload)); }
+        std::barrier gate(2);
+        bool won = false;
+        std::thread reader([&] {
+            gate.arrive_and_wait();
+            auto lease = c.acquire(*q,Mode::read);
+            won = bool(lease);
+            if (lease) { std::array<std::byte,1> bytes{}; CHECK(lease->read(0,bytes) && bytes == payload); }
+        });
+        gate.arrive_and_wait();
+        if (i % 2) c.stop(); else CHECK(c.destroy(*q));
+        reader.join();
+        acquired += won; rejected += !won;
+        CHECK(!c.acquire(*q,Mode::read) && c.stats().slab_live == 0 && !c.stats().poisoned);
+    }
+    CHECK(acquired + rejected == 300);
+    std::printf("ACTOR_SLAB_TEMPORAL_PASS races=300 acquired=%u rejected=%u\n",acquired,rejected);
+}
