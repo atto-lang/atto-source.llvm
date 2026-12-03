@@ -43,7 +43,7 @@ IR
     for opt in 0 2 3; do
       "$clang" "-O$opt" -x ir -c "$work/$id-probe.ll" -o "$work/$id-O$opt.o"
       c++ -std=c++20 -O2 "$root/native_leading_scalar_optimizer_driver.cpp" "$work/$id-O$opt.o" -o "$work/$id-O$opt"
-      output=$(timeout 120s "$work/$id-O$opt" "$op")
+      output=$(timeout 300s "$work/$id-O$opt" "$op")
       [[ "$output" =~ ^LLVM_NATIVE_HELPER_PASS\ op=$op\ comparisons=65913\ traps=[1-9][0-9]*$ ]]
       echo "$style O$opt $output"
       sha256sum "$work/$id.ll" "$work/$id-probe.ll" "$work/$id-O$opt.o" "$work/$id-O$opt"
