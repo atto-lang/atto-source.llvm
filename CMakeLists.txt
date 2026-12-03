@@ -10984,9 +10984,9 @@ if(BUILD_TESTING)
   target_include_directories(oreslang-actor-slab-heap-golden-v2-test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
   target_compile_options(oreslang-actor-slab-heap-golden-v2-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
-  add_test(NAME native_actor_slab_heap_golden_v2
+  add_test(NAME native_actor_slab_heap_golden_v3
     COMMAND oreslang-actor-slab-heap-golden-v2-test
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/actor_slab_heap_golden_v2.txt")
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/actor_slab_heap_golden_v3.txt")
 endif()
 
 # Atto-XO identical-source financial arithmetic guests; not a host-only check.

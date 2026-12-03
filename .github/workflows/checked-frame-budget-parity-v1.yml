@@ -1,0 +1,34 @@
+name: Checked frame budget parity v1
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/ActorCheckedFrameBudget.hpp', 'verification/actor_checked_frame_budget_parity_v1.cpp', '.github/workflows/checked-frame-budget-parity-v1.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/runtime/ActorCheckedFrameBudget.hpp', 'verification/actor_checked_frame_budget_parity_v1.cpp', '.github/workflows/checked-frame-budget-parity-v1.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exhaustive bounded native checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for cc in g++ clang++; do
+            "$cc" -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I . verification/actor_checked_frame_budget_parity_v1.cpp -o "$RUNNER_TEMP/frame-opt"
+            "$RUNNER_TEMP/frame-opt" | tee "$RUNNER_TEMP/frame.log"
+            grep -Fx 'CHECKED_FRAME_PARITY_PASS cases=6936 admitted=1360 denied=5576' "$RUNNER_TEMP/frame.log"
+            "$cc" -std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -I . verification/actor_checked_frame_budget_parity_v1.cpp -o "$RUNNER_TEMP/frame-san"
+            "$RUNNER_TEMP/frame-san" | tee "$RUNNER_TEMP/frame.log"
+            grep -Fx 'CHECKED_FRAME_PARITY_PASS cases=6936 admitted=1360 denied=5576' "$RUNNER_TEMP/frame.log"
+          done
+          test -z "$(git status --porcelain)"

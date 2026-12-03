@@ -53,6 +53,37 @@ int main() {
             [](State::Access& access) -> State::Value {
         return access.read("count");
     })) == 0);
+    // Host runtime defense in depth: a read-only effect witness cannot write,
+    // even when the caller's allowed effect row is broader.
+    State binding_actor(actor + 2, {
+        {"count", {State::Type::Int, std::int64_t{0}}},
+        {"seed", {State::Type::Int, std::int64_t{7}, false}},
+        {"ready", {State::Type::Bool, true, false}}
+    });
+    auto read_marked = checked;
+    read_marked.inferred = readonly;
+    for (auto read_meta : {plain_read, read_marked}) {
+        auto observed = binding_actor.critical(actor + 2, 310, read_meta, allowed,
+                [&](State::Access& access) -> State::Value {
+            rejects([&] { access.write("count", std::int64_t{9}); });
+            rejects([&] { (void)access.add_checked("count", 1); });
+            return access.read("count");
+        });
+        check(std::get<std::int64_t>(observed) == 0);
+        check(binding_actor.ready_to_suspend(actor + 2));
+    }
+    auto bound = binding_actor.critical(actor + 2, 311, checked, allowed,
+            [&](State::Access& access) -> State::Value {
+        rejects([&] { access.write("seed", std::int64_t{8}); });
+        rejects([&] { (void)access.add_checked("seed", 1); });
+        rejects([&] { access.write("ready", false); });
+        check(std::get<std::int64_t>(access.read("seed")) == 7);
+        check(std::get<bool>(access.read("ready")));
+        return access.add_checked("count", 1);
+    });
+    check(std::get<std::int64_t>(bound) == 1);
+    check(binding_actor.ready_to_suspend(actor + 2));
+    binding_actor.retire(actor + 2);
     auto incremented = serial_actor.critical(actor + 1, 301, checked, allowed,
             [&](State::Access& access) -> State::Value {
         const auto count = std::get<std::int64_t>(access.read("count"));
