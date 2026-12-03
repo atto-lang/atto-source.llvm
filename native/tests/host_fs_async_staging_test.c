@@ -45,8 +45,7 @@ int atto_fs_broker_read(atto_fs_broker *b, uint64_t t, uint64_t g,
 int atto_fs_broker_write(atto_fs_broker *b, uint64_t t, uint64_t g,
                         const char *p, const unsigned char *in, size_t len) {
     (void)b; (void)t; (void)g; (void)p; (void)in; (void)len;
-    assert(!"unexpected broker write");
-    return -EIO;
+    abort();
 }
 int atto_fs_broker_publish_read(atto_fs_broker *b, uint64_t t, uint64_t g,
                                const char *p, const unsigned char *in, size_t len,
