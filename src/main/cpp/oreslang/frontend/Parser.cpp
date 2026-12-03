@@ -7917,10 +7917,6 @@ private:
         if (block) { require(";"); require("}"); }
         require(";");
         require_return_marker();
-        if (identifier() != callable)
-            fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal call must target local callable");
-        require("(");
-        auto call = make_expression(Expression::Kind::Call, helper.offset);
         const auto explicit_arity = helper.parameters.size();
         std::unordered_set<std::string> captured;
         std::vector<std::string> capture_order;
@@ -7934,27 +7930,65 @@ private:
         collect(*helper.result);
         if (explicit_arity + capture_order.size() > 8)
             fail("NATIVE_LEADING_LAMBDA_PROFILE: total scalar slots exceed eight");
-        const std::unordered_set<std::string> no_bindings;
-        std::size_t argument_budget = 128;
-        for (std::size_t i = 0; i < explicit_arity; ++i) {
-            if (i) require(",");
-            call->arguments.push_back(leading_scalar_body(no_bindings, argument_budget));
-        }
-        require(")");
-        require(";");
         for (const auto& name : capture_order) {
             Parameter param;
             param.name = name;
             param.scalar_type = ScalarType::I64;
             helper.parameters.push_back(std::move(param));
-            auto read = make_expression(Expression::Kind::Variable, helper.offset);
-            read->name = name;
-            call->arguments.push_back(std::move(read));
         }
         helper.name = "$atto_leading_scalar$" + std::to_string(leading_scalar_helpers_.size());
-        call->name = helper.name;
-        call->argument_names.resize(call->arguments.size());
-        value.result = std::move(call);
+        const std::unordered_set<std::string> no_bindings;
+        std::size_t budget = 128;
+        unsigned calls = 0;
+        std::function<std::unique_ptr<Expression>(unsigned, unsigned)> terminal;
+        terminal = [&](unsigned depth, unsigned precedence) -> std::unique_ptr<Expression> {
+            using K = Expression::Kind;
+            if (depth > 16 || budget == 0)
+                fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal budget");
+            --budget;
+            const auto offset = token_.offset;
+            std::unique_ptr<Expression> left;
+            if (accept("(")) {
+                left = terminal(depth + 1, 0);
+                require(")");
+            } else {
+                if (identifier() != callable || ++calls > 16)
+                    fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal call must target local callable");
+                require("(");
+                auto call = make_expression(K::Call, offset);
+                call->name = helper.name;
+                for (std::size_t i = 0; i < explicit_arity; ++i) {
+                    if (i) require(",");
+                    call->arguments.push_back(leading_scalar_body(no_bindings, budget));
+                }
+                require(")");
+                for (const auto& name : capture_order) {
+                    auto read = make_expression(K::Variable, offset);
+                    read->name = name;
+                    call->arguments.push_back(std::move(read));
+                }
+                call->argument_names.resize(call->arguments.size());
+                left = std::move(call);
+            }
+            for (;;) {
+                const auto sym = [&](std::string_view spelling) {
+                    return token_.kind == Kind::Symbol && token_.text == spelling;
+                };
+                const unsigned binding = sym("*") ? 2u : (sym("+") || sym("-")) ? 1u : 0u;
+                if (binding == 0 || binding < precedence) return left;
+                if (budget == 0) fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal budget");
+                --budget;
+                const auto kind = sym("*") ? K::Multiply : sym("+") ? K::Add : K::Subtract;
+                const auto op_offset = token_.offset;
+                advance();
+                auto op = make_expression(kind, op_offset);
+                op->left = std::move(left);
+                op->right = terminal(depth + 1, binding + 1);
+                left = std::move(op);
+            }
+        };
+        value.result = terminal(0, 0);
+        require(";");
         leading_scalar_helpers_.push_back(std::move(helper));
     }
 
