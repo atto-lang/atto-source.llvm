@@ -29,6 +29,7 @@ struct atto_fs_async_service {
     pthread_t worker;
     int stopping;
     atomic_int revoked; /* monotonic, carrier-safe lifetime denial */
+    atomic_int submitting; /* at most one uncommitted staging allocation */
     unsigned max_jobs;
     uint64_t next_sequence;
     atto_fs_broker *broker;
@@ -67,9 +68,9 @@ static job *find_ticket(atto_fs_async_service *s, uint64_t ticket) {
     if (j->state == FREE || j->generation != generation) return NULL;
     return j;
 }
-static int enqueue(atto_fs_async_service *s, const atto_fs_host_actor *actor,
-                   const char *path, const uint8_t *payload, size_t length,
-                   int write, uint64_t *ticket) {
+static int enqueue_reserved(atto_fs_async_service *s, const atto_fs_host_actor *actor,
+                            const char *path, const uint8_t *payload, size_t length,
+                            int write, uint64_t *ticket) {
     if (ticket) *ticket = 0;
     if (!ticket || !valid_actor(s, actor) || !path ||
         (write && !payload && length) || length > ATTO_FS_MAX_BYTES) return -EACCES;
@@ -79,8 +80,9 @@ static int enqueue(atto_fs_async_service *s, const atto_fs_host_actor *actor,
      * submitter, terminal read publication, or worker completion.  A full
      * queue is also checked before copying an up-to-1MiB payload into host
      * memory, so a malicious actor cannot force repeated large allocations
-     * when all tickets are occupied.  The preflight does not reserve a slot;
-     * contention or another submit after it may still cause -EAGAIN. */
+     * when all tickets are occupied. The outer submission gate excludes
+     * competing staging allocations; the worker can only free capacity.
+     * The second trylock may still return -EAGAIN. */
     const int probe = pthread_mutex_trylock(&s->lock);
     if (probe) return probe == EBUSY ? -EAGAIN : -probe;
     int room = 0;
@@ -129,6 +131,23 @@ static int enqueue(atto_fs_async_service *s, const atto_fs_host_actor *actor,
     } else rc = -EACCES;
     pthread_mutex_unlock(&s->lock);
     if (rc) { free(owned_path); free(bytes); }
+    return rc;
+}
+static int enqueue(atto_fs_async_service *s, const atto_fs_host_actor *actor,
+                   const char *path, const uint8_t *payload, size_t length,
+                   int write, uint64_t *ticket) {
+    if (ticket) *ticket = 0;
+    if (!ticket || !valid_actor(s, actor) || !path ||
+        (write && !payload && length) || length > ATTO_FS_MAX_BYTES) return -EACCES;
+    /* Claim before preflight, allocation and copy. A stalled submitter
+     * cannot multiply staging memory by allowing other callers to pass
+     * the same free-slot check. No queue mutex is held during allocation.
+     * All failure paths inside enqueue_reserved return through this release. */
+    int expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&s->submitting, &expected, 1,
+            memory_order_acquire, memory_order_relaxed)) return -EAGAIN;
+    const int rc = enqueue_reserved(s, actor, path, payload, length, write, ticket);
+    atomic_store_explicit(&s->submitting, 0, memory_order_release);
     return rc;
 }
 static void *worker_main(void *arg) {
@@ -187,6 +206,7 @@ int atto_fs_async_create(atto_fs_async_service **out, atto_fs_broker *broker,
     atto_fs_async_service *s = (atto_fs_async_service *)calloc(1, sizeof(*s));
     if (!s) return -ENOMEM;
     atomic_init(&s->revoked, 0);
+    atomic_init(&s->submitting, 0);
     s->broker = broker; s->max_jobs = max_jobs;
     s->admitted_tenant = broker->tenant_id;
     s->admitted_generation = broker->generation;
