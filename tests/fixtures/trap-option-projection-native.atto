@@ -1,0 +1,9 @@
+pub fnc main(): int {
+    val Option<int> some = Some(42);
+    val Option<int> none = None;
+    val bool some_ok = (trap! some).is_ok();
+    val bool some_err = (trap some).is_err();
+    val bool none_ok = (trap! none).is_ok();
+    val bool none_err = (trap none).is_err();
+    return (some_ok && !some_err && !none_ok && none_err) ? 42 : 1;
+}
