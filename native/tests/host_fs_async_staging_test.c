@@ -64,8 +64,12 @@ typedef struct submit_context {
 } submit_context;
 static void *submit_thread(void *arg) {
     submit_context *c = arg;
-    c->rc = atto_fs_async_submit_read(c->service, &c->actor, "data/input",
-                                     ATTO_FS_MAX_BYTES, &c->ticket);
+    for (unsigned i = 0; i < 1000000u; ++i) {
+        c->rc = atto_fs_async_submit_read(c->service, &c->actor, "data/input",
+                                         ATTO_FS_MAX_BYTES, &c->ticket);
+        if (c->rc != -EAGAIN) break;
+        if ((i & 255u) == 0u) sched_yield();
+    }
     return NULL;
 }
 static int submit_retry(submit_context *c) {
