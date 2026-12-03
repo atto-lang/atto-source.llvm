@@ -117,8 +117,49 @@ pass 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match 5 
 reject 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match 5 over is in ps -> 42 end; }' E_PATTERN_TYPE
 reject 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return ps; }' E_PATTERN_ESCAPE
 reject 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match true over in ps -> 42, on _ -> 0 end; }' E_MATCH
-test "$positive" = 39
-test "$negative" = 41
+pass 'const Pattern[] ps = [on 5,on 7]; pub fnc main(): int { return match 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
+pass 'const Pattern[] ps = [on 7,on 5]; pub fnc main(): int { return match 7 over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; }'
+pass 'const Pattern p = on 5; pub fnc main(): int { return match 5 over p -> 42, _ -> 0 end; }'
+pass 'const Pattern[] ps = [in [2,3],on 7]; pub fnc main(): int { return match 3 over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; }'
+pass 'const Pattern[] ps = [on 5,is int]; pub fnc main(): int { return match 7 over ps[1] -> 42 end; }'
+pass 'const Pattern[] ps = [on 1,on 4294967297]; pub fnc main(): int { return match 4294967297 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
+reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps[1] -> 42, _ -> 0 end; }' E_PATTERN_INDEX
+reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps[-1] -> 42, _ -> 0 end; }' E_PATTERN_INDEX
+reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps[i] -> 42, _ -> 0 end; }' E_PATTERN_INDEX
+reject 'const Pattern p = on 5; pub fnc main(): int { return match 5 over p[0] -> 42, _ -> 0 end; }' E_PATTERN_TYPE
+reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps -> 42, _ -> 0 end; }' E_PATTERN_TYPE
+reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps[0] -> 42, ps[0] -> 0, _ -> 0 end; }' E_MATCH
+pass 'const Pattern[] ps = [on 5,on 7]; pub fnc main(): int { return match<int> 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
+reject 'pub fnc main(): int { return match<int> 5 over on 5 -> 42, _ -> false end; }' E_TYPE
+reject 'pub fnc main(): int { return match<bool> 5 over on 5 -> true, _ -> false end; }' E_TYPE
+pass 'const Pattern p = match |x| -> x eq 5 || x eq 4294967301; pub fnc main(): int { return match<int> 4294967301 over p -> 42, _ -> 0 end; }'
+pass 'const Pattern p = match |x| -> x eq 5 || x eq 4294967301; pub fnc main(): int { return match<int> 6 over p -> 0, _ -> 42 end; }'
+pass 'const Pattern[] ps = [on 1,match |x| -> x eq -9223372036854775808 || x eq 7]; pub fnc main(): int { return match<int> 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
+reject 'const Pattern p = match |x| -> y eq 5; pub fnc main(): int { return 42; }' E_PATTERN_NAME
+reject 'const Pattern p = match |x| -> x eq y; pub fnc main(): int { return 42; }' E_PATTERN_TYPE
+reject 'const Pattern p = match |x| -> x eq 5 || x eq 5; pub fnc main(): int { return 42; }' E_MATCH
+reject 'const Pattern p = match |x| -> x eq true; pub fnc main(): int { return 42; }' E_PATTERN_TYPE
+pass 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }'
+pass 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Alias -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }'
+pass 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(-7) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(-7); }'
+pass 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(1) -> 0, P.Exactly(4294967297) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }'
+pass 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(-9223372036854775808) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(-9223372036854775808); }'
+pass 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(9223372036854775807) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(9223372036854775807); }'
+pass 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 0, _ -> 42 end; } pub fnc main(): int { return classify(6); }'
+reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, P.Alias -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, P.Exactly(5) -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(true) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_PATTERN_TYPE
+reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(x) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_PATTERN_TYPE
+reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Missing -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_PATTERN_NAME
+reject 'define enum P as A -> P.B B -> P.A end fnc classify(int x): int { return match<int> x over P.A -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_PATTERN_NAME
+reject 'define enum P as A -> P.A end fnc classify(int x): int { return match<int> x over P.A -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_PATTERN_NAME
+reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five when false -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_UNSUPPORTED
+reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, in [5,7] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_UNSUPPORTED
+reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(bool x): int { return match<int> x over P.Five -> 42, _ -> 0 end; } pub fnc main(): int { return classify(true); }' E_TYPE
+reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, _ -> false end; } pub fnc main(): int { return classify(5); }' E_TYPE
+test "$positive" = 56
+test "$negative" = 65
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
 
 # Allocation-free scalar AOT profile: check both accepted spellings using the
@@ -154,3 +195,42 @@ strict_status=$?
 set -e
 test "$strict_status" = 42
 echo "SCALAR_SWITCH_PREDICATE_NO_ALLOC_AOT undefined_symbols=0 return=$strict_status"
+
+# Direct indexed Pattern allocation-free native qualification.
+printf '%s\n' 'const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }' > "$work/strict-pattern.atto"
+"$compiler" "$work/strict-pattern.atto" -o "$work/strict-pattern.ll" --emit-llvm --freestanding-core --effect-check=no-alloc
+clang -x ir -O0 -c -o "$work/strict-pattern.o" "$work/strict-pattern.ll"
+test -z "$(nm -u "$work/strict-pattern.o")"
+clang -x ir -O2 -o "$work/strict-pattern" "$work/strict-pattern.ll"
+set +e
+timeout 15s "$work/strict-pattern"
+strict_status=$?
+set -e
+test "$strict_status" = 42
+echo "INDEXED_PATTERN_NO_ALLOC_AOT undefined_symbols=0 return=$strict_status"
+
+# Verify the new matcher descriptor itself in the strict allocation-free profile.
+printf '%s\n' 'const Pattern p = match |x| -> x eq 5 || x eq 4294967301; fnc classify(int x): int { return match<int> x over p -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967301); }' > "$work/strict-matcher.atto"
+"$compiler" "$work/strict-matcher.atto" -o "$work/strict-matcher.ll" --emit-llvm --freestanding-core --effect-check=no-alloc
+clang -x ir -O0 -c -o "$work/strict-matcher.o" "$work/strict-matcher.ll"
+test -z "$(nm -u "$work/strict-matcher.o")"
+clang -x ir -O2 -o "$work/strict-matcher" "$work/strict-matcher.ll"
+set +e
+timeout 15s "$work/strict-matcher"
+strict_status=$?
+set -e
+test "$strict_status" = 42
+echo "CLOSED_MATCHER_NO_ALLOC_AOT undefined_symbols=0 return=$strict_status"
+
+# Named pattern exact i64 strict AOT qualification.
+printf '%s\n' 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(1) -> 0, P.Exactly(4294967297) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }' > "$work/named-pattern.atto"
+"$compiler" "$work/named-pattern.atto" -o "$work/named-pattern.ll" --emit-llvm --freestanding-core --effect-check=no-alloc
+clang -x ir -O0 -c -o "$work/named-pattern.o" "$work/named-pattern.ll"
+test -z "$(nm -u "$work/named-pattern.o")"
+clang -x ir -O2 -o "$work/named-pattern" "$work/named-pattern.ll"
+set +e
+timeout 15s "$work/named-pattern"
+status=$?
+set -e
+test "$status" = 42
+echo "NAMED_PATTERN_NO_ALLOC_AOT undefined_symbols=0 return=$status"
