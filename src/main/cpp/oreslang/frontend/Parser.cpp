@@ -5087,7 +5087,6 @@ private:
                         fail("NATIVE_STORED_LAMBDA_PROFILE: initialized immutable scalar locals required");
                 }
                 StoredScalarCallable stored;
-                const bool closed_const = token_.text == "const";
                 advance(); // authenticated val or const token
                 stored.source = identifier();
                 if (captures.count(stored.source) || stored.source == "_" ||
@@ -5095,10 +5094,10 @@ private:
                     fail("NATIVE_STORED_LAMBDA_PROFILE: duplicate or reserved callable binding");
                 require("=");
                 const auto definition_offset = token_.offset;
-                // A const callable is capture-free in the current closed
-                // scalar profile. Preserve the existing val snapshot path.
-                const std::unordered_set<std::string> no_captures;
-                closed_typed_scalar_call(closed_const ? &no_captures : &captures, &stored);
+                // Leading-result const closures use the same verified immutable
+                // scalar snapshot path as val. stored_scalar_ahead still rejects
+                // a bare unannotated const callable; no new escape/effect lane.
+                closed_typed_scalar_call(&captures, &stored);
                 require(";");
                 // Freeze each actual free scalar at definition, into a private
                 // non-address-escaping local. Do not re-read source bindings

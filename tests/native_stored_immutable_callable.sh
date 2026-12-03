@@ -85,7 +85,16 @@ positive prefix_repeat 'const f = <int> |x: int| -> x * 2; return f(10)+f(11);' 
 positive prefix_block 'const f = int • |int x| -> { return x*2; }; return f(9);' 18 1 0 1
 positive prefix_nullary 'const f = <int> || -> 31; return f();' 31 1 0 0
 positive prefix_bullet_nullary 'const f = int • || -> 19; return f();' 19 1 0 0
-negative prefix_capture 'const int offset = 10; const f = <int> |int x| -> x+offset; return f(32);'
+positive prefix_capture 'const int offset = 10; const f = <int> |int x| -> x+offset; return f(32);' 42 1 1 1
+positive prefix_capture_inferred 'const offset = 2; const f = <int> |int x| -> x+offset; return f(40);' 42 1 1 1
+positive bullet_capture_inferred 'const offset = 2; const f = int • |int x| -> x+offset; return f(40);' 42 1 1 1
+positive prefix_capture_repeat 'const int a = 10; const int b = a+2; const f = int • |int x| -> x+b; return f(10)+f(8);' 42 2 1 1
+positive prefix_capture_order 'const int a = 20; const int b = 3; const f = <int> |int x| -> b-a+x; return f(59);' 42 1 2 1
+positive prefix_capture_shadow 'const int x = 99; const f = int • |int x| -> x+1; return f(41);' 42 1 0 1
+negative prefix_capture_mutable 'let int offset = 10; const f = <int> |int x| -> x+offset; return f(32);'
+negative bullet_capture_mutable 'val int offset = 10; const f = int • |int x| -> x+offset; return f(32);'
+negative prefix_capture_unknown 'const int offset = 10; const f = <int> |int x| -> x+unknown; return f(32);'
+negative prefix_capture_escape 'const int offset = 10; const f = <int> |int x| -> x+offset; return f;'
 negative prefix_wrong_result 'const f = <bool> |int x| -> x; return f(42);'
 negative prefix_wrong_arg 'const f = int • |int x| -> x; return f(true);'
 negative prefix_duplicate 'const f = <int> |int x| : int -> x; return f(42);'
@@ -93,8 +102,8 @@ negative prefix_tail_duplicate 'const f = int • |int x| -> x as <int>; return 
 negative prefix_escape 'const f = int • |int x| -> x; return f;'
 negative prefix_nullary_arity 'const f = <int> || -> 42; return f(1);'
 negative prefix_mutable 'let f = int • |int x| -> x; return f(42);'
-test "$ok" -eq 28
+test "$ok" -eq 40
 negative forged_snapshot 'const int $atto_snapshot_0 = 10; val f = |int x| -> x+$atto_snapshot_0; return f(32);'
 negative forged_projection 'const int offset = 10; val f = |int x| -> x+offset; return f($atto_snapshot_0);'
-test "$reject" -eq 18
+test "$reject" -eq 21
 echo "NATIVE_STORED_IMMUTABLE_CALLABLE guest_runs=$ok rejections=$reject"
