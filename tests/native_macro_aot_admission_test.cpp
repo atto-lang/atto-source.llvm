@@ -25,6 +25,17 @@ static void denied(std::string_view source) {
     }
     check(rejected);
 }
+static void debug_denied(std::string_view source, std::string_view diagnostic) {
+    bool rejected = false;
+    try {
+        (void)parse_program(source);
+    } catch (const std::exception& error) {
+        const std::string message(error.what());
+        rejected = message.find(diagnostic) != std::string::npos
+                && message.find("runtime fallback is forbidden") != std::string::npos;
+    }
+    check(rejected);
+}
 static void scalar_value(std::string_view source, std::int64_t expected) {
     auto program = parse_program(source);
     check(program.functions.size() == 1);
@@ -137,6 +148,29 @@ pub fnc main(): int { return expand! missing(const 42); }
 expand! missing(type User);
 pub fnc main(): int { return 42; }
 )");
+
+    // Candidate builtin admission only: no dbg runtime/guest support yet.
+    debug_denied("pub fnc main(): int { return expand! dbg(); }",
+                 "DBG_LOWERING_UNAVAILABLE");
+    debug_denied("pub fnc main(): int { return expand! dbg(syntax expr 42); }",
+                 "DBG_LOWERING_UNAVAILABLE");
+    debug_denied("pub fnc main(): int { return expand! dbg(syntax expr expand! dbg(syntax expr 21) * 2); }",
+                 "DBG_LOWERING_UNAVAILABLE");
+    debug_denied("pub fnc main(): int { return expand! dbg(const 42); }",
+                 "DBG_MACRO_ARGUMENT_KIND");
+    debug_denied("pub fnc main(): int { return expand! dbg(syntax expr 21, syntax expr 2); }",
+                 "DBG_MACRO_ARITY");
+    scalar_42(R"(
+define macro dbg(Syntax<Expr> value) -> Syntax<Expr> { return value; }
+pub fnc main(): int { return expand! dbg(syntax expr 42); }
+)");
+    {
+        auto ordinary = parse_program(R"(
+fnc dbg(int value): int { return value; }
+pub fnc main(): int { return dbg(42); }
+)");
+        check(ordinary.functions.size() == 2);
+    }
 
     // Compiler admission rejects unsafe and unsupported macro forms before
     // any LLVM IR can be emitted. No source-string substitution or JIT.
