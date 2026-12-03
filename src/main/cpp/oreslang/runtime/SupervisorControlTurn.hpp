@@ -82,16 +82,18 @@ public:
                        std::optional<SupervisorFailureLane::Kind> origin = std::nullopt,
                        std::uint32_t origin_code = 0) {
         using Kind = SupervisorFailureLane::Kind;
+        // Resolve the optional to a concrete, initialized value before
+        // normalizing the terminal kind; do not forward optional storage.
+        const Kind original = origin.value_or(kind);
         if (kind == Kind::Throw || kind == Kind::Raise) {
             // Mismatched supplied provenance must not be silently rewritten.
-            if (origin && *origin != kind) {
+            if (original != kind) {
                 throw std::invalid_argument("actor terminal origin contradicts effect");
             }
-            origin = kind;
             kind = Kind::Panic;
         }
         const bool admitted = child_failures_.publish_preallocated(
-            child, kind, summary, parent_id, origin, origin_code);
+            child, kind, summary, parent_id, original, origin_code);
         return admitted;
     }
 
