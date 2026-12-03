@@ -17,3 +17,7 @@ Run `bash tests/native_borrow_forward_machine.sh COMPILER LLC CLANG`. The gate b
 ## Ordered multi-borrow forwarding
 
 The bounded native hint now accepts 1–6 borrowed arguments only when every actual SSA pointer is exactly its corresponding incoming argument, the ABI agrees, and the frame-free guard still holds. No reordering, duplication, scalar argument or hidden region admission is added. The six-argument limit is a conservative initial bound, not a portable hardware guarantee. The x86-64 machine gate adds two- and six-pointer forwarding symbols and requires ordinary calls with permuted or duplicated arguments to remain outside the explicit hint. Distinct object values and repeated shared loans exercise argument identity. Real qualification pending.
+
+## Receiver and transitive chain gate
+
+The receiver fixture exercises two implicit-self method forwards and four ordinary forwarding functions, with a real native guest result of 42 required. Every forwarding symbol must remain exactly one direct jump to its intended target. This verifies the existing optimization on a chain without claiming that the compiler collapses the entire chain into one jump. Dotted method symbols are matched literally. Exact-head verification pending.
