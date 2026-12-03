@@ -117,8 +117,20 @@ pass 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match 5 
 reject 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match 5 over is in ps -> 42 end; }' E_PATTERN_TYPE
 reject 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return ps; }' E_PATTERN_ESCAPE
 reject 'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return match true over in ps -> 42, on _ -> 0 end; }' E_MATCH
-test "$positive" = 39
-test "$negative" = 41
+pass 'const Pattern[] ps = [on 5,on 7]; pub fnc main(): int { return match 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
+pass 'const Pattern[] ps = [on 7,on 5]; pub fnc main(): int { return match 7 over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; }'
+pass 'const Pattern p = on 5; pub fnc main(): int { return match 5 over p -> 42, _ -> 0 end; }'
+pass 'const Pattern[] ps = [in [2,3],on 7]; pub fnc main(): int { return match 3 over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; }'
+pass 'const Pattern[] ps = [on 5,is int]; pub fnc main(): int { return match 7 over ps[1] -> 42 end; }'
+pass 'const Pattern[] ps = [on 1,on 4294967297]; pub fnc main(): int { return match 4294967297 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
+reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps[1] -> 42, _ -> 0 end; }' E_PATTERN_INDEX
+reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps[-1] -> 42, _ -> 0 end; }' E_PATTERN_INDEX
+reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps[i] -> 42, _ -> 0 end; }' E_PATTERN_INDEX
+reject 'const Pattern p = on 5; pub fnc main(): int { return match 5 over p[0] -> 42, _ -> 0 end; }' E_PATTERN_TYPE
+reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps -> 42, _ -> 0 end; }' E_PATTERN_TYPE
+reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps[0] -> 42, ps[0] -> 0, _ -> 0 end; }' E_MATCH
+test "$positive" = 45
+test "$negative" = 47
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
 
 # Allocation-free scalar AOT profile: check both accepted spellings using the
