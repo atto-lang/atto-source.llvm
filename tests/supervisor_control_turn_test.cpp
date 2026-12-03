@@ -34,7 +34,8 @@ struct Hooks final : SupervisorControlTurn::Hooks {
         return next;
     }
     SupervisorControlTurn::Decision on_panic(const SupervisorFailureLane::Failure& f) override {
-        CHECK(f.summary == "panic" || f.summary == "throw" || f.summary == "raise");
+        CHECK(f.summary == "panic" || f.summary == "throw" || f.summary == "raise"
+                || f.summary == "original" || f.summary == "sibling");
         if (f.summary == "throw") {
             CHECK(f.origin_kind == SupervisorFailureLane::Kind::Throw);
             CHECK(f.origin_code == 41u);
