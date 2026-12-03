@@ -5,7 +5,6 @@ compiler=$1
 clang=$2
 validator="$(dirname -- "$0")/typed_callable_llvm_verifier.mjs"
 command -v node >/dev/null
-command -v python3 >/dev/null
 node "$validator"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -31,6 +30,12 @@ positive() {
         mul) params='["x","y"]'; args='["7","6"]'; ast='["mul",["param","x"],["param","y"]]' ;;
         minzero) params='["x","y"]'; args='["-9223372036854775808","0"]'; ast='["mul",["param","x"],["param","y"]]' ;;
         eight) params='["a","b","c","d","e","f","g","h"]'; args='["1","2","3","4","5","6","9223372036854775807","9223372036854775796"]'; ast='["sub",["param","g"],["param","h"]]' ;;
+        prefix_angle) params='["x"]'; args='["21"]'; ast='["mul",["param","x"],["lit","2"]]' ;;
+        prefix_bullet) params='["x"]'; args='["13"]'; ast='["mul",["param","x"],["lit","2"]]' ;;
+        prefix_name_first) params='["x"]'; args='["20"]'; ast='["sub",["param","x"],["lit","3"]]' ;;
+        prefix_block) params='["x"]'; args='["9"]'; ast='["mul",["param","x"],["lit","2"]]' ;;
+        prefix_mixed) params='["x","y"]'; args='["20","3"]'; ast='["sub",["param","x"],["param","y"]]' ;;
+
     esac
     if [[ -n "$ast" ]]; then
         node "$validator" "$work/$id.ll" '$atto_closed_typed$0' '__oreslang_guest_main' "$params" "$args" "$ast"
@@ -64,12 +69,16 @@ overflow() {
     node "$validator" "$work/$id.ll" '$atto_closed_typed$0' '__oreslang_guest_main' "$params" "$args" "$ast"
     for level in 0 2; do
         "$clang" "-O$level" -x ir "$work/$id.ll" -o "$work/$id-$level"
-        python3 - "$work/$id-$level" <<'PY'
-import signal, subprocess, sys
-p = subprocess.run([sys.argv[1]], capture_output=True, timeout=10)
-assert p.returncode in (-signal.SIGILL, -signal.SIGTRAP), p
-assert p.stdout == b'' and p.stderr == b'', p
-PY
+        node --input-type=module - "$work/$id-$level" <<'JS'
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+const p = spawnSync(process.argv[2], [], { timeout: 10000 });
+assert.ifError(p.error);
+assert.equal(p.status, null);
+assert.ok(['SIGILL', 'SIGTRAP'].includes(p.signal), String(p.signal));
+assert.equal(p.stdout.length, 0);
+assert.equal(p.stderr.length, 0);
+JS
         traps=$((traps+1))
     done
 }
