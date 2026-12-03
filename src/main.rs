@@ -862,10 +862,18 @@ fn compile_ir_with_effect_profile(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
 ) -> Result<String, String> {
-    compile_ir_impl(source, profile, effect_profile, None, false)
+    compile_ir_impl(source, profile, effect_profile, None)
 }
 
 fn compile_ir_impl(
+    source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>,
+    partitions: Option<&mut Vec<String>>,
+) -> Result<String, String> {
+    compile_ir_impl_storage(source, profile, effect_profile, partitions, false)
+}
+
+fn compile_ir_impl_storage(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
     mut partitions: Option<&mut Vec<String>>,
@@ -1272,7 +1280,7 @@ fn cli() -> Result<(), String> {
     }
     let content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
     if sequence_heap32 && !emit_only {return Err("E_SEQUENCE_HEAP32: explicit IR-only mode requires --emit-llvm and trusted host adapter".into());}
-    let ir = compile_ir_impl(&content, profile, effect_profile, None, sequence_heap32)?;
+    let ir = compile_ir_impl_storage(&content, profile, effect_profile, None, sequence_heap32)?;
     let (staged, mut stage_file) = OutputStage::create(
         std::path::Path::new(src), std::path::Path::new(out)
     )?;
