@@ -1,5 +1,6 @@
 #pragma once
 #include "oreslang/types/NativeNumericErrorAbi.hpp"
+#include "oreslang/types/NativeTrapOptionProjection.hpp"
 #include "oreslang/frontend/Parser.hpp"
 #include "oreslang/frontend/CallableSelector.hpp"
 #include "oreslang/types/FunctorTypeRules.hpp"
@@ -310,6 +311,22 @@ inline void resolve_native_sums(Program& program) {
             for (const auto& argument : e.arguments)
                 if (!argument)
                     throw std::runtime_error("malformed native sum/member access AST");
+            // A read of an existing scalar Option is nonthrowing in this
+            // admitted lane. Fuse an immediately consumed Result status query
+            // before any Result descriptor/allocation is created. Resolve the
+            // original variable lexically; never select by expected type.
+            if (e.left->kind == E::SumConstruct && e.left->trap_origin &&
+                    e.left->arguments.size() == 1 && e.left->arguments.front() &&
+                    e.left->arguments.front()->kind == E::Variable) {
+                const auto found = env.find(e.left->arguments.front()->name);
+                if (found != env.end() && found->second.sum == "Option<int>" &&
+                        found->second.cls.empty() && !found->second.array &&
+                        found->second.scalar == ScalarType::I64) {
+                    (void)fuse_native_option_trap_query(e, native_sum(program, found->second.sum));
+                }
+            }
+            // The ordinary Option receiver typing, ownership checker and
+            // checked_sum_tag lowering still run on the preserved operand.
             const auto owner = expression(*e.left, env, {});
             std::vector<Hint> argument_types;
             argument_types.reserve(e.arguments.size());
