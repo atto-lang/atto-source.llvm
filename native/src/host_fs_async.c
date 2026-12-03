@@ -23,6 +23,13 @@ typedef struct job {
     char *path;
     uint8_t *bytes;
 } job;
+struct atto_fs_async_budget {
+    pthread_mutex_t lock;
+    uint64_t tenant_id;
+    uint64_t tenant_generation;
+    size_t limit;
+    size_t reserved;
+};
 struct atto_fs_async_service {
     pthread_mutex_t lock;
     pthread_cond_t ready;
@@ -31,6 +38,8 @@ struct atto_fs_async_service {
     atomic_int revoked; /* monotonic, carrier-safe lifetime denial */
     atomic_int submitting; /* at most one uncommitted staging allocation */
     unsigned max_jobs;
+    atto_fs_async_budget *budget;
+    size_t reservation;
     uint64_t next_sequence;
     atto_fs_broker *broker;
     uint64_t admitted_tenant;
@@ -220,6 +229,73 @@ int atto_fs_async_create(atto_fs_async_service **out, atto_fs_broker *broker,
     *out = s;
     return 0;
 }
+/* Admission reserves worst-case storage once, off the actor carrier.
+ * The per-service staging gate ensures staging shares the slot bound. */
+size_t atto_fs_async_reservation_bytes(unsigned max_jobs) {
+    if (!max_jobs || max_jobs > ATTO_FS_ASYNC_MAX_JOBS) return 0;
+    const size_t slot = (size_t)ATTO_FS_SCOPE_LIMIT + ATTO_FS_MAX_BYTES + 1u;
+    const size_t scratch = (size_t)ATTO_FS_MAX_BYTES + 1u;
+    const size_t base = sizeof(atto_fs_async_service) + scratch;
+    if (max_jobs > (SIZE_MAX - base) / slot) return 0;
+    return base + max_jobs * slot;
+}
+int atto_fs_async_budget_create(atto_fs_async_budget **out, uint64_t tenant_id,
+                                uint64_t tenant_generation, size_t limit_bytes) {
+    if (!out) return -EINVAL;
+    *out = NULL;
+    if (!tenant_id || !tenant_generation || !limit_bytes) return -EINVAL;
+    atto_fs_async_budget *b = calloc(1, sizeof(*b));
+    if (!b) return -ENOMEM;
+    const int rc = pthread_mutex_init(&b->lock, NULL);
+    if (rc) { free(b); return -rc; }
+    b->tenant_id = tenant_id;
+    b->tenant_generation = tenant_generation;
+    b->limit = limit_bytes;
+    *out = b;
+    return 0;
+}
+int atto_fs_async_budget_destroy(atto_fs_async_budget *b) {
+    if (!b) return -EINVAL;
+    pthread_mutex_lock(&b->lock);
+    const int busy = b->reserved != 0;
+    pthread_mutex_unlock(&b->lock);
+    if (busy) return -EBUSY;
+    /* No concurrent creator or destroyer may hold a reference here. */
+    pthread_mutex_destroy(&b->lock);
+    free(b);
+    return 0;
+}
+static void budget_release(atto_fs_async_budget *b, size_t bytes) {
+    pthread_mutex_lock(&b->lock);
+    if (bytes > b->reserved) abort(); /* internal invariant, not guest input */
+    b->reserved -= bytes;
+    pthread_mutex_unlock(&b->lock);
+}
+int atto_fs_async_create_budgeted(atto_fs_async_service **out, atto_fs_broker *broker,
+                                  const atto_fs_host_actor *owner,
+                                  unsigned max_jobs, atto_fs_async_budget *b) {
+    if (!out) return -EINVAL;
+    *out = NULL;
+    const size_t bytes = atto_fs_async_reservation_bytes(max_jobs);
+    if (!bytes || !b || !owner || !broker ||
+        owner->tenant_id != b->tenant_id ||
+        owner->tenant_generation != b->tenant_generation) return -EACCES;
+    pthread_mutex_lock(&b->lock);
+    if (bytes > b->limit - b->reserved) {
+        pthread_mutex_unlock(&b->lock);
+        return -ENOSPC;
+    }
+    b->reserved += bytes;
+    pthread_mutex_unlock(&b->lock);
+    const int rc = atto_fs_async_create(out, broker, owner, max_jobs);
+    if (rc) {
+        budget_release(b, bytes);
+        return rc;
+    }
+    (*out)->budget = b;
+    (*out)->reservation = bytes;
+    return 0;
+}
 /* Host-only registration check; never callable from the guest. This
  * predicate cannot mint an actor identity or authorize an arbitrary caller. */
 int atto_fs_async_owner_matches(const atto_fs_async_service *s,
@@ -242,7 +318,10 @@ void atto_fs_async_destroy(atto_fs_async_service *s) {
     for (unsigned i = 0; i < s->max_jobs; ++i) release_job(&s->slots[i]);
     pthread_cond_destroy(&s->ready);
     pthread_mutex_destroy(&s->lock);
+    atto_fs_async_budget *budget = s->budget;
+    const size_t reservation = s->reservation;
     free(s);
+    if (budget) budget_release(budget, reservation);
 }
 int atto_fs_async_submit_read(atto_fs_async_service *s, const atto_fs_host_actor *actor,
                               const char *path, size_t maximum_bytes, uint64_t *ticket) {
