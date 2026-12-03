@@ -1399,6 +1399,24 @@ private:
                                                   std::size_t offset,
                                                   bool legacy_sigil = true) {
         const auto it = macros_.find(name);
+        // Match Java's candidate dbg admission without pretending that a
+        // syntax-identity macro has emitted a diagnostic. A user declaration
+        // retains precedence. Only canonical expand! dbg is admitted here.
+        if (it == macros_.end() && !legacy_sigil && name == "dbg") {
+            require_macro("(");
+            if (accept(")"))
+                fail("DBG_LOWERING_UNAVAILABLE: typed dbg lowering and authorized diagnostic sink are not implemented; runtime fallback is forbidden");
+            if (!accept("syntax") || !accept("expr"))
+                fail("DBG_MACRO_ARGUMENT_KIND: dbg expects syntax expr; runtime fallback is forbidden");
+            // Parse the operand using the existing expression grammar, not
+            // a textual scan; nested expressions and commas in calls stay
+            // under the normal parser depth and token limits.
+            (void)expression();
+            if (accept(","))
+                fail("DBG_MACRO_ARITY: dbg expects zero or one argument; runtime fallback is forbidden");
+            require_macro(")");
+            fail("DBG_LOWERING_UNAVAILABLE: typed dbg lowering and authorized diagnostic sink are not implemented; runtime fallback is forbidden");
+        }
         if (it == macros_.end())
             fail("NATIVE_MACRO_EXPANDER_REQUIRED: undeclared macro invocation before LLVM IR; runtime fallback is forbidden");
         if (++macro_expansions_ > kMaxNativeMacroExpansions)
