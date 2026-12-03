@@ -3,7 +3,7 @@ on:
   pull_request:
     paths:
       - scripts/compile-aot.sh
-      - tests/native_borrow_tail_forward.py
+      - tests/native_borrow_tail_forward.sh
       - tests/fixtures/ownership-bang-v1/borrow-tail-forward.atto
       - src/main/cpp/oreslang/backend/LlvmCodegen.cpp
       - scripts/link-scalar-object.sh
@@ -192,7 +192,7 @@ jobs:
       - name: Verify source borrow forwarding and stack-owner exclusion
         run: |
           set -euo pipefail
-          python3 tests/native_borrow_tail_forward.py --compiler "$RUNNER_TEMP/atto-llvm-compiler/oreslang-llvmc" --clang /usr/bin/clang-19
+          bash tests/native_borrow_tail_forward.sh "$RUNNER_TEMP/atto-llvm-compiler/oreslang-llvmc" /usr/bin/clang-19
       - name: Retain guest receipts separately from host-only smoke
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
