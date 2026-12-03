@@ -170,11 +170,23 @@ inline bool native_trap_pure_integer(const Expression& e, std::size_t depth = 0)
         case Expression::Kind::Add:
         case Expression::Kind::Subtract:
         case Expression::Kind::Multiply:
+        case Expression::Kind::Remainder:
+        case Expression::Kind::Modulo:
             return e.left && e.right &&
                 native_trap_pure_integer(*e.left, depth + 1) &&
                 native_trap_pure_integer(*e.right, depth + 1);
         default: return false;
     }
+}
+
+ // Called only after the closed-expression admission predicate has succeeded.
+ // Keep restricted runtime profiles fail-closed rather than introducing a
+ // new terminal trap admission or claiming recoverable cleanup.
+inline bool native_trap_contains_remainder(const Expression& e) {
+    if (e.kind == Expression::Kind::Remainder || e.kind == Expression::Kind::Modulo)
+        return true;
+    return (e.left && native_trap_contains_remainder(*e.left)) ||
+           (e.right && native_trap_contains_remainder(*e.right));
 }
 
 
