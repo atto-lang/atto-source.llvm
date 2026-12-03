@@ -8199,14 +8199,23 @@ private:
         req("(");
         const bool pipes = sym("||");
         bool annotated = false;
-        if (pipes && sym(":")) {
-            word("int"); req("->"); annotated = true;
-        } else if (pipes && token_.kind == Kind::Symbol && token_.text == "=") {
-            const auto equal = token_.offset;
-            req("=");
-            if (token_.offset != equal + 1)
-                fail("NATIVE_CLOSED_LAMBDA_PROFILE: contiguous fat arrow required");
-            req(">"); word("int"); req("->"); annotated = true;
+        // After a complete nullary pipe head, only (: int) and (=> int)
+        // are grouped result clauses. The restricted profile admits int only.
+        // A selected malformed clause fails closed; it cannot become a body.
+        if (pipes && token_.kind == Kind::Symbol &&
+                (token_.text == ":" || token_.text == "=" || token_.text == "(")) {
+            const bool grouped = sym("(");
+            if (!sym(":")) {
+                const auto equal = token_.offset;
+                req("=");
+                if (token_.offset != equal + 1)
+                    fail("NATIVE_CLOSED_LAMBDA_PROFILE: contiguous fat arrow required");
+                req(">");
+            }
+            word("int");
+            if (grouped) req(")");
+            req("->");
+            annotated = true;
         } else if (!pipes || token_.kind != Kind::Symbol || token_.text != "{") {
             req("->");
         }
