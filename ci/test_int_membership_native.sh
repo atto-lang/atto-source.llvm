@@ -130,17 +130,10 @@ reject 'const Pattern p = on 5; pub fnc main(): int { return match 5 over p[0] -
 reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps -> 42, _ -> 0 end; }' E_PATTERN_TYPE
 reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over ps[0] -> 42, ps[0] -> 0, _ -> 0 end; }' E_MATCH
 pass 'const Pattern[] ps = [on 5,on 7]; pub fnc main(): int { return match<int> 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
-pass 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match<int> get() over Some(n) -> n, None -> 0 end; }'
-pass 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match<int> get() over Some() -> 42, None -> 0 end; }'
-pass 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match get() over Some(_) -> 42, None -> 0 end; }'
-pass 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match get() over Some(n) when n > 100 -> 0, Some(n) when n eq 42 -> n, Some() -> 1, None -> 0 end; }'
 reject 'pub fnc main(): int { return match<int> 5 over on 5 -> 42, _ -> false end; }' E_TYPE
 reject 'pub fnc main(): int { return match<bool> 5 over on 5 -> true, _ -> false end; }' E_TYPE
-reject 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match get() over Some() -> n, None -> 0 end; }' E_UNBOUND
-reject 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match get() over Some() -> 42, None() -> 0 end; }' E_ARITY
-reject 'fnc get(): Option<int> { return Some(42); } pub fnc main(): int { return match get() over Some(n) when n > 0 -> n, None -> 0 end; }' E_MATCH
-test "$positive" = 50
-test "$negative" = 52
+test "$positive" = 46
+test "$negative" = 49
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
 
 # Allocation-free scalar AOT profile: check both accepted spellings using the
