@@ -79,6 +79,26 @@ LocalOwnership& local(const Expression& expr, Locals& locals) {
 void check_value(const Expression& expr, Locals& locals, const Functions& functions);
 void check_pure_guard(const Expression& expr, Locals& locals, const Functions& functions);
 
+// A trapped expression may read only immutable, by-value, unloaned scalar
+// storage. Ordinary type checking separately proves signed i64 identity.
+// In particular, never mistake a region handle or borrowed place for i64.
+void check_trap_readonly_leaves(const Expression& expr, Locals& locals) {
+    if (!native_trap_readonly_integer(expr))
+        reject(expr, "E_TRAP_READONLY_PROFILE: unsupported arithmetic expression");
+    if (expr.kind == Expression::Kind::Variable) {
+        auto& source = local(expr, locals);
+        if (source.mode != Mode::Value || source.moved || source.heap_owned ||
+                source.native_box_i64 || source.int_array || source.record_view ||
+                !source.class_name.empty() || source.mutable_owner || source.assignable ||
+                source.shared_loans || source.exclusive_loan ||
+                !source.direct_shared_loans.empty() || !source.direct_exclusive_loans.empty())
+            reject(expr, "E_TRAP_READONLY_PROFILE: requires immutable unloaned by-value scalar");
+        return;
+    }
+    if (expr.left) check_trap_readonly_leaves(*expr.left, locals);
+    if (expr.right) check_trap_readonly_leaves(*expr.right, locals);
+}
+
 LocalOwnership& checked_field(const std::string& receiver, const std::string& field,
                                std::size_t offset, Locals& locals) {
     auto found = locals.find(receiver);
@@ -487,6 +507,11 @@ void check_value(const Expression& expr, Locals& locals, const Functions& functi
             return;
         }
         case Expression::Kind::SumConstruct:
+            if (expr.trap_origin && expr.arguments.size() == 1 &&
+                    expr.arguments.front() &&
+                    !native_trap_pure_integer(*expr.arguments.front()))
+                check_trap_readonly_leaves(*expr.arguments.front(), locals);
+            [[fallthrough]];
         case Expression::Kind::SumAccess:
         case Expression::Kind::RecordConstruct:
             if (expr.left) check_value(*expr.left, locals, functions);
