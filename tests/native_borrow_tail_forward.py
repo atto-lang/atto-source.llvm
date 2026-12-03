@@ -14,8 +14,8 @@ def need(condition, message):
         raise RuntimeError(message)
 
 def body(ir, name):
-    match = re.search(r"^define\\b[^\\n]*@" + re.escape(name) +
-                      r"\\(([^\\n]*)\\)[^\\n]*\\{\\n(.*?)^}", ir, re.M | re.S)
+    match = re.search(r"^define\b[^\n]*@" + re.escape(name) +
+                      r"\(([^\n]*)\)[^\n]*\{\n(.*?)^}", ir, re.M | re.S)
     need(match is not None, "missing source function " + name)
     return match.group(1), match.group(2)
 
@@ -29,11 +29,11 @@ def main():
     need(result.returncode == 0 and not result.stderr, result.stderr)
     params, forward = body(result.stdout, "forward")
     _, owner = body(result.stdout, "local_owner")
-    need(re.search(r"\\bptr\\s+%value\\b", params), "missing pointer argument")
-    need(re.search(r"\\btail call i64 @inspect\\(ptr %value\\)", forward),
+    need(re.search(r"\bptr\s+%value\b", params), "missing pointer argument")
+    need(re.search(r"\btail call i64 @inspect\(ptr %value\)", forward),
          "forward must reuse the incoming SSA pointer and carry a tail hint")
-    need(not re.search(r"\\b(alloca|store)\\b", forward), "forward materialized a stack copy")
-    need(not re.search(r"\\b(?:musttail|tail) call i64 @forward", owner),
+    need(not re.search(r"\b(alloca|store)\b", forward), "forward materialized a stack copy")
+    need(not re.search(r"\b(?:musttail|tail) call i64 @forward", owner),
          "local-owner stack borrow incorrectly marked tail")
     with tempfile.TemporaryDirectory() as temp:
         ir = pathlib.Path(temp) / "guest.ll"
