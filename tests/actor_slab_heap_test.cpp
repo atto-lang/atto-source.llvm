@@ -199,6 +199,42 @@ static void handle_table_requires_live_entry() {
     std::puts("SLAB_LIVE_ENTRY_PASS generations=12285");
 }
 
+static void mixed_release_authority() {
+    for (std::size_t size : {16u, 40u, 2048u, 3000u, 8192u}) {
+        for (std::uint32_t capacity : {1u, 2u, 4u}) {
+            auto c = config(1 << 20, 1 << 20, capacity, 2);
+            c.commit_granule = 4096;
+            ActorSlabHeap h(c);
+            auto handle = h.allocate_handle(size);
+            REQUIRE(handle);
+            auto raw = h.resolve_handle(handle.value);
+            REQUIRE(raw);
+            auto bytes = h.resolve(raw.value, 1);
+            REQUIRE(bytes);
+            *static_cast<unsigned char*>(bytes.value) = 42;
+            const auto before = h.stats();
+            REQUIRE(h.free(raw.value) == SlabStatus::InvalidRef);
+            REQUIRE(h.stats().live_objects == before.live_objects);
+            REQUIRE(h.stats().live_pages == before.live_pages);
+            REQUIRE(h.stats().committed_bytes == before.committed_bytes);
+            REQUIRE(h.resolve_handle(handle.value));
+            REQUIRE(*static_cast<unsigned char*>(h.resolve(raw.value, 1).value) == 42);
+            auto ordinary = h.allocate(size);
+            REQUIRE(ordinary && ordinary.value.storage() != raw.value.storage());
+            REQUIRE(h.free(ordinary.value) == SlabStatus::Ok);
+            REQUIRE(h.free_handle(handle.value) == SlabStatus::Ok);
+            REQUIRE(h.resolve_handle(handle.value).status == SlabStatus::StaleHandle);
+            auto replacement = h.allocate(size);
+            REQUIRE(replacement);
+            REQUIRE(h.free_handle(handle.value) == SlabStatus::StaleHandle);
+            REQUIRE(*static_cast<unsigned char*>(h.resolve(replacement.value, 1).value) == 0);
+            REQUIRE(h.free(replacement.value) == SlabStatus::Ok);
+            REQUIRE(h.stats().live_objects == 0);
+        }
+    }
+    std::puts("MIXED_HANDLE_RELEASE_PASS scenarios=15");
+}
+
 static void stress_fragmentation() {
     ActorSlabHeap heap(config(8 << 20, 8 << 20));
     struct Live { Ref ref; std::uint32_t bytes; std::uint8_t tag; };
@@ -381,6 +417,7 @@ int main() {
     budget_is_failure_atomic();
     handles_fifo_stale_and_quarantine();
     handle_table_requires_live_entry();
+    mixed_release_authority();
     stress_fragmentation();
     caller_buffer_and_retire();
 #if defined(ORES_SLAB_HEAP_HAS_MMAP)
