@@ -55,6 +55,11 @@ int main(void) {
     assert(!atto_dbg_init(&q, 0, 1, true)); assert(!atto_dbg_init(&q, 257, 1, true));
     assert(!atto_dbg_init(&q, 1, 0, true)); assert(!atto_dbg_init(&q, 1, 65537, true));
     assert(atto_dbg_init(&q, 256, 65536, true));
+    for (uint32_t i=0;i<256;++i) assert(atto_dbg_offer(&q,true,(AttoDbgRecord){UINT64_MAX-i,65535,ATTO_DBG_INT})==ATTO_DBG_OK);
+    assert(atto_dbg_offer(&q,true,A)==ATTO_DBG_DROP);
+    assert(atto_dbg_offer(&q,true,(AttoDbgRecord){0,65536,ATTO_DBG_INT})==ATTO_DBG_INVALID);
+    for (uint32_t i=0;i<256;++i) { assert(atto_dbg_poll(&q,&out)==ATTO_DBG_OK); equal(out,(AttoDbgRecord){UINT64_MAX-i,65535,ATTO_DBG_INT}); }
+    assert(atto_dbg_poll(&q,&out)==ATTO_DBG_DROP);
     assert(atto_dbg_offer(&q, true, (AttoDbgRecord){2,0,ATTO_DBG_BOOL}) == ATTO_DBG_INVALID);
     assert(atto_dbg_offer(&q, true, (AttoDbgRecord){1,0,ATTO_DBG_LOCATION}) == ATTO_DBG_INVALID);
     assert(atto_dbg_offer(&q, true, (AttoDbgRecord){0,0,255}) == ATTO_DBG_INVALID);
