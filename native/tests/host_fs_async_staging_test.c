@@ -91,7 +91,78 @@ static void settle(submit_context *c) {
     }
     assert(rc == 0 && got == 1u && out[0] == 42u);
 }
+typedef struct budget_attempt {
+    atto_fs_async_budget *budget;
+    atto_fs_broker *broker;
+    atto_fs_host_actor actor;
+    atto_fs_async_service *service;
+    int rc;
+} budget_attempt;
+static void *try_create(void *arg) {
+    budget_attempt *a = arg;
+    a->rc = atto_fs_async_create_budgeted(&a->service, a->broker, &a->actor,
+                                         1u, a->budget);
+    return NULL;
+}
+static void test_budget(void) {
+    atto_fs_broker broker = {0};
+    broker.tenant_id = 7u;
+    broker.generation = 3u;
+    broker.policy_layer_count = ATTO_FS_POLICY_LAYER_COUNT;
+    const size_t charge = atto_fs_async_reservation_bytes(1u);
+    assert(charge > ATTO_FS_MAX_BYTES);
+    assert(atto_fs_async_reservation_bytes(0u) == 0u);
+    assert(atto_fs_async_reservation_bytes(ATTO_FS_ASYNC_MAX_JOBS + 1u) == 0u);
+    assert(atto_fs_async_reservation_bytes(2u) > charge);
+    atto_fs_async_budget *budget = NULL;
+    assert(atto_fs_async_budget_create(&budget, 7u, 3u, charge) == 0);
+    const atto_fs_host_actor actor = {7u, 3u, 50u, 1u};
+    atto_fs_async_service *service = NULL;
+    /* Invalid underlying broker admission must roll back its reservation. */
+    broker.policy_layer_count = 0u;
+    assert(atto_fs_async_create_budgeted(&service, &broker, &actor, 1u, budget) == -EACCES);
+    assert(service == NULL);
+    broker.policy_layer_count = ATTO_FS_POLICY_LAYER_COUNT;
+    const atto_fs_host_actor stale = {7u, 2u, 50u, 1u};
+    assert(atto_fs_async_create_budgeted(&service, &broker, &stale, 1u, budget) == -EACCES);
+    assert(service == NULL);
+    /* Eight creators compete for precisely one reservation. Hold every
+     * success until all creators have returned; no timing-based assertion. */
+    budget_attempt attempts[8] = {0};
+    pthread_t threads[8];
+    for (unsigned i = 0; i < 8u; ++i) {
+        attempts[i].budget = budget;
+        attempts[i].broker = &broker;
+        attempts[i].actor = (atto_fs_host_actor){7u, 3u, 100u + i, 1u};
+        assert(pthread_create(&threads[i], NULL, try_create, &attempts[i]) == 0);
+    }
+    unsigned successes = 0;
+    unsigned winner = 0;
+    for (unsigned i = 0; i < 8u; ++i) {
+        assert(pthread_join(threads[i], NULL) == 0);
+        if (attempts[i].rc == 0) {
+            ++successes;
+            winner = i;
+            assert(attempts[i].service != NULL);
+        } else {
+            assert(attempts[i].rc == -ENOSPC && attempts[i].service == NULL);
+        }
+    }
+    assert(successes == 1u);
+    assert(atto_fs_async_budget_destroy(budget) == -EBUSY);
+    assert(atto_fs_async_revoke_actor(attempts[winner].service, &attempts[winner].actor) == 0);
+    assert(atto_fs_async_create_budgeted(&service, &broker, &actor, 1u, budget) == -ENOSPC);
+    assert(service == NULL);
+    atto_fs_async_destroy(attempts[winner].service);
+    assert(atto_fs_async_create_budgeted(&service, &broker, &actor, 1u, budget) == 0);
+    submit_context request = { .service = service, .actor = actor };
+    assert(submit_retry(&request) == 0);
+    settle(&request);
+    atto_fs_async_destroy(service);
+    assert(atto_fs_async_budget_destroy(budget) == 0);
+}
 int main(void) {
+    test_budget();
     atto_fs_broker broker = {0};
     broker.tenant_id = 7u;
     broker.generation = 3u;
