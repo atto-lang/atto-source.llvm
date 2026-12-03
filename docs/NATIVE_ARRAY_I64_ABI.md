@@ -29,10 +29,14 @@ oreslang-llvmc --verify-bounds-v1 require tests/fixtures/gradual-bounds/copy-pre
 
 The report lists source locations, index intervals and the length of each
 accessed receiver. The required build emits the ordinary checked IR only
-after all selected bounds obligations are proved. The pilot covers
-`get` after successful `add` operations on resolved lexical owners
-and only the admitted acyclic control flow. The runtime ABI still checks
-every access.
+after all selected bounds obligations are proved. The runtime ABI still checks
+every access. The [counted fixture](../tests/fixtures/gradual-bounds/copy-prefix-counted.atto)
+proves both the source `get` and destination `set` in a real copy loop.
+The counter starts at zero, advances by one, and uses a strict comparison
+against a stable scalar or receiver length. The verifier binds each access to
+its own receiver. The loop body supports length-preserving operations and
+normal backedge control. A statically zero-trip loop contributes no bounds
+obligations.
 Arrays are dropped in reverse lexical order on ordinary/guarded returns,
 followed by region close. No guest reference or element pointer escapes.
 
