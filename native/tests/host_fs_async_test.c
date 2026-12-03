@@ -77,18 +77,30 @@ int main(void){
   assert(atto_fs_async_create(&single,&broker,&actor,1)==0);
   uint64_t failed=0;
   int submit_rc;
-  do { submit_rc=atto_fs_async_submit_read(single,&actor,"data/worker-eagain",20,&failed); } while(submit_rc==-EAGAIN);
+  for (unsigned attempt=0; attempt<1000000u; ++attempt) {
+    submit_rc=atto_fs_async_submit_read(single,&actor,"data/worker-eagain",20,&failed);
+    if (submit_rc!=-EAGAIN) break;
+    if ((attempt & 255u)==0u) sched_yield();
+  }
   assert(submit_rc==0 && failed!=0);
   memset(readbuf,0xC1,sizeof readbuf);
   assert(finished(single,&actor,failed,readbuf,sizeof readbuf,&n)==-EIO);
   assert(n==0 && readbuf[0]==0xC1);
   assert(finished(single,&actor,failed,readbuf,sizeof readbuf,&n)==-ESTALE);
-  do { submit_rc=atto_fs_async_submit_write(single,&actor,"out/worker-eagain",(const unsigned char*)"BAD",3,&failed); } while(submit_rc==-EAGAIN);
+  for (unsigned attempt=0; attempt<1000000u; ++attempt) {
+    submit_rc=atto_fs_async_submit_write(single,&actor,"out/worker-eagain",(const unsigned char*)"BAD",3,&failed);
+    if (submit_rc!=-EAGAIN) break;
+    if ((attempt & 255u)==0u) sched_yield();
+  }
   assert(submit_rc==0 && failed!=0);
   assert(finished(single,&actor,failed,NULL,0,&n)==-EIO);
   assert(finished(single,&actor,failed,NULL,0,&n)==-ESTALE);
   assert(strcmp(stored,"seed")==0);
-  do { submit_rc=atto_fs_async_submit_read(single,&actor,"data/input",20,&failed); } while(submit_rc==-EAGAIN);
+  for (unsigned attempt=0; attempt<1000000u; ++attempt) {
+    submit_rc=atto_fs_async_submit_read(single,&actor,"data/input",20,&failed);
+    if (submit_rc!=-EAGAIN) break;
+    if ((attempt & 255u)==0u) sched_yield();
+  }
   assert(submit_rc==0 && failed!=0);
   assert(finished(single,&actor,failed,readbuf,sizeof readbuf,&n)==0);
   assert(n==4 && memcmp(readbuf,"seed",4)==0);
