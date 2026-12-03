@@ -32,7 +32,10 @@ void atto_fs_async_destroy(atto_fs_async_service *service);
 int atto_fs_async_owner_matches(const atto_fs_async_service *service,
                                 const atto_fs_host_actor *trusted_actor);
 /* Submit snapshots HOST-owned path and data before returning. The worker
- * never sees a guest cage pointer and never writes to guest memory. */
+ * never sees a guest cage pointer and never writes to guest memory.
+ * A competing staging submission returns -EAGAIN before allocation;
+ * queued, running, completed and staging requests share the slot bound.
+ * This is a per-service bound, not a tenant-wide allocator quota. */
 int atto_fs_async_submit_read(atto_fs_async_service *service, const atto_fs_host_actor *actor,
                               const char *host_path, size_t maximum_bytes, uint64_t *ticket);
 int atto_fs_async_submit_write(atto_fs_async_service *service, const atto_fs_host_actor *actor,
