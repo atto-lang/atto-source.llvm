@@ -8325,12 +8325,24 @@ private:
                 fail("NATIVE_TYPED_LAMBDA_PROFILE: expected " + std::string(spelling));
             advance();
         };
-        req("("); req("|");
+        req("(");
+        // Leading result annotations are explicit signature syntax, not
+        // conversions. This immediate-call profile admits only i64.
+        bool leading_result = false;
+        if (sym("<")) {
+            word("int"); req(">"); leading_result = true;
+        } else if (token_.kind == Kind::Identifier &&
+                   peek_next().kind == Kind::Symbol && peek_next().text == "•") {
+            word("int"); req("•"); leading_result = true;
+        }
+        const bool empty_head = leading_result && sym("||");
+        if (!empty_head) req("|");
         Function helper;
         helper.offset = offset;
         helper.native_internal = true;
         helper.return_type = ScalarType::I64;
         std::unordered_set<std::string> bindings;
+        if (!empty_head) {
         do {
             if (helper.parameters.size() >= 8)
                 fail("NATIVE_TYPED_LAMBDA_PROFILE: maximum 8 parameters");
@@ -8349,7 +8361,12 @@ private:
             helper.parameters.push_back(std::move(param));
         } while (sym(","));
         req("|");
-        if (sym(":")) word("int");
+        }
+        if (sym(":")) {
+            if (leading_result)
+                fail("NATIVE_TYPED_LAMBDA_PROFILE: duplicate result annotation");
+            word("int");
+        }
         req("->");
         const bool block = sym("{");
         if (block) word("return");
@@ -8386,8 +8403,15 @@ private:
             const auto next = peek_next();
             if (next.kind == Kind::Symbol && (next.text == "->" || next.text == "||"))
                 return closed_nullary_call();
-            if (next.kind == Kind::Symbol && next.text == "|")
+            if (next.kind == Kind::Symbol && (next.text == "|" || next.text == "<"))
                 return closed_typed_scalar_call();
+            if (next.kind == Kind::Identifier) {
+                Lexer probe = lexer_;
+                (void)probe.next(); // first token following '('
+                const auto separator = probe.next();
+                if (separator.kind == Kind::Symbol && separator.text == "•")
+                    return closed_typed_scalar_call();
+            }
         }
         // Literal payload text is data, never a keyword or lambda token.
         // Keep real template interpolation parsing in template_literal().
