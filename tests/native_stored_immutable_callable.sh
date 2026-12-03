@@ -36,8 +36,8 @@ for(let i=0;i<captures;i++){
   assert.equal(stores.length,1); assert.ok(stores[0].index<invocations[0].index);
   for(const invocation of invocations){
     const operand=invocation[1].split(', ')[i];
-    const value=/^i64 (%[A-Za-z0-9$._-]+)$/.exec(operand);assert.ok(value);
-    const loads=[...guest.matchAll(new RegExp('^\\s*(%[A-Za-z0-9$._-]+) = load i64, (?:ptr|i64\\*) '+slot+'(?:, align [0-9]+)?$','gm'))].filter(m=>m[1]===value[1]);
+    const value=/^i64 (%(?:[A-Za-z0-9$._-]+|"[A-Za-z0-9$._-]+"))$/.exec(operand);assert.ok(value,operand);
+    const loads=[...guest.matchAll(new RegExp('^\\s*(%(?:[A-Za-z0-9$._-]+|"[A-Za-z0-9$._-]+")) = load i64, (?:ptr|i64\\*) '+slot+'(?:, align [0-9]+)?$','gm'))].filter(m=>m[1]===value[1]);
     assert.equal(loads.length,1);assert.ok(stores[0].index+stores[0][0].length<loads[0].index&&loads[0].index<invocation.index);
   }
 }
@@ -94,5 +94,7 @@ negative prefix_escape 'const f = int • |int x| -> x; return f;'
 negative prefix_nullary_arity 'const f = <int> || -> 42; return f(1);'
 negative prefix_mutable 'let f = int • |int x| -> x; return f(42);'
 test "$ok" -eq 28
-test "$reject" -eq 16
+negative forged_snapshot 'const int $atto_snapshot_0 = 10; val f = |int x| -> x+$atto_snapshot_0; return f(32);'
+negative forged_projection 'const int offset = 10; val f = |int x| -> x+offset; return f($atto_snapshot_0);'
+test "$reject" -eq 18
 echo "NATIVE_STORED_IMMUTABLE_CALLABLE guest_runs=$ok rejections=$reject"
