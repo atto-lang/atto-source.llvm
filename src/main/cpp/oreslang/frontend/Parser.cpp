@@ -5087,14 +5087,18 @@ private:
                         fail("NATIVE_STORED_LAMBDA_PROFILE: initialized immutable scalar locals required");
                 }
                 StoredScalarCallable stored;
-                advance(); // authenticated val token
+                const bool closed_const = token_.text == "const";
+                advance(); // authenticated val or const token
                 stored.source = identifier();
                 if (captures.count(stored.source) || stored.source == "_" ||
                     stored.source == "self" || stored.source == "arguments")
                     fail("NATIVE_STORED_LAMBDA_PROFILE: duplicate or reserved callable binding");
                 require("=");
                 const auto definition_offset = token_.offset;
-                closed_typed_scalar_call(&captures, &stored);
+                // A const callable is capture-free in the current closed
+                // scalar profile. Preserve the existing val snapshot path.
+                const std::unordered_set<std::string> no_captures;
+                closed_typed_scalar_call(closed_const ? &no_captures : &captures, &stored);
                 require(";");
                 // Freeze each actual free scalar at definition, into a private
                 // non-address-escaping local. Do not re-read source bindings
@@ -8370,11 +8374,20 @@ private:
     };
 
     bool stored_scalar_ahead() {
-        if (token_.kind != Kind::Identifier || token_.text != "val") return false;
+        if (token_.kind != Kind::Identifier ||
+            (token_.text != "val" && token_.text != "const")) return false;
+        const bool is_const = token_.text == "const";
         Lexer look = lexer_;
-        const auto name = look.next(), equals = look.next(), bar = look.next();
-        return name.kind == Kind::Identifier && equals.kind == Kind::Symbol &&
-            equals.text == "=" && bar.kind == Kind::Symbol && bar.text == "|";
+        const auto name = look.next(), equals = look.next(), head = look.next();
+        if (name.kind != Kind::Identifier || equals.kind != Kind::Symbol || equals.text != "=")
+            return false;
+        if (!is_const && head.kind == Kind::Symbol && head.text == "|") return true;
+        if (head.kind == Kind::Symbol && head.text == "<") return true;
+        if (head.kind == Kind::Identifier) {
+            const auto bullet = look.next();
+            return bullet.kind == Kind::Symbol && bullet.text == "•";
+        }
+        return false;
     }
 
     std::unique_ptr<Expression> closed_typed_scalar_body(
@@ -8529,12 +8542,21 @@ private:
             advance();
         };
         if (!stored) req("(");
-        req("|");
+        bool leading_result = false;
+        if (sym("<")) {
+            word("int"); req(">"); leading_result = true;
+        } else if (token_.kind == Kind::Identifier &&
+                   peek_next().kind == Kind::Symbol && peek_next().text == "•") {
+            word("int"); req("•"); leading_result = true;
+        }
+        const bool empty_head = leading_result && sym("||");
+        if (!empty_head) req("|");
         Function helper;
         helper.offset = offset;
         helper.native_internal = true;
         helper.return_type = ScalarType::I64;
         std::unordered_set<std::string> bindings;
+        if (!empty_head) {
         do {
             if (helper.parameters.size() >= 8)
                 fail("NATIVE_TYPED_LAMBDA_PROFILE: maximum 8 parameters");
@@ -8553,7 +8575,12 @@ private:
             helper.parameters.push_back(std::move(param));
         } while (sym(","));
         req("|");
-        if (sym(":")) word("int");
+        }
+        if (sym(":")) {
+            if (leading_result)
+                fail("NATIVE_TYPED_LAMBDA_PROFILE: duplicate result annotation");
+            word("int");
+        }
         req("->");
         const bool block = sym("{");
         if (block) word("return");
