@@ -9,11 +9,26 @@ run_guest() {
   "$compiler" "$work/$name.atto" -o "$work/$name.ll" --emit-llvm
   for opt in 0 2; do
     clang -O"$opt" "$work/$name.ll" -o "$work/guest"
-    status=0
-    timeout 10s "$work/guest" >"$work/stdout" 2>"$work/stderr" || status=$?
-    test "$status" = "$expected"
-    test ! -s "$work/stdout"
-    test ! -s "$work/stderr"
+    if test "$expected" = 132; then
+      # LLVM trap on the Linux x86_64 test target is SIGILL. Observe the
+      # direct child, not timeout's signal propagation or diagnostic stream.
+      node - "$work/guest" <<'NODE'
+const { spawnSync } = require("node:child_process");
+const p = spawnSync(process.argv[2], [], { timeout: 10000 });
+if (p.error || p.status !== null || p.signal !== "SIGILL" ||
+    p.stdout.length !== 0 || p.stderr.length !== 0) {
+  console.error("unexpected overflow receipt", p);
+  process.exit(1);
+}
+NODE
+      status=132
+    else
+      status=0
+      timeout 10s "$work/guest" >"$work/stdout" 2>"$work/stderr" || status=$?
+      test "$status" = "$expected"
+      test ! -s "$work/stdout"
+      test ! -s "$work/stderr"
+    fi
     echo "NATIVE_LOOP_GUEST_PASS name=$name opt=$opt status=$status"
   done
 }
