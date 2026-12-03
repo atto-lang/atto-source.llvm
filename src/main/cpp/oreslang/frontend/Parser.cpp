@@ -8295,8 +8295,25 @@ private:
         std::unique_ptr<Expression> left;
         if (sym("-")) {
             advance();
-            left = make_expression(K::Negate, offset);
-            left->left = closed_typed_scalar_body(bindings, budget, depth + 1, 3);
+            // The signed minimum is an atomic literal: its positive
+            // magnitude is not a valid signed i64 operand.
+            if (token_.kind == Kind::Integer) {
+                std::string digits(token_.text);
+                if (!digits.empty() && digits.front() != '_' &&
+                    digits.back() != '_' && digits.find("__") == std::string::npos) {
+                    digits.erase(std::remove(digits.begin(), digits.end(), '_'), digits.end());
+                    digits.erase(0, digits.find_first_not_of('0'));
+                    if (digits == "9223372036854775808") {
+                        left = make_expression(K::Integer, offset);
+                        left->integer = std::numeric_limits<std::int64_t>::min();
+                        advance();
+                    }
+                }
+            }
+            if (!left) {
+                left = make_expression(K::Negate, offset);
+                left->left = closed_typed_scalar_body(bindings, budget, depth + 1, 3);
+            }
         } else if (sym("(")) {
             advance();
             left = closed_typed_scalar_body(bindings, budget, depth + 1);
@@ -8393,17 +8410,15 @@ private:
         if (block) { req(";"); req("}"); }
         req(")"); req("(");
         auto call = make_expression(Expression::Kind::Call, offset);
-        // Narrow first slice: literal positional arguments only. This avoids
-        // introducing capture or argument side effects under the new syntax.
+        // Admit only closed scalar arithmetic in computed positional
+        // arguments. A separate shared budget bounds the entire argument
+        // list; no ambient name, callable or ownership effect is admitted.
+        const std::unordered_set<std::string> no_bindings;
+        std::size_t argument_budget = 128;
         for (std::size_t i = 0; i < helper.parameters.size(); ++i) {
             if (i) req(",");
-            const auto arg_offset = token_.offset;
-            if (token_.kind != Kind::Integer &&
-                !(token_.kind == Kind::Symbol && token_.text == "-"))
-                fail("NATIVE_TYPED_LAMBDA_PROFILE: signed integer literal argument required");
-            auto value = make_expression(Expression::Kind::Integer, arg_offset);
-            value->integer = signed_integer_literal();
-            call->arguments.push_back(std::move(value));
+            call->arguments.push_back(
+                closed_typed_scalar_body(no_bindings, argument_budget));
         }
         req(")");
         if (closed_nullary_helpers_.size() >= 128)
