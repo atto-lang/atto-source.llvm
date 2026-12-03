@@ -40,6 +40,8 @@ int atto_fs_async_submit_write(atto_fs_async_service *service, const atto_fs_hos
                                uint64_t *ticket);
 /* Carrier-safe polling: -EAGAIN while I/O is pending OR the service or
  * broker revocation mutex is busy. An -EAGAIN never consumes a ticket.
+ * A completed worker-side EAGAIN is normalized to terminal -EIO; the
+ * operation is not automatically replayed, especially for writes.
  * A read publishes its bytes ONLY under the broker's revoke lock after a
  * renewed authorization check. output is HOST-VALIDATED actor memory;
  * the caller must check actor-private offsets and live incarnation first. */
