@@ -43,8 +43,9 @@ fnc shift_edges(): int {
 
 pub fnc main(): int {
   let int first = byte_packing();
-  if (first != 0) { return first; } fi
   let int second = shift_edges();
+  let int third = dynamic_shift_checks();
+  if (first != 0) { return first; } fi
   if (second != 0) { return second; } fi
-  return dynamic_shift_checks();
+  return third;
 }
