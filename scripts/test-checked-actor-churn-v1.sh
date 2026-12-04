@@ -66,7 +66,7 @@ for opt in 0 2; do
       double-stop) expected='expected.*identifier|bounded actor churn.*increment';;
       unbounded-count) expected='bounded actor churn count';;
       foreign-stop) expected='bounded actor churn must stop its exact scoped actor';;
-      runtime-abi-shadow) expected='reserved native checked source actor ABI symbol collision';;
+      runtime-abi-shadow) expected="reserved native runtime ABI symbol 'oreslang_source_actor_wait_ready_blocking_id'";;
     esac
     if [[ "$rc" != 1 || -s "$work/negative.ll" ]] || ! grep -Eiq "$expected" "$work/negative.err"; then cat "$work/negative.err"; echo "CHECKED_CHURN_NEGATIVE_FAIL|$name|$rc"; exit 1; fi
   done
