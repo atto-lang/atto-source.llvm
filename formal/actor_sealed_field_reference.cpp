@@ -26,16 +26,41 @@ struct Requirement {
     Binding binding;
     bool borrowed, generic, mutable_referent;
 };
+// Match Java Character.isWhitespace for canonical UTF-8 metadata strings.
+// This is a reference blank-name guard, not a Unicode identifier grammar or
+// a UTF-8 validator. Authenticated schema/source validation stays separate.
+static bool metadata_blank(std::string_view name) {
+    constexpr std::array<std::string_view, 15> unicode_spaces{
+        "\xE1\x9A\x80", // U+1680
+        "\xE2\x80\x80", "\xE2\x80\x81", "\xE2\x80\x82", "\xE2\x80\x83",
+        "\xE2\x80\x84", "\xE2\x80\x85", "\xE2\x80\x86",
+        "\xE2\x80\x88", "\xE2\x80\x89", "\xE2\x80\x8A",
+        "\xE2\x80\xA8", "\xE2\x80\xA9", "\xE2\x81\x9F", "\xE3\x80\x80"
+    };
+    while (!name.empty()) {
+        const auto c = static_cast<unsigned char>(name.front());
+        if ((c >= 0x09 && c <= 0x0D) || (c >= 0x1C && c <= 0x20)) {
+            name.remove_prefix(1);
+            continue;
+        }
+        const auto match = std::find_if(unicode_spaces.begin(), unicode_spaces.end(),
+            [&](std::string_view space) { return name.starts_with(space); });
+        if (match == unicode_spaces.end()) return false;
+        name.remove_prefix(match->size());
+    }
+    return true;
+}
 static bool admissible(Identity required, Identity actual, unsigned flags,
                        const Requirement& req, const std::vector<Field>& fields) {
-    if (required != actual || required.package.empty() || required.ns.empty() || required.actor.empty()
-        || req.name.empty() || flags != 3U || req.borrowed || req.generic
+    if (required != actual || metadata_blank(required.package) || metadata_blank(required.ns) || metadata_blank(required.actor)
+        || metadata_blank(req.name) || flags != 3U || req.borrowed || req.generic
         || (req.binding == Binding::let && req.mutable_referent)
         || (req.type != Scalar::integer && req.type != Scalar::boolean)
         || (req.binding != Binding::let && req.binding != Binding::val)) return false;
     unsigned count = 0;
     bool valid = false;
     for (const auto& field : fields) {
+        if (metadata_blank(field.name)) return false;
         if (field.name != req.name) continue;
         count = std::min(2U, count + 1U);
         valid |= field.initialized && field.type == req.type && field.binding == req.binding;
@@ -95,5 +120,33 @@ int main() {
     require(!admissible(owner,owner,3,{"counter",Scalar::integer,static_cast<Binding>(99),false,false,false},{}));
     require(!admissible({"","billing","Worker"},{"","billing","Worker"},3,req,{good}));
     require(!admissible(owner,owner,19,req,{good}));
+    // Reject blank owner components and field names, including non-ASCII
+    // Java whitespace, even when the forged owner identities agree exactly.
+    for (const std::string_view blank : {std::string_view(""), std::string_view(" "),
+            std::string_view("\t\r\n"), std::string_view("\x1C\x1F"),
+            std::string_view("\xE1\x9A\x80"), std::string_view("\xE2\x80\xA8 "),
+            std::string_view("\xE3\x80\x80")}) {
+        require(metadata_blank(blank));
+        const Identity bad_package{blank,owner.ns,owner.actor};
+        const Identity bad_namespace{owner.package,blank,owner.actor};
+        const Identity bad_actor{owner.package,owner.ns,blank};
+        for (const auto bad : {bad_package,bad_namespace,bad_actor})
+            require(!admissible(bad,bad,3,req,{good}));
+        const Requirement bad_req{blank,Scalar::integer,Binding::let,false,false,false};
+        const Field bad_field{blank,Scalar::integer,Binding::let,true};
+        require(!admissible(owner,owner,3,bad_req,{bad_field}));
+        require(!admissible(owner,owner,3,req,{good,bad_field}));
+    }
+    for (unsigned i=0;i<128;++i) {
+        const char c = static_cast<char>(i);
+        const bool expected=(i>=9 && i<=13) || (i>=28 && i<=32);
+        require(metadata_blank(std::string_view(&c,1)) == expected);
+    }
+    // Java isWhitespace excludes non-breaking spaces and NEL.
+    require(!metadata_blank("\xC2\xA0"));
+    require(!metadata_blank("\xC2\x85"));
+    require(!metadata_blank("\xE2\x80\x87"));
+    require(!metadata_blank("\xE2\x80\xAF"));
+    require(!metadata_blank(" \xE2\x80\x80 X"));
     std::cout << "SEALED_FIELD_CPP_REFERENCE cases=" << checked << " accepted=" << accepted << " rejected=" << checked-accepted << '\n';
 }
