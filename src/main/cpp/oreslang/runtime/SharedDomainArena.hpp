@@ -16,6 +16,21 @@
 #include <thread>
 
 namespace oreslang::runtime {
+namespace detail {
+// Zero is invalid and MAX is a permanent exhaustion sentinel. Never mutate
+// the counter on denial: fetch_add would wrap it and eventually reuse IDs.
+inline std::uint64_t allocateSharedDomainIdentity(std::atomic<std::uint64_t>& next) {
+    auto candidate = next.load(std::memory_order_relaxed);
+    for (;;) {
+        if (candidate == 0 || candidate == std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("shared region identity exhausted");
+        if (next.compare_exchange_weak(candidate, candidate + 1,
+                std::memory_order_relaxed, std::memory_order_relaxed))
+            return candidate;
+    }
+}
+} // namespace detail
+
 class SharedDomainArena final {
 public:
     static constexpr std::size_t Slots = 16;
@@ -120,10 +135,7 @@ public:
     };
 
     SharedDomainArena()
-        : identity_(next_identity_.fetch_add(1, std::memory_order_relaxed)) {
-        if (!identity_ || identity_ == std::numeric_limits<std::uint64_t>::max())
-            throw std::overflow_error("shared region identity exhausted");
-    }
+        : identity_(detail::allocateSharedDomainIdentity(next_identity_)) {}
     SharedDomainArena(const SharedDomainArena&) = delete;
     SharedDomainArena& operator=(const SharedDomainArena&) = delete;
     ~SharedDomainArena() noexcept {
