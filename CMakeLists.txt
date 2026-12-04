@@ -47,6 +47,31 @@ function(atto_add_static_source_log_ir_abi_test target test_name)
     TIMEOUT 20)
 endfunction()
 
+# Host-only typed metadata planner; not guest admission.
+function(atto_add_callable_metadata_plan_v1_test)
+  add_executable(atto_callable_metadata_plan_v1_host_test tests/callable_metadata_plan_v1_test.cpp)
+  target_compile_features(atto_callable_metadata_plan_v1_host_test PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(atto_callable_metadata_plan_v1_host_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME callable_metadata_plan_v1_host_only COMMAND atto_callable_metadata_plan_v1_host_test)
+  set_tests_properties(callable_metadata_plan_v1_host_only PROPERTIES TIMEOUT 20 LABELS "host-only;callable-metadata")
+  add_executable(atto_callable_metadata_plan_v1_host_test_capacity tests/callable_metadata_plan_capacity_v1_test.cpp)
+  target_compile_features(atto_callable_metadata_plan_v1_host_test_capacity PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(atto_callable_metadata_plan_v1_host_test_capacity PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME callable_metadata_plan_v1_host_only_capacity COMMAND atto_callable_metadata_plan_v1_host_test_capacity)
+  set_tests_properties(callable_metadata_plan_v1_host_only_capacity PROPERTIES TIMEOUT 20 LABELS "host-only;callable-metadata")
+  add_executable(atto_callable_static_wrapper_v1_host_test tests/callable_static_wrapper_v1_test.cpp)
+  target_compile_features(atto_callable_static_wrapper_v1_host_test PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(atto_callable_static_wrapper_v1_host_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME atto_callable_static_wrapper_v1_host_test COMMAND atto_callable_static_wrapper_v1_host_test)
+  set_tests_properties(atto_callable_static_wrapper_v1_host_test PROPERTIES TIMEOUT 20 LABELS "host-only;callable-metadata")
+endfunction()
+
 # Host-only coverage metadata and receipt checks; no guest insertion claim.
 function(atto_add_coverage_host_v1_tests)
   foreach(name IN ITEMS probe_plan retained_probe actor_aggregate cohort)
@@ -68,6 +93,7 @@ option(ATTO_SOURCE_IDS_HOST_ONLY
 if(ATTO_SOURCE_IDS_HOST_ONLY)
   include(CTest)
   atto_add_coverage_host_v1_tests()
+  atto_add_callable_metadata_plan_v1_test()
 
   # Source-free registry metadata contract. This validates classification and
   # canonical identity only; it does not prove guest/LLVM lowering.
@@ -717,6 +743,7 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     atto_add_coverage_host_v1_tests()
+    atto_add_callable_metadata_plan_v1_test()
 endif()
 
 # core/range and core/cell are embedded from stdlib/LIBRARIES.txt
