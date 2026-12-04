@@ -56,7 +56,38 @@ static void nested_matrix(){
     CHECK(cases==48&&denied==18&&unwound==15);
     std::puts("TEMPORAL_CPP_MATRIX_PASS cases=48 denied=18 unwind=15");
 }
+
+static void promotion_matrix(){
+    unsigned cases=0;
+    for(unsigned v=0;v<64;++v){
+        Heap h(config(),4096);
+        std::array<std::byte,16> value{};value.fill(static_cast<std::byte>(v));
+        std::optional<std::array<std::byte,16>> input{value};
+        auto a=h.promote_bytes(input);CHECK(a&&!input&&!h.promote_bytes(input));
+        auto peer=h.allocate(16);CHECK(peer);
+        std::optional<std::array<std::byte,16>> denied{value};
+        CHECK(!h.promote_bytes(denied)&&denied&&*denied==value&&h.stats().slab_live==2);
+        auto r=h.acquire(*a,Mode::read);CHECK(r);
+        std::array<std::byte,16> out{};CHECK(r->read(0,out)&&out==value);
+        CHECK(h.destroy(*peer));auto b=h.promote_bytes(denied);CHECK(b&&!denied);
+        h.stop();CHECK(h.stats().slab_live==1&&!h.acquire(*b,Mode::read));
+        CHECK(r->read(0,out)&&out==value);
+        std::optional<std::array<std::byte,16>> closed{value};
+        CHECK(!h.promote_bytes(closed)&&closed&&*closed==value);
+        r.reset();CHECK(h.stats().slab_live==0&&!h.stats().poisoned);++cases;
+    }
+    Heap h(config(),4096);
+    std::optional<std::array<std::byte,65536>> big{std::array<std::byte,65536>{}};
+    big->fill(std::byte{91});
+    CHECK(!h.promote_bytes(big)&&big&&h.stats().slab_live==0);
+    for(auto b:*big)CHECK(b==std::byte{91});
+    std::optional<std::array<std::byte,0>> empty{std::array<std::byte,0>{}};
+    CHECK(!h.promote_bytes(empty)&&empty&&h.stats().slab_live==0);
+    CHECK(cases==64);
+    std::puts("CPP_PROMOTE_BYTES_PASS success_retry=64 full_denials=64 closed_denials=64 size_budget_denial=1 empty_denial=1");
+}
 int main() {
+    promotion_matrix();
     nested_matrix();
     static_assert(sizeof(ActorSlabHeap::Handle32) == 4);
     bool denied = false;
