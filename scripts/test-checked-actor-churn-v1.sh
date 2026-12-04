@@ -61,7 +61,8 @@ for opt in 0 2; do
     rc=0
     timeout 30 "$ORESLANG_LLVMC" --target=host "$dir/$name.atto" >"$work/negative.ll" 2>"$work/negative.err" || rc=$?
     case "$name" in
-      missing-stop|await-suspension) expected='expected.*stop';;
+      missing-stop) expected='expected.*stop';;
+      await-suspension) expected='native async/channel/select boundary unsupported: suspension-aware borrow checking and cancellation/actor lowering required';;
       double-stop) expected='expected.*identifier|bounded actor churn.*increment';;
       unbounded-count) expected='bounded actor churn count';;
       foreign-stop) expected='bounded actor churn must stop its exact scoped actor';;
