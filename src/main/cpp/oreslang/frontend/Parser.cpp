@@ -9428,24 +9428,64 @@ private:
                 require(")");
                 return expr;
             }
-            if (receiver != "stdio" || (expr->name != "print" && expr->name != "println"))
+            if (receiver != "stdio" || (expr->name != "print" && expr->name != "println" && expr->name != "log"))
                 fail("unsupported native stdio operation");
-            // Java stdio.print/println concatenate arguments without an
-            // inserted separator and append at most one newline. Lower all
-            // string arguments to the existing checked string-concat AST so
-            // evaluation order, type admission, effects and region ownership
-            // are identical to ordinary string concatenation.
             require("(");
-            expr->left = expression();
-            std::size_t argc = 1;
-            while (accept(",")) {
-                if (++argc > 32) fail("native stdio argument count exceeds 32");
+            std::vector<std::unique_ptr<Expression>> values;
+            if (!accept(")")) {
+                do {
+                    if (values.size() == 32) fail("native stdio argument count exceeds 32");
+                    values.push_back(expression());
+                } while (accept(","));
+                require(")");
+            }
+            // Existing one-value print/println retains ordinary typed lowering.
+            if (values.size() == 1 && expr->name != "log") {
+                expr->left = std::move(values.front());
+                return expr;
+            }
+            // Fold only closed scalar literals. No guest evaluation is erased.
+            // Newline is part of the immutable record, not a separate host call.
+            const bool spaced = expr->name == "log";
+            const bool newline = expr->name != "print";
+            std::string record;
+            constexpr std::size_t max_bytes = 65536;
+            auto append = [&](std::string_view part) {
+                if (part.size() > max_bytes - record.size())
+                    fail("E_STDOUT_RECORD_LIMIT: native static stdio exceeds 65536 bytes");
+                record.append(part);
+            };
+            bool literals = true;
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                const auto& v = *values[i];
+                std::string text;
+                if (v.kind == Expression::Kind::String) text = v.name;
+                else if (v.kind == Expression::Kind::Integer) text = std::to_string(v.integer);
+                else if (v.kind == Expression::Kind::Boolean) text = v.boolean ? "true" : "false";
+                else if (v.kind == Expression::Kind::Negate && v.left &&
+                         v.left->kind == Expression::Kind::Integer &&
+                         v.left->integer >= 0)
+                    text = std::to_string(-v.left->integer);
+                else { literals = false; break; }
+                if (spaced && i != 0) append(" ");
+                append(text);
+            }
+            if (literals) {
+                if (newline) append("\n");
+                expr->left = make_expression(Expression::Kind::String, offset);
+                expr->left->name = std::move(record);
+                expr->name = "print";
+                return expr;
+            }
+            if (spaced) fail("E_STDOUT_LITERAL: native log requires scalar literals in this profile");
+            // Preserve existing dynamic string concatenation and evaluation order.
+            expr->left = std::move(values.front());
+            for (std::size_t i = 1; i < values.size(); ++i) {
                 auto joined = make_expression(Expression::Kind::Add, offset);
                 joined->left = std::move(expr->left);
-                joined->right = expression();
+                joined->right = std::move(values[i]);
                 expr->left = std::move(joined);
             }
-            require(")");
             return expr;
         }
         if (accept("(")) {
