@@ -40,6 +40,13 @@ negative duplicate 'const f = int • |int x| : int -> x; return f(42);'
 negative wrong 'const f = <bool> |int x| -> x; return f(42);'
 negative arity 'const f = <int> |int x| -> x; return f();'
 negative escape 'const f = <int> |int x| -> x; return f;'
+positive repeated_angle 'const f = <int> |int x| -> x*2; return f(10)+f(11);'
+positive repeated_bullet 'const f = int • |int x| -> x*2; return f(10)+f(11);'
+positive computed 'const f = <int> |int x,int y| -> x-y; return f(3*7,1+3)+f(30,5);'
+positive grouped 'const f = int • |int x| -> x; return f(100)-(f(70)-f(12));'
+negative wrong_second_arity 'const f = <int> |int x| -> x; return f(1)+f();'
+negative wrong_second_target 'const f = int • |int x| -> x; return f(1)+g(41);'
+negative nested 'const f = <int> |int x| -> x; return f(f(42));'
 echo "NATIVE_LEADING_SCALAR_PASS guests=$pass rejected=$reject"
-test "$pass" -eq 12
-test "$reject" -eq 6
+test "$pass" -eq 20
+test "$reject" -eq 9

@@ -1,0 +1,43 @@
+; ABSTRACT_CREDIT_ONLY: nonnegative mathematical integers, serialized stages.
+(set-logic QF_LIA)
+(declare-const B Int)
+(declare-const spent Int)
+(declare-const remaining Int)
+(declare-const run Int)
+(declare-const skip Int)
+(declare-const actual Int)
+(define-fun reserved () Int (ite (>= run skip) run skip))
+(assert (and (<= 0 B 4294967295) (>= spent 0) (>= remaining 0)
+             (> run 0) (> skip 0) (<= (+ spent remaining reserved) B)
+             (<= 0 actual reserved)))
+; Settlement of one record preserves the whole-unwind invariant.
+(push)
+(assert (> (+ spent actual remaining) B))
+(check-sat)
+(pop)
+; Work spent never wraps or exceeds the reserved uint32 budget.
+(push)
+(assert (> (+ spent actual) 4294967295))
+(check-sat)
+(pop)
+; The reserved alternative dominates both invoke and skip/dispose.
+(push)
+(assert (or (< reserved run) (< reserved skip)))
+(check-sat)
+(pop)
+; Remaining budget plus the settled stage dominates actual cost.
+(push)
+(assert (< (+ remaining reserved) (+ remaining actual)))
+(check-sat)
+(pop)
+; Control: counting only invoke can underbudget skip/dispose.
+(push)
+(assert (> skip run))
+(assert (= actual skip))
+(check-sat)
+(pop)
+; Control: max across two sequential stages need not cover their sum.
+(push)
+(assert (> (+ run skip) reserved))
+(check-sat)
+(pop)

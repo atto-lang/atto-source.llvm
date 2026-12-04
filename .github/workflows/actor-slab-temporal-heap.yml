@@ -1,0 +1,47 @@
+name: Actor slab temporal lease host tests
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/ActorSlabTemporalHeap.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp'
+      - 'src/main/cpp/oreslang/runtime/ManagedRef.hpp'
+      - 'tests/actor_slab_temporal_heap_test.cpp'
+      - '.github/workflows/actor-slab-temporal-heap.yml'
+permissions:
+  contents: read
+jobs:
+  sanitizer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cc: g++, opt: O1, san: 'address,undefined'}
+          - {cc: g++, opt: O2, san: 'address,undefined'}
+          - {cc: clang++, opt: O1, san: 'address,undefined'}
+          - {cc: clang++, opt: O2, san: 'address,undefined'}
+          - {cc: g++, opt: O1, san: thread}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Compile and execute actual slab
+        env:
+          CC: ${{ matrix.cc }}
+          OPT: ${{ matrix.opt }}
+          SAN: ${{ matrix.san }}
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse 'HEAD^{tree}'
+          sha256sum src/main/cpp/oreslang/runtime/{ActorSlabHeap,ActorSlabTemporalHeap,ManagedRef}.hpp tests/actor_slab_temporal_heap_test.cpp
+          "$CC" --version
+          "$CC" -std=c++20 "-$OPT" -g -pthread -Wall -Wextra -Werror -pedantic "-fsanitize=$SAN" -fno-omit-frame-pointer -Isrc/main/cpp tests/actor_slab_temporal_heap_test.cpp -o "$RUNNER_TEMP/temporal"
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/temporal" | tee "$RUNNER_TEMP/temporal.log"
+          grep -Fx 'TEMPORAL_CPP_MATRIX_PASS cases=48 denied=18 unwind=15' "$RUNNER_TEMP/temporal.log"
+          grep -E '^ACTOR_SLAB_TEMPORAL_PASS races=300 dual_reader_stop=100 nested_stop_unwind=128 acquired=[0-9]+ rejected=[0-9]+
+ "$RUNNER_TEMP/temporal.log"
+          git diff --exit-code HEAD --
