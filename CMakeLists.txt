@@ -7497,6 +7497,19 @@ if(BUILD_TESTING)
         COMMAND oreslang-native-shared-domain-arena-test)
     set_tests_properties(native_shared_domain_arena_leases PROPERTIES TIMEOUT 25)
 
+    # Concurrent monotonic identity parity with Forge; no identity reset.
+    add_executable(oreslang-native-monotonic-domain-v1-test
+        tests/native_monotonic_domain_v1_test.cpp)
+    target_include_directories(oreslang-native-monotonic-domain-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-native-monotonic-domain-v1-test PRIVATE cxx_std_17)
+    target_link_libraries(oreslang-native-monotonic-domain-v1-test PRIVATE Threads::Threads)
+    target_compile_options(oreslang-native-monotonic-domain-v1-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_monotonic_domain_identity_census
+        COMMAND oreslang-native-monotonic-domain-v1-test)
+    set_tests_properties(native_monotonic_domain_identity_census PROPERTIES TIMEOUT 25)
+
     # Persist actor-native data across message turns and carrier migration.
     # Retirement denies new admissions; physical free waits for active loans.
     find_package(Threads REQUIRED)
