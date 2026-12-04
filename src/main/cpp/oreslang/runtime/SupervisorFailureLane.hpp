@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -57,6 +58,28 @@ public:
             : actor(std::move(actor)), kind(kind),
               origin_kind(origin.value_or(kind)), origin_code(code),
               summary(std::move(summary)), parent_id(std::move(parent_id)) {}
+    };
+
+    // Opaque host-only delivery lease. Each strict offer owns a fresh identity
+    // object; retaining any copy prevents its address from being recycled.
+    // No numeric counter can exhaust. Neither identity retains the lane or
+    // actor heap. Copying a receipt does not duplicate settlement authority.
+    // These tokens are process-local, never serialized or guest-visible.
+    class Delivery {
+        friend class SupervisorFailureLane;
+        std::shared_ptr<const char> lane_;
+        std::shared_ptr<const char> attempt_;
+        Failure failure_;
+        bool reoffered_;
+        Delivery(std::shared_ptr<const char> lane, std::shared_ptr<const char> attempt, Failure failure, bool reoffered)
+            : lane_(std::move(lane)), attempt_(std::move(attempt)), failure_(std::move(failure)), reoffered_(reoffered) {}
+    public:
+        const Failure& notice() const noexcept { return failure_; }
+        // A trusted compatibility key-only confirmation must never settle a reoffer.
+        bool reoffered() const noexcept { return reoffered_; }
+        bool same_attempt(const Delivery& other) const noexcept {
+            return lane_ && attempt_ && lane_ == other.lane_ && attempt_ == other.attempt_;
+        }
     };
 
     struct Handler {
@@ -138,11 +161,13 @@ public:
         return true;
     }
 
+    // Compatibility path for trusted synchronous local callers only.
+    // A key-only ACK cannot settle a slot offered through poll_attempt().
     std::optional<Failure> poll() {
         std::lock_guard<std::mutex> lock(mu_);
         if (!head_) return std::nullopt;
         Slot* slot = head_;
-        if (!slot->queued || slot->in_flight || !slot->has_event) {
+        if (!slot->queued || slot->in_flight || !slot->has_event || slot->strict_only) {
             throw std::logic_error("supervisor queue invariant");
         }
         // Materialize before unlink. On allocation failure, CONTROL remains
@@ -153,13 +178,56 @@ public:
             slot->origin_kind, slot->origin_code};
         unlink_head();
         slot->in_flight = true;
+        slot->offered_before = true;
         return failure;
+    }
+
+    std::optional<Delivery> poll_attempt() {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!head_) return std::nullopt;
+        Slot* slot = head_;
+        if (!slot->queued || slot->in_flight || !slot->has_event || slot->attempt)
+            throw std::logic_error("supervisor queue invariant");
+        // Allocate identity and materialize the entire receipt before dequeue.
+        // Allocation failure leaves the slot queued and all capacity conserved.
+        const auto attempt = std::make_shared<const char>(0);
+        std::optional<Delivery> receipt{Delivery(identity_, attempt, Failure{*slot->actor, slot->kind,
+            std::string(slot->summary.data(), slot->summary_length),
+            std::string(slot->parent_id.data(), slot->parent_length),
+            slot->origin_kind, slot->origin_code}, slot->offered_before)};
+        unlink_head();
+        slot->in_flight = true;
+        slot->attempt = attempt;
+        slot->strict_only = true;
+        slot->offered_before = true;
+        return receipt;
+    }
+
+    void ack(const Delivery& receipt) {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto it = children_.find(receipt.failure_.actor);
+        if (receipt.lane_ != identity_ || it == children_.end() ||
+            !it->second.in_flight || !it->second.attempt ||
+            it->second.attempt != receipt.attempt_)
+            throw std::logic_error("stale or foreign CONTROL attempt");
+        children_.erase(it);
+    }
+
+    void retry(const Delivery& receipt) {
+        std::lock_guard<std::mutex> lock(mu_);
+        Slot& slot = require(receipt.failure_.actor);
+        if (receipt.lane_ != identity_ || !slot.in_flight || !slot.attempt ||
+            slot.attempt != receipt.attempt_)
+            throw std::logic_error("stale or foreign CONTROL attempt");
+        slot.attempt.reset();
+        slot.in_flight = false;
+        enqueue(slot);
     }
 
     void ack(const ActorKey& actor) {
         std::lock_guard<std::mutex> lock(mu_);
         auto it = children_.find(actor);
-        if (it == children_.end() || !it->second.in_flight) {
+        if (it == children_.end() || !it->second.in_flight || it->second.attempt) {
             throw std::logic_error("event is not in flight");
         }
         children_.erase(it);
@@ -168,7 +236,7 @@ public:
     void retry(const ActorKey& actor) {
         std::lock_guard<std::mutex> lock(mu_);
         Slot& slot = require(actor);
-        if (!slot.in_flight) throw std::logic_error("event is not in flight");
+        if (!slot.in_flight || slot.attempt) throw std::logic_error("event is not in legacy flight");
         slot.in_flight = false;
         enqueue(slot);
     }
@@ -182,19 +250,19 @@ public:
     }
 
     bool dispatch_one(Handler& handler) {
-        auto event = poll();
+        auto event = poll_attempt();
         if (!event) return false;
         try {
-            switch (event->kind) {
-                case Kind::Throw: handler.on_throw(*event); break;
-                case Kind::Raise: handler.on_raise(*event); break;
-                case Kind::Panic: handler.on_panic(*event); break;
-                case Kind::Cancel: handler.on_cancel(*event); break;
-                case Kind::HostFailure: handler.on_host_failure(*event); break;
+            switch (event->notice().kind) {
+                case Kind::Throw: handler.on_throw(event->notice()); break;
+                case Kind::Raise: handler.on_raise(event->notice()); break;
+                case Kind::Panic: handler.on_panic(event->notice()); break;
+                case Kind::Cancel: handler.on_cancel(event->notice()); break;
+                case Kind::HostFailure: handler.on_host_failure(event->notice()); break;
             }
-            ack(event->actor);
+            ack(*event);
         } catch (...) {
-            retry(event->actor);
+            retry(*event);
             throw;
         }
         return true;
@@ -220,6 +288,9 @@ private:
         std::array<char, 128> parent_id{};
         std::size_t summary_length = 0;
         std::size_t parent_length = 0;
+        std::shared_ptr<const char> attempt; // null is legacy/no attempt
+        bool strict_only = false; // no downgrade after first strict offer
+        bool offered_before = false;
         bool has_event = false;
         bool in_flight = false;
         bool queued = false;
@@ -299,6 +370,7 @@ private:
     }
 
     const std::size_t capacity_;
+    const std::shared_ptr<const char> identity_ = std::make_shared<const char>(0);
     mutable std::mutex mu_;
     std::map<ActorKey, Slot> children_;
     Slot* head_ = nullptr;

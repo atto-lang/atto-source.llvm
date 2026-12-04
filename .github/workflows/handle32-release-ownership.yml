@@ -1,0 +1,32 @@
+name: Native Handle32 release authority
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp'
+      - 'tests/actor_slab_heap_test.cpp'
+      - '.github/workflows/handle32-release-ownership.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Actual native allocator tests and corrected transcript
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          for cc in g++ clang++; do
+            "$cc" -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I src/main/cpp 'tests/actor_slab_heap_test.cpp' -o "$work/test"
+            "$work/test"
+          done
+          g++ -std=c++20 -O2 -I src/main/cpp tests/actor_slab_heap_golden_v2_test.cpp -o "$work/golden"
+          "$work/golden" --emit > "$work/v3.txt"
+          cmp "$work/v3.txt" tests/fixtures/actor_slab_heap_golden_v3.txt
+          test "$(wc -l < "$work/v3.txt")" -eq 2672
+          echo 'cc245e3fa9c0342fdae5413f7c930ae8bcbd44454128ab5ee72b7ae2a2259dc2  '"$work/v3.txt" | sha256sum -c -
+          git diff --exit-code

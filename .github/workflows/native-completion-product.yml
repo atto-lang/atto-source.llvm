@@ -1,0 +1,36 @@
+name: Native completion actual lifecycle product
+on:
+  pull_request:
+    paths: ['tests/native_completion_product_test.cpp','src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp','.github/workflows/native-completion-product.yml']
+permissions:
+  contents: read
+jobs:
+  product:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and execute actual native differential
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = bcebf672c7c7c1bdc2a9dff5b96b51179c7f0ec5
+          test "$(git hash-object tests/native_completion_product_test.cpp)" = a719f7e2adfd085c9df1f1ebbeb4d1bbaea74a15
+          "$CXX" -std=c++20 -O2 -DNDEBUG -pthread -Wall -Wextra -Wpedantic -Werror -Isrc/main/cpp tests/native_completion_product_test.cpp -o "$RUNNER_TEMP/product"
+          actual="$(timeout 120 "$RUNNER_TEMP/product")"
+          printf '%s\n' "$actual"
+          [[ "$actual" == 'NATIVE_COMPLETION_PRODUCT_PASS histories=161051 steps=805255 '* ]]
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

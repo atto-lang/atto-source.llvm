@@ -1,0 +1,82 @@
+name: Atto native perf policy guest O0 and O2
+on:
+  pull_request:
+    paths:
+      - 'core/perf_policy.atto'
+      - 'tests/perf_policy_native_guest.mjs'
+      - 'tests/formal/perf-sampling-equivalence.smt2'
+      - 'tests/formal/guarded-positive-divisor.smt2'
+      - 'tests/formal/sampling-power-of-two-i64.smt2'
+      - 'tests/formal/remainder-step-i64.smt2'
+      - 'tests/formal/remainder-induction.smt2'
+      - 'tests/formal/remainder-uniqueness.smt2'
+      - 'tests/guarded_remainder_admission.sh'
+      - '.github/workflows/perf-policy-native-guest.yml'
+      - 'scripts/compile-aot.sh'
+      - 'src/main/cpp/oreslang/**'
+      - 'CMakeLists.txt'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build real compiler and no-GC IR auditor
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build nodejs z3
+          rustc --version
+          cmake -G Ninja -S . -B "$RUNNER_TEMP/perf-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/perf-build" --target oreslang-llvmc oreslang-no-gc-ir-audit-build --parallel 2
+      - name: Replay exact arithmetic proof and negative controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          proof=tests/formal/perf-sampling-equivalence.smt2
+          test "$(git hash-object "$proof")" = "$(git rev-parse "HEAD:$proof")"
+          z3 --version
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/perf-proof.expected"
+          timeout 30s z3 -smt2 "$proof" | tee "$RUNNER_TEMP/perf-proof.actual"
+          diff -u "$RUNNER_TEMP/perf-proof.expected" "$RUNNER_TEMP/perf-proof.actual"
+          proof=tests/formal/guarded-positive-divisor.smt2
+          test "$(git hash-object "$proof")" = "$(git rev-parse "HEAD:$proof")"
+          printf 'unsat\nunsat\nunsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/divisor.expected"
+          timeout 30s z3 -smt2 "$proof" | tee "$RUNNER_TEMP/divisor.actual"
+          diff -u "$RUNNER_TEMP/divisor.expected" "$RUNNER_TEMP/divisor.actual"
+          proof=tests/formal/sampling-power-of-two-i64.smt2
+          test "$(git hash-object "$proof")" = '9f91f609327995e8f6d189880eaaea2d607a3731'
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/power-of-two.expected"
+          timeout 30s z3 -smt2 "$proof" | tee "$RUNNER_TEMP/power-of-two.actual"
+          diff -u "$RUNNER_TEMP/power-of-two.expected" "$RUNNER_TEMP/power-of-two.actual"
+          proof=tests/formal/remainder-step-i64.smt2
+          test "$(git hash-object "$proof")" = '487e9a6b47e624f3b51d6a90cb3ec36db6b40fbb'
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/remainder-step.expected"
+          timeout 30s z3 -smt2 "$proof" | tee "$RUNNER_TEMP/remainder-step.actual"
+          diff -u "$RUNNER_TEMP/remainder-step.expected" "$RUNNER_TEMP/remainder-step.actual"
+          proof=tests/formal/remainder-induction.smt2
+          test "$(git hash-object "$proof")" = '51deae2bbc28f1b06568971e5b1aaef7cfd083f0'
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/remainder-induction.expected"
+          timeout 30s z3 -smt2 "$proof" | tee "$RUNNER_TEMP/remainder-induction.actual"
+          diff -u "$RUNNER_TEMP/remainder-induction.expected" "$RUNNER_TEMP/remainder-induction.actual"
+          proof=tests/formal/remainder-uniqueness.smt2
+          test "$(git hash-object "$proof")" = '50cf03dc94315affb3e33a9e1261e6041d0036c9'
+          printf '%s\n' unsat unsat unsat sat sat > "$RUNNER_TEMP/remainder-uniqueness.expected"
+          timeout 30s z3 -smt2 "$proof" | tee "$RUNNER_TEMP/remainder-uniqueness.actual"
+          diff -u "$RUNNER_TEMP/remainder-uniqueness.expected" "$RUNNER_TEMP/remainder-uniqueness.actual"
+      - name: Guarded remainder strict admission controls
+        run: bash tests/guarded_remainder_admission.sh "$RUNNER_TEMP/perf-build/oreslang-llvmc"
+      - name: Execute 53 scalar policy cases at both native optimization levels
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          ORESLANG_LLVMC: ${{ runner.temp }}/perf-build/oreslang-llvmc
+          ORES_NO_GC_IR_AUDIT: ${{ runner.temp }}/perf-build/oreslang-no-gc-ir-audit
+        run: node tests/perf_policy_native_guest.mjs

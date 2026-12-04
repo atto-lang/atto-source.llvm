@@ -14,6 +14,19 @@ extern "C" {
 typedef void (*OresSourceActorInit)(OresActorI64Heap*, uint64_t, uint64_t);
 typedef int64_t (*OresSourceActorMessage)(
     OresActorI64Heap*, uint64_t, uint64_t, int64_t);
+/* Generated callbacks for the capture-free, actor-owned Task<int> profile.
+ * A producer reports checked arithmetic failure with 0 and no result. */
+typedef int (*OresSourceActorTaskBody)(int64_t* result);
+typedef int64_t (*OresSourceActorTaskResume)(int64_t result);
+enum {
+    ORES_SOURCE_ACTOR_TASK_SLEEP = 1,
+    ORES_SOURCE_ACTOR_TASK_COOPERATE = 2,
+    ORES_SOURCE_ACTOR_TASK_MAX_STEPS = 32
+};
+typedef struct {
+    uint64_t kind;
+    uint64_t delay_ns;
+} OresSourceActorTaskStep;
 typedef int64_t (*OresSourceActorContinuation)(void* actor);
 typedef uint64_t OresSourceActorId;
 typedef int64_t (*OresSourceActorIdContinuation)(OresSourceActorId actor);
@@ -29,12 +42,13 @@ enum {
  * to a failed get_ready observer while get_done still completes normally. */
 int oreslang_source_actor_ready_status(void* actor);
 
-/* Runtime-only observation: distinguished physical callbacks from successful
- * guest completions. A failed receiver must not be reported as a successful
- * zero result. The scheduler's processed count still counts any DATA callback
- * that physically returned (including a trapped failed receiver).
+/* Runtime-only observation. A synchronous DATA callback settles on return.
+ * A suspended receiver settles only on WAKE; STOP instead abandons its
+ * retained receipt after physical frame cleanup. Failed turns count as
+ * processed but never as successful results.
  */
 #define ORES_SOURCE_ACTOR_FAILURE_FRAME UINT64_C(0xA7700001)
+#define ORES_SOURCE_ACTOR_FAILURE_TASK UINT64_C(0xA7700002)
 typedef struct {
     uint64_t processed_callbacks;
     uint64_t successful_messages;
@@ -49,6 +63,8 @@ typedef struct {
  */
 int oreslang_source_actor_message_receipt(
     void* actor, OresSourceActorMessageReceipt* out);
+int oreslang_source_actor_message_receipt_id(
+    OresSourceActorId actor, OresSourceActorMessageReceipt* out);
 
 /* Non-aborting status variant for trusted lowering/tests. A successful send
  * admits work, but does not guarantee processing before a competing STOP. */
@@ -69,6 +85,7 @@ uint64_t oreslang_source_actor_test_terminal_notices(void);
 uint64_t oreslang_source_actor_test_panic_notices(void);
 uint64_t oreslang_source_actor_test_stopped_notices(void);
 uint64_t oreslang_source_actor_test_last_panic_code(void);
+uint64_t oreslang_source_actor_test_timer_arms(OresSourceActorId actor);
 #endif
 
 void* oreslang_source_actor_spawn(OresSourceActorInit initializer,
@@ -93,7 +110,24 @@ OresSourceActorId oreslang_source_actor_spawn_id(
     OresSourceActorInit initializer,
     OresSourceActorMessage on_message,
     uint64_t fields);
+OresSourceActorId oreslang_source_actor_spawn_task_id(
+    OresSourceActorInit initializer,
+    OresSourceActorTaskBody body, OresSourceActorTaskResume resume,
+    uint64_t fields);
+/* Compiler-owned immutable plan lives with the code image. */
+OresSourceActorId oreslang_source_actor_spawn_planned_task_id(
+    OresSourceActorInit initializer, OresSourceActorTaskBody body,
+    OresSourceActorTaskResume resume, uint64_t fields,
+    const OresSourceActorTaskStep* steps, uint64_t step_count);
 int oreslang_source_actor_ready_status_id(OresSourceActorId actor);
+/* Trusted outer host only; returns READY, TERMINATED_BEFORE_READY, or -1
+ * for invalid/stale ID, actor carrier, join-claimed, or observer limit.
+ * Never use as a guest Future or asynchronous actor operation. */
+int oreslang_source_actor_wait_ready_blocking_id(OresSourceActorId actor);
+#ifdef ORESLANG_SOURCE_ACTOR_TESTING
+unsigned oreslang_source_actor_test_blocking_ready_waiters(OresSourceActorId actor);
+int oreslang_source_actor_test_join_claimed(OresSourceActorId actor);
+#endif
 /* Returns 1 on admitted message, 0 for invalid/revoked/closed/full.
  * The compiler can use the fail-stop variant until Result lowering exists. */
 int oreslang_source_actor_try_send_id(

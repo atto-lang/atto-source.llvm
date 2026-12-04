@@ -57,11 +57,40 @@ do
     executed=$((executed+1))
   fi
 done
+# Historical v1 manifest is byte-pinned and shared with other backends.
+# LLVM #1294 subsequently landed checked signed division. Exercise the exact
+# historical negative source as a current positive without rewriting the
+# historical fixture, relaxing unrelated negatives, or claiming old parity.
+grep -Fq '"id": "div-int"' "$manifest"
+grep -Fq '"expression": "7 / 2"' "$manifest"
+grep -Fq '"reason": "unsupported-int-division"' "$manifest"
+printf 'pub fnc main():int{return 7 / 2;}\n' > "$work/div-int.atto"
+"$compiler" "$work/div-int.atto" > "$work/div-int.ll"
+clang -x ir "$work/div-int.ll" -o "$work/div-int"
+status=0
+"$work/div-int" > "$work/div-int.stdout" 2> "$work/div-int.stderr" || status=$?
+test "$status" -eq 3
+test ! -s "$work/div-int.stdout"
+test ! -s "$work/div-int.stderr"
+echo LLVM_PORTABLE_SCALAR_DIVISION_MIGRATED_PASS historical_negative=div-int current_exit=3
+# The owner-approved merged atto-spec #151 reserves adjacent ^^ for int
+# XOR; infix single ^ remains invalid. Preserve the old manifest bytes and
+# execute its original historical negative as an explicit current positive.
+grep -Fq '"id": "forbidden-double-caret"' "$manifest"
+grep -Fq '"expression": "7 ^^ 3"' "$manifest"
+printf 'pub fnc main():int{return 7 ^^ 3;}\n' > "$work/xor-int.atto"
+"$compiler" "$work/xor-int.atto" > "$work/xor-int.ll"
+clang -x ir "$work/xor-int.ll" -o "$work/xor-int"
+status=0
+"$work/xor-int" > "$work/xor-int.stdout" 2> "$work/xor-int.stderr" || status=$?
+test "$status" -eq 4
+test ! -s "$work/xor-int.stdout"
+test ! -s "$work/xor-int.stderr"
+echo LLVM_PORTABLE_SCALAR_XOR_MIGRATED_PASS historical_negative=forbidden-double-caret current_exit=4
 rejected=0
+failures=0
 for record in \
-  'div-int|7 / 2' \
   'forbidden-caret|7 ^ 3' \
-  'forbidden-double-caret|7 ^^ 3' \
   'forbidden-remainder|7 % 3' \
   'i64-overflow-literal|9223372036854775808' \
   'negative-i64-underflow-literal|-9223372036854775809'
@@ -71,16 +100,18 @@ do
   grep -Fq -- "\"expression\": \"$expression\"" "$manifest"
   source="$work/$id.ores"; ir="$work/$id.ll"
   printf 'pub fnc main():int{return %s;}\n' "$expression" > "$source"
-  if "$compiler" "$source" > "$ir" 2> "$work/$id.stderr"; then
-    echo "LLVM compiler admitted forbidden scalar: $id" >&2
-    exit 1
+  status=0
+  "$compiler" "$source" > "$ir" 2> "$work/$id.stderr" || status=$?
+  if [[ "$status" -ne 1 || -s "$ir" || ! -s "$work/$id.stderr" ]]; then
+    echo "LLVM negative contract failed: $id status=$status" >&2
+    failures=$((failures+1))
+  else
+    rejected=$((rejected+1))
   fi
-  test ! -s "$ir" || { echo "LLVM rejected source left partial IR: $id" >&2; exit 1; }
-  test -s "$work/$id.stderr"
-  rejected=$((rejected+1))
 done
 test "$accepted" -eq 16
-test "$rejected" -eq 6
+test "$failures" -eq 0
+test "$rejected" -eq 4
 # Never call a mere compile of i64::MAX full-value execution evidence: the
 # existing native main wrapper translates only status codes 0..255.
-echo "LLVM_PORTABLE_SCALAR_AUTHORED_22 admitted=$accepted rejected=$rejected actual_os_exit_runs=$executed full_i64_guest_evidence=unverified"
+echo "LLVM_PORTABLE_SCALAR_CURRENT_22 original_positive_admitted=$accepted historical_negative_migrated=2 rejected=$rejected actual_os_exit_runs=$((executed+2)) full_i64_guest_evidence=unverified"

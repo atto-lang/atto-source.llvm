@@ -26,57 +26,57 @@ def main():
     positives=[
         ('private-field-read', {'main.ores':COUNTER+'pub fnc main():int{let Counter c=new Counter();return c.read()+2;}'}),
         ('mutable-receiver', {'main.ores':COUNTER+'pub fnc main():int{let mut Counter c=new Counter();c.add(2);return c.read();}'}),
-        ('private-self-call', {'main.ores':'''define class Box as let int value=42;
+        ('private-self-call', {'main.ores':'''define class ValueCell as let int value=42;
           hidden():int{return self.value;}
           pub read():int{return self.hidden();} end
-          pub fnc main():int{let Box b=new Box();return b.read();}'''}),
-        ('explicit-arity-slots', {'main.ores':'''define class Box as let int value=40;
+          pub fnc main():int{let ValueCell b=new ValueCell();return b.read();}'''}),
+        ('explicit-arity-slots', {'main.ores':'''define class ValueCell as let int value=40;
           pub read():int{return self.value;}
           pub read(int n):int{return self.value+n;} end
-          pub fnc main():int{let Box b=new Box();return b.read(2);}'''}),
-        ('constructor-before-methods', {'main.ores':'''pub define class Box as let int value=start;
+          pub fnc main():int{let ValueCell b=new ValueCell();return b.read(2);}'''}),
+        ('constructor-before-methods', {'main.ores':'''pub define class ValueCell as let int value=start;
           pub constructor(int start){return;}
           pub read()->int{return self.value;} end
-          pub fnc main():int{let Box b=new Box(42);return b.read();}'''}),
+          pub fnc main():int{let ValueCell b=new ValueCell(42);return b.read();}'''}),
         # Contextual introducers must not steal methods that are literally
         # named mtd()/method(); all are native-linked executable guests.
-        ('bare-mtd-name', {'main.ores':'''define class Box as let int value=40;
+        ('bare-mtd-name', {'main.ores':'''define class ValueCell as let int value=40;
           pub mtd():int{return self.value+2;}end
-          pub fnc main():int{let Box b=new Box();return b.mtd();}'''}),
-        ('bare-method-name', {'main.ores':'''define class Box as let int value=40;
+          pub fnc main():int{let ValueCell b=new ValueCell();return b.mtd();}'''}),
+        ('bare-method-name', {'main.ores':'''define class ValueCell as let int value=40;
           pub method():int{return self.value+2;}end
-          pub fnc main():int{let Box b=new Box();return b.method();}'''}),
-        ('canonical-mtd-marker', {'main.ores':'''define class Box as let int value=40;
+          pub fnc main():int{let ValueCell b=new ValueCell();return b.method();}'''}),
+        ('canonical-mtd-marker', {'main.ores':'''define class ValueCell as let int value=40;
           pub mtd add(int value):int{return self.value+value;}end
-          pub fnc main():int{let Box b=new Box();return b.add(2);}'''}),
-        ('legacy-fnc-marker', {'main.ores':'''define class Box as let int value=40;
+          pub fnc main():int{let ValueCell b=new ValueCell();return b.add(2);}'''}),
+        ('legacy-fnc-marker', {'main.ores':'''define class ValueCell as let int value=40;
           pub fnc add(int value):int{return self.value+value;}end
-          pub fnc main():int{let Box b=new Box();return b.add(2);}'''}),
-        ('nested-contextual-names', {'main.ores':'''define class Box as let int value=40;
+          pub fnc main():int{let ValueCell b=new ValueCell();return b.add(2);}'''}),
+        ('nested-contextual-names', {'main.ores':'''define class ValueCell as let int value=40;
           pub mtd method():int{return self.value+1;}
           pub mtd mtd():int{return self.value+1;}end
-          pub fnc main():int{let Box b=new Box();return b.method()+b.mtd()-40;}'''}),
+          pub fnc main():int{let ValueCell b=new ValueCell();return b.method()+b.mtd()-40;}'''}),
 
         ('shared-reborrow', {'main.ores':COUNTER+'''fnc read(borrow Counter c):int{return c.read()+2;}
           pub fnc main():int{let Counter c=new Counter();return read(rt borrow c);}'''}),
         ('exclusive-reborrow', {'main.ores':COUNTER+'''fnc bump(borrow mut Counter c):void{c.add(2);return;}
           pub fnc main():int{let mut Counter c=new Counter();bump(rt mut borrow c);return c.read();}'''}),
-        ('same-type-private-local', {'main.ores':'''define class Box as let int value=21;
-          pub read():int{let Box other=new Box();return self.value+other.value;} end
-          pub fnc main():int{let Box b=new Box();return b.read();}'''}),
-        ('method-main-is-not-entry', {'main.ores':'''define class Box as let int value=42;
+        ('same-type-private-local', {'main.ores':'''define class ValueCell as let int value=21;
+          pub read():int{let ValueCell other=new ValueCell();return self.value+other.value;} end
+          pub fnc main():int{let ValueCell b=new ValueCell();return b.read();}'''}),
+        ('method-main-is-not-entry', {'main.ores':'''define class ValueCell as let int value=42;
           pub main():int{return self.value;} end
-          pub fnc main():int{let Box b=new Box();return b.main();}'''}),
+          pub fnc main():int{let ValueCell b=new ValueCell();return b.main();}'''}),
         ('imported-public-class', {'main.ores':'''import module Lib from "./lib";
           pub fnc main():int{let mut Lib.Counter c=new Lib.Counter();c.add(2);return c.read();}''',
           'lib.ores':'define module Lib as '+COUNTER+' end'}),
         ('imported-nominal-identities', {'main.ores':'''import module A from "./a";import module B from "./b";
-          pub fnc main():int{let A.Box a=new A.Box();let B.Box b=new B.Box();const x:int=a.read();const y:int=b.read();return x+y;}''',
-          'a.ores':'define module A as pub define class Box as let int value=20;pub read():int{return self.value;} end end',
-          'b.ores':'define module B as pub define class Box as let int value=22;pub read():int{return self.value;} end end'}),
+          pub fnc main():int{let A.ValueCell a=new A.ValueCell();let B.ValueCell b=new B.ValueCell();const x:int=a.read();const y:int=b.read();return x+y;}''',
+          'a.ores':'define module A as pub define class ValueCell as let int value=20;pub read():int{return self.value;} end end',
+          'b.ores':'define module B as pub define class ValueCell as let int value=22;pub read():int{return self.value;} end end'}),
         ('imported-data-only-class', {'main.ores':'''import module Lib from "./lib";
-          pub fnc main():int{let Lib.Box b=new Lib.Box();return b.value;}''',
-          'lib.ores':'define module Lib as pub define class Box as pub let int value=42;end end'}),
+          pub fnc main():int{let Lib.ValueCell b=new Lib.ValueCell();return b.value;}''',
+          'lib.ores':'define module Lib as pub define class ValueCell as pub let int value=42;end end'}),
     ]
     positives.append(('module-class-helper', {
         'main.ores':'import module Lib from "./lib";pub fnc main():int{return Lib.answer();}',
@@ -88,54 +88,54 @@ def main():
     # The receiver is declaration metadata, not a caller argument. These
     # run as native LLVM guests (with the normal ASan/UBSan variant).
     positives.extend([
-        ('inline-read-self', {'main.ores':'''define class Box as let int value=40;
+        ('inline-read-self', {'main.ores':'''define class ValueCell as let int value=40;
           pub read(self, int n):int{return self.value+n;}end
-          pub fnc main():int{let Box b=new Box();return b.read(2);}'''}),
-        ('zero-value-inline-read-self', {'main.ores':'''define class Box as let int value=40;
+          pub fnc main():int{let ValueCell b=new ValueCell();return b.read(2);}'''}),
+        ('zero-value-inline-read-self', {'main.ores':'''define class ValueCell as let int value=40;
           pub read(self):int{return self.value+2;}end
-          pub fnc main():int{let Box b=new Box();return b.read();}'''}),
-        ('inline-mut-self', {'main.ores':'''define class Box as let int value=40;
+          pub fnc main():int{let ValueCell b=new ValueCell();return b.read();}'''}),
+        ('inline-mut-self', {'main.ores':'''define class ValueCell as let int value=40;
           pub add(mut self, int n):void{self.value=self.value+n;return;}
           pub read():int{return self.value;}end
-          pub fnc main():int{let mut Box b=new Box();b.add(2);return b.read();}'''}),
-        ('zero-value-split-mut-self', {'main.ores':'''define class Box as let int value=40;
+          pub fnc main():int{let mut ValueCell b=new ValueCell();b.add(2);return b.read();}'''}),
+        ('zero-value-split-mut-self', {'main.ores':'''define class ValueCell as let int value=40;
           pub read(mut self)():int{return self.value+2;}end
-          pub fnc main():int{let mut Box b=new Box();return b.read();}'''}),
-        ('distinct-names-same-arity', {'main.ores':'''define class Box as let int value=40;
+          pub fnc main():int{let mut ValueCell b=new ValueCell();return b.read();}'''}),
+        ('distinct-names-same-arity', {'main.ores':'''define class ValueCell as let int value=40;
           pub x(int n):int{return n;}
           pub y(mut self, int n):int{return self.value+n;}end
-          pub fnc main():int{let mut Box b=new Box();return b.x(1)+b.y(1);}'''}),
+          pub fnc main():int{let mut ValueCell b=new ValueCell();return b.x(1)+b.y(1);}'''}),
     ])
     java_unsupported={'imported-public-class','imported-nominal-identities','imported-data-only-class'}
     negatives=[
-        ('public-constructor-private-class', 'define class Box as let int value=42;pub constructor(){return;}end pub fnc main():int{return 0;}',{},'public constructor requires a public class'),
-        ('field-method-collision', 'define class Box as let int read=42;pub read():int{return 42;}end pub fnc main():int{return 0;}',{},'field/method name collision'),
-        ('split-arrow-not-an-operator', 'define class Box as let int value=42;pub read() - > int{return self.value;}end pub fnc main():int{return 0;}',{},"expected '->'"),
+        ('public-constructor-private-class', 'define class ValueCell as let int value=42;pub constructor(){return;}end pub fnc main():int{return 0;}',{},'public constructor requires a public class'),
+        ('field-method-collision', 'define class ValueCell as let int read=42;pub read():int{return 42;}end pub fnc main():int{return 0;}',{},'field/method name collision'),
+        ('split-arrow-not-an-operator', 'define class ValueCell as let int value=42;pub read() - > int{return self.value;}end pub fnc main():int{return 0;}',{},"expected '->'"),
         ('private-field', COUNTER+'pub fnc main():int{let Counter c=new Counter();return c.value;}',{},'private class field'),
-        ('private-method', '''define class Box as let int value=42;hidden():int{return self.value;}end
-          pub fnc main():int{let Box b=new Box();return b.hidden();}''',{},'private instance method'),
-        ('readonly-write', '''define class Box as let int value=42;
+        ('private-method', '''define class ValueCell as let int value=42;hidden():int{return self.value;}end
+          pub fnc main():int{let ValueCell b=new ValueCell();return b.hidden();}''',{},'private instance method'),
+        ('readonly-write', '''define class ValueCell as let int value=42;
           pub write():void{self.value=2;return;}end pub fnc main():int{return 0;}''',{},'shared class borrow'),
         ('immutable-owner-mut-method', COUNTER+'pub fnc main():int{let Counter c=new Counter();c.add(2);return c.read();}',{},'immut'),
         ('shared-receiver-escalation', COUNTER+'''fnc bad(borrow Counter c):int{c.add(2);return 0;}
           pub fnc main():int{return 0;}''',{},'mutably reborrow shared'),
-        ('duplicate-method-arity', '''define class Box as let int value=42;
+        ('duplicate-method-arity', '''define class ValueCell as let int value=42;
           pub read(int n):int{return n;} pub read(borrow int n):int{return n;}end
           pub fnc main():int{return 0;}''',{},'duplicate native method'),
-        ('cross-marker-duplicate-arity', '''define class Box as let int value=40;
+        ('cross-marker-duplicate-arity', '''define class ValueCell as let int value=40;
           pub mtd read():int{return self.value;}
           pub fnc read():int{return self.value;}end
           pub fnc main():int{return 0;}''',{},'duplicate native method name/arity'),
-        ('obsolete-method-marker', '''define class Box as let int value=40;
+        ('obsolete-method-marker', '''define class ValueCell as let int value=40;
           pub method add(int value):int{return self.value+value;}end
           pub fnc main():int{return 0;}''',{},'obsolete method introducer'),
-        ('double-method-introducer', '''define class Box as let int value=40;
+        ('double-method-introducer', '''define class ValueCell as let int value=40;
           pub mtd method read():int{return self.value;}end
           pub fnc main():int{return 0;}''',{},'native duplicate instance method introducer'),
-        ('double-fnc-introducer', '''define class Box as let int value=40;
+        ('double-fnc-introducer', '''define class ValueCell as let int value=40;
           pub fnc mtd read():int{return self.value;}end
           pub fnc main():int{return 0;}''',{},'native duplicate instance method introducer'),
-        ('double-legacy-introducer', '''define class Box as let int value=40;
+        ('double-legacy-introducer', '''define class ValueCell as let int value=40;
           pub method fnc read():int{return self.value;}end
           pub fnc main():int{return 0;}''',{},'native duplicate instance method introducer'),
 
@@ -160,28 +160,28 @@ def main():
           x(self):int{return 1;} x(mut self):int{return 2;}end
           pub fnc main():int{return 0;}''',{},"duplicate native method name/arity 'x/0'"),
         ('wrong-method-arity', COUNTER+'pub fnc main():int{let Counter c=new Counter();return c.read(1,2);}',{},'explicit call arity'),
-        ('method-field-take', '''define class Box as let int value=42;
+        ('method-field-take', '''define class ValueCell as let int value=42;
           pub take(mut self)():int{return rt take self.value;}end pub fnc main():int{return 0;}''',{},'borrow'),
-        ('method-final-write', '''define class Box as final int value=42;
+        ('method-final-write', '''define class ValueCell as final int value=42;
           pub write(mut self)():void{self.value=2;return;}end pub fnc main():int{return 0;}''',{},'final class field'),
-        ('method-receiver-alias', '''define class Box as let int value=42;
+        ('method-receiver-alias', '''define class ValueCell as let int value=42;
           pub read():int{return self.value;}
-          pub combine(mut self)(borrow Box other):int{return other.read();}end
-          pub fnc main():int{let mut Box b=new Box();return b.combine(rt borrow b);}''',{},'active native borrow'),
+          pub combine(mut self)(borrow ValueCell other):int{return other.read();}end
+          pub fnc main():int{let mut ValueCell b=new ValueCell();return b.combine(rt borrow b);}''',{},'active native borrow'),
         ('foreign-private-class', '''import module Lib from "./lib";
-          pub fnc main():int{let Lib.Box b=new Lib.Box();return b.read();}''',
-          {'lib.ores':'define module Lib as define class Box as let int value=42;pub read():int{return self.value;}end end'},'private imported class'),
+          pub fnc main():int{let Lib.ValueCell b=new Lib.ValueCell();return b.read();}''',
+          {'lib.ores':'define module Lib as define class ValueCell as let int value=42;pub read():int{return self.value;}end end'},'private imported class'),
         ('foreign-private-constructor', '''import module Lib from "./lib";
-          pub fnc main():int{let Lib.Box b=new Lib.Box(42);return b.read();}''',
-          {'lib.ores':'define module Lib as pub define class Box as let int value=start;constructor(int start){return;}pub read():int{return self.value;}end end'},'private imported constructor'),
+          pub fnc main():int{let Lib.ValueCell b=new Lib.ValueCell(42);return b.read();}''',
+          {'lib.ores':'define module Lib as pub define class ValueCell as let int value=start;constructor(int start){return;}pub read():int{return self.value;}end end'},'private imported constructor'),
         ('foreign-nominal-mismatch', '''import module A from "./a";import module B from "./b";
-          fnc read(borrow A.Box b):int{return b.read();}
-          pub fnc main():int{let B.Box b=new B.Box();return read(rt borrow b);}''',
-          {'a.ores':'define module A as pub define class Box as let int value=42;pub read():int{return self.value;}end end',
-           'b.ores':'define module B as pub define class Box as let int value=42;pub read():int{return self.value;}end end'},'borrowed argument type mismatch'),
-        ('byvalue-class-method-argument', '''define class Box as let int value=42;
-          pub read(Box other):int{return 1;}end pub fnc main():int{return 0;}''',{},'by-value class parameter'),
-        ('static-not-reinterpreted', '''define class Box as let int value=42;
+          fnc read(borrow A.ValueCell b):int{return b.read();}
+          pub fnc main():int{let B.ValueCell b=new B.ValueCell();return read(rt borrow b);}''',
+          {'a.ores':'define module A as pub define class ValueCell as let int value=42;pub read():int{return self.value;}end end',
+           'b.ores':'define module B as pub define class ValueCell as let int value=42;pub read():int{return self.value;}end end'},'borrowed argument type mismatch'),
+        ('byvalue-class-method-argument', '''define class ValueCell as let int value=42;
+          pub read(ValueCell other):int{return 1;}end pub fnc main():int{return 0;}''',{},'by-value class parameter'),
+        ('static-not-reinterpreted', '''define class ValueCell as let int value=42;
           pub static fnc read():int{return 1;}end pub fnc main():int{return 0;}''',{},'expected'),
         # Source-only ancestry is NOT native class lowering: these must reject
         # before producing LLVM IR, regardless of whether main uses the class.
@@ -189,14 +189,14 @@ def main():
           pub value():int{return 1;}end
           define class Child extends Base as
           pub value():int{return 2;}end
-          pub fnc main():int{return 0;}''',{},'NATIVE_CLASS_INHERITANCE_UNSUPPORTED'),
+          pub fnc main():int{return 0;}''',{},'NATIVE_PRIVATE_ABSTRACT_UNSUPPORTED: native class inheritance requires originating-slot authority and vtable lowering; no IR emitted'),
         ('class-interface-witness-unimplemented', '''define class Child implements Named as
           pub name():int{return 42;}end
           pub fnc main():int{return 0;}''',{},'NATIVE_CLASS_INHERITANCE_UNSUPPORTED'),
         ('class-multiple-inheritance-unimplemented', '''define class Left as end
           define class Right as end
           define class Diamond extends Left, Right as end
-          pub fnc main():int{return 0;}''',{},'NATIVE_CLASS_INHERITANCE_UNSUPPORTED'),
+          pub fnc main():int{return 0;}''',{},'NATIVE_PRIVATE_ABSTRACT_UNSUPPORTED: native class inheritance requires originating-slot authority and vtable lowering; no IR emitted'),
         ('escaped-bound-method', COUNTER+'pub fnc main():int{let Counter c=new Counter();return c.read;}',{},'unknown class field'),
     ]
     passed=compared=0
