@@ -40,6 +40,7 @@ static std::string read_fixture(const std::string& root, const std::string& file
         {"borrow-mut-compatible-native.atto", "7c551be97b88204296f0c00000018dcd4798bd3a"},
         {"rt-borrow-mut-native.atto", "e7b2cb178c266262a94df18dd88c46ae9d32632b"},
         {"take-after-use-reject.atto", "7757036e704fc334842cac8254863139d85d2935"},
+        {"take-after-use-spaced-reject.atto", "1891eff889230ed60ca4192fc90d2f9667b09c38"},
         {"borrow-escape-reject.atto", "0c5d993b9c95d586ac2cb4018ce0df24856a36ae"},
         {"share-class-reject.atto", "7dfd33777320170333551a6941ddff9828bfe349"},
         {"copy-compact-native.atto", "7cb835795345423f606caeed9b8fd4beb1c0a976"},
@@ -206,6 +207,7 @@ int main(int argc, char** argv) {
                              "borrow-mut-compatible-native.atto",
                              "rt-borrow-mut-native.atto",
                              "take-after-use-reject.atto",
+                             "take-after-use-spaced-reject.atto",
                              "borrow-escape-reject.atto",
                              "share-class-reject.atto",
                              "copy-compact-native.atto",
@@ -239,7 +241,9 @@ int main(int argc, char** argv) {
         if (expr.kind != Expression::Kind::NotEqual)
             throw std::runtime_error("atomic !eq inequality parsed as ownership");
     }
-    equivalent("rt take foo", "take! foo", "take!foo", Expression::Kind::Take);
+    equivalent("rt take foo", "take! foo", "take!\tfoo", Expression::Kind::Take);
+    reject_with_diagnostic("take!foo", "E_BANG_KEYWORD_WHITESPACE");
+    reject_with_diagnostic("take!(foo)", "E_BANG_KEYWORD_WHITESPACE");
     equivalent("rt borrow foo", "borrow! foo", "borrow!foo", Expression::Kind::Borrow);
     // mutfoo is an identifier; only a standalone mut keyword grants an exclusive loan.
     equivalent("rt borrow mutfoo", "borrow! mutfoo", "borrow!mutfoo",
@@ -312,7 +316,8 @@ int main(int argc, char** argv) {
         if (program.functions.size() != 3)
             throw std::runtime_error("mutable borrow guest admission missing");
     }
-    semantic_reject(read_fixture(root, "take-after-use-reject.atto"), "moved");
+    semantic_reject(read_fixture(root, "take-after-use-reject.atto"), "E_BANG_KEYWORD_WHITESPACE");
+    semantic_reject(read_fixture(root, "take-after-use-spaced-reject.atto"), "moved");
     semantic_reject(read_fixture(root, "borrow-escape-reject.atto"), "borrowed reference");
     semantic_reject(read_fixture(root, "share-class-reject.atto"), "non-Copy");
     semantic_reject(read_fixture(root, "copy-deep-string-reject.atto"), "E_COPY_GRAPH_UNPROVEN");
