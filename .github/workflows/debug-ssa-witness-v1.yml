@@ -1,0 +1,35 @@
+name: Native and Wasm debug SSA witness (host/IR only)
+on:
+  push:
+    paths:
+      - 'tests/debug_ssa*'
+      - 'tests/run_debug_ssa_witness_v1.sh'
+      - 'src/main/cpp/oreslang/runtime/Debug*V1.*'
+      - '.github/workflows/debug-ssa-witness-v1.yml'
+  pull_request:
+    paths:
+      - 'tests/debug_ssa*'
+      - 'tests/run_debug_ssa_witness_v1.sh'
+      - 'src/main/cpp/oreslang/runtime/Debug*V1.*'
+      - '.github/workflows/debug-ssa-witness-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Record exact head, tree and toolchain
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD HEAD^{tree}
+          clang --version
+          wasm-ld --version
+          node --version
+      - name: Execute native sanitizers, real Wasm and mutation controls
+        run: bash tests/run_debug_ssa_witness_v1.sh

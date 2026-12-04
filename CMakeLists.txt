@@ -84,6 +84,62 @@ if(BUILD_TESTING)
         PROPERTIES TIMEOUT 15)
 
     find_package(Threads REQUIRED)
+    # Host-only debug storage refinement; no executable guest dbg support.
+    if(UNIX AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+        add_executable(oreslang-native-debug-scalar-queue-v1-test
+            tests/debug_scalar_queue_v1_test.c
+            src/main/cpp/oreslang/runtime/DebugScalarQueueV1.c)
+        target_include_directories(oreslang-native-debug-scalar-queue-v1-test PRIVATE
+            src/main/cpp/oreslang/runtime)
+        set_target_properties(oreslang-native-debug-scalar-queue-v1-test PROPERTIES
+            C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+        target_compile_options(oreslang-native-debug-scalar-queue-v1-test PRIVATE
+            -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+        target_link_libraries(oreslang-native-debug-scalar-queue-v1-test PRIVATE Threads::Threads)
+        add_test(NAME native_debug_scalar_queue_v1_host_refinement
+            COMMAND oreslang-native-debug-scalar-queue-v1-test)
+        set_tests_properties(native_debug_scalar_queue_v1_host_refinement PROPERTIES TIMEOUT 90)
+        add_executable(oreslang-native-debug-image-port-v1-test
+            tests/debug_image_port_v1_test.c
+            src/main/cpp/oreslang/runtime/DebugImagePortV1.c
+            src/main/cpp/oreslang/runtime/DebugScalarQueueV1.c)
+        target_include_directories(oreslang-native-debug-image-port-v1-test PRIVATE
+            src/main/cpp/oreslang/runtime)
+        set_target_properties(oreslang-native-debug-image-port-v1-test PROPERTIES
+            C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+        target_compile_options(oreslang-native-debug-image-port-v1-test PRIVATE
+            -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+        target_link_libraries(oreslang-native-debug-image-port-v1-test PRIVATE Threads::Threads)
+        add_test(NAME native_debug_image_port_v1_host_lifetime
+            COMMAND oreslang-native-debug-image-port-v1-test)
+        set_tests_properties(native_debug_image_port_v1_host_lifetime PROPERTIES TIMEOUT 90)
+        add_executable(oreslang-native-debug-image-port-model-v1-test
+            tests/debug_image_port_model_v1_test.c
+            src/main/cpp/oreslang/runtime/DebugImagePortV1.c
+            src/main/cpp/oreslang/runtime/DebugScalarQueueV1.c)
+        target_include_directories(oreslang-native-debug-image-port-model-v1-test PRIVATE
+            src/main/cpp/oreslang/runtime)
+        set_target_properties(oreslang-native-debug-image-port-model-v1-test PROPERTIES
+            C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+        target_compile_options(oreslang-native-debug-image-port-model-v1-test PRIVATE
+            -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+        target_link_libraries(oreslang-native-debug-image-port-model-v1-test PRIVATE Threads::Threads)
+        add_test(NAME native_debug_image_port_v1_model_refinement
+            COMMAND oreslang-native-debug-image-port-model-v1-test)
+        set_tests_properties(native_debug_image_port_v1_model_refinement PROPERTIES TIMEOUT 90)
+        add_executable(oreslang-native-debug-detached-render-v1-test
+            tests/debug_detached_render_v1_test.c
+            src/main/cpp/oreslang/runtime/DebugDetachedRenderV1.c)
+        target_include_directories(oreslang-native-debug-detached-render-v1-test PRIVATE
+            src/main/cpp/oreslang/runtime)
+        set_target_properties(oreslang-native-debug-detached-render-v1-test PROPERTIES
+            C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+        target_compile_options(oreslang-native-debug-detached-render-v1-test PRIVATE
+            -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+        add_test(NAME native_debug_detached_render_v1_host_bounds
+            COMMAND oreslang-native-debug-detached-render-v1-test)
+        set_tests_properties(native_debug_detached_render_v1_host_bounds PROPERTIES TIMEOUT 90)
+    endif()
     add_executable(oreslang-native-string-region-test
         tests/native_string_region_test.c src/main/cpp/oreslang/runtime/NativeStringRegion.c)
     target_include_directories(oreslang-native-string-region-test PRIVATE src/main/cpp)
@@ -3815,6 +3871,15 @@ if(BUILD_TESTING AND ORE_CLANG)
             DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/audit_no_gc_ir.rs"
             VERBATIM)
         add_custom_target(oreslang-no-gc-ir-audit-build ALL DEPENDS "${ORE_NO_GC_IR_AUDIT}")
+        # A selective parity build must also build the mandatory AOT auditor.
+        # CTest inherits the actual build-tree path, not scripts/compile-aot.sh's
+        # default source-tree build directory.
+        if(TARGET oreslang-native-class-string-parity-build)
+            add_dependencies(oreslang-native-class-string-parity-build oreslang-no-gc-ir-audit-build)
+            set_tests_properties(native_class_string_parity_release native_class_string_parity_sanitizer
+                PROPERTIES ENVIRONMENT "ORES_NO_GC_IR_AUDIT=${ORE_NO_GC_IR_AUDIT}")
+        endif()
+
         add_custom_command(
             OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/oreslang-no-gc-ir-audit-tests"
             COMMAND "${ORE_NO_GC_RUSTC}" --edition=2021 -D warnings --test
@@ -4409,6 +4474,46 @@ if(BUILD_TESTING)
     endif()
 endif()
 
+# Compiler-owned typed macro .atto libraries: require real Clang-linked AOT
+# guests, exact producer+consumer hash receipts and zero-IR macro denials.
+if(BUILD_TESTING)
+    find_program(ORE_NATIVE_MACRO_CLANG_EXECUTABLE NAMES clang)
+    if(ORE_NATIVE_MACRO_CLANG_EXECUTABLE)
+        foreach(macro_case IN ITEMS
+                core/macros_const_demo core/macros_splice_demo
+                std/macros_retry_demo std/macros_timeout_demo
+                alloc/macros_capacity_demo alloc/macros_alignment_demo)
+            get_filename_component(macro_tier "${macro_case}" DIRECTORY)
+            string(REPLACE "/" "_" macro_id "${macro_case}")
+            add_test(NAME "native_macro_stdlib_${macro_id}_linked_guest_aot_42"
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DCOMPILER=$<TARGET_FILE:oreslang-llvmc>"
+                    "-DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/stdlib/${macro_case}.atto"
+                    "-DPRODUCER=${CMAKE_CURRENT_SOURCE_DIR}/stdlib/${macro_tier}/macros.atto"
+                    "-DCLANG=${ORE_NATIVE_MACRO_CLANG_EXECUTABLE}"
+                    "-DSTAGING=${CMAKE_CURRENT_BINARY_DIR}/macro-stdlib-${macro_id}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_macro_guest_aot.cmake")
+            set_tests_properties("native_macro_stdlib_${macro_id}_linked_guest_aot_42"
+                PROPERTIES TIMEOUT 90)
+        endforeach()
+    endif()
+
+    foreach(macro_case IN ITEMS
+            core/macros_wrong_kind_reject
+            std/macros_dynamic_reject
+            alloc/macros_overflow_reject)
+        string(REPLACE "/" "_" macro_id "${macro_case}")
+        add_test(NAME "native_macro_stdlib_${macro_id}_no_ir"
+            COMMAND "${CMAKE_COMMAND}"
+                "-DCOMPILER=$<TARGET_FILE:oreslang-llvmc>"
+                "-DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/stdlib/${macro_case}.atto"
+                "-DDIAGNOSTIC=NATIVE_MACRO_"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_macro_reject.cmake")
+        set_tests_properties("native_macro_stdlib_${macro_id}_no_ir"
+            PROPERTIES TIMEOUT 25)
+    endforeach()
+endif()
+
 # Dependency-free, executable import/source admission boundary. This test
 # compiles the production SourceInput.hpp with the host C++ compiler.
 if(BUILD_TESTING AND UNIX)
@@ -4957,4 +5062,64 @@ if(BUILD_TESTING AND UNIX)
         COMMAND oreslang-request-context-local-v1-test)
     set_tests_properties(native_request_context_local_host_only
         PROPERTIES TIMEOUT 30)
+endif()
+
+# Host-only source identity coordinate index; not a guest/compiler admission gate.
+if(BUILD_TESTING)
+    add_executable(atto-source-identity-coordinate-index-v1-test
+        tests/source_identity_coordinate_index_v1_test.cpp)
+    target_include_directories(atto-source-identity-coordinate-index-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-source-identity-coordinate-index-v1-test PRIVATE cxx_std_17)
+    target_compile_options(atto-source-identity-coordinate-index-v1-test PRIVATE
+        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror>")
+    add_test(NAME source_identity_coordinate_index_v1_host_only
+        COMMAND atto-source-identity-coordinate-index-v1-test)
+    set_tests_properties(source_identity_coordinate_index_v1_host_only PROPERTIES TIMEOUT 30)
+endif()
+
+# Compiler-host UUID codec using the existing LLVM Support SHA-256 dependency.
+if(BUILD_TESTING)
+    add_executable(atto-source-identity-codec-v1-test
+        tests/source_identity_codec_v1_test.cpp)
+    target_include_directories(atto-source-identity-codec-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp" ${LLVM_INCLUDE_DIRS})
+    target_compile_features(atto-source-identity-codec-v1-test PRIVATE cxx_std_17)
+    target_compile_definitions(atto-source-identity-codec-v1-test PRIVATE ATTO_TEST_LLVM_SHA256=1)
+    target_compile_options(atto-source-identity-codec-v1-test PRIVATE
+        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror>")
+    target_link_libraries(atto-source-identity-codec-v1-test PRIVATE ${ORE_LLVM_LIBS})
+    add_test(NAME source_identity_codec_v1_host_only
+        COMMAND atto-source-identity-codec-v1-test)
+    set_tests_properties(source_identity_codec_v1_host_only PROPERTIES TIMEOUT 30)
+endif()
+
+# Host-only bounded identity inventory differential model.
+if(BUILD_TESTING)
+    add_executable(atto-source-identity-registry-v1-test
+        tests/source_identity_registry_v1_test.cpp)
+    target_include_directories(atto-source-identity-registry-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-source-identity-registry-v1-test PRIVATE cxx_std_17)
+    target_compile_options(atto-source-identity-registry-v1-test PRIVATE
+        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror>")
+    add_test(NAME source_identity_registry_v1_host_only
+        COMMAND atto-source-identity-registry-v1-test)
+    set_tests_properties(source_identity_registry_v1_host_only PROPERTIES TIMEOUT 30)
+endif()
+
+# Real SHA-256 admission transcript shared across Java, LLVM and JS hosts.
+if(BUILD_TESTING)
+    add_executable(atto-source-identity-transcript-v1-test
+        tests/source_identity_transcript_v1_test.cpp)
+    target_include_directories(atto-source-identity-transcript-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp" ${LLVM_INCLUDE_DIRS})
+    target_compile_features(atto-source-identity-transcript-v1-test PRIVATE cxx_std_17)
+    target_compile_definitions(atto-source-identity-transcript-v1-test PRIVATE ATTO_TEST_LLVM_SHA256=1)
+    target_compile_options(atto-source-identity-transcript-v1-test PRIVATE
+        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror>")
+    target_link_libraries(atto-source-identity-transcript-v1-test PRIVATE ${ORE_LLVM_LIBS})
+    add_test(NAME source_identity_transcript_v1_host_only
+        COMMAND atto-source-identity-transcript-v1-test)
+    set_tests_properties(source_identity_transcript_v1_host_only PROPERTIES TIMEOUT 30)
 endif()
