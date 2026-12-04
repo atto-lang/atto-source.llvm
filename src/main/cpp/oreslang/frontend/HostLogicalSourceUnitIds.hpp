@@ -221,9 +221,11 @@ public:
             return logical;
         }
         for (const auto& [other, record] : by_id_) {
-            if (fs::equivalent(record.physical, physical, error) && !error)
-                throw std::runtime_error("native source file has duplicate logical unit IDs");
+            std::error_code error;
+            const bool equivalent = fs::equivalent(record.physical, physical, error);
             if (error) throw std::runtime_error("cannot compare native source file identities");
+            if (equivalent)
+                throw std::runtime_error("native source file has duplicate logical unit IDs");
         }
         by_id_.emplace(logical, Admitted{physical, opened});
         return logical;
