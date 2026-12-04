@@ -22,8 +22,11 @@ function audit(ir) {
     // Only canonical scalar fixture instructions are accepted. Anchor the
     // operand and extent; comments, extra operands, array counts and
     // noncanonical lifetime sizes cannot stand in for an actual slot use.
-    const suffix=", ptr "+id+", align 8";
-    const prefix=str.endsWith(suffix)?str.slice(0,-suffix.length):"";
+    // LLVM may conservatively annotate the i64 access as align 4 even
+    // though the slot itself is allocated at align 8. Keep the exact
+    // operand and the restricted fixture's two supported access alignments.
+    const suffix=[4,8].map(n=>", ptr "+id+", align "+n).find(x=>str.endsWith(x));
+    const prefix=suffix?str.slice(0,-suffix.length):"";
     if(str===id+" = alloca i64, align 8"){advance("alloc",null);continue;}
     if(/^store i64 (?:-?\d+|%[-\w.$]+|%"[^"\\]+")$/.test(prefix)){advance("store","start");continue;}
     if(/^(?:%[-\w.$]+|%"[^"\\]+") = load i64$/.test(prefix)){advance("load","store");continue;}
@@ -62,7 +65,14 @@ function controls() {
   ];
   for(const m of bad){try{audit(m);}catch{denied++;continue;}throw Error("shape mutation accepted");}
   audit(valid.replace("store i64 7","store i64 %arg").replace("%v1 = load",'%"quoted result" = load'));
-  if(denied!==16)throw Error("control inventory mismatch");
+  // Observed on actual LLVM 18 emitted IR on public carrier run 47367438847.
+  audit(valid.replace(/(store i64 .+|= load i64, ptr .+), align 8/g,"$1, align 4"));
+  audit(valid.replace("store i64 7, ptr "+slot+", align 8","store i64 %n.read, ptr "+slot+", align 4"));
+  for(const n of [0,2,3,16]){
+    try{audit(valid.replace("load i64, ptr "+slot+", align 8","load i64, ptr "+slot+", align "+n));}
+    catch{denied++;continue;}throw Error("unsupported access alignment accepted");
+  }
+  if(denied!==20)throw Error("control inventory mismatch");
   return denied;
 }
 const denied=controls();
