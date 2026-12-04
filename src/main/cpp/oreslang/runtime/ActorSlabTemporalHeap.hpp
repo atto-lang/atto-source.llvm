@@ -141,6 +141,55 @@ public:
             if (state->poisoned) state->stop(); else state->finish_if_quiescent();
         }
     };
+private:
+    // The lease is owned by this private cell, never by a callback or view.
+    // The gate serializes view operations against revocation, including copies
+    // retained by another host thread. No callback executes under this gate.
+    struct LexicalScope final {
+        std::mutex gate;
+        std::optional<Lease> lease;
+        explicit LexicalScope(Lease&& l) : lease(std::move(l)) {}
+        void close() noexcept {
+            std::lock_guard guard(gate);
+            lease.reset();
+        }
+    };
+public:
+    class LoanView final {
+        friend class ActorSlabTemporalHeap;
+        std::shared_ptr<LexicalScope> scope_;
+        explicit LoanView(std::shared_ptr<LexicalScope> s) : scope_(std::move(s)) {}
+    public:
+        LoanView(const LoanView&) = default;
+        LoanView& operator=(const LoanView&) = default;
+        LoanView(LoanView&&) noexcept = default;
+        LoanView& operator=(LoanView&&) noexcept = default;
+        bool read(std::size_t offset, std::span<std::byte> out) const {
+            if (!scope_) return false;
+            std::lock_guard guard(scope_->gate);
+            return scope_->lease && scope_->lease->read(offset,out);
+        }
+        bool write(std::size_t offset, std::span<const std::byte> in) const {
+            if (!scope_) return false;
+            std::lock_guard guard(scope_->gate);
+            return scope_->lease && scope_->lease->write(offset,in);
+        }
+    };
+    // Synchronous trusted host callback. false means admission denied, and
+    // the callback was never invoked. Callback exceptions propagate unchanged.
+    // Escaped views retain only a revoked cell after return/unwind.
+    template<class Body>
+    bool with_loan(const Handle& h, Mode mode, Body&& body) {
+        auto loan = acquire(h,mode);
+        if (!loan) return false;
+        auto scope = std::make_shared<LexicalScope>(std::move(*loan));
+        struct Guard {
+            std::shared_ptr<LexicalScope> scope;
+            ~Guard() { scope->close(); }
+        } guard{scope};
+        std::forward<Body>(body)(LoanView(scope));
+        return true;
+    }
     struct Stats {
         bool open, poisoned;
         std::size_t live, draining, quarantined, slab_live, sidecar_bytes;
