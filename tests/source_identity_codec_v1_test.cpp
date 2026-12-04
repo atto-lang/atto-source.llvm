@@ -1,4 +1,4 @@
-#include "oreslang/frontend/SourceIdentityCodecV1.h"
+#include "oreslang/frontend/SourceIdentityRegistryV1.h"
 #ifdef ATTO_TEST_LLVM_SHA256
 #include "oreslang/frontend/SourceIdentityLlvmSha256V1.h"
 #else
@@ -9,13 +9,25 @@
 #include <string>
 using namespace atto::source_identity;
 static void require(bool ok) { if (!ok) throw std::runtime_error("source identity check failed"); }
+#ifndef ATTO_TEST_LLVM_SHA256
+static Digest referenceDigest(const Bytes& data) {
+    Digest digest{}; unsigned n=0;
+    require(EVP_Digest(data.data(),data.size(),digest.data(),&n,EVP_sha256(),nullptr)==1 && n==digest.size());
+    return digest;
+}
+#endif
 static Uuid compute(Domain domain, const std::string& pkg, const std::vector<Field>& fields) {
 #ifdef ATTO_TEST_LLVM_SHA256
     return generate(domain,pkg,fields);
 #else
-    auto data=encode(domain,pkg,fields); Digest digest{}; unsigned n=0;
-    require(EVP_Digest(data.data(),data.size(),digest.data(),&n,EVP_sha256(),nullptr)==1 && n==digest.size());
-    return uuidFromDigest(digest);
+    return uuidFromDigest(referenceDigest(encode(domain,pkg,fields)));
+#endif
+}
+static auto makeRegistry(std::size_t entries, std::size_t bytes) {
+#ifdef ATTO_TEST_LLVM_SHA256
+    return LlvmRegistryV1(entries,bytes);
+#else
+    return RegistryV1(entries,bytes,referenceDigest);
 #endif
 }
 static std::string hex(const Uuid& uuid) {
@@ -33,6 +45,12 @@ static Field c(std::uint64_t n) { return Field(n); }
 static Field p(ExpansionPath path) { return Field(std::move(path)); }
 static void kat(Domain d, std::vector<Field> fields, std::string_view expected) {
     auto v=compute(d,P,fields); require(hex(v)==expected && (v[6]>>4)==8 && (v[8]>>6)==2);
+    const bool labeled=d==Domain::TraceLabel || d==Domain::TraceLabelExplicit || d==Domain::TraceLabelFile;
+    const std::optional<std::string> site=labeled ? std::optional<std::string>("fixture-site") : std::nullopt;
+    auto registry=makeRegistry(1,maxPreimageBytes);
+    require(registry.admit(d,P,site,fields)==v);
+    const auto bytes=registry.retainedPayloadBytes();
+    require(registry.admit(d,P,site,fields)==v && registry.size()==1 && registry.retainedPayloadBytes()==bytes);
 }
 template<class F> static void reject(F action) {
     try { action(); } catch(const std::invalid_argument&) { return; }
@@ -78,5 +96,20 @@ int main() {
         }
     require(observed.size()==4096);
     require(encode(D::Named,P,{s(std::string(maxPreimageBytes-18-4-5-4-P.size()-4,'x'))}).size()==maxPreimageBytes);
+    auto inventory=makeRegistry(1024,maxPreimageBytes);
+    std::size_t expectedBytes=0;
+    for (unsigned i=0;i<1024;++i) {
+        const auto label=std::to_string(i), site="site-"+label;
+        const std::vector<Field> fields{s(R),s(label)};
+        const auto expected=compute(D::TraceLabel,P,fields);
+        expectedBytes+=encode(D::TraceLabel,P,fields).size()+site.size();
+        require(inventory.admit(D::TraceLabel,P,site,fields)==expected);
+        require(inventory.admit(D::TraceLabel,P,site,fields)==expected);
+        reject([&]{(void)inventory.admit(D::TraceLabel,P,"different-site",fields);});
+        require(inventory.size()==i+1 && inventory.retainedPayloadBytes()==expectedBytes);
+    }
+    reject([&]{(void)inventory.admit(D::Named,P,std::nullopt,{s("over-cap")});});
+    require(inventory.size()==1024 && inventory.retainedPayloadBytes()==expectedBytes);
+    std::cout<<"14 registry KATs; 1024 SHA-256 admissions, replays and duplicate rejections; full-cap rejection passed\n";
     std::cout<<"14 UUID vectors; 39 path and 10 field controls; 4096 distinct canonical preimages and repeatable UUIDs; exact budget boundary passed\n";
 }
