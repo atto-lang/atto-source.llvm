@@ -1,5 +1,7 @@
 #include "oreslang/runtime/CriticalGate.hpp"
 #include <atomic>
+#include <array>
+#include <limits>
 #include <cstdint>
 #include <stdexcept>
 #include <thread>
@@ -10,7 +12,39 @@ static void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+static void scope_exhaustion() {
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    using oreslang::runtime::detail::reserve_critical_scope;
+    oreslang::MonotonicDomainV1 issuer(max - 3);
+    std::atomic<unsigned> first{0}, second{0}, denied{0}, unexpected{0};
+    std::atomic<bool> go{false};
+    std::array<std::thread, 8> workers;
+    for (auto& worker : workers) worker = std::thread([&] {
+        while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+        try {
+            const auto id = reserve_critical_scope(issuer);
+            if (id == max - 2) ++first;
+            else if (id == max - 1) ++second;
+            else ++unexpected;
+        } catch (const std::overflow_error&) { ++denied; }
+        catch (...) { ++unexpected; }
+    });
+    go.store(true, std::memory_order_release);
+    for (auto& worker : workers) worker.join();
+    check(first == 1 && second == 1 && denied == 6 && unexpected == 0,
+          "critical scope exhaustion admitted duplicates");
+    for (unsigned i = 0; i < 64; ++i) {
+        bool rejected = false;
+        try { (void)reserve_critical_scope(issuer); }
+        catch (const std::overflow_error&) { rejected = true; }
+        check(rejected, "exhausted scope issuer resumed");
+    }
+    oreslang::MonotonicDomainV1 fresh;
+    check(reserve_critical_scope(fresh) == 1 && reserve_critical_scope(fresh) == 2,
+          "ordinary scope sequence changed");
+}
 int main() {
+    scope_exhaustion();
     using Admission = CriticalGate::Admission;
     CriticalGate first, second;
     const auto a = first.request();
