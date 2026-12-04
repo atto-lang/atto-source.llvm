@@ -1,5 +1,5 @@
-//! AOT lowering for a closed, scalar Atto subset: checked typed frontend -> LLVM IR.
-//! Unsupported guest constructs are explicit errors, never silently stubbed.
+// AOT lowering for a closed, scalar Atto subset: checked typed frontend -> LLVM IR.
+// Unsupported guest constructs are explicit errors, never silently stubbed.
 use std::fmt::Write as _;
 use std::io::{Read as IoRead, Write as IoWrite};
 use std::process::{Command, Stdio};

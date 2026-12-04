@@ -1,3 +1,15 @@
+// Keep the original constant-folding cases; use callable parameters for
+// a separate real dynamic lowering witness, not a synthetic IR assertion.
+fnc dynamic_shl(int x, int n): int { return x <<< n; }
+fnc dynamic_lshr(int x, int n): int { return x >>> n; }
+fnc dynamic_ashr(int x, int n): int { return x ashr n; }
+fnc dynamic_shift_checks(): int {
+  if dynamic_shl(1, 63) neq (-9223372036854775807 - 1) then return 14; fi
+  if dynamic_lshr(-1, 1) neq 9223372036854775807 then return 15; fi
+  if dynamic_ashr(-64, 3) neq -8 then return 16; fi
+  return 0;
+}
+
 // Actual native .ores fixture: signed i64 shifts used by ODB1 little-endian packing.
 // Must compile to LLVM IR, be linked by Clang, and EXIT ZERO on all assertions.
 // This is scalar shift parity, NOT full ODB1 List/Result/stdio guest support.
@@ -31,6 +43,9 @@ fnc shift_edges(): int {
 
 pub fnc main(): int {
   let int first = byte_packing();
+  let int second = shift_edges();
+  let int third = dynamic_shift_checks();
   if (first != 0) { return first; } fi
-  return shift_edges();
+  if (second != 0) { return second; } fi
+  return third;
 }
