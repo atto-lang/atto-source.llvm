@@ -37,16 +37,16 @@ jobs:
           llvm-config --version
           clang --version | head -1
           node --version
-      - name: Build exact-head atto-llvmc
+      - name: Build exact-head oreslang-llvmc
         run: |
           set -euo pipefail
           cmake -G Ninja -S . -B "$RUNNER_TEMP/atto-scalar-build"             -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF             -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build "$RUNNER_TEMP/atto-scalar-build"             --target atto-llvmc --parallel 2
-          test -x "$RUNNER_TEMP/atto-scalar-build/atto-llvmc"
-          sha256sum "$RUNNER_TEMP/atto-scalar-build/atto-llvmc"
+          cmake --build "$RUNNER_TEMP/atto-scalar-build"             --target oreslang-llvmc --parallel 2
+          test -x "$RUNNER_TEMP/atto-scalar-build/oreslang-llvmc"
+          sha256sum "$RUNNER_TEMP/atto-scalar-build/oreslang-llvmc"
       - name: Compile and execute all 19 canonical scalar guests
         env:
-          ORESLANG_LLVMC: ${{ runner.temp }}/atto-scalar-build/atto-llvmc
+          ORESLANG_LLVMC: ${{ runner.temp }}/atto-scalar-build/oreslang-llvmc
           CLANG: clang
           ATTO_EXECUTED_STEPS: '5'
           ATTO_RECEIPT_PATH: ${{ runner.temp }}/atto-scalar-v1-receipt.json

@@ -77,31 +77,31 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
-          export ORESLANG_LLVMC="$PWD/build/atto-llvmc"
+          export ORESLANG_LLVMC="$PWD/build/oreslang-llvmc"
           export ORESLANG_LLVM_COMPILER_SHA256="$(sha256sum "$ORESLANG_LLVMC" | cut -d ' ' -f 1)"
           bash -n scripts/verify-portable-scalar.sh
           bash scripts/verify-portable-scalar.sh
       - name: Check REAL carrier admission and handler traces
         run: python3 contracts/v1/semantics/traces/native_probe.py --binary ./build/oreslang-actor-trace-test --repeat 12 --timeout 15
       - name: Check normative LLVM admissions
-        run: python3 contracts/v1/run.py --backend llvm --command './build/atto-llvmc {source}' --report build/conformance-llvm.json
+        run: python3 contracts/v1/run.py --backend llvm --command './build/oreslang-llvmc {source}' --report build/conformance-llvm.json
       - name: Real LLVM compiler AI smoke (source acceptance, rejection, executed native result)
         run: |
           python3 scripts/ai-conformance-smoke.py \
             --backend llvm \
-            --compiler "$(realpath build/atto-llvmc)" \
+            --compiler "$(realpath build/oreslang-llvmc)" \
             --clang "$(command -v clang)" \
             --source-sha "$ORESLANG_SOURCE_SHA" \
             --report build/ai-conformance-llvm.json
       - name: Check compiled native results and diagnostic semantics
-        run: python3 contracts/v1/semantics/run.py --backend llvm --command './build/atto-llvmc {source}' --clang clang --revision "$ORESLANG_SOURCE_SHA" --report build/semantics-llvm.json
+        run: python3 contracts/v1/semantics/run.py --backend llvm --command './build/oreslang-llvmc {source}' --clang clang --revision "$ORESLANG_SOURCE_SHA" --report build/semantics-llvm.json
       - name: Verify seeded native metamorphic arithmetic
         run: |
-          python3 contracts/v1/semantics/metamorphic.py --command './build/atto-llvmc {source}' --clang clang --count 32 --seed 20261008 --report build/metamorphic-llvm.json
+          python3 contracts/v1/semantics/metamorphic.py --command './build/oreslang-llvmc {source}' --clang clang --count 32 --seed 20261008 --report build/metamorphic-llvm.json
       - name: Expanded multi-seed native metamorphic execution
         run: |
-          python3 contracts/v1/semantics/metamorphic.py --command './build/atto-llvmc {source}' --clang clang --count 64 --seed 20261009 --report build/metamorphic-llvm-seed-20261009.json
-          python3 contracts/v1/semantics/metamorphic.py --command './build/atto-llvmc {source}' --clang clang --count 64 --seed 314159 --report build/metamorphic-llvm-seed-314159.json
+          python3 contracts/v1/semantics/metamorphic.py --command './build/oreslang-llvmc {source}' --clang clang --count 64 --seed 20261009 --report build/metamorphic-llvm-seed-20261009.json
+          python3 contracts/v1/semantics/metamorphic.py --command './build/oreslang-llvmc {source}' --clang clang --count 64 --seed 314159 --report build/metamorphic-llvm-seed-314159.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # pinned v4
         if: always()
         with:

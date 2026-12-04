@@ -3,7 +3,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$root"
-compiler="${1:-build/atto-llvmc}"
+compiler="${1:-build/oreslang-llvmc}"
 clang="${2:-clang}"
 [[ -x "$compiler" ]] || exit 2
 [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]] || exit 2

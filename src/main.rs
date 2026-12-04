@@ -1222,6 +1222,18 @@ fn validate_native_artifact(path: &std::path::Path) -> Result<(), String> {
 
 fn cli() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Diagnostic-only compiler facts. Never reflect requested lock values as
+    // measured capabilities; a separate trusted receipt must bind the binary.
+    if args.iter().any(|a| a == "--venv-compiler-facts-v1") {
+        if args.len() != 1 { return Err("E_ARGS: --venv-compiler-facts-v1 must be used alone".into()); }
+        use std::io::Write as _;
+        let mut out = std::io::stdout().lock();
+        let result = writeln!(out, "atto-compiler-facts-v1\nbackend=llvm\nversion={}\ncompiler_host_arch={}\ncompiler_host_os={}\noutput_family=llvm-native-aot-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized",
+            env!("CARGO_PKG_VERSION"), std::env::consts::ARCH, std::env::consts::OS).and_then(|_| out.flush());
+        return result.map_err(|e| e.to_string());
+    }
+
     // Isolated library ABI: explicit IR only, never an executable main.
     if let [src, flag, out, mode] = args.as_slice() {
         if flag == "-o" && mode == "--owned-unwind-v1" {

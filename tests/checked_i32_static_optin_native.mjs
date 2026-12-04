@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-const compiler=resolve(process.argv[2]??'build/atto-llvmc');
+const compiler=resolve(process.argv[2]??'build/oreslang-llvmc');
 const clang=process.argv[3]??'clang';
 const raw=readFileSync(new URL('./fixtures/checked-i32-guarded-guest-v1.json',import.meta.url));
 const hash=createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex');

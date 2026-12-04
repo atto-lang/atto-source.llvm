@@ -551,7 +551,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && (std::string_view(argv[1]) == "--experimental-checked-i32-v1" ||
                      std::string_view(argv[1]) == "--experimental-static-checked-i32-v1")) {
         if (argc != 3 || argv[2][0] == '-') {
-            std::cerr << "usage: atto-llvmc --experimental-checked-i32-v1 SOURCE\n";
+            std::cerr << "usage: oreslang-llvmc --experimental-checked-i32-v1 SOURCE\n";
             return 2;
         }
         try {
@@ -573,7 +573,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "--verify-bounds-v1") {
         if (argc != 5 || argv[3][0] == '-' ||
                 (std::string_view(argv[2]) != "report" && std::string_view(argv[2]) != "require")) {
-            std::cerr << "usage: atto-llvmc --verify-bounds-v1 report|require SOURCE CALLABLE\n";
+            std::cerr << "usage: oreslang-llvmc --verify-bounds-v1 report|require SOURCE CALLABLE\n";
             return 2;
         }
         try {
@@ -593,7 +593,7 @@ int main(int argc, char** argv) {
             std::cout.flush();
             return 0;
         } catch (const std::exception& error) {
-            std::cerr << "atto-llvmc: " << error.what() << '\n';
+            std::cerr << "oreslang-llvmc: " << error.what() << '\n';
             return 1;
         }
     }
@@ -602,7 +602,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && (std::string_view(argv[1]) == "--index-facts-v1" || std::string_view(argv[1]) == "--index-cfg-v1")) {
         if (argc != 4 || argv[2][0] == '-' ||
                 !oreslang::index_facts_v1::logical_unit(argv[3])) {
-            std::cerr << "usage: atto-llvmc --index-facts-v1 SOURCE LOGICAL.atto\n";
+            std::cerr << "usage: oreslang-llvmc --index-facts-v1 SOURCE LOGICAL.atto\n";
             return 2;
         }
         try {
@@ -1268,7 +1268,7 @@ int main(int argc, char** argv) {
             build_profile == BuildProfile::StrictAot ? "strict-aot" : "hard-rt";
         std::cerr << requested
                   << " profile requires semantic reachability/tree shaking and final-artifact evidence; "
-                  << "atto-llvmc currently emits IR only, so the profile is rejected rather than weakened\n";
+                  << "oreslang-llvmc currently emits IR only, so the profile is rejected rather than weakened\n";
         return 2;
     }
     if (freestanding && !cortex_m_target) {
@@ -1426,7 +1426,7 @@ int main(int argc, char** argv) {
     if (admittedLevel != oreslang::CoreLog::Level::Off)
         coreLog.reset(new (std::nothrow) oreslang::CoreLog(admittedLevel));
     if (path == nullptr) {
-        std::cerr << "usage: atto-llvmc [--guest-abi=tenant-vm] [--experimental-pointer-int-aot] [--experimental-static-ffi-i64-aot] [--ffi-grant=atto.math.i64.v1] [--release|--strict-aot|--hard-rt] [--freestanding] [--deployment-profile=ebpf-xdp|ebpf-tc|carrier-linux|fpga-hls|asic-rtl (not yet certified)] [--allocator-provider=bounded-arena] [--library-profile=core|std] [--constraint-descriptors] [--aot-profile=sealed-scalar-v1|sealed-class-fields-v1|actor-region-v1] [--tree-shake] [--tree-shake-root=name ...] [--profile=native-hard-rt] [--check|--analyze] [--rt-check] [--rt-entry=name/arity] [--rt-report=path] [--target=host|wasm32|wasm32-unknown-unknown|thumbv7m-none-eabi|x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|i686-unknown-linux-gnu|armv7-unknown-linux-gnueabihf] [--experimental-owned-int] [--experimental-rt-scalar-loop] [--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] <source.atto|source.ores>\n"
+        std::cerr << "usage: oreslang-llvmc [--guest-abi=tenant-vm] [--experimental-pointer-int-aot] [--experimental-static-ffi-i64-aot] [--ffi-grant=atto.math.i64.v1] [--release|--strict-aot|--hard-rt] [--freestanding] [--deployment-profile=ebpf-xdp|ebpf-tc|carrier-linux|fpga-hls|asic-rtl (not yet certified)] [--allocator-provider=bounded-arena] [--library-profile=core|std] [--constraint-descriptors] [--aot-profile=sealed-scalar-v1|sealed-class-fields-v1|actor-region-v1] [--tree-shake] [--tree-shake-root=name ...] [--profile=native-hard-rt] [--check|--analyze] [--rt-check] [--rt-entry=name/arity] [--rt-report=path] [--target=host|wasm32|wasm32-unknown-unknown|thumbv7m-none-eabi|x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|i686-unknown-linux-gnu|armv7-unknown-linux-gnueabihf] [--experimental-owned-int] [--experimental-rt-scalar-loop] [--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] <source.atto|source.ores>\n"
                   << "Supported: int functions/parameters, return arithmetic, and same-module calls.\n";
         return 2;
     }
@@ -2029,7 +2029,7 @@ int main(int argc, char** argv) {
         if (coreLog)
             coreLog->record(oreslang::CoreLog::Level::Error,
                             oreslang::CoreLog::EventId::CompileFailed, 1);
-        std::cerr << "atto-llvmc: ";
+        std::cerr << "oreslang-llvmc: ";
         std::string diagnostic = error.what();
         // Both source paths and the new manifest path may contain private CI
         // workspace metadata. Redact the full manifest path first, including

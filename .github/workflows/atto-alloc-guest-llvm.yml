@@ -57,15 +57,15 @@ jobs:
           set -euo pipefail
           cmake -G Ninja -S . -B "$RUNNER_TEMP/atto-alloc-build" \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build "$RUNNER_TEMP/atto-alloc-build" --target atto-llvmc oreslang-no-gc-ir-audit-build --parallel 2
+          cmake --build "$RUNNER_TEMP/atto-alloc-build" --target oreslang-llvmc oreslang-no-gc-ir-audit-build --parallel 2
           test -x "$RUNNER_TEMP/atto-alloc-build/oreslang-no-gc-ir-audit"
-          sha256sum "$RUNNER_TEMP/atto-alloc-build/atto-llvmc" "$RUNNER_TEMP/atto-alloc-build/oreslang-no-gc-ir-audit"
+          sha256sum "$RUNNER_TEMP/atto-alloc-build/oreslang-llvmc" "$RUNNER_TEMP/atto-alloc-build/oreslang-no-gc-ir-audit"
       - name: Compile and execute actual Atto alloc guest, reject import spoofing
         shell: bash
         run: |
           set -euo pipefail
           python3 tests/alloc_library_imports.py \
-            --compiler "$RUNNER_TEMP/atto-alloc-build/atto-llvmc" --clang "$(command -v clang)"
+            --compiler "$RUNNER_TEMP/atto-alloc-build/oreslang-llvmc" --clang "$(command -v clang)"
           echo 'LLVM_ALLOC_GUEST_IR_NATIVE_EXIT_42_EXECUTED'
       - name: Verify checked ownership cleanup through real LLVM guest
         shell: bash

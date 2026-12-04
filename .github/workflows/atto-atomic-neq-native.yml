@@ -39,15 +39,15 @@ jobs:
         run: |
           set -euo pipefail
           cmake -G Ninja -S . -B "$RUNNER_TEMP/atto-neq-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build "$RUNNER_TEMP/atto-neq-build" --target atto-llvmc --parallel 2
-          test -x "$RUNNER_TEMP/atto-neq-build/atto-llvmc"
-          sha256sum "$RUNNER_TEMP/atto-neq-build/atto-llvmc"
+          cmake --build "$RUNNER_TEMP/atto-neq-build" --target oreslang-llvmc --parallel 2
+          test -x "$RUNNER_TEMP/atto-neq-build/oreslang-llvmc"
+          sha256sum "$RUNNER_TEMP/atto-neq-build/oreslang-llvmc"
       - name: Execute AttoLang operator guests natively O0 and O2
         shell: bash
         run: |
           set -euo pipefail
           bash -n tests/atto_atomic_neq_native.sh
-          bash tests/atto_atomic_neq_native.sh "$RUNNER_TEMP/atto-neq-build/atto-llvmc" clang
+          bash tests/atto_atomic_neq_native.sh "$RUNNER_TEMP/atto-neq-build/oreslang-llvmc" clang
           echo 'ATTO_EQ_NEQ_LLVM_REAL_GUEST_PROOF_EXECUTED'
       - name: Evidence boundary
         run: |
