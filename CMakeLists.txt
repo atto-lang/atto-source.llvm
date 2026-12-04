@@ -4247,10 +4247,10 @@ if(BUILD_TESTING)
     # Result<void,ArrayError>. Both consumed and discarded forms fail closed.
     oreslang_contract_test(native_array_try_add_scalar_status_unavailable
         unsafe-native-array-try-add-result-reject.ores
-        --diagnostic "native Array<int> effect supports only add(value) or set(index,value); scalar expression supports only get(index)")
+        --diagnostic "native Array<int> effect supports only add(value) or set(index,value)\; scalar expression supports only get(index)")
     oreslang_contract_test(native_array_try_add_discard_unavailable
         unsafe-native-array-try-add-discard-reject.ores
-        --diagnostic "native Array<int> effect supports only add(value) or set(index,value)")
+        --diagnostic "native array effect supports only add(value) or set(index,value)")
 
     # Native OS ABI is i32 even though Oreslang int is represented as i64.
     oreslang_contract_test(native_exit_reject_main_arguments exit-invalid-main-args.ores
