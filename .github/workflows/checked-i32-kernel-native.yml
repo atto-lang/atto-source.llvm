@@ -1,0 +1,56 @@
+name: Checked i32 native lowering kernel
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/backend/CheckedI32Lowering.hpp'
+      - 'src/main/cpp/oreslang/backend/LlvmCompat.hpp'
+      - 'tests/checked_i32_lowering_kernel.cpp'
+      - 'tests/checked_i32_lowering_observer.c'
+      - '.github/workflows/checked-i32-kernel-native.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/cpp/oreslang/backend/CheckedI32Lowering.hpp'
+      - 'src/main/cpp/oreslang/backend/LlvmCompat.hpp'
+      - 'tests/checked_i32_lowering_kernel.cpp'
+      - 'tests/checked_i32_lowering_observer.c'
+      - '.github/workflows/checked-i32-kernel-native.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install LLVM 19
+        run: sudo apt-get update -qq && sudo apt-get install -y llvm-19-dev clang-19
+      - name: Verify and execute real emitted machine code
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          ulimit -c 0
+          work="$(mktemp -d "$RUNNER_TEMP/i32-kernel.XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          clang++-19 $(llvm-config-19 --cxxflags) -std=c++17 -fexceptions -I src/main/cpp -Wall -Wextra -Werror -Wno-unused-parameter tests/checked_i32_lowering_kernel.cpp -o "$work/kernel" $(llvm-config-19 --ldflags --system-libs --libs core)
+          "$work/kernel" > "$work/kernel.ll" 2> "$work/kernel.err"
+          cat "$work/kernel.err"
+          grep -Fx 'LLVM_I32_KERNEL_IR_PASS negative_controls=4' "$work/kernel.err"
+          for intrinsic in sadd ssub smul; do
+            grep -F "call { i32, i1 } @llvm.$intrinsic.with.overflow.i32" "$work/kernel.ll"
+          done
+          for opt in 0 2; do
+            clang-19 -O"$opt" -x ir -c "$work/kernel.ll" -o "$work/kernel.o"
+            clang-19 -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror tests/checked_i32_lowering_observer.c "$work/kernel.o" -o "$work/observe"
+            timeout 60s "$work/observe" | tee "$work/result"
+            grep -Fx 'LLVM_I32_KERNEL_NATIVE_PASS values=262 traps=112 total=374' "$work/result"
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
