@@ -26,18 +26,27 @@ static void denied(AttoDbgDetached d) {
     assert(!atto_dbg_render_detached(&d,out,sizeof out,&n));
     assert(n==99 && !memcmp(out,saved,sizeof out));
 }
+static bool emit_corpus;
 static void integer(uint64_t bits) {
     AttoDbgDetached d=sample(); d.record.bits=bits;
     char expected[128];
     if (bits >> 63) snprintf(expected,sizeof expected,"[pkg/main.atto:2:3] x + 1 = -%" PRIu64 "\n",UINT64_C(0)-bits);
     else snprintf(expected,sizeof expected,"[pkg/main.atto:2:3] x + 1 = %" PRIu64 "\n",bits);
     exact(&d,expected);
+    if (emit_corpus) {
+        char out[ATTO_DBG_RENDER_LIMIT]; size_t n=0;
+        assert(atto_dbg_render_detached(&d,out,sizeof out,&n));
+        assert(fwrite(out,1,n,stdout)==n);
+    }
 }
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 2 || (argc == 2 && strcmp(argv[1],"--emit-corpus") != 0)) return 2;
+    emit_corpus = argc == 2;
     const uint64_t edges[]={0,1,9,10,99,100,INT64_MAX,(uint64_t)INT64_MAX+1,UINT64_MAX,UINT64_MAX-1,UINT32_MAX,(uint64_t)UINT32_MAX+1};
     for(size_t i=0;i<sizeof edges/sizeof *edges;++i) integer(edges[i]);
     uint64_t x=UINT64_C(0x71e29009f3bcd541);
     for(unsigned i=0;i<100000;++i) { x^=x<<13; x^=x>>7; x^=x<<17; integer(x); }
+    if (emit_corpus) return fflush(stdout) == 0 ? 0 : 1;
     AttoDbgDetached d=sample(); d.record.kind=d.site.kind=ATTO_DBG_BOOL;
     exact(&d,"[pkg/main.atto:2:3] x + 1 = false\n"); d.record.bits=1;
     exact(&d,"[pkg/main.atto:2:3] x + 1 = true\n"); d.record.bits=2; denied(d);
