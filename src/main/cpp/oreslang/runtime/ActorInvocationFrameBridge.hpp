@@ -30,6 +30,8 @@ public:
     using Frames=ActorInvocationFrames<Capacity,Depth,StackBytes,ActorBytes>;
     using FrameStatus=typename Frames::Status;
     using FrameRef=typename Frames::FrameRef;
+    using ObligationKind=typename Frames::ObligationKind;
+    using Obligation=typename Frames::Obligation;
     struct FrameResult {
         Status admission=Status::Unauthorized;
         FrameStatus frame=FrameStatus::Stale;
@@ -148,6 +150,15 @@ public:
         return {Status::Ok,f};
     }
 
+    FrameResult retain(Token t,FrameRef ref,ObligationKind kind,Obligation& out) noexcept {
+        if (!has_actor_lease()) return {};
+        return {Status::Ok,frames_.retain(t,ref,kind,out)};
+    }
+    FrameResult release(Token t,Obligation obligation) noexcept {
+        if (!has_actor_lease()) return {};
+        return {Status::Ok,frames_.release(t,obligation)};
+    }
+
     Status cancel(Token t) noexcept {
         if (!has_actor_lease()) return Status::Unauthorized;
         const Status l=ledger_.cancel(t);
@@ -174,6 +185,9 @@ public:
         }
         if ((faulted_ || frames_.poisoned()) && !cancelled) return Status::Invalid;
         const FrameStatus f=frames_.retire_after_guest_exit(t,cancelled);
+        // Busy is a retryable retirement fence, not a poisoned actor.
+        // Keep ledger and frame ownership intact for trusted settlement.
+        if (f==FrameStatus::Busy) return Status::Busy;
         if (f!=FrameStatus::Ok) {
             faulted_=true;
             return Status::Invalid;
