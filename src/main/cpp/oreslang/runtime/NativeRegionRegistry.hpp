@@ -1,5 +1,6 @@
 #pragma once
 #include "oreslang/runtime/TrustedPointerWindow.hpp"
+#include "oreslang/runtime/MonotonicDomainV1.hpp"
 #include <atomic>
 #include <cstdint>
 #include <limits>
@@ -45,7 +46,13 @@ private:
         std::uintptr_t begin = 0;
         std::uintptr_t end = 0;
     };
-    inline static std::atomic<std::uint64_t> next_registry_id_{1};
+    inline static oreslang::MonotonicDomainV1 registry_ids_{};
+    static std::uint64_t reserve_registry_id(oreslang::MonotonicDomainV1& ids) {
+        const auto id = ids.try_issue();
+        if (id == 0)
+            throw std::overflow_error("native region registry identity exhausted");
+        return id;
+    }
     const std::uint64_t registry_id_;
     std::mutex mu_;
     std::unordered_map<std::uint64_t, Entry> entries_;
@@ -59,10 +66,7 @@ private:
         return {a.runtime, a.actor, a.epoch};
     }
 public:
-    NativeRegionRegistry() : registry_id_(next_registry_id_.fetch_add(1, std::memory_order_relaxed)) {
-        if (registry_id_ == 0 || registry_id_ == std::numeric_limits<std::uint64_t>::max())
-            throw std::overflow_error("native region registry identity exhausted");
-    }
+    NativeRegionRegistry() : registry_id_(reserve_registry_id(registry_ids_)) {}
     NativeRegionRegistry(const NativeRegionRegistry&) = delete;
     NativeRegionRegistry& operator=(const NativeRegionRegistry&) = delete;
 
