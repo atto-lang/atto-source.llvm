@@ -5056,3 +5056,19 @@ if(BUILD_TESTING)
         COMMAND atto-source-identity-coordinate-index-v1-test)
     set_tests_properties(source_identity_coordinate_index_v1_host_only PROPERTIES TIMEOUT 30)
 endif()
+
+# Compiler-host UUID codec using the existing LLVM Support SHA-256 dependency.
+if(BUILD_TESTING)
+    add_executable(atto-source-identity-codec-v1-test
+        tests/source_identity_codec_v1_test.cpp)
+    target_include_directories(atto-source-identity-codec-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp" ${LLVM_INCLUDE_DIRS})
+    target_compile_features(atto-source-identity-codec-v1-test PRIVATE cxx_std_17)
+    target_compile_definitions(atto-source-identity-codec-v1-test PRIVATE ATTO_TEST_LLVM_SHA256=1)
+    target_compile_options(atto-source-identity-codec-v1-test PRIVATE
+        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror>")
+    target_link_libraries(atto-source-identity-codec-v1-test PRIVATE ${ORE_LLVM_LIBS})
+    add_test(NAME source_identity_codec_v1_host_only
+        COMMAND atto-source-identity-codec-v1-test)
+    set_tests_properties(source_identity_codec_v1_host_only PROPERTIES TIMEOUT 30)
+endif()
