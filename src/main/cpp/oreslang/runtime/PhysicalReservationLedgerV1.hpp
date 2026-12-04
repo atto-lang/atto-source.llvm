@@ -53,6 +53,9 @@ public:
     }
     // Requires a trusted owner to have released the backing (or not allocated it).
     // A rejected acknowledgement preserves both receipt and ledger state.
+    // Concurrent acknowledgements may share a stable receipt; moving or destroying
+    // it requires external synchronization. A successful acknowledgement retires
+    // its generation, leaving receipt identity unchanged until an explicit move.
     [[nodiscard]] bool acknowledge_reclaim(Receipt& r){
         std::lock_guard lock(gate_);
         if(r.owner_!=this||r.slot_>=N)return false;
@@ -61,7 +64,6 @@ public:
         used_-=e.charge;
         e.charge=0;
         ++e.generation;
-        r.owner_=nullptr;
         return true;
     }
 };
