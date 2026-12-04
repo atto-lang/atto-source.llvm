@@ -193,7 +193,150 @@ fn build(c:Closed)->String {
     out.push_str("define i32 @main() {\nentry:\n  %selected = call i64 @seq_selector()\n  %status = call i32 @atto_sequence_run(i64 %selected)\n  ret i32 %status\n}\n");
     out
 }
+enum GrowOp { Add(i64), Read(Index), Write(Index,i64), Size }
+fn parse_growing(p:&mut Cursor<'_>)->R<(i64,Vec<GrowOp>)>{
+    p.need("fnc")?;
+    let selector=p.name()?;
+    if atto_compiler::check::reserved_top_level_function_name(&selector){return Err(denial(p.pos()));}
+    p.expect(Tok::LParen)?;p.expect(Tok::RParen)?;p.result("int")?;
+    p.expect(Tok::LBrace)?;p.need("return")?;let selected=p.integer()?;
+    p.expect(Tok::Semi)?;p.expect(Tok::RBrace)?;
+    p.need("pub")?;p.need("fnc")?;p.need("main")?;
+    p.expect(Tok::LParen)?;p.expect(Tok::RParen)?;p.result("void")?;p.expect(Tok::LBrace)?;
+    p.need("let")?;p.need("mut")?;p.need("Array")?;p.expect(Tok::Lt)?;p.need("int")?;p.expect(Tok::Gt)?;
+    let root=p.name()?;if root==selector{return Err(denial(p.pos()));}
+    p.expect(Tok::Assign)?;p.need("new")?;p.need("Array")?;p.expect(Tok::Lt)?;p.need("int")?;p.expect(Tok::Gt)?;
+    p.expect(Tok::LParen)?;p.expect(Tok::RParen)?;p.expect(Tok::Semi)?;
+    p.need("val")?;p.need("int")?;let index=p.name()?;
+    if index==root||index==selector{return Err(denial(p.pos()));}
+    p.expect(Tok::Assign)?;p.need(&selector)?;p.expect(Tok::LParen)?;p.expect(Tok::RParen)?;p.expect(Tok::Semi)?;
+    let mut ops=Vec::new();
+    while !p.word("return"){
+        if ops.len()==MAX_OPS{return Err(denial(p.pos()));}
+        let print=p.word("stdio");
+        if print{p.expect(Tok::Dot)?;p.need("println")?;p.expect(Tok::LParen)?;}
+        p.need(&root)?;p.expect(Tok::Dot)?;
+        let op=if print&&p.word("size"){GrowOp::Size}
+        else if !print&&p.word("add"){p.expect(Tok::LParen)?;let v=p.integer()?;p.expect(Tok::RParen)?;GrowOp::Add(v)}
+        else{
+            p.need(if print{"get"}else{"set"})?;p.expect(Tok::LParen)?;
+            let i=if p.word(&index){Index::Local}else{Index::Literal(p.integer()?)};
+            let op=if print{GrowOp::Read(i)}else{p.expect(Tok::Comma)?;GrowOp::Write(i,p.integer()?)};
+            p.expect(Tok::RParen)?;op
+        };
+        if print{p.expect(Tok::RParen)?;}p.expect(Tok::Semi)?;ops.push(op);
+    }
+    p.expect(Tok::Semi)?;p.expect(Tok::RBrace)?;p.expect(Tok::Eof)?;
+    if ops.is_empty(){return Err(denial(p.pos()));}Ok((selected,ops))
+}
+
+
+
+fn build_growing(selected:i64,ops:Vec<GrowOp>)->String{
+    // No source names enter the emitted IR. Fixed backing, runtime metadata;
+    // no malloc or external allocator. This synchronous profile owns each frame.
+    let mut out=String::from(r#"@.fmt = private unnamed_addr constant [6 x i8] c"%lld\0A\00"
+declare i32 @printf(ptr, ...)
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+define internal i1 @array_add(ptr %cells, ptr %len, ptr %cap, ptr %base, ptr %used, i32 %budget, i64 %value) {
+entry:
+  %l = load i32, ptr %len
+  %c = load i32, ptr %cap
+  %full = icmp eq i32 %l, %c
+  br i1 %full, label %grow, label %append
+grow:
+  %max = icmp eq i32 %c, 16
+  %next = shl i32 %c, 1
+  %u = load i32, ptr %used
+  %end = add i32 %u, %next
+  %charge = shl i32 %end, 3
+  %budget_bad = icmp ugt i32 %charge, %budget
+  %backing_bad = icmp ugt i32 %end, 31
+  %bad0 = or i1 %max, %budget_bad
+  %bad = or i1 %bad0, %backing_bad
+  br i1 %bad, label %deny, label %relocate
+relocate:
+  %old = load i32, ptr %base
+  %src = getelementptr i64, ptr %cells, i32 %old
+  %dest = getelementptr i64, ptr %cells, i32 %u
+  %bytes32 = shl i32 %c, 3
+  %bytes = zext i32 %bytes32 to i64
+  call void @llvm.memcpy.p0.p0.i64(ptr %dest, ptr %src, i64 %bytes, i1 false)
+  call void @llvm.memset.p0.i64(ptr %src, i8 0, i64 %bytes, i1 false)
+  store i32 %u, ptr %base
+  store i32 %end, ptr %used
+  store i32 %next, ptr %cap
+  br label %append
+append:
+  %b = load i32, ptr %base
+  %offset = add i32 %b, %l
+  %slot = getelementptr i64, ptr %cells, i32 %offset
+  store i64 %value, ptr %slot, align 8
+  %nl = add i32 %l, 1
+  store i32 %nl, ptr %len
+  ret i1 true
+deny:
+  ret i1 false
+}
+define hidden i32 @atto_growing_array_run(i64 %selected, i32 %budget) {
+entry:
+  %small = icmp slt i32 %budget, 8
+  %large = icmp sgt i32 %budget, 248
+  %bad = or i1 %small, %large
+  br i1 %bad, label %bad_budget, label %init
+bad_budget:
+  ret i32 12
+init:
+  %cells = alloca [31 x i64], align 8
+  %len = alloca i32, align 4
+  %cap = alloca i32, align 4
+  %base = alloca i32, align 4
+  %used = alloca i32, align 4
+  call void @llvm.memset.p0.i64(ptr %cells, i8 0, i64 248, i1 false)
+  store i32 0, ptr %len
+  store i32 1, ptr %cap
+  store i32 0, ptr %base
+  store i32 1, ptr %used
+"#);
+    for (k,op) in ops.into_iter().enumerate(){
+        match op {
+            GrowOp::Add(v)=>{
+                let _=writeln!(out,"  %ok{k} = call i1 @array_add(ptr %cells, ptr %len, ptr %cap, ptr %base, ptr %used, i32 %budget, i64 {v})\n  br i1 %ok{k}, label %next{k}, label %budget_denied\nnext{k}:");
+            }
+            GrowOp::Size=>{
+                let _=writeln!(out,"  %len{k} = load i32, ptr %len\n  %size{k} = zext i32 %len{k} to i64\n  %print{k} = call i32 (ptr, ...) @printf(ptr @.fmt, i64 %size{k})");
+            }
+            GrowOp::Read(i)|GrowOp::Write(i,_)=>{
+                let raw=match i{Index::Local=>"%selected".to_string(),Index::Literal(v)=>v.to_string()};
+                let _=writeln!(out,"  %l{k} = load i32, ptr %len\n  %wide{k} = zext i32 %l{k} to i64\n  %lo{k} = icmp sge i64 {raw}, 0\n  %hi{k} = icmp slt i64 {raw}, %wide{k}\n  %ok{k} = and i1 %lo{k}, %hi{k}\n  br i1 %ok{k}, label %access{k}, label %index_denied\naccess{k}:\n  %idx{k} = trunc i64 {raw} to i32\n  %base{k} = load i32, ptr %base\n  %offset{k} = add i32 %base{k}, %idx{k}\n  %slot{k} = getelementptr i64, ptr %cells, i32 %offset{k}");
+                if let GrowOp::Write(_,v)=op{
+                    let _=writeln!(out,"  store i64 {v}, ptr %slot{k}, align 8");
+                }else{
+                    let _=writeln!(out,"  %value{k} = load i64, ptr %slot{k}, align 8\n  %print{k} = call i32 (ptr, ...) @printf(ptr @.fmt, i64 %value{k})");
+                }
+            }
+        }
+    }
+    out.push_str("  call void @llvm.memset.p0.i64(ptr %cells, i8 0, i64 248, i1 false)\n  ret i32 0\nindex_denied:\n  call void @llvm.memset.p0.i64(ptr %cells, i8 0, i64 248, i1 false)\n  ret i32 10\nbudget_denied:\n  call void @llvm.memset.p0.i64(ptr %cells, i8 0, i64 248, i1 false)\n  ret i32 12\n}\n");
+    let _=writeln!(out,"define i32 @main() {{\nentry:\n  %status = call i32 @atto_growing_array_run(i64 {selected}, i32 248)\n  ret i32 %status\n}}");
+    out
+}
+
 pub fn try_lower(tokens:&[Token])->R<Option<String>> {
+
+    let empty=tokens.windows(16).any(|w|matches!(
+        (&w[0].tok,&w[1].tok,&w[2].tok,&w[3].tok,&w[4].tok,&w[5].tok,&w[6].tok,&w[7].tok,
+         &w[8].tok,&w[9].tok,&w[10].tok,&w[11].tok,&w[12].tok,&w[13].tok,&w[14].tok,&w[15].tok),
+        (Tok::Ident(a),Tok::Ident(b),Tok::Ident(c),Tok::Lt,Tok::Ident(d),Tok::Gt,Tok::Ident(_),Tok::Assign,
+         Tok::Ident(e),Tok::Ident(f),Tok::Lt,Tok::Ident(_),Tok::Gt,Tok::LParen,Tok::RParen,Tok::Semi)
+        if a=="let"&&b=="mut"&&c=="Array"&&d=="int"&&e=="new"&&f=="Array"))
+        && matches!(tokens.first().map(|x|&x.tok),Some(Tok::Ident(w)) if w=="fnc");
+    if empty{
+        let (selected,ops)=parse_growing(&mut Cursor{tokens,at:0})?;
+        return Ok(Some(build_growing(selected,ops)));
+    }
+
     let has_index=tokens.windows(2).any(|w|matches!((&w[0].tok,&w[1].tok),
         (Tok::Ident(_),Tok::LBracket)));
     let has_sequence=tokens.windows(2).any(|w|matches!((&w[0].tok,&w[1].tok),
