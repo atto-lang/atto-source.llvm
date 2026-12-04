@@ -54,6 +54,11 @@ impl Cursor<'_> {
             _ => Err(Diagnostic::new(pos, "E_INTEGER_RANGE", "expected signed i64 literal")),
         }
     }
+    fn cell(&mut self, boolean_cells: bool) -> R<i64> {
+        if !boolean_cells { return self.integer(); }
+        if self.word("false") { Ok(0) } else if self.word("true") { Ok(1) }
+        else { Err(denial(self.pos())) }
+    }
     fn result(&mut self, ty: &str) -> R<()> {
         if !self.eat(Tok::Colon) { self.expect(Tok::Arrow)?; }
         self.need(ty)
@@ -69,7 +74,7 @@ impl Cursor<'_> {
 enum Index { Local, Literal(i64) }
 enum Op { Read(Index), Write(Index,i64), Sort { descending: bool } }
 struct Closed {
-    selector: String, selected: i64, cells: Vec<i64>, ops: Vec<Op>
+    selector: String, selected: i64, cells: Vec<i64>, ops: Vec<Op>, boolean_cells: bool
 }
 fn parse(p: &mut Cursor<'_>) -> R<Closed> {
     // An ordinary private zero-argument selector; source main calls it once.
@@ -87,8 +92,11 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
     p.need("pub")?; p.need("fnc")?; p.need("main")?;
     p.expect(Tok::LParen)?; p.expect(Tok::RParen)?; p.result("void")?;
     p.expect(Tok::LBrace)?;
+    let mut boolean_cells = false;
     let array = if p.word("val") {
-        p.need("Array")?; p.expect(Tok::Lt)?; p.need("int")?; p.expect(Tok::Gt)?;
+        p.need("Array")?; p.expect(Tok::Lt)?;
+        boolean_cells = p.word("bool"); if !boolean_cells { p.need("int")?; }
+        p.expect(Tok::Gt)?;
         true
     } else { p.need("const")?; false };
     let root = p.name()?;
@@ -99,7 +107,7 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
     let mut cells = Vec::new();
     loop {
         if cells.len() == MAX_CELLS { return Err(denial(p.pos())); }
-        cells.push(p.integer()?);
+        cells.push(p.cell(boolean_cells)?);
         if p.eat(close.clone()) { break; }
         p.expect(Tok::Comma)?;
     }
@@ -109,6 +117,7 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
     if index == root || index == selector { return Err(denial(p.pos())); }
     p.expect(Tok::Assign)?; p.need(&selector)?;
     p.expect(Tok::LParen)?; p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
+    let namespace = if boolean_cells { "Boolean" } else { "Integer" };
     let mut ops = Vec::new();
     while !p.word("return") {
         if ops.len() == MAX_OPS { return Err(denial(p.pos())); }
@@ -118,7 +127,7 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
             let i = p.index(&index)?;
             p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
             ops.push(Op::Read(i));
-        } else if array && selector != "Integer" && root != "Integer" && index != "Integer" && p.word("Integer") {
+        } else if array && selector != namespace && root != namespace && index != namespace && p.word(namespace) {
             p.expect(Tok::Dot)?; p.need("sort")?;
             p.expect(Tok::LParen)?; p.need(&root)?;
             p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
@@ -133,7 +142,7 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
             } else {
                 let i = p.index(&index)?;
                 p.expect(Tok::Assign)?;
-                let v = p.integer()?;
+                let v = p.cell(boolean_cells)?;
                 p.expect(Tok::Semi)?;
                 ops.push(Op::Write(i,v));
             }
@@ -141,19 +150,22 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
     }
     p.expect(Tok::Semi)?; p.expect(Tok::RBrace)?; p.expect(Tok::Eof)?;
     if ops.is_empty() { return Err(denial(p.pos())); }
-    Ok(Closed{selector,selected,cells,ops})
+    Ok(Closed{selector,selected,cells,ops,boolean_cells})
 }
 
 fn build(c:Closed)->String {
     let n=c.cells.len();
-    let mut out=String::from("@.fmt = private unnamed_addr constant [6 x i8] c\"%lld\\0A\\00\"\ndeclare i32 @printf(ptr, ...)\n\n");
+    let (ty,align) = if c.boolean_cells { ("i8",1) } else { ("i64",8) };
+    let mut out = if c.boolean_cells {
+        String::from("@.true = private unnamed_addr constant [5 x i8] c\"true\\00\"\n@.false = private unnamed_addr constant [6 x i8] c\"false\\00\"\ndeclare i32 @puts(ptr)\n\n")
+    } else { String::from("@.fmt = private unnamed_addr constant [6 x i8] c\"%lld\\0A\\00\"\ndeclare i32 @printf(ptr, ...)\n\n") };
     // Source selector has no effects or captures. Preserve a real typed call.
     // No source identifier enters emitted LLVM names.
     let _ = writeln!(out,"define internal i64 @seq_selector() {{\nentry:\n  ret i64 {}\n}}", c.selected);
     let _ = &c.selector;
     out.push_str("define hidden i32 @atto_sequence_run(i64 %selected) {\nentry:\n");
     for (i,v) in c.cells.iter().enumerate() {
-        let _=writeln!(out,"  %cell{i} = alloca i64, align 8\n  store i64 {v}, ptr %cell{i}, align 8");
+        let _=writeln!(out,"  %cell{i} = alloca {ty}, align {align}\n  store {ty} {v}, ptr %cell{i}, align {align}");
     }
     for (k,op) in c.ops.into_iter().enumerate() {
         let (index,write)=match op {
@@ -167,7 +179,7 @@ fn build(c:Closed)->String {
                     for j in 0..n-pass {
                         let right = j+1;
                         let s = format!("sort{k}_{pass}_{j}");
-                        let _=writeln!(out,"  %{s}_a = load i64, ptr %cell{j}, align 8\n  %{s}_b = load i64, ptr %cell{right}, align 8\n  %{s}_swap = icmp {pred} i64 %{s}_a, %{s}_b\n  %{s}_left = select i1 %{s}_swap, i64 %{s}_b, i64 %{s}_a\n  %{s}_right = select i1 %{s}_swap, i64 %{s}_a, i64 %{s}_b\n  store i64 %{s}_left, ptr %cell{j}, align 8\n  store i64 %{s}_right, ptr %cell{right}, align 8");
+                        let _=writeln!(out,"  %{s}_a = load {ty}, ptr %cell{j}, align {align}\n  %{s}_b = load {ty}, ptr %cell{right}, align {align}\n  %{s}_swap = icmp {pred} {ty} %{s}_a, %{s}_b\n  %{s}_left = select i1 %{s}_swap, {ty} %{s}_b, {ty} %{s}_a\n  %{s}_right = select i1 %{s}_swap, {ty} %{s}_a, {ty} %{s}_b\n  store {ty} %{s}_left, ptr %cell{j}, align {align}\n  store {ty} %{s}_right, ptr %cell{right}, align {align}");
                     }
                 }
                 continue;
@@ -181,7 +193,9 @@ fn build(c:Closed)->String {
         for i in 0..n {
             let _=writeln!(out,"op{k}_cell{i}:");
             if let Some(v)=write {
-                let _=writeln!(out,"  store i64 {v}, ptr %cell{i}, align 8");
+                let _=writeln!(out,"  store {ty} {v}, ptr %cell{i}, align {align}");
+            } else if c.boolean_cells {
+                let _=writeln!(out,"  %value{k}_{i} = load i8, ptr %cell{i}, align 1\n  %truth{k}_{i} = icmp eq i8 %value{k}_{i}, 1\n  %text{k}_{i} = select i1 %truth{k}_{i}, ptr @.true, ptr @.false\n  %print{k}_{i} = call i32 @puts(ptr %text{k}_{i})");
             } else {
                 let _=writeln!(out,"  %value{k}_{i} = load i64, ptr %cell{i}, align 8\n  %print{k}_{i} = call i32 (ptr, ...) @printf(ptr @.fmt, i64 %value{k}_{i})");
             }
