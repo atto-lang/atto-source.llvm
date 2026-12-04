@@ -168,15 +168,22 @@ struct Projection {
                         finish(index,"{\"op\":\"return\",\"value\":"+std::to_string(id)+"}");
                         return;
                     }
-                    const auto condition=path.booleans.find(branch->getCondition());
-                    need(condition!=path.booleans.end());
+                    unsigned condition_id=0;
+                    if (const auto* constant=llvm::dyn_cast<llvm::ConstantInt>(branch->getCondition())) {
+                        need(constant->getType()->isIntegerTy(1));
+                        condition_id=emit("ConstantBool",constant->isZero()?",\"boolean\":false":",\"boolean\":true","bool");
+                    } else {
+                        const auto condition=path.booleans.find(branch->getCondition());
+                        need(condition!=path.booleans.end());
+                        condition_id=condition->second;
+                    }
                     const auto* yes=branch->getSuccessor(0);
                     const auto* no=branch->getSuccessor(1);
                     need(yes!=no && yes->getSinglePredecessor()==b && no->getSinglePredecessor()==b);
                     const auto yes_index=blocks.size();
                     const auto no_index=yes_index+1;
                     blocks.resize(no_index+1);
-                    finish(index,"{\"op\":\"branch\",\"condition\":"+std::to_string(condition->second)+
+                    finish(index,"{\"op\":\"branch\",\"condition\":"+std::to_string(condition_id)+
                         ",\"yes\":"+edge(yes_index)+",\"no\":"+edge(no_index)+"}");
                     walk(yes,path,yes_index);
                     walk(no,std::move(path),no_index);

@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "oreslang/runtime/SourceActorBootstrap.h"
 #include "oreslang/runtime/NativeOresVM.h"
+#include "oreslang/runtime/NativeActorLogicalFramesV1.h"
 
 #include <assert.h>
 #include <sched.h>
@@ -8,6 +9,74 @@
 #include <stdio.h>
 #include <time.h>
 
+/* Observe actual linker-resolved obligation ABI calls from production source.
+ * Successful admission must block frame pop until the exact pin is settled. */
+static atomic_uint pin_acquires, pin_releases;
+static int take_failpoint(int stage);
+int __real_ores_logical_frames_v1_retain(OresNativeActorLogicalFramesV1*,
+    OresLogicalFrameV1,OresLogicalFrameObligationKindV1,OresLogicalFrameObligationV1*);
+int __real_ores_logical_frames_v1_release(OresNativeActorLogicalFramesV1*,
+    OresLogicalFrameObligationV1);
+int __wrap_ores_logical_frames_v1_retain(OresNativeActorLogicalFramesV1* s,
+    OresLogicalFrameV1 f,OresLogicalFrameObligationKindV1 kind,OresLogicalFrameObligationV1* out) {
+    if(take_failpoint(6))return 0;
+    int ok=__real_ores_logical_frames_v1_retain(s,f,kind,out);
+    if(ok && kind==ORES_LOGICAL_FRAME_PIN_V1) {
+        assert(out->ticket);
+        assert(!ores_logical_frames_v1_pop(s,f));
+        atomic_fetch_add(&pin_acquires,1);
+    }
+    return ok;
+}
+int __wrap_ores_logical_frames_v1_release(OresNativeActorLogicalFramesV1* s,
+    OresLogicalFrameObligationV1 ticket) {
+    int ok=__real_ores_logical_frames_v1_release(s,ticket);
+    if(ok && ticket.kind==ORES_LOGICAL_FRAME_PIN_V1) {
+        assert(!__real_ores_logical_frames_v1_release(s,ticket));
+        atomic_fetch_add(&pin_releases,1);
+    }
+    return ok;
+}
+
+/* Fail only an explicitly armed admission boundary. All other calls use
+ * the real VM. The baseline guests run unmodified before the fault cases. */
+static atomic_int fail_stage, injected, rollback_bodies, rollback_resumes;
+static int take_failpoint(int stage) {
+    int expected=stage;
+    if(!atomic_compare_exchange_strong(&fail_stage,&expected,0))return 0;
+    atomic_fetch_add(&injected,1);
+    return 1;
+}
+int __real_ores_logical_frames_v1_begin(OresNativeActorLogicalFramesV1*,uint64_t,uint64_t,OresLogicalTurnV1*);
+int __wrap_ores_logical_frames_v1_begin(OresNativeActorLogicalFramesV1* s,uint64_t owner,uint64_t incarnation,OresLogicalTurnV1* out) {
+    if(take_failpoint(4))return 0;
+    return __real_ores_logical_frames_v1_begin(s,owner,incarnation,out);
+}
+int __real_ores_logical_frames_v1_push(OresNativeActorLogicalFramesV1*,OresLogicalTurnV1,OresLogicalFrameV1*);
+int __wrap_ores_logical_frames_v1_push(OresNativeActorLogicalFramesV1* s,OresLogicalTurnV1 t,OresLogicalFrameV1* out) {
+    if(take_failpoint(5))return 0;
+    return __real_ores_logical_frames_v1_push(s,t,out);
+}
+int __real_ores_native_vm_actor_reserve_wake(OresNativeVM*,enum OresNativeVMDomain,
+    OresNativeActorRef,OresNativeActorRef,uint64_t,uint64_t,uint64_t,uint64_t,OresNativeWakeTicket*);
+int __wrap_ores_native_vm_actor_reserve_wake(OresNativeVM* vm,enum OresNativeVMDomain domain,
+    OresNativeActorRef producer,OresNativeActorRef target,uint64_t slot,uint64_t generation,
+    uint64_t code,uint64_t descriptor,OresNativeWakeTicket* out) {
+    if(take_failpoint(1)){*out=(OresNativeWakeTicket){0};return 0;}
+    return __real_ores_native_vm_actor_reserve_wake(vm,domain,producer,target,slot,generation,code,descriptor,out);
+}
+OresNativeTaskAdmissionStatus __real_ores_native_vm_try_schedule_task(
+    OresNativeVM*,enum OresNativeVMDomain,OresNativeActorRef,uint64_t);
+OresNativeTaskAdmissionStatus __wrap_ores_native_vm_try_schedule_task(
+    OresNativeVM* vm,enum OresNativeVMDomain domain,OresNativeActorRef actor,uint64_t handle) {
+    if(take_failpoint(2))return ORES_NATIVE_TASK_RESOURCE_EXHAUSTED;
+    return __real_ores_native_vm_try_schedule_task(vm,domain,actor,handle);
+}
+int __real_ores_native_vm_retain_current_data(OresNativeVM*,enum OresNativeVMDomain,OresNativeRetainedDataTicket*);
+int __wrap_ores_native_vm_retain_current_data(OresNativeVM* vm,enum OresNativeVMDomain domain,OresNativeRetainedDataTicket* out) {
+    if(take_failpoint(3)){*out=(OresNativeRetainedDataTicket){0};return 0;}
+    return __real_ores_native_vm_retain_current_data(vm,domain,out);
+}
 int compiled_source_main(void);
 void oreslang_actor_Worker_init(OresActorI64Heap*, uint64_t, uint64_t);
 int oreslang_actor_Worker_task_body(int64_t*);
@@ -83,6 +152,14 @@ static int64_t delayed_resume(int64_t result) {
     return oreslang_actor_Worker_task_resume(result);
 }
 
+static int rollback_body(int64_t* result) {
+    atomic_fetch_add(&rollback_bodies,1);
+    return oreslang_actor_Worker_task_body(result);
+}
+static int64_t rollback_resume(int64_t result) {
+    atomic_fetch_add(&rollback_resumes,1);
+    return oreslang_actor_Worker_task_resume(result);
+}
 static time_t start;
 
 static void poll(void) {
@@ -179,8 +256,42 @@ int main(void) {
     while (!oreslang_source_actor_test_panic_notices()) poll();
     assert(oreslang_source_actor_test_panic_notices() == 1);
     assert(oreslang_source_actor_test_last_panic_code() == ORES_SOURCE_ACTOR_FAILURE_TASK);
+    /* All baseline tasks have settled; keep fast alive to retain the group.
+     * Inject denial after pin acquisition, after wake reservation and after
+     * TASK enqueue but before retained DATA publication, respectively.
+     * Stages 4..6 deny turn creation, frame push and pin acquisition. */
+    for(int stage=1;stage<=6;++stage){
+        unsigned before_a=atomic_load(&pin_acquires), before_r=atomic_load(&pin_releases);
+        OresSourceActorId rollback=oreslang_source_actor_spawn_task_id(
+            oreslang_actor_Worker_init,rollback_body,rollback_resume,1);
+        assert(clock_gettime(CLOCK_MONOTONIC,&now)==0);start=now.tv_sec;
+        atomic_store(&fail_stage,stage);
+        assert(oreslang_source_actor_try_send_id(rollback,1));
+        /* Supervisor publication follows physical join/finalization, not
+         * merely logical STOP. Wait for the message receipt and self-seal,
+         * join, then require exactly one typed terminal notice. */
+        while(!receipt(rollback).stop_requested)poll();
+        OresSourceActorMessageReceipt failed=receipt(rollback);
+        assert(failed.processed_callbacks==1 && failed.failed_messages==1);
+        assert(!failed.successful_messages && failed.failure_code==ORES_SOURCE_ACTOR_FAILURE_FRAME);
+        assert(oreslang_source_actor_test_panic_notices()==(unsigned)stage);
+        oreslang_source_actor_join_done_id(rollback);
+        while(oreslang_source_actor_test_panic_notices()<(unsigned)(stage+1))poll();
+        assert(oreslang_source_actor_test_panic_notices()==(unsigned)(stage+1));
+        assert(oreslang_source_actor_test_last_panic_code()==ORES_SOURCE_ACTOR_FAILURE_FRAME);
+        poll();
+        assert(!atomic_load(&fail_stage)&&atomic_load(&injected)==stage);
+        unsigned expected_pin=stage<=3?1u:0u;
+        assert(atomic_load(&pin_acquires)==before_a+expected_pin);
+        assert(atomic_load(&pin_releases)==before_r+expected_pin);
+        assert(!atomic_load(&rollback_bodies)&&!atomic_load(&rollback_resumes));
+    }
+    puts("COMPILED_TASK_ROLLBACK_PASS stages=6");
     oreslang_source_actor_stop_id(fast);
     assert(!oreslang_source_actor_message_receipt_id(slow, &(OresSourceActorMessageReceipt){0}));
+    unsigned acquired=atomic_load(&pin_acquires), released=atomic_load(&pin_releases);
+    assert(acquired>=7 && acquired==released);
+    printf("COMPILED_TASK_FRAME_PIN_PASS acquired=%u released=%u\n",acquired,released);
     puts("compiled actor TASK/WAKE verified");
     return 0;
 }

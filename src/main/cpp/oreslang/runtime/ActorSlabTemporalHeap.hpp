@@ -2,6 +2,7 @@
 // Experimental trusted host adapter; NOT a guest ABI or hard-real-time path.
 // Owns its slab exclusively. Never expose an Offset32 or a payload pointer.
 #include "oreslang/runtime/ActorSlabHeap.hpp"
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -140,6 +141,55 @@ public:
             if (state->poisoned) state->stop(); else state->finish_if_quiescent();
         }
     };
+private:
+    // The lease is owned by this private cell, never by a callback or view.
+    // The gate serializes view operations against revocation, including copies
+    // retained by another host thread. No callback executes under this gate.
+    struct LexicalScope final {
+        std::mutex gate;
+        std::optional<Lease> lease;
+        explicit LexicalScope(Lease&& l) : lease(std::move(l)) {}
+        void close() noexcept {
+            std::lock_guard guard(gate);
+            lease.reset();
+        }
+    };
+public:
+    class LoanView final {
+        friend class ActorSlabTemporalHeap;
+        std::shared_ptr<LexicalScope> scope_;
+        explicit LoanView(std::shared_ptr<LexicalScope> s) : scope_(std::move(s)) {}
+    public:
+        LoanView(const LoanView&) = default;
+        LoanView& operator=(const LoanView&) = default;
+        LoanView(LoanView&&) noexcept = default;
+        LoanView& operator=(LoanView&&) noexcept = default;
+        bool read(std::size_t offset, std::span<std::byte> out) const {
+            if (!scope_) return false;
+            std::lock_guard guard(scope_->gate);
+            return scope_->lease && scope_->lease->read(offset,out);
+        }
+        bool write(std::size_t offset, std::span<const std::byte> in) const {
+            if (!scope_) return false;
+            std::lock_guard guard(scope_->gate);
+            return scope_->lease && scope_->lease->write(offset,in);
+        }
+    };
+    // Synchronous trusted host callback. false means admission denied, and
+    // the callback was never invoked. Callback exceptions propagate unchanged.
+    // Escaped views retain only a revoked cell after return/unwind.
+    template<class Body>
+    bool with_loan(const Handle& h, Mode mode, Body&& body) {
+        auto loan = acquire(h,mode);
+        if (!loan) return false;
+        auto scope = std::make_shared<LexicalScope>(std::move(*loan));
+        struct Guard {
+            std::shared_ptr<LexicalScope> scope;
+            ~Guard() { scope->close(); }
+        } guard{scope};
+        std::forward<Body>(body)(LoanView(scope));
+        return true;
+    }
     struct Stats {
         bool open, poisoned;
         std::size_t live, draining, quarantined, slab_live, sidecar_bytes;
@@ -164,6 +214,20 @@ public:
     ~ActorSlabTemporalHeap() { stop(); }
     std::optional<Handle> allocate(std::size_t bytes, std::size_t align = 8) {
         std::lock_guard guard(state_->mutex);
+        return allocate_locked(bytes, align, {});
+    }
+    // Trusted host byte source; exclusive caller access, no typed move/drop.
+    template<std::size_t N>
+    std::optional<Handle> promote_bytes(std::optional<std::array<std::byte,N>>& source) {
+        std::lock_guard guard(state_->mutex);
+        if (!source || N == 0) return {};
+        auto h = allocate_locked(N, 8, std::span<const std::byte>(*source));
+        if (h) source.reset();
+        return h;
+    }
+private:
+    // Caller holds mutex; publish metadata only after the byte copy.
+    std::optional<Handle> allocate_locked(std::size_t bytes, std::size_t align, std::span<const std::byte> input) {
         if (!state_->open) return {};
         auto h = state_->slab.allocate_scoped_handle(bytes, align);
         if (!h) return {};
@@ -178,10 +242,12 @@ public:
             state_->poisoned = true; state_->stop(); return {};
         }
         auto& s = state_->slots[*i];
+        if (!input.empty()) std::memcpy(p.value, input.data(), input.size());
         s.word = word; s.scoped = h.value; s.phase = Phase::live;
         s.data = static_cast<std::byte*>(p.value); s.extent = bytes;
         return Handle(state_, word);
     }
+public:
     std::optional<Lease> acquire(const Handle& h, Mode mode) {
         std::lock_guard guard(state_->mutex);
         if (!state_->open || (mode != Mode::read && mode != Mode::write)) return {};
