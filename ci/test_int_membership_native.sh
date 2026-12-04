@@ -196,8 +196,30 @@ reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 e
 reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> false, Sign.Zero -> 42, Sign.Positive -> 42 end; } pub fnc main(): int { return classify(5); }' E_TYPE
 reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(bool x): int { return match<int> x over Sign.Negative -> 42, Sign.Zero -> 42, Sign.Positive -> 42 end; } pub fnc main(): int { return classify(true); }' E_TYPE
 reject 'define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42, in [1,2] -> 0, _ -> 1 end; } pub fnc main(): int { return classify(5); }' E_UNSUPPORTED
-test "$positive" = 74
-test "$negative" = 80
+pass 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Between(1,10) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(10); }'
+pass 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Between(1,10) -> 0, _ -> 42 end; } pub fnc main(): int { return classify(11); }'
+pass 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Below(0) -> 42, P.Exactly(0) -> 0, P.Above(0) -> 1 end; } pub fnc main(): int { return classify(-9223372036854775808); }'
+pass 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Below(0) -> 0, P.Exactly(0) -> 42, P.Above(0) -> 1 end; } pub fnc main(): int { return classify(0); }'
+pass 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Below(0) -> 0, P.Exactly(0) -> 1, P.Above(0) -> 42 end; } pub fnc main(): int { return classify(9223372036854775807); }'
+pass 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.AtMost(4294967296) -> 0, P.AtLeast(4294967297) -> 42 end; } pub fnc main(): int { return classify(4294967297); }'
+pass 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Between(-9223372036854775808,9223372036854775807) -> 42 end; } pub fnc main(): int { return classify(0); }'
+pass 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Between(5,5) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }'
+reject 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Between(10,1) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Below(-9223372036854775808) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Above(9223372036854775807) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.AtMost(0) -> 42, P.AtLeast(0) -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Below(0) -> 42, P.Above(0) -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Between(-9223372036854775808,9223372036854775807) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Between(1) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_
+reject 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Between(1,2,3) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_
+reject 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Between(x,5) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_
+reject 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Between(true,5) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_PATTERN_TYPE
+reject 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.Between(1,9223372036854775808) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_
+reject 'define enum P as A(int x,int x) -> on x..x end fnc classify(int x): int { return match<int> x over P.A(5,7) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_PATTERN_NAME
+reject 'define enum P as A(int x,int y) -> on y..x end fnc classify(int x): int { return match<int> x over P.A(5,7) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_
+reject 'define enum P as A(int x) -> on x B -> P.A end fnc classify(int x): int { return match<int> x over P.A -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_
+test "$positive" = 82
+test "$negative" = 94
 echo "INT_MEMBERSHIP_NATIVE_GUEST_PASS positive=$positive negative=$negative"
 
 # Allocation-free scalar AOT profile: check both accepted spellings using the
@@ -285,3 +307,16 @@ status=$?
 set -e
 test "$status" = 42
 echo "NAMED_RANGE_NO_ALLOC_AOT undefined_symbols=0 return=$status"
+
+# Complete named range partition: strict allocation-free native check.
+printf '%s\n' 'define enum P as Exactly(int x) -> on x Between(int lo, int hi) -> on lo..hi Below(int limit) -> on < limit Above(int limit) -> on > limit AtMost(int limit) -> on <= limit AtLeast(int limit) -> on >= limit end fnc classify(int x): int { return match<int> x over P.AtMost(4294967296) -> 0, P.AtLeast(4294967297) -> 42 end; } pub fnc main(): int { return classify(4294967297); }' > "$work/parameter-range.atto"
+"$compiler" "$work/parameter-range.atto" -o "$work/parameter-range.ll" --emit-llvm --freestanding-core --effect-check=no-alloc
+clang -x ir -O0 -c -o "$work/parameter-range.o" "$work/parameter-range.ll"
+test -z "$(nm -u "$work/parameter-range.o")"
+clang -x ir -O2 -o "$work/parameter-range" "$work/parameter-range.ll"
+set +e
+timeout 15s "$work/parameter-range"
+status=$?
+set -e
+test "$status" = 42
+echo "PARAMETER_RANGE_NO_ALLOC_AOT undefined_symbols=0 return=$status"
