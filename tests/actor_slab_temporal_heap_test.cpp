@@ -36,7 +36,7 @@ static void nested_matrix(){
                 if(inner==Mode::write)CHECK(y->write(0,v23));
                 if(action==1)CHECK(h.destroy(target));
                 if(action==2)h.stop();
-                CHECK(h.stats().slab_live==2&&h.stats().open==(action!=2));
+                CHECK(h.stats().slab_live==std::size_t(same&&action==2?1:2)&&h.stats().open==(action!=2));
                 std::array<std::byte,1> out{};
                 CHECK(x->read(0,out)&&out==(outer==Mode::write?v19:zero));
                 CHECK(y->read(0,out)&&out==(inner==Mode::write?v23:zero));
