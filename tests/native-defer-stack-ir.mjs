@@ -13,11 +13,17 @@ function audit(ir) {
     const id=refs[0], str=line.trim();
     if(!slots.has(id))slots.set(id,{alloc:0,store:0,load:0,start:0,end:0});
     const s=slots.get(id);
-    if(str.startsWith(id+" = alloca i64,")){s.alloc++;continue;}
-    if(/^store i64 .+, ptr /.test(str)&&str.includes("ptr "+id+",")){s.store++;continue;}
-    if(/^\S+ = load i64, ptr /.test(str)&&str.includes("ptr "+id+",")){s.load++;continue;}
-    if(/^call void @llvm\.lifetime\.start\.p0\(/.test(str)&&str.includes("ptr "+id+")")){s.start++;continue;}
-    if(/^call void @llvm\.lifetime\.end\.p0\(/.test(str)&&str.includes("ptr "+id+")")){s.end++;continue;}
+    // The fixture has straight-line registration and a single cleanup path.
+    // This textual order check is not a general control-flow dominance proof.
+    const advance=(op,prior)=>{
+      if(s[op]!==0||prior&&s[prior]!==1||s.end!==0)throw Error("out-of-order capture "+op+": "+line);
+      s[op]++;
+    };
+    if(str.startsWith(id+" = alloca i64,")){advance("alloc",null);continue;}
+    if(/^store i64 .+, ptr /.test(str)&&str.includes("ptr "+id+",")){advance("store","start");continue;}
+    if(/^\S+ = load i64, ptr /.test(str)&&str.includes("ptr "+id+",")){advance("load","store");continue;}
+    if(/^call void @llvm\.lifetime\.start\.p0\(/.test(str)&&str.includes("ptr "+id+")")){advance("start","alloc");continue;}
+    if(/^call void @llvm\.lifetime\.end\.p0\(/.test(str)&&str.includes("ptr "+id+")")){advance("end","load");continue;}
     throw Error("unexpected capture use: "+line);
   }
   if(slots.size!==3)throw Error("expected three scalar capture slots; got "+slots.size);
@@ -31,7 +37,13 @@ function controls() {
   for(const m of [valid.replace("alloca i64","call ptr @malloc(i64 8)"),valid+'\ncall void @escape(ptr %"$defer_capture_1.arm.stack")',valid.replace('store i64 7, ptr %"$defer_capture_1.arm.stack", align 8',''),valid.replace('call void @llvm.lifetime.end.p0(i64 8, ptr %"$defer_capture_2.arm.stack")','')]){
     try{audit(m);}catch{denied++;continue;}throw Error("mutation accepted");
   }
-  if(denied!==4)throw Error("control inventory mismatch");
+  const rows=valid.split("\n");
+  for(const [a,b] of [[1,2],[2,3],[3,4]]){
+    const changed=rows.slice();
+    [changed[a],changed[b]]=[changed[b],changed[a]];
+    try{audit(changed.join("\n"));}catch{denied++;continue;}throw Error("order mutation accepted");
+  }
+  if(denied!==7)throw Error("control inventory mismatch");
   return denied;
 }
 const denied=controls();
