@@ -1,3 +1,7 @@
+// Keep the native test oracle active in optimized builds.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 // Host POSIX strict ODB1 WAL append+fdatasync; no compiled Oreslang guest.
 #include "oreslang/runtime/DbDurableWalFile.hpp"
 #include <array>

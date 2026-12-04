@@ -1,0 +1,13 @@
+fnc cleanup(int n): void {
+    val int q = 42 / n;
+    return;
+}
+fnc inner(int n): int {
+    defer n |> (|int x| -> || -> { cleanup(x); });
+    return n + 1;
+}
+pub fnc main(): int {
+    defer 10 |> (|int x| -> || -> { cleanup(x); });
+    defer inner(7) |> (|int x| -> || -> { cleanup(x); });
+    return 42;
+}
