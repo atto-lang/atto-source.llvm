@@ -27,7 +27,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-19 llvm-19-dev cmake ninja-build binutils
+          sudo apt-get install -y --no-install-recommends clang-19 libclang-rt-19-dev llvm-19-dev cmake ninja-build binutils
           cmake -S . -B "$RUNNER_TEMP/churn-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm
           cmake --build "$RUNNER_TEMP/churn-build" --target oreslang-llvmc --parallel 2
           export ORESLANG_LLVMC="$RUNNER_TEMP/churn-build/oreslang-llvmc"
