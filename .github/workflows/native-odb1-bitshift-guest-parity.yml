@@ -53,19 +53,19 @@ jobs:
             tests/native_odb1_shift_host_oracle.cpp \
             -o "$RUNNER_TEMP/odb1-shift-oracle-sanitized"
           ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/odb1-shift-oracle-sanitized"
-      - name: Build actual oreslang-llvmc from this checkout
+      - name: Build actual atto-llvmc from this checkout
         run: |
           set -euo pipefail
           cmake -G Ninja -S . -B "$RUNNER_TEMP/odb1-bitshift-build" \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
             -DLLVM_DIR="$(llvm-config --cmakedir)"
           cmake --build "$RUNNER_TEMP/odb1-bitshift-build" \
-            --target oreslang-llvmc --parallel 2
-          test -x "$RUNNER_TEMP/odb1-bitshift-build/oreslang-llvmc"
-          sha256sum "$RUNNER_TEMP/odb1-bitshift-build/oreslang-llvmc"
+            --target atto-llvmc --parallel 2
+          test -x "$RUNNER_TEMP/odb1-bitshift-build/atto-llvmc"
+          sha256sum "$RUNNER_TEMP/odb1-bitshift-build/atto-llvmc"
       - name: Compile LLVM IR, link and execute real Oreslang guests
         env:
-          ORESLANG_LLVMC: ${{ runner.temp }}/odb1-bitshift-build/oreslang-llvmc
+          ORESLANG_LLVMC: ${{ runner.temp }}/odb1-bitshift-build/atto-llvmc
           CLANG: clang
         run: |
           set -euo pipefail

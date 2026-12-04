@@ -27,6 +27,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build
           cmake -G Ninja -S . -B "$RUNNER_TEMP/atto-prefix" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build "$RUNNER_TEMP/atto-prefix" --target oreslang-llvmc --parallel 2
+          cmake --build "$RUNNER_TEMP/atto-prefix" --target atto-llvmc --parallel 2
       - name: Compile and execute source fixtures
-        run: bash tests/native_scalar_return_prefix_v1.sh "$RUNNER_TEMP/atto-prefix/oreslang-llvmc" clang
+        run: bash tests/native_scalar_return_prefix_v1.sh "$RUNNER_TEMP/atto-prefix/atto-llvmc" clang
