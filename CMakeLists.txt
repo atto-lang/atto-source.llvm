@@ -5086,3 +5086,19 @@ if(BUILD_TESTING)
         COMMAND atto-source-identity-registry-v1-test)
     set_tests_properties(source_identity_registry_v1_host_only PROPERTIES TIMEOUT 30)
 endif()
+
+# Real SHA-256 admission transcript shared across Java, LLVM and JS hosts.
+if(BUILD_TESTING)
+    add_executable(atto-source-identity-transcript-v1-test
+        tests/source_identity_transcript_v1_test.cpp)
+    target_include_directories(atto-source-identity-transcript-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp" ${LLVM_INCLUDE_DIRS})
+    target_compile_features(atto-source-identity-transcript-v1-test PRIVATE cxx_std_17)
+    target_compile_definitions(atto-source-identity-transcript-v1-test PRIVATE ATTO_TEST_LLVM_SHA256=1)
+    target_compile_options(atto-source-identity-transcript-v1-test PRIVATE
+        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror>")
+    target_link_libraries(atto-source-identity-transcript-v1-test PRIVATE ${ORE_LLVM_LIBS})
+    add_test(NAME source_identity_transcript_v1_host_only
+        COMMAND atto-source-identity-transcript-v1-test)
+    set_tests_properties(source_identity_transcript_v1_host_only PROPERTIES TIMEOUT 30)
+endif()
