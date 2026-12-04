@@ -1,0 +1,33 @@
+name: Native frame exhaustion and competing claim
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.*'
+      - 'tests/native_actor_frame_exhaustion_test.c'
+      - '.github/workflows/native-frame-exhaustion.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cc: gcc, san: 'address,undefined'}
+          - {cc: clang, san: 'address,undefined'}
+          - {cc: gcc, san: thread}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run production translation unit at counter boundaries and claim races
+        env:
+          CC: ${{ matrix.cc }}
+          SAN: ${{ matrix.san }}
+        run: |
+          set -euo pipefail
+          "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize="$SAN" -fno-sanitize-recover=all -Isrc/main/cpp tests/native_actor_frame_exhaustion_test.c -o "$RUNNER_TEMP/test"
+          TSAN_OPTIONS=halt_on_error=1 ASAN_OPTIONS=halt_on_error=1:detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 timeout 120s "$RUNNER_TEMP/test" | tee "$RUNNER_TEMP/test.log"
+          grep -Fx 'FRAME_EXHAUSTION_CLAIM_PASS races=256 domains=1 turns=1 frames=1 tickets=1' "$RUNNER_TEMP/test.log"
