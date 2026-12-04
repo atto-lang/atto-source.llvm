@@ -56,6 +56,8 @@ typedef struct {
     atomic_int constructor_started;
     atomic_int stop_requested;
     atomic_int join_started;
+    /* Protected by group.mutex; retirement drains these admitted observers. */
+    unsigned blocking_ready_waiters;
     atomic_uint_fast64_t processed;
     atomic_uint_fast64_t successful;
     atomic_uint_fast64_t failed;
@@ -95,6 +97,7 @@ typedef struct {
 typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t observer_drained;
+    pthread_cond_t startup_changed;
     OresNativeVM* vm;
     OresNativeActorRef root_ref;
     OresNativeExecutionContextStore* executions;
@@ -117,7 +120,8 @@ typedef struct {
  */
 static SourceActorGroup group = {
     .mutex = PTHREAD_MUTEX_INITIALIZER,
-    .observer_drained = PTHREAD_COND_INITIALIZER
+    .observer_drained = PTHREAD_COND_INITIALIZER,
+    .startup_changed = PTHREAD_COND_INITIALIZER
 };
 /* Protected by group.mutex. Never wraps or resets across VM group reopen. */
 static uint64_t next_actor_id = UINT64_C(4100);
@@ -336,6 +340,59 @@ int oreslang_source_actor_ready_status_id(OresSourceActorId id) {
     group_unlock();
     return status;
 }
+
+
+/* Trusted outer-host only. Disable pthread cancellation across the pin so a
+ * cancelled external thread cannot strand group.mutex or a retirement pin. */
+int oreslang_source_actor_wait_ready_blocking_id(OresSourceActorId identity) {
+    int old_cancel_state;
+    ensure(pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old_cancel_state) == 0);
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    int outcome = -1;
+    if (actor && !atomic_load_explicit(&actor->join_started, memory_order_acquire)) {
+        OresNativeExecutionContext carrier = {0};
+        int on_carrier = 0;
+        for (int domain = 0; domain < ORES_NATIVE_VM_DOMAIN_COUNT; ++domain)
+            if (ores_native_vm_current_execution_context(
+                    group.vm, (enum OresNativeVMDomain)domain, &carrier))
+                on_carrier = 1;
+        if (!on_carrier && actor->blocking_ready_waiters < 2u) {
+            ++actor->blocking_ready_waiters;
+            for (;;) {
+                outcome = atomic_load_explicit(&actor->startup_state, memory_order_acquire);
+                if (outcome == ORES_SOURCE_ACTOR_STARTUP_READY ||
+                    outcome == ORES_SOURCE_ACTOR_STARTUP_TERMINATED_BEFORE_READY)
+                    break;
+                ensure(outcome == ORES_SOURCE_ACTOR_STARTUP_PENDING ||
+                       outcome == ORES_SOURCE_ACTOR_STARTUP_INITIALIZING);
+                ensure(pthread_cond_wait(&group.startup_changed, &group.mutex) == 0);
+            }
+            --actor->blocking_ready_waiters;
+            ensure(pthread_cond_broadcast(&group.observer_drained) == 0);
+        }
+    }
+    group_unlock();
+    ensure(pthread_setcancelstate(old_cancel_state, NULL) == 0);
+    return outcome;
+}
+
+#ifdef ORESLANG_SOURCE_ACTOR_TESTING
+unsigned oreslang_source_actor_test_blocking_ready_waiters(OresSourceActorId id) {
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(id);
+    unsigned count = actor ? actor->blocking_ready_waiters : 0;
+    group_unlock();
+    return count;
+}
+int oreslang_source_actor_test_join_claimed(OresSourceActorId id) {
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(id);
+    int claimed = actor && atomic_load_explicit(&actor->join_started, memory_order_acquire);
+    group_unlock();
+    return claimed;
+}
+#endif
 
 int oreslang_source_actor_message_receipt(
         void* opaque, OresSourceActorMessageReceipt* out) {
@@ -643,6 +700,7 @@ static void initialize(void* raw, size_t slot, uint64_t payload) {
             &instance->startup_state,
             ORES_SOURCE_ACTOR_STARTUP_TERMINATED_BEFORE_READY,
             memory_order_release);
+        ensure(pthread_cond_broadcast(&group.startup_changed) == 0);
         ReadyAwaitFrame* frame = group.pending_ready;
         if (frame && frame->actor == instance)
             settle_ready_if_admitted_locked(frame);
@@ -699,6 +757,7 @@ static void initialize(void* raw, size_t slot, uint64_t payload) {
             memory_order_release);
     }
 
+    ensure(pthread_cond_broadcast(&group.startup_changed) == 0);
     ReadyAwaitFrame* frame = group.pending_ready;
     if (frame && frame->actor == instance)
         settle_ready_if_admitted_locked(frame);
@@ -1263,6 +1322,8 @@ static int source_actor_await_ready_common(
         fputs("SOURCE_ACTOR_CHECKED_ID_REJECTED\n", stderr);
 #endif
     ensure(instance && instance->magic == SOURCE_ACTOR_MAGIC);
+    /* No new logical observer after physical retirement authority is claimed. */
+    ensure(!atomic_load_explicit(&instance->join_started, memory_order_acquire));
     frame.actor = instance;
     ensure(group.vm && group.root_ref.scheduler_domain
         && group.pending_ready == NULL && group.pending_done == NULL);
@@ -1608,7 +1669,8 @@ static void source_actor_join_claimed(
     /* READY is an admitted logical observer on the root CONTROL lane.
      * A physical DONE acknowledgement is not permission to free memory
      * while that observer may still resume and inspect this actor. */
-    while ((group.pending_ready && group.pending_ready->actor == instance) ||
+    while (instance->blocking_ready_waiters != 0 ||
+           (group.pending_ready && group.pending_ready->actor == instance) ||
            (group.pending_done && group.pending_done->actor == instance))
         ensure(pthread_cond_wait(&group.observer_drained, &group.mutex) == 0);
     const int startup_state = atomic_load_explicit(
