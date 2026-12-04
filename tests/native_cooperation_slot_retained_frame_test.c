@@ -2,6 +2,8 @@
 #include "oreslang/runtime/NativeActorScheduler.h"
 #include "oreslang/runtime/NativeActorLogicalFramesV1.h"
 #include <stdint.h>
+#include <inttypes.h>
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"cooperation slot:%d: %s\n",__LINE__,#x); abort(); } } while (0)
@@ -138,7 +140,21 @@ static Trace scenario(OresNativeQueuePolicy policy,unsigned stop_case) {
     CHECK(ores_logical_frames_v1_close(t.frames));
     return t.trace;
 }
-int main(void) {
+int main(int argc,char** argv) {
+    if(argc==3 && !strcmp(argv[1],"--trace") &&
+       (!strcmp(argv[2],"0") || !strcmp(argv[2],"1"))) {
+        const unsigned stop=(unsigned)(argv[2][0]-'0');
+        const Trace trace=scenario(ORES_NATIVE_QUEUE_ROUND_ROBIN,stop);
+        // The trailer is emitted only after all scenario cleanup assertions.
+        // These are observable callback records, NOT internal scheduler decisions.
+        for(size_t i=0;i<trace.used;i++) {
+            const Event e=trace.events[i];
+            printf("%zu\t%u\t%u\t%" PRIu64 "\n",i,e.kind,e.slot,e.payload);
+        }
+        printf("END\t%zu\n",trace.used);
+        return ferror(stdout) ? 1 : 0;
+    }
+    if(argc!=1)return 2;
     const OresNativeQueuePolicy policies[]={ORES_NATIVE_QUEUE_AUTO,ORES_NATIVE_QUEUE_ROUND_ROBIN,ORES_NATIVE_QUEUE_WORK_STEALING};
     for(unsigned i=0;i<3;i++){(void)scenario(policies[i],0);(void)scenario(policies[i],1);}
     puts("NATIVE_COOPERATION_SLOT_PASS scenarios=6 normal_handoffs=384 stopped_handoffs=3");
