@@ -189,14 +189,14 @@ def main():
           pub value():int{return 1;}end
           define class Child extends Base as
           pub value():int{return 2;}end
-          pub fnc main():int{return 0;}''',{},'NATIVE_CLASS_INHERITANCE_UNSUPPORTED'),
+          pub fnc main():int{return 0;}''',{},'NATIVE_PRIVATE_ABSTRACT_UNSUPPORTED: native class inheritance requires originating-slot authority and vtable lowering; no IR emitted'),
         ('class-interface-witness-unimplemented', '''define class Child implements Named as
           pub name():int{return 42;}end
           pub fnc main():int{return 0;}''',{},'NATIVE_CLASS_INHERITANCE_UNSUPPORTED'),
         ('class-multiple-inheritance-unimplemented', '''define class Left as end
           define class Right as end
           define class Diamond extends Left, Right as end
-          pub fnc main():int{return 0;}''',{},'NATIVE_CLASS_INHERITANCE_UNSUPPORTED'),
+          pub fnc main():int{return 0;}''',{},'NATIVE_PRIVATE_ABSTRACT_UNSUPPORTED: native class inheritance requires originating-slot authority and vtable lowering; no IR emitted'),
         ('escaped-bound-method', COUNTER+'pub fnc main():int{let Counter c=new Counter();return c.read;}',{},'unknown class field'),
     ]
     passed=compared=0
