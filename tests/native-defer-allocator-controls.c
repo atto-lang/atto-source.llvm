@@ -3,7 +3,7 @@
 #include <sys/mman.h>
 #include <sys/types.h>
 int main(int argc, char **argv) {
-    if (argc != 2 || argv[1][1] != '\0') return 99;
+    if (argc != 2 || argv[1][0] == '\0' || argv[1][1] != '\0') return 99;
     void *volatile p = NULL;
     void *aligned = NULL;
     switch (argv[1][0]) {
