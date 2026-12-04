@@ -49,14 +49,14 @@ jobs:
         run: |
           set -euo pipefail
           cmake -G Ninja -S . -B "$RUNNER_TEMP/atto-negative-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build "$RUNNER_TEMP/atto-negative-build" --target oreslang-llvmc oreslang-no-gc-ir-audit-build --parallel 2
+          cmake --build "$RUNNER_TEMP/atto-negative-build" --target atto-llvmc oreslang-no-gc-ir-audit-build --parallel 2
           test -x "$RUNNER_TEMP/atto-negative-build/oreslang-no-gc-ir-audit"
-          test -x "$RUNNER_TEMP/atto-negative-build/oreslang-llvmc"
-          sha256sum "$RUNNER_TEMP/atto-negative-build/oreslang-llvmc"
+          test -x "$RUNNER_TEMP/atto-negative-build/atto-llvmc"
+          sha256sum "$RUNNER_TEMP/atto-negative-build/atto-llvmc"
       - name: Reject all eight canonical AttoLang sources before LLVM IR
         env:
           ATTO_NEGATIVE_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          ORESLANG_LLVMC: ${{ runner.temp }}/atto-negative-build/oreslang-llvmc
+          ORESLANG_LLVMC: ${{ runner.temp }}/atto-negative-build/atto-llvmc
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/atto-negative-gate"
@@ -70,7 +70,7 @@ jobs:
         shell: bash
         env:
           ATTO_NEGATIVE_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          ORESLANG_LLVMC: ${{ runner.temp }}/atto-negative-build/oreslang-llvmc
+          ORESLANG_LLVMC: ${{ runner.temp }}/atto-negative-build/atto-llvmc
           ORES_NO_GC_IR_AUDIT: ${{ runner.temp }}/atto-negative-build/oreslang-no-gc-ir-audit
           CLANG: clang
         run: |
@@ -79,7 +79,7 @@ jobs:
           echo 'ATTO_NATIVE_AOT_NEGATIVES=8; this does not certify zero-GC or guest positives'
       - name: Positive controls with canonical native guest execution
         env:
-          ORESLANG_LLVMC: ${{ runner.temp }}/atto-negative-build/oreslang-llvmc
+          ORESLANG_LLVMC: ${{ runner.temp }}/atto-negative-build/atto-llvmc
           CLANG: clang
           ATTO_RECEIPT_PATH: ${{ runner.temp }}/atto-negative-positive-controls.json
         shell: bash

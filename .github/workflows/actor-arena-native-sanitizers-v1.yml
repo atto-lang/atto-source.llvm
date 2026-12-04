@@ -108,8 +108,8 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B "$RUNNER_TEMP/native-atto-actor" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm
-          cmake --build "$RUNNER_TEMP/native-atto-actor" --target oreslang-llvmc --parallel 2
-          test -x "$RUNNER_TEMP/native-atto-actor/oreslang-llvmc"
+          cmake --build "$RUNNER_TEMP/native-atto-actor" --target atto-llvmc --parallel 2
+          test -x "$RUNNER_TEMP/native-atto-actor/atto-llvmc"
           command -v rustc
           rustc --edition=2021 -D warnings --test scripts/audit_no_gc_ir.rs -o "$RUNNER_TEMP/native-atto-actor/ir-audit-tests"
           "$RUNNER_TEMP/native-atto-actor/ir-audit-tests" --test-threads=1
@@ -117,7 +117,7 @@ jobs:
       - name: Run real Atto actor churn O0/O2 or fail closed
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          ORESLANG_LLVMC: ${{ runner.temp }}/native-atto-actor/oreslang-llvmc
+          ORESLANG_LLVMC: ${{ runner.temp }}/native-atto-actor/atto-llvmc
           ORES_NO_GC_IR_AUDIT: ${{ runner.temp }}/native-atto-actor/oreslang-no-gc-ir-audit
           CLANG: /usr/bin/clang-19
         shell: bash
