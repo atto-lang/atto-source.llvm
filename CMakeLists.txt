@@ -5072,3 +5072,17 @@ if(BUILD_TESTING)
         COMMAND atto-source-identity-codec-v1-test)
     set_tests_properties(source_identity_codec_v1_host_only PROPERTIES TIMEOUT 30)
 endif()
+
+# Host-only bounded identity inventory differential model.
+if(BUILD_TESTING)
+    add_executable(atto-source-identity-registry-v1-test
+        tests/source_identity_registry_v1_test.cpp)
+    target_include_directories(atto-source-identity-registry-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-source-identity-registry-v1-test PRIVATE cxx_std_17)
+    target_compile_options(atto-source-identity-registry-v1-test PRIVATE
+        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror>")
+    add_test(NAME source_identity_registry_v1_host_only
+        COMMAND atto-source-identity-registry-v1-test)
+    set_tests_properties(source_identity_registry_v1_host_only PROPERTIES TIMEOUT 30)
+endif()
