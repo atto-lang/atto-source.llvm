@@ -45,6 +45,10 @@ public:
             }
         }
     }
+    CoordinateIndexV1(const CoordinateIndexV1&) = delete;
+    CoordinateIndexV1& operator=(const CoordinateIndexV1&) = delete;
+    CoordinateIndexV1(CoordinateIndexV1&&) = delete;
+    CoordinateIndexV1& operator=(CoordinateIndexV1&&) = delete;
     Position at(std::size_t offset) const {
         if (offset > source_.size()) invalid();
         if (offset < source_.size() && ((byte(offset) & 0xc0) == 0x80 ||
