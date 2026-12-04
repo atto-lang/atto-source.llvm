@@ -1,0 +1,21 @@
+; Abstract integer read-loop invariant, not a proof of C++/POSIX refinement.
+; Assumes a valid span, 64-bit signed off_t, and positive read count <= request.
+; Six UNSAT obligations followed by two SAT boundary feasibility controls.
+(set-logic QF_LIA)
+(declare-const size Int)
+(declare-const done Int)
+(declare-const n Int)
+(declare-const offset Int)
+(define-fun cap () Int 1118)
+(define-fun maxoff () Int 9223372036854775807)
+(define-fun count () Int (ite (<= (- size done) cap) (- size done) cap))
+(assert (and (<= 0 done) (< done size) (<= size cap) (<= 0 offset) (<= (+ offset size) maxoff)))
+(assert (and (> n 0) (<= n count)))
+(push)(assert (or (<= count 0) (> count cap)))(check-sat)(pop)
+(push)(assert (> (+ done n) size))(check-sat)(pop)
+(push)(assert (<= (+ done n) done))(check-sat)(pop)
+(push)(assert (> (+ offset done) maxoff))(check-sat)(pop)
+(push)(assert (> (+ offset done n) maxoff))(check-sat)(pop)
+(push)(assert (>= (- size (+ done n)) (- size done)))(check-sat)(pop)
+(push)(assert (and (= size 1118) (= done 1117) (= n 1)))(check-sat)(pop)
+(push)(assert (and (= offset (- maxoff size)) (= done 0) (= n count)))(check-sat)(pop)
