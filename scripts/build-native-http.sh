@@ -5,7 +5,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 output="${1:-$root/build/native-http}"
 mkdir -p "$output"
 output="$(cd "$output" && pwd -P)"
-compiler="${ORESLANG_LLVMC:-$root/build/oreslang-llvmc}"
+compiler="${ORESLANG_LLVMC:-$root/build/atto-llvmc}"
 clang="${CLANG:-clang}"
 cxx="${CXX:-clang++}"
 flags=(-O2 -g)

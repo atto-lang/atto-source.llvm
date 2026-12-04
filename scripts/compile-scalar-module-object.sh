@@ -11,7 +11,7 @@ symbol="$3.$4"
 opt="${ORESLANG_LLVM_AOT_OPT_LEVEL:-2}"
 [[ "$opt" == 0 || "$opt" == 2 ]] || fail 'optimization must be 0 or 2'
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-compiler="${ORESLANG_LLVMC:-$root/build/oreslang-llvmc}"
+compiler="${ORESLANG_LLVMC:-$root/build/atto-llvmc}"
 auditor="${ORES_NO_GC_IR_AUDIT:-$root/build/oreslang-no-gc-ir-audit}"
 clang="$(command -v "${CLANG:-clang}")" || fail 'Clang required'
 [[ -x "$compiler" && -x "$auditor" ]] || fail 'compiler and auditor required'
