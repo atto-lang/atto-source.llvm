@@ -101,14 +101,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-19 llvm-19-dev cmake ninja-build gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
           /usr/bin/clang-19 --version
-      - name: Build source-owned oreslang-llvmc and mandatory no-GC IR auditor
+      - name: Build source-owned atto-llvmc and mandatory no-GC IR auditor
         shell: bash
         run: |
           set -euo pipefail
           cmake -S . -B "$RUNNER_TEMP/atto-llvm-compiler" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm
-          cmake --build "$RUNNER_TEMP/atto-llvm-compiler" --target oreslang-llvmc --parallel 2
-          test -x "$RUNNER_TEMP/atto-llvm-compiler/oreslang-llvmc"
-          sha256sum "$RUNNER_TEMP/atto-llvm-compiler/oreslang-llvmc"
+          cmake --build "$RUNNER_TEMP/atto-llvm-compiler" --target atto-llvmc --parallel 2
+          test -x "$RUNNER_TEMP/atto-llvm-compiler/atto-llvmc"
+          sha256sum "$RUNNER_TEMP/atto-llvm-compiler/atto-llvmc"
           # BUILD_TESTING=OFF does not define the CMake audit target. Compile
           # and test the audited Rust source directly; never skip this gate.
           command -v rustc
@@ -135,7 +135,7 @@ jobs:
       - name: Execute real AttoLang O0/O2 native guests
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          ORESLANG_LLVMC: ${{ runner.temp }}/atto-llvm-compiler/oreslang-llvmc
+          ORESLANG_LLVMC: ${{ runner.temp }}/atto-llvm-compiler/atto-llvmc
           ORES_NO_GC_IR_AUDIT: ${{ runner.temp }}/atto-llvm-compiler/oreslang-no-gc-ir-audit
           CLANG: /usr/bin/clang-19
         shell: bash
@@ -147,7 +147,7 @@ jobs:
       - name: Execute actual Atto compiler through separate native object pipeline
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          ORESLANG_LLVMC: ${{ runner.temp }}/atto-llvm-compiler/oreslang-llvmc
+          ORESLANG_LLVMC: ${{ runner.temp }}/atto-llvm-compiler/atto-llvmc
           ORES_NO_GC_IR_AUDIT: ${{ runner.temp }}/atto-llvm-compiler/oreslang-no-gc-ir-audit
           CLANG: /usr/bin/clang-19
           ORESLANG_AOT_OBJECT_PIPELINE: separate
@@ -176,7 +176,7 @@ jobs:
       - name: Execute real checked-dispatch native guest O0/O2 matrix
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          ORESLANG_LLVMC: ${{ runner.temp }}/atto-llvm-compiler/oreslang-llvmc
+          ORESLANG_LLVMC: ${{ runner.temp }}/atto-llvm-compiler/atto-llvmc
           ORES_NO_GC_IR_AUDIT: ${{ runner.temp }}/atto-llvm-compiler/oreslang-no-gc-ir-audit
           CLANG: /usr/bin/clang-19
         shell: bash
@@ -199,9 +199,9 @@ jobs:
       - name: Verify source borrow forwarding and stack-owner exclusion
         run: |
           set -euo pipefail
-          bash tests/native_borrow_tail_forward.sh "$RUNNER_TEMP/atto-llvm-compiler/oreslang-llvmc" /usr/bin/clang-19
-          bash tests/native_borrow_forward_machine.sh "$RUNNER_TEMP/atto-llvm-compiler/oreslang-llvmc" /usr/bin/llc-19 /usr/bin/clang-19
-          bash tests/arm64_borrow_forward_machine.sh "$RUNNER_TEMP/atto-llvm-compiler/oreslang-llvmc" /usr/bin/llc-19 /usr/bin/aarch64-linux-gnu-gcc
+          bash tests/native_borrow_tail_forward.sh "$RUNNER_TEMP/atto-llvm-compiler/atto-llvmc" /usr/bin/clang-19
+          bash tests/native_borrow_forward_machine.sh "$RUNNER_TEMP/atto-llvm-compiler/atto-llvmc" /usr/bin/llc-19 /usr/bin/clang-19
+          bash tests/arm64_borrow_forward_machine.sh "$RUNNER_TEMP/atto-llvm-compiler/atto-llvmc" /usr/bin/llc-19 /usr/bin/aarch64-linux-gnu-gcc
       - name: Retain guest receipts separately from host-only smoke
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

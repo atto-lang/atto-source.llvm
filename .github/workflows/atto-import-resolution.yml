@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build build --parallel 2 --target oreslang-llvmc oreslang-native-project-root-import-test
+          cmake --build build --parallel 2 --target atto-llvmc oreslang-native-project-root-import-test
       - name: Require exact import and canonical .atto CTest inventory
         shell: bash
         run: |

@@ -31,10 +31,10 @@ jobs:
           test -z "$(git status --porcelain)"
           git rev-parse HEAD 'HEAD^{tree}'
           cmake -S . -B build-return -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)" -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-return --target oreslang-llvmc --parallel 2
-          bash tests/conditional_return_native.sh build-return/oreslang-llvmc clang
-          python3 tests/conditional_return_canonical.py build-return/oreslang-llvmc clang
+          cmake --build build-return --target atto-llvmc --parallel 2
+          bash tests/conditional_return_native.sh build-return/atto-llvmc clang
+          python3 tests/conditional_return_canonical.py build-return/atto-llvmc clang
           test "$(git hash-object tests/fixtures/conditional-return-selector-corpus.mjs)" = f65c58970c2e23335c03660e8fe96a0bf2b94b58
           test "$(git hash-object tests/fixtures/conditional-return-selector-corpus.test.mjs)" = e297d03f3c71e6ede5f64e1f1d69fe65dcaf1b70
           node --test tests/fixtures/conditional-return-selector-corpus.test.mjs
-          node tests/conditional_selector_native.mjs build-return/oreslang-llvmc clang
+          node tests/conditional_selector_native.mjs build-return/atto-llvmc clang

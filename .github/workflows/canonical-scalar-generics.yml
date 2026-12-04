@@ -39,7 +39,7 @@ jobs:
       - name: Build real Oreslang native LLVM compiler
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build build --target oreslang-llvmc --parallel 2
+          cmake --build build --target atto-llvmc --parallel 2
       - name: Execute 20 canonical LLVM source to IR to Clang to native guests
         run: |
-          python3 scripts/verify_canonical_generic_scalar.py --common-source-root _canonical_common --compiler ./build/oreslang-llvmc --clang "$(command -v clang)"
+          python3 scripts/verify_canonical_generic_scalar.py --common-source-root _canonical_common --compiler ./build/atto-llvmc --clang "$(command -v clang)"
