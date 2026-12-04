@@ -70,9 +70,13 @@ def main():
             "-std=c11", "-pthread", "-I", str(cpp),
             "-DORESLANG_SOURCE_ACTOR_TESTING",
             "-Wl,--wrap=ores_logical_frames_v1_retain",
-            "-Wl,--wrap=ores_logical_frames_v1_release", "-o", str(guest),
+            "-Wl,--wrap=ores_logical_frames_v1_release",
+            "-Wl,--wrap=ores_native_vm_actor_reserve_wake",
+            "-Wl,--wrap=ores_native_vm_try_schedule_task",
+            "-Wl,--wrap=ores_native_vm_retain_current_data", "-o", str(guest),
         ])
         output = run([str(guest)])
+        assert "COMPILED_TASK_ROLLBACK_PASS stages=3" in output.stdout
         assert "COMPILED_TASK_FRAME_PIN_PASS acquired=" in output.stdout
         assert "compiled actor TASK/WAKE verified" in output.stdout
         assert "compiled actor timer, cooperation and STOP verified" in output.stdout
