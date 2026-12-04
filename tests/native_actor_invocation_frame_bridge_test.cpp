@@ -24,6 +24,7 @@ struct Fixture {
     std::unique_ptr<Bridge> frames;
     Bridge::Token a{},b{};
     Bridge::FrameRef root{},callee{};
+    Bridge::Obligation pin{},cleanup{};
     OresNativeWakeTicket wake{};
     OresNativeRetainedDataTicket retained{};
     std::atomic<int> a_suspended{0},a_resumed{0},b_processed{0};
@@ -49,6 +50,11 @@ extern "C" void on_data(void* raw,std::size_t actor,std::uint64_t payload) {
         CHECK(s.frames->push(s.a,16,s.callee).ok());
         const std::uint8_t saved[]={0x2a,0x11,0x09};
         CHECK(s.frames->write(s.a,s.callee,3,saved,3).ok());
+        CHECK(s.frames->retain(s.a,s.root,Bridge::ObligationKind::Pin,s.pin).ok());
+        CHECK(s.frames->retain(s.a,s.callee,Bridge::ObligationKind::Cleanup,s.cleanup).ok());
+        Bridge::Obligation denied{};
+        CHECK(s.frames->retain(s.a,s.root,Bridge::ObligationKind::Pin,denied).frame==FrameStatus::Busy);
+        CHECK(denied.ticket==0);
         Bridge::Ledger::Snapshot ledger{};
         Bridge::Frames::Snapshot bytes{};
         CHECK(s.frames->snapshot(ledger,bytes));
@@ -112,7 +118,12 @@ extern "C" void on_wake(void* raw,std::size_t actor,
     CHECK(s.frames->read(s.a,s.callee,3,actual,3).ok());
     CHECK(actual[0]==0x2a && actual[1]==0x11 && actual[2]==0x09);
     CHECK(s.frames->pop(s.a,s.root).frame==FrameStatus::NoFrame);
+    CHECK(s.frames->pop(s.a,s.callee).frame==FrameStatus::Busy);
+    CHECK(s.frames->release(s.a,s.cleanup).ok());
+    CHECK(s.frames->release(s.a,s.cleanup).frame==FrameStatus::Stale);
     CHECK(s.frames->pop(s.a,s.callee).ok());
+    CHECK(s.frames->pop(s.a,s.root).frame==FrameStatus::Busy);
+    CHECK(s.frames->release(s.a,s.pin).ok());
     CHECK(s.frames->pop(s.a,s.root).ok());
     CHECK(s.frames->finish_after_guest_exit(s.a)==Status::Ok);
     CHECK(s.frames->deliver_wake(s.a)==Status::Stale);
@@ -157,6 +168,9 @@ int main() {
     CHECK(ores_native_actor_scheduler_send(s.scheduler,s.actors[0],1));
     until(s.a_suspended,"A suspended");
     CHECK(s.frames->deliver_wake(s.a)==Status::Unauthorized);
+    CHECK(s.frames->release(s.a,s.pin).admission==Status::Unauthorized);
+    Bridge::Obligation denied{};
+    CHECK(s.frames->retain(s.a,s.root,Bridge::ObligationKind::Pin,denied).admission==Status::Unauthorized);
     CHECK(s.frames->read(s.a,s.callee,0,nullptr,0).admission==Status::Unauthorized);
     CHECK(ores_native_actor_scheduler_send(s.scheduler,s.actors[0],2));
     CHECK(ores_native_actor_scheduler_send(s.scheduler,s.actors[1],99));
