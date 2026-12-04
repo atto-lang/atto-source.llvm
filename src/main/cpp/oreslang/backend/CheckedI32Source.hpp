@@ -10,6 +10,9 @@
 #include <unordered_map>
 #include <vector>
 #include <limits>
+#include <optional>
+#include <algorithm>
+#include <array>
 
 namespace oreslang::checked_i32_source {
 class Compiler {
@@ -21,6 +24,70 @@ class Compiler {
     std::size_t at=0;
     std::unordered_map<std::string,llvm::Value*> locals;
     static constexpr std::int64_t min=-2147483648LL, max=2147483647LL;
+    struct Interval {std::int64_t lo=min,hi=max;};
+    using Env=std::unordered_map<std::string,Interval>;
+    using Path=std::optional<Env>;
+    struct Scalar {llvm::Value* ir;Interval r;std::string name;};
+    struct Predicate {llvm::Value* ir;Path yes,no;};
+    bool static_profile;
+    Path active=Env{};
+    static Interval hull(Interval a,Interval b) {return {std::min(a.lo,b.lo),std::max(a.hi,b.hi)};}
+    static Path join(Path a,const Path& b) {
+        if(!a)return b;
+        if(!b)return a;
+        for(auto& item:*a)item.second=hull(item.second,b->at(item.first));
+        return a;
+    }
+    Interval checked(std::int64_t lo,std::int64_t hi) const {
+        if(!static_profile||!active)return {};
+        if(lo<min||hi>max||lo>hi)throw std::runtime_error("E_CHECKED_I32_UNPROVEN");
+        return {lo,hi};
+    }
+    Scalar arithmetic(CheckedI32Op op,Scalar a,Scalar rhs) {
+        Interval r;
+        if(static_profile&&active) {
+            if(op==CheckedI32Op::Add)r=checked(a.r.lo+rhs.r.lo,a.r.hi+rhs.r.hi);
+            else if(op==CheckedI32Op::Subtract)r=checked(a.r.lo-rhs.r.hi,a.r.hi-rhs.r.lo);
+            else {
+                const std::array<std::int64_t,4> p={a.r.lo*rhs.r.lo,a.r.lo*rhs.r.hi,a.r.hi*rhs.r.lo,a.r.hi*rhs.r.hi};
+                const auto mm=std::minmax_element(p.begin(),p.end());r=checked(*mm.first,*mm.second);
+            }
+        }
+        return {emit_checked_i32(b,module,op,a.ir,rhs.ir),r,{}};
+    }
+    static bool possible(llvm::CmpInst::Predicate op,Interval a,Interval rhs) {
+        using C=llvm::CmpInst;
+        switch(op) {
+            case C::ICMP_SLT:return a.lo<rhs.hi;
+            case C::ICMP_SLE:return a.lo<=rhs.hi;
+            case C::ICMP_SGT:return a.hi>rhs.lo;
+            case C::ICMP_SGE:return a.hi>=rhs.lo;
+            case C::ICMP_EQ:return a.lo<=rhs.hi&&rhs.lo<=a.hi;
+            case C::ICMP_NE:return !(a.lo==a.hi&&rhs.lo==rhs.hi&&a.lo==rhs.lo);
+            default:throw std::runtime_error("invalid i32 predicate");
+        }
+    }
+    static Path restrict(Path p,const std::string& name,llvm::CmpInst::Predicate op,std::int64_t k) {
+        using C=llvm::CmpInst;
+        auto& r=p->at(name);
+        switch(op) {
+            case C::ICMP_SLT:r.hi=std::min(r.hi,k-1);break;
+            case C::ICMP_SLE:r.hi=std::min(r.hi,k);break;
+            case C::ICMP_SGT:r.lo=std::max(r.lo,k+1);break;
+            case C::ICMP_SGE:r.lo=std::max(r.lo,k);break;
+            case C::ICMP_EQ:r.lo=std::max(r.lo,k);r.hi=std::min(r.hi,k);break;
+            case C::ICMP_NE:if(r.lo==k)++r.lo;else if(r.hi==k)--r.hi;break;
+            default:throw std::runtime_error("invalid i32 predicate");
+        }
+        return r.lo>r.hi?Path{}:p;
+    }
+    Path refine(llvm::CmpInst::Predicate op,const Scalar& a,const Scalar& rhs) const {
+        if(!static_profile||!active)return active;
+        if(!possible(op,a.r,rhs.r))return {};
+        if(!a.name.empty()&&rhs.r.lo==rhs.r.hi)return restrict(active,a.name,op,rhs.r.lo);
+        if(!rhs.name.empty()&&a.r.lo==a.r.hi)return restrict(active,rhs.name,llvm::CmpInst::getSwappedPredicate(op),a.r.lo);
+        return active;
+    }
     [[noreturn]] void reject(const char* detail) const {
         throw std::runtime_error(std::string("E_CHECKED_I32_SOURCE: ")+detail+" at token "+std::to_string(at));
     }
@@ -53,7 +120,7 @@ class Compiler {
         ++at;return std::string(t);
     }
     llvm::IntegerType* i32() {return llvm::Type::getInt32Ty(context);}
-    llvm::Value* constant(std::int64_t v) {return llvm::ConstantInt::getSigned(i32(),v);}
+    Scalar constant(std::int64_t v) {return {llvm::ConstantInt::getSigned(i32(),v),{v,v},{}};}
     std::int64_t magnitude() {
         const auto t=peek();if(t.empty()||!digit(t.front()))reject("expected integer literal");
         std::int64_t v=0;
@@ -63,36 +130,36 @@ class Compiler {
         }
         ++at;return v;
     }
-    llvm::Value* primary(unsigned depth) {
+    Scalar primary(unsigned depth) {
         if(depth>32)reject("expression depth");
         if(take("-")) {
             if(!peek().empty()&&digit(peek().front())) return constant(-magnitude());
-            return emit_checked_i32_negate(b,module,primary(depth+1));
+            auto operand=primary(depth+1);return arithmetic(CheckedI32Op::Subtract,constant(0),operand);
         }
-        if(take("(")) {auto* v=expr(depth+1);need(")");return v;}
+        if(take("(")) {auto v=expr(depth+1);need(")");return v;}
         if(!peek().empty()&&digit(peek().front())) {
             const auto v=magnitude();if(v>max)reject("integer literal out of range");return constant(v);
         }
         auto n=name();const auto found=locals.find(n);
         if(found==locals.end())reject("unbound name");
-        return found->second;
+        return {found->second,static_profile&&active?active->at(n):Interval{},n};
     }
-    llvm::Value* product(unsigned depth) {
-        auto* a=primary(depth);
-        while(take("*")) {auto* rhs=primary(depth);a=emit_checked_i32(b,module,CheckedI32Op::Multiply,a,rhs);}
+    Scalar product(unsigned depth) {
+        auto a=primary(depth);
+        while(take("*")) {auto rhs=primary(depth);a=arithmetic(CheckedI32Op::Multiply,a,rhs);}
         return a;
     }
-    llvm::Value* expr(unsigned depth=0) {
-        auto* a=product(depth);
+    Scalar expr(unsigned depth=0) {
+        auto a=product(depth);
         while(peek()=="+"||peek()=="-") {
             const bool add=take("+");if(!add)need("-");
-            auto* rhs=product(depth);
-            a=emit_checked_i32(b,module,add?CheckedI32Op::Add:CheckedI32Op::Subtract,a,rhs);
+            auto rhs=product(depth);
+            a=arithmetic(add?CheckedI32Op::Add:CheckedI32Op::Subtract,a,rhs);
         }
         return a;
     }
-    llvm::Value* comparison() {
-        auto* a=expr();const auto op=peek();
+    Predicate comparison() {
+        auto a=expr();const auto op=peek();
         llvm::CmpInst::Predicate pred;
         if(op=="<")pred=llvm::CmpInst::ICMP_SLT;
         else if(op=="<=")pred=llvm::CmpInst::ICMP_SLE;
@@ -101,51 +168,53 @@ class Compiler {
         else if(op=="eq")pred=llvm::CmpInst::ICMP_EQ;
         else if(op=="neq")pred=llvm::CmpInst::ICMP_NE;
         else reject("expected signed comparison");
-        ++at;auto* rhs=expr();return b.CreateICmp(pred,a,rhs);
+        ++at;auto rhs=expr();return {b.CreateICmp(pred,a.ir,rhs.ir),refine(pred,a,rhs),refine(llvm::CmpInst::getInversePredicate(pred),a,rhs)};
     }
     // Evaluate RHS only through the selected edge. Use the actual post-
     // arithmetic insertion block for phi inputs, not the original RHS block.
     template<class Next>
-    llvm::Value* lazy(llvm::Value* left,bool conjunction,Next next) {
+    Predicate lazy(Predicate left,bool conjunction,Next next) {
         auto* origin=b.GetInsertBlock();
         auto* rhs=llvm::BasicBlock::Create(context,"logic.rhs",fn);
         auto* done=llvm::BasicBlock::Create(context,"logic.done",fn);
-        if(conjunction)b.CreateCondBr(left,rhs,done);else b.CreateCondBr(left,done,rhs);
-        b.SetInsertPoint(rhs);auto* value=next();
+        if(conjunction)b.CreateCondBr(left.ir,rhs,done);else b.CreateCondBr(left.ir,done,rhs);
+        active=conjunction?left.yes:left.no;
+        b.SetInsertPoint(rhs);auto value=next();
         auto* end=b.GetInsertBlock();b.CreateBr(done);b.SetInsertPoint(done);
         auto* phi=b.CreatePHI(llvm::Type::getInt1Ty(context),2,"logic.value");
         phi->addIncoming(llvm::ConstantInt::getBool(context,!conjunction),origin);
-        phi->addIncoming(value,end);return phi;
+        phi->addIncoming(value.ir,end);
+        return conjunction?Predicate{phi,value.yes,join(left.no,value.no)}:Predicate{phi,join(left.yes,value.yes),value.no};
     }
-    llvm::Value* conjunction() {
-        auto* a=comparison();
+    Predicate conjunction() {
+        auto a=comparison();
         while(take("&&"))a=lazy(a,true,[&]{return comparison();});
         return a;
     }
-    llvm::Value* condition() {
-        auto* a=conjunction();
+    Predicate condition() {
+        auto a=conjunction();
         while(take("||"))a=lazy(a,false,[&]{return conjunction();});
         return a;
     }
-    void terminal() {need("return");auto* v=expr();need(";");b.CreateRet(v);}
+    void terminal() {need("return");auto v=expr();need(";");b.CreateRet(v.ir);}
 public:
-    explicit Compiler(std::string_view s) {lex(s);}
+    explicit Compiler(std::string_view s,bool require_static=false):static_profile(require_static) {lex(s);}
     std::string compile() {
         need("pub");need("fnc");need("main");need("(");need("i32");auto param=name();
         need(")");need(":");need("i32");need("{");
         fn=llvm::Function::Create(llvm::FunctionType::get(i32(),{i32()},false),llvm::Function::ExternalLinkage,"main",module);
         b.SetInsertPoint(llvm::BasicBlock::Create(context,"entry",fn));
-        locals.emplace(param,fn->getArg(0));
+        locals.emplace(param,fn->getArg(0));active->emplace(param,Interval{});
         while(take("const")) {
             need("i32");auto n=name();if(locals.count(n))reject("duplicate binding");
-            need("=");auto* v=expr();need(";");locals.emplace(n,v);
+            need("=");auto v=expr();need(";");locals.emplace(n,v.ir);active->emplace(n,v.r);
         }
         if(take("do")) {
-            need("if");auto* c=condition();need("then");
+            need("if");auto c=condition();need("then");
             auto* yes=llvm::BasicBlock::Create(context,"if.yes",fn);
             auto* no=llvm::BasicBlock::Create(context,"if.no",fn);
-            b.CreateCondBr(c,yes,no);b.SetInsertPoint(yes);terminal();
-            b.SetInsertPoint(no);
+            b.CreateCondBr(c.ir,yes,no);active=c.yes;b.SetInsertPoint(yes);terminal();
+            active=c.no;b.SetInsertPoint(no);
             if(take("else")) {terminal();need("fi");}
             else {need("fi");terminal();}
         } else terminal();
@@ -154,5 +223,5 @@ public:
         std::string out;llvm::raw_string_ostream stream(out);module.print(stream,nullptr);stream.flush();return out;
     }
 };
-inline std::string compile(std::string_view s) {return Compiler(s).compile();}
+inline std::string compile(std::string_view s,bool require_static=false) {return Compiler(s,require_static).compile();}
 } // namespace oreslang::checked_i32_source
