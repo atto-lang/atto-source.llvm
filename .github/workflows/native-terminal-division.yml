@@ -27,6 +27,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git rev-parse HEAD 'HEAD^{tree}'
           cmake -G Ninja -S . -B "$RUNNER_TEMP/div-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build "$RUNNER_TEMP/div-build" --target atto-llvmc oreslang-no-gc-ir-audit-build -j2
-          bash tests/formal/run_native_division.sh "$RUNNER_TEMP/div-build/atto-llvmc" "$RUNNER_TEMP/div-build/oreslang-no-gc-ir-audit"
+          cmake --build "$RUNNER_TEMP/div-build" --target oreslang-llvmc oreslang-no-gc-ir-audit-build -j2
+          bash tests/formal/run_native_division.sh "$RUNNER_TEMP/div-build/oreslang-llvmc" "$RUNNER_TEMP/div-build/oreslang-no-gc-ir-audit"
           ctest --test-dir "$RUNNER_TEMP/div-build" --no-tests=error --output-on-failure -R '^native_(dynamic_division_terminal|literal_division_)'

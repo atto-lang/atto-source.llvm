@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compile the admitted host-language subset to a standalone native executable.
-# Unsupported source must fail in atto-llvmc, never fall back to an interpreter.
+# Unsupported source must fail in oreslang-llvmc, never fall back to an interpreter.
 set -euo pipefail
 [[ $# == 2 || $# == 3 ]] || { echo 'Usage: scripts/compile-aot.sh source.atto|source.ores output-executable [--link=static]' >&2; exit 64; }
 # Existing path links the admitted guest IR into one executable. Package
@@ -21,7 +21,7 @@ case "$opt_level" in
   *) echo 'ORESLANG_LLVM_AOT_OPT_LEVEL must be 0 or 2.' >&2; exit 64 ;;
 esac
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-compiler="${ORESLANG_LLVMC:-$root/build/atto-llvmc}"
+compiler="${ORESLANG_LLVMC:-$root/build/oreslang-llvmc}"
 clang="${CLANG:-clang}"
 # Strict opt-in: this only optimizes the currently admitted *single source* IR.
 # Cross-Oreslang-module LTO requires a future multi-unit compiler driver.
@@ -60,7 +60,7 @@ esac
 output_dir="$(cd "$(dirname "$2")" && pwd -P)"
 output_file="$output_dir/$(basename "$2")"
 [[ "$source_file" != "$output_file" ]] || { echo 'Source and executable paths must differ.' >&2; exit 64; }
-[[ -x "$compiler" ]] || { echo 'Build atto-llvmc first or set ORESLANG_LLVMC.' >&2; exit 69; }
+[[ -x "$compiler" ]] || { echo 'Build oreslang-llvmc first or set ORESLANG_LLVMC.' >&2; exit 69; }
 auditor="${ORES_NO_GC_IR_AUDIT:-$root/build/oreslang-no-gc-ir-audit}"
 [[ -x "$auditor" ]] || { echo 'Build oreslang-no-gc-ir-audit first or set ORES_NO_GC_IR_AUDIT.' >&2; exit 69; }
 clang_path="$(command -v "$clang")" || { echo 'Install Clang or set CLANG.' >&2; exit 69; }

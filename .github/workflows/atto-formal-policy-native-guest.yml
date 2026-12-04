@@ -44,8 +44,8 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build build --target atto-llvmc oreslang-no-gc-ir-audit-build --parallel 2
-          test -x build/atto-llvmc
+          cmake --build build --target oreslang-llvmc oreslang-no-gc-ir-audit-build --parallel 2
+          test -x build/oreslang-llvmc
           test -x build/oreslang-no-gc-ir-audit
       - name: Compile ten native AttoLang guest binaries and reject six invalid sources
         shell: bash

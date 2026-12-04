@@ -3,7 +3,7 @@ set -euo pipefail
 export LC_ALL=C
 ulimit -c 0 || true
 if [[ $# -ne 2 ]]; then
-  echo "usage: $0 <atto-llvmc> <clang>" >&2
+  echo "usage: $0 <oreslang-llvmc> <clang>" >&2
   exit 2
 fi
 compiler="$1"

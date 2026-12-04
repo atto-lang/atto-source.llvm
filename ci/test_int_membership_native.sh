@@ -2,7 +2,7 @@
 # Rust-hosted native LLVM compiler lane; real ELF execution, not a host oracle.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-compiler=target/release/atto-llvm
+compiler="${ATTO_LLVM_COMPILER:-target/release/atto-llvm}"
 test -x "$compiler"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

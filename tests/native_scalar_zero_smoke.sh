@@ -5,7 +5,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
-compiler="${1:-build/atto-llvmc}"
+compiler="${1:-build/oreslang-llvmc}"
 [[ -x "$compiler" ]] || { echo "missing executable native LLVM compiler" >&2; exit 2; }
 command -v clang >/dev/null || { echo "clang unavailable" >&2; exit 2; }
 fixtures="contracts/parity/native-scalar-zero-v1"

@@ -60,7 +60,7 @@ jobs:
           set -euo pipefail
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
             -DATTO_EXPECTED_SOURCE_SHA="$EXPECTED_SOURCE_SHA"
-          cmake --build build --target atto-llvmc --parallel 2
+          cmake --build build --target oreslang-llvmc --parallel 2
       - name: Verify checked branch SSA and execute LLVM guests at O0 and O2
         run: ctest --test-dir build --output-on-failure --no-tests=error -V -R '^native_index_checked_branch_cfg$'
       - name: Compile staged core, alloc and collections source modules
@@ -73,8 +73,8 @@ jobs:
             stdlib/std/collections.atto \
             tests/fixtures/core-alloc-ownership/positive_owned_copy.atto; do
             name="$(basename "$path" .atto)"
-            build/atto-llvmc --check "$path" > /dev/null
-            build/atto-llvmc "$path" > "build/atto-core-alloc-evidence/$name.ll"
+            build/oreslang-llvmc --check "$path" > /dev/null
+            build/oreslang-llvmc "$path" > "build/atto-core-alloc-evidence/$name.ll"
             test -s "build/atto-core-alloc-evidence/$name.ll"
             echo "LLVM_IR_EMITTED $path"
           done
@@ -83,8 +83,8 @@ jobs:
         run: |
           set -euo pipefail
           for path in tests/fixtures/core-alloc-ownership/negative_*.atto; do
-            build/atto-llvmc --check "$path" > /dev/null
-            if build/atto-llvmc "$path" > /tmp/borrow-unexpected-ir 2> /tmp/borrow-diagnostic; then
+            build/oreslang-llvmc --check "$path" > /dev/null
+            if build/oreslang-llvmc "$path" > /tmp/borrow-unexpected-ir 2> /tmp/borrow-diagnostic; then
               echo "::error::borrow-unsafe fixture compiled: $path"
               exit 1
             fi
@@ -185,7 +185,7 @@ jobs:
             const checked=JSON.parse(read(receiptDir+"atto-checked-i64-native/llvm-checked-i64-native-receipt.json"));
             const head=execFileSync("/usr/bin/git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
             const tree=execFileSync("/usr/bin/git",["rev-parse","HEAD^{tree}"],{encoding:"utf8"}).trim();
-            const compilerHash=sha(readFileSync("build/atto-llvmc"));
+            const compilerHash=sha(readFileSync("build/oreslang-llvmc"));
             if(head!==process.env.EXPECTED_SOURCE_SHA ||
                scalar.source_head!==head || checked.source_head!==head ||
                scalar.source_tree!==tree || checked.source_tree!==tree ||
@@ -249,7 +249,7 @@ jobs:
                original.verification!=="LLVM_ORIGINAL_SOURCE_GUEST_EXECUTED" ||
                original.source_head!==head || original.source_tree!==tree ||
                original.corpus_sha256!=="5fd8ed522dfaaead8dc1b2d780159a4f156482124b7515d0a788245fc594ebc8" ||
-               original.compiler_sha256!==sha(readFileSync("build/atto-llvmc")) ||
+               original.compiler_sha256!==sha(readFileSync("build/oreslang-llvmc")) ||
                original.compiler_sha256!==checked.compiler_sha256 ||
                original.clang_sha256!==checked.clang_sha256 ||
                original.probe_sha256!==sha(readFileSync("tests/atto_i64_original_guest_probe.c")) ||

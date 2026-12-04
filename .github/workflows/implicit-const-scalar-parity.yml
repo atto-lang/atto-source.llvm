@@ -40,11 +40,11 @@ jobs:
           cmake -G Ninja -S . -B "$RUNNER_TEMP/implicit-const-build" \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
             -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build "$RUNNER_TEMP/implicit-const-build" --target atto-llvmc --parallel 2
-          test -x "$RUNNER_TEMP/implicit-const-build/atto-llvmc"
+          cmake --build "$RUNNER_TEMP/implicit-const-build" --target oreslang-llvmc --parallel 2
+          test -x "$RUNNER_TEMP/implicit-const-build/oreslang-llvmc"
       - name: Compile and execute 12 positive guests at O0 and O2; prove five targeted rejections
         env:
-          ORESLANG_LLVMC: ${{ runner.temp }}/implicit-const-build/atto-llvmc
+          ORESLANG_LLVMC: ${{ runner.temp }}/implicit-const-build/oreslang-llvmc
           CLANG: clang
         run: |
           set -euo pipefail

@@ -149,13 +149,13 @@ jobs:
           cmake -S . -B build/native-core-aot -G Ninja \
             -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
             -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build build/native-core-aot --target atto-llvmc -j 2
+          cmake --build build/native-core-aot --target oreslang-llvmc -j 2
       - name: Execute all 24 full signed-i64 guest cases and negative control
         run: |
           set -euo pipefail
           mkdir -p build/core-math-execution
           python3 tests/native_aot_core_math_matrix.py \
-            --compiler build/native-core-aot/atto-llvmc \
+            --compiler build/native-core-aot/oreslang-llvmc \
             --clang "$(command -v clang)" \
             --evidence-dir build/core-math-execution \
             | tee build/core-math-execution/guest.log
@@ -171,8 +171,8 @@ jobs:
             > build/core-math-execution/fixture-blob.txt
           llvm-config --version > build/core-math-execution/llvm-version.txt
           clang --version > build/core-math-execution/clang-version.txt
-          if test -f build/native-core-aot/atto-llvmc; then
-            sha256sum build/native-core-aot/atto-llvmc \
+          if test -f build/native-core-aot/oreslang-llvmc; then
+            sha256sum build/native-core-aot/oreslang-llvmc \
               > build/core-math-execution/compiler-sha256.txt
           fi
       - name: Archive guest execution, including failures

@@ -27,5 +27,5 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git rev-parse HEAD 'HEAD^{tree}'
           cmake -G Ninja -S . -B "$RUNNER_TEMP/rem-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build "$RUNNER_TEMP/rem-build" --target atto-llvmc oreslang-no-gc-ir-audit-build -j2
-          bash tests/formal/run_native_rem_mod.sh "$RUNNER_TEMP/rem-build/atto-llvmc" "$RUNNER_TEMP/rem-build/oreslang-no-gc-ir-audit"
+          cmake --build "$RUNNER_TEMP/rem-build" --target oreslang-llvmc oreslang-no-gc-ir-audit-build -j2
+          bash tests/formal/run_native_rem_mod.sh "$RUNNER_TEMP/rem-build/oreslang-llvmc" "$RUNNER_TEMP/rem-build/oreslang-no-gc-ir-audit"

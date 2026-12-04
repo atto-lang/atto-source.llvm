@@ -7,7 +7,7 @@ set -euo pipefail
 export LC_ALL=C
 ulimit -c 0 || true
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-compiler="${ORESLANG_LLVMC:-$root/build/atto-llvmc}"
+compiler="${ORESLANG_LLVMC:-$root/build/oreslang-llvmc}"
 clang="${CLANG:-clang}"
 case "$compiler" in /*) ;; *) echo 'ORESLANG_LLVMC must be an absolute path' >&2; exit 2;; esac
 test -x "$compiler" || { echo "missing real compiler $compiler" >&2; exit 2; }

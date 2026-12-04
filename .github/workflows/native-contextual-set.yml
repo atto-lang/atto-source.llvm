@@ -28,6 +28,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y build-essential cmake clang llvm-dev
           cmake -S . -B "$RUNNER_TEMP/set-build" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build "$RUNNER_TEMP/set-build" --target atto-llvmc --parallel 2
-          bash tests/native_contextual_set.sh "$RUNNER_TEMP/set-build/atto-llvmc" clang
+          cmake --build "$RUNNER_TEMP/set-build" --target oreslang-llvmc --parallel 2
+          bash tests/native_contextual_set.sh "$RUNNER_TEMP/set-build/oreslang-llvmc" clang
           git diff --exit-code HEAD

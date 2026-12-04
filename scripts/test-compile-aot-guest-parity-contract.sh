@@ -9,7 +9,7 @@ mkdir -p "$tmp/repo/scripts" "$tmp/repo/contracts/atto-parity-v1" "$tmp/repo/tes
 cp -- "$root/scripts/compile-aot.sh" "$root/scripts/audit-aot-linked-image.sh" "$root/scripts/test-compile-aot-guest-parity.sh" "$tmp/repo/scripts/"
 printf '%s\n' 'pub fnc main(): int { return 40 + 2; }' > "$tmp/repo/contracts/atto-parity-v1/add.atto"
 printf '%s\n' 'pub fnc main(): int { return 42; }' > "$tmp/repo/tests/fixtures/numerics-atto-main.atto"
-cat > "$tmp/bin/atto-llvmc" <<'COMPILER'
+cat > "$tmp/bin/oreslang-llvmc" <<'COMPILER'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ $# == 2 && "$1" == --target=host && -f "$2" ]] || exit 64
@@ -39,7 +39,7 @@ if [[ "${ATTO_HOST_AUDIT_REJECT:-0}" == 1 ]]; then
   exit 73
 fi
 AUDITOR
-chmod 700 "$tmp/bin/atto-llvmc" "$tmp/bin/oreslang-no-gc-ir-audit"
+chmod 700 "$tmp/bin/oreslang-llvmc" "$tmp/bin/oreslang-no-gc-ir-audit"
 (
   cd "$tmp/repo"
   git init -q
@@ -48,7 +48,7 @@ chmod 700 "$tmp/bin/atto-llvmc" "$tmp/bin/oreslang-no-gc-ir-audit"
     -c core.hooksPath=/dev/null commit -qm 'synthetic test fixtures'
 )
 export EXPECTED_HEAD="$(git -C "$tmp/repo" rev-parse HEAD)"
-export ORESLANG_LLVMC="$tmp/bin/atto-llvmc"
+export ORESLANG_LLVMC="$tmp/bin/oreslang-llvmc"
 export ORES_NO_GC_IR_AUDIT="$tmp/bin/oreslang-no-gc-ir-audit"
 export CLANG="$(command -v clang)"
 unset ORESLANG_LLVM_AOT_OPT_LEVEL
