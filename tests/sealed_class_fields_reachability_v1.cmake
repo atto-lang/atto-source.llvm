@@ -113,7 +113,7 @@ fixture_positive(immutable_class "class-public-field-read-native.ores" 42)
 native_positive(two_static_fields
   "define class Pair as\n  pub final int left: 20;\n  pub final int right: 22;\nend\npub fnc main(): int {\n  let Pair p = new Pair();\n  return p.left + p.right;\n}\n" 42)
 native_positive(field_to_closed_helper
-  "define class Box as\n  pub final int value: 41;\nend\nfnc plus_one(int x): int { return x + 1; }\npub fnc main(): int {\n  let Box b = new Box();\n  return plus_one(b.value);\n}\n" 42)
+  "define class ValueCell as\n  pub final int value: 41;\nend\nfnc plus_one(int x): int { return x + 1; }\npub fnc main(): int {\n  let ValueCell b = new ValueCell();\n  return plus_one(b.value);\n}\n" 42)
 fixture_positive(forward_call "forward-call-main.ores" 42)
 fixture_positive(overloaded_arity "native-name-arity-overloads.ores" 24)
 fixture_positive(named_overload "named-call-arity-overload-main.ores" 43)
@@ -126,13 +126,13 @@ fixture_negative(mutable_class
   "class-multifield-independent-write.ores"
   "sealed class fields require immutable literal scalar defaults")
 compiler_negative(borrowed_class_parameter
-  "define class Box as\n  pub final int value: 42;\nend\nfnc read(borrow Box box): int { return box.value; }\npub fnc main(): int {\n  let Box box = new Box();\n  return read(rt borrow box);\n}\n"
+  "define class ValueCell as\n  pub final int value: 42;\nend\nfnc read(borrow ValueCell box): int { return box.value; }\npub fnc main(): int {\n  let ValueCell box = new ValueCell();\n  return read(rt borrow box);\n}\n"
   "sealed scalar AOT rejects non-scalar or borrowed parameter ABI")
 fixture_negative(parameterized_constructor
   "class-scalar-constructor-arithmetic-native.ores"
   "sealed class-field AOT rejects methods or parameterized constructors")
 compiler_negative(unknown_class_method_roots
-  "define class Box as\n  pub final int value: 42;\n  pub answer(): int { return self.value; }\nend\npub fnc main(): int {\n  let Box box = new Box();\n  return box.value;\n}\n"
+  "define class ValueCell as\n  pub final int value: 42;\n  pub answer(): int { return self.value; }\nend\npub fnc main(): int {\n  let ValueCell box = new ValueCell();\n  return box.value;\n}\n"
   "sealed class-field AOT rejects methods or parameterized constructors")
 compiler_negative(unresolved_control_flow_target
   "fnc main(): int {\n  if 1 == 1 then return missing(0); fi\n  return 42;\n}\n"
