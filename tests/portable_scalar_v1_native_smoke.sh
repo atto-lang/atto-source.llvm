@@ -57,9 +57,24 @@ do
     executed=$((executed+1))
   fi
 done
+# Historical v1 manifest is byte-pinned and shared with other backends.
+# LLVM #1294 subsequently landed checked signed division. Exercise the exact
+# historical negative source as a current positive without rewriting the
+# historical fixture, relaxing unrelated negatives, or claiming old parity.
+grep -Fq '"id": "div-int"' "$manifest"
+grep -Fq '"expression": "7 / 2"' "$manifest"
+grep -Fq '"reason": "unsupported-int-division"' "$manifest"
+printf 'pub fnc main():int{return 7 / 2;}\n' > "$work/div-int.atto"
+"$compiler" "$work/div-int.atto" > "$work/div-int.ll"
+clang -x ir "$work/div-int.ll" -o "$work/div-int"
+status=0
+"$work/div-int" > "$work/div-int.stdout" 2> "$work/div-int.stderr" || status=$?
+test "$status" -eq 3
+test ! -s "$work/div-int.stdout"
+test ! -s "$work/div-int.stderr"
+echo LLVM_PORTABLE_SCALAR_DIVISION_MIGRATED_PASS historical_negative=div-int current_exit=3
 rejected=0
 for record in \
-  'div-int|7 / 2' \
   'forbidden-caret|7 ^ 3' \
   'forbidden-double-caret|7 ^^ 3' \
   'forbidden-remainder|7 % 3' \
@@ -80,7 +95,7 @@ do
   rejected=$((rejected+1))
 done
 test "$accepted" -eq 16
-test "$rejected" -eq 6
+test "$rejected" -eq 5
 # Never call a mere compile of i64::MAX full-value execution evidence: the
 # existing native main wrapper translates only status codes 0..255.
-echo "LLVM_PORTABLE_SCALAR_AUTHORED_22 admitted=$accepted rejected=$rejected actual_os_exit_runs=$executed full_i64_guest_evidence=unverified"
+echo "LLVM_PORTABLE_SCALAR_CURRENT_22 original_positive_admitted=$accepted historical_negative_migrated=1 rejected=$rejected actual_os_exit_runs=$((executed+1)) full_i64_guest_evidence=unverified"
