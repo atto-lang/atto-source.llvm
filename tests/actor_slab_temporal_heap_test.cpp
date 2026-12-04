@@ -15,7 +15,49 @@ static ActorSlabHeapConfig config(unsigned n = 2, unsigned bits = 3) {
     c.handle_capacity = n; c.handle_generation_bits = bits; return c;
 }
 static constexpr std::array<std::byte, 1> payload{std::byte{42}};
+
+static void nested_matrix(){
+    unsigned cases=0, denied=0, unwound=0;
+    for(bool same:{false,true})for(Mode outer:{Mode::read,Mode::write})
+    for(Mode inner:{Mode::read,Mode::write})for(int action:{0,1,2})
+    for(bool unwind:{false,true}){
+        Heap h(config(),4096);auto a=h.allocate(4),b=h.allocate(4);CHECK(a&&b);
+        const auto& target=same?*a:*b;
+        const bool admit=!same||(outer==Mode::read&&inner==Mode::read);
+        const std::array<std::byte,1> v19{std::byte{19}},v23{std::byte{23}},zero{std::byte{0}};
+        bool caught=false;
+        try{
+            auto x=h.acquire(*a,outer);CHECK(x);
+            if(outer==Mode::write)CHECK(x->write(0,v19));
+            auto y=h.acquire(target,inner);
+            CHECK(bool(y)==admit);
+            if(!admit){++denied;CHECK(h.stats().slab_live==2&&h.stats().open);}
+            else{
+                if(inner==Mode::write)CHECK(y->write(0,v23));
+                if(action==1)CHECK(h.destroy(target));
+                if(action==2)h.stop();
+                CHECK(h.stats().slab_live==2&&h.stats().open==(action!=2));
+                std::array<std::byte,1> out{};
+                CHECK(x->read(0,out)&&out==(outer==Mode::write?v19:zero));
+                CHECK(y->read(0,out)&&out==(inner==Mode::write?v23:zero));
+                if(unwind)throw 123;
+            }
+        }catch(int n){CHECK(n==123);caught=true;++unwound;}
+        CHECK(caught==(admit&&unwind));
+        CHECK(h.stats().slab_live==std::size_t(admit&&action==2?0:admit&&action==1?1:2));
+        CHECK(h.stats().open==!(admit&&action==2)&&!h.stats().poisoned);
+        if(admit&&action!=0)CHECK(!h.acquire(target,Mode::read));
+        if(!(admit&&(action==2||(action==1&&same)))){
+            auto r=h.acquire(*a,Mode::read);std::array<std::byte,1> out{};
+            CHECK(r&&r->read(0,out)&&out==(outer==Mode::write?v19:zero));
+        }
+        h.stop();CHECK(!h.stats().open&&h.stats().slab_live==0&&!h.stats().poisoned);++cases;
+    }
+    CHECK(cases==48&&denied==18&&unwound==15);
+    std::puts("TEMPORAL_CPP_MATRIX_PASS cases=48 denied=18 unwind=15");
+}
 int main() {
+    nested_matrix();
     static_assert(sizeof(ActorSlabHeap::Handle32) == 4);
     bool denied = false;
     try { Heap too_small(config(), 0); } catch (const std::invalid_argument&) { denied = true; }
