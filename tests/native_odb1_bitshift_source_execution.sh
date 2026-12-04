@@ -19,9 +19,17 @@ compile_guest() {
   local name="$1"
   local source="$root/tests/fixtures/$name.atto"
   test -f "$source" || { echo "fixture missing: $source" >&2; exit 2; }
-  timeout 40s "$compiler" --target=host "$source" > "$work/$name.ll" 2>"$work/$name.err"
+  if ! timeout 40s "$compiler" --target=host "$source" > "$work/$name.ll" 2>"$work/$name.err"; then
+    echo "native shift source compilation failed: $name" >&2
+    cat "$work/$name.err" >&2
+    exit 1
+  fi
   test -s "$work/$name.ll" || { echo "empty LLVM IR $name" >&2; exit 1; }
-  "$clang" -O2 -x ir "$work/$name.ll" -o "$work/$name.bin" 2>"$work/$name.link.err"
+  if ! "$clang" -O2 -x ir "$work/$name.ll" -o "$work/$name.bin" 2>"$work/$name.link.err"; then
+    echo "native shift link failed: $name" >&2
+    cat "$work/$name.link.err" >&2
+    exit 1
+  fi
   test -x "$work/$name.bin"
 }
 compile_guest odb1-bitshift-parity-positive
