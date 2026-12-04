@@ -27,7 +27,44 @@ template<typename F> void reject(F&& f) {
     try { f(); } catch (const std::exception&) { denied=true; }
     require(denied);
 }
+// Exercise the exact allocator used by the arena constructor, without
+// mutating the process-global counter or requiring billions of allocations.
+void identity_exhaustion() {
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    using oreslang::runtime::detail::allocateSharedDomainIdentity;
+    std::atomic<std::uint64_t> next{max - 2};
+    std::array<std::atomic<unsigned>, 2> seen{};
+    std::atomic<unsigned> denied{0}, unexpected{0};
+    std::array<std::thread, 8> threads;
+    for (auto& worker : threads) worker = std::thread([&] {
+        try {
+            const auto id = allocateSharedDomainIdentity(next);
+            if (id == max - 2) ++seen[0];
+            else if (id == max - 1) ++seen[1];
+            else ++unexpected;
+        } catch (const std::overflow_error&) {
+            ++denied;
+        } catch (...) {
+            ++unexpected;
+        }
+    });
+    for (auto& worker : threads) worker.join();
+    require(seen[0] == 1 && seen[1] == 1 && denied == 6 && unexpected == 0);
+    require(next == max);
+    for (unsigned i = 0; i < 32; ++i) {
+        bool exhausted = false;
+        try { (void)allocateSharedDomainIdentity(next); }
+        catch (const std::overflow_error&) { exhausted = true; }
+        require(exhausted && next == max);
+    }
+    std::atomic<std::uint64_t> invalid{0};
+    bool invalidDenied = false;
+    try { (void)allocateSharedDomainIdentity(invalid); }
+    catch (const std::overflow_error&) { invalidDenied = true; }
+    require(invalidDenied && invalid == 0);
+}
 int main() {
+    identity_exhaustion();
     static_assert(!std::is_move_constructible_v<SharedDomainArena::Lease>);
     SharedDomainArena a;
     auto writerGrant=a.grant(101, 7, true, true);
