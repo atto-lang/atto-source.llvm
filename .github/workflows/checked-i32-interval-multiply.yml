@@ -1,0 +1,35 @@
+name: Checked i32 nonlinear interval symbolic proof
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/backend/CheckedI32Source.hpp'
+      - 'verification/formal/checked-i32-interval-multiply.smt2'
+      - '.github/workflows/checked-i32-interval-multiply.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  nonlinear-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact nonlinear model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/main/cpp/oreslang/backend/CheckedI32Source.hpp)" = 52431b1228160f55d35d01a7db669b82d120d5f4
+          test "$(git hash-object verification/formal/checked-i32-interval-multiply.smt2)" = 62c534cb2cc084fe2528d3a5473a822e583d0d30
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          actual="$(timeout 90 z3 -smt2 verification/formal/checked-i32-interval-multiply.smt2)"
+          printf '%s\n' "$actual"
+          test "$(printf '%s\n' "$actual" | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat'
+          echo CHECKED_I32_NONLINEAR_INTERVAL_MODEL_PASS unsat=8 sat=4 scope=CONDITIONAL_MODEL_ONLY
+          test -z "$(git status --porcelain --untracked-files=all)"

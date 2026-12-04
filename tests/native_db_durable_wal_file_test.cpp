@@ -1,3 +1,7 @@
+// Keep assert-based WAL test oracles active in release qualification.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 // Linux/POSIX host-only WAL append+fdatasync exercise, not guest execution.
 #include "oreslang/runtime/DbDurableWalFile.hpp"
 #include <array>

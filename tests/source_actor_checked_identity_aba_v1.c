@@ -43,6 +43,7 @@ static void until_ready(OresSourceActorId id) {
 static void prove_stale(OresSourceActorId old) {
     check(old != 0);
     check(oreslang_source_actor_ready_status_id(old) == -1);
+    check(oreslang_source_actor_wait_ready_blocking_id(old) == -1);
     check(!oreslang_source_actor_try_send_id(old, 42));
     check(!oreslang_source_actor_try_request_stop_id(old));
 }
@@ -60,7 +61,8 @@ static void positive(void) {
         check(oreslang_source_actor_test_address_reuses() == i);
         if (last)
             prove_stale(last);
-        until_ready(current);
+        check(oreslang_source_actor_wait_ready_blocking_id(current) == ORES_SOURCE_ACTOR_STARTUP_READY);
+        check(oreslang_source_actor_wait_ready_blocking_id(current) == ORES_SOURCE_ACTOR_STARTUP_READY);
         check(oreslang_source_actor_try_send_id(current, i));
         if ((i & 1u) == 0) {
             oreslang_source_actor_request_stop_id(current);
