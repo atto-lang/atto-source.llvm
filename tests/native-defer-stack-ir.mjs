@@ -19,11 +19,16 @@ function audit(ir) {
       if(s[op]!==0||prior&&s[prior]!==1||s.end!==0)throw Error("out-of-order capture "+op+": "+line);
       s[op]++;
     };
-    if(str.startsWith(id+" = alloca i64,")){advance("alloc",null);continue;}
-    if(/^store i64 .+, ptr /.test(str)&&str.includes("ptr "+id+",")){advance("store","start");continue;}
-    if(/^\S+ = load i64, ptr /.test(str)&&str.includes("ptr "+id+",")){advance("load","store");continue;}
-    if(/^call void @llvm\.lifetime\.start\.p0\(/.test(str)&&str.includes("ptr "+id+")")){advance("start","alloc");continue;}
-    if(/^call void @llvm\.lifetime\.end\.p0\(/.test(str)&&str.includes("ptr "+id+")")){advance("end","load");continue;}
+    // Only canonical scalar fixture instructions are accepted. Anchor the
+    // operand and extent; comments, extra operands, array counts and
+    // noncanonical lifetime sizes cannot stand in for an actual slot use.
+    const suffix=", ptr "+id+", align 8";
+    const prefix=str.endsWith(suffix)?str.slice(0,-suffix.length):"";
+    if(str===id+" = alloca i64, align 8"){advance("alloc",null);continue;}
+    if(/^store i64 (?:-?\d+|%[-\w.$]+|%"[^"\\]+")$/.test(prefix)){advance("store","start");continue;}
+    if(/^(?:%[-\w.$]+|%"[^"\\]+") = load i64$/.test(prefix)){advance("load","store");continue;}
+    if(str==="call void @llvm.lifetime.start.p0(i64 8, ptr "+id+")"){advance("start","alloc");continue;}
+    if(str==="call void @llvm.lifetime.end.p0(i64 8, ptr "+id+")"){advance("end","load");continue;}
     throw Error("unexpected capture use: "+line);
   }
   if(slots.size!==3)throw Error("expected three scalar capture slots; got "+slots.size);
@@ -43,7 +48,21 @@ function controls() {
     [changed[a],changed[b]]=[changed[b],changed[a]];
     try{audit(changed.join("\n"));}catch{denied++;continue;}throw Error("order mutation accepted");
   }
-  if(denied!==7)throw Error("control inventory mismatch");
+  const slot='%"$defer_capture_1.arm.stack"';
+  const bad=[
+    valid.replace("alloca i64, align 8","alloca i64, i64 100, align 8"),
+    valid.replace("alloca i64, align 8","alloca i64, align 1"),
+    valid.replace("lifetime.start.p0(i64 8","lifetime.start.p0(i64 1"),
+    valid.replace("lifetime.end.p0(i64 8","lifetime.end.p0(i64 -1"),
+    valid.replace("store i64 7, ptr "+slot+", align 8","store i64 7, ptr %other, align 8 ; ptr "+slot+","),
+    valid.replace("load i64, ptr "+slot+", align 8","load i64, ptr %other, align 8 ; ptr "+slot+","),
+    valid.replace("store i64 7","store i64 ptrtoint (ptr %other to i64)"),
+    valid.replace("load i64, ptr "+slot+", align 8","load i64, ptr "+slot+", align 1"),
+    valid.replace("store i64 7, ptr "+slot+", align 8","store i64 7, ptr "+slot+", align 8 ; extra"),
+  ];
+  for(const m of bad){try{audit(m);}catch{denied++;continue;}throw Error("shape mutation accepted");}
+  audit(valid.replace("store i64 7","store i64 %arg").replace("%v1 = load",'%"quoted result" = load'));
+  if(denied!==16)throw Error("control inventory mismatch");
   return denied;
 }
 const denied=controls();
