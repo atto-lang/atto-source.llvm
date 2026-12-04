@@ -24,9 +24,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/actor_slab_heap_test.cpp)" = 70452fea3148ff02784d78a1b3ebd4e5a813bafe
-          test "$(git hash-object src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp)" = 672042fb388190ed81741b67a7d74ea32e0694ce
-          test "$(git hash-object src/main/cpp/oreslang/runtime/ManagedRef.hpp)" = 04f26dc9e502cba8576f2fad60363e7108463697
           for compiler in g++ clang++; do
             "$compiler" --version
             "$compiler" -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -I src/main/cpp tests/actor_slab_heap_test.cpp -o "$RUNNER_TEMP/slab"

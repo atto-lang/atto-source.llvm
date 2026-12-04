@@ -47,6 +47,31 @@ function(atto_add_static_source_log_ir_abi_test target test_name)
     TIMEOUT 20)
 endfunction()
 
+# Host-only typed metadata planner; not guest admission.
+function(atto_add_callable_metadata_plan_v1_test)
+  add_executable(atto_callable_metadata_plan_v1_host_test tests/callable_metadata_plan_v1_test.cpp)
+  target_compile_features(atto_callable_metadata_plan_v1_host_test PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(atto_callable_metadata_plan_v1_host_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME callable_metadata_plan_v1_host_only COMMAND atto_callable_metadata_plan_v1_host_test)
+  set_tests_properties(callable_metadata_plan_v1_host_only PROPERTIES TIMEOUT 20 LABELS "host-only;callable-metadata")
+  add_executable(atto_callable_metadata_plan_v1_host_test_capacity tests/callable_metadata_plan_capacity_v1_test.cpp)
+  target_compile_features(atto_callable_metadata_plan_v1_host_test_capacity PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(atto_callable_metadata_plan_v1_host_test_capacity PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME callable_metadata_plan_v1_host_only_capacity COMMAND atto_callable_metadata_plan_v1_host_test_capacity)
+  set_tests_properties(callable_metadata_plan_v1_host_only_capacity PROPERTIES TIMEOUT 20 LABELS "host-only;callable-metadata")
+  add_executable(atto_callable_static_wrapper_v1_host_test tests/callable_static_wrapper_v1_test.cpp)
+  target_compile_features(atto_callable_static_wrapper_v1_host_test PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(atto_callable_static_wrapper_v1_host_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME atto_callable_static_wrapper_v1_host_test COMMAND atto_callable_static_wrapper_v1_host_test)
+  set_tests_properties(atto_callable_static_wrapper_v1_host_test PROPERTIES TIMEOUT 20 LABELS "host-only;callable-metadata")
+endfunction()
+
 # Host-only coverage metadata and receipt checks; no guest insertion claim.
 function(atto_add_coverage_host_v1_tests)
   foreach(name IN ITEMS probe_plan retained_probe actor_aggregate cohort)
@@ -68,6 +93,7 @@ option(ATTO_SOURCE_IDS_HOST_ONLY
 if(ATTO_SOURCE_IDS_HOST_ONLY)
   include(CTest)
   atto_add_coverage_host_v1_tests()
+  atto_add_callable_metadata_plan_v1_test()
 
   # Source-free registry metadata contract. This validates classification and
   # canonical identity only; it does not prove guest/LLVM lowering.
@@ -717,6 +743,7 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     atto_add_coverage_host_v1_tests()
+    atto_add_callable_metadata_plan_v1_test()
 endif()
 
 # core/range and core/cell are embedded from stdlib/LIBRARIES.txt
@@ -2882,7 +2909,8 @@ if(BUILD_TESTING)
     # NativeIpcAuthenticatedStreamSession.hpp is Linux-only (#error elsewhere).
     if(OpenSSL_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(oreslang-native-ipc-authenticated-session-failpoint-test
-            tests/native_ipc_authenticated_session_failpoint_test.cpp)
+            tests/native_ipc_authenticated_session_failpoint_test.cpp
+            tests/native_ipc_authenticated_session_failpoint_alloc.cpp)
         target_include_directories(oreslang-native-ipc-authenticated-session-failpoint-test PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
         target_link_libraries(oreslang-native-ipc-authenticated-session-failpoint-test PRIVATE
@@ -9317,7 +9345,8 @@ endif()
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)
     add_executable(oreslang-gpu-actor-host-bridge-v0-test
-        tests/gpu_actor_host_turn_bridge_v0_test.cpp)
+        tests/gpu_actor_host_turn_bridge_v0_test.cpp
+        src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     target_include_directories(oreslang-gpu-actor-host-bridge-v0-test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
     target_compile_features(oreslang-gpu-actor-host-bridge-v0-test PRIVATE cxx_std_17)
@@ -10984,9 +11013,9 @@ if(BUILD_TESTING)
   target_include_directories(oreslang-actor-slab-heap-golden-v2-test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
   target_compile_options(oreslang-actor-slab-heap-golden-v2-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
-  add_test(NAME native_actor_slab_heap_golden_v2
+  add_test(NAME native_actor_slab_heap_golden_v3
     COMMAND oreslang-actor-slab-heap-golden-v2-test
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/actor_slab_heap_golden_v2.txt")
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/actor_slab_heap_golden_v3.txt")
 endif()
 
 # Atto-XO identical-source financial arithmetic guests; not a host-only check.

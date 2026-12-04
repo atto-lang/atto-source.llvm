@@ -182,7 +182,10 @@ static int read_locked(atto_fs_broker *b, uint64_t tenant, uint64_t gen,
     if (!output || !nread || capacity > ATTO_FS_MAX_BYTES) return -EINVAL;
     const int auth = authorized(b, tenant, gen, path, 0);
     if (auth) return auth;
-    const int fd = open_beneath(b->root_fd, path, O_RDONLY, 0);
+    /* Reject special files after opening the actual inode, but do not let
+     * a FIFO with no writer block the broker before fstat can reject it.
+     * O_NONBLOCK does not make ordinary disk reads nonblocking. */
+    const int fd = open_beneath(b->root_fd, path, O_RDONLY | O_NONBLOCK, 0);
     if (fd < 0) return fd;
     struct stat st;
     int code = 0;

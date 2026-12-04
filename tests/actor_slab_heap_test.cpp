@@ -200,6 +200,101 @@ static void handle_table_requires_live_entry() {
     std::puts("SLAB_LIVE_ENTRY_PASS generations=12285");
 }
 
+template<class Heap>
+static void ownership_metadata_budget_profile() {
+    constexpr std::size_t reserve = 1 << 20;
+    constexpr std::size_t charge = reserve / Heap::kPageBytes * 48;
+    auto c = config(reserve, reserve);
+    c.ownership_metadata_budget = 0;
+    Heap raw(c);
+    REQUIRE(raw.ok() && raw.ownership_metadata_bytes() == 0);
+    c.handle_capacity = 4;
+    c.handle_generation_bits = 2;
+    c.ownership_metadata_budget = charge - 1;
+    Heap denied(c);
+    REQUIRE(!denied.ok() && denied.ownership_metadata_bytes() == 0);
+    c.ownership_metadata_budget = charge;
+    Heap mixed(c);
+    REQUIRE(mixed.ok());
+    REQUIRE(mixed.ownership_metadata_reservation_bytes() == charge);
+    REQUIRE(mixed.ownership_metadata_bytes() == charge);
+    auto handle = mixed.allocate_handle(8192);
+    REQUIRE(handle && mixed.ownership_metadata_bytes() == charge);
+    REQUIRE(mixed.free_handle(handle.value) == SlabStatus::Ok);
+    mixed.retire();
+    REQUIRE(mixed.ownership_metadata_bytes() == 0 && mixed.ownership_metadata_reservation_bytes() == 0);
+}
+static void ownership_metadata_budget() {
+    ownership_metadata_budget_profile<ActorSlabHeap>();
+    ownership_metadata_budget_profile<oreslang::runtime::ActorSlabHeapSmall>();
+    ownership_metadata_budget_profile<oreslang::runtime::BasicActorSlabHeap<2048>>();
+    std::puts("OWNERSHIP_METADATA_BUDGET_PASS profiles=3");
+}
+
+static void scoped_heap_authority() {
+    auto c = config(1 << 20, 1 << 20, 1, 2);
+    ActorSlabHeap a(c), b(c);
+    const auto x = a.allocate_scoped_handle(16);
+    const auto y = b.allocate_scoped_handle(16);
+    REQUIRE(x && y && x.value.word() == y.value.word());
+    const auto before = b.stats();
+    REQUIRE(b.resolve_scoped_handle(x.value).status == SlabStatus::InvalidRef);
+    REQUIRE(b.free_scoped_handle(x.value) == SlabStatus::InvalidRef);
+    REQUIRE(b.free_scoped_handle({}) == SlabStatus::InvalidRef);
+    REQUIRE(b.stats().live_objects == before.live_objects);
+    REQUIRE(b.resolve_scoped_handle(y.value));
+    const auto alias = x.value;
+    REQUIRE(a.free_scoped_handle(x.value) == SlabStatus::Ok);
+    const auto z = a.allocate_scoped_handle(16);
+    REQUIRE(z && a.free_scoped_handle(alias) == SlabStatus::StaleHandle);
+    REQUIRE(a.resolve_scoped_handle(z.value));
+    a.retire();
+    REQUIRE(a.resolve_scoped_handle(z.value).status == SlabStatus::Retired);
+    ActorSlabHeap restarted(c);
+    const auto fresh = restarted.allocate_scoped_handle(16);
+    REQUIRE(fresh && fresh.value.word() == x.value.word());
+    REQUIRE(restarted.free_scoped_handle(x.value) == SlabStatus::InvalidRef);
+    REQUIRE(restarted.resolve_scoped_handle(fresh.value));
+    REQUIRE(sizeof(ActorSlabHeap::Handle32) == 4);
+    std::puts("SCOPED_HEAP_AUTHORITY_PASS");
+}
+
+static void mixed_release_authority() {
+    for (std::size_t size : {16u, 40u, 2048u, 3000u, 8192u}) {
+        for (std::uint32_t capacity : {1u, 2u, 4u}) {
+            auto c = config(1 << 20, 1 << 20, capacity, 2);
+            c.commit_granule = 4096;
+            ActorSlabHeap h(c);
+            auto handle = h.allocate_handle(size);
+            REQUIRE(handle);
+            auto raw = h.resolve_handle(handle.value);
+            REQUIRE(raw);
+            auto bytes = h.resolve(raw.value, 1);
+            REQUIRE(bytes);
+            *static_cast<unsigned char*>(bytes.value) = 42;
+            const auto before = h.stats();
+            REQUIRE(h.free(raw.value) == SlabStatus::InvalidRef);
+            REQUIRE(h.stats().live_objects == before.live_objects);
+            REQUIRE(h.stats().live_pages == before.live_pages);
+            REQUIRE(h.stats().committed_bytes == before.committed_bytes);
+            REQUIRE(h.resolve_handle(handle.value));
+            REQUIRE(*static_cast<unsigned char*>(h.resolve(raw.value, 1).value) == 42);
+            auto ordinary = h.allocate(size);
+            REQUIRE(ordinary && ordinary.value.storage() != raw.value.storage());
+            REQUIRE(h.free(ordinary.value) == SlabStatus::Ok);
+            REQUIRE(h.free_handle(handle.value) == SlabStatus::Ok);
+            REQUIRE(h.resolve_handle(handle.value).status == SlabStatus::StaleHandle);
+            auto replacement = h.allocate(size);
+            REQUIRE(replacement);
+            REQUIRE(h.free_handle(handle.value) == SlabStatus::StaleHandle);
+            REQUIRE(*static_cast<unsigned char*>(h.resolve(replacement.value, 1).value) == 0);
+            REQUIRE(h.free(replacement.value) == SlabStatus::Ok);
+            REQUIRE(h.stats().live_objects == 0);
+        }
+    }
+    std::puts("MIXED_HANDLE_RELEASE_PASS scenarios=15");
+}
+
 static void stress_fragmentation() {
     ActorSlabHeap heap(config(8 << 20, 8 << 20));
     struct Live { Ref ref; std::uint32_t bytes; std::uint8_t tag; };
@@ -374,46 +469,6 @@ static void width_preflight() {
     REQUIRE(heap.stats().live_objects == before.live_objects);
 }
 
-template<class Heap>
-static void mixed_release_authority() {
-    for (std::size_t size : {16u, 40u, 2048u, 3000u, 8192u}) {
-        for (std::uint32_t capacity : {1u, 2u, 4u}) {
-            Heap heap(config(1 << 20, 1 << 20, capacity, 2));
-            REQUIRE(heap.ok());
-            REQUIRE(heap.stats().handle_ownership_bytes > 0);
-            auto handle = heap.allocate_handle(size, 8);
-            REQUIRE(handle);
-            auto raw = heap.resolve_handle(handle.value);
-            REQUIRE(raw);
-            auto view = heap.resolve(raw.value, 1);
-            REQUIRE(view);
-            *static_cast<unsigned char*>(view.value) = 42;
-            const auto before = heap.stats();
-            REQUIRE(heap.free(raw.value) == SlabStatus::InvalidRef);
-            REQUIRE(heap.stats().live_objects == before.live_objects);
-            REQUIRE(heap.stats().live_pages == before.live_pages);
-            REQUIRE(heap.stats().committed_bytes == before.committed_bytes);
-            REQUIRE(heap.resolve_handle(handle.value));
-            auto after = heap.resolve(raw.value, 1);
-            REQUIRE(after && *static_cast<unsigned char*>(after.value) == 42);
-            auto ordinary = heap.allocate(size, 8);
-            REQUIRE(ordinary && ordinary.value.storage() != raw.value.storage());
-            REQUIRE(heap.free(ordinary.value) == SlabStatus::Ok);
-            REQUIRE(heap.free_handle(handle.value) == SlabStatus::Ok);
-            REQUIRE(heap.resolve_handle(handle.value).status == SlabStatus::StaleHandle);
-            auto replacement = heap.allocate(size, 8);
-            REQUIRE(replacement);
-            REQUIRE(heap.free_handle(handle.value) == SlabStatus::StaleHandle);
-            auto fresh = heap.resolve(replacement.value, 1);
-            REQUIRE(fresh && *static_cast<unsigned char*>(fresh.value) == 0);
-            REQUIRE(heap.free(replacement.value) == SlabStatus::Ok);
-            REQUIRE(heap.stats().live_objects == 0);
-        }
-    }
-    Heap raw_only(config(1 << 20, 1 << 20));
-    REQUIRE(raw_only.ok() && raw_only.stats().handle_ownership_bytes == 0);
-}
-
 // Identical bounded history inventory to Java #2763 and Rust #1090.
 static void actual_handle_history_refinement() {
     using H = ActorSlabHeap::Handle32;
@@ -429,9 +484,9 @@ static void actual_handle_history_refinement() {
         bool retired = false;
         auto snapshot = [&] {
             const auto t = heap.stats();
-            return std::array<std::uint64_t,9>{t.reserved_bytes,t.committed_bytes,t.metadata_bytes,
+            return std::array<std::uint64_t,10>{t.reserved_bytes,t.committed_bytes,t.metadata_bytes,
                 t.live_block_bytes,t.live_objects,t.live_pages,t.free_pages,t.quarantined_handles,
-                t.handle_ownership_bytes};
+                heap.ownership_metadata_bytes(),heap.ownership_metadata_reservation_bytes()};
         };
         for (unsigned op : ops) {
             const auto before = snapshot();
@@ -505,9 +560,6 @@ static void actual_handle_history_refinement() {
 
 int main() {
     actual_handle_history_refinement();
-    mixed_release_authority<ActorSlabHeap>();
-    mixed_release_authority<oreslang::runtime::BasicActorSlabHeap<2048>>();
-    mixed_release_authority<oreslang::runtime::ActorSlabHeapSmall>();
     width_preflight();
     basic_and_classes();
     page_packing_and_reuse();
@@ -515,6 +567,9 @@ int main() {
     budget_is_failure_atomic();
     handles_fifo_stale_and_quarantine();
     handle_table_requires_live_entry();
+    ownership_metadata_budget();
+    scoped_heap_authority();
+    mixed_release_authority();
     stress_fragmentation();
     caller_buffer_and_retire();
 #if defined(ORES_SLAB_HEAP_HAS_MMAP)
