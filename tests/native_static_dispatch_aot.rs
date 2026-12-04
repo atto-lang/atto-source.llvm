@@ -75,13 +75,13 @@ pub fnc main():int{
 }
 "#;
 
-    const OVERLOADED: &str = r#"define class Box as
+    const OVERLOADED: &str = r#"define class ValueCell as
   let int value=20;
   pub read():int{return self.value;}
   pub read(int n):int{return self.value+n;}
 end
 pub fnc main():int{
-  let Box b=new Box();
+  let ValueCell b=new ValueCell();
   return b.read()+b.read(2);
 }
 "#;
@@ -163,7 +163,7 @@ pub fnc main():int{
         compile_and_execute(&compiler, &clang, &root.0, "simple", POSITIVE,
             &["Counter.add", "Counter.read"])?;
         compile_and_execute(&compiler, &clang, &root.0, "overloaded", OVERLOADED,
-            &["Box.read$arity0", "Box.read$arity1"])?;
+            &["ValueCell.read$arity0", "ValueCell.read$arity1"])?;
         const PREFIX: &str = "define class Counter as let int value=40; pub read():int{return self.value;} end\n";
         must_reject(&compiler, &root.0, "wrong_arity",
             &(PREFIX.to_string() + "pub fnc main():int{let Counter c=new Counter();return c.read(1);}"),
@@ -175,7 +175,7 @@ pub fnc main():int{
             "define class Counter as let int value=42; pub read():int{return self.value;} pub read():int{return 0;} end pub fnc main():int{return 0;}",
             "duplicate native method")?;
         must_reject(&compiler, &root.0, "private_method",
-            "define class Box as let int value=42; hidden():int{return self.value;} end pub fnc main():int{let Box b=new Box();return b.hidden();}",
+            "define class ValueCell as let int value=42; hidden():int{return self.value;} end pub fnc main():int{let ValueCell b=new ValueCell();return b.hidden();}",
             "private instance method")?;
         eprintln!("PASS: 2 compiled class guests, exact direct/overload symbols, O0/O2 exit 42, and 4 source rejections");
         Ok(())
@@ -202,8 +202,8 @@ mod tests {
 
     #[test]
     fn identifies_overload_slot_symbols() {
-        let ir = "%v = call i64 @\"Box.read$arity0\"(ptr %c)\n%w = call i64 @\"Box.read$arity1\"(ptr %c, i64 2)";
-        assert!(require_direct_method_calls(ir, &["Box.read$arity0", "Box.read$arity1"]).is_ok());
+        let ir = "%v = call i64 @\"ValueCell.read$arity0\"(ptr %c)\n%w = call i64 @\"ValueCell.read$arity1\"(ptr %c, i64 2)";
+        assert!(require_direct_method_calls(ir, &["ValueCell.read$arity0", "ValueCell.read$arity1"]).is_ok());
     }
 
     #[test]
@@ -249,8 +249,8 @@ mod tests {
 
     #[test]
     fn rejects_wrong_overload_arity() {
-        let ir = "%v = call i64 @\"Box.read$arity1\"(ptr %c, i64 2)";
-        assert!(require_direct_method_calls(ir, &["Box.read$arity0"]).is_err());
+        let ir = "%v = call i64 @\"ValueCell.read$arity1\"(ptr %c, i64 2)";
+        assert!(require_direct_method_calls(ir, &["ValueCell.read$arity0"]).is_err());
     }
 
     #[test]
