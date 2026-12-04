@@ -1,12 +1,40 @@
 #define _POSIX_C_SOURCE 200809L
 #include "oreslang/runtime/SourceActorBootstrap.h"
 #include "oreslang/runtime/NativeOresVM.h"
+#include "oreslang/runtime/NativeActorLogicalFramesV1.h"
 
 #include <assert.h>
 #include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <time.h>
+
+/* Observe actual linker-resolved obligation ABI calls from production source.
+ * Successful admission must block frame pop until the exact pin is settled. */
+static atomic_uint pin_acquires, pin_releases;
+int __real_ores_logical_frames_v1_retain(OresNativeActorLogicalFramesV1*,
+    OresLogicalFrameV1,OresLogicalFrameObligationKindV1,OresLogicalFrameObligationV1*);
+int __real_ores_logical_frames_v1_release(OresNativeActorLogicalFramesV1*,
+    OresLogicalFrameObligationV1);
+int __wrap_ores_logical_frames_v1_retain(OresNativeActorLogicalFramesV1* s,
+    OresLogicalFrameV1 f,OresLogicalFrameObligationKindV1 kind,OresLogicalFrameObligationV1* out) {
+    int ok=__real_ores_logical_frames_v1_retain(s,f,kind,out);
+    if(ok && kind==ORES_LOGICAL_FRAME_PIN_V1) {
+        assert(out->ticket);
+        assert(!ores_logical_frames_v1_pop(s,f));
+        atomic_fetch_add(&pin_acquires,1);
+    }
+    return ok;
+}
+int __wrap_ores_logical_frames_v1_release(OresNativeActorLogicalFramesV1* s,
+    OresLogicalFrameObligationV1 ticket) {
+    int ok=__real_ores_logical_frames_v1_release(s,ticket);
+    if(ok && ticket.kind==ORES_LOGICAL_FRAME_PIN_V1) {
+        assert(!__real_ores_logical_frames_v1_release(s,ticket));
+        atomic_fetch_add(&pin_releases,1);
+    }
+    return ok;
+}
 
 int compiled_source_main(void);
 void oreslang_actor_Worker_init(OresActorI64Heap*, uint64_t, uint64_t);
@@ -181,6 +209,9 @@ int main(void) {
     assert(oreslang_source_actor_test_last_panic_code() == ORES_SOURCE_ACTOR_FAILURE_TASK);
     oreslang_source_actor_stop_id(fast);
     assert(!oreslang_source_actor_message_receipt_id(slow, &(OresSourceActorMessageReceipt){0}));
+    unsigned acquired=atomic_load(&pin_acquires), released=atomic_load(&pin_releases);
+    assert(acquired>=7 && acquired==released);
+    printf("COMPILED_TASK_FRAME_PIN_PASS acquired=%u released=%u\n",acquired,released);
     puts("compiled actor TASK/WAKE verified");
     return 0;
 }
