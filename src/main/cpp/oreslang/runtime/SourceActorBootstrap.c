@@ -26,6 +26,7 @@
 
 typedef struct {
     OresLogicalFrameV1 frame;
+    OresLogicalFrameObligationV1 continuation_pin;
     OresNativeWakeTicket wake;
     OresNativeWakeTicket timer;
     OresNativeRetainedDataTicket data;
@@ -732,6 +733,8 @@ static void suspend_for_child(SourceActor* actor) {
     ensure(!actor->awaiting.data.execution_id);
     if (ores_logical_frames_v1_begin(actor->logical_frames, actor->id, 1, &logical)
         && ores_logical_frames_v1_push(actor->logical_frames, logical, &pending.frame)
+        && ores_logical_frames_v1_retain(actor->logical_frames, pending.frame,
+            ORES_LOGICAL_FRAME_PIN_V1, &pending.continuation_pin)
         && ores_native_vm_actor_reserve_wake(group.vm, ORES_NATIVE_VM_MAIN,
             actor->ref, actor->ref, 1, logical.generation,
             SOURCE_ACTOR_BOOTSTRAP_CODE_GENERATION, logical.generation, &pending.wake)
@@ -745,6 +748,10 @@ static void suspend_for_child(SourceActor* actor) {
     }
     if (pending.wake.slot_generation)
         (void)ores_native_vm_actor_cancel_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.wake);
+    /* The pin is acquired before any wake/task publication. Failed admission
+     * settles it on the original carrier before scrubbing the frame. */
+    if (pending.continuation_pin.ticket)
+        ensure(ores_logical_frames_v1_release(actor->logical_frames, pending.continuation_pin));
     if (logical.generation) ensure(ores_logical_frames_v1_cancel(actor->logical_frames, logical));
     /* If admission had queued TASK before retain failed, it sees no frame. */
     finish_message(actor, 0, ORES_SOURCE_ACTOR_FAILURE_FRAME);
@@ -858,6 +865,8 @@ static void resume_child_wait(void* raw, size_t slot,
             actor->logical_frames, pending.frame, 0, &value, sizeof(value)));
         value = actor->task_resume(value);
     }
+    /* The scalar continuation has returned; no capture destructor is implied. */
+    ensure(ores_logical_frames_v1_release(actor->logical_frames, pending.continuation_pin));
     ensure(ores_logical_frames_v1_pop(actor->logical_frames, pending.frame));
     ensure(ores_logical_frames_v1_end(actor->logical_frames, pending.frame.turn));
     actor->awaiting = (SourceActorAwait){0};
@@ -877,6 +886,7 @@ static int cleanup_child_wait(void* raw, size_t slot, OresNativeRetainedDataTick
     if (pending.timer.slot_generation)
         (void)ores_native_vm_actor_abort_transferred_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.timer);
     claim_child_frame(actor, &pending);
+    if (!ores_logical_frames_v1_release(actor->logical_frames, pending.continuation_pin)) return 0;
     if (!ores_logical_frames_v1_cancel(actor->logical_frames, pending.frame.turn)) return 0;
     actor->awaiting = (SourceActorAwait){0};
     return 1;
