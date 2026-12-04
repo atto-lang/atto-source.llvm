@@ -7049,6 +7049,96 @@ private:
                 value.statements.push_back(std::move(scope));
                 continue;
             }
+            if (token_.text == "while" && !experimental_rt_scalar_loop_ && [&] {
+                Lexer look = lexer_;
+                auto first = look.next();
+                if (first.text == "(") first = look.next();
+                if (first.kind != Kind::Identifier || look.next().text != "<") return false;
+                (void)look.next();
+                auto delimiter = look.next().text;
+                if (delimiter == ")") delimiter = look.next().text;
+                if (delimiter != "{" && delimiter != "do") return false;
+                const auto binding = look.next().text;
+                if (binding != "const" && binding != "val" && binding != "let") return false;
+                return look.next().kind == Kind::Identifier && look.next().text == "=" && look.next().text == "spawn";
+            }()) {
+                // A narrow native CFG vertical slice: one scoped actor lifetime
+                // per iteration, closed by a synchronous physical stop/join.
+                // This deliberately does not permit actor refs, loans or
+                // continuations to cross an asynchronous loop back-edge.
+                if (!owner.empty() || relative_import_unit_ || terminal_try_finally || return_guards_started ||
+                        value.bounded_actor_churn || value.scalar_while ||
+                        value.name != "main" || !value.exported ||
+                        !value.parameters.empty() || value.returns_void ||
+                        value.return_type != ScalarType::I64 ||
+                        value.locals.size() != 1 ||
+                        !value.statements.empty() || !value.early_returns.empty() ||
+                        !value.actor_spawns.empty() || !value.actor_actions.empty() ||
+                        !value.actor_field_writes.empty() ||
+                        !value.source_tasks.empty() || !value.future_pipelines.empty() ||
+                        !value.ready_await_actor.empty() ||
+                        !value.done_await_actor.empty() ||
+                        value.has_declared_effects)
+                    fail("bounded actor churn requires isolated zero-argument pub int main");
+                const LocalBinding& local = value.locals.front();
+                if (!(local.assignable || local.owner_mutable) ||
+                        local.heap_owned || local.int_array ||
+                        !local.class_name.empty() || local.scalar_type != ScalarType::I64 ||
+                        !local.initializer ||
+                        local.initializer->kind != Expression::Kind::Integer)
+                    fail("bounded actor churn requires one mutable scalar int counter");
+                auto loop = std::make_unique<BoundedActorChurnLoop>();
+                loop->counter = local.name;
+                loop->initial = local.initializer->integer;
+                require("while");
+                const bool parenthesized = accept("(");
+                if (identifier() != loop->counter)
+                    fail("bounded actor churn condition must use the unique counter");
+                require("<");
+                loop->upper_bound = integer_literal();
+                if (parenthesized) require(")");
+                const bool braced = accept("{");
+                if (!braced) require("do");
+                if (!(accept("const") || accept("val") || accept("let")))
+                    fail("bounded actor churn requires a fresh scoped actor binding");
+                loop->worker.offset = token_.offset;
+                loop->worker.name = identifier();
+                if (loop->worker.name == loop->counter)
+                    fail("bounded actor churn actor ref shadows the loop counter");
+                require("=");
+                require("spawn");
+                loop->worker.actor_type = identifier();
+                require("(");
+                require(")");
+                require(";");
+                loop->worker.declared_type.kind = SourceType::Kind::ActorRef;
+                loop->worker.declared_type.argument = loop->worker.actor_type;
+                // Terminal stop is the only admitted actor effect in this v1
+                // block; it waits for the actual actor VM and heap to retire.
+                // Send/await/throw/return/escape cannot be silently lowered.
+                require("stop");
+                if (identifier() != loop->worker.name)
+                    fail("bounded actor churn must stop its exact scoped actor");
+                require(";");
+                if (identifier() != loop->counter)
+                    fail("bounded actor churn must increment its unique counter");
+                require("=");
+                if (identifier() != loop->counter)
+                    fail("bounded actor churn increment must read its unique counter");
+                require("+");
+                if (integer_literal() != 1)
+                    fail("bounded actor churn increment must be exactly one");
+                require(";");
+                if (braced) require("}");
+                else if (!accept("done")) require("end");
+                if (loop->initial < 0 || loop->upper_bound < loop->initial ||
+                        loop->upper_bound > 1024)
+                    fail("bounded actor churn count must be within 0..1024");
+                value.bounded_actor_churn = std::move(loop);
+                if (token_.text != "return" && token_.text != "^")
+                    fail("bounded actor churn must be followed by one scalar return");
+                continue;
+            }
             if (token_.text == "while" && experimental_rt_scalar_loop_) {
                 if (value.scalar_while || value.locals.size() != 1 ||
                         !value.statements.empty() || !value.early_returns.empty() ||
@@ -7671,6 +7761,8 @@ private:
                     (value.result->kind != Expression::Kind::Variable ||
                      value.result->name != value.scalar_while->counter))
                 fail("experimental scalar loop must return the counter");
+            if (value.bounded_actor_churn && !valid_bounded_actor_churn(value))
+                fail("bounded actor churn requires the exact scoped actor and final counter");
             if (terminal_try_finally && !nonthrowing_protected_read(*value.result))
                 fail("native protected try return requires nonthrowing scalar/field read");
         }
@@ -11211,6 +11303,8 @@ private:
                     throw std::runtime_error(
                         "source actor bootstrap requires zero-argument int main without early returns");
             }
+            if (fn.bounded_actor_churn && !valid_bounded_actor_churn_program(program, fn))
+                throw std::runtime_error("bounded actor churn failed native ownership admission");
             for (const auto& spawn : fn.actor_spawns) {
                 const auto it = actor_types.find(spawn.actor_type);
                 if (it == actor_types.end())
