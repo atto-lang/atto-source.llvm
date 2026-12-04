@@ -3,6 +3,8 @@
 // Grants bind both actor identity and incarnation: numeric actor ID reuse never
 // transfers shared-region authority to a replacement actor.
 // SHARED actors keep their own ActorArena; this is an explicitly shared region.
+#include "oreslang/runtime/MonotonicDomainV1.hpp"
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -17,17 +19,10 @@
 
 namespace oreslang::runtime {
 namespace detail {
-// Zero is invalid and MAX is a permanent exhaustion sentinel. Never mutate
-// the counter on denial: fetch_add would wrap it and eventually reuse IDs.
-inline std::uint64_t allocateSharedDomainIdentity(std::atomic<std::uint64_t>& next) {
-    auto candidate = next.load(std::memory_order_relaxed);
-    for (;;) {
-        if (candidate == 0 || candidate == std::numeric_limits<std::uint64_t>::max())
-            throw std::overflow_error("shared region identity exhausted");
-        if (next.compare_exchange_weak(candidate, candidate + 1,
-                std::memory_order_relaxed, std::memory_order_relaxed))
-            return candidate;
-    }
+inline std::uint64_t allocateSharedDomainIdentity(oreslang::MonotonicDomainV1& ids) {
+    const auto id = ids.try_issue();
+    if (id == 0) throw std::overflow_error("shared region identity exhausted");
+    return id;
 }
 } // namespace detail
 
@@ -135,7 +130,7 @@ public:
     };
 
     SharedDomainArena()
-        : identity_(detail::allocateSharedDomainIdentity(next_identity_)) {}
+        : identity_(detail::allocateSharedDomainIdentity(domain_ids_)) {}
     SharedDomainArena(const SharedDomainArena&) = delete;
     SharedDomainArena& operator=(const SharedDomainArena&) = delete;
     ~SharedDomainArena() noexcept {
@@ -225,7 +220,7 @@ private:
         std::uint64_t actor = 0, incarnation = 0, generation = 1;
         bool active = false, read = false, write = false;
     };
-    inline static std::atomic<std::uint64_t> next_identity_{1};
+    inline static oreslang::MonotonicDomainV1 domain_ids_{};
     const std::uint64_t identity_;
     std::shared_mutex mutex_;
     std::atomic<bool> closing_{false};

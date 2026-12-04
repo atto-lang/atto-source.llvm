@@ -32,13 +32,13 @@ template<typename F> void reject(F&& f) {
 void identity_exhaustion() {
     constexpr auto max = std::numeric_limits<std::uint64_t>::max();
     using oreslang::runtime::detail::allocateSharedDomainIdentity;
-    std::atomic<std::uint64_t> next{max - 2};
+    oreslang::MonotonicDomainV1 ids(max - 3);
     std::array<std::atomic<unsigned>, 2> seen{};
     std::atomic<unsigned> denied{0}, unexpected{0};
     std::array<std::thread, 8> threads;
     for (auto& worker : threads) worker = std::thread([&] {
         try {
-            const auto id = allocateSharedDomainIdentity(next);
+            const auto id = allocateSharedDomainIdentity(ids);
             if (id == max - 2) ++seen[0];
             else if (id == max - 1) ++seen[1];
             else ++unexpected;
@@ -50,18 +50,20 @@ void identity_exhaustion() {
     });
     for (auto& worker : threads) worker.join();
     require(seen[0] == 1 && seen[1] == 1 && denied == 6 && unexpected == 0);
-    require(next == max);
     for (unsigned i = 0; i < 32; ++i) {
         bool exhausted = false;
-        try { (void)allocateSharedDomainIdentity(next); }
+        try { (void)allocateSharedDomainIdentity(ids); }
         catch (const std::overflow_error&) { exhausted = true; }
-        require(exhausted && next == max);
+        require(exhausted);
     }
-    std::atomic<std::uint64_t> invalid{0};
-    bool invalidDenied = false;
-    try { (void)allocateSharedDomainIdentity(invalid); }
-    catch (const std::overflow_error&) { invalidDenied = true; }
-    require(invalidDenied && invalid == 0);
+    oreslang::MonotonicDomainV1 fresh;
+    require(allocateSharedDomainIdentity(fresh) == 1);
+    require(allocateSharedDomainIdentity(fresh) == 2);
+    oreslang::MonotonicDomainV1 exhausted(max);
+    bool sentinelDenied = false;
+    try { (void)allocateSharedDomainIdentity(exhausted); }
+    catch (const std::overflow_error&) { sentinelDenied = true; }
+    require(sentinelDenied);
 }
 int main() {
     identity_exhaustion();
