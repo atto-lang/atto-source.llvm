@@ -3,6 +3,7 @@
 #include <iostream>
 #include <random>
 #include <string_view>
+#include <type_traits>
 
 using atto::source_identity::CoordinateIndexV1;
 static void require(bool ok) { if (!ok) throw std::runtime_error("coordinate check failed"); }
@@ -32,6 +33,23 @@ int main() {
         require(index.at(offset) == expected); ++good;
     }
     require(good == 46656 && bad == 38880);
+    static_assert(!std::is_move_constructible_v<CoordinateIndexV1>);
+    static_assert(!std::is_copy_assignable_v<CoordinateIndexV1>);
+    // Exhaust all two-byte inputs against a separate closed admission predicate.
+    std::size_t admittedPairs = 0, rejectedPairs = 0;
+    for (unsigned a = 0; a < 256; ++a) for (unsigned b = 0; b < 256; ++b) {
+        const bool expected = (a < 128 && b < 128 && b != 13 && (a != 13 || b == 10))
+                           || (a >= 0xc2 && a <= 0xdf && b >= 0x80 && b <= 0xbf);
+        const std::string input{static_cast<char>(a), static_cast<char>(b)};
+        try {
+            const CoordinateIndexV1 index(input);
+            require(expected); ++admittedPairs;
+        } catch (const std::invalid_argument&) {
+            require(!expected); ++rejectedPairs;
+        }
+    }
+    require(admittedPairs + rejectedPairs == 65536);
+    std::cout << "65536 two-byte sequences: " << admittedPairs << " admitted, " << rejectedPairs << " rejected\n";
     for (const std::string_view text : {"\xc0\x80", "\xed\xa0\x80", "\xf0\x9f", "\xff", "\r", "\xf4\x90\x80\x80", "\xe0\x80\x80", "\xe2\x28\xa1"})
         reject([&] { (void)CoordinateIndexV1(std::string(text)); });
     reject([] { (void)CoordinateIndexV1(std::string(CoordinateIndexV1::maxSourceBytes + 1, 'a')); });
