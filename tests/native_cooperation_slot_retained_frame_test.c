@@ -4,7 +4,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"cooperation slot:%d: %s\n",__LINE__,#x); abort(); } } while (0)
 enum { HANDOFF=1000, STEPS=128, TRACE_CAP=512 };
 typedef struct { unsigned kind, slot; uint64_t payload; } Event;
@@ -160,6 +159,6 @@ int main(void) {
         CHECK(expected.used>=2);
         altered=expected; Event swap=altered.events[0]; altered.events[0]=altered.events[1]; altered.events[1]=swap;
         CHECK(!equal_trace(&expected,&altered));
-        printf("NATIVE_CALLBACK_TRACE_PASS stop=%u events=%zu repeats=16 controls=3\\n",stop,expected.used);
+        printf("NATIVE_CALLBACK_TRACE_PASS stop=%u events=%zu repeats=16 controls=3\n",stop,expected.used);
     }
 }
