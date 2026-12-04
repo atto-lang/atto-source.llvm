@@ -6476,7 +6476,7 @@ if(BUILD_TESTING)
         --clang "${ORE_CLANG}" --opt-level 1 --sanitizer-runtime-smoke)
     # Unsafe ownership sources must fail with compiler diagnostics and no IR.
     oreslang_contract_test(native_ownership_bang_use_after_move_reject
-        ownership-bang-v1/take-after-use-reject.atto
+        ownership-bang-v1/take-after-use-spaced-reject.atto
         --diagnostic "use of explicitly moved int")
     oreslang_contract_test(native_ownership_bang_escaping_borrow_reject
         ownership-bang-v1/borrow-escape-reject.atto
