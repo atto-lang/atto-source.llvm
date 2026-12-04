@@ -2,10 +2,15 @@
 #include "oreslang/runtime/NativeActorScheduler.h"
 #include "oreslang/runtime/NativeActorLogicalFramesV1.h"
 #include <stdint.h>
+#include <inttypes.h>
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"cooperation slot:%d: %s\n",__LINE__,#x); abort(); } } while (0)
-enum { HANDOFF=1000, STEPS=128 };
+enum { HANDOFF=1000, STEPS=128, TRACE_CAP=512 };
+typedef struct { unsigned kind, slot; uint64_t payload; } Event;
+typedef struct { Event events[TRACE_CAP]; size_t used; } Trace;
+enum { EV_DATA=1, EV_TASK, EV_CANCEL, EV_CLEAN, EV_STOP };
 typedef struct {
     OresNativeActorScheduler* s;
     OresNativeActorRef actor, peer;
@@ -14,7 +19,20 @@ typedef struct {
     OresNativeRetainedDataTicket retained;
     unsigned ordinary, steps, peer_seen, later, cancelled, cleaned, stopped;
     unsigned stop_case;
+    Trace trace;
 } State;
+static void record(State* t,unsigned kind,size_t slot,uint64_t payload) {
+    CHECK(t->trace.used<TRACE_CAP && slot<=1);
+    t->trace.events[t->trace.used++]=(Event){kind,(unsigned)slot,payload};
+}
+static int equal_trace(const Trace* a,const Trace* b) {
+    if(a->used!=b->used)return 0;
+    for(size_t i=0;i<a->used;i++) {
+        const Event x=a->events[i],y=b->events[i];
+        if(x.kind!=y.kind||x.slot!=y.slot||x.payload!=y.payload)return 0;
+    }
+    return 1;
+}
 
 static void requeue(State* t) {
     CHECK(ores_native_actor_scheduler_try_schedule_cooperation(t->s,t->actor,HANDOFF)==ORES_NATIVE_TASK_ACCEPTED);
@@ -22,6 +40,7 @@ static void requeue(State* t) {
 }
 static void data(void* raw,size_t slot,uint64_t payload) {
     State* t=raw;
+    record(t,EV_DATA,slot,payload);
     if(slot==1) { CHECK(payload==3 && !t->peer_seen); t->peer_seen=1; return; }
     CHECK(slot==0);
     if(payload==2) {
@@ -44,6 +63,7 @@ static void data(void* raw,size_t slot,uint64_t payload) {
 }
 static void task(void* raw,size_t slot,uint64_t payload) {
     State* t=raw; CHECK(slot==0);
+    record(t,EV_TASK,slot,payload);
     CHECK(ores_native_actor_scheduler_is_current_retained_data(t->s,t->retained));
     if(payload!=HANDOFF) {
         CHECK(payload==++t->ordinary && !t->steps);
@@ -69,6 +89,7 @@ static void task(void* raw,size_t slot,uint64_t payload) {
 }
 static void cancelled(void* raw,size_t slot,uint64_t payload) {
     State* t=raw; CHECK(t->stop_case && slot==0 && payload==HANDOFF);
+    record(t,EV_CANCEL,slot,payload);
     ++t->cancelled;
 }
 static int cleanup(void* raw,size_t slot,OresNativeRetainedDataTicket ticket) {
@@ -77,6 +98,7 @@ static int cleanup(void* raw,size_t slot,OresNativeRetainedDataTicket ticket) {
     CHECK(ores_native_actor_scheduler_is_current_retained_data(t->s,ticket));
     CHECK(ores_logical_frames_v1_claim_parked(t->frames,t->frame.turn));
     CHECK(ores_logical_frames_v1_cancel(t->frames,t->frame.turn));
+    record(t,EV_CLEAN,slot,0);
     ++t->cleaned;
     return 1;
 }
@@ -84,6 +106,7 @@ static void after(void* raw) {
     State* t=raw;
     if(t->stop_case && t->steps==1 && !t->stopped) {
         CHECK(ores_native_actor_scheduler_stop(t->s,t->actor));
+        record(t,EV_STOP,0,0);
         t->stopped=1;
     }
     if(t->stop_case ? (t->cleaned && t->cancelled && t->peer_seen) : t->later) {
@@ -92,7 +115,7 @@ static void after(void* raw) {
         ores_native_actor_scheduler_retire(t->s);
     }
 }
-static void scenario(OresNativeQueuePolicy policy,unsigned stop_case) {
+static Trace scenario(OresNativeQueuePolicy policy,unsigned stop_case) {
     State t={0}; t.stop_case=stop_case;
     OresNativeActorSchedulerOptions options={.actor_count=2,.per_actor_capacity=4,.workers=1,
         .on_message=data,.ctx=&t,.on_task=task,.on_task_cancel=cancelled};
@@ -115,9 +138,43 @@ static void scenario(OresNativeQueuePolicy policy,unsigned stop_case) {
     CHECK(ores_native_actor_scheduler_drain(t.s));
     CHECK(ores_native_actor_scheduler_try_destroy(t.s));
     CHECK(ores_logical_frames_v1_close(t.frames));
+    return t.trace;
 }
-int main(void) {
+int main(int argc,char** argv) {
+    if(argc==3 && !strcmp(argv[1],"--trace") &&
+       (!strcmp(argv[2],"0") || !strcmp(argv[2],"1"))) {
+        const unsigned stop=(unsigned)(argv[2][0]-'0');
+        const Trace trace=scenario(ORES_NATIVE_QUEUE_ROUND_ROBIN,stop);
+        // The trailer is emitted only after all scenario cleanup assertions.
+        // These are observable callback records, NOT internal scheduler decisions.
+        for(size_t i=0;i<trace.used;i++) {
+            const Event e=trace.events[i];
+            printf("%zu\t%u\t%u\t%" PRIu64 "\n",i,e.kind,e.slot,e.payload);
+        }
+        printf("END\t%zu\n",trace.used);
+        return ferror(stdout) ? 1 : 0;
+    }
+    if(argc!=1)return 2;
     const OresNativeQueuePolicy policies[]={ORES_NATIVE_QUEUE_AUTO,ORES_NATIVE_QUEUE_ROUND_ROBIN,ORES_NATIVE_QUEUE_WORK_STEALING};
-    for(unsigned i=0;i<3;i++){scenario(policies[i],0);scenario(policies[i],1);}
+    for(unsigned i=0;i<3;i++){(void)scenario(policies[i],0);(void)scenario(policies[i],1);}
     puts("NATIVE_COOPERATION_SLOT_PASS scenarios=6 normal_handoffs=384 stopped_handoffs=3");
+    // Observe actual native scheduler callbacks. Only explicit one-carrier
+    // round robin is asserted deterministic; no cross-policy order claim.
+    for(unsigned stop=0;stop<2;stop++) {
+        Trace expected=scenario(ORES_NATIVE_QUEUE_ROUND_ROBIN,stop);
+        CHECK(expected.used>0 && expected.used<TRACE_CAP);
+        for(unsigned trial=0;trial<16;trial++){
+            Trace actual=scenario(ORES_NATIVE_QUEUE_ROUND_ROBIN,stop);
+            CHECK(equal_trace(&expected,&actual));
+        }
+        Trace altered=expected;
+        altered.events[0].payload^=1;
+        CHECK(!equal_trace(&expected,&altered));
+        altered=expected; --altered.used;
+        CHECK(!equal_trace(&expected,&altered));
+        CHECK(expected.used>=2);
+        altered=expected; Event swap=altered.events[0]; altered.events[0]=altered.events[1]; altered.events[1]=swap;
+        CHECK(!equal_trace(&expected,&altered));
+        printf("NATIVE_CALLBACK_TRACE_PASS stop=%u events=%zu repeats=16 controls=3\n",stop,expected.used);
+    }
 }
