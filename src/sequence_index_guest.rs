@@ -67,7 +67,7 @@ impl Cursor<'_> {
 }
 #[derive(Clone,Copy)]
 enum Index { Local, Literal(i64) }
-enum Op { Read(Index), Write(Index,i64) }
+enum Op { Read(Index), Write(Index,i64), Sort { descending: bool } }
 struct Closed {
     selector: String, selected: i64, cells: Vec<i64>, ops: Vec<Op>
 }
@@ -118,12 +118,25 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
             let i = p.index(&index)?;
             p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
             ops.push(Op::Read(i));
+        } else if array && selector != "Integer" && root != "Integer" && index != "Integer" && p.word("Integer") {
+            p.expect(Tok::Dot)?; p.need("sort")?;
+            p.expect(Tok::LParen)?; p.need(&root)?;
+            p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
+            ops.push(Op::Sort { descending: false });
         } else if array && p.word(&root) {
-            let i = p.index(&index)?;
-            p.expect(Tok::Assign)?;
-            let v = p.integer()?;
-            p.expect(Tok::Semi)?;
-            ops.push(Op::Write(i,v));
+            if p.eat(Tok::Dot) {
+                let descending = if p.word("sort") { false }
+                    else if p.word("sort_desc") { true }
+                    else { return Err(denial(p.pos())); };
+                p.expect(Tok::LParen)?; p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
+                ops.push(Op::Sort { descending });
+            } else {
+                let i = p.index(&index)?;
+                p.expect(Tok::Assign)?;
+                let v = p.integer()?;
+                p.expect(Tok::Semi)?;
+                ops.push(Op::Write(i,v));
+            }
         } else { return Err(denial(p.pos())); }
     }
     p.expect(Tok::Semi)?; p.expect(Tok::RBrace)?; p.expect(Tok::Eof)?;
@@ -143,7 +156,23 @@ fn build(c:Closed)->String {
         let _=writeln!(out,"  %cell{i} = alloca i64, align 8\n  store i64 {v}, ptr %cell{i}, align 8");
     }
     for (k,op) in c.ops.into_iter().enumerate() {
-        let (index,write)=match op { Op::Read(i)=>(i,None), Op::Write(i,v)=>(i,Some(v)) };
+        let (index,write)=match op {
+            Op::Read(i)=>(i,None),
+            Op::Write(i,v)=>(i,Some(v)),
+            Op::Sort { descending } => {
+                // Fixed strict adjacent compare-exchanges, no dynamic indexing,
+                // subtraction, host sorting, or additional guest allocation.
+                let pred = if descending { "slt" } else { "sgt" };
+                for pass in 1..n {
+                    for j in 0..n-pass {
+                        let right = j+1;
+                        let s = format!("sort{k}_{pass}_{j}");
+                        let _=writeln!(out,"  %{s}_a = load i64, ptr %cell{j}, align 8\n  %{s}_b = load i64, ptr %cell{right}, align 8\n  %{s}_swap = icmp {pred} i64 %{s}_a, %{s}_b\n  %{s}_left = select i1 %{s}_swap, i64 %{s}_b, i64 %{s}_a\n  %{s}_right = select i1 %{s}_swap, i64 %{s}_a, i64 %{s}_b\n  store i64 %{s}_left, ptr %cell{j}, align 8\n  store i64 %{s}_right, ptr %cell{right}, align 8");
+                    }
+                }
+                continue;
+            }
+        };
         let raw=match index {Index::Local=>"%selected".to_string(),Index::Literal(v)=>v.to_string()};
         // Full-width signed checks dominate all writes and guest output.
         let _=writeln!(out,"  %lo{k} = icmp sge i64 {raw}, 0\n  %hi{k} = icmp slt i64 {raw}, {n}\n  %ok{k} = and i1 %lo{k}, %hi{k}\n  br i1 %ok{k}, label %dispatch{k}, label %index_denied\ndispatch{k}:\n  switch i64 {raw}, label %index_denied [");
