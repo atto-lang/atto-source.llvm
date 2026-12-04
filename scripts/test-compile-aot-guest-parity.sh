@@ -8,7 +8,7 @@ cd "$root"
 [[ "$(git rev-parse HEAD)" == "$EXPECTED_HEAD" ]] || { echo 'wrong checkout' >&2; exit 64; }
 [[ -z "$(git status --porcelain)" ]] || { echo 'dirty source' >&2; exit 64; }
 compiler="$(realpath -e -- "$ORESLANG_LLVMC")"
-[[ -x "$compiler" && "$(basename "$compiler")" == oreslang-llvmc ]] || exit 64
+[[ -x "$compiler" && "$(basename "$compiler")" == atto-llvmc ]] || exit 64
 command -v -- "$CLANG" > /dev/null || exit 69
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT

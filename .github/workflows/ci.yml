@@ -47,7 +47,7 @@ jobs:
       - name: Execute core-four ownership compiler guests O0/O2 and zero-IR negatives
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          ORESLANG_LLVMC: build/oreslang-llvmc
+          ORESLANG_LLVMC: build/atto-llvmc
           ORES_NO_GC_IR_AUDIT: build/oreslang-no-gc-ir-audit
         run: |
           set -euo pipefail
@@ -68,7 +68,7 @@ jobs:
         run: |
           python3 scripts/check_option_pattern_contract.py --backend llvm \
             --revision "${{ github.event.pull_request.head.sha || github.sha }}" --report build/option-pattern-llvm.json \
-            -- ./build/oreslang-llvmc '{source}'
+            -- ./build/atto-llvmc '{source}'
       - name: Preserve Option-pattern admission report (not parity)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

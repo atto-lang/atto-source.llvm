@@ -4,7 +4,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
-compiler="${1:-build/oreslang-llvmc}"
+compiler="${1:-build/atto-llvmc}"
 [[ -x "$compiler" ]] || { echo 'missing built native LLVM compiler' >&2; exit 2; }
 manifest=contracts/parity/portable-scalar-v1-20261101.json
 native=tests/portable-scalar-v1-20261101.ores
