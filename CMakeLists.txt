@@ -9318,7 +9318,8 @@ endif()
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)
     add_executable(oreslang-gpu-actor-host-bridge-v0-test
-        tests/gpu_actor_host_turn_bridge_v0_test.cpp)
+        tests/gpu_actor_host_turn_bridge_v0_test.cpp
+        src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     target_include_directories(oreslang-gpu-actor-host-bridge-v0-test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
     target_compile_features(oreslang-gpu-actor-host-bridge-v0-test PRIVATE cxx_std_17)
