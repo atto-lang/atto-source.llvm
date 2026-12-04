@@ -6766,6 +6766,23 @@ private:
                 fail("native tuple literal unsupported: fixed product layout and ownership lowering are not implemented");
             }
             require(")");
+            // A grouped trap is the one non-name receiver admitted by the
+            // checked scalar status-projection lane. Keep this narrow: no
+            // general computed member access, arguments or chained calls.
+            if (token_.text == "." &&
+                    inner->kind == Expression::Kind::SumConstruct &&
+                    inner->trap_origin) {
+                const auto member = peek_next();
+                if (member.text == "is_ok" || member.text == "is_err") {
+                    advance();
+                    auto query = make_expression(Expression::Kind::ArrayCall, offset);
+                    query->name = identifier();
+                    query->left = std::move(inner);
+                    require("(");
+                    require(")");
+                    return query; // resolver must still prove exact scalar shape
+                }
+            }
             return inner;
         }
         if (token_.kind == Kind::Integer) {
