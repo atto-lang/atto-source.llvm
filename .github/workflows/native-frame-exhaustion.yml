@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.*'
       - 'tests/native_actor_frame_exhaustion_test.c'
+      - 'tests/native_two_context_cleanup_test.c'
       - '.github/workflows/native-frame-exhaustion.yml'
 permissions:
   contents: read
@@ -21,13 +22,28 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Run production translation unit at counter boundaries and claim races
         env:
           CC: ${{ matrix.cc }}
           SAN: ${{ matrix.san }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
           "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize="$SAN" -fno-sanitize-recover=all -Isrc/main/cpp tests/native_actor_frame_exhaustion_test.c -o "$RUNNER_TEMP/test"
           TSAN_OPTIONS=halt_on_error=1 ASAN_OPTIONS=halt_on_error=1:detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 timeout 120s "$RUNNER_TEMP/test" | tee "$RUNNER_TEMP/test.log"
           grep -Fx 'FRAME_EXHAUSTION_CLAIM_PASS races=256 domains=1 turns=1 frames=1 tickets=1' "$RUNNER_TEMP/test.log"
+      - name: Run two simultaneous retained cleanup contexts
+        env:
+          CC: ${{ matrix.cc }}
+          SAN: ${{ matrix.san }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize="$SAN" -fno-sanitize-recover=all -Isrc/main/cpp tests/native_two_context_cleanup_test.c src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.c -o "$RUNNER_TEMP/two-context"
+          TSAN_OPTIONS=halt_on_error=1 ASAN_OPTIONS=halt_on_error=1:detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 timeout 120s "$RUNNER_TEMP/two-context" | tee "$RUNNER_TEMP/two-context.log"
+          grep -Fx 'TWO_CONTEXT_CLEANUP_PASS histories=128 carriers=256 outer_retention=pass sibling_isolation=pass stale_tickets=pass' "$RUNNER_TEMP/two-context.log"
