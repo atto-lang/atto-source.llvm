@@ -21,12 +21,14 @@ static pthread_cond_t io_signal=PTHREAD_COND_INITIALIZER;
 static int hold_write=0;
 static int write_started=0;
 int atto_fs_broker_read(atto_fs_broker *b,uint64_t t,uint64_t g,const char *p,unsigned char *out,size_t cap,size_t *size){
+    if (strcmp(p,"data/worker-eagain")==0) return -EAGAIN;
     pthread_mutex_lock(&broker_lock);
     int rc=(revoked||t!=b->tenant_id||g!=b->generation||strcmp(p,"data/input"))?-EACCES:0;
     if(!rc){*size=strlen(stored);if(*size>cap)rc=-EFBIG;else memcpy(out,stored,*size);}
     pthread_mutex_unlock(&broker_lock);return rc;
 }
 int atto_fs_broker_write(atto_fs_broker *b,uint64_t t,uint64_t g,const char *p,const unsigned char *in,size_t len){
+    if (strcmp(p,"out/worker-eagain")==0) return -EAGAIN;
     pthread_mutex_lock(&io_gate);
     if (hold_write) {
         write_started=1;
@@ -69,6 +71,40 @@ int main(void){
   assert(atto_fs_async_poll(s,&other,ticket,readbuf,sizeof readbuf,&n)==-EACCES && n==0 && readbuf[0]==0xBC);
   assert(finished(s,&actor,ticket,readbuf,sizeof readbuf,&n)==0 && n==4 && memcmp(readbuf,"seed",4)==0);
   assert(atto_fs_async_poll(s,&actor,ticket,readbuf,sizeof readbuf,&n)==-ESTALE);
+  /* A completed worker-side EAGAIN is not a pending poll. In a one-slot
+   * service, both terminal read and write failures must release capacity. */
+  atto_fs_async_service *single=NULL;
+  assert(atto_fs_async_create(&single,&broker,&actor,1)==0);
+  uint64_t failed=0;
+  int submit_rc;
+  for (unsigned attempt=0; attempt<1000000u; ++attempt) {
+    submit_rc=atto_fs_async_submit_read(single,&actor,"data/worker-eagain",20,&failed);
+    if (submit_rc!=-EAGAIN) break;
+    if ((attempt & 255u)==0u) sched_yield();
+  }
+  assert(submit_rc==0 && failed!=0);
+  memset(readbuf,0xC1,sizeof readbuf);
+  assert(finished(single,&actor,failed,readbuf,sizeof readbuf,&n)==-EIO);
+  assert(n==0 && readbuf[0]==0xC1);
+  assert(finished(single,&actor,failed,readbuf,sizeof readbuf,&n)==-ESTALE);
+  for (unsigned attempt=0; attempt<1000000u; ++attempt) {
+    submit_rc=atto_fs_async_submit_write(single,&actor,"out/worker-eagain",(const unsigned char*)"BAD",3,&failed);
+    if (submit_rc!=-EAGAIN) break;
+    if ((attempt & 255u)==0u) sched_yield();
+  }
+  assert(submit_rc==0 && failed!=0);
+  assert(finished(single,&actor,failed,NULL,0,&n)==-EIO);
+  assert(finished(single,&actor,failed,NULL,0,&n)==-ESTALE);
+  assert(strcmp(stored,"seed")==0);
+  for (unsigned attempt=0; attempt<1000000u; ++attempt) {
+    submit_rc=atto_fs_async_submit_read(single,&actor,"data/input",20,&failed);
+    if (submit_rc!=-EAGAIN) break;
+    if ((attempt & 255u)==0u) sched_yield();
+  }
+  assert(submit_rc==0 && failed!=0);
+  assert(finished(single,&actor,failed,readbuf,sizeof readbuf,&n)==0);
+  assert(n==4 && memcmp(readbuf,"seed",4)==0);
+  atto_fs_async_destroy(single);
   /* A transient broker mutex conflict MUST NOT consume a ready ticket. */
   defer_publication_once=1;
   assert(atto_fs_async_submit_read(s,&actor,"data/input",20,&ticket)==0);
