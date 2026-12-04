@@ -1628,7 +1628,7 @@ impl Parser {
             if *self.peek() == Tok::Eof {
                 return Err(self.expected("'}'"));
             }
-            out.push(self.parse_stmt()?);
+            self.parse_stmt_into(&mut out)?;
         }
         self.advance();
         self.leave();
@@ -1651,7 +1651,7 @@ impl Parser {
             if *self.peek() == Tok::RBrace {
                 return Err(self.expected(&format!("'{}'", stops.last().unwrap())));
             }
-            out.push(self.parse_stmt()?);
+            self.parse_stmt_into(&mut out)?;
         }
         self.leave();
         Ok(out)
@@ -1687,6 +1687,81 @@ impl Parser {
         } else {
             Err(self.expected("';'"))
         }
+    }
+
+    // Closed scalar value matches use the same checked Match/Bind/Assign IR
+    // as ordinary statements. The private result slot is inaccessible to
+    // source names and every admitted arm has exactly one terminal write.
+    // Deliberately excludes nested matches, cleanup and early control flow.
+    fn parse_stmt_into(&mut self, out: &mut Vec<Stmt>) -> R<()> {
+        let type_first = self.is_word("val")
+            && self.word_at(1) == Some("int")
+            && matches!(self.peek_at(2), Tok::Ident(_))
+            && *self.peek_at(3) == Tok::Assign
+            && self.word_at(4) == Some("match")
+            && *self.peek_at(5) != Tok::Lt;
+        let name_first = self.is_word("val")
+            && matches!(self.peek_at(1), Tok::Ident(_))
+            && *self.peek_at(2) == Tok::Colon
+            && self.word_at(3) == Some("int")
+            && *self.peek_at(4) == Tok::Assign
+            && self.word_at(5) == Some("match")
+            && *self.peek_at(6) != Tok::Lt;
+        if !type_first && !name_first {
+            out.push(self.parse_stmt()?);
+            return Ok(());
+        }
+        let pos = self.pos();
+        let slot = format!("\0closed_match_result_{}", self.i);
+        self.expect_word("val")?;
+        let name = if type_first {
+            self.expect_word("int")?;
+            self.ident("an int match result binding")?.0
+        } else {
+            let name = self.ident("an int match result binding")?.0;
+            self.expect(Tok::Colon, "':' after match result binding")?;
+            self.expect_word("int")?;
+            name
+        };
+        self.expect(Tok::Assign, "'=' before value match")?;
+        let mut lowered = self.parse_return_match(pos)?;
+        let Stmt::Match { arms, .. } = &mut lowered else {
+            return Err(unsupported(pos, "closed scalar value match requires direct checked arms"));
+        };
+        // This slice admits only unguarded bool partitions, exactly one
+        // arm per value. No reliance on an initialized sentinel for coverage.
+        let mut seen = [false; 2];
+        for arm in arms.iter_mut() {
+            let Pattern::Bool(value) = &arm.pattern else {
+                return Err(unsupported(arm.pos, "closed scalar value match requires bool literal arms"));
+            };
+            let index = usize::from(*value);
+            if arm.guard.is_some() || seen[index] {
+                return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
+                    "closed scalar value match requires disjoint unguarded arms"));
+            }
+            seen[index] = true;
+            let Some(Stmt::Return(Some(value), ret_pos)) = arm.body.pop() else {
+                return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
+                    "closed scalar value match requires a terminal return"));
+            };
+            if !arm.body.iter().all(|stmt| matches!(stmt,
+                Stmt::Bind { kind: BindKind::Val | BindKind::Const,
+                    ty: Some(Type::Int), name, .. } if !name.starts_with('\0'))) {
+                return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
+                    "closed scalar match prefix requires explicitly typed fixed int bindings"));
+            }
+            arm.body.push(Stmt::Assign { name: slot.clone(), value, pos: ret_pos });
+        }
+        if seen != [true, true] {
+            return Err(Diagnostic::new(pos, "E_MATCH_VALUE", "incomplete bool value match"));
+        }
+        out.push(Stmt::Bind { kind: BindKind::Let, name: slot.clone(), ty: Some(Type::Int),
+            init: Expr { kind: ExprKind::Int(Some(0)), pos }, pos });
+        out.push(lowered);
+        out.push(Stmt::Bind { kind: BindKind::Val, name, ty: Some(Type::Int),
+            init: Expr { kind: ExprKind::Var(slot), pos }, pos });
+        Ok(())
     }
 
     fn parse_stmt(&mut self) -> R<Stmt> {
@@ -2428,7 +2503,7 @@ impl Parser {
                     if *self.peek() == Tok::Eof || *self.peek() == Tok::RBrace || self.is_word("end") {
                         return Err(self.expected("matching switch delimiter"));
                     }
-                    body.push(self.parse_stmt()?);
+                    self.parse_stmt_into(&mut body)?;
                 }
                 if body.is_empty() { return Err(self.expected("nonempty switch arm body")); }
                 Ok(body)
