@@ -63,6 +63,13 @@ function(atto_add_callable_metadata_plan_v1_test)
   endif()
   add_test(NAME callable_metadata_plan_v1_host_only_capacity COMMAND atto_callable_metadata_plan_v1_host_test_capacity)
   set_tests_properties(callable_metadata_plan_v1_host_only_capacity PROPERTIES TIMEOUT 20 LABELS "host-only;callable-metadata")
+  add_executable(atto_callable_static_wrapper_v1_host_test tests/callable_static_wrapper_v1_test.cpp)
+  target_compile_features(atto_callable_static_wrapper_v1_host_test PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(atto_callable_static_wrapper_v1_host_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME atto_callable_static_wrapper_v1_host_test COMMAND atto_callable_static_wrapper_v1_host_test)
+  set_tests_properties(atto_callable_static_wrapper_v1_host_test PROPERTIES TIMEOUT 20 LABELS "host-only;callable-metadata")
 endfunction()
 
 # Host-only coverage metadata and receipt checks; no guest insertion claim.
