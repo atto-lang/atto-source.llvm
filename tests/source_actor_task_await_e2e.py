@@ -2,6 +2,7 @@
 """Compile Atto actor child/resume entries and execute their scheduler turns."""
 
 import argparse
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -79,7 +80,16 @@ def main():
         ])
         output = run([str(guest)])
         assert "COMPILED_TASK_ROLLBACK_PASS stages=6" in output.stdout
-        assert "COMPILED_TASK_FRAME_PIN_PASS acquired=" in output.stdout
+        aggregate = re.findall(
+            r"^COMPILED_TASK_FRAME_PIN_PASS acquired=([1-9][0-9]*) released=([1-9][0-9]*)$",
+            output.stdout, re.M,
+        )
+        identity = re.findall(
+            r"^COMPILED_TASK_AFFINE_PIN_PASS unique=([1-9][0-9]*) settled=([1-9][0-9]*) outstanding=0$",
+            output.stdout, re.M,
+        )
+        assert len(aggregate) == 1 and identity == aggregate, (aggregate, identity)
+        assert aggregate[0][0] == aggregate[0][1]
         assert "compiled actor TASK/WAKE verified" in output.stdout
         assert "compiled actor timer, cooperation and STOP verified" in output.stdout
         assert "compiled actor revoked WAKE cleanup verified" in output.stdout
