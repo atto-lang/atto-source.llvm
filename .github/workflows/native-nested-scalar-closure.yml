@@ -32,5 +32,5 @@ jobs:
           bash tests/native_leading_scalar_lambda.sh build/oreslang-llvmc clang-18 | tee "$RUNNER_TEMP/values"
           grep -Fx 'NATIVE_LEADING_SCALAR_PASS guests=30 rejected=12' "$RUNNER_TEMP/values"
           bash tests/native_nested_scalar_traps.sh build/oreslang-llvmc clang-18 | tee "$RUNNER_TEMP/traps"
-          grep -Fx 'LLVM_NESTED_TRAP_PASS traps=8 values=2' "$RUNNER_TEMP/traps"
+          grep -Fx 'LLVM_NESTED_TRAP_PASS traps=10 values=12' "$RUNNER_TEMP/traps"
           git diff --exit-code HEAD --

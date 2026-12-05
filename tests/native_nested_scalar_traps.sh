@@ -34,5 +34,11 @@ run outer trap 'const f = int • |int x| -> x+1; return f(f(9223372036854775806
 run canceled trap 'const f = <int> |int x| -> x * -1; return f(f(-9223372036854775808));'
 run unused trap 'const f = int • |int x,int y| -> x+1; return f(42,f(9223372036854775807,0));'
 run control 42 'const f = <int> |int x,int y| -> x; return f(42,f(1,2));'
-test "$traps" = 8; test "$values" = 2
+run right-nested 42 'const f = <int> |int x,int y| -> x-y; return f(50,f(11,3));'
+run weighted-right 42 'const f = int • |int x,int y| -> x*2-y; return f(25,f(6,4));'
+run both-nested 42 'const f = <int> |int x,int y| -> x-y; return f(f(70,20),f(15,7));'
+run shadow-right 42 'const x = 99; const f = <int> |int x,int y| -> x-y; return f(53,f(17,6));'
+run right-capture 42 'const bias = 3; const f = int • |int x,int y| -> x-y+bias; return f(f(50,4),10);'
+run right-overflow trap 'const f = <int> |int x,int y| -> x-y; return f(42,f(9223372036854775807,-1));'
+test "$traps" = 10; test "$values" = 12
 echo "LLVM_NESTED_TRAP_PASS traps=$traps values=$values"
