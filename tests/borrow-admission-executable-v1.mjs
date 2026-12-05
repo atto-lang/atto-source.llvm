@@ -29,7 +29,7 @@ function cases(profile) {
   return result;
 }
 // Match a semantic ownership diagnostic, not generic parser, name, or arity errors.
-const denied = /(?:E_MUTABILITY|E_BORROW_MUT_REQUIRED|E_BORROW_CONFLICT|(?:read.only|immutable|shared) (?:borrow|binding|loan|parameter|reference)|(?:mutation|write|mutable borrow).{0,90}(?:requires|denied|not allowed|forbidden))/i;
+const denied = /(?:E_MUTABILITY|E_BORROW_MUT_REQUIRED|E_BORROW_CONFLICT|ownership violation: cannot mutate through shared class borrow\b|(?:read.only|immutable|shared) (?:borrow|binding|loan|parameter|reference)|(?:mutation|write|mutable borrow).{0,90}(?:requires|denied|not allowed|forbidden))/i;
 const unrelated = /(?:expected expression|expected non-keyword|NATIVE_OWNERSHIP_INTRINSIC_RESERVED|cannot be redefined|unknown (?:type|function|identifier)|unsupported syntax|syntax error|wrong arity|internal compiler error|traceback|segmentation fault)/i;
 function cleanProcess(r) {
   return !r.error && !r.signal && Number.isInteger(r.status) && typeof r.stdout === 'string' && typeof r.stderr === 'string';
@@ -42,9 +42,13 @@ function guestPassed(r, exit) { return cleanProcess(r) && r.status === exit && r
 function selfTest() {
   const r = (status, stdout = '', stderr = '', extras = {}) => ({ status, stdout, stderr, signal: null, ...extras });
   assert(rejection(r(1, '', 'E_MUTABILITY: cannot mutate read-only binding')));
+  assert(rejection(r(1, '', 'oreslang-llvmc: ownership violation: cannot mutate through shared class borrow [file: explicit-readonly-write.ores]')));
   for (const bad of [
     r(0, '', 'E_MUTABILITY'), r(2, '', 'E_MUTABILITY'), r(1, 'partial IR', 'E_MUTABILITY'),
     r(1, '', 'NATIVE_OWNERSHIP_INTRINSIC_RESERVED: cannot be redefined'),
+    r(1, '', 'ownership violation: unrelated ownership error'),
+    r(1, 'partial IR', 'ownership violation: cannot mutate through shared class borrow'),
+    r(1, '', 'expected expression: ownership violation: cannot mutate through shared class borrow'),
     r(1, '', 'expected expression: E_MUTABILITY'), r(null, '', 'E_MUTABILITY', {signal:'SIGSEGV'}),
     r(1, '', 'E_MUTABILITY', {error:new Error('timeout')}),
   ]) assert(!rejection(bad));
