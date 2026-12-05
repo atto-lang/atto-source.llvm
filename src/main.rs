@@ -1236,10 +1236,14 @@ fn cli() -> Result<(), String> {
 
     // Isolated library ABI: explicit IR only, never an executable main.
     if let [src, flag, out, mode] = args.as_slice() {
-        if flag == "-o" && mode == "--owned-unwind-v1" {
+        if flag == "-o" && (mode == "--owned-unwind-v1" || mode == "--growing-array-host-backed-v1") {
             if !src.ends_with(".atto") { return Err("E_SOURCE: input must have the .atto extension".into()); }
             let content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
-            let ir = owned_unwind::compile(&content)?;
+            let ir = if mode == "--growing-array-host-backed-v1" {
+                if content.len()>65536 || content.starts_with('\u{feff}') || content.contains('\0') {return Err("E_SEQUENCE_SOURCE".into());}
+                let tokens=atto_compiler::lexer::lex(&content).map_err(|d|d.to_string())?;
+                sequence_index_guest::lower_growing_host(&tokens).map_err(|d|d.to_string())?
+            } else {owned_unwind::compile(&content)?};
             let (staged, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
             file.write_all(ir.as_bytes()).map_err(|e|format!("E_OUTPUT: {e}"))?;
             file.flush().map_err(|e|format!("E_OUTPUT: {e}"))?;
