@@ -32,8 +32,20 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           for f in src/main/cpp/oreslang/runtime/TaskCancellation.hpp tests/native_task_cancellation_test.cpp; do test "$(git hash-object "$f")" = "$(git rev-parse "HEAD:$f")"; done
           grep -F 'registration_identity_exhaustion();' tests/native_task_cancellation_test.cpp
+          grep -F 'captured_callback_lifetime_retirement_barrier();' tests/native_task_cancellation_test.cpp
+          grep -F 'immediate_callback_lifetime_retirement_barrier();' tests/native_task_cancellation_test.cpp
+          grep -F 'dispatch_preparation_failure_is_atomic();' tests/native_task_cancellation_test.cpp
+          grep -F 'cancellation_batch_preparation_is_atomic();' tests/native_task_cancellation_test.cpp
           "$CC" -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc/main/cpp tests/native_task_cancellation_test.cpp -o "$RUNNER_TEMP/cancellation"
           timeout 90s "$RUNNER_TEMP/cancellation"
           test -z "$(git status --porcelain --untracked-files=all)"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           echo "ACTUAL_NATIVE_CANCELLATION_PASS CC=$CC"
+      - name: Actual GCC ThreadSanitizer suite
+        if: matrix.cc == 'g++'
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=thread -fno-pie -no-pie -Isrc/main/cpp tests/native_task_cancellation_test.cpp -o "$RUNNER_TEMP/cancellation-tsan"
+          TSAN_OPTIONS=halt_on_error=1 timeout 90s "$RUNNER_TEMP/cancellation-tsan"
+          git diff --exit-code HEAD --
+          echo 'ACTUAL_NATIVE_CANCELLATION_TSAN_PASS'
