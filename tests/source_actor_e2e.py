@@ -158,11 +158,18 @@ def main():
         "source-actor-scoped-owned-escape-reject.ores":
             "native actor owned temporary return requires pure scalar expression",
         "source-actor-static-method-reject.ores": "static method is invalid",
+        "source-actor-obsolete-method-reject.ores": "obsolete method introducer; use mtd",
         "source-actor-typed-field-reject.ores": "native final actor fields require typed field initialization and ownership lowering",
         "source-actor-spawn-missing-stop.ores": "actor reference must be stopped",
         "source-actor-typed-ref-mismatch.ores": "ActorRef<T> type mismatch",
         "source-actor-typed-ref-nonspawn.ores": "ActorRef<T> requires spawn initializer",
+        # The integrated parser recognizes this name-first declaration and
+        # rejects unsupported Future lowering at the semantic boundary.
         "source-future-typed-unimplemented.ores": "Future<T> requires native continuation lowering",
+        # Independently exercise the type-first and pipeline admission boundaries.
+        "source-future-unsupported-bool.ores": "Future<T> requires native continuation lowering",
+        "source-future-int-without-pipeline.ores":
+            "native Future<int> pipeline v1 requires at least one |> stage",
         "source-actor-await-unknown.ores": "await get_ready requires a live direct ActorRef receiver",
         "source-actor-await-get-done.ores": "actor effects after await get_done are unsupported",
         "source-actor-await-worker-twice.ores": "native source supports only one direct ActorRef lifecycle await",
@@ -207,6 +214,9 @@ def main():
             "native actor Array<T> DATA send requires typed owned-buffer mailbox lowering",
         "source-actor-send-unmoved-array-reject.ores":
             "native actor Array<T> DATA send requires typed owned-buffer mailbox lowering",
+        # Mixed statement/send ordering is still outside the supported frontend/emitter profile.
+        "source-actor-send-move-then-call-reject.ores": "source actor bootstrap requires zero-argument int main without early returns",
+        "source-actor-send-move-then-send-reject.ores": "use of explicitly moved int",
         "source-actor-send-moved-class-field-reject.ores": "ownership violation: use-after-move class field",
         "source-actor-send-field-take-reject.ores": "ownership violation: use-after-move class field",
         # Explicitly refuse source contracts that need typed actor field
@@ -228,12 +238,15 @@ def main():
         result = run([args.compiler, *flags, str(fixtures / name)])
         assert result.returncode != 0 and diagnostic in result.stderr, (name, diagnostic, result.stderr)
         if name in {
+            "source-future-typed-unimplemented.ores",
+            "source-future-unsupported-bool.ores",
+            "source-future-int-without-pipeline.ores",
             "source-actor-send-owned-array-reject.ores",
             "source-actor-send-borrowed-array-reject.ores",
             "source-actor-send-unmoved-array-reject.ores",
         }:
             # A crash with a matching diagnostic is not a semantic rejection.
-            assert result.returncode == 1, ("buffer payload reject must exit 1", name, result.returncode)
+            assert result.returncode == 1, ("semantic rejection must exit 1", name, result.returncode)
             assert "AddressSanitizer" not in result.stderr and "Segmentation fault" not in result.stderr, name
         assert not result.stdout.strip(), ("unsafe LLVM IR emitted for rejected source", name)
     print(f"PASS {len(negatives)} no-IR actor ownership and await boundary cases", flush=True)

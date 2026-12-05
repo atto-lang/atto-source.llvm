@@ -4,6 +4,7 @@
  * Native host test, not a compiled .atto guest test. */
 #define _POSIX_C_SOURCE 200809L
 #include "oreslang/runtime/NativeActorScheduler.h"
+#include "oreslang/runtime/NativeTimerWheel.h"
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -29,7 +30,13 @@ static void sleep_ms(long ms) {
     nanosleep(&ts, NULL);
 }
 
+enum { TIMER_CAP = 4096 };
+static int borrowed_mode;
 typedef struct {
+    OresTimerWheel wheel;
+    uint64_t deadlines[TIMER_CAP], payloads[TIMER_CAP];
+    int32_t next[TIMER_CAP], prev[TIMER_CAP], where[TIMER_CAP];
+    uint32_t generations[TIMER_CAP];
     OresNativeActorScheduler* s;
     OresNativeActorRef actors[ACTORS];
     /* per timer id */
@@ -86,6 +93,7 @@ static OresNativeWakeTicket arm(Fixture* f, size_t a, uint64_t id, uint64_t dela
     CHECK(ores_native_actor_scheduler_transfer_wake(f->s, t));
     f->armed_at[id] = now_ns();
     f->delay[id] = delay;
+    CHECK(!ores_native_actor_scheduler_arm_wake_timer(f->s, t, UINT64_MAX));
     CHECK(ores_native_actor_scheduler_arm_wake_timer(f->s, t, delay));
     return t;
 }
@@ -108,8 +116,19 @@ static Fixture* open_fixture(size_t workers) {
         ACTORS, 16, workers, on_data, NULL, NULL, on_wake, f);
     CHECK(f->s);
     CHECK(!ores_native_actor_scheduler_arm_wake_timer(f->s, (OresNativeWakeTicket){0}, MS));
-    CHECK(ores_native_actor_scheduler_configure_timers(f->s, 4096));
-    CHECK(!ores_native_actor_scheduler_configure_timers(f->s, 4096)); /* once */
+    OresTimerWheelStorage storage = {TIMER_CAP, f->deadlines, f->payloads,
+        f->next, f->prev, f->where, f->generations};
+    OresTimerWheelStorage invalid = storage;
+    invalid.capacity = 0;
+    CHECK(!ores_native_actor_scheduler_configure_timers_with_storage(f->s, &f->wheel, &invalid));
+    CHECK(f->wheel.capacity == 0);
+    if (borrowed_mode) {
+        CHECK(ores_native_actor_scheduler_configure_timers_with_storage(f->s, &f->wheel, &storage));
+    } else {
+        CHECK(ores_native_actor_scheduler_configure_timers(f->s, TIMER_CAP));
+    }
+    CHECK(!ores_native_actor_scheduler_configure_timers(f->s, TIMER_CAP));
+    CHECK(!ores_native_actor_scheduler_configure_timers_with_storage(f->s, &f->wheel, &storage));
     for (size_t a = 0; a < ACTORS; ++a) {
         f->actors[a] = ores_native_actor_scheduler_spawn(f->s, a);
         CHECK(f->actors[a].scheduler_domain);
@@ -121,6 +140,7 @@ static void close_fixture(Fixture* f) {
     ores_native_actor_scheduler_retire(f->s);
     CHECK(ores_native_actor_scheduler_drain(f->s));
     CHECK(ores_native_actor_scheduler_try_destroy(f->s));
+    CHECK(f->wheel.capacity == 0 && f->wheel.deadline == NULL);
     free(f);
 }
 
@@ -226,16 +246,102 @@ static void test_retire_with_pending_timers(void) {
     CHECK(ores_native_actor_scheduler_pending_timers(f->s) == 0);
     CHECK(ores_native_actor_scheduler_drain(f->s));
     CHECK(ores_native_actor_scheduler_try_destroy(f->s));
+    CHECK(f->wheel.capacity == 0 && f->wheel.deadline == NULL);
     free(f);
 }
 
+static void test_periodic_wake(void) {
+    Fixture* f = open_fixture(1);
+    const uint64_t before = now_ns();
+    uint64_t epoch = 0, index = 0, skipped = 0;
+    CHECK(ores_native_actor_scheduler_timer_clock(f->s, &epoch));
+    OresNativeWakeTicket t;
+    CHECK(ores_native_actor_scheduler_reserve_wake(
+        f->s, f->actors[0], f->actors[0], 1, 1, 1, 1, &t));
+    CHECK(ores_native_actor_scheduler_transfer_wake(f->s, t));
+    CHECK(!ores_native_actor_scheduler_arm_periodic_wake(
+        f->s, t, epoch, 0, 0, &index, &skipped));
+    CHECK(index == 0 && skipped == 0);
+    CHECK(ores_native_actor_scheduler_arm_periodic_wake(
+        f->s, t, epoch, 20 * MS, 0, &index, &skipped));
+    CHECK(index >= 1 && skipped == index - 1);
+    await_wake(f, 0, 3000);
+    CHECK(atomic_load(&f->outcome[0]) == ORES_NATIVE_WAKE_READY);
+    CHECK(atomic_load(&f->fired_at[0]) >= before + index * 20 * MS);
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+
+    CHECK(ores_native_actor_scheduler_reserve_wake(
+        f->s, f->actors[0], f->actors[0], 2, 1, 1, 1, &t));
+    CHECK(ores_native_actor_scheduler_transfer_wake(f->s, t));
+    CHECK(ores_native_actor_scheduler_arm_periodic_wake(
+        f->s, t, epoch, 3600 * 1000 * MS, 0, &index, &skipped));
+    CHECK(index == 1 && skipped == 0);
+    CHECK(!ores_native_actor_scheduler_arm_periodic_wake(
+        f->s, t, epoch, 20 * MS, 0, &index, &skipped));
+    CHECK(index == 1 && skipped == 0);
+    CHECK(ores_native_actor_scheduler_cancel_wake_timer(f->s, t));
+    await_wake(f, 1, 3000);
+    CHECK(atomic_load(&f->outcome[1]) == ORES_NATIVE_WAKE_CANCELLED);
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+    close_fixture(f);
+}
+
+static void test_periodic_stale_ticket_and_late_arm(void) {
+    Fixture* f = open_fixture(1);
+    uint64_t epoch = 0, before = 0, after = 0;
+    CHECK(ores_native_actor_scheduler_timer_clock(f->s, &epoch));
+    /* Advance real monotonic clock past several periods. */
+    sleep_ms(45);
+    OresNativeWakeTicket first;
+    CHECK(ores_native_actor_scheduler_reserve_wake(
+        f->s, f->actors[0], f->actors[0], 1, 1, 1, 1, &first));
+    CHECK(ores_native_actor_scheduler_transfer_wake(f->s, first));
+    CHECK(ores_native_actor_scheduler_timer_clock(f->s, &before));
+    uint64_t index = 0, skipped = 0;
+    CHECK(ores_native_actor_scheduler_arm_periodic_wake(
+        f->s, first, epoch, 10 * MS, 0, &index, &skipped));
+    CHECK(ores_native_actor_scheduler_timer_clock(f->s, &after));
+    CHECK(index >= (before - epoch) / (10 * MS));
+    CHECK(index <= (after - epoch) / (10 * MS));
+    CHECK(index >= 4 && skipped == index - 1);
+    await_wake(f, 0, 3000);
+    CHECK(atomic_load(&f->outcome[0]) == ORES_NATIVE_WAKE_READY);
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+    OresNativeWakeTicket next;
+    CHECK(ores_native_actor_scheduler_reserve_wake(
+        f->s, f->actors[0], f->actors[0], 2, 1, 1, 1, &next));
+    CHECK(ores_native_actor_scheduler_transfer_wake(f->s, next));
+    uint64_t ni = 77, ns = 88;
+    CHECK(!ores_native_actor_scheduler_arm_periodic_wake(
+        f->s, first, epoch, 10 * MS, index, &ni, &ns));
+    CHECK(ni == 77 && ns == 88);
+    CHECK(ores_native_actor_scheduler_arm_periodic_wake(
+        f->s, next, epoch, 3600 * 1000 * MS, 0, &ni, &ns));
+    CHECK(ni == 1 && ns == 0);
+    CHECK(!ores_native_actor_scheduler_cancel_wake_timer(f->s, first));
+    CHECK(ores_native_actor_scheduler_pending_timers(f->s) == 1);
+    CHECK(ores_native_actor_scheduler_cancel_wake_timer(f->s, next));
+    CHECK(!ores_native_actor_scheduler_cancel_wake_timer(f->s, next));
+    await_wake(f, 1, 3000);
+    CHECK(atomic_load(&f->outcome[1]) == ORES_NATIVE_WAKE_CANCELLED);
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+    CHECK(ores_native_actor_scheduler_pending_timers(f->s) == 0);
+    close_fixture(f);
+    puts("NATIVE_PERIODIC_STALE_TICKET_PASS");
+}
+
 int main(void) {
-    test_sleep_from_data_turn();
-    test_earlier_arm_wakes_keeper_and_cancel_race();
-    test_stop_releases_timer_loan();
-    test_busy_carrier_still_fires();
-    test_many_timers();
-    test_retire_with_pending_timers();
+    for (borrowed_mode = 0; borrowed_mode < 2; ++borrowed_mode) {
+        test_periodic_wake();
+        test_periodic_stale_ticket_and_late_arm();
+        test_sleep_from_data_turn();
+        test_earlier_arm_wakes_keeper_and_cancel_race();
+        test_stop_releases_timer_loan();
+        test_busy_carrier_still_fires();
+        test_many_timers();
+        test_retire_with_pending_timers();
+        printf("NATIVE_SCHEDULER_TIMER_STORAGE_PASS mode=%s\n", borrowed_mode ? "borrowed" : "owned");
+    }
     puts("NATIVE_SCHEDULER_TIMERS_PASS");
     return 0;
 }

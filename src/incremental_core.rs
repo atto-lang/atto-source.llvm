@@ -71,6 +71,24 @@ mod tests {
     }
 
     #[test]
+    fn cold_rejection_and_returned_ir_are_isolated() {
+        let mut s = CoreIrSession::default();
+        let expected = s.build(A, false).unwrap().ir;
+        let mut returned = s.build(A, false).unwrap();
+        assert!(returned.reused);
+        returned.ir.clear();
+        let bad = "pub fnc main(): int { return missing; }";
+        assert_eq!(s.build(bad, true).unwrap_err(),
+                   compile_ir_with_profile(bad, LibraryProfile::FreestandingCore).unwrap_err());
+        let recovered = s.build(A, false).unwrap();
+        assert!(recovered.reused && recovered.retained);
+        assert_eq!(recovered.ir, expected);
+        let cold = s.build(A, true).unwrap();
+        assert!(!cold.reused && cold.retained);
+        assert_eq!(cold.ir, expected);
+    }
+
+    #[test]
     fn cached_ir_executes_native_clang_guest() {
         use std::{fs, io::Write, process::{Command, Stdio}};
         let path = std::env::temp_dir().join(format!("atto-core-ir-test-{}", std::process::id()));
@@ -93,5 +111,48 @@ mod tests {
             assert_eq!(Command::new(&binary).status().unwrap().code(),Some(expected));
             println!("LLVM_INCREMENTAL_CORE_GUEST|result={expected}");
         }
+    }
+
+    #[test]
+    fn bounded_history_matches_fresh_compiler_and_retention_oracle() {
+        let sources = [A, B, "pub fnc main(): int { return missing; }",
+            "pub fnc main(): int { return 42 + 0; }"];
+        let fresh: Vec<_> = sources.iter().map(|src|
+            compile_ir_with_profile(src, LibraryProfile::FreestandingCore)).collect();
+        assert!(fresh[0].is_ok() && fresh[1].is_ok() && fresh[2].is_err() && fresh[3].is_ok());
+        let (mut histories, mut steps, mut hits, mut rejected) = (0,0,0,0);
+        // Eight requests (four source revisions times warm/cold) per step.
+        // Independent oracle stores the last successful source index only.
+        for history in 0..512usize {
+            let mut session = CoreIrSession::default();
+            let mut prior = None;
+            let mut sequence = history;
+            for _ in 0..3 {
+                let request = sequence % 8;
+                sequence /= 8;
+                let index = request / 2;
+                let cold = request % 2 == 1;
+                let result = session.build(sources[index], cold);
+                match &fresh[index] {
+                    Ok(expected) => {
+                        let build = result.unwrap();
+                        assert_eq!(&build.ir, expected);
+                        assert_eq!(build.reused, !cold && prior == Some(index));
+                        assert!(build.retained);
+                        hits += usize::from(build.reused);
+                        prior = Some(index);
+                    }
+                    Err(expected) => {
+                        assert_eq!(&result.unwrap_err(), expected);
+                        rejected += 1;
+                    }
+                }
+                steps += 1;
+            }
+            histories += 1;
+        }
+        assert_eq!((histories, steps, rejected), (512, 1536, 384));
+        assert!(hits > 0);
+        println!("LLVM_CORE_HISTORY histories={histories} steps={steps} hits={hits} rejected={rejected}");
     }
 }

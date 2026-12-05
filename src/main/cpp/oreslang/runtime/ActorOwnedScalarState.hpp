@@ -32,6 +32,7 @@ public:
     struct Field {
         Type type;
         Value initial;
+        bool rebindable = true; // Existing schemas default to let.
     };
 
     explicit ActorOwnedScalarState(std::uint64_t actor_id,
@@ -50,7 +51,7 @@ public:
             if (next_bytes > kMaxTotalStringBytes - total_string_bytes_) {
                 throw std::invalid_argument("actor state exceeds aggregate string byte budget");
             }
-            if (!fields_.emplace(name, Field{field.type, field.initial}).second) {
+            if (!fields_.emplace(name, Field{field.type, field.initial, field.rebindable}).second) {
                 throw std::invalid_argument("duplicate actor state key");
             }
             total_string_bytes_ += next_bytes;
@@ -72,8 +73,7 @@ public:
         // state loan and field kind before calculating, and never mutate a
         // live field when signed overflow would occur. No UB, no wraparound.
         std::int64_t add_checked(const std::string& name, std::int64_t delta) {
-            verify();
-            const auto& slot = store_->at(name);
+            const auto& slot = writable_slot(name);
             if (slot.type != Type::Int ||
                     !std::holds_alternative<std::int64_t>(slot.initial))
                 throw std::invalid_argument("checked actor state add requires int field");
@@ -87,8 +87,7 @@ public:
         }
 
         void write(const std::string& name, Value value) {
-            verify();
-            auto& slot = store_->at(name);
+            auto& slot = writable_slot(name);
             if (!fits(slot.type, value)) {
                 throw std::invalid_argument("actor state field type mismatch");
             }
@@ -104,8 +103,15 @@ public:
         }
     private:
         friend class ActorOwnedScalarState;
-        Access(ActorOwnedScalarState& owner, CriticalStateLoan& loan)
-            : owner_(&owner), loan_(&loan), store_(&owner.fields_) {}
+        Access(ActorOwnedScalarState& owner, CriticalStateLoan& loan, bool writable)
+            : owner_(&owner), loan_(&loan), store_(&owner.fields_), writable_(writable) {}
+        Field& writable_slot(const std::string& name) {
+            verify();
+            if (!writable_) throw std::runtime_error("read-only actor state loan cannot mutate");
+            auto& slot = store_->at(name);
+            if (!slot.rebindable) throw std::runtime_error("immutable actor state field cannot be rebound");
+            return slot;
+        }
         static bool fits(Type type, const Value& value) {
             switch (type) {
                 case Type::Int: return std::holds_alternative<std::int64_t>(value);
@@ -123,6 +129,7 @@ public:
         ActorOwnedScalarState* owner_;
         CriticalStateLoan* loan_;
         std::map<std::string, Field>* store_;
+        const bool writable_;
     };
 
     template <class Callback>
@@ -138,7 +145,11 @@ public:
                 != CriticalStateAdmission::Accept) {
             throw std::runtime_error("critical actor state/effect admission denied");
         }
-        Access access(*this, loan);
+        // Freeze admitted authority; a host callback cannot widen its own effect row.
+        const bool writable = metadata.callback_critical
+                && metadata.inferred.has(FunctionEffect::StateWrite)
+                && using_effects.has(FunctionEffect::StateWrite);
+        Access access(*this, loan, writable);
         // Only a scalar Value is returnable: no borrowed loan can escape in
         // the result. Destruction of loan unwinds on all exceptional exits.
         Value result = callback(access);

@@ -1,0 +1,23 @@
+pub suspends fnc main(): int {
+    val Channel<int> values = Channel.new<int>(1);
+    val TaskFuture<int> child = task<int> {
+        await sleep(5ms);
+        rt cooperate;
+        return 1;
+    };
+
+    val Future<Result<Option<int>,IoError>> pendingRead = nb readch values;
+    values << 1;
+    val readOutcome = await pendingRead;
+    val int first = readOutcome.unwrap().unwrap();
+
+    values << 19;
+    val Future<void> pendingWrite = nb writech values, 21;
+    values >> val originalOutcome;
+    val int original = originalOutcome.unwrap().unwrap();
+    await pendingWrite;
+    val delivery = readch values;
+    val int delivered = delivery.unwrap().unwrap();
+    val int joined = await child;
+    return first + original + delivered + joined;
+}

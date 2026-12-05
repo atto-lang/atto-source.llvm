@@ -256,6 +256,113 @@ mod tests {
         }
     }
 
+    // A test-only rank adapter over the actual infer() output. No change to
+    // existing effect admission: a no-alloc row alone does not prove stack depth.
+    fn reference_call_ranks(rows: &[Summary]) -> Vec<usize> {
+        let n = rows.len();
+        let mut pending: Vec<usize> = rows.iter().map(|row| row.calls.len()).collect();
+        let mut parents = vec![Vec::<usize>::new(); n];
+        let mut ranks = vec![0usize; n];
+        let mut longest = vec![0usize; n];
+        let mut queue = VecDeque::new();
+        for (i, row) in rows.iter().enumerate() {
+            for &callee in &row.calls {
+                assert!(callee < n);
+                parents[callee].push(i);
+            }
+            if pending[i] == 0 && row.effects.is_empty() {
+                ranks[i] = 1;
+                queue.push_back(i);
+            }
+        }
+        while let Some(child) = queue.pop_front() {
+            for &parent in &parents[child] {
+                pending[parent] -= 1;
+                longest[parent] = longest[parent].max(ranks[child]);
+                if pending[parent] == 0 && rows[parent].effects.is_empty() {
+                    ranks[parent] = longest[parent] + 1;
+                    queue.push_back(parent);
+                }
+            }
+        }
+        ranks
+    }
+
+    #[test]
+    fn typed_call_graph_rank_refines_independent_three_node_oracle() {
+        // This deliberately restricted test uses only allocation-free scalar
+        // bodies and synthetic allocation effects. Empty inferred effect rows
+        // are not a production resource certificate.
+        fn oracle(edges: u16, safe: u8, i: usize, path: u8) -> usize {
+            if safe & (1 << i) == 0 || path & (1 << i) != 0 {
+                return 0;
+            }
+            let mut longest = 0;
+            for j in 0..3 {
+                if edges & (1 << (i * 3 + j)) != 0 {
+                    let child = oracle(edges, safe, j, path | (1 << i));
+                    if child == 0 {
+                        return 0;
+                    }
+                    longest = longest.max(child);
+                }
+            }
+            longest + 1
+        }
+
+        let (mut checks, mut certified) = (0usize, 0usize);
+        for edges in 0u16..512 {
+            for safe in 0u8..8 {
+                let bodies = (0..3).map(|i| {
+                    let mut body = Vec::new();
+                    if safe & (1 << i) == 0 {
+                        body.push(TStmt::Expr(e(TExpr::Alloc(8))));
+                    }
+                    for j in 0..3 {
+                        if edges & (1 << (i * 3 + j)) != 0 {
+                            body.push(TStmt::Expr(e(TExpr::Call(j as u32, vec![]))));
+                        }
+                    }
+                    body.push(TStmt::Return(Some(e(TExpr::I64(42)))));
+                    body
+                }).collect();
+                let rows = infer(&program(bodies)).expect("closed synthetic typed IR");
+                let ranks = reference_call_ranks(&rows);
+                for i in 0..3 {
+                    let want = oracle(edges, safe, i, 0);
+                    assert_eq!(ranks[i], want, "edges={edges} safe={safe} root={i}");
+                    checks += 1;
+                    if want > 0 {
+                        certified += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!((checks, certified), (12_288, 879));
+        println!("TYPED_CALL_RANK_REFINEMENT checks={checks} certified={certified}");
+    }
+
+    #[test]
+    fn typed_call_rank_at_maximum_function_budget() {
+        let p = program((0..4096).map(|i| {
+            if i < 4094 {
+                vec![TStmt::Return(Some(e(TExpr::Call(i + 1, vec![]))))]
+            } else if i == 4094 {
+                vec![TStmt::Return(Some(e(TExpr::I64(42))))]
+            } else {
+                vec![TStmt::Return(Some(e(TExpr::Call(4095, vec![]))))]
+            }
+        }).collect());
+        let rows = infer(&p).expect("closed maximum-sized typed graph");
+        let ranks = reference_call_ranks(&rows);
+        for i in 0..4095 {
+            assert_eq!(ranks[i], 4095 - i);
+        }
+        // The disconnected cycle is not a bounded call graph; it must not
+        // contaminate a separate acyclic component.
+        assert_eq!(ranks[4095], 0);
+    }
+
     #[test]
     fn effect_closure_matches_independent_reachability() {
         // Deliberately include cycles: effect closure is not termination

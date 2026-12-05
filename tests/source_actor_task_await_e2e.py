@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Compile Atto actor child/resume entries and execute their scheduler turns."""
+
+import argparse
+import re
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def run(command):
+    result = subprocess.run(command, text=True, capture_output=True, timeout=35)
+    if result.returncode:
+        raise RuntimeError(f"{command} exited {result.returncode}\n{result.stdout}\n{result.stderr}")
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compiler", required=True)
+    parser.add_argument("--clang", required=True)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--profile", choices=("release", "sanitize"), required=True)
+    args = parser.parse_args()
+    if not __debug__:
+        raise SystemExit("actor test assertions must be enabled")
+
+    tests = args.root / "tests"
+    cpp = args.root / "src/main/cpp"
+    runtime = cpp / "oreslang/runtime"
+    ir = run([args.compiler, str(tests / "fixtures/source-actor-task-await-aot.atto")]).stdout
+    assert "call i64 @oreslang_source_actor_spawn_task_id(" in ir
+    assert ir.count("call i64 @oreslang_source_actor_spawn_planned_task_id(") == 2
+    assert "@oreslang_actor_Timed_task_steps = private constant" in ir
+    assert "define i32 @oreslang_actor_Worker_task_body(" in ir
+    assert "define i64 @oreslang_actor_Worker_task_resume(" in ir
+    assert "define i32 @oreslang_actor_Overflow_task_body(" in ir
+    assert "llvm.sadd.with.overflow.i64" in ir
+    assert "oreslang_source_task_start" not in ir
+    assert "llvm.gcroot" not in ir and "gc.statepoint" not in ir
+    assert ir.count("define i32 @main(") == 1
+
+    # Keep the compiler-generated program callable alongside the test's driver.
+    ir = ir.replace("define i32 @main(", "define i32 @compiled_source_main(", 1)
+    # Observe the immutable plans passed by the actual compiler-generated
+    # main, then pass them unchanged to the production runtime.
+    ir = ir.replace("@oreslang_source_actor_spawn_planned_task_id(", "@test_capture_compiled_task_plan(")
+    sources = (
+        "ActorOwnedI64Heap", "NativeActorScheduler", "NativeActorFuture",
+        "SourceActorBootstrap", "NativeActorLogicalFramesV1", "NativeExecutionContextStore",
+        "NativeContinuationStore", "NativeAwaitTraceBridge", "NativeLogicalTrace",
+    )
+    with tempfile.TemporaryDirectory(prefix="atto-actor-task-await-") as temp:
+        llvm = Path(temp) / "guest.ll"
+        guest = Path(temp) / "guest"
+        llvm.write_text(ir, encoding="utf-8")
+        flags = ["-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined"]
+        if args.profile == "release":
+            flags = ["-O2"]
+        vm = Path(temp) / "vm.o"
+        run([
+            args.clang, *flags, "-c", str(runtime / "NativeOresVM.c"),
+            "-std=c11", "-pthread", "-I", str(cpp),
+            "-Dores_native_vm_actor_is_current_ready_wake=test_real_actor_is_current_ready_wake",
+            "-o", str(vm),
+        ])
+        run([
+            args.clang, *flags, str(vm), "-x", "ir", str(llvm), "-x", "c",
+            str(tests / "source_actor_task_await_driver.c"),
+            *(str(runtime / (name + ".c")) for name in sources),
+            "-std=c11", "-pthread", "-I", str(cpp),
+            "-DORESLANG_SOURCE_ACTOR_TESTING",
+            "-Wl,--wrap=ores_logical_frames_v1_begin",
+            "-Wl,--wrap=ores_logical_frames_v1_push",
+            "-Wl,--wrap=ores_logical_frames_v1_retain",
+            "-Wl,--wrap=ores_logical_frames_v1_release",
+            "-Wl,--wrap=ores_native_vm_actor_reserve_wake",
+            "-Wl,--wrap=ores_native_vm_try_schedule_task",
+            "-Wl,--wrap=ores_native_vm_retain_current_data", "-o", str(guest),
+        ])
+        output = run([str(guest)])
+        assert "COMPILED_TASK_ROLLBACK_PASS stages=6" in output.stdout
+        aggregate = re.findall(
+            r"^COMPILED_TASK_FRAME_PIN_PASS acquired=([1-9][0-9]*) released=([1-9][0-9]*)$",
+            output.stdout, re.M,
+        )
+        identity = re.findall(
+            r"^COMPILED_TASK_AFFINE_PIN_PASS unique=([1-9][0-9]*) settled=([1-9][0-9]*) outstanding=0$",
+            output.stdout, re.M,
+        )
+        assert len(aggregate) == 1 and identity == aggregate, (aggregate, identity)
+        assert aggregate[0][0] == aggregate[0][1]
+        assert "compiled actor TASK/WAKE verified" in output.stdout
+        assert "compiled actor timer, cooperation and STOP verified" in output.stdout
+        assert "compiled actor revoked WAKE cleanup verified" in output.stdout
+        assert "accepted=2 processed=0 abandoned=2" in output.stderr
+        assert "accepted=2 processed=2 abandoned=0 last=42 successful=2 failed=0" in output.stderr
+        print(output.stdout, end="")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,37 @@
+name: Native invocation STOP obligation settlement
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/ActorInvocationFrame*.hpp'
+      - 'src/main/cpp/oreslang/runtime/NativeActorScheduler.*'
+      - 'tests/native_actor_invocation_stop_obligations_test.cpp'
+      - '.github/workflows/native-invocation-stop-obligations.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cc: gcc, cxx: g++, san: 'address,undefined'}
+          - {cc: clang, cxx: clang++, san: 'address,undefined'}
+          - {cc: gcc, cxx: g++, san: thread}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Execute scheduler STOP with real frame tickets
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+          SAN: ${{ matrix.san }}
+        run: |
+          set -euo pipefail
+          flags=(-O1 -g -Wall -Wextra -Werror -pedantic -pthread "-fsanitize=$SAN" -fno-sanitize-recover=all -Isrc/main/cpp)
+          "$CC" -std=c11 "${flags[@]}" -c src/main/cpp/oreslang/runtime/NativeActorScheduler.c -o "$RUNNER_TEMP/scheduler.o"
+          "$CXX" -std=c++17 "${flags[@]}" tests/native_actor_invocation_stop_obligations_test.cpp "$RUNNER_TEMP/scheduler.o" -o "$RUNNER_TEMP/test"
+          TSAN_OPTIONS=halt_on_error=1 timeout 90s "$RUNNER_TEMP/test" | tee "$RUNNER_TEMP/test.log"
+          grep -Fx 'INVOCATION_STOP_OBLIGATIONS_PASS cases=32' "$RUNNER_TEMP/test.log"

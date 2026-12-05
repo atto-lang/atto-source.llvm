@@ -39,6 +39,12 @@ public:
         std::uint64_t nonce=0;
         std::uint32_t depth=0;
     };
+    enum class ObligationKind : std::uint8_t { Pin=1, Cleanup=2 };
+    struct Obligation {
+        FrameRef frame{};
+        std::uint64_t ticket=0;
+        ObligationKind kind=ObligationKind::Pin;
+    };
     struct Snapshot {
         std::size_t live_stacks=0;
         std::size_t live_frames=0;
@@ -159,11 +165,45 @@ public:
         return Status::Ok;
     }
 
+    // One aggregate ticket per kind per frame. The trusted caller must settle
+    // every underlying loan/cleanup before releasing its ticket.
+    Status retain(Token t, FrameRef ref, ObligationKind kind, Obligation& out) noexcept {
+        Slot* s=find(t); if (!s) return Status::Stale;
+        if (poisoned_) return Status::Poisoned;
+        if (s->phase!=Phase::Running) return Status::NotRunning;
+        const int k=kindIndex(kind);
+        if (k<0) return Status::Invalid;
+        Frame* f=matchingFrame(*s,t,ref);
+        if (!f) return Status::NoFrame;
+        if (f->tickets[k]) return Status::Busy;
+        if (next_ticket_==UINT64_MAX) return Status::QuotaExceeded;
+        const auto ticket=next_ticket_++;
+        f->tickets[k]=ticket;
+        out={ref,ticket,kind};
+        return Status::Ok;
+    }
+
+    // Settlement is allowed under the authenticated running or cleanup lease,
+    // even after quota poison. Never allow new guest frame access in Cleanup.
+    Status release(Token t, Obligation obligation) noexcept {
+        Slot* s=find(t); if (!s) return Status::Stale;
+        if (s->phase!=Phase::Running && s->phase!=Phase::Cleanup)
+            return Status::NotRunning;
+        const int k=kindIndex(obligation.kind);
+        if (k<0 || !obligation.ticket) return Status::Invalid;
+        Frame* f=matchingFrame(*s,t,obligation.frame);
+        if (!f) return Status::NoFrame;
+        if (f->tickets[k]!=obligation.ticket) return Status::Stale;
+        f->tickets[k]=0;
+        return Status::Ok;
+    }
+
     Status pop(Token t, FrameRef ref) noexcept {
         Slot* s=nullptr;
         Frame* frame=nullptr;
         Status st=top(t,ref,s,frame);
         if (st!=Status::Ok) return st;
+        if (retained(*frame)) return Status::Busy;
         const std::size_t size=frame->size;
         scrub(*s,frame->offset,size);
         s->used-=size;
@@ -185,6 +225,9 @@ public:
             poisoned_=true;
             return Status::Invalid;
         }
+        // Preflight the entire stack: denied retirement must not scrub any bytes.
+        for (std::size_t d=0;d<s->depth;++d)
+            if (retained(s->frames[d])) return Status::Busy;
         retireSlot(*s);
         return Status::Ok;
     }
@@ -206,7 +249,7 @@ public:
 
 private:
     enum class Phase : std::uint8_t { Free, Queued, Running, Suspended, Cleanup };
-    struct Frame { std::uint32_t offset=0,size=0; std::uint64_t nonce=0; };
+    struct Frame { std::uint32_t offset=0,size=0; std::uint64_t nonce=0; std::array<std::uint64_t,2> tickets{}; };
     struct Slot {
         Token owner{};
         Phase phase=Phase::Free;
@@ -229,6 +272,15 @@ private:
         if (!validIdentity(t)) return nullptr;
         Slot& s=slots_[t.slot];
         return s.phase!=Phase::Free && same(s.owner,t) ? &s : nullptr;
+    }
+    static int kindIndex(ObligationKind kind) noexcept {
+        return kind==ObligationKind::Pin ? 0 : kind==ObligationKind::Cleanup ? 1 : -1;
+    }
+    static bool retained(const Frame& f) noexcept { return f.tickets[0] || f.tickets[1]; }
+    static Frame* matchingFrame(Slot& s,Token t,FrameRef ref) noexcept {
+        if (!same(t,ref.owner) || !ref.depth || ref.depth>s.depth || !ref.nonce) return nullptr;
+        Frame& f=s.frames[ref.depth-1];
+        return f.nonce==ref.nonce ? &f : nullptr;
     }
     Status top(Token t, FrameRef ref, Slot*& slot, Frame*& frame) noexcept {
         slot=find(t); if (!slot) return Status::Stale;
@@ -259,6 +311,7 @@ private:
     std::array<Slot,Slots> slots_{};
     std::uint64_t actor_,generation_;
     std::size_t charged_=0,peak_=0,live_frames_=0;
+    std::uint64_t next_ticket_=1;
     bool poisoned_=false;
 };
 

@@ -118,19 +118,26 @@ public:
     std::size_t pending_records() const noexcept {return waiting_.size();}
     std::size_t pending_bytes() const noexcept {return pending_bytes_;}
     bool drained() const noexcept {return accepted_records()==0;}
-    Admission admit(Owner owner,std::string_view text) {
-        if(!owner.execution || !owner.generation) return {Result::Invalid};
-        if(failed_) return {Result::Failed};
-        if(sealed_) return {Result::Closed};
-        if(text.size()>65536 || text.size()>bytes_limit_) return {Result::Oversize};
-        if(!valid_utf8(text)) return {Result::Invalid};
-        if(next_==std::numeric_limits<std::uint64_t>::max()) return {Result::Quota};
+    // Trusted owner fast path. nullopt means temporary pressure; no ID,
+    // receipt, payload copy or record is consumed. The owner must register
+    // an owned admission on that path, not spin or block a carrier.
+    std::optional<Result> try_admit_immediate(Owner owner,std::string_view text) {
+        if(!owner.execution || !owner.generation) return Result::Invalid;
+        if(failed_) return Result::Failed;
+        if(sealed_) return Result::Closed;
+        if(text.size()>65536 || text.size()>bytes_limit_) return Result::Oversize;
+        if(!valid_utf8(text)) return Result::Invalid;
+        if(next_==std::numeric_limits<std::uint64_t>::max()) return Result::Quota;
+        if(!waiting_.empty() || !fits(text.size())) return std::nullopt;
         const auto id=next_+1;
-        if(waiting_.empty() && fits(text.size())) {
-            accepted_.push_back({id,std::string(text),no_slot});
-            next_=id; accepted_bytes_+=text.size();
-            return {Result::Accepted};
-        }
+        accepted_.push_back({id,std::string(text),no_slot});
+        next_=id; accepted_bytes_+=text.size();
+        return Result::Accepted;
+    }
+    Admission admit(Owner owner,std::string_view text) {
+        if(const auto immediate=try_admit_immediate(owner,text); immediate)
+            return {*immediate};
+        const auto id=next_+1;
         if(text.size()>pending_limit_-pending_bytes_) return {Result::Quota};
         std::size_t slot=0;
         while(slot<waiter_limit_ && receipts_[slot].state!=State::Free) ++slot;
