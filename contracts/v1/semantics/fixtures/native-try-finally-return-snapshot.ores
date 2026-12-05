@@ -8,7 +8,7 @@ fnc mutate(borrow mut Counter c, int path): int {
     return c.value;
   } catch (err) {
     return 0;
-  finally {
+  } finally {
     c.value = c.value * 10;
     c.value = c.value + 1;
   }
