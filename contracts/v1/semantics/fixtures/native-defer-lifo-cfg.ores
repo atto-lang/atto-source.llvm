@@ -12,7 +12,7 @@ fnc add_one(borrow mut Counter c): void {
 fnc tick(borrow mut Counter c, int gate): int {
   defer add_one(rt mut borrow c);
   defer multiply_ten(rt mut borrow c);
-  if (gate eq 0) { return 0; } fi
+  do if (gate eq 0) then return 0; fi
   return 1;
 }
 pub fnc main(): int {

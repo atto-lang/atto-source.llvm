@@ -4,11 +4,11 @@ end
 fnc mutate(borrow mut Counter c, int path): int {
   defer c.value = c.value + 2;
   try {
-    if (path eq 0) { return c.value; } fi
+    do if (path eq 0) then return c.value; fi
     return c.value;
   } catch (err) {
     return 0;
-  } finally {
+  finally {
     c.value = c.value * 10;
     c.value = c.value + 1;
   }
@@ -19,10 +19,10 @@ pub fnc main(): int {
   val second: int = mutate(rt mut borrow c, 1);
   // Verify return snapshot, finally-before-defer and mutable state after
   // each call. Use an exit code in the portable conformance range 0..125.
-  if (first eq 1) {
-    if (second eq 13) {
-      if (c.value eq 133) { return 42; } fi
-    } fi
-  } fi
+  do if (first eq 1) then
+    do if (second eq 13) then
+      do if (c.value eq 133) then return 42; fi
+    fi
+  fi
   return 1;
 }
