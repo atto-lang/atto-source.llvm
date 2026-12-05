@@ -32,6 +32,7 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           for f in src/main/cpp/oreslang/runtime/TaskCancellation.hpp tests/native_task_cancellation_test.cpp; do test "$(git hash-object "$f")" = "$(git rev-parse "HEAD:$f")"; done
           grep -F 'registration_identity_exhaustion();' tests/native_task_cancellation_test.cpp
+          grep -F 'captured_callback_lifetime_retirement_barrier();' tests/native_task_cancellation_test.cpp
           "$CC" -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc/main/cpp tests/native_task_cancellation_test.cpp -o "$RUNNER_TEMP/cancellation"
           timeout 90s "$RUNNER_TEMP/cancellation"
           test -z "$(git status --porcelain --untracked-files=all)"

@@ -5,6 +5,7 @@
 #include <cassert>
 #include <chrono>
 #include <limits>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -418,7 +419,59 @@ static void registration_identity_exhaustion() {
     assert((calls == std::vector<int>{2, 3, 4, 5, 6}));
 }
 
+// Regression for #1631: no timing-based "early" assertion. A separate
+// thread holds the captured callback, and retire() returns before release.
+static void captured_callback_lifetime_retirement_barrier() {
+    for (bool observer : {false, true}) {
+        auto parent = TaskCancellation::root();
+        auto child = parent->child();
+        std::promise<void> entered, release;
+        auto ready = entered.get_future();
+        auto released = release.get_future().share();
+        std::atomic<unsigned> notices{0};
+        auto hold = [&] { entered.set_value(); released.wait(); };
+        auto sub = observer ? child->on_cancel(hold) : child->on_revoke(hold);
+        assert(!parent->seal_and_observe_child_quiescence([&] { ++notices; }));
+        std::thread cancelling([&] { assert(child->cancel()); });
+        ready.wait();
+        child->retire();
+        const bool early = notices.load() != 0;
+        bool parent_rejected = false;
+        try { parent->retire(); } catch (const std::logic_error&) { parent_rejected = true; }
+        release.set_value();
+        cancelling.join();
+        sub.close();
+        assert(!early);
+        assert(parent_rejected);
+        assert(notices.load() == 1);
+        child->retire();
+        parent->retire();
+        assert(notices.load() == 1);
+    }
+    // Retiring from inside the captured revoker must not wait on itself.
+    auto parent = TaskCancellation::root();
+    auto child = parent->child();
+    unsigned notices = 0;
+    assert(!parent->seal_and_observe_child_quiescence([&] { ++notices; }));
+    child->on_revoke([&] { child->retire(); assert(notices == 0); });
+    child->on_cancel([&] { assert(notices == 0); });
+    assert(child->cancel());
+    assert(notices == 1);
+    parent->retire();
+
+    // Cancelled-at-birth child has no captured cancellation batch to drain.
+    auto inherited_parent = TaskCancellation::root();
+    assert(inherited_parent->cancel());
+    auto inherited = inherited_parent->child();
+    unsigned inherited_notices = 0;
+    assert(!inherited_parent->seal_and_observe_child_quiescence([&] { ++inherited_notices; }));
+    inherited->retire();
+    assert(inherited_notices == 1);
+    inherited_parent->retire();
+}
+
 int main() {
+    captured_callback_lifetime_retirement_barrier();
     registration_identity_exhaustion();
     propagation_and_first_reason();
     child_cancel_is_one_way();
