@@ -96,7 +96,7 @@ function checkBatch(raw, profile) {
   const lines=raw.slice(0,-1).split("\n");
   const scenarios=[[false,["claim0","cancel0","close"]],[false,["claim0","claim0","advance"]],[false,["claim0","claim1","close"]],[false,["claim0","advance","close"]],[false,["advance","advance","cancel1"]],[false,["cancel0","cancel1","advance"]],[true,["release","close","ready"]],[true,["release","advance","claim1"]],[true,["release","advance","close"]],[true,["close","ready","claim1"]],[false,["close","close","ready"]],[true,["release","cancel1","claim1"]],[true,["claim1","release","release"]],[false,["claim0","release","close"]],[true,["release","release","advance"]]];
   const key=(pre,ops)=>JSON.stringify([pre,ops]);
-  const expected=new Map(scenarios.map(([pre,ops],i)=>[key(pre,ops),{count:(profile==="managed"||i<12?256:0)+6,orders:new Set()}]));
+  const expected=new Map(scenarios.map(([pre,ops],i)=>[key(pre,ops),{count:(profile==="managed"||i<12?256:0)+6,orders:new Set(),serialCount:0,fullOverlap:0,forced:profile==="managed"&&i>=12}]));
   const counts=new Map();
   const target=profile==="native"?3162:3930;
   if(lines.length!==target)fail();
@@ -110,9 +110,11 @@ function checkBatch(raw, profile) {
     counts.set(k,(counts.get(k)||0)+1);
     const order=[0,1,2].sort((a,b)=>r.events[a].begin-r.events[b].begin);
     const serial=order.every((i,j)=>j===0||r.events[order[j-1]].end<r.events[i].begin);
-    if(serial){ordered++;want.orders.add(order.join(""));}else overlap++;
+    const fullyOverlapping=Math.max(...r.events.map(e=>e.begin))<Math.min(...r.events.map(e=>e.end));
+    if(serial){ordered++;want.serialCount++;want.orders.add(order.join(""));}else overlap++;
+    if(fullyOverlapping)want.fullOverlap++;
   }
-  if(!overlap||ordered<90||[...expected].some(([k,v])=>counts.get(k)!==v.count||v.orders.size!==6))fail();
+  if(!overlap||ordered<90||[...expected].some(([k,v])=>counts.get(k)!==v.count||v.orders.size!==6||(v.forced&&(v.serialCount!==6||v.fullOverlap!==256))))fail();
   return {profile,histories:lines.length,operations:lines.length*3,scenarios:expected.size,ordered,overlap};
 }
 function batchSelfTest() {
@@ -161,6 +163,24 @@ function batchSelfTest() {
   ];
   let rejected=0;
   for(const mutate of corruptions){const a=n.slice();mutate(a);let blocked=false;try{checkBatch(join(a),"native");}catch{blocked=true;}if(!blocked)throw Error("batch mutant survived");rejected++;}
+  // Every identity scenario requires 256 fully overlapping managed histories,
+  // not merely a global overlap count and six distinct serial orders.
+  let forcedOverlapMutants=0;
+  for(let i=12;i<15;i++){
+    const [pre,ops]=scenarios[i];
+    const at=i*262+6;
+    for(const partial of [false,true]){
+      const a=m.slice();
+      const r=JSON.parse(fixture(pre,ops,[0,1,2],false,false));
+      if(partial){r.events[1].begin=2;r.events[1].end=4;r.events[2].begin=3;r.events[2].end=5;}
+      if(!checkReceipt(r))throw Error("invalid coverage mutant fixture");
+      a[at]=JSON.stringify(r);
+      let blocked=false;try{checkBatch(join(a),"managed");}catch{blocked=true;}
+      if(!blocked)throw Error("forced-overlap coverage mutant survived");
+      forcedOverlapMutants++;
+    }
+  }
+  if(forcedOverlapMutants!==6)throw Error("incomplete overlap mutation coverage");
   let typedDenialMutants=0;
   const observed=new Set();
   for(const [pre,ops] of scenarios)for(const order of permutations){
@@ -179,7 +199,7 @@ function batchSelfTest() {
     }
   }
   if(observed.size!==4||!typedDenialMutants)throw Error("incomplete typed coverage");
-  return {native,managed,rejected,typedDenialMutants,advanceStatuses:observed.size};
+  return {native,managed,rejected,forcedOverlapMutants,typedDenialMutants,advanceStatuses:observed.size};
 }
 export {checkReceipt,checkBatch};
 if(process.argv.includes('--self-test')) console.log(JSON.stringify(selfTest()));
