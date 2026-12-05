@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 compiler=$(realpath "$1")
-clang=$(realpath "$2")
+clang=$(command -v "$2")
+clang=$(realpath "$clang")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 ulimit -c 0
