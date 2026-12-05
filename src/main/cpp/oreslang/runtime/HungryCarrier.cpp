@@ -114,6 +114,12 @@ bool HungryCarrier::DedicatedProducer::try_send(ActorMessage message) const noex
 
 HungryCarrier::DedicatedProducer HungryCarrier::register_spsc_producer() {
     std::lock_guard<std::mutex> lock{lane_registration_mutex_};
+    // A lifecycle owner may stop/join before the first startup.
+    // Never register a lane on a terminal carrier generation.
+    if (joined_.load(std::memory_order_acquire) ||
+        stop_.load(std::memory_order_acquire) ||
+        (producer_gate_->leases.load(std::memory_order_acquire) & ProducerGate::closing_bit))
+        throw std::logic_error("SPSC producer registration after terminal stop");
     if (started_.load(std::memory_order_acquire))
         throw std::logic_error("SPSC producer registration is only allowed before start");
     if (registered_lanes_ >= max_dedicated_lanes)
@@ -212,6 +218,12 @@ HungryCarrier::~HungryCarrier() noexcept {
 void HungryCarrier::start() {
     {
         std::lock_guard<std::mutex> lock{lane_registration_mutex_};
+        // Under the external lifecycle-owner contract, terminal STOP/join
+        // must never be followed by startup of this retired generation.
+        if (joined_.load(std::memory_order_acquire) ||
+            stop_.load(std::memory_order_acquire) ||
+            (producer_gate_->leases.load(std::memory_order_acquire) & ProducerGate::closing_bit))
+            throw std::logic_error("stopped or joined carrier cannot start");
         if (started_.exchange(true, std::memory_order_acq_rel))
             throw std::logic_error("carrier can only start once");
     }
