@@ -5,6 +5,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Transforms/Utils/PromoteMemToReg.h"
 
@@ -49,13 +50,13 @@ inline bool promote(llvm::Module& module) {
                 if(!llvm::isa<llvm::AllocaInst>(load->getPointerOperand()))return false;
             }else if(auto* store=llvm::dyn_cast<llvm::StoreInst>(&inst)){
                 if(!llvm::isa<llvm::AllocaInst>(store->getPointerOperand()))return false;
-            }else if(inst.mayReadOrWriteMemory()){
+            }else if(llvm::isa<llvm::CallBase>(inst)){
                 // Direct calls to the internal helper and LLVM's pure
                 // arithmetic/trap intrinsics are the only exceptions.
                 auto* call=llvm::dyn_cast<llvm::CallInst>(&inst);
                 if(!call||!call->getCalledFunction())return false;
                 auto* target=call->getCalledFunction();
-                if(target!=helper&&!target->isIntrinsic())return false;
+                if(!target->isIntrinsic()&&(target!=helper||&f==helper))return false;
                 if(target->isIntrinsic()){
                     switch(target->getIntrinsicID()){
                     case llvm::Intrinsic::sadd_with_overflow:
@@ -65,7 +66,7 @@ inline bool promote(llvm::Module& module) {
                     default:return false;
                     }
                 }
-            }
+            }else if(inst.mayReadOrWriteMemory())return false;
         }
     }
     for(auto& plan:plans){
