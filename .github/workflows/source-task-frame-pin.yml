@@ -6,6 +6,13 @@ on:
       - 'tests/source_actor_task_await*'
       - 'tests/fixtures/source-actor-task-await*'
       - '.github/workflows/source-task-frame-pin.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/cpp/oreslang/**'
+      - 'tests/source_actor_task_await*'
+      - 'tests/fixtures/source-actor-task-await*'
+      - '.github/workflows/source-task-frame-pin.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,5 +36,9 @@ jobs:
           for profile in release sanitize; do
             python3 tests/source_actor_task_await_e2e.py --compiler "$RUNNER_TEMP/build/oreslang-llvmc" --clang clang --root "$PWD" --profile "$profile" | tee "$RUNNER_TEMP/$profile.log"
             grep -E '^COMPILED_TASK_FRAME_PIN_PASS acquired=[1-9][0-9]* released=[1-9][0-9]*$' "$RUNNER_TEMP/$profile.log"
+            grep -E '^COMPILED_TASK_AFFINE_PIN_PASS unique=[1-9][0-9]* settled=[1-9][0-9]* outstanding=0
+          done
+          git diff --exit-code HEAD --
+ "$RUNNER_TEMP/$profile.log"
           done
           git diff --exit-code HEAD --
