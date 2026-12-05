@@ -1,0 +1,6 @@
+# Draft: Separate native compiler and linker performance
+
+Measure frontend, typed lowering, LLVM optimization, object emission and external link independently, with pinned LLVM/Clang versions and target. Compare O0/O2 and optional LTO separately; reuse existing #426 LTO gate and #1271 qualification rather than changing lowering. Record cold process RSS including linker children, object/executable size, compile wall/CPU, and actual native guest output. For resource constraints bound module codegen concurrency and compare normalized diagnostics and executable semantics at worker counts 1 and 2. First code task: phase receipt adapter and controlled corpus with compile-reject and runtime cases. No claim of hard real-time or correctness from benchmark alone.
+
+## Dependencies and gates
+Use [benchmark protocol](https://github.com/atto-lang/atto-benchmarks/pull/16), [migration replay](https://github.com/atto-lang/atto-compilers-parity-testing/pull/89) and [evidence admission](https://github.com/atto-lang/atto-platform-conformance/pull/1264). Compare like-for-like target profiles; record exact SHA and real execution. Coordinate with existing Atto and legacy PRs before implementation. This design is not implementation or tested support.
