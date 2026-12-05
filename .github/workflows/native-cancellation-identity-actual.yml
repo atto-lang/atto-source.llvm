@@ -36,6 +36,7 @@ jobs:
           grep -F 'immediate_callback_lifetime_retirement_barrier();' tests/native_task_cancellation_test.cpp
           grep -F 'dispatch_preparation_failure_is_atomic();' tests/native_task_cancellation_test.cpp
           grep -F 'cancellation_batch_preparation_is_atomic();' tests/native_task_cancellation_test.cpp
+          grep -F 'ownership_preparation_failure_is_atomic();' tests/native_task_cancellation_test.cpp
           "$CC" -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc/main/cpp tests/native_task_cancellation_test.cpp -o "$RUNNER_TEMP/cancellation"
           timeout 90s "$RUNNER_TEMP/cancellation"
           test -z "$(git status --porcelain --untracked-files=all)"
