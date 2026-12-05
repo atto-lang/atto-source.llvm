@@ -1,34 +1,54 @@
-name: Left-Right fixed-value runtime candidate
+name: Left-Right and NUMA host runtime candidates
 on:
   pull_request:
     paths:
       - 'src/main/cpp/oreslang/runtime/LeftRightSnapshotV1.h'
+      - 'src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp'
       - 'tests/left_right_snapshot_v1_*'
+      - 'tests/carrier_topology_plan_test.cpp'
       - '.github/workflows/left-right-snapshot-runtime-v1.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   model:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - run: node tests/left_right_snapshot_v1_model.mjs
-      - run: node tests/left_right_snapshot_v1_reuse_model.mjs
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and execute bounded models
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node tests/left_right_snapshot_v1_model.mjs
+          node tests/left_right_snapshot_v1_reuse_model.mjs
   native:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         compiler: [g++, clang++]
         optimization: [0, 2]
     steps:
-      - uses: actions/checkout@v4
-      - name: Execute native regression
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute both host regressions on exact source
         env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           CXX: ${{ matrix.compiler }}
           OPT: ${{ matrix.optimization }}
         run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           "$CXX" -std=c++17 -O"$OPT" -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -I src/main/cpp/oreslang/runtime tests/left_right_snapshot_v1_test.cpp -o /tmp/lr-test
-          timeout 30s /tmp/lr-test
+          timeout 60s /tmp/lr-test
+          "$CXX" -std=c++17 -O"$OPT" -g -DNDEBUG -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -I src/main/cpp/oreslang/runtime tests/carrier_topology_plan_test.cpp -o /tmp/numa-test
+          timeout 60s /tmp/numa-test
