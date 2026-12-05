@@ -31,7 +31,8 @@ function run(command, args, expectedStatus, label) {
 const compiler=process.env.ATTO_LLVM_COMPILER || 'target/release/atto-llvm';
 const clang=process.env.CLANG || 'clang';
 // Five ternary digits fit the unsigned process-exit byte: 3^5-1 = 242.
-// Split the corpus so native process exit codes cannot alias expected results.
+// Keep expected exit values in range, and separately check full-width equality
+// in guest code before returning the sentinel 42.
 const chunks=[subjects.slice(0,5),subjects.slice(5,10),subjects.slice(10)];
 const dir=await mkdtemp(join(tmpdir(),'atto-named-range-native-'));
 let programs=0, checks=0;
@@ -40,14 +41,17 @@ try {
     const {source,expected}=guest(cut,order,values);
     assert.ok(expected>=0n && expected<=242n);
     const input=join(dir,programs+'.atto'), ir=join(dir,programs+'.ll'), repeat=join(dir,programs+'-repeat.ll');
-    await writeFile(input,source);
+    // Do not rely on the OS's low-eight-bit exit code as a full-width oracle.
+    const guarded = source.replace('pub fnc main(): int { return ', 'fnc actual(): int { return ') +
+      ` pub fnc main(): int { return match<int> actual() over on ${expected} -> 42, on _ -> 0 end; }`;
+    await writeFile(input,guarded);
     run(compiler,[input,'-o',ir,'--emit-llvm'],0,source);
     run(compiler,[input,'-o',repeat,'--emit-llvm'],0,source);
     assert.deepEqual(await readFile(ir),await readFile(repeat),'nondeterministic IR');
     for (const opt of ['-O0','-O2']) {
       const executable=join(dir,programs+opt);
       run(clang,['-x','ir',opt,'-o',executable,ir],0,source);
-      const executed=run(executable,[],Number(expected),`${opt}: ${source}`);
+      const executed=run(executable,[],42,`${opt}: ${source}`);
       assert.equal(executed.stdout,'',source);
       assert.equal(executed.stderr,'',source);
       checks+=values.length;
