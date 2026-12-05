@@ -1,0 +1,7 @@
+# Native reactor-local buffer budget experiment (draft)
+
+Build on [NIO integration #438](https://github.com/atto-lang/atto-source.llvm/pull/438), [continuation pins #1462](https://github.com/atto-lang/atto-source.llvm/pull/1462), and legacy [native continuation locality #1888](https://github.com/ores-truffle-oreslang/oreslang-source.llvm/pull/1888). No new native I/O broker.
+
+Measure a per-reactor buffer cache with a hard byte ceiling, bounded remote-return queue and explicit allocation-domain identity. Charge retained slices by backing allocation, not visible slice length. A send/completion transfers ownership only at its linearization point; the owner retains accounting until completion/cancel acknowledgement proves no OS access. Reject unsupported transports before submission. No cross-tenant free-list aliasing; zero-copy is conditional, never a TLS guarantee.
+
+Acceptance: pooled buffer held after logical cancel until completion retirement; duplicate and stale completion cannot release a new generation; failed send returns ownership; byte-budget saturation is bounded; remote return saturation does not leak or block reactor; ASan/UBSan and allocator counters show zero outstanding allocations after quiescence. Report resident bytes, copied bytes/request, p99 and CPU/request for baseline vs opt-in under matching load. AOT/guest GC claims require emitted artifact plus actual executed guest evidence; no new code in this RFC.
