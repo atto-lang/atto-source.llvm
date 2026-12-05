@@ -13,6 +13,9 @@
 namespace atto_reservation_v1 {
 template<std::size_t N>
 class Ledger final {
+#ifdef ATTO_LEDGER_FINAL_GENERATION_TEST
+    friend struct BoundaryTestAccess;
+#endif
     struct Entry { std::uint64_t generation=1, charge=0; };
     std::array<Entry,N> entries_{};
     const std::uint64_t cap_;
