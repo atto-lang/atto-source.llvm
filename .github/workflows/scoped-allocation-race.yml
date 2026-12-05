@@ -8,13 +8,13 @@ permissions:
 jobs:
   race:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Exact source, two builds and early-refund mutation
+      - name: Exact source, three builds and isolated early-refund mutation
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -40,7 +40,9 @@ jobs:
           JS
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I"$inc" "$src" -o "$RUNNER_TEMP/race"
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread -I"$inc" "$src" -o "$RUNNER_TEMP/race-san"
-          for p in race race-san; do
+          g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-sanitize-recover=all -pthread -I"$inc" "$src" -o "$RUNNER_TEMP/race-tsan"
+          export TSAN_OPTIONS=halt_on_error=1
+          for p in race race-san race-tsan; do
             timeout 45 "$RUNNER_TEMP/$p" | tee "$RUNNER_TEMP/$p.log"
             grep -Fx 'SCOPED_ALLOCATION_RACE_PASS rounds=256 rollback=128 success=128' "$RUNNER_TEMP/$p.log"
           done
@@ -54,7 +56,10 @@ jobs:
           assert.equal(s.split(a).length,2);assert.equal(s.split(b).length,2);
           fs.writeFileSync(p,s.replace(a,'').replace(b,b+a));
           JS
-          g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I"$RUNNER_TEMP/mutant" "$src" -o "$RUNNER_TEMP/bad"
+          cp "$src" "$RUNNER_TEMP/mutant/scoped_allocation_race.cpp"
+          test "$(git hash-object "$RUNNER_TEMP/mutant/scoped_allocation_race.cpp")" = 67e66ed20af85f4e05469c244e2731bc5e2c745f
+          test "$(git hash-object "$RUNNER_TEMP/mutant/MultiPoolScopedAllocationV1.hpp")" != ef24c41f1b1bae1f0f8bae1050bd70ff4cd3257e
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I"$RUNNER_TEMP/mutant" "$RUNNER_TEMP/mutant/scoped_allocation_race.cpp" -o "$RUNNER_TEMP/bad"
           ulimit -c 0
           set +e
           timeout 45 "$RUNNER_TEMP/bad" > "$RUNNER_TEMP/bad.log" 2>&1
