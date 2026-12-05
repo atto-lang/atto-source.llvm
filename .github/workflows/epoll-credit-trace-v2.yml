@@ -1,0 +1,80 @@
+name: Native epoll credit trace v2
+on:
+  pull_request:
+    paths:
+      - 'tests/async_io_epoll_trace_v2_test.cpp'
+      - 'tests/async_io_epoll_operation_test.cpp'
+      - 'src/main/cpp/oreslang/runtime/AsyncIo*.hpp'
+      - 'src/main/cpp/oreslang/runtime/NonblockingTcpLinux.hpp'
+      - '.github/workflows/epoll-credit-trace-v2.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/async_io_epoll_trace_v2_test.cpp'
+      - 'tests/async_io_epoll_operation_test.cpp'
+      - 'src/main/cpp/oreslang/runtime/AsyncIo*.hpp'
+      - 'src/main/cpp/oreslang/runtime/NonblockingTcpLinux.hpp'
+      - '.github/workflows/epoll-credit-trace-v2.yml'
+permissions:
+  contents: read
+jobs:
+  host-trace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-platform-conformance
+          ref: 1088f0f762dc633658a552b7ef59fc105333b8b5
+          path: _credit_oracle
+          persist-credentials: false
+      - name: Execute Linux epoll host trace and check independent oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git -C _credit_oracle rev-parse HEAD)" = 1088f0f762dc633658a552b7ef59fc105333b8b5
+          oracle="$GITHUB_WORKSPACE/_credit_oracle/formal/ReactorCreditTraceV2.mjs"
+          test "$(git hash-object "$oracle")" = 6a56bd6eada3ae85c4b04ef2b3c39779e9cc9d67
+          operation=tests/async_io_epoll_operation_test.cpp
+          test "$(git hash-object "$operation")" = '599d8ca31937a8d5556218494bbab578f1e2ca32'
+          src=tests/async_io_epoll_trace_v2_test.cpp
+          test "$(git hash-object "$src")" = '1af21d42dbfe598893a5dfc1c54ec6a247d5d3ff'
+          test "$(git hash-object "$src")" = 1af21d42dbfe598893a5dfc1c54ec6a247d5d3ff
+          test "$(git hash-object src/main/cpp/oreslang/runtime/AsyncIoEpollOperation.hpp)" = '20c24a3b5607489181f04c4fc0d604e4f07f8f64'
+          test "$(git hash-object src/main/cpp/oreslang/runtime/AsyncIoOperationLifecycle.hpp)" = '347b1a618b6ebfc90ab8ef6e6e735a0c7ed8bfee'
+          test "$(git hash-object src/main/cpp/oreslang/runtime/AsyncIoCompletionGate.hpp)" = '147f3d599208998098c4bb9aaa9f07f781b5ec0b'
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NonblockingTcpLinux.hpp)" = '53bcf11a01230d522bc40592b52dbdf9a9c3a67d'
+          scratch=$(mktemp -d "$RUNNER_TEMP/epoll-trace.XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          for compiler in g++ clang++; do
+            "$compiler" --version
+            "$compiler" -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -pthread -Isrc/main/cpp "$operation" -o "$scratch/operation"
+            timeout 20s "$scratch/operation"
+            "$compiler" -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -pthread -Isrc/main/cpp "$src" -o "$scratch/test"
+            timeout 20s "$scratch/test" > "$scratch/$compiler.json" 2> "$scratch/$compiler.err"
+            test ! -s "$scratch/$compiler.err"
+            node --input-type=module - "$scratch/$compiler.json" "$oracle" <<'JS'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import {pathToFileURL} from 'node:url';
+          const {checkTraceV2: check} = await import(pathToFileURL(process.argv[3]).href);
+          const t=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+          const r=check(t);
+          assert.equal(t.events.length,199);
+          assert.deepEqual(r,{status:'valid',peakItems:'2',peakBytes:'2',admits:66,settlements:66,rejects:0,closed:true});
+          const bad=structuredClone(t);
+          bad.events.find(e=>e.action==='settle').quiet=false;
+          assert.equal(check(bad).status,'invalid');
+          console.log(JSON.stringify({events:t.events.length,...r,negative:1}));
+          JS
+          done
+          cmp "$scratch/g++.json" "$scratch/clang++.json"
+          git diff --exit-code HEAD --
+          echo EPOLL_TRACE_V2_HOST_ONLY_PASS
