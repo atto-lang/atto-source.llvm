@@ -8039,11 +8039,10 @@ private:
             helper.parameters.push_back(std::move(param));
         }
         helper.name = "$atto_leading_scalar$" + std::to_string(leading_scalar_helpers_.size());
-        const std::unordered_set<std::string> no_bindings;
         std::size_t budget = 128;
         unsigned calls = 0;
-        std::function<std::unique_ptr<Expression>(unsigned, unsigned)> terminal;
-        terminal = [&](unsigned depth, unsigned precedence) -> std::unique_ptr<Expression> {
+        std::function<std::unique_ptr<Expression>(unsigned, unsigned, bool)> terminal;
+        terminal = [&](unsigned depth, unsigned precedence, bool argument) -> std::unique_ptr<Expression> {
             using K = Expression::Kind;
             if (depth > 16 || budget == 0)
                 fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal budget");
@@ -8051,8 +8050,30 @@ private:
             const auto offset = token_.offset;
             std::unique_ptr<Expression> left;
             if (accept("(")) {
-                left = terminal(depth + 1, 0);
+                left = terminal(depth + 1, 0, argument);
                 require(")");
+            } else if (argument && token_.kind == Kind::Symbol && token_.text == "-") {
+                advance();
+                if (token_.kind == Kind::Integer) {
+                    std::string digits(token_.text);
+                    if (!digits.empty() && digits.front() != '_' &&
+                        digits.back() != '_' && digits.find("__") == std::string::npos) {
+                        digits.erase(std::remove(digits.begin(), digits.end(), '_'), digits.end());
+                        digits.erase(0, digits.find_first_not_of('0'));
+                        if (digits == "9223372036854775808") {
+                            left = make_expression(K::Integer, offset);
+                            left->integer = std::numeric_limits<std::int64_t>::min();
+                            advance();
+                        }
+                    }
+                }
+                if (!left) {
+                    left = make_expression(K::Negate, offset);
+                    left->left = terminal(depth + 1, 3, true);
+                }
+            } else if (argument && token_.kind == Kind::Integer) {
+                left = make_expression(K::Integer, offset);
+                left->integer = integer_literal();
             } else {
                 if (identifier() != callable || ++calls > 16)
                     fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal call must target local callable");
@@ -8061,7 +8082,8 @@ private:
                 call->name = helper.name;
                 for (std::size_t i = 0; i < explicit_arity; ++i) {
                     if (i) require(",");
-                    call->arguments.push_back(leading_scalar_body(no_bindings, budget));
+                    // All nested arguments share the caller's depth, node and call limits.
+                    call->arguments.push_back(terminal(depth + 1, 0, true));
                 }
                 require(")");
                 for (const auto& name : capture_order) {
@@ -8085,11 +8107,11 @@ private:
                 advance();
                 auto op = make_expression(kind, op_offset);
                 op->left = std::move(left);
-                op->right = terminal(depth + 1, binding + 1);
+                op->right = terminal(depth + 1, binding + 1, argument);
                 left = std::move(op);
             }
         };
-        value.result = terminal(0, 0);
+        value.result = terminal(0, 0, false);
         require(";");
         leading_scalar_helpers_.push_back(std::move(helper));
     }
