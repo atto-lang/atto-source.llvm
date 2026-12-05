@@ -27,8 +27,9 @@ function(run_case name source expected_exit)
   set(binary "${work}/${name}")
   execute_process(
     COMMAND bash "${ROOT}/scripts/compile-aot.sh" "${source}" "${binary}"
-    RESULT_VARIABLE compiled OUTPUT_VARIABLE ignored ERROR_VARIABLE compile_err)
-  if(NOT compiled EQUAL 0)
+    RESULT_VARIABLE compiled OUTPUT_VARIABLE ignored ERROR_VARIABLE compile_err
+    TIMEOUT 120)
+  if(NOT compiled MATCHES "^[0-9]+$" OR NOT compiled EQUAL 0)
     fail_case("${name}: compile failed: ${compile_err}")
     set(failures ${failures} PARENT_SCOPE)
     return()
@@ -38,18 +39,27 @@ function(run_case name source expected_exit)
   execute_process(COMMAND "${binary}" RESULT_VARIABLE status
     OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 30)
   file(READ "${dir}/${base}.expected" expected)
+  set(case_failures ${failures})
   if(NOT stdout STREQUAL expected)
     fail_case("${name}: stdout mismatch\n--- expected\n${expected}--- actual\n${stdout}--- stderr\n${stderr}")
   endif()
   if(expected_exit STREQUAL "nonzero")
-    if(status EQUAL 0)
-      fail_case("${name}: expected a nonzero (panic) exit, got 0")
+    # CMake returns a descriptive string for a signal, timeout or launch error.
+    # Permit the expected abort or a nonzero process exit, not a hung/missing guest.
+    if(status MATCHES "^[0-9]+$")
+      if(status EQUAL 0)
+        fail_case("${name}: expected a nonzero (panic) exit, got 0")
+      endif()
+    elseif(NOT status STREQUAL "Subprocess aborted")
+      fail_case("${name}: expected panic termination, got ${status}")
     endif()
   elseif(NOT status STREQUAL expected_exit)
     fail_case("${name}: exit ${status}, expected ${expected_exit}; stderr: ${stderr}")
   endif()
   set(failures ${failures} PARENT_SCOPE)
-  message(STATUS "PASS ${name}")
+  if(failures EQUAL case_failures)
+    message(STATUS "PASS ${name}")
+  endif()
 endfunction()
 
 # Negative case: compiler must reject `text` with a diagnostic containing `needle`.
@@ -60,9 +70,10 @@ function(reject_case name text needle)
   file(WRITE "${dir}/lib.atto"
     "pub fnc shown(int x): int { return x; }\nfnc hidden(int x): int { return x; }\n")
   execute_process(COMMAND "${BUILD}/oreslang-llvmc" "${dir}/main.atto"
-    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
-  if(status EQUAL 0 OR NOT stdout STREQUAL "")
-    fail_case("${name}: compiler admitted invalid source")
+    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr
+    WORKING_DIRECTORY "${dir}" TIMEOUT 20)
+  if(NOT status MATCHES "^[0-9]+$" OR status EQUAL 0 OR NOT stdout STREQUAL "")
+    fail_case("${name}: expected compiler rejection, got status ${status}")
   else()
     string(FIND "${stderr}" "${needle}" at)
     if(at EQUAL -1)
@@ -83,9 +94,10 @@ function(reject_target_case name text needle)
   file(WRITE "${dir}/main.atto" "${text}")
   execute_process(
     COMMAND "${BUILD}/oreslang-llvmc" ${ARGN} "${dir}/main.atto"
-    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
-  if(status EQUAL 0 OR NOT stdout STREQUAL "")
-    fail_case("${name}: target compiler admitted prohibited loop")
+    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr
+    WORKING_DIRECTORY "${dir}" TIMEOUT 20)
+  if(NOT status MATCHES "^[0-9]+$" OR status EQUAL 0 OR NOT stdout STREQUAL "")
+    fail_case("${name}: expected target rejection, got status ${status}")
   else()
     string(FIND "${stderr}" "${needle}" at)
     if(at EQUAL -1)
