@@ -32,9 +32,9 @@ jobs:
           cp 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp' "$inc/MultiPoolScopedAllocationV1.hpp"
           test "$(git hash-object 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp')" = "$(git rev-parse 'HEAD:src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp')"
           cp 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp' "$inc/MultiPoolReservationLedgerV1.hpp"
-          # Exact merged conformance #1319 fixture and checker; local headers from this head.
+          # Exact merged conformance #1319 fixture and checker correction from #1431; local headers from this head.
           test "$(git hash-object 'verification/multi-pool-actual-refinement-v1/continuation_physical_trace.cpp')" = '18e6ea03c401bd714409f162f3260d1babc41843'
-          test "$(git hash-object 'formal/actor-physical-lifecycle-trace-v1.mjs')" = '2a1dc85c90ecf9fae7fba42dcdab6c0c40848764'
+          test "$(git hash-object 'formal/actor-physical-lifecycle-trace-v1.mjs')" = '4ba3fb76490a706b7cf0064b21a6ee47380a442b'
           checker=formal/actor-physical-lifecycle-trace-v1.mjs
           test "$(git hash-object "$checker")" = "$(git rev-parse "HEAD:$checker")"
           test "$(git hash-object "verification/multi-pool-actual-refinement-v1/continuation_physical_trace.cpp")" = "$(git rev-parse "HEAD:verification/multi-pool-actual-refinement-v1/continuation_physical_trace.cpp")"
