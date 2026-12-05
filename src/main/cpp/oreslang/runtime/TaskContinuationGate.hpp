@@ -19,6 +19,11 @@ namespace oreslang::runtime {
  * the link or destroying the stores. close() cancels any still-unclaimed
  * continuation; a CLAIMED continuation must be finished by its owner.
  *
+ * Construction can reject a registration (including identity exhaustion).
+ * On failure the caller still owns the original suspension link and must
+ * settle it or preserve another already-admitted binding. A failed binding
+ * must not cancel an existing owner's valid continuation.
+ *
  * This is a host scheduler primitive, NOT a guest Task/Future<T> ABI.
  */
 class TaskContinuationGate final {
@@ -93,7 +98,8 @@ public:
         revocation_ = shared_->authority->on_revoke([weak]() noexcept {
             if (auto active = weak.lock()) (void)active->revoke();
         });
-        // on_revoke synchronously rejects a previously cancelled authority.
+        // on_revoke immediately revokes pending/ready waits of a retired or
+        // cancelled authority, without requiring a stored hook identity.
     }
 
     TaskContinuationGate(const TaskContinuationGate&) = delete;
