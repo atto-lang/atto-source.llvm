@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 
 function consumePrefix(segments, written) {
   if (!Array.isArray(segments) || segments.length === 0 ||
-      segments.some(n => !Number.isSafeInteger(n) || n <= 0) ||
+      segments.some(n => !Number.isSafeInteger(n) || n < 0) ||
       !Number.isSafeInteger(written) || written < 0 ||
       written > segments.reduce((sum, n) => sum + n, 0)) {
     throw new RangeError("invalid partial-write input");
@@ -17,13 +17,15 @@ function consumePrefix(segments, written) {
   });
 }
 
-// A legal completion consumes only a prefix of the iovec sequence.
+// A legal completion consumes only a prefix of the iovec sequence. Zero-length
+// entries are allowed because earlier completions may have retired those buffers.
 function validTransition(before, written, after) {
   if (before.length !== after.length ||
-      before.some((n, i) => !Number.isSafeInteger(n) || n <= 0 ||
+      before.some((n, i) => !Number.isSafeInteger(n) || n < 0 ||
         !Number.isSafeInteger(after[i]) || after[i] < 0 || after[i] > n)) return false;
   const total = before.reduce((a, b) => a + b, 0);
-  if (after.reduce((a, b) => a + b, 0) !== total - written) return false;
+  if (!Number.isSafeInteger(written) || written < 0 || written > total ||
+      after.reduce((a, b) => a + b, 0) !== total - written) return false;
   const firstRetained = after.findIndex(n => n > 0);
   if (firstRetained < 0) return written === total;
   for (let i = firstRetained + 1; i < before.length; i++) {
@@ -61,8 +63,8 @@ for (const [segments, written] of [
   assert.throws(() => consumePrefix(segments, written), RangeError, "invalid writes must fail closed");
 }
 
-// Mutation controls: releasing a later iovec before the first is exhausted
-// violates prefix order; releasing it on any positive completion also loses bytes.
+// Mutation controls: early release loses bytes; out-of-order release violates
+// the prefix contract even when its remaining-byte total happens to match.
 const earlyLaterRelease = [2, 0];       // [3,2], reported write=1
 const outOfOrderRelease = [3, 1];       // [3,2], reported write=1
 assert.equal(validTransition([3, 2], 1, earlyLaterRelease), false, "detect early buffer release");
