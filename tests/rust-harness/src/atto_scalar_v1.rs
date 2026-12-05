@@ -270,7 +270,7 @@ pub fn guest(compiler: &Path, clang: &Path, root: &Path, id: &str) -> Result<(),
         .arg("-o").arg(&binary), &temp.path, 30, "native Clang linker")?;
     require(linked.status.success(),
         format!("{id}: native Clang link failure: {}", String::from_utf8_lossy(&linked.stderr)))?;
-    let native = bounded_run(Command::new(&binary), &temp.path, 10,
+    let native = bounded_run(&mut Command::new(&binary), &temp.path, 10,
         "native LLVM-linked guest")?;
     require(native.status.code() == Some(expected)
         && native.stdout.is_empty() && native.stderr.is_empty(),
