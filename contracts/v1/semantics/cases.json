@@ -85,10 +85,9 @@
       "kind": "native_exit",
       "expected_exit": 111,
       "backends": {
-        "llvm": "pending",
+        "llvm": "required",
         "graal": "required"
-      },
-      "pending_reason": "LLVM native execution and mutable-defer lowering have not yet been independently validated."
+      }
     },
     {
       "id": "native.defer-field-return",
@@ -97,10 +96,9 @@
       "kind": "native_exit",
       "expected_exit": 42,
       "backends": {
-        "llvm": "pending",
+        "llvm": "required",
         "graal": "required"
-      },
-      "pending_reason": "LLVM native mutable-field defer and return snapshot execution still requires backend validation."
+      }
     },
     {
       "id": "native.try-finally-return-snapshot",
@@ -109,10 +107,9 @@
       "kind": "native_exit",
       "expected_exit": 42,
       "backends": {
-        "llvm": "pending",
+        "llvm": "required",
         "graal": "required"
-      },
-      "pending_reason": "LLVM native try/finally return snapshot and defer ordering still require backend validation."
+      }
     },
     {
       "id": "diagnostic.unknown",
