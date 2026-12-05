@@ -46,7 +46,6 @@ jobs:
           test "$(git hash-object "$operation")" = '599d8ca31937a8d5556218494bbab578f1e2ca32'
           src=tests/async_io_epoll_trace_v2_test.cpp
           test "$(git hash-object "$src")" = '1af21d42dbfe598893a5dfc1c54ec6a247d5d3ff'
-          test "$(git hash-object "$src")" = 1af21d42dbfe598893a5dfc1c54ec6a247d5d3ff
           test "$(git hash-object src/main/cpp/oreslang/runtime/AsyncIoEpollOperation.hpp)" = '20c24a3b5607489181f04c4fc0d604e4f07f8f64'
           test "$(git hash-object src/main/cpp/oreslang/runtime/AsyncIoOperationLifecycle.hpp)" = '347b1a618b6ebfc90ab8ef6e6e735a0c7ed8bfee'
           test "$(git hash-object src/main/cpp/oreslang/runtime/AsyncIoCompletionGate.hpp)" = '147f3d599208998098c4bb9aaa9f07f781b5ec0b'
