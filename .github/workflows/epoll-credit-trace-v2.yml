@@ -4,6 +4,7 @@ on:
     paths:
       - 'tests/async_io_epoll_trace_v2_test.cpp'
       - 'tests/async_io_epoll_operation_test.cpp'
+      - 'formal/partial-write-retirement-reference.mjs'
       - 'src/main/cpp/oreslang/runtime/AsyncIo*.hpp'
       - 'src/main/cpp/oreslang/runtime/NonblockingTcpLinux.hpp'
       - '.github/workflows/epoll-credit-trace-v2.yml'
@@ -12,6 +13,7 @@ on:
     paths:
       - 'tests/async_io_epoll_trace_v2_test.cpp'
       - 'tests/async_io_epoll_operation_test.cpp'
+      - 'formal/partial-write-retirement-reference.mjs'
       - 'src/main/cpp/oreslang/runtime/AsyncIo*.hpp'
       - 'src/main/cpp/oreslang/runtime/NonblockingTcpLinux.hpp'
       - '.github/workflows/epoll-credit-trace-v2.yml'
@@ -77,3 +79,22 @@ jobs:
           cmp "$scratch/g++.json" "$scratch/clang++.json"
           git diff --exit-code HEAD --
           echo EPOLL_TRACE_V2_HOST_ONLY_PASS
+
+  partial-write-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute bounded prefix-retirement model and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/partial-write-retirement-reference.mjs)" = '15271f376c032a8ae10c846fe99436de181a9d02'
+          node formal/partial-write-retirement-reference.mjs
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
