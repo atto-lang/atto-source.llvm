@@ -171,7 +171,8 @@ void validate_native_scalar_types(const Program& program) {
                     fail(e.offset, "Atomic operation receiver must be a named owner");
                 require(expression(*e.left, locals), {Kind::AtomicI64, {}},
                         e.offset, "Atomic<int> requires a non-Copy compiler-owned local");
-                const auto arguments = e.name == "load" ? 0u : e.name == "fetch_add" ? 1u : 99u;
+                const auto arguments = e.name == "load" ? 0u :
+                    (e.name == "fetch_add" || e.name == "fetch_sub") ? 1u : 99u;
                 if (arguments == 99u || e.arguments.size() != arguments)
                     fail(e.offset, "unsupported Atomic<int> member/arity");
                 for (const auto& arg : e.arguments)
