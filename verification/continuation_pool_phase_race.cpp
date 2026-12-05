@@ -28,6 +28,7 @@ void run(bool fail){
         require(e.close(),"release A");
         phases.arrive_and_wait();
         phases.arrive_and_wait(); // B refunded before A final release.
+        phases.arrive_and_wait(); // main verifies peer-only refund before A can refund.
         require(a.retirement_ready(),"A fence ready");
         if(!fail)refund[0]=p.acknowledge_reclaim(*ra);
         phases.arrive_and_wait();
@@ -42,6 +43,7 @@ void run(bool fail){
         refund[1]=p.acknowledge_reclaim(*rb);
         phases.arrive_and_wait();
         phases.arrive_and_wait();
+        phases.arrive_and_wait();
     });
     phases.arrive_and_wait();
     require(a.close()&&b.close(),"STOP");
@@ -52,7 +54,14 @@ void run(bool fail){
     phases.arrive_and_wait();
     phases.arrive_and_wait();
     phases.arrive_and_wait();
-    // A may already refund; no snapshot assumption until A has finished.
+    require(p.used()==Pool::Counts{MAX-1,2},"peer-only refund vector");
+    require(a.retirement_ready()&&b.retirement_ready(),"logical readiness before A reclaim");
+    require(!p.acknowledge_reclaim(*rb),"peer replay before A reclaim");
+    auto probe=p.reserve({1,MAX-2});require(probe.has_value(),"peer capacity before A reclaim");
+    require(p.used()==Pool::Counts{MAX,MAX},"peer probe vector");
+    require(p.acknowledge_reclaim(*probe),"peer probe reclaim");
+    require(p.used()==Pool::Counts{MAX-1,2},"peer probe restored A charge");
+    phases.arrive_and_wait();
     phases.arrive_and_wait();
     actorA.join();actorB.join();
     require(refund[1]&&refund[0]==!fail,"refund result");
@@ -67,5 +76,5 @@ void run(bool fail){
 }
 int main(){
     for(int i=0;i<128;++i){run(false);run(true);}
-    std::cout<<"NATIVE_POOL_PHASE_RACE_PASS histories=256 successful=128 quarantined=128 actors=512\n";
+    std::cout<<"NATIVE_POOL_PHASE_RACE_PASS histories=256 successful=128 quarantined=128 actors=512 peer_only_observations=256\n";
 }
