@@ -405,7 +405,8 @@ void check_value(const Expression& expr, Locals& locals, const Functions& functi
                     found->second.moved || found->second.shared_loans ||
                     found->second.exclusive_loan)
                 reject(expr, "ATTO_ATOMIC_MAIN_V1_REJECT: missing or borrowed Atomic<int> owner");
-            if (expr.name != "load" && expr.name != "fetch_add")
+            if (expr.name != "load" && expr.name != "fetch_add" &&
+                    expr.name != "fetch_sub")
                 reject(expr, "unsupported native atomic operation");
             if (expr.arguments.size() != (expr.name == "load" ? 0u : 1u))
                 reject(expr, "invalid native atomic arity");
