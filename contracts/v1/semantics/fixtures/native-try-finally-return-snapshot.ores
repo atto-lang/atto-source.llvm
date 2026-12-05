@@ -4,7 +4,7 @@ end
 fnc mutate(borrow mut Counter c, int path): int {
   defer c.value = c.value + 2;
   try {
-    do if (path eq 0) then return c.value; fi
+    if (path eq 0) then return c.value; fi
     return c.value;
   } catch (err) {
     return 0;
