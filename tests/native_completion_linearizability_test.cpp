@@ -94,15 +94,20 @@ void emit_receipt(const Scenario& c, const std::array<Event,3>& events, const St
     const char* path=std::getenv("ATTO_COMPLETION_RECEIPTS");
     if(!path||!*path) return;
     const auto bit=[](bool b){return b?"true":"false";};
+    constexpr std::array advance_status{"invalid","advanced","closed","stale_generation","execution_retained"};
     constexpr std::array names{"claim0","claim1","cancel0","cancel1","close","advance","release","ready"};
     std::ofstream out(path,std::ios::app);
     require(bool(out));
-    out<<"{\"schema\":\"atto.completion.history.v1\",\"preclaim\":"<<bit(c.preclaim)<<",\"events\":[";
+    out<<"{\"schema\":\"atto.completion.history.v2\",\"preclaim\":"<<bit(c.preclaim)<<",\"events\":[";
     for(unsigned i=0;i<3;++i){
         const auto& e=events[i];
         if(i)out<<',';
         out<<"{\"op\":\""<<names[static_cast<unsigned>(e.op)]<<"\",\"begin\":"<<e.begin
-           <<",\"end\":"<<e.end<<",\"result\":"<<bit(e.result==yes)<<'}';
+           <<",\"end\":"<<e.end<<",\"result\":"<<bit(e.result==yes);
+        require(e.result>=no && e.result<=retained);
+        if(e.op==Op::advance) require(e.result!=no);
+        else require(e.result==no||e.result==yes);
+        out<<",\"status\":\""<<(e.op==Op::advance?advance_status[static_cast<unsigned>(e.result)]:(e.result==yes?"yes":"no"))<<"\"}";
     }
     out<<"],\"final\":{\"pending\":["<<bit(final.pending[0])<<','<<bit(final.pending[1])
        <<"],\"running\":"<<final.running<<",\"generation\":"<<final.generation
