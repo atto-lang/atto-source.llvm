@@ -7262,7 +7262,9 @@ private:
             // The initial native finally slice admits only guarded returns
             // and a terminal return in the protected region. No potentially
             // throwing calls, nested effects or suspension can be skipped.
-            if (terminal_try_finally && token_.text != "if")
+            const bool protected_do_if = terminal_try_finally && token_.text == "do" &&
+                peek_next().text == "if";
+            if (terminal_try_finally && token_.text != "if" && !protected_do_if)
                 fail("native terminal try supports only return guards and final return");
             if (token_.text == "do") {
                 const std::string next(peek_next().text);
