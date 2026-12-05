@@ -1,7 +1,7 @@
 name: Multi-pool physical reservation candidate
 on:
   pull_request:
-    paths: ['src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp', 'verification/multi_pool_reservation_ledger_v1.cpp', '.github/workflows/multi-pool-ledger-v1.yml']
+    paths: ['src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp', 'verification/multi_pool_reservation_ledger_v1.cpp', 'verification/multi_pool_observer_check.cpp', '.github/workflows/multi-pool-ledger-v1.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,3 +31,7 @@ jobs:
           "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -I src/main/cpp/oreslang/runtime verification/multi_pool_reservation_ledger_v1.cpp -o "$RUNNER_TEMP/multi-pool"
           "$RUNNER_TEMP/multi-pool" | tee "$RUNNER_TEMP/receipt"
           echo 'MULTI_POOL_LEDGER_PASS 128 concurrent rounds' | diff - "$RUNNER_TEMP/receipt"
+          test "$(git hash-object verification/multi_pool_observer_check.cpp)" = 86cf58eaa66bd07d70066b808cc81f9168632208
+          "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie -I src/main/cpp/oreslang/runtime verification/multi_pool_observer_check.cpp -o "$RUNNER_TEMP/multi-pool-observer"
+          timeout 60s "$RUNNER_TEMP/multi-pool-observer" | tee "$RUNNER_TEMP/observer"
+          echo 'MULTI_POOL_OBSERVER_PASS rounds=20000' | diff - "$RUNNER_TEMP/observer"
