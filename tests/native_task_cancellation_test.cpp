@@ -1,8 +1,10 @@
+#define ORESLANG_TASK_CANCELLATION_TESTING 1
 #include "oreslang/runtime/TaskCancellation.hpp"
 
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -373,7 +375,51 @@ static void invalid_reasons_fail_without_cancelling() {
     }
 }
 
+namespace oreslang::runtime {
+struct TaskCancellationTestAccess {
+    static void seed_fresh(TaskCancellation& task, std::uint64_t last) {
+        std::lock_guard<std::mutex> lock(TaskCancellation::graph_mutex());
+        if (task.last_registration_id_ != 0 || !task.revokers_.empty() ||
+            !task.observers_.empty() || task.cancelled_ || task.retired_)
+            throw std::logic_error("fixture must be fresh");
+        task.last_registration_id_ = last;
+    }
+};
+}
+static void registration_identity_exhaustion() {
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    auto task = TaskCancellation::root();
+    oreslang::runtime::TaskCancellationTestAccess::seed_fresh(*task, max - 3);
+    std::vector<int> calls;
+    auto first = task->on_revoke([&] { calls.push_back(1); });
+    auto second = task->on_revoke([&] { calls.push_back(2); });
+    for (unsigned i = 0; i < 64; ++i) {
+        bool denied = false;
+        try { (void)task->on_cancel([&] { calls.push_back(99); }); }
+        catch (const std::overflow_error&) { denied = true; }
+        assert(denied);
+        if (i == 0) first.close();
+    }
+    assert(calls.empty());
+    assert(task->cancel("exhausted"));
+    assert((calls == std::vector<int>{2}));
+    second.close();
+    // No stored registration identity is needed for an already-final
+    // authority. Cleanup delivery must remain available after exhaustion.
+    task->on_revoke([&] { calls.push_back(3); });
+    task->on_cancel([&] { calls.push_back(4); });
+    task->retire();
+    task->on_revoke([&] { calls.push_back(5); });
+    task->on_cancel([&] { calls.push_back(99); });
+    assert((calls == std::vector<int>{2, 3, 4, 5}));
+    auto unrelated = TaskCancellation::root();
+    unrelated->on_revoke([&] { calls.push_back(6); });
+    unrelated->retire();
+    assert((calls == std::vector<int>{2, 3, 4, 5, 6}));
+}
+
 int main() {
+    registration_identity_exhaustion();
     propagation_and_first_reason();
     child_cancel_is_one_way();
     cancelled_parent_child_inherits();

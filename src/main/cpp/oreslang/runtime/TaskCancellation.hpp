@@ -7,6 +7,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -19,6 +20,9 @@ namespace oreslang::runtime {
 
 class TaskCancellation final : public std::enable_shared_from_this<TaskCancellation> {
 private:
+#ifdef ORESLANG_TASK_CANCELLATION_TESTING
+    friend struct TaskCancellationTestAccess;
+#endif
     struct Registration;
 
 public:
@@ -281,7 +285,7 @@ private:
         void close() noexcept {
             if (!active.exchange(false, std::memory_order_acq_rel)) return;
             Ptr source_node = source.lock();
-            if (source_node) {
+            if (source_node && id != 0) {
                 std::lock_guard<std::mutex> guard(graph_mutex());
                 auto& registrations = revoke ? source_node->revokers_ : source_node->observers_;
                 registrations.erase(id);
@@ -297,7 +301,6 @@ private:
         if (!hook) throw std::invalid_argument("cancellation hook is empty");
         auto registration = std::make_shared<Registration>();
         registration->source = shared_from_this();
-        registration->id = next_registration_id().fetch_add(1, std::memory_order_relaxed);
         registration->revoke = revoke;
         registration->hook = std::move(hook);
 
@@ -314,7 +317,17 @@ private:
             deliver = (retired_ && revoke) ||
                       (!retired_ && cancelled_ && (revoke || revocation_complete_));
             if (!discard && !deliver) {
-                (revoke ? revokers_ : observers_).emplace(registration->id, registration);
+                // IDs are only compared inside this authority. Allocate in
+                // insertion order under the graph lock; immediate delivery
+                // and discard do not consume an identity.
+                if (last_registration_id_ == std::numeric_limits<std::uint64_t>::max() - 1)
+                    throw std::overflow_error("task cancellation registration identities exhausted");
+                registration->id = last_registration_id_ + 1;
+                const auto inserted = (revoke ? revokers_ : observers_).emplace(
+                    registration->id, registration);
+                if (!inserted.second)
+                    throw std::logic_error("task cancellation registration identity collision");
+                last_registration_id_ = registration->id;
             }
         }
         if (discard) registration->close();
@@ -386,15 +399,11 @@ private:
         return mutex;
     }
 
-    static std::atomic<std::uint64_t>& next_registration_id() {
-        static std::atomic<std::uint64_t> next{1};
-        return next;
-    }
-
     std::unordered_map<TaskCancellation*, Ptr> children_;
     std::unordered_map<TaskCancellation*, Ptr> lifetime_children_;
     // Registration ids are monotonic; ordered maps preserve deterministic
     // same-authority hook delivery and match Java's LinkedHashSet contract.
+    std::uint64_t last_registration_id_ = 0;
     std::map<std::uint64_t, std::shared_ptr<Registration>> revokers_;
     std::map<std::uint64_t, std::shared_ptr<Registration>> observers_;
     std::vector<std::shared_ptr<Registration>> upstream_links_;
