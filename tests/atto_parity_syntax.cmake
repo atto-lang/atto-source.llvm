@@ -118,6 +118,49 @@ run_case(expect_err "${fixtures}/expect_err.atto" nonzero)
 run_case(import_fnc "${fixtures}/import_fnc/main.atto" 0)
 run_case(attolang_equality "${fixtures}/attolang_equality.atto" 0)
 run_case(do_ifnot_unless "${fixtures}/do_ifnot_unless.atto" 7)
+# Recover the Boolean-domain coverage from historical #788 without replacing
+# current-main parser logic. Both statement aliases and value aliases must
+# produce the same result as ordinary if with explicit negation.
+file(WRITE "${work}/negated_truth_table.atto" [=[
+fnc by_ifnot(bool flag): int {
+  do ifnot flag then return 1; else return 0; fi
+  return 9;
+}
+fnc by_unless(bool flag): int {
+  do unless flag then return 1; else return 0; fi
+  return 9;
+}
+fnc by_value(bool flag): int {
+  return unless flag then 1 else 0 fi;
+}
+fnc by_if(bool flag): int {
+  do if !flag then return 1; else return 0; fi
+  return 9;
+}
+pub fnc main(): int {
+  do if by_ifnot(false) != 1 then return 1; fi
+  do if by_ifnot(true) != 0 then return 2; fi
+  do if by_unless(false) != by_if(false) then return 3; fi
+  do if by_unless(true) != by_if(true) then return 4; fi
+  do if by_value(false) != by_if(false) then return 5; fi
+  do if by_value(true) != by_if(true) then return 6; fi
+  return 42;
+}
+]=])
+file(WRITE "${work}/negated_truth_table.expected" "")
+run_case(negated_truth_table "${work}/negated_truth_table.atto" 42)
+# A numeric predicate must not be accepted as truthy, including in value
+# position. Require the typed LogicalNot diagnostic rather than a parse error.
+foreach(alias IN ITEMS ifnot unless)
+  foreach(value IN ITEMS 0 1 -1)
+    reject_case("${alias}_integer_${value}"
+      "pub fnc main(): int { do ${alias} ${value} then return 1; else return 0; fi return 9; }\n"
+      "! requires bool")
+    reject_case("${alias}_value_integer_${value}"
+      "pub fnc main(): int { return ${alias} ${value} then 1 else 0 fi; }\n"
+      "! requires bool")
+  endforeach()
+endforeach()
 run_case(do_ifnot_loop_break "${fixtures}/do_ifnot_loop_break.atto" 3)
 run_case(do_unless_loop_break "${fixtures}/do_unless_loop_break.atto" 4)
 run_case(do_ifnot_nested_loops "${fixtures}/do_ifnot_nested_loops.atto" 2)
