@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <fstream>
 #include <thread>
 
 using Fence = oreslang::runtime::NativeSelectContinuationFence<2>;
@@ -89,6 +90,25 @@ int advance(Fence& f) {
     }
     std::abort();
 }
+void emit_receipt(const Scenario& c, const std::array<Event,3>& events, const State& final) {
+    const char* path=std::getenv("ATTO_COMPLETION_RECEIPTS");
+    if(!path||!*path) return;
+    const auto bit=[](bool b){return b?"true":"false";};
+    constexpr std::array names{"claim0","claim1","cancel0","cancel1","close","advance","release","ready"};
+    std::ofstream out(path,std::ios::app);
+    require(bool(out));
+    out<<"{\"schema\":\"atto.completion.history.v1\",\"preclaim\":"<<bit(c.preclaim)<<",\"events\":[";
+    for(unsigned i=0;i<3;++i){
+        const auto& e=events[i];
+        if(i)out<<',';
+        out<<"{\"op\":\""<<names[static_cast<unsigned>(e.op)]<<"\",\"begin\":"<<e.begin
+           <<",\"end\":"<<e.end<<",\"result\":"<<bit(e.result==yes)<<'}';
+    }
+    out<<"],\"final\":{\"pending\":["<<bit(final.pending[0])<<','<<bit(final.pending[1])
+       <<"],\"running\":"<<final.running<<",\"generation\":"<<final.generation
+       <<",\"closed\":"<<bit(final.closed)<<",\"original_active\":"<<bit(final.original_active)<<"}}\n";
+    out.close(); require(bool(out));
+}
 unsigned check_history(const Scenario& c, unsigned round, const std::array<unsigned,3>* ordered=nullptr) {
     Fence f(1);
     const std::array tickets{f.register_continuation(1),f.register_continuation(1)};
@@ -134,6 +154,7 @@ unsigned check_history(const Scenario& c, unsigned round, const std::array<unsig
         for(const auto& e:events) std::cerr<<int(e.op)<<':'<<e.begin<<','<<e.end<<'='<<e.result<<'\n';
         std::abort();
     }
+    emit_receipt(c,events,final);
     unsigned overlaps=0;
     for(unsigned i=0;i<3;++i) for(unsigned j=i+1;j<3;++j)
         if(events[i].begin<events[j].end && events[j].begin<events[i].end) ++overlaps;
