@@ -386,6 +386,8 @@ struct FnCx<'a> {
     loops: u32,
     /// First slot declared inside each enclosing loop body.
     loop_floors: Vec<u32>,
+    /// Immutable integer parameter proved positive by the immediately preceding terminal guard.
+    return_divisor: Option<u32>,
     /// Only a statically untaken ternary arm may contain unproved signed division.
     /// Both arms still undergo ordinary type, name and ownership checking.
     dead_division_arm: bool,
@@ -1548,6 +1550,7 @@ impl<'a> FnCx<'a> {
             nparams: 0,
             loops: 0,
             loop_floors: Vec::new(),
+            return_divisor: None,
             dead_division_arm: false,
             moved: BTreeSet::new(),
             imports,
@@ -1665,8 +1668,42 @@ impl<'a> FnCx<'a> {
         r
     }
 
+    // This is deliberately not general flow-sensitive range analysis. Only a
+    // typed single-arm terminal guard on an immutable parameter can provide
+    // a fact, and only to the immediately following direct return statement.
+    fn positive_parameter_after(&self, prior: Option<&TStmt>, next: &Stmt) -> Option<u32> {
+        if self.owner != Owner::TopLevel || self.scopes.len() != 2 || self.loops != 0
+            || self.ret != Type::Int || !matches!(next, Stmt::Return(Some(_), _))
+        {
+            return None;
+        }
+        let TStmt::If(arms, None) = prior? else { return None; };
+        let [(condition, body)] = arms.as_slice() else { return None; };
+        if !matches!(body.as_slice(), [TStmt::Return(Some(_))]) {
+            return None;
+        }
+        let TExpr::Bin(BinOp::Le, left, right) = &condition.e else { return None; };
+        let TExpr::Local(slot) = &left.e else { return None; };
+        if left.ty != Type::Int || right.ty != Type::Int
+            || !matches!(&right.e, TExpr::I64(0)) || *slot >= self.nparams
+        {
+            return None;
+        }
+        self.scopes.first()?.iter().any(|local| {
+            local.slot == *slot && local.ty == Type::Int && !local.mutable && local.mail.is_none()
+        }).then_some(*slot)
+    }
+
     fn stmts(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
-        body.iter().map(|s| self.stmt(s)).collect()
+        let mut checked = Vec::with_capacity(body.len());
+        for stmt in body {
+            let fact = self.positive_parameter_after(checked.last(), stmt);
+            let previous = std::mem::replace(&mut self.return_divisor, fact);
+            let result = self.stmt(stmt);
+            self.return_divisor = previous;
+            checked.push(result?);
+        }
+        Ok(checked)
     }
 
     fn cond(&mut self, e: &Expr, what: &str) -> R<TE> {
@@ -2739,7 +2776,8 @@ impl<'a> FnCx<'a> {
                             _ => None,
                         };
                         let safe = match literal(&b) {
-                            Some(0) | None => false,
+                            Some(0) => false,
+                            None => matches!(&b.e, TExpr::Local(slot) if Some(*slot) == self.return_divisor),
                             Some(-1) => literal(&a).is_some_and(|n| n != i64::MIN),
                             Some(_) => true,
                         };
