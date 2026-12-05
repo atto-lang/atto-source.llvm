@@ -331,6 +331,36 @@ int main(void) {
         assert(!atomic_load(&rollback_bodies)&&!atomic_load(&rollback_resumes));
     }
     puts("COMPILED_TASK_ROLLBACK_PASS stages=6");
+    /* Retain the live group while repeatedly creating and retiring distinct
+     * compiler-generated workers. Every admitted message owes its own pin. */
+    unsigned cohort_pins=0;
+    for(unsigned round=0;round<8;++round){
+        OresSourceActorId cohort[3];
+        unsigned before_a=atomic_load(&pin_acquires),before_r=atomic_load(&pin_releases);
+        assert(clock_gettime(CLOCK_MONOTONIC,&now)==0);start=now.tv_sec;
+        for(unsigned i=0;i<3;++i){
+            cohort[i]=oreslang_source_actor_spawn_task_id(
+                oreslang_actor_Worker_init,oreslang_actor_Worker_task_body,
+                oreslang_actor_Worker_task_resume,1);
+            assert(oreslang_source_actor_try_send_id(cohort[i],1));
+            assert(oreslang_source_actor_try_send_id(cohort[i],2));
+        }
+        for(unsigned i=0;i<3;++i){
+            while(receipt(cohort[i]).processed_callbacks<2)poll();
+            OresSourceActorMessageReceipt done=receipt(cohort[i]);
+            assert(done.successful_messages==2 && !done.failed_messages && done.last_success_result==42);
+        }
+        for(unsigned i=0;i<3;++i){
+            unsigned j=(round+i)%3;
+            oreslang_source_actor_stop_id(cohort[j]);
+            assert(!oreslang_source_actor_message_receipt_id(cohort[j],&(OresSourceActorMessageReceipt){0}));
+        }
+        assert(atomic_load(&pin_acquires)==before_a+6);
+        assert(atomic_load(&pin_releases)==before_r+6);
+        cohort_pins+=6;
+    }
+    printf("COMPILED_TASK_COHORT_REUSE_PASS actors=24 pins=%u\n",cohort_pins);
+
     oreslang_source_actor_stop_id(fast);
     assert(!oreslang_source_actor_message_receipt_id(slow, &(OresSourceActorMessageReceipt){0}));
     unsigned acquired=atomic_load(&pin_acquires), released=atomic_load(&pin_releases);

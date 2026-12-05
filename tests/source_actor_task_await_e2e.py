@@ -80,6 +80,7 @@ def main():
         ])
         output = run([str(guest)])
         assert "COMPILED_TASK_ROLLBACK_PASS stages=6" in output.stdout
+        assert output.stdout.count("COMPILED_TASK_COHORT_REUSE_PASS actors=24 pins=48") == 1
         aggregate = re.findall(
             r"^COMPILED_TASK_FRAME_PIN_PASS acquired=([1-9][0-9]*) released=([1-9][0-9]*)$",
             output.stdout, re.M,
