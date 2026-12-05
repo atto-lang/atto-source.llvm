@@ -138,12 +138,20 @@ fnc by_if(bool flag): int {
   return 9;
 }
 pub fnc main(): int {
-  do if by_ifnot(false) != 1 then return 1; fi
-  do if by_ifnot(true) != 0 then return 2; fi
-  do if by_unless(false) != by_if(false) then return 3; fi
-  do if by_unless(true) != by_if(true) then return 4; fi
-  do if by_value(false) != by_if(false) then return 5; fi
-  do if by_value(true) != by_if(true) then return 6; fi
+  val int nf = by_ifnot(false);
+  val int nt = by_ifnot(true);
+  val int uf = by_unless(false);
+  val int ut = by_unless(true);
+  val int vf = by_value(false);
+  val int vt = by_value(true);
+  val int rf = by_if(false);
+  val int rt_result = by_if(true);
+  do if nf != 1 then return 1; fi
+  do if nt != 0 then return 2; fi
+  do if uf != rf then return 3; fi
+  do if ut != rt_result then return 4; fi
+  do if vf != rf then return 5; fi
+  do if vt != rt_result then return 6; fi
   return 42;
 }
 ]=])
