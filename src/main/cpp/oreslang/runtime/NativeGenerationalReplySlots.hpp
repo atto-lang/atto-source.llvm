@@ -60,12 +60,16 @@ private:
         std::size_t active = 0;
         bool closed = false;
 
-        explicit Core(std::size_t capacity)
-            : slots(capacity), generations(capacity, 0), next(capacity),
-              free(capacity ? 0 : invalid_index_) {
+        static std::size_t checked_capacity(std::size_t capacity) {
             if (capacity == 0 || capacity > 65'536) {
                 throw std::invalid_argument("invalid reply capacity");
             }
+            return capacity;
+        }
+
+        explicit Core(std::size_t capacity)
+            : slots(checked_capacity(capacity)), generations(capacity, 0), next(capacity),
+              free(0) {
             for (std::size_t i = 0; i < capacity; ++i) {
                 next[i] = i + 1 == capacity ? invalid_index_ :
                                static_cast<std::uint32_t>(i + 1);
