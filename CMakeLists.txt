@@ -10994,6 +10994,95 @@ enable_testing()
 add_executable(atto-channel-int-lexical-gate tests/channel_int_lexical_gate.cpp)
 target_include_directories(atto-channel-int-lexical-gate PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
 add_test(NAME atto-channel-int-lexical-gate COMMAND atto-channel-int-lexical-gate)
+# Separate experimental source-to-C++ profile; the general Channel<int>
+# frontend gate above stays intact. This exercises the integrated CLI.
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_program(ATTO_LOCAL_CHANNEL_BASH NAMES bash)
+    find_program(ATTO_LOCAL_CHANNEL_CXX NAMES clang++ g++)
+    if(ATTO_LOCAL_CHANNEL_BASH AND ATTO_LOCAL_CHANNEL_CXX)
+        add_test(NAME native_local_scalar_channel_aot_profile
+            COMMAND "${ATTO_LOCAL_CHANNEL_BASH}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel.sh"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_LOCAL_CHANNEL_CXX}")
+        set_tests_properties(native_local_scalar_channel_aot_profile PROPERTIES TIMEOUT 180)
+        add_test(NAME native_local_scalar_channel_signed_fifo_matrix
+            COMMAND "${ATTO_LOCAL_CHANNEL_BASH}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-matrix.sh"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_LOCAL_CHANNEL_CXX}")
+        set_tests_properties(native_local_scalar_channel_signed_fifo_matrix PROPERTIES TIMEOUT 180)
+        add_test(NAME native_local_scalar_channel_typed_attempts
+            COMMAND "${ATTO_LOCAL_CHANNEL_BASH}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-attempts.sh"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_LOCAL_CHANNEL_CXX}")
+        set_tests_properties(native_local_scalar_channel_typed_attempts PROPERTIES TIMEOUT 180)
+        add_test(NAME native_local_scalar_channel_literal_direction
+            COMMAND "${ATTO_LOCAL_CHANNEL_BASH}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-literal-direction.sh"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_LOCAL_CHANNEL_CXX}")
+        set_tests_properties(native_local_scalar_channel_literal_direction PROPERTIES TIMEOUT 180)
+    endif()
+    # Direct-IR helper refinement is host-only and uses the Linux x86-64 ABI.
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        find_program(ATTO_LOCAL_CHANNEL_PYTHON NAMES python3)
+        find_program(ATTO_LOCAL_CHANNEL_CLANG NAMES clang)
+        find_program(ATTO_LOCAL_CHANNEL_LLVM_AS NAMES llvm-as)
+        find_program(ATTO_LOCAL_CHANNEL_OPT NAMES opt)
+        if(ATTO_LOCAL_CHANNEL_PYTHON AND ATTO_LOCAL_CHANNEL_CLANG AND
+           ATTO_LOCAL_CHANNEL_LLVM_AS AND ATTO_LOCAL_CHANNEL_OPT)
+            add_test(NAME native_local_scalar_channel_ir_refinement_host_only
+                COMMAND "${ATTO_LOCAL_CHANNEL_PYTHON}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-ir-refinement.py"
+                    --compiler "$<TARGET_FILE:oreslang-llvmc>")
+            set_tests_properties(native_local_scalar_channel_ir_refinement_host_only PROPERTIES TIMEOUT 180)
+            find_program(ATTO_LOCAL_CHANNEL_IR_Z3 NAMES z3)
+            if(ATTO_LOCAL_CHANNEL_IR_Z3)
+                add_test(NAME native_local_scalar_channel_symbolic_ir_proof
+                    COMMAND "${ATTO_LOCAL_CHANNEL_PYTHON}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/prove-local-scalar-channel-ir.py"
+                        --compiler "$<TARGET_FILE:oreslang-llvmc>")
+                set_tests_properties(native_local_scalar_channel_symbolic_ir_proof PROPERTIES TIMEOUT 240)
+            endif()
+            find_program(ATTO_LOCAL_CHANNEL_CLANGXX NAMES clang++)
+            if(ATTO_LOCAL_CHANNEL_CLANGXX)
+                add_test(NAME native_local_scalar_channel_postfix
+                    COMMAND "${ATTO_LOCAL_CHANNEL_PYTHON}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-postfix.py"
+                        --compiler "$<TARGET_FILE:oreslang-llvmc>")
+                set_tests_properties(native_local_scalar_channel_postfix PROPERTIES TIMEOUT 180)
+                add_test(NAME native_local_scalar_channel_checked_send
+                    COMMAND "${ATTO_LOCAL_CHANNEL_PYTHON}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-checked-send.py"
+                        --compiler "$<TARGET_FILE:oreslang-llvmc>")
+                set_tests_properties(native_local_scalar_channel_checked_send PROPERTIES TIMEOUT 240)
+                add_test(NAME native_local_scalar_channel_source_traces
+                    COMMAND "${ATTO_LOCAL_CHANNEL_PYTHON}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-source-traces.py"
+                        --compiler "$<TARGET_FILE:oreslang-llvmc>")
+                set_tests_properties(native_local_scalar_channel_source_traces PROPERTIES TIMEOUT 360)
+                add_test(NAME native_local_scalar_channel_nominal_match
+                    COMMAND "${ATTO_LOCAL_CHANNEL_PYTHON}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-local-scalar-channel-nominal-match.py"
+                        --compiler "$<TARGET_FILE:oreslang-llvmc>")
+                set_tests_properties(native_local_scalar_channel_nominal_match PROPERTIES TIMEOUT 240)
+            endif()
+        endif()
+    endif()
+    # Optional SMT solver check is reported separately, never a substitute
+    # for native guest execution. Ten UNSAT obligations + one SAT control.
+    find_program(ATTO_LOCAL_CHANNEL_Z3 NAMES z3)
+    if(ATTO_LOCAL_CHANNEL_Z3 AND ATTO_LOCAL_CHANNEL_BASH)
+        add_test(NAME local_scalar_channel_ring_smt
+            COMMAND "${ATTO_LOCAL_CHANNEL_BASH}" -o pipefail -c
+                "out=$(\"$1\" \"$2\" | tr '\\n' ' ') && test \"$out\" = 'unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat '"
+                _ "${ATTO_LOCAL_CHANNEL_Z3}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/local-scalar-ring.smt2")
+        add_test(NAME local_scalar_channel_payload_smt
+            COMMAND "${ATTO_LOCAL_CHANNEL_BASH}" -o pipefail -c
+                "out=$(\"$1\" \"$2\" | tr '\\n' ' ') && test \"$out\" = 'unsat unsat unsat sat '"
+                _ "${ATTO_LOCAL_CHANNEL_Z3}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/local-scalar-payload.smt2")
+    endif()
+endif()
 
 # Host-runtime actor slab heap (Offset32 + Handle32); no LLVM dependency.
 # See docs/ACTOR_SLAB_HEAP.md. Not compiled .atto allocation evidence.

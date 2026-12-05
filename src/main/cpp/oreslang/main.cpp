@@ -3,6 +3,7 @@
 #include "oreslang/frontend/AttoIndexDeclarationsV1.hpp"
 #include "oreslang/backend/GradualArrayBoundsV1.hpp"
 #include "oreslang/backend/CountedReadyGuest.hpp"
+#include "oreslang/backend/ScalarChannelGuest.hpp"
 #include "oreslang/backend/DurableCounterV1Guest.hpp"
 #include "oreslang/backend/DurableScalarV1Guest.hpp"
 #include "oreslang/backend/NativeSourceLogPathsV1.hpp"
@@ -705,6 +706,24 @@ int main(int argc, char** argv) {
         }catch(const std::exception& e){
             print_safe_diagnostic(std::cerr,e.what(),512);
             std::cerr<<'\n';
+            return 2;
+        }
+    }
+    if (argc > 1 && (std::string_view(argv[1]) == "--local-scalar-channel-v1" ||
+                     std::string_view(argv[1]) == "--local-scalar-channel-ir-v1")) {
+        try {
+            if (argc != 3 || std::filesystem::path(argv[2]).extension() != ".atto")
+                throw std::invalid_argument("usage: --local-scalar-channel-v1|--local-scalar-channel-ir-v1 source.atto");
+            auto source = read_regular_source(argv[2], 16384, "scalar channel source exceeds limit");
+            require_valid_source_utf8(source);
+            std::cout << (std::string_view(argv[1]) == "--local-scalar-channel-ir-v1"
+                              ? oreslang::scalar_channel::compile_ir(source)
+                              : oreslang::scalar_channel::compile(source));
+            std::cout.flush();
+            return std::cout ? 0 : 1;
+        } catch (const std::exception& e) {
+            print_safe_diagnostic(std::cerr, e.what(), 512);
+            std::cerr << '\n';
             return 2;
         }
     }
