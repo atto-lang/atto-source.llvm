@@ -109,7 +109,15 @@ public:
         }
         bool reply(const EndpointRef& responder, T value) const {
             if (!NativeGenerationalReplySlots::claim(*this, responder, true)) return false;
-            pending_->promise.set_value(std::move(value));
+            try {
+                pending_->promise.set_value(std::move(value));
+            } catch (...) {
+                // Claim is irreversible. If constructing the stored payload fails,
+                // settle the caller's future with that failure before rethrowing
+                // to the responder. Never leave a claimed promise unfulfilled.
+                pending_->promise.set_exception(std::current_exception());
+                throw;
+            }
             return true;
         }
         bool reject(const EndpointRef& responder, std::exception_ptr failure) const {
