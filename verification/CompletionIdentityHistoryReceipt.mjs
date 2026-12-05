@@ -1,14 +1,19 @@
 // Candidate normalized three-operation history receipt; abstract oracle, not runtime provenance.
-// Native advance statuses are mapped to true only for advanced; false otherwise.
+// V1 is managed boolean results; V2 retains native typed advance outcomes.
 function checkReceipt(r) {
   const exact=(x,keys)=>x!==null&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).sort().join(",")===keys.split(",").sort().join(",");
   const fail=()=>{throw Error("invalid completion history receipt");};
   const bit=x=>typeof x==="boolean";
   const ops=["claim0","claim1","cancel0","cancel1","close","advance","release","ready"];
-  if(!exact(r,"schema,preclaim,events,final")||r.schema!=="atto.completion.history.v1"||!bit(r.preclaim)||!Array.isArray(r.events)||r.events.length!==3)fail();
+  const typed=r?.schema==="atto.completion.history.v2";
+  if(!exact(r,"schema,preclaim,events,final")||(!typed&&r.schema!=="atto.completion.history.v1")||!bit(r.preclaim)||!Array.isArray(r.events)||r.events.length!==3)fail();
   const endpoints=new Set();
   for(const e of r.events) {
-    if(!exact(e,"op,begin,end,result")||!ops.includes(e.op)||!bit(e.result)||!Number.isInteger(e.begin)||!Number.isInteger(e.end)||e.begin<0||e.end>5||e.begin>=e.end||endpoints.has(e.begin)||endpoints.has(e.end))fail();
+    if(!exact(e,typed?"op,begin,end,result,status":"op,begin,end,result")||!ops.includes(e.op)||!bit(e.result)||!Number.isInteger(e.begin)||!Number.isInteger(e.end)||e.begin<0||e.end>5||e.begin>=e.end||endpoints.has(e.begin)||endpoints.has(e.end))fail();
+    if(typed) {
+      const statuses=e.op==="advance"?["advanced","closed","stale_generation","execution_retained"]:["yes","no"];
+      if(!statuses.includes(e.status)||e.result!==(e.status==="yes"||e.status==="advanced"))fail();
+    }
     endpoints.add(e.begin); endpoints.add(e.end);
   }
   const f=r.final;
@@ -20,15 +25,15 @@ function checkReceipt(r) {
     let generation=1,closed=false,valid=true;
     for(const i of order) {
       const op=r.events[i].op;
-      let result=false;
+      let result=false,status;
       if(op==="claim0"||op==="claim1") {
         result=pending.delete(Number(op[5])); if(result)leases.add(i);
       } else if(op==="cancel0"||op==="cancel1") result=pending.delete(Number(op[6]));
       else if(op==="close") {result=!closed;if(result){closed=true;pending.clear();}}
-      else if(op==="advance") {result=!closed&&generation===1&&leases.size===0;if(result){generation=2;pending.clear();}}
+      else if(op==="advance") {status=closed?"closed":generation!==1?"stale_generation":leases.size?"execution_retained":"advanced";result=status==="advanced";if(result){generation=2;pending.clear();}}
       else if(op==="release") result=leases.delete("original");
       else if(op==="ready") result=closed&&leases.size===0&&pending.size===0;
-      if(result!==r.events[i].result){valid=false;break;}
+      if(result!==r.events[i].result||(typed&&(status??(result?"yes":"no"))!==r.events[i].status)){valid=false;break;}
     }
     if(valid&&f.pending[0]===pending.has(0)&&f.pending[1]===pending.has(1)&&f.running===leases.size&&f.generation===generation&&f.closed===closed&&f.original_active===leases.has("original"))return true;
   }
@@ -99,7 +104,7 @@ function checkBatch(raw, profile) {
   for(const line of lines) {
     if(line.length>1024)fail();
     const r=JSON.parse(line);
-    if(JSON.stringify(r)!==line||!checkReceipt(r))fail();
+    if(JSON.stringify(r)!==line||r.schema!==(profile==="native"?"atto.completion.history.v2":"atto.completion.history.v1")||!checkReceipt(r))fail();
     const k=key(r.preclaim,r.events.map(e=>e.op)),want=expected.get(k);
     if(!want)fail();
     counts.set(k,(counts.get(k)||0)+1);
@@ -113,28 +118,29 @@ function checkBatch(raw, profile) {
 function batchSelfTest() {
   const scenarios=[[false,["claim0","cancel0","close"]],[false,["claim0","claim0","advance"]],[false,["claim0","claim1","close"]],[false,["claim0","advance","close"]],[false,["advance","advance","cancel1"]],[false,["cancel0","cancel1","advance"]],[true,["release","close","ready"]],[true,["release","advance","claim1"]],[true,["release","advance","close"]],[true,["close","ready","claim1"]],[false,["close","close","ready"]],[true,["release","cancel1","claim1"]],[true,["claim1","release","release"]],[false,["claim0","release","close"]],[true,["release","release","advance"]]];
   const permutations=[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]];
-  function fixture(preclaim,ops,order,concurrent) {
+  function fixture(preclaim,ops,order,concurrent,typed) {
     let pending=[!preclaim,true],running=Number(preclaim),generation=1,closed=false,original_active=preclaim;
     const events=[];
     for(let k=0;k<3;k++){
-      const i=order[k],op=ops[i];let result=false;
+      const i=order[k],op=ops[i];let result=false,status;
       switch(op){
         case "claim0":case "claim1":{const j=Number(op[5]);if(pending[j]){pending[j]=false;running++;result=true;}break;}
         case "cancel0":case "cancel1":{const j=Number(op[6]);result=pending[j];pending[j]=false;break;}
         case "close":if(!closed){closed=true;pending=[false,false];result=true;}break;
-        case "advance":if(!closed&&generation===1&&!running){generation=2;pending=[false,false];result=true;}break;
+        case "advance":status=closed?"closed":generation!==1?"stale_generation":running?"execution_retained":"advanced";if(status==="advanced"){generation=2;pending=[false,false];result=true;}break;
         case "release":if(original_active){original_active=false;running--;result=true;}break;
         case "ready":result=closed&&!running&&!pending.some(Boolean);break;
       }
       events[i]={op,begin:concurrent?i:2*k,end:concurrent?i+3:2*k+1,result};
+      if(typed)events[i].status=status??(result?"yes":"no");
     }
-    return JSON.stringify({schema:"atto.completion.history.v1",preclaim,events,final:{pending,running,generation,closed,original_active}});
+    return JSON.stringify({schema:typed?"atto.completion.history.v2":"atto.completion.history.v1",preclaim,events,final:{pending,running,generation,closed,original_active}});
   }
   function make(profile){
     const lines=[];
     scenarios.forEach(([pre,ops],i)=>{
-      for(const order of permutations)lines.push(fixture(pre,ops,order,false));
-      if(profile==="managed"||i<12)for(let j=0;j<256;j++)lines.push(fixture(pre,ops,permutations[j%6],true));
+      for(const order of permutations)lines.push(fixture(pre,ops,order,false,profile==="native"));
+      if(profile==="managed"||i<12)for(let j=0;j<256;j++)lines.push(fixture(pre,ops,permutations[j%6],true,profile==="native"));
     });
     return lines;
   }
@@ -149,11 +155,31 @@ function batchSelfTest() {
     a=>{const r=JSON.parse(a[0]);r.events[0].result=!r.events[0].result;a[0]=JSON.stringify(r);},
     a=>{const r=JSON.parse(a[0]);r.final.generation=3-r.final.generation;a[0]=JSON.stringify(r);},
     a=>a[0]=a[262],
-    a=>a[0]="x".repeat(1025)
+    a=>a[0]="x".repeat(1025),
+    a=>{const r=JSON.parse(a[0]);r.schema="atto.completion.history.v1";for(const e of r.events)delete e.status;a[0]=JSON.stringify(r);},
+    a=>{const r=JSON.parse(a[0]);delete r.events[0].status;a[0]=JSON.stringify(r);}
   ];
   let rejected=0;
   for(const mutate of corruptions){const a=n.slice();mutate(a);let blocked=false;try{checkBatch(join(a),"native");}catch{blocked=true;}if(!blocked)throw Error("batch mutant survived");rejected++;}
-  return {native,managed,rejected};
+  let typedDenialMutants=0;
+  const observed=new Set();
+  for(const [pre,ops] of scenarios)for(const order of permutations){
+    const r=JSON.parse(fixture(pre,ops,order,false,true));
+    for(const e of r.events)if(e.op==="advance"){
+      observed.add(e.status);
+      if(e.result)continue;
+      const original=e.status;
+      for(const alternative of ["closed","stale_generation","execution_retained"]){
+        if(alternative===original)continue;
+        e.status=alternative;
+        if(checkReceipt(r))throw Error("typed denial mutant survived");
+        typedDenialMutants++;
+      }
+      e.status=original;
+    }
+  }
+  if(observed.size!==4||!typedDenialMutants)throw Error("incomplete typed coverage");
+  return {native,managed,rejected,typedDenialMutants,advanceStatuses:observed.size};
 }
 export {checkReceipt,checkBatch};
 if(process.argv.includes('--self-test')) console.log(JSON.stringify(selfTest()));
