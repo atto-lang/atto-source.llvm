@@ -1,0 +1,31 @@
+name: Concurrent native continuation pool phases
+on:
+  pull_request:
+    paths: ['verification/continuation_pool_phase_race.cpp', '.github/workflows/continuation-pool-phase-race.yml', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
+  push:
+    branches: [main]
+    paths: ['verification/continuation_pool_phase_race.cpp', '.github/workflows/continuation-pool-phase-race.yml', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual concurrent phases
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for profile in gcc clang sanitize; do
+            case "$profile" in gcc) cxx=g++; flags=(-O2);; clang) cxx=clang++; flags=(-O2);; sanitize) cxx=clang++; flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all);; esac
+            "$cxx" -std=c++20 "${flags[@]}" -pthread -Wall -Wextra -Wpedantic -Werror -Isrc/main/cpp -Isrc/main/cpp/oreslang/runtime verification/continuation_pool_phase_race.cpp -o "$RUNNER_TEMP/race"
+            timeout 120 "$RUNNER_TEMP/race" | tee "$RUNNER_TEMP/$profile"
+            grep -Fx 'NATIVE_POOL_PHASE_RACE_PASS histories=256 successful=128 quarantined=128 actors=512' "$RUNNER_TEMP/$profile"
+          done
+          git diff --exit-code HEAD --
