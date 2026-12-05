@@ -1,0 +1,33 @@
+name: Exact-head LLVM parallel-copy native execution
+on:
+  pull_request:
+    paths: ['tests/native_recur_parallel_copy.mjs', '.github/workflows/llvm-recur-copy-replay.yml', 'src/**', 'CMakeLists.txt', 'cmake/**']
+  push:
+    paths: ['tests/native_recur_parallel_copy.mjs', '.github/workflows/llvm-recur-copy-replay.yml', 'src/**', 'CMakeLists.txt', 'cmake/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build exact-head compiler and run native guests
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/native_recur_parallel_copy.mjs)" = 1afeccc79e2ef2ce25228d7fd00040ef241da6b8
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          cmake -G Ninja -S . -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc --parallel 2
+          export ORESLANG_LLVMC="$RUNNER_TEMP/build/oreslang-llvmc"
+          node tests/native_recur_parallel_copy.mjs | tee "$RUNNER_TEMP/native.log"
+          grep -Fx 'NATIVE_RECUR_PARALLEL_COPY_PASS executions=68' "$RUNNER_TEMP/native.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
