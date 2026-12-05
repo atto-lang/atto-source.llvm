@@ -52,6 +52,9 @@ typedef struct {
     uint64_t sleep_armed_at;
     _Atomic int busy_turns;
     long busy_spin_ms;
+    _Atomic int periodic_receipt[IDS];
+    _Atomic uint64_t periodic_index[IDS], periodic_skipped[IDS];
+    _Atomic int busy_started;
 } Fixture;
 
 static void on_data(void* raw, size_t actor, uint64_t payload) {
@@ -69,6 +72,7 @@ static void on_data(void* raw, size_t actor, uint64_t payload) {
         CHECK(ores_native_actor_scheduler_arm_wake_timer(f->s, f->sleep_ticket, 40 * MS));
         atomic_store(&f->sleep_armed, 1);
     } else if (payload == 2) {
+        atomic_store(&f->busy_started, 1);
         const uint64_t until = now_ns() + (uint64_t)f->busy_spin_ms * MS;
         while (now_ns() < until) { }
         atomic_fetch_add(&f->busy_turns, 1);
@@ -80,6 +84,17 @@ static void on_wake(void* raw, size_t actor, OresNativeWakeTicket t, OresNativeW
     const uint64_t id = t.continuation_slot - 1;
     CHECK(actor < ACTORS && id < IDS);
     CHECK(ores_native_actor_scheduler_is_current_wake(f->s, t));
+    uint64_t index = 77, skipped = 88;
+    int periodic = ores_native_actor_scheduler_current_periodic_release(f->s, t, &index, &skipped);
+    if (periodic) {
+        uint64_t again = 0, again_skipped = 0;
+        CHECK(outcome == ORES_NATIVE_WAKE_READY);
+        CHECK(ores_native_actor_scheduler_current_periodic_release(f->s, t, &again, &again_skipped));
+        CHECK(index == again && skipped == again_skipped);
+    } else CHECK(index == 77 && skipped == 88);
+    atomic_store(&f->periodic_index[id], index);
+    atomic_store(&f->periodic_skipped[id], skipped);
+    atomic_store(&f->periodic_receipt[id], periodic);
     atomic_store(&f->fired_at[id], now_ns());
     atomic_store(&f->outcome[id], (int)outcome);
     atomic_store(&f->woke_actor[id], actor);
@@ -330,10 +345,46 @@ static void test_periodic_stale_ticket_and_late_arm(void) {
     puts("NATIVE_PERIODIC_STALE_TICKET_PASS");
 }
 
+static void test_periodic_claim_receipt(void) {
+    Fixture* f = open_fixture(1);
+    uint64_t epoch = 0;
+    CHECK(ores_native_actor_scheduler_timer_clock(f->s, &epoch));
+    f->busy_spin_ms = 100;
+    CHECK(ores_native_actor_scheduler_send(f->s, f->actors[0], 2));
+    for (int j = 0; j < 3000 && !atomic_load(&f->busy_started); ++j) sleep_ms(1);
+    CHECK(atomic_load(&f->busy_started));
+    OresNativeWakeTicket ticket;
+    CHECK(ores_native_actor_scheduler_reserve_wake(
+        f->s, f->actors[0], f->actors[0], 1, 1, 1, 1, &ticket));
+    CHECK(ores_native_actor_scheduler_transfer_wake(f->s, ticket));
+    uint64_t planned = 0, skipped = 0;
+    CHECK(ores_native_actor_scheduler_arm_periodic_wake(f->s, ticket, epoch, 10 * MS, 0, &planned, &skipped));
+    uint64_t denied_i = 77, denied_s = 88;
+    CHECK(!ores_native_actor_scheduler_current_periodic_release(f->s, ticket, &denied_i, &denied_s));
+    CHECK(denied_i == 77 && denied_s == 88);
+    await_wake(f, 0, 3000);
+    CHECK(atomic_load(&f->periodic_receipt[0]) == 1);
+    CHECK(atomic_load(&f->periodic_index[0]) >= planned);
+    CHECK(atomic_load(&f->periodic_index[0]) >= 10);
+    CHECK(atomic_load(&f->periodic_skipped[0]) == atomic_load(&f->periodic_index[0]) - 1);
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+    CHECK(!ores_native_actor_scheduler_current_periodic_release(f->s, ticket, &denied_i, &denied_s));
+    CHECK(ores_native_actor_scheduler_reserve_wake(f->s, f->actors[0], f->actors[0], 2, 1, 1, 1, &ticket));
+    CHECK(ores_native_actor_scheduler_transfer_wake(f->s, ticket));
+    CHECK(ores_native_actor_scheduler_arm_periodic_wake(f->s, ticket, epoch, 3600 * 1000 * MS, 0, &planned, &skipped));
+    CHECK(ores_native_actor_scheduler_publish_wake(f->s, ticket, ORES_NATIVE_WAKE_READY) == ORES_NATIVE_WAKE_PUBLISHED);
+    await_wake(f, 1, 3000);
+    CHECK(!atomic_load(&f->periodic_receipt[1]));
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+    close_fixture(f);
+    puts("NATIVE_PERIODIC_CLAIM_RECEIPT_PASS");
+}
+
 int main(void) {
     for (borrowed_mode = 0; borrowed_mode < 2; ++borrowed_mode) {
         test_periodic_wake();
         test_periodic_stale_ticket_and_late_arm();
+        test_periodic_claim_receipt();
         test_sleep_from_data_turn();
         test_earlier_arm_wakes_keeper_and_cancel_race();
         test_stop_releases_timer_loan();
