@@ -10948,8 +10948,7 @@ if(BUILD_TESTING)
         cxx_std_17)
     target_compile_options(oreslang-inverted-physical-production-ast-emitter PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
-
-
+endif()
 
 # Specialized real LLVM scalar load/store codegen from checked typed layout.
 # The compiler driver below emits native Clang IR; this does not yet parse .atto.
