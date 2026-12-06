@@ -85,9 +85,9 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 4)
+        if (argc != 5)
             throw std::invalid_argument(
-                "usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row>");
+                "usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row> <logical-length>");
 
         constexpr std::string_view source = R"atto(
 define inverted struct Particle as
@@ -158,8 +158,15 @@ end
         const auto row = std::stoull(argv[3], &consumed, 10);
         if (consumed != std::string(argv[3]).size())
             throw std::invalid_argument("row must be an unsigned decimal integer");
+        if (argv[4][0] == '-')
+            throw std::invalid_argument("logical length must be an unsigned decimal integer");
+        consumed = 0;
+        const auto logical_length = std::stoull(argv[4], &consumed, 10);
+        if (consumed != std::string(argv[4]).size() ||
+            logical_length == 0 || logical_length > 5)
+            throw std::invalid_argument("logical length must be in 1..=5");
         oreslang::dop::hir::LinearPlan owner(schema, 5);
-        for (std::size_t index = 0; index < 5; ++index) owner.push(3);
+        for (std::size_t index = 0; index < logical_length; ++index) owner.push(3);
         auto permit = InvertedPhysicalAccessPermitV1::issue(
             owner, field, row, InvertedAccessKindV1::Write);
         std::cout << oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
