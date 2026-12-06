@@ -94,6 +94,7 @@ public:
   if(kind==InvertedOwnerAccessKindV1::Write)state_->writer=true;else ++state_->readers;
   return AccessLease(state_,row,col,static_cast<std::size_t>(cell.absolute_offset),width,kind);}
  bool quiescent()const noexcept{if(!state_)return true;std::lock_guard<std::mutex>l(state_->mutex);return state_->readers==0&&!state_->writer;}
+ bool close_if_quiescent()noexcept{if(!state_)return true;std::lock_guard<std::mutex>l(state_->mutex);if(state_->readers!=0||state_->writer)return false;state_->closed=true;return true;}
  void close()noexcept{if(!state_)return;{std::lock_guard<std::mutex>l(state_->mutex);state_->closed=true;}}
 };
 }
