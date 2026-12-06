@@ -6,11 +6,17 @@ on:
       - 'CMakeLists.txt'
       - 'tests/native_inverted_physical_llvm_access_v1.sh'
       - 'tests/inverted_physical_llvm_access_v1_emit.cpp'
+      - 'tests/inverted_physical_production_ast_emit.cpp'
+      - 'src/main/cpp/oreslang/frontend/Parser.cpp'
+      - 'src/main/cpp/oreslang/frontend/Parser.hpp'
       - 'src/main/cpp/oreslang/types/InvertedPhysicalLlvmAccessV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedTypedPlan.hpp'
       - 'src/main/cpp/oreslang/types/DopPhysicalLayoutV1.hpp'
       - 'src/main/cpp/oreslang/runtime/DopHeterogeneousLayout.hpp'
       - 'tests/inverted_physical_layout_v1_test.cpp'
+      - 'tests/inverted_physical_production_ast_emit.cpp'
+      - 'src/main/cpp/oreslang/frontend/Parser.cpp'
+      - 'src/main/cpp/oreslang/frontend/Parser.hpp'
       - '.github/workflows/inverted-typed-physical-layout-v1.yml'
   push:
     branches: [main]
