@@ -35,6 +35,12 @@ class InvertedPhysicalLayoutPlanV1 final {
             throw std::invalid_argument("inverted physical layout capacity must be positive");
         return rows;
     }
+    static std::uint64_t checked_budget(std::uint64_t bytes) {
+        constexpr std::uint64_t kMaxBytes = 16u * 1024u * 1024u;
+        if (bytes == 0 || bytes > kMaxBytes)
+            throw std::invalid_argument("inverted physical layout budget outside ABI v1 limit");
+        return bytes;
+    }
 
 public:
     InvertedPhysicalLayoutPlanV1(
@@ -46,8 +52,7 @@ public:
             std::uint64_t max_bytes = 16u * 1024u * 1024u)
         : schema_(std::move(schema)),
           physical_(kind, checked_rows(rows), fields_for(schema_), lanes, std::move(groups),
-                    static_cast<std::uint64_t>(16u * 1024u * 1024u),
-                    max_bytes) {}
+                    checked_budget(max_bytes), checked_budget(max_bytes)) {}
 
     const hir::Layout& schema() const noexcept { return schema_; }
     const physical_v1::TypedPhysicalPlan& physical() const noexcept { return physical_; }
