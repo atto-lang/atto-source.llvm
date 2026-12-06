@@ -10914,6 +10914,41 @@ if(BUILD_TESTING)
     set_tests_properties(native_inverted_class_typed_mir_admission PROPERTIES TIMEOUT 30)
 endif()
 
+# Bounded physical AoS/SoA/AoSoA geometry for typed inverted scalar schemas.
+# Host planner only: this does not admit guest execution or LLVM lowering.
+if(BUILD_TESTING)
+    add_executable(oreslang-inverted-physical-layout-v1-test
+        tests/inverted_physical_layout_v1_test.cpp)
+    target_include_directories(oreslang-inverted-physical-layout-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-inverted-physical-layout-v1-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-inverted-physical-layout-v1-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    add_test(NAME inverted_physical_layout_v1_differential
+        COMMAND oreslang-inverted-physical-layout-v1-test)
+    set_tests_properties(inverted_physical_layout_v1_differential PROPERTIES TIMEOUT 30)
+endif()
+
+# Specialized real LLVM scalar load/store codegen from checked typed layout.
+# The compiler driver below emits native Clang IR; this does not yet parse .atto.
+if(BUILD_TESTING)
+    add_executable(oreslang-inverted-physical-llvm-access-v1-emitter
+        tests/inverted_physical_llvm_access_v1_emit.cpp)
+    target_include_directories(oreslang-inverted-physical-llvm-access-v1-emitter PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-inverted-physical-llvm-access-v1-emitter PRIVATE cxx_std_17)
+    target_compile_options(oreslang-inverted-physical-llvm-access-v1-emitter PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    find_program(ORE_INVERTED_PHYSICAL_CLANG NAMES clang clang-23 clang-22 clang-21 clang-20 clang-19 clang-18)
+    if(ORE_INVERTED_PHYSICAL_CLANG)
+        add_test(NAME inverted_physical_llvm_load_store_v1_native
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_physical_llvm_access_v1.sh"
+                "$<TARGET_FILE:oreslang-inverted-physical-llvm-access-v1-emitter>"
+                "${ORE_INVERTED_PHYSICAL_CLANG}")
+        set_tests_properties(inverted_physical_llvm_load_store_v1_native PROPERTIES TIMEOUT 60)
+    endif()
+endif()
+
 
 # Source preflight only. This is not guest compilation or native AOT proof.
 if(BUILD_TESTING)
