@@ -306,6 +306,13 @@ struct Statement {
     // Immutable structural route: f<index>/s<index>/t<index>/e<index>.
     // A moved AST node cannot reuse its earlier branch evidence.
     std::string compiler_source_path;
+    // Produced only by successful native OwnershipChecker analysis, not
+    // inferred from the code emitter. Only straight-line scalar field
+    // restoration after a definite rt take qualifies for v1.
+    bool compiler_checked_field_reinitialization = false;
+    // Minted at validated-AST sealing; equals this Statement's immutable
+    // compiler_source_node_id for a verified reinit, otherwise zero.
+    std::uint64_t compiler_reinitialize_write_id = 0;
 };
 
 // Side-effect-free equality guard with return-only taken branch.
@@ -326,6 +333,16 @@ struct ScalarWhileLoop {
     std::string counter;
     std::int64_t initial = 0;
     std::int64_t upper_bound = 0;
+};
+
+// Compiler-generated from the actual ownership checker, independent of
+// emitter StoreInst metadata and distinct from a per-Statement flag.
+// V1 is restricted to direct straight-line moved scalar-field restoration.
+struct CheckedSourceReinitializeOperation {
+    std::size_t statement_index = 0;
+    std::string canonical_place;
+    std::size_t source_offset = 0;
+    std::uint64_t sealed_write_id = 0; // filled only by validated AST sealing
 };
 
 struct Function {
@@ -381,6 +398,11 @@ struct Function {
     // infer source identity from a Function's allocator address.
     std::uint64_t compiler_source_function_id = 0;
     std::string compiler_source_sealed_name;
+    std::vector<CheckedSourceReinitializeOperation>
+        compiler_checked_reinitialize_operations;
+    // In-process, compiler-minted fingerprint of only the candidate
+    // straight-line source/effect shape. Zero means unsealed or unsupported.
+    std::uint64_t compiler_straight_line_effect_fingerprint = 0;
 };
 
 /** Frozen scheduler tier, distinct from ActorGroup-wide parallelism. */

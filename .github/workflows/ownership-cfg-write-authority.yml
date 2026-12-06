@@ -1,0 +1,32 @@
+name: LLVM existing ownership write authority host parity
+on:
+  pull_request:
+    paths:
+      - 'tests/ownership_cfg_write_authority_test.cpp'
+      - 'src/main/cpp/oreslang/types/OwnershipCfg.hpp'
+      - '.github/workflows/ownership-cfg-write-authority.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact-head host reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          for path in 'tests/ownership_cfg_write_authority_test.cpp' src/main/cpp/oreslang/types/OwnershipCfg.hpp; do
+            test "$(git rev-parse "HEAD:$path")" = "$(git hash-object --no-filters "$path")"
+          done
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Isrc/main/cpp 'tests/ownership_cfg_write_authority_test.cpp' -o "$RUNNER_TEMP/llvm-write-authority"
+            "$RUNNER_TEMP/llvm-write-authority"
+          done

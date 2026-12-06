@@ -8,6 +8,8 @@
 #include "oreslang/runtime/TargetAbi.hpp"
 #include "oreslang/runtime/CoreLog.hpp"
 #include "oreslang/types/RealtimeAnalysis.hpp"
+#include "oreslang/types/SourceNodeIdentity.hpp"
+#include "oreslang/types/ScalarPlaceTraceJson.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -25,6 +27,8 @@
 #include <string>
 #include <array>
 #include <string_view>
+#include <set>
+#include <cstdint>
 
 
 // Compiler failures can include guest-controlled tokens and filenames.
@@ -181,13 +185,23 @@ static void tree_shake_functions(oreslang::Program& program, const std::vector<s
         }
     }
 
-    program.functions.erase(
-        std::remove_if(program.functions.begin(), program.functions.end(),
-            [&](const oreslang::Function& function) {
-                return !reachable.count(oreslang::realtime_detail::function_key(
-                    function.name, function.parameters.size()));
-            }),
-        program.functions.end());
+    // The input Program has already passed full source/ownership admission.
+    // Preserve the exact compiler-resolved reachability result, but never
+    // erase validated source functions and silently reuse the previous
+    // compilation-unit identity. The helper checks the original seal and
+    // atomically reissues a new epoch and structural paths after pruning.
+    std::set<std::uint64_t> retained_source_ids;
+    for (const auto& function : program.functions) {
+        const auto key = oreslang::realtime_detail::function_key(
+            function.name, function.parameters.size());
+        if (reachable.count(key) &&
+                !retained_source_ids.insert(
+                    function.compiler_source_function_id).second)
+            throw std::runtime_error(
+                "ownership violation: duplicate compiler tree-shake source identity");
+    }
+    oreslang::source_identity::prune_and_reseal_validated_functions(
+        program, retained_source_ids);
 }
 
 
@@ -208,6 +222,7 @@ int main(int argc, char** argv) {
     bool rt_entry_seen = false;
     bool rt_report_seen = false;
     bool constraint_descriptors_only = false;
+    bool scalar_place_trace_only = false;
     std::string rt_entry = "main/0";
     std::string rt_report_path;
     bool tree_shake = false;
@@ -269,6 +284,9 @@ int main(int argc, char** argv) {
             rt_report_seen = true;
             rt_report_path = arg.substr(std::string_view("--rt-report=").size());
             if (rt_report_path.empty()) { std::cerr << "rt-report path cannot be empty\n"; return 2; }
+        } else if (arg == "--experimental-scalar-place-trace") {
+            if (scalar_place_trace_only) { std::cerr << "duplicate scalar-place-trace option\n"; return 2; }
+            scalar_place_trace_only = true;
         } else if (arg == "--constraint-descriptors") {
             if (constraint_descriptors_only) {
                 std::cerr << "duplicate constraint-descriptors option\n";
@@ -355,6 +373,14 @@ int main(int argc, char** argv) {
                 oreslang::frontend::CoreProviderRequirement::Allocator)
             : 0u;
 
+    if (scalar_place_trace_only && (constraint_descriptors_only || tree_shake ||
+            !tree_shake_roots.empty() || native_hard_rt_profile || rt_check_only ||
+            rt_entry_seen || rt_report_seen || experimental_owned_int ||
+            experimental_rt_scalar_loop || target_seen || allocator_provider_seen ||
+            library_profile_seen)) {
+        std::cerr << "scalar-place trace is an experimental host metadata-only mode\n";
+        return 2;
+    }
     if (constraint_descriptors_only &&
             (tree_shake || !tree_shake_roots.empty() || native_hard_rt_profile ||
              rt_check_only || rt_entry_seen || rt_report_seen ||
@@ -382,7 +408,7 @@ int main(int argc, char** argv) {
     if (admittedLevel != oreslang::CoreLog::Level::Off)
         coreLog.reset(new (std::nothrow) oreslang::CoreLog(admittedLevel));
     if (path == nullptr) {
-        std::cerr << "usage: oreslang-llvmc [--allocator-provider=bounded-arena] [--library-profile=core|std] [--constraint-descriptors] [--tree-shake] [--tree-shake-root=name ...] [--profile=native-hard-rt] [--rt-check] [--rt-entry=name/arity] [--rt-report=path] [--target=host|wasm32|wasm32-unknown-unknown|thumbv7m-none-eabi] [--experimental-owned-int] [--experimental-rt-scalar-loop] [--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] <source.atto|source.ores>\n"
+        std::cerr << "usage: oreslang-llvmc [--allocator-provider=bounded-arena] [--library-profile=core|std] [--constraint-descriptors] [--experimental-scalar-place-trace] [--tree-shake] [--tree-shake-root=name ...] [--profile=native-hard-rt] [--rt-check] [--rt-entry=name/arity] [--rt-report=path] [--target=host|wasm32|wasm32-unknown-unknown|thumbv7m-none-eabi] [--experimental-owned-int] [--experimental-rt-scalar-loop] [--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] <source.atto|source.ores>\n"
                   << "Supported: int functions/parameters, return arithmetic, and same-module calls.\n";
         return 2;
     }
@@ -423,6 +449,17 @@ int main(int argc, char** argv) {
         source_module = ast.module;
         source_namespace = ast.namespace_name;
 
+        if (scalar_place_trace_only) {
+            // The initial contract is single-routine only; no partial module
+            // report may be mistaken for a complete compiler trace.
+            if (ast.functions.size() != 1 || !ast.actors.empty())
+                throw std::runtime_error("scalar-place trace requires one supported routine");
+            const auto report = oreslang::native_mir::export_scalar_place_trace(ast, ast.functions.front());
+            if (!report) throw std::runtime_error("scalar-place trace unsupported source profile");
+            std::cout << *report;
+            std::cout.flush();
+            return 0;
+        }
         if (constraint_descriptors_only) {
             for (const auto& descriptor : ast.type_constraint_descriptors) {
                 std::cout << "descriptor\t"

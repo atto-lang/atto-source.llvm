@@ -3324,6 +3324,25 @@ private:
             ~DepthGuard() { --depth; }
         } depth_guard{expression_depth_};
 
+        // Canonical ownership spellings; reuse the existing semantic kinds.
+        // The bang attaches to the verb, but the operand must be separated.
+        if (token_.text == "take" || token_.text == "share") {
+            Lexer probe = lexer_;
+            const auto marker = probe.next();
+            if (marker.text == "!" &&
+                    marker.offset == token_.offset + token_.text.size()) {
+                const auto offset = token_.offset;
+                const auto kind = token_.text == "take" ?
+                    Expression::Kind::Take : Expression::Kind::Share;
+                advance();
+                require("!");
+                if (token_.offset == marker.offset + marker.text.size())
+                    fail("ownership bang requires a separator before its operand");
+                auto result = make_expression(kind, offset);
+                result->left = unary();
+                return result;
+            }
+        }
         if (token_.text == "trap") {
             // Reserved for Option-valued ordinary-error capture. Reject it
             // before IR generation: accepting a normal value here would erase
