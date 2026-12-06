@@ -92,13 +92,16 @@ public:
             column_ >= physical.schema().columns() ||
             owner_->layout().columns() != physical.schema().columns())
             return false;
-        const auto& owner_column = owner_->layout().column(column_);
-        const auto& physical_column = physical.schema().column(column_);
-        if (owner_column.name != field_name_ ||
-            physical_column.name != field_name_ ||
-            owner_column.type != physical_column.type ||
-            owner_column.element_bytes != physical_column.element_bytes ||
-            owner_column.mutable_field != physical_column.mutable_field)
+        for (std::size_t i = 0; i < owner_->layout().columns(); ++i) {
+            const auto& owner_column = owner_->layout().column(i);
+            const auto& physical_column = physical.schema().column(i);
+            if (owner_column.name != physical_column.name ||
+                owner_column.type != physical_column.type ||
+                owner_column.element_bytes != physical_column.element_bytes ||
+                owner_column.mutable_field != physical_column.mutable_field)
+                return false;
+        }
+        if (owner_->layout().column(column_).name != field_name_)
             return false;
         const auto& operation = owner_->operations().back();
         const auto expected_kind = kind_ == InvertedAccessKindV1::Read
