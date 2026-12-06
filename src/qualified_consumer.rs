@@ -65,7 +65,9 @@ fn compile_impl(source:&str,bindings:&[String],portable:bool,provider:Option<&st
         if signature.funcs.len()!=1{return Err(deny("unexpected signature shape"));}
         program.funcs.push(signature.funcs.remove(0));
     }
-    let typed=super::check::check(&program).map_err(|e|e.to_string())?;
+    let typed=if portable{
+        super::check::check_native_portable_scalar_candidate(&program)
+    }else{super::check::check(&program)}.map_err(|e|e.to_string())?;
     if typed.funcs.len()!=1+by_alias.len()||!typed.imports.is_empty()||typed.heap||typed.strings||typed.guest_eh
         ||!typed.actors.is_empty()||!typed.globals.is_empty()||!typed.generators.is_empty()||!typed.data.is_empty(){
         return Err(deny("unexpected typed program"));
@@ -220,6 +222,8 @@ mod tests{
         let provider=super::super::qualified_provider::compile_portable(
             "namespace billing;\npub fnc value(): int { return 1/0; }\n","pkg","1.0.0","billing","value").unwrap();
         assert!(provider.contains("ret i32 2"));
+        assert!(super::super::check::check(&parse("pub fnc main(): int { return 1/0; }").unwrap()).is_err());
+        assert!(compile_portable("pub fnc main(): int { return pkg_a()/pkg_b(); }\n",&[a.clone(),b.clone()]).is_ok());
         assert!(!provider.contains("llvm.trap"));
         assert!(!provider.contains("define i32 @main()"));
         println!("LLVM_PORTABLE_IR_PASS");
