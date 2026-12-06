@@ -6,6 +6,8 @@
 #include <string>
 #include <utility>
 
+using oreslang::Expression;
+using oreslang::Parameter;
 using oreslang::native_ownership::TakeSourceKind;
 using oreslang::native_ownership::take_source_kind;
 using oreslang::native_ownership::share_place_has_owner_authority;
