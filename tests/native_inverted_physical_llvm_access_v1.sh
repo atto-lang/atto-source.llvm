@@ -63,7 +63,7 @@ for layout in aos soa aosoa soaos; do
     invalid_bin="$tmp/$layout-$field-oob"
     "$emitter" "$layout" "$field" 5 5 > "$invalid_ir"
     grep -Fq 'icmp ult i64 %row, 5' "$invalid_ir"
-    if ! grep -Eq 'call void @atto_layout_roundtrip\\(i64 5, i64 [0-9]+\\)' "$invalid_ir"; then
+    if ! grep -Fq 'call i64 @atto_layout_roundtrip(i64 5, i64 0)' "$invalid_ir"; then
       echo "FAIL: out-of-bounds call was not emitted for $layout/$field" >&2
       grep -n 'atto_layout_roundtrip' "$invalid_ir" >&2 || true
       exit 1
@@ -85,7 +85,7 @@ for layout in aos soa aosoa soaos; do
     tail_bin="$tmp/$layout-$field-uninitialized-tail"
     "$emitter" "$layout" "$field" 2 2 > "$tail_ir"
     grep -Fq 'icmp ult i64 %row, 2' "$tail_ir"
-    if ! grep -Eq 'call i64 @atto_layout_roundtrip\\(i64 2, i64 [0-9]+\\)' "$tail_ir"; then
+    if ! grep -Fq 'call i64 @atto_layout_roundtrip(i64 2, i64 0)' "$tail_ir"; then
       echo "FAIL: logical-tail call was not emitted for $layout/$field" >&2
       grep -n 'atto_layout_roundtrip' "$tail_ir" >&2 || true
       exit 1
