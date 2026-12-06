@@ -51,8 +51,6 @@ public:
    id_=std::exchange(o.id_,0);gen_=std::exchange(o.gen_,0);row_=std::exchange(o.row_,0);col_=std::exchange(o.col_,0);
    offset_=std::exchange(o.offset_,0);width_=std::exchange(o.width_,0);kind_=o.kind_;active_=std::exchange(o.active_,false);}return *this;}
   ~AccessLease(){release();}
-  const std::byte*read_base()const{validate();return state_->bytes.data();}
-  std::byte*write_base()const{validate();if(kind_!=InvertedOwnerAccessKindV1::Write)throw std::logic_error("read lease cannot expose mutable storage");return state_->bytes.data();}
   const std::byte*read_cell()const{validate();return state_->bytes.data()+offset_;}
   std::byte*write_cell()const{validate();if(kind_!=InvertedOwnerAccessKindV1::Write)throw std::logic_error("read lease cannot expose mutable cell");return state_->bytes.data()+offset_;}
   std::size_t extent()const{validate();return state_->bytes.size();}
