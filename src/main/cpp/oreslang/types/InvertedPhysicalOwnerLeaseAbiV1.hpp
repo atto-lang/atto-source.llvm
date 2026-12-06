@@ -61,7 +61,9 @@ public:
     InvertedPhysicalOwnerRuntimeV1& operator=(const InvertedPhysicalOwnerRuntimeV1&) = delete;
 
     // The owner must be constructed as a shared object by the trusted host.
-    // Its globally monotonic owner_id is the unforgeable-in-process handle.
+    // Its globally monotonic owner_id is an identity, not an authorization capability.
+    // Only trusted, compiler-verified callers may use this ABI. Actor-domain
+    // authorization and pointer non-escape must be enforced before guest use.
     OwnerHandle register_owner(std::shared_ptr<Owner> owner) {
         if (!owner) throw std::invalid_argument("cannot register a null inverted owner");
         const auto handle = owner->owner_id();
