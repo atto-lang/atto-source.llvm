@@ -17,22 +17,23 @@ void exercise(oreslang::dop::physical_v1::LayoutKind kind,std::uint32_t lanes,st
  for(std::size_t i=0;i<5;++i)check(o.append_zeroed_row()==i,"append index");
  const std::int64_t id=-9223372036854770000LL;
  {auto w=o.issue(3,"id",mir::InvertedOwnerAccessKindV1::Write);check(w.owner_id()==o.owner_id()&&w.generation()==o.generation(),"lease identity");
-  check(w.offset()==o.cell_offset(3,"id"),"offset mismatch");std::memcpy(w.cell(),&id,8);
+  check(w.offset()==o.cell_offset(3,"id"),"offset mismatch");std::memcpy(w.write_cell(),&id,8);
   rejects<std::logic_error>([&]{(void)o.issue(0,"weight",mir::InvertedOwnerAccessKindV1::Read);},"read during writer");
   rejects<std::logic_error>([&]{(void)o.append_zeroed_row();},"append during lease");
   auto moved=std::move(w);check(!w.active()&&moved.active(),"move invalidation");
-  rejects<std::logic_error>([&]{(void)w.cell();},"moved-from lease exposed storage");}
- {auto r=o.issue(3,"id",mir::InvertedOwnerAccessKindV1::Read);std::int64_t got=0;std::memcpy(&got,r.cell(),8);check(got==id,"owner write/read mismatch");}
+  rejects<std::logic_error>([&]{(void)w.write_cell();},"moved-from lease exposed storage");}
+ {auto r=o.issue(3,"id",mir::InvertedOwnerAccessKindV1::Read);std::int64_t got=0;std::memcpy(&got,r.read_cell(),8);check(got==id,"owner write/read mismatch");
+  rejects<std::logic_error>([&]{(void)r.write_cell();},"read lease exposed mutable cell");}
  const std::uint64_t negzero=0x8000000000000000ULL;
- {auto w=o.issue(2,"weight",mir::InvertedOwnerAccessKindV1::Write);std::memcpy(w.cell(),&negzero,8);}
- {auto r=o.issue(2,"weight",mir::InvertedOwnerAccessKindV1::Read);std::uint64_t got=0;std::memcpy(&got,r.cell(),8);check(got==negzero,"f64 bits lost");}
+ {auto w=o.issue(2,"weight",mir::InvertedOwnerAccessKindV1::Write);std::memcpy(w.write_cell(),&negzero,8);}
+ {auto r=o.issue(2,"weight",mir::InvertedOwnerAccessKindV1::Read);std::uint64_t got=0;std::memcpy(&got,r.read_cell(),8);check(got==negzero,"f64 bits lost");}
  rejects<std::out_of_range>([&]{(void)o.issue(5,"id",mir::InvertedOwnerAccessKindV1::Read);},"capacity row admitted");
  rejects<std::invalid_argument>([&]{(void)o.issue(0,"missing",mir::InvertedOwnerAccessKindV1::Read);},"unknown field admitted");
 }}
 int main(){using L=oreslang::dop::physical_v1::LayoutKind;exercise(L::aos,1);exercise(L::soa,1);exercise(L::aosoa,4);exercise(L::soaos,1,{{0,2},{1}});
  using O=oreslang::dop::mir::InvertedPhysicalOwnerV1;std::optional<O::AccessLease>pinned;std::uint64_t id=0;
  {auto o=std::make_unique<O>(oreslang::dop::mir::hir::Layout::from_decl(decl()),1,L::aos);o->append_zeroed_row();
-  auto lease=o->issue(0,"id",oreslang::dop::mir::InvertedOwnerAccessKindV1::Write);id=lease.owner_id();std::int64_t v=314159;std::memcpy(lease.cell(),&v,8);
+  auto lease=o->issue(0,"id",oreslang::dop::mir::InvertedOwnerAccessKindV1::Write);id=lease.owner_id();std::int64_t v=314159;std::memcpy(lease.write_cell(),&v,8);
   pinned.emplace(std::move(lease));o.reset();}
  check(pinned->active()&&pinned->owner_id()==id,"owner destroyed before lease");
- std::int64_t got=0;std::memcpy(&got,pinned->cell(),8);check(got==314159,"lease failed to pin backing bytes");pinned.reset();return 0;}
+ std::int64_t got=0;std::memcpy(&got,pinned->write_cell(),8);check(got==314159,"lease failed to pin backing bytes");pinned.reset();return 0;}
