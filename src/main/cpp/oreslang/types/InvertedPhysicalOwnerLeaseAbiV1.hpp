@@ -6,6 +6,7 @@
 // the admitted cell, never the owner's allocation base.
 #include "oreslang/types/InvertedPhysicalOwnerV1.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -79,6 +80,18 @@ public:
         TrustedDomainScope(const TrustedDomainScope&) = delete;
         TrustedDomainScope& operator=(const TrustedDomainScope&) = delete;
     };
+    // Scheduler-facing identity allocator. Zero is reserved for trusted host
+    // compatibility; exhaustion is permanent rather than wrapping.
+    static std::uint64_t allocate_execution_domain() {
+        static std::atomic<std::uint64_t> next{1};
+        auto candidate = next.load(std::memory_order_relaxed);
+        for (;;) {
+            if (candidate == std::numeric_limits<std::uint64_t>::max())
+                throw std::overflow_error("execution domain identity exhausted");
+            if (next.compare_exchange_weak(candidate, candidate + 1,
+                    std::memory_order_relaxed)) return candidate;
+        }
+    }
     static bool has_bound_domain() noexcept { return current_domain_ != 0; }
     InvertedPhysicalOwnerRuntimeV1() = default;
     InvertedPhysicalOwnerRuntimeV1(const InvertedPhysicalOwnerRuntimeV1&) = delete;
