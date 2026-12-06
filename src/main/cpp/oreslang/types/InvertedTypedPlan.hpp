@@ -140,6 +140,7 @@ public:
     }
 
     const Layout& layout() const noexcept { return layout_; }
+    std::size_t capacity() const noexcept { return capacity_; }
     std::size_t length() const noexcept { return logical_length_; }
     bool closed() const noexcept { return closed_; }
     const std::vector<Operation>& operations() const noexcept { return operations_; }
