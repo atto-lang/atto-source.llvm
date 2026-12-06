@@ -1,0 +1,140 @@
+#include "oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp"
+
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+using oreslang::dop::mir::InvertedPhysicalOwnerV1;
+using oreslang::dop::mir::InvertedPhysicalOwnerRuntimeV1;
+using oreslang::dop::mir::InvertedOwnerLeaseAbiStatusV1;
+using oreslang::dop::physical_v1::LayoutKind;
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+oreslang::InvertedStructDecl declaration() {
+    oreslang::InvertedStructDecl d;
+    d.name = "AbiCell";
+    d.fields = {
+        {"id", oreslang::InvertedScalarKind::I64, true, 0},
+        {"enabled", oreslang::InvertedScalarKind::Bool, true, 0},
+        {"weight", oreslang::InvertedScalarKind::F64, true, 0}
+    };
+    return d;
+}
+}
+
+int main() {
+    using Status = InvertedOwnerLeaseAbiStatusV1;
+    InvertedPhysicalOwnerRuntimeV1 runtime;
+    auto owner = std::make_shared<InvertedPhysicalOwnerV1>(
+        oreslang::dop::mir::hir::Layout::from_decl(declaration()),
+        4, LayoutKind::aos);
+    require(owner->append_zeroed_row() == 0, "row append failed");
+    const auto handle = runtime.register_owner(owner);
+    const auto generation = owner->generation();
+
+    // The runtime returns only the selected cell, with its width and the
+    // complete allocation extent. It never exposes an allocation-base API.
+    std::uint64_t write_token = 0, width = 0, extent = 0, actual_generation = 0;
+    void* writable_cell = nullptr;
+    const auto write_status = runtime.acquire(
+        handle, 0, "id", 1, generation, &write_token, nullptr, &writable_cell,
+        &width, &extent, &actual_generation);
+    require(write_status == Status::Ok, "write lease acquisition failed");
+    require(write_token != 0 && writable_cell != nullptr && width == 8 &&
+            extent == owner->byte_extent() && actual_generation == generation,
+            "write lease metadata mismatch");
+    const std::int64_t expected = 0x102030405060708LL;
+    std::memcpy(writable_cell, &expected, sizeof(expected));
+
+    // An active writer excludes all readers and structural mutation.
+    std::uint64_t blocked_token = 0, ignored_width = 0, ignored_extent = 0, ignored_gen = 0;
+    const void* readonly_cell = nullptr;
+    require(runtime.acquire(handle, 0, "id", 0, generation, &blocked_token,
+            &readonly_cell, nullptr, &ignored_width, &ignored_extent, &ignored_gen)
+            == Status::AccessDenied,
+            "read was admitted while a writer held the cell");
+    try { (void)owner->append_zeroed_row(); }
+    catch (const std::logic_error&) { /* expected */ }
+    require(owner->length() == 1, "append changed length during active lease");
+    require(runtime.release(write_token) == Status::Ok, "write lease release failed");
+    require(runtime.release(write_token) == Status::UnknownLease,
+            "double release did not fail closed");
+
+    // Read lease exposes a const cell pointer and preserves write/read bytes.
+    std::uint64_t read_token = 0;
+    require(runtime.acquire(handle, 0, "id", 0, generation, &read_token,
+            &readonly_cell, nullptr, &width, &extent, &actual_generation) == Status::Ok,
+            "read lease acquisition failed");
+    std::int64_t observed = 0;
+    std::memcpy(&observed, readonly_cell, sizeof(observed));
+    require(observed == expected, "runtime ABI read-back mismatch");
+    require(runtime.acquire(handle, 0, "id", 1, generation, &blocked_token,
+            nullptr, &writable_cell, &ignored_width, &ignored_extent, &ignored_gen)
+            == Status::AccessDenied,
+            "write was admitted while a reader held the cell");
+    require(runtime.release(read_token) == Status::Ok, "read lease release failed");
+
+    // Stale generations and invalid fields reject before a pointer is returned.
+    std::uint64_t rejected_token = 0;
+    require(runtime.acquire(handle, 0, "id", generation + 1, 0,
+            &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
+            == Status::StaleGeneration && rejected_token == 0 && readonly_cell == nullptr,
+            "stale generation did not fail closed");
+    require(runtime.acquire(handle, 0, "missing", generation, 0,
+            &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
+            == Status::AccessDenied && rejected_token == 0 && readonly_cell == nullptr,
+            "unknown field did not fail closed");
+    require(runtime.acquire(handle, 0, "id", generation, 0,
+            nullptr, &readonly_cell, nullptr, &width, &extent, &actual_generation)
+            == Status::InvalidArgument,
+            "null output was not rejected");
+
+    // Unregister prevents new acquisition. The active lease's AccessLease
+    // still owns the backing State, so bytes remain valid after owner teardown.
+    require(runtime.acquire(handle, 0, "id", 1, generation, &write_token, nullptr,
+            &writable_cell, &width, &extent, &actual_generation) == Status::Ok,
+            "final pin lease acquisition failed");
+    require(runtime.unregister_owner(handle), "owner unregister failed");
+    require(!runtime.unregister_owner(handle), "duplicate unregister succeeded");
+    owner.reset(); // destructor closes/drops owner; active lease still pins State
+    const std::int64_t pinned_value = 987654321;
+    std::memcpy(writable_cell, &pinned_value, sizeof(pinned_value));
+    std::int64_t pinned_readback = 0;
+    std::memcpy(&pinned_readback, writable_cell, sizeof(pinned_readback));
+    require(pinned_readback == pinned_value, "active lease did not pin backing bytes");
+    require(runtime.acquire(handle, 0, "id", generation, 0, &rejected_token,
+            &readonly_cell, nullptr, &width, &extent, &actual_generation)
+            == Status::UnknownOwner,
+            "unregistered owner accepted a new lease");
+    require(runtime.release(write_token) == Status::Ok, "final lease release failed");
+    require(runtime.release(write_token) == Status::UnknownLease,
+            "final lease double release succeeded");
+    require(runtime.active_lease_count() == 0, "lease registry leaked an active token");
+
+    // Exercise the exported C ABI wrappers against their process registry.
+    auto c_owner = std::make_shared<InvertedPhysicalOwnerV1>(
+        oreslang::dop::mir::hir::Layout::from_decl(declaration()),
+        1, LayoutKind::aos);
+    c_owner->append_zeroed_row();
+    const auto c_handle = oreslang::dop::mir::inverted_physical_owner_runtime_v1()
+        .register_owner(c_owner);
+    std::uint64_t c_token = 0, c_width = 0, c_extent = 0, c_generation = 0;
+    void* c_cell = nullptr;
+    require(atto_inverted_owner_acquire_write_v1(
+        c_handle, 0, "id", c_owner->generation(), &c_token, &c_cell,
+        &c_width, &c_extent, &c_generation) == static_cast<std::int32_t>(Status::Ok),
+        "C ABI acquire failed");
+    const std::int64_t c_value = 77;
+    std::memcpy(c_cell, &c_value, sizeof(c_value));
+    require(atto_inverted_owner_release_v1(c_token) == static_cast<std::int32_t>(Status::Ok),
+            "C ABI release failed");
+    require(oreslang::dop::mir::inverted_physical_owner_runtime_v1()
+        .unregister_owner(c_handle), "C ABI owner cleanup failed");
+    return 0;
+}
