@@ -1,0 +1,62 @@
+name: LLVM real replay contract and ACK-order parity
+on:
+  pull_request:
+    paths:
+      - 'contracts/replay_stream_v1/**'
+      - 'tests/formal/ReplayAckOrder.smt2'
+      - 'tests/formal/TerminalFailurePropagation.mjs'
+      - 'tests/run-replay-contract-native.sh'
+      - '.github/workflows/replay-contract-native.yml'
+      - 'src/main/cpp/oreslang/**'
+      - 'scripts/compile-aot.sh'
+      - 'CMakeLists.txt'
+permissions:
+  contents: read
+jobs:
+  native-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify and execute exact proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object contracts/replay_stream_v1/native-replay-stream-contract.atto)" = 'dba2ab0b181d92ca7882f974261a04d1496b58e2'
+          test "$(git hash-object contracts/replay_stream_v1/replay_stream.atto)" = 'd223d1ac27c0684214173a8d87429f5aae5484ec'
+          test "$(git hash-object tests/formal/ReplayAckOrder.smt2)" = '65e65999bb4509a694942c3fa8371f02d0caec2f'
+          test "$(git hash-object tests/run-replay-contract-native.sh)" = 'fb1a84eb2082db4be89b9b1f6ca363d76af6268d'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build z3 binutils file
+          actual="$(timeout 30s z3 -smt2 tests/formal/ReplayAckOrder.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+      - name: Replay bounded terminal failure reference
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/formal/TerminalFailurePropagation.mjs)" = a4912c46c70863fa50f03caf2689b418aa841872
+          timeout 30 node tests/formal/TerminalFailurePropagation.mjs
+      - name: Build real LLVM compiler and IR auditor
+        run: |
+          set -euo pipefail
+          cmake -G Ninja -S . -B "$RUNNER_TEMP/replay-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/replay-build" --target oreslang-llvmc oreslang-no-gc-ir-audit-build --parallel 2
+          sha256sum "$RUNNER_TEMP/replay-build/oreslang-llvmc" "$RUNNER_TEMP/replay-build/oreslang-no-gc-ir-audit"
+      - name: Compile and execute native guest at O0 and O2
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          ORESLANG_LLVMC: ${{ runner.temp }}/replay-build/oreslang-llvmc
+          ORES_NO_GC_IR_AUDIT: ${{ runner.temp }}/replay-build/oreslang-no-gc-ir-audit
+        run: |
+          set -euo pipefail
+          bash tests/run-replay-contract-native.sh
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
