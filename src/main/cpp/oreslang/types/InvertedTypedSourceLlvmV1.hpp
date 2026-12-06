@@ -205,7 +205,7 @@ inline std::string emit_inverted_typed_source_native_ir_v1(
             case OpKind::Close:
                 ir << "  store volatile i1 false, ptr %owner.alive, align 1\n";
                 ir << "  call void @llvm.memset.p0.i64(ptr %base, i8 0, i64 "
-                   << physical.physical_bytes() << ", i1 false)\n";
+                   << physical.physical_bytes() << ", i1 true)\n";
                 ir << "  store volatile i64 0, ptr %length, align 8\n";
                 break;
             case OpKind::EraseSwap:
