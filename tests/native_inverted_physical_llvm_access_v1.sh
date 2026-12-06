@@ -94,5 +94,26 @@ for layout in aos soa aosoa soaos; do
     tail_count=$((tail_count + 1))
   done
 done
-[[ "$count" -eq 60 && "$tail_count" -eq 12 ]]
-echo 'INVERTED_PHYSICAL_LLVM_ACCESS_V1_PASS valid_invocations=60 capacity_oob_traps=12 uninitialized_tail_traps=12 layouts=4 scalar_types=3 runtime_address_oracle=true logical_length_guard=true native_execution=true'
+
+# Every supported physical layout must preserve arbitrary IEEE-754 payload bits.
+payload_count=0
+for layout in aos soa aosoa soaos; do
+  for payload in 8000000000000000 7ff8000000000042 7ff0000000000000 fff0000000000000 0000000000000001; do
+    upper="$(printf '%s' "$payload" | tr '[:lower:]' '[:upper:]')"
+    ir="$tmp/$layout-f64-$payload.ll"
+    binary="$tmp/$layout-f64-$payload"
+    "$emitter" "$layout" weight 1 5 "$payload" > "$ir"
+    grep -Fq "store double 0x$upper, ptr %cell, align 8" "$ir"
+    grep -Fq 'load double, ptr %cell, align 8' "$ir"
+    grep -Fq '%loaded.bits = bitcast double %loaded to i64' "$ir"
+    grep -Fq "%expected.payload = add i64 0, $((0))" "$ir" && {
+      echo 'FAIL: unexpected zero payload assertion in f64 emitter' >&2; exit 1;
+    } || true
+    "$clang_binary" -Werror -Wno-override-module -x ir "$ir" -o "$binary"
+    "$binary"
+    echo "LLVM_TYPED_ACCESS layout=$layout field=weight payload_bits=$upper exact=true"
+    payload_count=$((payload_count + 1))
+  done
+done
+[[ "$count" -eq 60 && "$tail_count" -eq 12 && "$payload_count" -eq 20 ]]
+echo 'INVERTED_PHYSICAL_LLVM_ACCESS_V1_PASS valid_invocations=60 capacity_oob_traps=12 uninitialized_tail_traps=12 f64_payloads=20 layouts=4 scalar_types=3 runtime_address_oracle=true logical_length_guard=true ieee754_bit_preservation=true native_execution=true'
