@@ -53,7 +53,40 @@ static std::size_t exhaustive() {
     }
     return checks;
 }
+static void receipt_reuse_and_retention() {
+    using Slot=SupervisorMiddlewarePolicySlot<Id,2,2>;
+    auto initial=snap(1);
+    std::weak_ptr<const Id> weak=initial;
+    Slot slot(9,1,initial);
+    initial.reset();
+    std::vector<Slot::Receipt> stale;
+    for (Id i=1;i<=512;++i) {
+        auto r=slot.acquire(); require(bool(r));
+        require(r->serial==i && r->generation==1);
+        for (auto previous:stale) {
+            require(!slot.release_after_cleanup(previous));
+            require(!slot.policy(previous));
+        }
+        require(slot.active_pins()==1 && slot.policy(*r));
+        require(slot.release_after_cleanup(*r)); stale.push_back(*r);
+    }
+    auto old=slot.acquire(); require(bool(old));
+    Slot foreign(10,1,snap(1));
+    auto foreignPin=foreign.acquire(); require(bool(foreignPin));
+    require(!foreign.release_after_cleanup(*old) && !foreign.policy(*old));
+    require(!slot.release_after_cleanup(*foreignPin) && !slot.policy(*foreignPin));
+    require(foreign.release_after_cleanup(*foreignPin));
+    auto retained=slot.policy(*old); require(retained && !weak.expired());
+    require(slot.publish(1,snap(2))); slot.seal();
+    require(slot.retains(1) && !slot.drained());
+    require(slot.release_after_cleanup(*old));
+    require(slot.drained() && !slot.retains(1));
+    // A separate trusted snapshot reference survives slot drain: no unload claim.
+    require(!weak.expired()); retained.reset(); require(weak.expired());
+    std::cout << "PASS 130816 stale receipt replays plus snapshot lifetime checks\n";
+}
 int main() {
+    receipt_reuse_and_retention();
     using Slot=SupervisorMiddlewarePolicySlot<Id,2,2>;
     Slot slot(9,std::numeric_limits<Id>::max(),snap(1));
     require(!slot.publish(slot.generation(),snap(2)));
