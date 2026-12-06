@@ -58,6 +58,7 @@ private:
         Owner::AccessLease lease;
         std::thread::id execution_thread;
         std::uint64_t domain;
+        std::uint64_t execution_scope_token;
     };
     std::map<LeaseToken, ActiveLease> leases_;
     LeaseToken next_lease_{1};
@@ -164,10 +165,9 @@ public:
         if (it == domains_.end() || it->second.state != DomainState::Retiring) return false;
         if (it->second.active_executions != 0) return false;
         for (const auto& entry : leases_) if (entry.second.domain == id) return false;
-        for (const auto& owner : owners_) if (owner.second.domain == id && !owner.second.owner->quiescent()) return false;
         for (auto owner = owners_.begin(); owner != owners_.end();) {
             if (owner->second.domain == id) {
-                owner->second.owner->close();
+                if (!owner->second.owner->close_if_quiescent()) return false;
                 owner = owners_.erase(owner);
             } else ++owner;
         }
@@ -282,7 +282,7 @@ public:
                 next_lease_ == std::numeric_limits<LeaseToken>::max())
                 return InvertedOwnerLeaseAbiStatusV1::Exhausted;
             const auto token = next_lease_++;
-            const auto inserted = leases_.emplace(token, ActiveLease{std::move(lease), std::this_thread::get_id(), current_domain_}).second;
+            const auto inserted = leases_.emplace(token, ActiveLease{std::move(lease), std::this_thread::get_id(), current_domain_, current_scope_token_}).second;
             if (!inserted) return InvertedOwnerLeaseAbiStatusV1::InternalError;
 
             *lease_out = token;
@@ -308,7 +308,8 @@ public:
         if (found == leases_.end())
             return InvertedOwnerLeaseAbiStatusV1::UnknownLease;
         if (found->second.execution_thread != std::this_thread::get_id() ||
-            found->second.domain != current_domain_)
+            found->second.domain != current_domain_ ||
+            found->second.execution_scope_token != current_scope_token_)
             return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
         leases_.erase(found);
         return InvertedOwnerLeaseAbiStatusV1::Ok;
