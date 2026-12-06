@@ -33,7 +33,7 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
     using oreslang::dop::mir::InvertedPhysicalAccessPermitV1;
     using oreslang::dop::hir::LinearPlan;
 
-    LinearPlan stale(schema, 1);
+    LinearPlan stale(schema, physical.rows());
     stale.push(schema.columns());
     auto permit = InvertedPhysicalAccessPermitV1::issue(
         stale, "id", 0, InvertedAccessKindV1::Write);
@@ -42,7 +42,7 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
     require(!permit.valid_for(physical),
             "permit remained valid after owner operation stream advanced");
 
-    LinearPlan mutably_borrowed(schema, 1);
+    LinearPlan mutably_borrowed(schema, physical.rows());
     mutably_borrowed.push(schema.columns());
     mutably_borrowed.borrow_write("id");
     must_reject([&] {
@@ -50,7 +50,7 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
             mutably_borrowed, "id", 0, InvertedAccessKindV1::Read);
     }, "read access was admitted while mutable loan was active");
 
-    LinearPlan shared_borrowed(schema, 1);
+    LinearPlan shared_borrowed(schema, physical.rows());
     shared_borrowed.push(schema.columns());
     shared_borrowed.borrow_read("weight");
     must_reject([&] {
@@ -58,7 +58,7 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
             shared_borrowed, "weight", 0, InvertedAccessKindV1::Write);
     }, "write access was admitted while shared loan was active");
 
-    LinearPlan closed(schema, 1);
+    LinearPlan closed(schema, physical.rows());
     closed.push(schema.columns());
     closed.close();
     must_reject([&] {
@@ -96,6 +96,15 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
         changed_schema, oreslang::dop::physical_v1::LayoutKind::aos, 1);
     require(!fresh_permit.valid_for(changed_physical),
             "permit accepted same-named schema with different non-target field type");
+
+    LinearPlan wider_owner(schema, physical.rows());
+    wider_owner.push(schema.columns());
+    auto wider_permit = InvertedPhysicalAccessPermitV1::issue(
+        wider_owner, "id", 0, InvertedAccessKindV1::Write);
+    const InvertedPhysicalLayoutPlanV1 undersized_physical(
+        schema, oreslang::dop::physical_v1::LayoutKind::aos, 1);
+    require(!wider_permit.valid_for(undersized_physical),
+            "owner permit accepted a physical plan with different capacity");
 }
 }
 
