@@ -116,7 +116,9 @@ inline std::string emit_inverted_typed_source_native_ir_v1(
             case InvertedScalarKind::Bool:
                 ir << "  %check.bool." << row << "." << column << " = load i8, ptr %check.cell."
                    << row << "." << column << ", align 1\n";
-                loaded = "%check.bool." + std::to_string(row) + "." + std::to_string(column);
+                ir << "  %check.bool.ext." << row << "." << column
+                   << " = zext i8 %check.bool." << row << "." << column << " to i64\\n";
+                loaded = "%check.bool.ext." + std::to_string(row) + "." + std::to_string(column);
                 break;
             case InvertedScalarKind::F64:
                 ir << "  %check.f64." << row << "." << column << " = load double, ptr %check.cell."
