@@ -1,4 +1,5 @@
 #include "oreslang/backend/LlvmCodegen.hpp"
+#include "oreslang/backend/LlvmCompat.hpp"
 #include "oreslang/frontend/CallableSelector.hpp"
 #include "oreslang/runtime/TargetAbi.hpp"
 
@@ -696,8 +697,7 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target, boo
                 const auto cls = std::find_if(source.classes.begin(), source.classes.end(),
                     [&](const ClassDecl& item) { return item.name == binding.class_name; });
                 const std::uint64_t bytes = static_cast<std::uint64_t>(cls->fields.size()) * 8;
-                builder.CreateLifetimeStart(slot,
-                    llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(i64), bytes));
+                native_lifetime_start(builder, slot, bytes);
                 // Prepare before publishing class field addresses. On any
                 // failure the checked cleanup reads only initialized shadows,
                 // never uninitialized class field storage.
@@ -762,7 +762,7 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target, boo
                 owned_live_flags.emplace(binding.name, live);
             } else {
                 slot = builder.CreateAlloca(i64, nullptr, binding.name + ".stack.owned");
-                builder.CreateLifetimeStart(slot, llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(i64), 8));
+                native_lifetime_start(builder, slot, 8);
                 builder.CreateStore(initial, slot);
             }
             storage.emplace(binding.name, slot);
@@ -906,16 +906,14 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target, boo
                     storage, field_storage, declarations, &region_moves);
                 llvm::Value* slot = builder.CreateAlloca(i64, nullptr,
                     local.name + ".arm.stack");
-                builder.CreateLifetimeStart(slot,
-                    llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(i64), 8));
+                native_lifetime_start(builder, slot, 8);
                 builder.CreateStore(init, slot);
                 if (!storage.emplace(local.name, slot).second)
                     throw std::runtime_error("branch-local shadows existing LLVM storage");
                 scoped_names.push_back(local.name);
             }
             for (auto it = scoped_names.rbegin(); it != scoped_names.rend(); ++it) {
-                builder.CreateLifetimeEnd(storage.at(*it),
-                    llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(i64), 8));
+                native_lifetime_end(builder, storage.at(*it), 8);
                 storage.erase(*it);
             }
         };
@@ -1049,8 +1047,7 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target, boo
                         builder.SetInsertPoint(after_drop);
                     }
                     // llvm.lifetime.end is not a source-level destructor.
-                    builder.CreateLifetimeEnd(it->address,
-                        llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(i64), it->bytes));
+                    native_lifetime_end(builder, it->address, it->bytes);
                 }
             }
             if (array_region != nullptr) builder.CreateCall(arrayClose, {array_region});
@@ -1373,7 +1370,7 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target, boo
             // 'unreachable' alone is optimizer UB, not a reliable runtime
             // guard. Emit a real llvm.trap, which lowers to Wasm's trap
             // instruction even at -Oz; never permit duplicate INIT/TEARDOWN.
-            b.CreateCall(llvm::Intrinsic::getDeclaration(&module, llvm::Intrinsic::trap));
+            b.CreateCall(native_trap(module));
             b.CreateUnreachable();
             b.SetInsertPoint(pass);
         };
