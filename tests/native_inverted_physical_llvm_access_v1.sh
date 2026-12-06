@@ -38,7 +38,7 @@ for layout in aos soa aosoa soaos; do
         grep -Fq 'store double 0x4045400000000000, ptr %cell, align 8' "$ir"
         grep -Fq 'load double, ptr %cell, align 8' "$ir" ;;
     esac
-    "$clang_binary" -Werror -x ir "$ir" -o "$binary"
+    "$clang_binary" -Werror -Wno-override-module -x ir "$ir" -o "$binary"
     set +e
     "$binary"
     actual=$?
