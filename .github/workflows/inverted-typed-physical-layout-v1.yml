@@ -1,4 +1,5 @@
 name: Inverted typed layout and LLVM scalar access v1
+# Permit v1 binds full schema, owner operation epoch, initialized length and exact capacity.
 on:
   pull_request:
     paths:
