@@ -34,7 +34,9 @@ inline std::string emit_inverted_typed_source_native_ir_v1(
         const VerifiedInvertedSourceTyped& source,
         physical_v1::LayoutKind layout_kind = physical_v1::LayoutKind::soa,
         std::uint32_t lanes = 4) {
-    const auto& module = source.mir;
+    if (!source.mir)
+        throw std::invalid_argument("typed inverted native emitter requires verified MIR");
+    const auto& module = *source.mir;
     const auto& schema = module.layout();
     const auto rows = module.capacity();
     if (rows == 0 || rows > 256 || schema.columns() == 0 ||
