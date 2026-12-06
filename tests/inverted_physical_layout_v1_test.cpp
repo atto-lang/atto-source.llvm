@@ -136,6 +136,10 @@ int main(){
     reject([&]{(void)make_plan(mixed,3,LayoutKind::aos,2);},"tile width on AoS was admitted");
     reject([&]{(void)make_plan(mixed,17,LayoutKind::aosoa,16,{},128);},
            "partial AoSoA tile exceeded byte quota");
+    reject([&]{(void)make_plan(mixed,3,LayoutKind::soa,1,{},0);},
+           "zero physical byte quota was admitted");
+    reject([&]{(void)make_plan(mixed,3,LayoutKind::soa,1,{},16u*1024u*1024u+1u);},
+           "caller expanded fixed ABI v1 quota");
     std::cout<<"INVERTED_TYPED_PHYSICAL_LAYOUT_V1_PASS configurations="<<configurations
              <<" live_cells="<<cells<<" lane_widths=1026 guest_execution=NOT_CLAIMED\n";
     return 0;
