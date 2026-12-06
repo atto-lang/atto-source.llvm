@@ -11,6 +11,7 @@ on:
       - 'tests/inverted_physical_production_ast_emit.cpp'
       - 'tests/native_inverted_production_source_mir.sh'
       - 'src/main/cpp/oreslang/types/InvertedProductionSourceMir.hpp'
+      - 'src/main/cpp/oreslang/types/InvertedTypedSourceLlvmV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedSchemaMirAdmission.hpp'
       - 'src/main/cpp/oreslang/types/InvertedMirLlvmI64.hpp'
       - 'src/main/cpp/oreslang/frontend/Parser.cpp'
@@ -127,6 +128,7 @@ jobs:
             tests/native_inverted_physical_llvm_access_v1.sh \
             tests/native_inverted_production_source_mir.sh \
             src/main/cpp/oreslang/types/InvertedProductionSourceMir.hpp \
+            src/main/cpp/oreslang/types/InvertedTypedSourceLlvmV1.hpp \
             src/main/cpp/oreslang/types/InvertedSchemaMirAdmission.hpp \
             src/main/cpp/oreslang/types/InvertedMirLlvmI64.hpp
           cmake -S . -B "$RUNNER_TEMP/inverted-physical-build" \
