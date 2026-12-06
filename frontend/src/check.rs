@@ -345,6 +345,7 @@ struct Globals<'a> {
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
     native_readonly_candidate: bool,
+    native_portable_provider_candidate: bool,
 }
 
 /// Where the code being checked lives.
@@ -655,17 +656,45 @@ fn generator_arg(f: &Func, target: &Func, args: &[Expr]) -> Option<TGenArg> {
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
-    check_impl(p, false)
+    check_impl(p, false, false)
 }
 
 /// Candidate typed tree only. The native backend must subsequently prove
 /// the closed readonly stack-object profile before emitting any artifact.
 /// Never select this candidate checker for ordinary browser or native code.
 pub fn check_native_readonly_candidate(p: &Program) -> R<TProgram> {
-    check_impl(p, true)
+    check_impl(p, true, false)
 }
 
-fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
+/// Candidate typed tree for the closed native scalar status/out provider only.
+/// The native emitter must check the typed tree and lower arithmetic failures
+/// to ordinary status returns. Never use for ordinary browser/native targets.
+pub fn check_native_portable_provider_candidate(p: &Program) -> R<TProgram> {
+    let deny = || Diagnostic::new(Pos::default(), "E_PORTABLE_PROVIDER", "closed scalar provider required");
+    if !p.classes.is_empty() || !p.enums.is_empty() || !p.actors.is_empty()
+        || p.actor_interface.is_some() || !p.type_names.is_empty() {
+        return Err(deny());
+    }
+    let [f] = p.funcs.as_slice() else { return Err(deny()); };
+    if f.name != "main" || f.is_generator || !f.params.is_empty() || f.ret != Type::Int {
+        return Err(deny());
+    }
+    let [Stmt::Return(Some(e), _)] = f.body.as_slice() else { return Err(deny()); };
+    fn closed(e: &Expr, depth: usize, budget: &mut usize) -> bool {
+        *budget += 1;
+        if depth > 32 || *budget > 256 { return false; }
+        match &e.kind {
+            ExprKind::Int(_) => true,
+            ExprKind::Unary(UnOp::Neg | UnOp::Plus, inner) => closed(inner, depth + 1, budget),
+            ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, a, b) =>
+                closed(a, depth + 1, budget) && closed(b, depth + 1, budget),
+            _ => false,
+        }
+    }
+    if !closed(e, 0, &mut 0) { return Err(deny()); }
+    check_impl(p, false, true)
+}
+fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_provider_candidate: bool) -> R<TProgram> {
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -995,6 +1024,7 @@ fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
         actors,
         type_names: tn,
         native_readonly_candidate,
+        native_portable_provider_candidate,
     };
 
     let main = match g.sigs.get(&("main".to_string(), 0)) {
@@ -2781,7 +2811,7 @@ impl<'a> FnCx<'a> {
                             Some(-1) => literal(&a).is_some_and(|n| n != i64::MIN),
                             Some(_) => true,
                         };
-                        if !safe {
+                        if !safe && !self.g.native_portable_provider_candidate {
                             if !self.dead_division_arm {
                                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                                     "checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering"));
