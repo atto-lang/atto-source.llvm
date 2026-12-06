@@ -59,6 +59,13 @@ private:
     };
     std::map<LeaseToken, ActiveLease> leases_;
     LeaseToken next_lease_{1};
+    enum class DomainState { Active, Retiring, Retired };
+    std::map<std::uint64_t, DomainState> domains_;
+    bool domain_active_locked() const {
+        if (current_domain_ == 0) return true;
+        const auto it = domains_.find(current_domain_);
+        return it != domains_.end() && it->second == DomainState::Active;
+    }
 
     static bool valid_field_name(const char* name, std::string_view& out) noexcept {
         if (!name) return false;
@@ -92,6 +99,32 @@ public:
                     std::memory_order_relaxed)) return candidate;
         }
     }
+    // Trusted scheduler only. Registry-local lifecycle; identities are never recycled.
+    std::uint64_t activate_new_domain() {
+        const auto id = allocate_execution_domain();
+        std::lock_guard<std::mutex> lock(mutex_);
+        domains_.emplace(id, DomainState::Active);
+        return id;
+    }
+    bool begin_domain_retirement(std::uint64_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = domains_.find(id);
+        if (it == domains_.end() || it->second != DomainState::Active) return false;
+        it->second = DomainState::Retiring;
+        return true;
+    }
+    bool finish_domain_retirement(std::uint64_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = domains_.find(id);
+        if (it == domains_.end() || it->second != DomainState::Retiring) return false;
+        for (const auto& entry : leases_) if (entry.second.domain == id) return false;
+        for (auto owner = owners_.begin(); owner != owners_.end();) {
+            if (owner->second.domain == id) owner = owners_.erase(owner);
+            else ++owner;
+        }
+        it->second = DomainState::Retired;
+        return true;
+    }
     static bool has_bound_domain() noexcept { return current_domain_ != 0; }
     InvertedPhysicalOwnerRuntimeV1() = default;
     InvertedPhysicalOwnerRuntimeV1(const InvertedPhysicalOwnerRuntimeV1&) = delete;
@@ -106,6 +139,7 @@ public:
         const auto handle = owner->owner_id();
         if (handle == 0) throw std::invalid_argument("inverted owner has no identity");
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!domain_active_locked()) throw std::logic_error("inactive execution domain");
         const auto inserted = owners_.emplace(handle, RegisteredOwner{std::move(owner), current_domain_}).second;
         if (!inserted) throw std::logic_error("inverted owner handle already registered");
         return handle;
@@ -165,6 +199,7 @@ public:
             // unregister_owner. The owner itself separately serializes its
             // generation, bounds and reader/writer state.
             std::lock_guard<std::mutex> lock(mutex_);
+            if (!domain_active_locked()) return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
             const auto found = owners_.find(owner_handle);
             if (found == owners_.end())
                 return InvertedOwnerLeaseAbiStatusV1::UnknownOwner;
