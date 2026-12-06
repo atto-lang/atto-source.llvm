@@ -92,18 +92,20 @@ inline std::string emit_inverted_typed_source_native_ir_v1(
         const auto cell = physical.cell(row, static_cast<std::uint32_t>(column));
         return cell.absolute_offset;
     };
+    std::size_t store_sequence = 0;
     auto store_literal = [&](std::size_t row, std::size_t column,
                              const InvertedScalarLiteral& value) {
         const auto& field = schema.column(column);
         if (value.type != field.type)
             throw std::logic_error("typed MIR payload/schema mismatch at LLVM store");
         const auto offset = cell_address(row, column);
-        ir << "  %cell." << row << "." << column
+        const auto pointer = "%store.cell." + std::to_string(store_sequence++);
+        ir << "  " << pointer
            << " = getelementptr inbounds i8, ptr %base, i64 " << offset << "\n";
         switch (field.type) {
             case InvertedScalarKind::I64:
                 ir << "  store i64 " << inverted_llvm_i64_constant_v1(value.bits)
-                   << ", ptr %cell." << row << "." << column
+                   << ", ptr " << pointer
                    << ", align 8\n";
                 break;
             case InvertedScalarKind::Bool:
