@@ -1,7 +1,6 @@
 #pragma once
 
-// Atomic-only forward port from NativeAtomicBoxV1.hpp in PR #801.
-// Trusted host building block, NOT guest-language instruction lowering.
+// Native Atto atomic scalar slice from #801, NOT guest-language instruction lowering.
 // No allocation, GC, worker threads or OS synchronization are created here.
 // Callers must provide compiler-verified Send/Sync and allocator provenance.
 
@@ -58,6 +57,18 @@ inline constexpr std::memory_order native_order(Ordering order) noexcept {
     }
     // This fallback is never executed by a valid public operation.
     return std::memory_order_seq_cst;
+}
+
+// A rejected arithmetic operation observes a value but does not publish a
+// write. Preserve the load component of the requested RMW order, including
+// SC observation and acquire on acq_rel. Release alone has no load component.
+inline constexpr std::memory_order arithmetic_observation_order(Ordering order) noexcept {
+    switch (order) {
+    case Ordering::Acquire:
+    case Ordering::AcqRel: return std::memory_order_acquire;
+    case Ordering::SeqCst: return std::memory_order_seq_cst;
+    default: return std::memory_order_relaxed;
+    }
 }
 
 template <typename T>
@@ -117,14 +128,14 @@ public:
         requires (!std::is_same_v<T, bool>) {
         if (!previous) return AtomicStatus::InvalidOutput;
         if (!is_rmw_order(order)) return AtomicStatus::InvalidOrder;
-        T observed = value_.load(std::memory_order_relaxed);
+        const auto observation = arithmetic_observation_order(order);
+        T observed = value_.load(observation);
         for (;;) {
             T next = 0;
             if (__builtin_add_overflow(observed, delta, &next))
                 return AtomicStatus::Overflow;
-            if (value_.compare_exchange_weak(
-                    observed, next, native_order(order),
-                    std::memory_order_relaxed)) {
+            if (value_.compare_exchange_strong(
+                    observed, next, native_order(order), observation)) {
                 *previous = observed;
                 return AtomicStatus::Ok;
             }
@@ -135,14 +146,14 @@ public:
         requires (!std::is_same_v<T, bool>) {
         if (!previous) return AtomicStatus::InvalidOutput;
         if (!is_rmw_order(order)) return AtomicStatus::InvalidOrder;
-        T observed = value_.load(std::memory_order_relaxed);
+        const auto observation = arithmetic_observation_order(order);
+        T observed = value_.load(observation);
         for (;;) {
             T next = 0;
             if (__builtin_sub_overflow(observed, delta, &next))
                 return AtomicStatus::Overflow;
-            if (value_.compare_exchange_weak(
-                    observed, next, native_order(order),
-                    std::memory_order_relaxed)) {
+            if (value_.compare_exchange_strong(
+                    observed, next, native_order(order), observation)) {
                 *previous = observed;
                 return AtomicStatus::Ok;
             }
