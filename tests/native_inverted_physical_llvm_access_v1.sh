@@ -26,6 +26,15 @@ for layout in aos soa aosoa soaos; do
     binary="$tmp/$layout-$field"
     "$emitter" "$layout" "$field" > "$ir"
     [[ -s "$ir" ]] || { echo "FAIL: empty LLVM IR $layout/$field" >&2; exit 1; }
+    grep -Fq 'icmp ult i64 %row, 5' "$ir"
+    grep -Fq 'call i64 @atto_layout_roundtrip(i64 4)' "$ir"
+    if [[ "$layout" == "aosoa" ]]; then
+      grep -Fq 'udiv i64 %row, 4' "$ir"
+      grep -Fq 'urem i64 %row, 4' "$ir"
+      grep -Fq 'mul i64 %tile.index' "$ir"
+    else
+      grep -Fq 'mul i64 %row' "$ir"
+    fi
     case "$field" in
       id)
         grep -Fq 'store i64 42, ptr %cell, align 8' "$ir"
