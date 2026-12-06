@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <utility>
+#include <thread>
 
 namespace oreslang::dop::mir {
 
@@ -30,6 +31,8 @@ enum class InvertedOwnerLeaseAbiStatusV1 : std::int32_t {
     InternalError = 7
 };
 
+// Synchronous host ABI only: release is restricted to the acquiring thread.
+// Thread identity is not actor identity; suspension/migration is not supported.
 // The registry owns registered owners and active leases. Unregistering an
 // owner prevents new acquisitions. Existing AccessLease values remain in the
 // lease table and pin the backing State until their individual release.
@@ -42,7 +45,11 @@ public:
 private:
     mutable std::mutex mutex_;
     std::map<OwnerHandle, std::shared_ptr<Owner>> owners_;
-    std::map<LeaseToken, Owner::AccessLease> leases_;
+    struct ActiveLease {
+        Owner::AccessLease lease;
+        std::thread::id execution_thread;
+    };
+    std::map<LeaseToken, ActiveLease> leases_;
     LeaseToken next_lease_{1};
 
     static bool valid_field_name(const char* name, std::string_view& out) noexcept {
@@ -152,7 +159,7 @@ public:
                 next_lease_ == std::numeric_limits<LeaseToken>::max())
                 return InvertedOwnerLeaseAbiStatusV1::Exhausted;
             const auto token = next_lease_++;
-            const auto inserted = leases_.emplace(token, std::move(lease)).second;
+            const auto inserted = leases_.emplace(token, ActiveLease{std::move(lease), std::this_thread::get_id()}).second;
             if (!inserted) return InvertedOwnerLeaseAbiStatusV1::InternalError;
 
             *lease_out = token;
@@ -177,6 +184,8 @@ public:
         const auto found = leases_.find(token);
         if (found == leases_.end())
             return InvertedOwnerLeaseAbiStatusV1::UnknownLease;
+        if (found->second.execution_thread != std::this_thread::get_id())
+            return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
         leases_.erase(found);
         return InvertedOwnerLeaseAbiStatusV1::Ok;
     }
