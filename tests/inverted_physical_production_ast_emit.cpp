@@ -199,6 +199,7 @@ end
         verify_owner_permit_gates(schema, plan);
 
         std::uint64_t bits;
+        std::size_t consumed = 0;
         const std::string field = argv[2];
         if (field == "id") {
             bits = 42;
@@ -220,7 +221,7 @@ end
 
         if (argv[3][0] == '-')
             throw std::invalid_argument("row must be an unsigned decimal integer");
-        std::size_t consumed = 0;
+        consumed = 0;
         const auto row = std::stoull(argv[3], &consumed, 10);
         if (consumed != std::string(argv[3]).size())
             throw std::invalid_argument("row must be an unsigned decimal integer");
