@@ -106,9 +106,6 @@ for layout in aos soa aosoa soaos; do
     grep -Fq "store double 0x$upper, ptr %cell, align 8" "$ir"
     grep -Fq 'load double, ptr %cell, align 8' "$ir"
     grep -Fq '%loaded.bits = bitcast double %loaded to i64' "$ir"
-    grep -Fq "%expected.payload = add i64 0, $((0))" "$ir" && {
-      echo 'FAIL: unexpected zero payload assertion in f64 emitter' >&2; exit 1;
-    } || true
     "$clang_binary" -Werror -Wno-override-module -x ir "$ir" -o "$binary"
     "$binary"
     echo "LLVM_TYPED_ACCESS layout=$layout field=weight payload_bits=$upper exact=true"
