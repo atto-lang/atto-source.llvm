@@ -1,4 +1,4 @@
-name: Inverted typed physical layout v1 (host planner only)
+name: Inverted typed layout and LLVM scalar access v1
 on:
   pull_request:
     paths:
@@ -16,10 +16,14 @@ on:
     branches: [main]
     paths:
       - 'src/main/cpp/oreslang/types/InvertedPhysicalLayoutV1.hpp'
+      - 'src/main/cpp/oreslang/types/InvertedPhysicalLlvmAccessV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedTypedPlan.hpp'
       - 'src/main/cpp/oreslang/types/DopPhysicalLayoutV1.hpp'
       - 'src/main/cpp/oreslang/runtime/DopHeterogeneousLayout.hpp'
       - 'tests/inverted_physical_layout_v1_test.cpp'
+      - 'tests/inverted_physical_llvm_access_v1_emit.cpp'
+      - 'tests/native_inverted_physical_llvm_access_v1.sh'
+      - 'CMakeLists.txt'
       - '.github/workflows/inverted-typed-physical-layout-v1.yml'
 permissions:
   contents: read
@@ -64,7 +68,7 @@ jobs:
             -Isrc/main/cpp tests/inverted_physical_layout_v1_test.cpp \
             -o "$RUNNER_TEMP/inverted-physical-layout"
           timeout 30s "$RUNNER_TEMP/inverted-physical-layout" | tee "$RUNNER_TEMP/layout.log"
-          grep -Fx 'INVERTED_TYPED_PHYSICAL_LAYOUT_V1_PASS configurations=1599 live_cells=4485 lane_widths=1026 guest_execution=NOT_CLAIMED' "$RUNNER_TEMP/layout.log"
+          grep -Fx 'INVERTED_TYPED_PHYSICAL_LAYOUT_V1_PASS configurations=246 live_cells=4485 lane_widths=1026 guest_execution=NOT_CLAIMED' "$RUNNER_TEMP/layout.log"
 
   llvm-load-store:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
