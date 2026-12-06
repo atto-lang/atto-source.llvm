@@ -133,7 +133,7 @@ fnc main(): int {
             (void)oreslang::dop::mir::verify_production_inverted_typed(program);
             throw std::logic_error("typed MIR admitted an i64 payload for a bool field");
         }
-        if (argc == 2 && std::string_view(argv[1]) == "source-typed-native") {
+        if ((argc == 2 || argc == 3) && std::string_view(argv[1]) == "source-typed-native") {
             constexpr std::string_view mixed_source = R"atto(
 define inverted struct Particle as
     let id: i64;
@@ -171,8 +171,20 @@ fnc main(): int {
                     f64_write.typed_value->bits == UINT64_C(9223372036854775808),
                     "typed scalar write payload was coerced or corrupted");
             const auto verified = oreslang::dop::mir::verify_production_inverted_typed(program);
+            using oreslang::dop::physical_v1::LayoutKind;
+            const std::string layout = argc == 3 ? argv[2] : "soa";
+            LayoutKind kind;
+            if (layout == "aos") kind = LayoutKind::aos;
+            else if (layout == "soa") kind = LayoutKind::soa;
+            else if (layout == "aosoa") kind = LayoutKind::aosoa;
+            else if (layout == "soaos") kind = LayoutKind::soaos;
+            else throw std::invalid_argument("unknown typed source physical layout");
+            const std::vector<std::vector<std::uint32_t>> groups =
+                layout == "soaos"
+                    ? std::vector<std::vector<std::uint32_t>>{{0, 2}, {1}}
+                    : std::vector<std::vector<std::uint32_t>>{};
             const auto ir = oreslang::dop::mir::emit_inverted_typed_source_native_ir_v1(
-                verified, oreslang::dop::physical_v1::LayoutKind::soa);
+                verified, kind, layout == "aosoa" ? 4u : 1u, groups);
             if (ir.find("store i64 7") == std::string::npos ||
                 ir.find("store i8 0") == std::string::npos ||
                 ir.find("store double 0x7FF8000000000042") == std::string::npos ||
