@@ -64,6 +64,11 @@ int main() {
     try { (void)owner->append_zeroed_row(); }
     catch (const std::logic_error&) { /* expected */ }
     require(owner->length() == 1, "append changed length during active lease");
+    Status foreign_release = Status::InternalError;
+    std::thread foreign([&] { foreign_release = runtime.release(write_token); });
+    foreign.join();
+    require(foreign_release == Status::AccessDenied, "foreign thread released active lease");
+    require(runtime.active_lease_count() == 1, "foreign release changed lease registry");
     require(runtime.release(write_token) == Status::Ok, "write lease release failed");
     require(runtime.release(write_token) == Status::UnknownLease,
             "double release did not fail closed");
