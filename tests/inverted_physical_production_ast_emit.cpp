@@ -4,7 +4,7 @@
 // it is still a restricted schema/physical-access probe, not general guest
 // lowering or ownership/allocator certification.
 #include "oreslang/frontend/Parser.hpp"
-#include "oreslang/types/InvertedPhysicalAccessPermitV1.hpp"
+#include "oreslang/types/InvertedPhysicalLlvmAccessV1.hpp"
 #include "oreslang/types/InvertedTypedPlan.hpp"
 
 #include <cstdint>
@@ -15,6 +15,8 @@
 
 namespace {
 using oreslang::dop::mir::InvertedPhysicalLayoutPlanV1;
+using oreslang::dop::mir::InvertedPhysicalAccessPermitV1;
+using oreslang::dop::mir::InvertedAccessKindV1;
 using oreslang::dop::physical_v1::LayoutKind;
 
 void require(bool condition, const char* message) {
