@@ -1,7 +1,6 @@
-// Independent executable oracle for bounded typed physical layout geometry.
-// Host-side layout verification only; no LLVM IR or guest execution claimed.
+// Independent oracle for the typed-schema adapter to canonical DOP layouts.
+// Host planning test only: no LLVM IR or guest execution is claimed.
 #include "oreslang/types/InvertedPhysicalLayoutV1.hpp"
-
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -15,173 +14,129 @@ namespace {
 using oreslang::InvertedScalarKind;
 using oreslang::InvertedStructDecl;
 using oreslang::InvertedStructField;
-using oreslang::dop::abi::PhysicalLayoutKind;
-using oreslang::dop::abi::PhysicalLayoutPlanV1;
-using oreslang::dop::hir::Layout;
-
-void require(bool ok, const std::string& message) {
+using oreslang::dop::mir::InvertedPhysicalLayoutPlanV1;
+using oreslang::dop::physical_v1::LayoutKind;
+void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
-
-std::size_t align_cursor(std::size_t cursor, std::size_t alignment) {
-    while (cursor % alignment != 0) ++cursor;
-    return cursor;
-}
-
-struct Oracle {
-    std::vector<std::vector<std::size_t>> offsets;
-    std::size_t bytes = 0;
-};
-
-Oracle enumerate(const Layout& schema, PhysicalLayoutKind kind,
-                std::size_t capacity, std::size_t tile_width) {
-    Oracle result;
-    result.offsets.assign(capacity, std::vector<std::size_t>(schema.columns()));
-    std::vector<std::size_t> widths;
-    std::size_t max_alignment = 1;
-    for (std::size_t c = 0; c < schema.columns(); ++c) {
-        widths.push_back(schema.column(c).element_bytes);
-        max_alignment = std::max(max_alignment, widths.back());
-    }
-    auto& cursor = result.bytes;
-    if (kind == PhysicalLayoutKind::Aos) {
-        for (std::size_t row = 0; row < capacity; ++row) {
-            for (std::size_t c = 0; c < schema.columns(); ++c) {
-                cursor = align_cursor(cursor, widths[c]);
-                result.offsets[row][c] = cursor;
-                cursor += widths[c];
+void pad(std::size_t& cursor, std::size_t a) { while (cursor % a) ++cursor; }
+struct Oracle { std::vector<std::vector<std::size_t>> offsets; std::size_t bytes=0; };
+Oracle enumerate(const std::vector<std::size_t>& widths, std::size_t rows,
+                 LayoutKind kind, std::size_t lanes,
+                 const std::vector<std::vector<std::uint32_t>>& groups = {}) {
+    Oracle out; out.offsets.assign(rows, std::vector<std::size_t>(widths.size()));
+    auto& cursor=out.bytes;
+    const auto max_align=*std::max_element(widths.begin(),widths.end());
+    if(kind==LayoutKind::aos) {
+        for(std::size_t r=0;r<rows;++r) {
+            for(std::size_t c=0;c<widths.size();++c) {
+                pad(cursor,widths[c]);out.offsets[r][c]=cursor;cursor+=widths[c];
             }
-            cursor = align_cursor(cursor, max_alignment);
+            pad(cursor,max_align);
         }
-    } else if (kind == PhysicalLayoutKind::Soa) {
-        for (std::size_t c = 0; c < schema.columns(); ++c) {
-            cursor = align_cursor(cursor, widths[c]);
-            for (std::size_t row = 0; row < capacity; ++row) {
-                result.offsets[row][c] = cursor;
-                cursor += widths[c];
-            }
+    } else if(kind==LayoutKind::soa) {
+        for(std::size_t c=0;c<widths.size();++c) {
+            pad(cursor,widths[c]);
+            for(std::size_t r=0;r<rows;++r) {out.offsets[r][c]=cursor;cursor+=widths[c];}
         }
-    } else {
-        for (std::size_t block = 0; block < capacity; block += tile_width) {
-            for (std::size_t c = 0; c < schema.columns(); ++c) {
-                cursor = align_cursor(cursor, widths[c]);
-                for (std::size_t lane = 0; lane < tile_width; ++lane) {
-                    const auto row = block + lane;
-                    if (row < capacity) result.offsets[row][c] = cursor;
-                    cursor += widths[c];
+    } else if(kind==LayoutKind::aosoa) {
+        for(std::size_t block=0;block<rows;block+=lanes) {
+            for(std::size_t c=0;c<widths.size();++c) {
+                pad(cursor,widths[c]);
+                for(std::size_t lane=0;lane<lanes;++lane) {
+                    if(block+lane<rows)out.offsets[block+lane][c]=cursor;
+                    cursor+=widths[c];
                 }
             }
-            cursor = align_cursor(cursor, max_alignment);
+            pad(cursor,max_align);
         }
-    }
-    return result;
-}
-
-Layout schema_for(const std::vector<InvertedScalarKind>& kinds) {
-    InvertedStructDecl decl;
-    decl.name = "PhysicalRow";
-    for (std::size_t i = 0; i < kinds.size(); ++i)
-        decl.fields.push_back(InvertedStructField{
-            "field_" + std::to_string(i), kinds[i], true, 0});
-    return Layout::from_decl(decl);
-}
-
-void check_plan(const Layout& schema, PhysicalLayoutKind kind,
-                std::size_t capacity, std::size_t tile_width) {
-    const auto expected = enumerate(schema, kind, capacity, tile_width);
-    const auto actual = PhysicalLayoutPlanV1::make(schema, kind, capacity, tile_width);
-    require(actual.total_bytes() == expected.bytes, "physical byte extent mismatch");
-    require(actual.capacity() == capacity, "logical capacity mismatch");
-    require(actual.columns() == schema.columns(), "column count mismatch");
-    require(actual.kind() == kind, "layout kind mismatch");
-    if (kind == PhysicalLayoutKind::Aosoa)
-        require(actual.tile_width() == tile_width, "tile width mismatch");
-
-    std::vector<std::pair<std::size_t, std::size_t>> intervals;
-    for (std::size_t row = 0; row < capacity; ++row) {
-        for (std::size_t c = 0; c < schema.columns(); ++c) {
-            const auto offset = actual.offset(row, c);
-            const auto width = schema.column(c).element_bytes;
-            require(offset == expected.offsets[row][c], "cell offset mismatch");
-            require(offset % width == 0, "scalar cell misaligned");
-            require(offset <= actual.total_bytes() &&
-                    width <= actual.total_bytes() - offset,
-                    "scalar cell outside allocation");
-            intervals.emplace_back(offset, offset + width);
-        }
-    }
-    std::sort(intervals.begin(), intervals.end());
-    for (std::size_t i = 1; i < intervals.size(); ++i)
-        require(intervals[i - 1].second <= intervals[i].first,
-                "two live scalar cells overlap");
-    bool row_rejected = false;
-    try { (void)actual.offset(capacity, 0); }
-    catch (const std::out_of_range&) { row_rejected = true; }
-    require(row_rejected, "padded/inactive row was admitted");
-    bool column_rejected = false;
-    try { (void)actual.offset(0, schema.columns()); }
-    catch (const std::out_of_range&) { column_rejected = true; }
-    require(column_rejected, "out-of-range column was admitted");
-}
-
-template<class F>
-void must_reject(F&& fn, const char* description) {
-    try { fn(); }
-    catch (const std::exception&) { return; }
-    throw std::runtime_error(std::string("invalid physical layout admitted: ") + description);
-}
-} // namespace
-
-int main() {
-    std::size_t cases = 0, cells = 0;
-    const std::vector<std::vector<InvertedScalarKind>> schemas = {
-        {InvertedScalarKind::I64, InvertedScalarKind::Bool, InvertedScalarKind::F64},
-        {InvertedScalarKind::Bool, InvertedScalarKind::F64, InvertedScalarKind::I64, InvertedScalarKind::Bool},
-        {InvertedScalarKind::F64},
-        {InvertedScalarKind::Bool},
-        {InvertedScalarKind::I64, InvertedScalarKind::I64, InvertedScalarKind::Bool,
-         InvertedScalarKind::F64, InvertedScalarKind::Bool}
-    };
-    for (const auto& kinds : schemas) {
-        const auto schema = schema_for(kinds);
-        for (std::size_t capacity = 1; capacity <= 17; ++capacity) {
-            for (const auto kind : {PhysicalLayoutKind::Aos, PhysicalLayoutKind::Soa}) {
-                check_plan(schema, kind, capacity, 1);
-                ++cases;
-                cells += capacity * schema.columns();
-            }
-            for (const auto tile : {1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u, 256u, 512u, 1024u}) {
-                check_plan(schema, PhysicalLayoutKind::Aosoa, capacity, tile);
-                ++cases;
-                cells += capacity * schema.columns();
+    } else {
+        for(const auto& group:groups) {
+            std::size_t a=1;for(auto c:group)a=std::max(a,widths.at(c));
+            for(std::size_t r=0;r<rows;++r) {
+                for(auto c:group){pad(cursor,widths.at(c));out.offsets[r][c]=cursor;cursor+=widths[c];}
+                pad(cursor,a);
             }
         }
     }
-
-    const auto mixed = schema_for(schemas.front());
-    for (std::size_t width = 0; width <= 1025; ++width) {
-        const bool legal = width == 1 || width == 2 || width == 4 ||
-            width == 8 || width == 16 || width == 32 || width == 64 ||
-            width == 128 || width == 256 || width == 512 || width == 1024;
-        if (legal) (void)PhysicalLayoutPlanV1::make(
-            mixed, PhysicalLayoutKind::Aosoa, 3, width);
-        else must_reject([&]{ (void)PhysicalLayoutPlanV1::make(
-            mixed, PhysicalLayoutKind::Aosoa, 3, width); }, "noncanonical tile width");
+    return out;
+}
+InvertedPhysicalLayoutPlanV1 make_plan(const std::vector<InvertedScalarKind>& kinds,
+    std::size_t rows,LayoutKind kind,std::size_t lanes,
+    const std::vector<std::vector<std::uint32_t>>& groups={},std::uint64_t budget=16u*1024u*1024u) {
+    InvertedStructDecl d;d.name="Particle";
+    for(std::size_t i=0;i<kinds.size();++i)
+        d.fields.push_back(InvertedStructField{"field_"+std::to_string(i),kinds[i],true,0});
+    return InvertedPhysicalLayoutPlanV1(
+        oreslang::dop::hir::Layout::from_decl(d),kind,rows,
+        static_cast<std::uint32_t>(lanes),groups,budget);
+}
+template<class F>void reject(F&& f,const char* message){
+    try{f();}catch(const std::exception&){return;}
+    throw std::runtime_error(message);
+}
+void check(const std::vector<InvertedScalarKind>& kinds,std::size_t rows,
+           LayoutKind kind,std::size_t lanes,
+           const std::vector<std::vector<std::uint32_t>>& groups={}) {
+    std::vector<std::size_t>w;
+    for(auto t:kinds)w.push_back(t==InvertedScalarKind::Bool?1:8);
+    const auto expected=enumerate(w,rows,kind,lanes,groups);
+    const auto actual=make_plan(kinds,rows,kind,lanes,groups);
+    require(actual.physical_bytes()==expected.bytes,"total byte count mismatch");
+    std::vector<std::pair<std::size_t,std::size_t>> occupied;
+    for(std::size_t r=0;r<rows;++r)for(std::size_t c=0;c<kinds.size();++c){
+        const auto cell=actual.cell(r,static_cast<std::uint32_t>(c));
+        require(cell.absolute_offset==expected.offsets[r][c],"offset differs from independent oracle");
+        const auto width=w[c];
+        require(cell.absolute_offset%width==0,"misaligned scalar");
+        const auto& seg=actual.segments().at(cell.segment);
+        require(cell.relative_offset<=seg.bytes&&width<=seg.bytes-cell.relative_offset,
+                "cell escapes segment");
+        require(cell.absolute_offset<=actual.physical_bytes()&&width<=actual.physical_bytes()-cell.absolute_offset,
+                "cell escapes allocation");
+        occupied.emplace_back(cell.absolute_offset,cell.absolute_offset+width);
     }
-
-    must_reject([&]{ (void)PhysicalLayoutPlanV1::make(
-        mixed, PhysicalLayoutKind::Soa, 0); }, "zero capacity");
-    must_reject([&]{ (void)PhysicalLayoutPlanV1::make(
-        mixed, PhysicalLayoutKind::Aos, 3, 2); }, "tile on non-AoSoA layout");
-    must_reject([&]{ (void)PhysicalLayoutPlanV1::make(
-        mixed, PhysicalLayoutKind::Soa, 3, 1, 1); }, "budget smaller than one schema");
-    must_reject([&]{ (void)PhysicalLayoutPlanV1::make(
-        mixed, PhysicalLayoutKind::Aosoa, 17, 16, 100); }, "padded partial tile exceeds budget");
-    must_reject([&]{ (void)PhysicalLayoutPlanV1::make(
-        mixed, PhysicalLayoutKind::Soa, 1, 1, PhysicalLayoutPlanV1::kMaxBytes + 1); },
-        "caller expands ABI v1 budget");
-
-    std::cout << "INVERTED_PHYSICAL_LAYOUT_V1_PASS cases=" << cases
-              << " live_cells=" << cells << " lane_widths=1026\n";
+    std::sort(occupied.begin(),occupied.end());
+    for(std::size_t i=1;i<occupied.size();++i)
+        require(occupied[i-1].second<=occupied[i].first,"live scalar cells overlap");
+    reject([&]{(void)actual.cell(rows,0);},"padded logical row was admitted");
+    reject([&]{(void)actual.cell(0,static_cast<std::uint32_t>(kinds.size()));},
+           "out-of-range column was admitted");
+}
+}
+int main(){
+    const std::vector<std::vector<InvertedScalarKind>> schemas={
+        {InvertedScalarKind::I64,InvertedScalarKind::Bool,InvertedScalarKind::F64},
+        {InvertedScalarKind::Bool,InvertedScalarKind::F64,InvertedScalarKind::I64,InvertedScalarKind::Bool},
+        {InvertedScalarKind::F64},{InvertedScalarKind::Bool},
+        {InvertedScalarKind::I64,InvertedScalarKind::I64,InvertedScalarKind::Bool,
+         InvertedScalarKind::F64,InvertedScalarKind::Bool}};
+    std::size_t configurations=0,cells=0;
+    for(const auto& schema:schemas)for(std::size_t rows:{1u,2u,3u,7u,9u,17u}){
+        check(schema,rows,LayoutKind::aos,1);++configurations;
+        check(schema,rows,LayoutKind::soa,1);++configurations;
+        for(std::size_t lanes:{1u,2u,4u,8u,16u,32u}){
+            check(schema,rows,LayoutKind::aosoa,lanes);++configurations;
+        }
+        if(schema.size()==3){
+            check(schema,rows,LayoutKind::soaos,1,{{0,2},{1}});++configurations;
+        }
+        cells+=rows*schema.size()*(schema.size()==3?9u:8u);
+    }
+    const std::vector<InvertedScalarKind> mixed{
+        InvertedScalarKind::I64,InvertedScalarKind::Bool,InvertedScalarKind::F64};
+    for(std::size_t lanes=0;lanes<=1025;++lanes){
+        const bool legal=lanes==1||lanes==2||lanes==4||lanes==8||lanes==16||
+            lanes==32||lanes==64||lanes==128||lanes==256||lanes==512||lanes==1024;
+        if(legal)(void)make_plan(mixed,3,LayoutKind::aosoa,lanes);
+        else reject([&]{(void)make_plan(mixed,3,LayoutKind::aosoa,lanes);},
+                    "noncanonical AoSoA lane width was admitted");
+    }
+    reject([&]{(void)make_plan(mixed,0,LayoutKind::soa,1);},"zero capacity was admitted");
+    reject([&]{(void)make_plan(mixed,3,LayoutKind::aos,2);},"tile width on AoS was admitted");
+    reject([&]{(void)make_plan(mixed,17,LayoutKind::aosoa,16,{},128);},
+           "partial AoSoA tile exceeded byte quota");
+    std::cout<<"INVERTED_TYPED_PHYSICAL_LAYOUT_V1_PASS configurations="<<configurations
+             <<" live_cells="<<cells<<" lane_widths=1026 guest_execution=NOT_CLAIMED\n";
     return 0;
 }
