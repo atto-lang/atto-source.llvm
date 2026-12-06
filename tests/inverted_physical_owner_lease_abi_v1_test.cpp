@@ -90,6 +90,10 @@ int main() {
             &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
             == Status::AccessDenied && rejected_token == 0 && readonly_cell == nullptr,
             "unknown field did not fail closed");
+    require(runtime.acquire(handle, 1, "id", 0, generation,
+            &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
+            == Status::AccessDenied && rejected_token == 0 && readonly_cell == nullptr,
+            "out-of-bounds row did not fail closed");
     require(runtime.acquire(handle, 0, "id", 0, generation,
             nullptr, &readonly_cell, nullptr, &width, &extent, &actual_generation)
             == Status::InvalidArgument,
@@ -108,7 +112,7 @@ int main() {
     std::int64_t pinned_readback = 0;
     std::memcpy(&pinned_readback, writable_cell, sizeof(pinned_readback));
     require(pinned_readback == pinned_value, "active lease did not pin backing bytes");
-    require(runtime.acquire(handle, 0, "id", generation, 0, &rejected_token,
+    require(runtime.acquire(handle, 0, "id", 0, generation, &rejected_token,
             &readonly_cell, nullptr, &width, &extent, &actual_generation)
             == Status::UnknownOwner,
             "unregistered owner accepted a new lease");
@@ -134,6 +138,17 @@ int main() {
     std::memcpy(c_cell, &c_value, sizeof(c_value));
     require(atto_inverted_owner_release_v1(c_token) == static_cast<std::int32_t>(Status::Ok),
             "C ABI release failed");
+    std::uint64_t c_read_token = 0;
+    const void* c_read_cell = nullptr;
+    require(atto_inverted_owner_acquire_read_v1(
+        c_handle, 0, "id", c_owner->generation(), &c_read_token, &c_read_cell,
+        &c_width, &c_extent, &c_generation) == static_cast<std::int32_t>(Status::Ok),
+        "C ABI read acquire failed");
+    std::int64_t c_readback = 0;
+    std::memcpy(&c_readback, c_read_cell, sizeof(c_readback));
+    require(c_readback == c_value, "C ABI read-back mismatch");
+    require(atto_inverted_owner_release_v1(c_read_token) == static_cast<std::int32_t>(Status::Ok),
+            "C ABI read release failed");
     require(oreslang::dop::mir::inverted_physical_owner_runtime_v1()
         .unregister_owner(c_handle), "C ABI owner cleanup failed");
     return 0;
