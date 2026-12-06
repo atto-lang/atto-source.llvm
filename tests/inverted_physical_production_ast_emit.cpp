@@ -20,6 +20,63 @@ using oreslang::dop::physical_v1::LayoutKind;
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
+template<class F> void must_reject(F&& action, const char* message) {
+    try { action(); }
+    catch (const std::logic_error&) { return; }
+    throw std::runtime_error(message);
+}
+void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
+                               const InvertedPhysicalLayoutPlanV1& physical) {
+    using oreslang::dop::mir::InvertedAccessKindV1;
+    using oreslang::dop::mir::InvertedPhysicalAccessPermitV1;
+    using oreslang::dop::hir::LinearPlan;
+
+    LinearPlan stale(schema, 1);
+    stale.push(schema.columns());
+    auto permit = InvertedPhysicalAccessPermitV1::issue(
+        stale, "id", 0, InvertedAccessKindV1::Write);
+    require(permit.valid_for(physical), "fresh owner permit was not valid");
+    stale.snapshot(0);
+    require(!permit.valid_for(physical),
+            "permit remained valid after owner operation stream advanced");
+
+    LinearPlan mutably_borrowed(schema, 1);
+    mutably_borrowed.push(schema.columns());
+    mutably_borrowed.borrow_write("id");
+    must_reject([&] {
+        (void)InvertedPhysicalAccessPermitV1::issue(
+            mutably_borrowed, "id", 0, InvertedAccessKindV1::Read);
+    }, "read access was admitted while mutable loan was active");
+
+    LinearPlan shared_borrowed(schema, 1);
+    shared_borrowed.push(schema.columns());
+    shared_borrowed.borrow_read("weight");
+    must_reject([&] {
+        (void)InvertedPhysicalAccessPermitV1::issue(
+            shared_borrowed, "weight", 0, InvertedAccessKindV1::Write);
+    }, "write access was admitted while shared loan was active");
+
+    LinearPlan closed(schema, 1);
+    closed.push(schema.columns());
+    closed.close();
+    must_reject([&] {
+        (void)InvertedPhysicalAccessPermitV1::issue(
+            closed, "id", 0, InvertedAccessKindV1::Read);
+    }, "closed owner minted an access permit");
+
+    oreslang::InvertedStructDecl other_decl;
+    other_decl.name = "OtherParticle";
+    other_decl.fields = {
+        {"id", oreslang::InvertedScalarKind::I64, true, 0},
+        {"enabled", oreslang::InvertedScalarKind::Bool, true, 0},
+        {"weight", oreslang::InvertedScalarKind::F64, true, 0}
+    };
+    const auto other_schema = oreslang::dop::hir::Layout::from_decl(other_decl);
+    const InvertedPhysicalLayoutPlanV1 other_physical(
+        other_schema, oreslang::dop::physical_v1::LayoutKind::aos, 1);
+    require(!permit.valid_for(other_physical),
+            "owner permit was accepted for a different nominal schema");
+}
 }
 
 int main(int argc, char** argv) {
@@ -73,6 +130,7 @@ end
                 : std::vector<std::vector<std::uint32_t>>{};
         InvertedPhysicalLayoutPlanV1 plan(
             schema, kind, 5, layout == "aosoa" ? 4u : 1u, groups);
+        verify_owner_permit_gates(schema, plan);
 
         std::uint32_t column;
         std::uint64_t bits;
