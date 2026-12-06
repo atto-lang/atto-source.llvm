@@ -10949,31 +10949,7 @@ if(BUILD_TESTING)
     target_compile_options(oreslang-inverted-physical-production-ast-emitter PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
 
-    # Actual restricted source -> verified typed MIR -> native LLVM path.
-    # The production parser currently admits only two-i64 inverted mains.
-    add_executable(oreslang-inverted-production-source-mir-emitter
-        tests/inverted_production_source_mir_emit.cpp
-        src/main/cpp/oreslang/frontend/Parser.cpp
-        src/main/cpp/oreslang/frontend/MethodResolver.cpp
-        src/main/cpp/oreslang/types/NativeScalarTypes.cpp
-        src/main/cpp/oreslang/types/OwnershipChecker.cpp)
-    target_include_directories(oreslang-inverted-production-source-mir-emitter PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp"
-        "${LLVM_INCLUDE_DIRS}")
-    target_link_libraries(oreslang-inverted-production-source-mir-emitter PRIVATE
-        ${ORE_LLVM_LIBS})
-    target_compile_features(oreslang-inverted-production-source-mir-emitter PRIVATE
-        cxx_std_17)
-    target_compile_options(oreslang-inverted-production-source-mir-emitter PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
-    if(ORE_INVERTED_PHYSICAL_CLANG)
-        add_test(NAME inverted_production_source_mir_native
-            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_production_source_mir.sh"
-                "$<TARGET_FILE:oreslang-inverted-production-source-mir-emitter>"
-                "${ORE_INVERTED_PHYSICAL_CLANG}")
-        set_tests_properties(inverted_production_source_mir_native PROPERTIES TIMEOUT 60)
-    endif()
-endif()
+
 
 # Specialized real LLVM scalar load/store codegen from checked typed layout.
 # The compiler driver below emits native Clang IR; this does not yet parse .atto.
@@ -10992,6 +10968,11 @@ if(BUILD_TESTING)
                 "$<TARGET_FILE:oreslang-inverted-physical-llvm-access-v1-emitter>"
                 "${ORE_INVERTED_PHYSICAL_CLANG}")
         set_tests_properties(inverted_physical_llvm_load_store_v1_native PROPERTIES TIMEOUT 60)
+        add_test(NAME inverted_production_source_mir_native
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_production_source_mir.sh"
+                "$<TARGET_FILE:oreslang-inverted-physical-production-ast-emitter>"
+                "${ORE_INVERTED_PHYSICAL_CLANG}")
+        set_tests_properties(inverted_production_source_mir_native PROPERTIES TIMEOUT 60)
     endif()
 endif()
 
