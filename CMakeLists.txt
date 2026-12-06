@@ -10929,6 +10929,27 @@ if(BUILD_TESTING)
     set_tests_properties(inverted_physical_layout_v1_differential PROPERTIES TIMEOUT 30)
 endif()
 
+# Production Parser.cpp -> parsed inverted schema -> physical layout -> LLVM
+# scalar access emitter. Schema parsing is real source admission; this remains
+# a focused access probe, not general owner/guest lowering.
+if(BUILD_TESTING)
+    add_executable(oreslang-inverted-physical-production-ast-emitter
+        tests/inverted_physical_production_ast_emit.cpp
+        src/main/cpp/oreslang/frontend/Parser.cpp
+        src/main/cpp/oreslang/frontend/MethodResolver.cpp
+        src/main/cpp/oreslang/types/NativeScalarTypes.cpp
+        src/main/cpp/oreslang/types/OwnershipChecker.cpp)
+    target_include_directories(oreslang-inverted-physical-production-ast-emitter PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp"
+        "${LLVM_INCLUDE_DIRS}")
+    target_link_libraries(oreslang-inverted-physical-production-ast-emitter PRIVATE
+        ${ORE_LLVM_LIBS})
+    target_compile_features(oreslang-inverted-physical-production-ast-emitter PRIVATE
+        cxx_std_17)
+    target_compile_options(oreslang-inverted-physical-production-ast-emitter PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+endif()
+
 # Specialized real LLVM scalar load/store codegen from checked typed layout.
 # The compiler driver below emits native Clang IR; this does not yet parse .atto.
 if(BUILD_TESTING)
