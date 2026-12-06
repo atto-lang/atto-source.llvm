@@ -307,6 +307,17 @@ public:
         return Execution(state_, ticket.generation_);
     }
 
+    // Trusted host: retain before starting physical I/O, not at completion.
+    // The move-only lease must survive observer cancellation until the actual
+    // operation is terminal. Shares capacity and STOP/advance fence with claims.
+    [[nodiscard]] Execution try_retain_external(std::uint64_t expected_generation) {
+        std::lock_guard<std::mutex> guard(state_->mutex);
+        if (state_->closed || state_->generation != expected_generation ||
+            state_->executing >= state_->free_count) return {};
+        ++state_->executing;
+        return Execution(state_, expected_generation);
+    }
+
     enum class AdvanceStatus { advanced, closed, stale_generation, execution_retained, generation_exhausted };
 
     // Routine advancement denials are values; mutex acquisition may still throw.
