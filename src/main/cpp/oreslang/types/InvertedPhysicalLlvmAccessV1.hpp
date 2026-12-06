@@ -17,48 +17,72 @@ namespace oreslang::dop::mir {
 
 inline std::string emit_inverted_scalar_roundtrip_ir_v1(
         const InvertedPhysicalLayoutPlanV1& layout,
-        std::uint64_t row,
+        std::uint64_t invocation_row,
         std::uint32_t column,
         std::uint64_t payload_bits) {
     if (layout.physical_bytes() == 0 ||
         layout.physical_bytes() > physical_v1::PhysicalLayoutPlanV1::kMaxBytes)
         throw std::invalid_argument("LLVM scalar storage extent outside ABI v1 budget");
-    const auto cell = layout.cell(row, column);
+    if (invocation_row >= layout.rows())
+        throw std::out_of_range("LLVM roundtrip invocation row outside logical capacity");
+    const auto first_cell = layout.cell(0, column);
     const auto kind = layout.schema().column(column).type;
     const std::uint64_t width = kind == InvertedScalarKind::Bool ? 1u : 8u;
-    if (cell.absolute_offset > layout.physical_bytes() ||
-        width > layout.physical_bytes() - cell.absolute_offset)
+    if (first_cell.absolute_offset > layout.physical_bytes() ||
+        width > layout.physical_bytes() - first_cell.absolute_offset)
         throw std::out_of_range("LLVM scalar cell escapes physical allocation");
+    const auto& segment = layout.segments().at(first_cell.segment);
+    const auto stride = segment.stride;
+    const auto storage_kind = layout.physical().substrate().layout();
+    const auto lanes = layout.physical().substrate().lanes();
 
     std::ostringstream ir;
-    ir << "; exact typed cell from compiler-owned physical plan v1\n";
-    if (kind == InvertedScalarKind::Bool) ir << "declare void @llvm.trap()\n";
-    ir << "define i64 @atto_layout_roundtrip() {\nentry:\n";
+    ir << "; exact typed cell from compiler-owned physical plan v1\\n";
+    ir << "declare void @llvm.trap()\\n";
+    ir << "define i64 @atto_layout_roundtrip(i64 %row) {\\nentry:\\n";
+    ir << "  %row.in.bounds = icmp ult i64 %row, " << layout.rows() << "\\n";
+    ir << "  br i1 %row.in.bounds, label %row.valid, label %row.invalid\\n";
+    ir << "row.invalid:\\n";
+    ir << "  call void @llvm.trap()\\n";
+    ir << "  unreachable\\n";
+    ir << "row.valid:\\n";
     ir << "  %storage = alloca [" << layout.physical_bytes()
-       << " x i8], align 8\n";
+       << " x i8], align 8\\n";
     ir << "  %base = getelementptr inbounds [" << layout.physical_bytes()
-       << " x i8], ptr %storage, i64 0, i64 0\n";
-    ir << "  %cell = getelementptr inbounds i8, ptr %base, i64 "
-       << cell.absolute_offset << "\n";
+       << " x i8], ptr %storage, i64 0, i64 0\\n";
+    if (storage_kind == physical_v1::LayoutKind::aosoa) {
+        ir << "  %tile.index = udiv i64 %row, " << lanes << "\\n";
+        ir << "  %lane.index = urem i64 %row, " << lanes << "\\n";
+        ir << "  %tile.offset = mul i64 %tile.index, " << stride << "\\n";
+        ir << "  %lane.offset = mul i64 %lane.index, " << width << "\\n";
+        ir << "  %partial.offset = add i64 %tile.offset, %lane.offset\\n";
+        ir << "  %access.offset = add i64 %partial.offset, "
+           << first_cell.absolute_offset << "\\n";
+    } else {
+        ir << "  %row.offset = mul i64 %row, " << stride << "\\n";
+        ir << "  %access.offset = add i64 %row.offset, "
+           << first_cell.absolute_offset << "\\n";
+    }
+    ir << "  %cell = getelementptr inbounds i8, ptr %base, i64 %access.offset\\n";
 
     if (kind == InvertedScalarKind::I64) {
         ir << "  store i64 " << static_cast<std::int64_t>(payload_bits)
-           << ", ptr %cell, align 8\n";
-        ir << "  %loaded = load i64, ptr %cell, align 8\n";
-        ir << "  ret i64 %loaded\n";
+           << ", ptr %cell, align 8\\n";
+        ir << "  %loaded = load i64, ptr %cell, align 8\\n";
+        ir << "  ret i64 %loaded\\n";
     } else if (kind == InvertedScalarKind::Bool) {
         if (payload_bits > 1)
             throw std::invalid_argument("LLVM bool store requires canonical 0 or 1");
-        ir << "  store i8 " << payload_bits << ", ptr %cell, align 1\n";
-        ir << "  %loaded = load i8, ptr %cell, align 1\n";
-        ir << "  %canonical = icmp ule i8 %loaded, 1\n";
-        ir << "  br i1 %canonical, label %bool.valid, label %bool.invalid\n";
-        ir << "bool.invalid:\n";
-        ir << "  call void @llvm.trap()\n";
-        ir << "  unreachable\n";
-        ir << "bool.valid:\n";
-        ir << "  %result = zext i8 %loaded to i64\n";
-        ir << "  ret i64 %result\n";
+        ir << "  store i8 " << payload_bits << ", ptr %cell, align 1\\n";
+        ir << "  %loaded = load i8, ptr %cell, align 1\\n";
+        ir << "  %canonical = icmp ule i8 %loaded, 1\\n";
+        ir << "  br i1 %canonical, label %bool.valid, label %bool.invalid\\n";
+        ir << "bool.invalid:\\n";
+        ir << "  call void @llvm.trap()\\n";
+        ir << "  unreachable\\n";
+        ir << "bool.valid:\\n";
+        ir << "  %result = zext i8 %loaded to i64\\n";
+        ir << "  ret i64 %result\\n";
     } else if (kind == InvertedScalarKind::F64) {
         double value = 0.0;
         static_assert(sizeof(value) == sizeof(payload_bits), "binary64 storage required");
@@ -67,15 +91,19 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
             throw std::invalid_argument("LLVM f64 test store requires finite bounded payload");
         ir << "  store double 0x" << std::hex << std::uppercase
            << std::setw(16) << std::setfill('0') << payload_bits << std::dec
-           << ", ptr %cell, align 8\n";
-        ir << "  %loaded = load double, ptr %cell, align 8\n";
-        ir << "  %result = fptosi double %loaded to i64\n";
-        ir << "  ret i64 %result\n";
+           << ", ptr %cell, align 8\\n";
+        ir << "  %loaded = load double, ptr %cell, align 8\\n";
+        ir << "  %result = fptosi double %loaded to i64\\n";
+        ir << "  ret i64 %result\\n";
     } else {
         throw std::invalid_argument("unsupported scalar kind for LLVM load/store v1");
     }
-    ir << "}\n";
+    ir << "}\\n";
+    ir << "define i32 @main() {\\nentry:\\n";
+    ir << "  %value = call i64 @atto_layout_roundtrip(i64 " << invocation_row << ")\\n";
+    ir << "  %status = trunc i64 %value to i32\\n";
+    ir << "  ret i32 %status\\n";
+    ir << "}\\n";
     return ir.str();
-}
 
 } // namespace oreslang::dop::mir
