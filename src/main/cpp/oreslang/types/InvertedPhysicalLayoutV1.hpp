@@ -37,10 +37,10 @@ public:
             std::uint64_t rows,
             std::uint32_t lanes = 1,
             std::vector<std::vector<std::uint32_t>> groups = {},
-            std::uint64_t max_bytes = PhysicalLayoutPlanV1::kMaxBytes)
+            std::uint64_t max_bytes = 16u * 1024u * 1024u)
         : schema_(std::move(schema)),
           physical_(kind, rows, fields_for(schema_), lanes, std::move(groups),
-                    static_cast<std::uint64_t>(PhysicalLayoutPlanV1::kMaxBytes),
+                    static_cast<std::uint64_t>(16u * 1024u * 1024u),
                     max_bytes) {}
 
     const hir::Layout& schema() const noexcept { return schema_; }
