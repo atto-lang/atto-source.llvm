@@ -80,6 +80,20 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
         fresh_owner, "id", 0, InvertedAccessKindV1::Write);
     require(!fresh_permit.valid_for(other_physical),
             "live owner permit was accepted for a different nominal schema");
+
+    oreslang::InvertedStructDecl same_name_different_shape;
+    same_name_different_shape.name = "Particle";
+    same_name_different_shape.fields = {
+        {"id", oreslang::InvertedScalarKind::I64, true, 0},
+        {"enabled", oreslang::InvertedScalarKind::Bool, true, 0},
+        {"weight", oreslang::InvertedScalarKind::I64, true, 0}
+    };
+    const auto changed_schema =
+        oreslang::dop::hir::Layout::from_decl(same_name_different_shape);
+    const InvertedPhysicalLayoutPlanV1 changed_physical(
+        changed_schema, oreslang::dop::physical_v1::LayoutKind::aos, 1);
+    require(!fresh_permit.valid_for(changed_physical),
+            "permit accepted same-named schema with different non-target field type");
 }
 }
 
