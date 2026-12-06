@@ -17,12 +17,13 @@ clang_binary="$(readlink -f "$clang_path")"
   echo 'FAIL: Clang toolchain executable could not be pinned' >&2; exit 1;
 }
 count=0
+tail_count=0
 for layout in aos soa aosoa soaos; do
   for field in id enabled weight; do
     for row in 0 1 2 3 4; do
       ir="$tmp/$layout-$field-$row.ll"
       binary="$tmp/$layout-$field-$row"
-      "$emitter" "$layout" "$field" "$row" > "$ir"
+      "$emitter" "$layout" "$field" "$row" 5 > "$ir"
       [[ -s "$ir" ]] || { echo "FAIL: empty LLVM IR $layout/$field/$row" >&2; exit 1; }
       grep -Fq 'icmp ult i64 %row, 5' "$ir"
       grep -Fq "call i64 @atto_layout_roundtrip(i64 $row," "$ir"
@@ -59,7 +60,7 @@ for layout in aos soa aosoa soaos; do
     # must trap rather than reaching an inbounds GEP.
     invalid_ir="$tmp/$layout-$field-oob.ll"
     invalid_bin="$tmp/$layout-$field-oob"
-    "$emitter" "$layout" "$field" 5 > "$invalid_ir"
+    "$emitter" "$layout" "$field" 5 5 > "$invalid_ir"
     grep -Fq 'icmp ult i64 %row, 5' "$invalid_ir"
     grep -Fq 'call void @atto_layout_roundtrip(i64 5, i64 0)' "$invalid_ir"
     "$clang_binary" -Werror -Wno-override-module -x ir "$invalid_ir" -o "$invalid_bin"
@@ -72,7 +73,26 @@ for layout in aos soa aosoa soaos; do
       exit 1
     fi
     echo "LLVM_TYPED_ACCESS layout=$layout field=$field out_of_bounds_trap_status=$invalid_status"
+
+    # Capacity remains five, but only two rows are initialized. Row two must
+    # trap even though it falls within the allocated physical address range.
+    tail_ir="$tmp/$layout-$field-uninitialized-tail.ll"
+    tail_bin="$tmp/$layout-$field-uninitialized-tail"
+    "$emitter" "$layout" "$field" 2 2 > "$tail_ir"
+    grep -Fq 'icmp ult i64 %row, 2' "$tail_ir"
+    grep -Fq 'call i64 @atto_layout_roundtrip(i64 2, i64 0)' "$tail_ir"
+    "$clang_binary" -Werror -Wno-override-module -x ir "$tail_ir" -o "$tail_bin"
+    set +e
+    "$tail_bin" >/dev/null 2>&1
+    tail_status=$?
+    set -e
+    if [[ "$tail_status" -eq 0 ]]; then
+      echo "FAIL: uninitialized row admitted for $layout/$field" >&2
+      exit 1
+    fi
+    echo "LLVM_TYPED_ACCESS layout=$layout field=$field uninitialized_tail_trap_status=$tail_status"
+    tail_count=$((tail_count + 1))
   done
 done
-[[ "$count" -eq 60 ]]
-echo 'INVERTED_PHYSICAL_LLVM_ACCESS_V1_PASS valid_invocations=60 invalid_invocations=12 layouts=4 scalar_types=3 runtime_address_oracle=true bounds_trap=true native_execution=true'
+[[ "$count" -eq 60 && "$tail_count" -eq 12 ]]
+echo 'INVERTED_PHYSICAL_LLVM_ACCESS_V1_PASS valid_invocations=60 capacity_oob_traps=12 uninitialized_tail_traps=12 layouts=4 scalar_types=3 runtime_address_oracle=true logical_length_guard=true native_execution=true'
