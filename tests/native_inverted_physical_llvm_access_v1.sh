@@ -69,10 +69,11 @@ for layout in aos soa aosoa soaos; do
       exit 1
     fi
     "$clang_binary" -Werror -Wno-override-module -x ir "$invalid_ir" -o "$invalid_bin"
-    set +e
-    "$invalid_bin" >/dev/null 2>&1
-    invalid_status=$?
-    set -e
+    if "$invalid_bin" >/dev/null 2>&1; then
+      invalid_status=0
+    else
+      invalid_status=$?
+    fi
     if [[ "$invalid_status" -eq 0 ]]; then
       echo "FAIL: out-of-bounds row admitted for $layout/$field" >&2
       exit 1
@@ -91,10 +92,11 @@ for layout in aos soa aosoa soaos; do
       exit 1
     fi
     "$clang_binary" -Werror -Wno-override-module -x ir "$tail_ir" -o "$tail_bin"
-    set +e
-    "$tail_bin" >/dev/null 2>&1
-    tail_status=$?
-    set -e
+    if "$tail_bin" >/dev/null 2>&1; then
+      tail_status=0
+    else
+      tail_status=$?
+    fi
     if [[ "$tail_status" -eq 0 ]]; then
       echo "FAIL: uninitialized row admitted for $layout/$field" >&2
       exit 1
