@@ -16,7 +16,7 @@ clang_binary="$(readlink -f "$clang_path")"
   echo 'FAIL: Clang executable could not be pinned' >&2; exit 1;
 }
 
-"$emitter" valid > "$tmp/valid.ll"
+"$emitter" source-valid > "$tmp/valid.ll"
 grep -Fq 'store i64 42' "$tmp/valid.ll"
 grep -Fq 'load i64' "$tmp/valid.ll"
 grep -Fq 'icmp ult i64 0' "$tmp/valid.ll"
@@ -31,7 +31,7 @@ set -e
 echo 'INVERTED_PRODUCTION_SOURCE_MIR valid_write_read=42 native_execution=true'
 
 for mode in uninitialized capacity-oob; do
-  "$emitter" "$mode" > "$tmp/$mode.ll"
+  "$emitter" "source-$mode" > "$tmp/$mode.ll"
   grep -Fq 'icmp ult i64' "$tmp/$mode.ll"
   grep -Fq 'call void @llvm.trap()' "$tmp/$mode.ll"
   "$clang_binary" -Werror -Wno-override-module -x ir "$tmp/$mode.ll" -o "$tmp/$mode"
