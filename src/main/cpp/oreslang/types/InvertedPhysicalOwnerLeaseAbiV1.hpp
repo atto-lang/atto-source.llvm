@@ -174,13 +174,6 @@ public:
         domains_.erase(it); // absent identities cannot be activated again
         return true;
     }
-    // Trusted scheduler only: caller must establish that the domain has
-    // stopped executing and no raw cell pointer can be used again.
-    // This is not a cancellation request or a quiescence detector.
-    bool drain_quiescent_domain(std::uint64_t id) = delete;
-
-private:
-public:
     static bool has_bound_domain() noexcept { return current_domain_ != 0; }
     InvertedPhysicalOwnerRuntimeV1() = default;
     InvertedPhysicalOwnerRuntimeV1(const InvertedPhysicalOwnerRuntimeV1&) = delete;
