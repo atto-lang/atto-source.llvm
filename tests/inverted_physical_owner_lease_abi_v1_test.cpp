@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -195,6 +196,7 @@ int main() {
         auto target = std::make_shared<InvertedPhysicalOwnerV1>(
             oreslang::dop::mir::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
         target->append_zeroed_row();
+        std::optional<InvertedPhysicalOwnerV1::AccessLease> direct_owner_lease;
         const auto h = [&] {
             InvertedPhysicalOwnerRuntimeV1::ExecutionScope actor_a(isolated, a);
             const auto registered = isolated.register_owner(target);
@@ -225,10 +227,15 @@ int main() {
                 &denied_cell, nullptr, &w, &e, &actual) == Status::AccessDenied,
                 "retiring domain acquired");
             require(isolated.release(token) == Status::Ok, "retiring domain could not release lease");
+            direct_owner_lease.emplace(target->issue(0, "id",
+                oreslang::dop::mir::InvertedOwnerAccessKindV1::Read));
             require(!isolated.finish_domain_retirement(a),
                 "retirement ignored active execution scope after lease release");
             return registered;
         }();
+        require(!isolated.finish_domain_retirement(a),
+            "retirement ignored a direct owner lease outside the registry");
+        direct_owner_lease.reset();
         require(isolated.finish_domain_retirement(a), "quiescent retirement failed");
         bool retired_owner_rejected = false;
         try { (void)target->issue(0, "id", oreslang::dop::mir::InvertedOwnerAccessKindV1::Read); }
