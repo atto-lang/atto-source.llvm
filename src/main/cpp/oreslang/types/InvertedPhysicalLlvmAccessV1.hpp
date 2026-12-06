@@ -15,6 +15,14 @@
 
 namespace oreslang::dop::mir {
 
+inline std::string llvm_i64_constant(std::uint64_t bits) {
+    constexpr auto max_signed = static_cast<std::uint64_t>(
+        std::numeric_limits<std::int64_t>::max());
+    if (bits <= max_signed) return std::to_string(bits);
+    const auto magnitude = (~bits) + 1u;
+    return "-" + std::to_string(magnitude);
+}
+
 inline std::string emit_inverted_scalar_roundtrip_ir_v1(
         const InvertedPhysicalLayoutPlanV1& layout,
         std::uint64_t invocation_row,
@@ -70,7 +78,7 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
     ir << "  %cell = getelementptr inbounds i8, ptr %base, i64 %access.offset\n";
 
     if (kind == InvertedScalarKind::I64) {
-        ir << "  store i64 " << static_cast<std::int64_t>(payload_bits)
+        ir << "  store i64 " << llvm_i64_constant(payload_bits)
            << ", ptr %cell, align 8\n";
         ir << "  %loaded = load i64, ptr %cell, align 8\n";
         ir << "  ret i64 %loaded\n";
