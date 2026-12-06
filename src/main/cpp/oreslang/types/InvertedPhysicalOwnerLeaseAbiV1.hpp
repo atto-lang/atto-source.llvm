@@ -44,10 +44,17 @@ public:
 
 private:
     mutable std::mutex mutex_;
-    std::map<OwnerHandle, std::shared_ptr<Owner>> owners_;
+    struct RegisteredOwner {
+        std::shared_ptr<Owner> owner;
+        std::uint64_t domain;
+    };
+    std::map<OwnerHandle, RegisteredOwner> owners_;
+    // Trusted host scope only; not a guest-callable authorization interface.
+    inline static thread_local std::uint64_t current_domain_{0};
     struct ActiveLease {
         Owner::AccessLease lease;
         std::thread::id execution_thread;
+        std::uint64_t domain;
     };
     std::map<LeaseToken, ActiveLease> leases_;
     LeaseToken next_lease_{1};
@@ -63,6 +70,15 @@ private:
     }
 
 public:
+    class TrustedDomainScope final {
+        const std::uint64_t previous_;
+    public:
+        explicit TrustedDomainScope(std::uint64_t domain) noexcept
+            : previous_(current_domain_) { current_domain_ = domain; }
+        ~TrustedDomainScope() { current_domain_ = previous_; }
+        TrustedDomainScope(const TrustedDomainScope&) = delete;
+        TrustedDomainScope& operator=(const TrustedDomainScope&) = delete;
+    };
     InvertedPhysicalOwnerRuntimeV1() = default;
     InvertedPhysicalOwnerRuntimeV1(const InvertedPhysicalOwnerRuntimeV1&) = delete;
     InvertedPhysicalOwnerRuntimeV1& operator=(const InvertedPhysicalOwnerRuntimeV1&) = delete;
@@ -76,7 +92,7 @@ public:
         const auto handle = owner->owner_id();
         if (handle == 0) throw std::invalid_argument("inverted owner has no identity");
         std::lock_guard<std::mutex> lock(mutex_);
-        const auto inserted = owners_.emplace(handle, std::move(owner)).second;
+        const auto inserted = owners_.emplace(handle, RegisteredOwner{std::move(owner), current_domain_}).second;
         if (!inserted) throw std::logic_error("inverted owner handle already registered");
         return handle;
     }
@@ -87,7 +103,10 @@ public:
     bool unregister_owner(OwnerHandle handle) noexcept {
         if (handle == 0) return false;
         std::lock_guard<std::mutex> lock(mutex_);
-        return owners_.erase(handle) == 1;
+        const auto found = owners_.find(handle);
+        if (found == owners_.end() || found->second.domain != current_domain_) return false;
+        owners_.erase(found);
+        return true;
     }
 
     InvertedOwnerLeaseAbiStatusV1 acquire(
@@ -132,7 +151,9 @@ public:
             const auto found = owners_.find(owner_handle);
             if (found == owners_.end())
                 return InvertedOwnerLeaseAbiStatusV1::UnknownOwner;
-            const auto& owner = found->second;
+            if (found->second.domain != current_domain_)
+                return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+            const auto& owner = found->second.owner;
             if (!owner || owner->owner_id() != owner_handle)
                 return InvertedOwnerLeaseAbiStatusV1::UnknownOwner;
             if (owner->generation() != expected_generation)
@@ -159,7 +180,7 @@ public:
                 next_lease_ == std::numeric_limits<LeaseToken>::max())
                 return InvertedOwnerLeaseAbiStatusV1::Exhausted;
             const auto token = next_lease_++;
-            const auto inserted = leases_.emplace(token, ActiveLease{std::move(lease), std::this_thread::get_id()}).second;
+            const auto inserted = leases_.emplace(token, ActiveLease{std::move(lease), std::this_thread::get_id(), current_domain_}).second;
             if (!inserted) return InvertedOwnerLeaseAbiStatusV1::InternalError;
 
             *lease_out = token;
@@ -184,7 +205,8 @@ public:
         const auto found = leases_.find(token);
         if (found == leases_.end())
             return InvertedOwnerLeaseAbiStatusV1::UnknownLease;
-        if (found->second.execution_thread != std::this_thread::get_id())
+        if (found->second.execution_thread != std::this_thread::get_id() ||
+            found->second.domain != current_domain_)
             return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
         leases_.erase(found);
         return InvertedOwnerLeaseAbiStatusV1::Ok;
