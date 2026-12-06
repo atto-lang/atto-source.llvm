@@ -11170,6 +11170,22 @@ if(BUILD_TESTING)
     set_tests_properties(atto-native-select-continuation-admission-test PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
 endif()
 
+# Native FIFO identity and sampled concurrent history host regressions.
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    foreach(case IN ITEMS ring_identity concurrent_history)
+        set(target "oreslang-native-fifo-${case}")
+        add_executable(${target} tests/native_channel_${case}_test.cpp)
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+        target_compile_features(${target} PRIVATE cxx_std_20)
+        target_link_libraries(${target} PRIVATE Threads::Threads)
+        target_compile_options(${target} PRIVATE
+            $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+        add_test(NAME native_fifo_${case}_host COMMAND ${target})
+        set_tests_properties(native_fifo_${case}_host PROPERTIES TIMEOUT 120 LABELS "host-only;fifo")
+    endforeach()
+endif()
+
 # Selectable channel lifetime and ordering host regressions.
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)
