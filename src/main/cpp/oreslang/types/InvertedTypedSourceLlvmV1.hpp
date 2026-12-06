@@ -111,13 +111,12 @@ inline std::string emit_inverted_typed_source_native_ir_v1(
             case InvertedScalarKind::Bool:
                 if (value.bits > 1)
                     throw std::logic_error("noncanonical bool in verified typed MIR");
-                ir << "  store i8 " << value.bits << ", ptr %cell."
-                   << row << "." << column << ", align 1\n";
+                ir << "  store i8 " << value.bits << ", ptr " << pointer
+                   << ", align 1\n";
                 break;
             case InvertedScalarKind::F64:
                 ir << "  store double " << inverted_llvm_f64_constant_v1(value.bits)
-                   << ", ptr %cell." << row << "." << column
-                   << ", align 8\n";
+                   << ", ptr " << pointer << ", align 8\n";
                 break;
             default:
                 throw std::logic_error("unsupported scalar kind in typed LLVM store");
