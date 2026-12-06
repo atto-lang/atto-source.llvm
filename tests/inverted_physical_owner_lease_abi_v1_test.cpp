@@ -132,6 +132,10 @@ int main() {
             "final pin lease acquisition failed");
     require(runtime.unregister_owner(handle), "owner unregister failed");
     require(!runtime.unregister_owner(handle), "duplicate unregister succeeded");
+    bool direct_issue_rejected = false;
+    try { (void)owner->issue(0, "id", oreslang::dop::mir::InvertedOwnerAccessKindV1::Read); }
+    catch (const std::logic_error&) { direct_issue_rejected = true; }
+    require(direct_issue_rejected, "unregistered owner still issued direct leases");
     owner.reset(); // destructor closes/drops owner; active lease still pins State
     const std::int64_t pinned_value = 987654321;
     std::memcpy(writable_cell, &pinned_value, sizeof(pinned_value));
@@ -219,6 +223,14 @@ int main() {
             nullptr, &w, &e, &actual) == Status::AccessDenied, "retiring domain acquired");
         require(isolated.release(token) == Status::Ok, "restored domain release failed");
         require(isolated.finish_domain_retirement(a), "drained retirement failed");
+        bool retired_owner_rejected = false;
+        try { (void)target->issue(0, "id", oreslang::dop::mir::InvertedOwnerAccessKindV1::Read); }
+        catch (const std::logic_error&) { retired_owner_rejected = true; }
+        require(retired_owner_rejected, "retired domain owner still issued direct leases");
+        bool retired_append_rejected = false;
+        try { (void)target->append_zeroed_row(); }
+        catch (const std::logic_error&) { retired_append_rejected = true; }
+        require(retired_append_rejected, "retired domain owner still accepted mutation");
         require(!isolated.begin_domain_retirement(a), "retired domain reactivated");
         require(isolated.acquire(h, 0, "id", 0, g, &denied, &denied_cell,
             nullptr, &w, &e, &actual) == Status::AccessDenied, "retired domain acquired");
