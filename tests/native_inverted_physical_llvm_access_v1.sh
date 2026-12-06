@@ -56,43 +56,39 @@ for layout in aos soa aosoa soaos; do
       count=$((count + 1))
     done
 
-    # Compile an out-of-bounds invocation; the generated runtime row guard
-    # must trap rather than reaching an inbounds GEP.
-    invalid_ir="$tmp/$layout-$field-oob.ll"
-    invalid_bin="$tmp/$layout-$field-oob"
-    "$emitter" "$layout" "$field" 5 5 > "$invalid_ir"
-    grep -Fq 'icmp ult i64 %row, 5' "$invalid_ir"
-    grep -Fq 'call void @atto_layout_roundtrip(i64 5, i64 0)' "$invalid_ir"
-    "$clang_binary" -Werror -Wno-override-module -x ir "$invalid_ir" -o "$invalid_bin"
+    # Invalid accesses must be rejected by the typed owner's permit issuer
+    # before LLVM IR is emitted. A failed access must publish no partial IR.
+    invalid_out="$tmp/$layout-$field-oob.stdout"
+    invalid_err="$tmp/$layout-$field-oob.stderr"
     set +e
-    "$invalid_bin" >/dev/null 2>&1
+    "$emitter" "$layout" "$field" 5 5 > "$invalid_out" 2> "$invalid_err"
     invalid_status=$?
     set -e
-    if [[ "$invalid_status" -eq 0 ]]; then
-      echo "FAIL: out-of-bounds row admitted for $layout/$field" >&2
+    if [[ "$invalid_status" -ne 2 || -s "$invalid_out" ]] ||
+       ! grep -Fq 'INVERTED_LLVM_ACCESS_REJECTED:' "$invalid_err"; then
+      echo "FAIL: capacity out-of-bounds access was not denied before IR emission for $layout/$field" >&2
+      cat "$invalid_err" >&2
       exit 1
     fi
-    echo "LLVM_TYPED_ACCESS layout=$layout field=$field out_of_bounds_trap_status=$invalid_status"
+    echo "LLVM_TYPED_ACCESS layout=$layout field=$field capacity_oob_pre_codegen_denial_status=$invalid_status"
 
-    # Capacity remains five, but only two rows are initialized. Row two must
-    # trap even though it falls within the allocated physical address range.
-    tail_ir="$tmp/$layout-$field-uninitialized-tail.ll"
-    tail_bin="$tmp/$layout-$field-uninitialized-tail"
-    "$emitter" "$layout" "$field" 2 2 > "$tail_ir"
-    grep -Fq 'icmp ult i64 %row, 2' "$tail_ir"
-    grep -Fq 'call i64 @atto_layout_roundtrip(i64 2, i64 0)' "$tail_ir"
-    "$clang_binary" -Werror -Wno-override-module -x ir "$tail_ir" -o "$tail_bin"
+    # Capacity remains five, but only two rows are initialized. The owner
+    # permit must reject row two, despite its physical address being allocated.
+    tail_out="$tmp/$layout-$field-tail.stdout"
+    tail_err="$tmp/$layout-$field-tail.stderr"
     set +e
-    "$tail_bin" >/dev/null 2>&1
+    "$emitter" "$layout" "$field" 2 2 > "$tail_out" 2> "$tail_err"
     tail_status=$?
     set -e
-    if [[ "$tail_status" -eq 0 ]]; then
-      echo "FAIL: uninitialized row admitted for $layout/$field" >&2
+    if [[ "$tail_status" -ne 2 || -s "$tail_out" ]] ||
+       ! grep -Fq 'INVERTED_LLVM_ACCESS_REJECTED:' "$tail_err"; then
+      echo "FAIL: uninitialized logical-tail access was not denied before IR emission for $layout/$field" >&2
+      cat "$tail_err" >&2
       exit 1
     fi
-    echo "LLVM_TYPED_ACCESS layout=$layout field=$field uninitialized_tail_trap_status=$tail_status"
+    echo "LLVM_TYPED_ACCESS layout=$layout field=$field uninitialized_tail_pre_codegen_denial_status=$tail_status"
     tail_count=$((tail_count + 1))
   done
 done
 [[ "$count" -eq 60 && "$tail_count" -eq 12 ]]
-echo 'INVERTED_PHYSICAL_LLVM_ACCESS_V1_PASS valid_invocations=60 capacity_oob_traps=12 uninitialized_tail_traps=12 layouts=4 scalar_types=3 runtime_address_oracle=true logical_length_guard=true native_execution=true'
+echo 'INVERTED_PHYSICAL_LLVM_ACCESS_V1_PASS valid_invocations=60 capacity_oob_pre_codegen_denials=12 uninitialized_tail_pre_codegen_denials=12 layouts=4 scalar_types=3 runtime_address_oracle=true logical_length_guard=true native_execution=true'
