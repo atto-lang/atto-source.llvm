@@ -1,0 +1,53 @@
+name: Inverted physical owner runtime lease ABI v1
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/types/InvertedPhysicalOwnerV1.hpp'
+      - 'src/main/cpp/oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp'
+      - 'tests/inverted_physical_owner_lease_abi_v1_test.cpp'
+      - '.github/workflows/inverted-physical-owner-lease-abi-v1.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/cpp/oreslang/types/InvertedPhysicalOwnerV1.hpp'
+      - 'src/main/cpp/oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp'
+      - 'tests/inverted_physical_owner_lease_abi_v1_test.cpp'
+      - '.github/workflows/inverted-physical-owner-lease-abi-v1.yml'
+permissions:
+  contents: read
+jobs:
+  runtime-lease-abi:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        optimization: [-O0, -O2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install native compiler
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential clang
+      - name: Compile exact runtime lease ABI host contract with ASan and UBSan
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          "$CXX" -std=c++17 "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Isrc/main/cpp tests/inverted_physical_owner_lease_abi_v1_test.cpp \
+            -o "$RUNNER_TEMP/inverted-physical-owner-lease-abi-v1-test"
+          timeout 30s "$RUNNER_TEMP/inverted-physical-owner-lease-abi-v1-test"
+          echo "INVERTED_PHYSICAL_OWNER_LEASE_ABI_V1_PASS compiler=$CXX optimization=$OPT scope=runtime-host-abi-not-llvm-guest"
