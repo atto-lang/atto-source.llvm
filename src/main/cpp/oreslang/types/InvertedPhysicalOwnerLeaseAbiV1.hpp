@@ -125,6 +125,19 @@ public:
         domains_.erase(it); // absent identities cannot be activated again
         return true;
     }
+    // Trusted scheduler only: caller must establish that the domain has
+    // stopped executing and no raw cell pointer can be used again.
+    // This is not a cancellation request or a quiescence detector.
+    bool drain_quiescent_domain(std::uint64_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = domains_.find(id);
+        if (it == domains_.end() || it->second != DomainState::Retiring) return false;
+        for (auto lease = leases_.begin(); lease != leases_.end();) {
+            if (lease->second.domain == id) lease = leases_.erase(lease);
+            else ++lease;
+        }
+        return true;
+    }
     static bool has_bound_domain() noexcept { return current_domain_ != 0; }
     InvertedPhysicalOwnerRuntimeV1() = default;
     InvertedPhysicalOwnerRuntimeV1(const InvertedPhysicalOwnerRuntimeV1&) = delete;
