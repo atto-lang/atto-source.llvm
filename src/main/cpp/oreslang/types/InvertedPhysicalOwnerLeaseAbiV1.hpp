@@ -60,11 +60,12 @@ private:
     std::map<LeaseToken, ActiveLease> leases_;
     LeaseToken next_lease_{1};
     enum class DomainState { Active, Retiring };
-    std::map<std::uint64_t, DomainState> domains_;
+    struct DomainRecord { DomainState state{DomainState::Active}; std::size_t active_executions{0}; };
+    std::map<std::uint64_t, DomainRecord> domains_;
     bool domain_active_locked() const {
         if (current_domain_ == 0) return true;
         const auto it = domains_.find(current_domain_);
-        return it != domains_.end() && it->second == DomainState::Active;
+        return it != domains_.end() && it->second.state == DomainState::Active;
     }
 
     static bool valid_field_name(const char* name, std::string_view& out) noexcept {
@@ -78,14 +79,39 @@ private:
     }
 
 public:
-    class TrustedDomainScope final {
+    class ExecutionScope final {
+        InvertedPhysicalOwnerRuntimeV1& runtime_;
+        const std::uint64_t domain_;
         const std::uint64_t previous_;
+        bool entered_{false};
     public:
-        explicit TrustedDomainScope(std::uint64_t domain) noexcept
-            : previous_(current_domain_) { current_domain_ = domain; }
-        ~TrustedDomainScope() { current_domain_ = previous_; }
-        TrustedDomainScope(const TrustedDomainScope&) = delete;
-        TrustedDomainScope& operator=(const TrustedDomainScope&) = delete;
+        ExecutionScope(InvertedPhysicalOwnerRuntimeV1& runtime, std::uint64_t domain)
+            : runtime_(runtime), domain_(domain), previous_(current_domain_) {
+            if (domain_ != 0) {
+                std::lock_guard<std::mutex> lock(runtime_.mutex_);
+                const auto it = runtime_.domains_.find(domain_);
+                if (it == runtime_.domains_.end() || it->second.state != DomainState::Active)
+                    throw std::logic_error("execution domain is not active");
+                if (it->second.active_executions == std::numeric_limits<std::size_t>::max())
+                    throw std::overflow_error("active execution count exhausted");
+                ++it->second.active_executions;
+                entered_ = true;
+            }
+            current_domain_ = domain_;
+        }
+        ~ExecutionScope() {
+            current_domain_ = previous_;
+            if (entered_) {
+                std::lock_guard<std::mutex> lock(runtime_.mutex_);
+                const auto it = runtime_.domains_.find(domain_);
+                if (it != runtime_.domains_.end() && it->second.active_executions != 0)
+                    --it->second.active_executions;
+            }
+        }
+        ExecutionScope(const ExecutionScope&) = delete;
+        ExecutionScope& operator=(const ExecutionScope&) = delete;
+        ExecutionScope(ExecutionScope&&) = delete;
+        ExecutionScope& operator=(ExecutionScope&&) = delete;
     };
     // Scheduler-facing identity allocator. Zero is reserved for trusted host
     // compatibility; exhaustion is permanent rather than wrapping.
@@ -103,21 +129,23 @@ public:
     std::uint64_t activate_new_domain() {
         const auto id = allocate_execution_domain();
         std::lock_guard<std::mutex> lock(mutex_);
-        domains_.emplace(id, DomainState::Active);
+        domains_.emplace(id, DomainRecord{DomainState::Active, 0});
         return id;
     }
     bool begin_domain_retirement(std::uint64_t id) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = domains_.find(id);
-        if (it == domains_.end() || it->second != DomainState::Active) return false;
-        it->second = DomainState::Retiring;
+        if (it == domains_.end() || it->second.state != DomainState::Active) return false;
+        it->second.state = DomainState::Retiring;
         return true;
     }
     bool finish_domain_retirement(std::uint64_t id) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = domains_.find(id);
-        if (it == domains_.end() || it->second != DomainState::Retiring) return false;
+        if (it == domains_.end() || it->second.state != DomainState::Retiring) return false;
+        if (it->second.active_executions != 0) return false;
         for (const auto& entry : leases_) if (entry.second.domain == id) return false;
+        for (const auto& owner : owners_) if (owner.second.domain == id && !owner.second.owner->quiescent()) return false;
         for (auto owner = owners_.begin(); owner != owners_.end();) {
             if (owner->second.domain == id) {
                 owner->second.owner->close();
