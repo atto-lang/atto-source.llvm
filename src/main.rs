@@ -1253,7 +1253,7 @@ fn cli() -> Result<(), String> {
     }
 
     // Explicit closed consumer bindings supplied by trusted orchestration.
-    if args.first().is_some_and(|v| v == "--emit-qualified-consumer-ir-v1") {
+    if args.first().is_some_and(|v| v == "--emit-qualified-consumer-ir-v1" || v == "--emit-portable-consumer-ir-v1") {
         if let [_, src, flag, out, bindings @ ..] = args.as_slice() {
             if flag != "-o" || !src.ends_with(".atto") {
                 return Err("E_QUALIFIED_CONSUMER: expected source.atto -o output.ll bindings".into());
@@ -1262,7 +1262,7 @@ fn cli() -> Result<(), String> {
             std::fs::File::open(src).map_err(|e|e.to_string())?
                 .take(4097).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
             let source = std::str::from_utf8(&bytes).map_err(|_|"E_QUALIFIED_CONSUMER: invalid UTF-8")?;
-            let ir = qualified_consumer::compile(source, bindings)?;
+            let ir = if args[0]=="--emit-portable-consumer-ir-v1" {qualified_consumer::compile_portable(source,bindings)?}else{qualified_consumer::compile(source, bindings)?};
             let (stage, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
             file.write_all(ir.as_bytes()).map_err(|e|e.to_string())?;
             file.flush().map_err(|e|e.to_string())?;
@@ -1273,7 +1273,7 @@ fn cli() -> Result<(), String> {
     }
 
     // Restricted trusted-host provider export. Explicit IR only, no executable main.
-    if args.first().is_some_and(|v| v == "--emit-qualified-provider-ir-v1") {
+    if args.first().is_some_and(|v| v == "--emit-qualified-provider-ir-v1" || v == "--emit-portable-provider-ir-v1") {
         if let [_, package, version, namespace, symbol, src, flag, out] = args.as_slice() {
             if flag != "-o" || !src.ends_with(".atto") {
                 return Err("E_QUALIFIED_PROVIDER: expected source.atto -o output.ll".into());
@@ -1282,7 +1282,7 @@ fn cli() -> Result<(), String> {
             std::fs::File::open(src).map_err(|e|e.to_string())?
                 .take(4097).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
             let source = std::str::from_utf8(&bytes).map_err(|_|"E_QUALIFIED_PROVIDER: invalid UTF-8")?;
-            let ir = qualified_provider::compile(source, package, version, namespace, symbol)?;
+            let ir = if args[0]=="--emit-portable-provider-ir-v1" {qualified_provider::compile_portable(source,package,version,namespace,symbol)?}else{qualified_provider::compile(source, package, version, namespace, symbol)?};
             let (stage, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
             file.write_all(ir.as_bytes()).map_err(|e|e.to_string())?;
             file.flush().map_err(|e|e.to_string())?;
