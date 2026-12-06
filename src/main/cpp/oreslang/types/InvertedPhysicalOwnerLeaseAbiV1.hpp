@@ -52,6 +52,8 @@ private:
     std::map<OwnerHandle, RegisteredOwner> owners_;
     // Trusted host scope only; not a guest-callable authorization interface.
     inline static thread_local std::uint64_t current_domain_{0};
+    inline static thread_local std::uint64_t current_scope_token_{0};
+    inline static std::atomic<std::uint64_t> next_scope_token_{1};
     struct ActiveLease {
         Owner::AccessLease lease;
         std::thread::id execution_thread;
@@ -83,10 +85,23 @@ public:
         InvertedPhysicalOwnerRuntimeV1& runtime_;
         const std::uint64_t domain_;
         const std::uint64_t previous_;
+        const std::uint64_t previous_scope_token_;
+        const std::uint64_t scope_token_;
+        const std::thread::id execution_thread_;
         bool entered_{false};
     public:
         ExecutionScope(InvertedPhysicalOwnerRuntimeV1& runtime, std::uint64_t domain)
-            : runtime_(runtime), domain_(domain), previous_(current_domain_) {
+            : runtime_(runtime), domain_(domain), previous_(current_domain_),
+              previous_scope_token_(current_scope_token_),
+              scope_token_([] {
+                  auto value = next_scope_token_.load(std::memory_order_relaxed);
+                  for (;;) {
+                      if (value == std::numeric_limits<std::uint64_t>::max())
+                          throw std::overflow_error("execution scope token exhausted");
+                      if (next_scope_token_.compare_exchange_weak(value, value + 1,
+                              std::memory_order_relaxed)) return value;
+                  }
+              }()), execution_thread_(std::this_thread::get_id()) {
             if (domain_ != 0) {
                 std::lock_guard<std::mutex> lock(runtime_.mutex_);
                 const auto it = runtime_.domains_.find(domain_);
@@ -98,9 +113,13 @@ public:
                 entered_ = true;
             }
             current_domain_ = domain_;
+            current_scope_token_ = scope_token_;
         }
         ~ExecutionScope() {
+            if (execution_thread_ != std::this_thread::get_id() ||
+                current_scope_token_ != scope_token_) std::terminate();
             current_domain_ = previous_;
+            current_scope_token_ = previous_scope_token_;
             if (entered_) {
                 std::lock_guard<std::mutex> lock(runtime_.mutex_);
                 const auto it = runtime_.domains_.find(domain_);
