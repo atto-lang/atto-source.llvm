@@ -17,6 +17,7 @@ pub mod incremental_core;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod incremental_objects;
 mod qualified_provider;
+mod qualified_consumer;
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
@@ -1249,6 +1250,26 @@ fn cli() -> Result<(), String> {
         let result = writeln!(out, "atto-compiler-facts-v1\nbackend=llvm\nversion={}\ncompiler_host_arch={}\ncompiler_host_os={}\noutput_family=llvm-native-aot-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized",
             env!("CARGO_PKG_VERSION"), std::env::consts::ARCH, std::env::consts::OS).and_then(|_| out.flush());
         return result.map_err(|e| e.to_string());
+    }
+
+    // Explicit closed consumer bindings supplied by trusted orchestration.
+    if args.first().is_some_and(|v| v == "--emit-qualified-consumer-ir-v1") {
+        if let [_, src, flag, out, bindings @ ..] = args.as_slice() {
+            if flag != "-o" || !src.ends_with(".atto") {
+                return Err("E_QUALIFIED_CONSUMER: expected source.atto -o output.ll bindings".into());
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(src).map_err(|e|e.to_string())?
+                .take(4097).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+            let source = std::str::from_utf8(&bytes).map_err(|_|"E_QUALIFIED_CONSUMER: invalid UTF-8")?;
+            let ir = qualified_consumer::compile(source, bindings)?;
+            let (stage, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
+            file.write_all(ir.as_bytes()).map_err(|e|e.to_string())?;
+            file.flush().map_err(|e|e.to_string())?;
+            drop(file);
+            return stage.publish();
+        }
+        return Err("E_QUALIFIED_CONSUMER: expected explicit binding arguments".into());
     }
 
     // Restricted trusted-host provider export. Explicit IR only, no executable main.
