@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -24,7 +25,7 @@ struct TypedInvertedWriteOperand {
     InvertedScalarLiteral value;
 };
 struct VerifiedInvertedSourceTyped {
-    Module mir;
+    std::optional<Module> mir;
     std::vector<std::vector<InvertedScalarLiteral>> rows;
     std::vector<TypedInvertedWriteOperand> writes;
     std::size_t result_column = 0;
@@ -59,7 +60,7 @@ inline VerifiedInvertedSourceTyped verify_production_inverted_typed(
         throw std::invalid_argument("typed inverted source exceeds 16 MiB budget");
 
     hir::LinearPlan plan(schema, source.capacity);
-    VerifiedInvertedSourceTyped verified{Module::lower(plan), {}, {}, 0};
+    VerifiedInvertedSourceTyped verified{std::nullopt, {}, {}, 0};
     bool returned = false;
     for (std::size_t i = 0; i < source.operations.size(); ++i) {
         const auto& operation = source.operations[i];
@@ -112,7 +113,7 @@ inline VerifiedInvertedSourceTyped verify_production_inverted_typed(
     }
     if (!returned)
         throw std::logic_error("typed inverted main requires terminal field read");
-    verified.mir = Module::lower(plan);
+    verified.mir.emplace(Module::lower(plan));
     return verified;
 }
 
