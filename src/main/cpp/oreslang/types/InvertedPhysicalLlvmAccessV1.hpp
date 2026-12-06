@@ -122,7 +122,7 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
        << ", i64 " << expected_offset << ")\n";
     // Compare the full loaded representation, not just a lossy low-width
     // projection. The process exit code is zero only for an exact roundtrip.
-    ir << "  %expected.payload = add i64 0, " << payload_bits << "\n";
+    ir << "  %expected.payload = add i64 0, " << llvm_i64_constant(payload_bits) << "\n";
     ir << "  %matches = icmp eq i64 %value, %expected.payload\n";
     ir << "  %status = select i1 %matches, i32 0, i32 1\n";
     ir << "  ret i32 %status\n";
