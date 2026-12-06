@@ -10,6 +10,8 @@ on:
       - 'src/main/cpp/oreslang/runtime/SourceActorBootstrap.c'
       - 'src/main/cpp/oreslang/runtime/SourceActorBootstrap.h'
       - 'tests/native_actor_pubsub*'
+      - 'models/theatre-native-reliable-history-v1.mjs'
+      - 'scripts/check-theatre-native-reliable-history-v1.mjs'
       - 'tests/source_actor_pubsub_identity_bridge_test.cpp'
       - 'tests/actor_pubsub_source_gate.py'
       - 'contracts/v1/fixtures/actor-pubsub*'
@@ -87,3 +89,21 @@ jobs:
             --timeout 90
           echo "LLVM_PUBSUB_EXACT_HEAD_HOST_ABI_EXECUTED=$(git rev-parse HEAD)"
           echo "LLVM_PUBSUB_GUEST_POSITIVES_STILL_UNSUPPORTED=true"
+      - name: Execute native pubsub histories and independent public reference checker
+        shell: bash
+        env:
+          UBSAN_OPTIONS: halt_on_error=1
+          ASAN_OPTIONS: halt_on_error=1
+        run: |
+          set -euo pipefail
+          test "$(git hash-object models/theatre-native-reliable-history-v1.mjs)" = c5c0fd049ff8aa090be0482739ad478a938c78aa
+          test "$(git hash-object scripts/check-theatre-native-reliable-history-v1.mjs)" = 68f563565c87e56f33dcc18d4a860fd8d6e4b784
+          node scripts/check-theatre-native-reliable-history-v1.mjs --self-test
+          for compiler in g++ clang++; do
+            for opt in -O1 -O2; do
+              "$compiler" -std=c++17 "$opt" -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -I src/main/cpp tests/native_actor_pubsub_history_trace.cpp -o "$RUNNER_TEMP/native-history"
+              timeout 60s "$RUNNER_TEMP/native-history" > "$RUNNER_TEMP/trace.jsonl"
+              node scripts/check-theatre-native-reliable-history-v1.mjs "$RUNNER_TEMP/trace.jsonl"
+            done
+          done
+          echo 'LLVM_NATIVE_PUBSUB_HOST_HISTORIES_EXECUTED; NOT_COMPILED_GUEST_PARITY'
