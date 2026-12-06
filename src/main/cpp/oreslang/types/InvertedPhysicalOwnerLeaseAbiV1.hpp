@@ -119,8 +119,10 @@ public:
         if (it == domains_.end() || it->second != DomainState::Retiring) return false;
         for (const auto& entry : leases_) if (entry.second.domain == id) return false;
         for (auto owner = owners_.begin(); owner != owners_.end();) {
-            if (owner->second.domain == id) owner = owners_.erase(owner);
-            else ++owner;
+            if (owner->second.domain == id) {
+                owner->second.owner->close();
+                owner = owners_.erase(owner);
+            } else ++owner;
         }
         domains_.erase(it); // absent identities cannot be activated again
         return true;
@@ -131,17 +133,6 @@ public:
     bool drain_quiescent_domain(std::uint64_t id) = delete;
 
 private:
-    // Disabled until scheduler-issued quiescence evidence is implemented.
-    bool drain_quiescent_domain_unchecked(std::uint64_t id) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto it = domains_.find(id);
-        if (it == domains_.end() || it->second != DomainState::Retiring) return false;
-        for (auto lease = leases_.begin(); lease != leases_.end();) {
-            if (lease->second.domain == id) lease = leases_.erase(lease);
-            else ++lease;
-        }
-        return true;
-    }
 public:
     static bool has_bound_domain() noexcept { return current_domain_ != 0; }
     InvertedPhysicalOwnerRuntimeV1() = default;
@@ -171,6 +162,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         const auto found = owners_.find(handle);
         if (found == owners_.end() || found->second.domain != current_domain_) return false;
+        found->second.owner->close();
         owners_.erase(found);
         return true;
     }
