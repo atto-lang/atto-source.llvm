@@ -5,6 +5,7 @@
 // lowering or ownership/allocator certification.
 #include "oreslang/frontend/Parser.hpp"
 #include "oreslang/types/InvertedProductionSourceMir.hpp"
+#include "oreslang/types/InvertedTypedSourceLlvmV1.hpp"
 #include "oreslang/types/InvertedPhysicalLlvmAccessV1.hpp"
 #include "oreslang/types/InvertedTypedPlan.hpp"
 
@@ -111,6 +112,57 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "source-typed-native") {
+            constexpr std::string_view mixed_source = R"atto(
+define inverted struct Particle as
+    let id: i64;
+    let enabled: bool;
+    let weight: f64;
+end
+fnc main(): int {
+    let rows = InvertedArray<Particle>.with_capacity(3);
+    rows.push(7, true, f64_bits(9221120237041090626));
+    rows.set(0, enabled, false);
+    rows.set(0, weight, f64_bits(9223372036854775808));
+    return rows.get(0, id);
+}
+)atto";
+            const auto program = oreslang::parse_unresolved_program(mixed_source);
+            require(program.inverted_main.has_value() &&
+                    program.inverted_main->operations.size() == 4,
+                    "typed production parser did not retain all mixed scalar operations");
+            const auto& push = program.inverted_main->operations[0];
+            const auto& bool_write = program.inverted_main->operations[1];
+            const auto& f64_write = program.inverted_main->operations[2];
+            require(push.typed_values.size() == 3 &&
+                    push.typed_values[0].type == oreslang::InvertedScalarKind::I64 &&
+                    push.typed_values[0].bits == 7 &&
+                    push.typed_values[1].type == oreslang::InvertedScalarKind::Bool &&
+                    push.typed_values[1].bits == 1 &&
+                    push.typed_values[2].type == oreslang::InvertedScalarKind::F64 &&
+                    push.typed_values[2].bits == UINT64_C(9221120237041090626),
+                    "typed push payload was coerced or corrupted");
+            require(bool_write.typed_value &&
+                    bool_write.typed_value->type == oreslang::InvertedScalarKind::Bool &&
+                    bool_write.typed_value->bits == 0 &&
+                    f64_write.typed_value &&
+                    f64_write.typed_value->type == oreslang::InvertedScalarKind::F64 &&
+                    f64_write.typed_value->bits == UINT64_C(9223372036854775808),
+                    "typed scalar write payload was coerced or corrupted");
+            const auto verified = oreslang::dop::mir::verify_production_inverted_typed(program);
+            const auto ir = oreslang::dop::mir::emit_inverted_typed_source_native_ir_v1(
+                verified, oreslang::dop::physical_v1::LayoutKind::soa);
+            if (ir.find("store i64 7") == std::string::npos ||
+                ir.find("store i8 0") == std::string::npos ||
+                ir.find("store double 0x7FF8000000000042") == std::string::npos ||
+                ir.find("store double 0x8000000000000000") == std::string::npos ||
+                ir.find("bitcast double") == std::string::npos ||
+                ir.find("load i8") == std::string::npos ||
+                ir.find("load double") == std::string::npos)
+                throw std::logic_error("typed production LLVM IR omitted exact heterogeneous memory operations");
+            std::cout << ir;
+            return std::cout.good() ? 0 : 74;
+        }
         if (argc == 2) {
             const std::string_view mode(argv[1]);
             const std::string_view terminal_read =
