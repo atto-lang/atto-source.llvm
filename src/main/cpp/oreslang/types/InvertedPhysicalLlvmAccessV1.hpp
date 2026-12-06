@@ -21,7 +21,7 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
         std::uint32_t column,
         std::uint64_t payload_bits) {
     if (layout.physical_bytes() == 0 ||
-        layout.physical_bytes() > PhysicalLayoutPlanV1::kMaxBytes)
+        layout.physical_bytes() > physical_v1::PhysicalLayoutPlanV1::kMaxBytes)
         throw std::invalid_argument("LLVM scalar storage extent outside ABI v1 budget");
     const auto cell = layout.cell(row, column);
     const auto kind = layout.schema().column(column).type;
@@ -32,6 +32,7 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
 
     std::ostringstream ir;
     ir << "; exact typed cell from compiler-owned physical plan v1\n";
+    if (kind == InvertedScalarKind::Bool) ir << "declare void @llvm.trap()\n";
     ir << "define i64 @atto_layout_roundtrip() {\nentry:\n";
     ir << "  %storage = alloca [" << layout.physical_bytes()
        << " x i8], align 8\n";
@@ -51,7 +52,12 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
         ir << "  store i8 " << payload_bits << ", ptr %cell, align 1\n";
         ir << "  %loaded = load i8, ptr %cell, align 1\n";
         ir << "  %canonical = icmp ule i8 %loaded, 1\n";
-        ir << "  %result = zext i1 %canonical to i64\n";
+        ir << "  br i1 %canonical, label %bool.valid, label %bool.invalid\n";
+        ir << "bool.invalid:\n";
+        ir << "  call void @llvm.trap()\n";
+        ir << "  unreachable\n";
+        ir << "bool.valid:\n";
+        ir << "  %result = zext i8 %loaded to i64\n";
         ir << "  ret i64 %result\n";
     } else if (kind == InvertedScalarKind::F64) {
         double value = 0.0;
