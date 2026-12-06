@@ -110,9 +110,9 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 5)
+        if (argc != 5 && argc != 6)
             throw std::invalid_argument(
-                "usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row> <logical-length>");
+                "usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row> <logical-length> [f64-bits-hex]");
 
         constexpr std::string_view source = R"atto(
 define inverted struct Particle as
@@ -171,6 +171,14 @@ end
             bits = 0x4045400000000000ULL; // IEEE-754 binary64 42.5
         } else {
             throw std::invalid_argument("unknown field");
+        }
+        if (argc == 6) {
+            if (field != "weight" || argv[5][0] == '-')
+                throw std::invalid_argument("hex payload override is supported only for f64 weight");
+            consumed = 0;
+            bits = std::stoull(argv[5], &consumed, 16);
+            if (consumed != std::string(argv[5]).size())
+                throw std::invalid_argument("f64 payload must be a complete unsigned hexadecimal word");
         }
 
         if (argv[3][0] == '-')
