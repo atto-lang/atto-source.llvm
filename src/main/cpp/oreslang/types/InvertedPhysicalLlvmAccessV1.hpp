@@ -2,7 +2,7 @@
 // Specialized LLVM load/store IR emission from a compiler-checked physical
 // cell receipt. This is a codegen primitive, NOT a guest-language parser,
 // ownership verifier, or authorization to expose the allocation externally.
-#include "oreslang/types/InvertedPhysicalLayoutV1.hpp"
+#include "oreslang/types/InvertedPhysicalAccessPermitV1.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -25,12 +25,15 @@ inline std::string llvm_i64_constant(std::uint64_t bits) {
 
 inline std::string emit_inverted_scalar_roundtrip_ir_v1(
         const InvertedPhysicalLayoutPlanV1& layout,
-        std::uint64_t invocation_row,
-        std::uint32_t column,
+        const InvertedPhysicalAccessPermitV1& permit,
         std::uint64_t payload_bits) {
     if (layout.physical_bytes() == 0 ||
         layout.physical_bytes() > 16u * 1024u * 1024u)
         throw std::invalid_argument("LLVM scalar storage extent outside ABI v1 budget");
+    if (!permit.valid_for(layout) || permit.kind() != InvertedAccessKindV1::Write)
+        throw std::logic_error("LLVM store requires a live matching typed-owner write permit");
+    const auto invocation_row = static_cast<std::uint64_t>(permit.row());
+    const auto column = static_cast<std::uint32_t>(permit.column());
     const auto first_cell = layout.cell(0, column);
     const auto kind = layout.schema().column(column).type;
     const std::uint64_t width = kind == InvertedScalarKind::Bool ? 1u : 8u;
