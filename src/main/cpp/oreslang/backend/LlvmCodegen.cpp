@@ -747,6 +747,11 @@ llvm::Value* lower(const Expression& expr,
                 builder.CreateSub(remainder, right, "mod.sub"), "mod.adjusted");
             return builder.CreateSelect(negative, adjusted, remainder, "mod");
         }
+        case Expression::Kind::BitAnd: {
+            llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
+            llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
+            return builder.CreateAnd(left, right, "bitand");
+        }
         case Expression::Kind::BitXor: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
