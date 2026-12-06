@@ -51,7 +51,7 @@ pub(crate) fn compile_portable(input:&str, package:&str, version:&str, namespace
     let tokens=atto_compiler::lexer::lex(&source).map_err(|e|e.to_string())?;
     super::admit_freestanding_tokens(&tokens)?;
     let program=atto_compiler::parser::Parser::new(tokens).parse_program().map_err(|e|e.to_string())?;
-    let typed=super::check::check(&program).map_err(|e|e.to_string())?;
+    let typed=super::check::check_native_portable_provider_candidate(&program).map_err(|e|e.to_string())?;
     if typed.funcs.len()!=1||typed.main!=0||!typed.imports.is_empty()||typed.heap||typed.strings||typed.guest_eh
       ||!typed.actors.is_empty()||!typed.globals.is_empty()||!typed.generators.is_empty()||!typed.data.is_empty(){
         return Err(deny("unexpected typed program"));
@@ -88,6 +88,12 @@ mod tests{
         assert!(ir.contains("_portable_i64a0(i64 %unused0"));
         assert!(ir.contains("ret i32 1")&&ir.contains("select i1")&&ir.contains("store i64"));
         assert!(!ir.contains("@llvm.trap")&&!ir.contains("unreachable"));
+        let tokens=atto_compiler::lexer::lex("pub fnc main(): int { return 1/0; }").unwrap();
+        let ordinary=atto_compiler::parser::Parser::new(tokens).parse_program().unwrap();
+        assert!(super::super::check::check(&ordinary).is_err());
+        let tokens=atto_compiler::lexer::lex("pub fnc main(): int { return 42; } pub fnc x(): int { return 0; }").unwrap();
+        let extra=atto_compiler::parser::Parser::new(tokens).parse_program().unwrap();
+        assert!(super::super::check::check_native_portable_provider_candidate(&extra).is_err());
         assert!(compile_portable(&src.replace("pub fnc","fnc"),"pkg","1.0.0","billing","value").is_err());
         println!("LLVM_PORTABLE_PROVIDER_IR_PASS");
     }
