@@ -1,0 +1,222 @@
+#pragma once
+
+// Runtime half of the owner-backed inverted-storage ABI v1.
+// Guest code must acquire a lease immediately before its typed cell access
+// and release it immediately afterward. The returned pointer addresses only
+// the admitted cell, never the owner's allocation base.
+#include "oreslang/types/InvertedPhysicalOwnerV1.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+
+namespace oreslang::dop::mir {
+
+enum class InvertedOwnerLeaseAbiStatusV1 : std::int32_t {
+    Ok = 0,
+    InvalidArgument = 1,
+    UnknownOwner = 2,
+    StaleGeneration = 3,
+    AccessDenied = 4,
+    UnknownLease = 5,
+    Exhausted = 6,
+    InternalError = 7
+};
+
+// The registry owns registered owners and active leases. Unregistering an
+// owner prevents new acquisitions. Existing AccessLease values remain in the
+// lease table and pin the backing State until their individual release.
+class InvertedPhysicalOwnerRuntimeV1 final {
+public:
+    using Owner = InvertedPhysicalOwnerV1;
+    using OwnerHandle = std::uint64_t;
+    using LeaseToken = std::uint64_t;
+
+private:
+    mutable std::mutex mutex_;
+    std::map<OwnerHandle, std::shared_ptr<Owner>> owners_;
+    std::map<LeaseToken, Owner::AccessLease> leases_;
+    LeaseToken next_lease_{1};
+
+    static bool valid_field_name(const char* name, std::string_view& out) noexcept {
+        if (!name) return false;
+        std::size_t length = 0;
+        constexpr std::size_t max_name_bytes = 64;
+        while (length < max_name_bytes && name[length] != '\0') ++length;
+        if (length == 0 || length == max_name_bytes) return false;
+        out = std::string_view(name, length);
+        return true;
+    }
+
+public:
+    InvertedPhysicalOwnerRuntimeV1() = default;
+    InvertedPhysicalOwnerRuntimeV1(const InvertedPhysicalOwnerRuntimeV1&) = delete;
+    InvertedPhysicalOwnerRuntimeV1& operator=(const InvertedPhysicalOwnerRuntimeV1&) = delete;
+
+    // The owner must be constructed as a shared object by the trusted host.
+    // Its globally monotonic owner_id is the unforgeable-in-process handle.
+    OwnerHandle register_owner(std::shared_ptr<Owner> owner) {
+        if (!owner) throw std::invalid_argument("cannot register a null inverted owner");
+        const auto handle = owner->owner_id();
+        if (handle == 0) throw std::invalid_argument("inverted owner has no identity");
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto inserted = owners_.emplace(handle, std::move(owner)).second;
+        if (!inserted) throw std::logic_error("inverted owner handle already registered");
+        return handle;
+    }
+
+    // Existing leases deliberately survive unregister. The shared State held
+    // by each AccessLease keeps bytes alive until release; new acquisitions
+    // fail because the owner handle is no longer present.
+    bool unregister_owner(OwnerHandle handle) noexcept {
+        if (handle == 0) return false;
+        std::lock_guard<std::mutex> lock(mutex_);
+        return owners_.erase(handle) == 1;
+    }
+
+    InvertedOwnerLeaseAbiStatusV1 acquire(
+            OwnerHandle owner_handle,
+            std::uint64_t row,
+            const char* field_name,
+            std::uint32_t mode, // 0 = read, 1 = write
+            std::uint64_t expected_generation,
+            LeaseToken* lease_out,
+            const void** read_cell_out,
+            void** write_cell_out,
+            std::uint64_t* cell_width_out,
+            std::uint64_t* allocation_extent_out,
+            std::uint64_t* generation_out) noexcept {
+        if (lease_out) *lease_out = 0;
+        if (read_cell_out) *read_cell_out = nullptr;
+        if (write_cell_out) *write_cell_out = nullptr;
+        if (cell_width_out) *cell_width_out = 0;
+        if (allocation_extent_out) *allocation_extent_out = 0;
+        if (generation_out) *generation_out = 0;
+
+        if (owner_handle == 0 || !lease_out || !cell_width_out ||
+            !allocation_extent_out || !generation_out ||
+            (mode == 0 ? (!read_cell_out || write_cell_out != nullptr)
+                       : mode == 1 ? (!write_cell_out || read_cell_out != nullptr)
+                                   : true)) {
+            return InvertedOwnerLeaseAbiStatusV1::InvalidArgument;
+        }
+
+        std::string_view field;
+        if (!valid_field_name(field_name, field))
+            return InvertedOwnerLeaseAbiStatusV1::InvalidArgument;
+
+        try {
+            // Keep registration and admission atomic with respect to
+            // unregister_owner. The owner itself separately serializes its
+            // generation, bounds and reader/writer state.
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto found = owners_.find(owner_handle);
+            if (found == owners_.end())
+                return InvertedOwnerLeaseAbiStatusV1::UnknownOwner;
+            const auto& owner = found->second;
+            if (!owner || owner->owner_id() != owner_handle)
+                return InvertedOwnerLeaseAbiStatusV1::UnknownOwner;
+            if (owner->generation() != expected_generation)
+                return InvertedOwnerLeaseAbiStatusV1::StaleGeneration;
+
+            auto lease = owner->issue(
+                static_cast<std::size_t>(row), field,
+                mode == 0 ? InvertedOwnerAccessKindV1::Read
+                          : InvertedOwnerAccessKindV1::Write);
+            if (lease.generation() != expected_generation)
+                return InvertedOwnerLeaseAbiStatusV1::StaleGeneration;
+
+            const auto width = lease.width();
+            const auto extent = lease.extent();
+            if (width == 0 || lease.offset() > extent ||
+                width > extent - lease.offset())
+                return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+            const void* read_cell = nullptr;
+            void* write_cell = nullptr;
+            if (mode == 0) read_cell = lease.read_cell();
+            else write_cell = lease.write_cell();
+
+            if (next_lease_ == 0 ||
+                next_lease_ == std::numeric_limits<LeaseToken>::max())
+                return InvertedOwnerLeaseAbiStatusV1::Exhausted;
+            const auto token = next_lease_++;
+            const auto inserted = leases_.emplace(token, std::move(lease)).second;
+            if (!inserted) return InvertedOwnerLeaseAbiStatusV1::InternalError;
+
+            *lease_out = token;
+            if (read_cell_out) *read_cell_out = read_cell;
+            if (write_cell_out) *write_cell_out = write_cell;
+            *cell_width_out = static_cast<std::uint64_t>(width);
+            *allocation_extent_out = static_cast<std::uint64_t>(extent);
+            *generation_out = expected_generation;
+            return InvertedOwnerLeaseAbiStatusV1::Ok;
+        } catch (const std::out_of_range&) {
+            return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+        } catch (const std::logic_error&) {
+            return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+        } catch (...) {
+            return InvertedOwnerLeaseAbiStatusV1::InternalError;
+        }
+    }
+
+    InvertedOwnerLeaseAbiStatusV1 release(LeaseToken token) noexcept {
+        if (token == 0) return InvertedOwnerLeaseAbiStatusV1::InvalidArgument;
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = leases_.find(token);
+        if (found == leases_.end())
+            return InvertedOwnerLeaseAbiStatusV1::UnknownLease;
+        leases_.erase(found);
+        return InvertedOwnerLeaseAbiStatusV1::Ok;
+    }
+
+    std::size_t active_lease_count() const noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return leases_.size();
+    }
+};
+
+// A process has one registry for the generated LLVM runtime ABI. Tests may
+// instantiate an isolated registry directly to avoid global cross-test state.
+inline InvertedPhysicalOwnerRuntimeV1& inverted_physical_owner_runtime_v1() {
+    static InvertedPhysicalOwnerRuntimeV1 runtime;
+    return runtime;
+}
+
+} // namespace oreslang::dop::mir
+
+// These functions are intended to be declared as external LLVM runtime calls.
+// Read and write entrypoints have different pointer types so a read lease does
+// not expose a mutable cell pointer to C++ callers.
+extern "C" inline std::int32_t atto_inverted_owner_acquire_read_v1(
+        std::uint64_t owner, std::uint64_t row, const char* field,
+        std::uint64_t expected_generation, std::uint64_t* lease_token,
+        const void** cell, std::uint64_t* cell_width,
+        std::uint64_t* allocation_extent, std::uint64_t* generation) noexcept {
+    return static_cast<std::int32_t>(
+        oreslang::dop::mir::inverted_physical_owner_runtime_v1().acquire(
+            owner, row, field, 0, expected_generation, lease_token, cell, nullptr,
+            cell_width, allocation_extent, generation));
+}
+
+extern "C" inline std::int32_t atto_inverted_owner_acquire_write_v1(
+        std::uint64_t owner, std::uint64_t row, const char* field,
+        std::uint64_t expected_generation, std::uint64_t* lease_token,
+        void** cell, std::uint64_t* cell_width,
+        std::uint64_t* allocation_extent, std::uint64_t* generation) noexcept {
+    return static_cast<std::int32_t>(
+        oreslang::dop::mir::inverted_physical_owner_runtime_v1().acquire(
+            owner, row, field, 1, expected_generation, lease_token, nullptr, cell,
+            cell_width, allocation_extent, generation));
+}
+
+extern "C" inline std::int32_t atto_inverted_owner_release_v1(
+        std::uint64_t lease_token) noexcept {
+    return static_cast<std::int32_t>(
+        oreslang::dop::mir::inverted_physical_owner_runtime_v1().release(lease_token));
+}
