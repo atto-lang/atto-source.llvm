@@ -345,6 +345,7 @@ struct Globals<'a> {
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
     native_readonly_candidate: bool,
+    native_portable_scalar_candidate: bool,
 }
 
 /// Where the code being checked lives.
@@ -655,17 +656,24 @@ fn generator_arg(f: &Func, target: &Func, args: &[Expr]) -> Option<TGenArg> {
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
-    check_impl(p, false)
+    check_impl(p, false, false)
 }
 
 /// Candidate typed tree only. The native backend must subsequently prove
 /// the closed readonly stack-object profile before emitting any artifact.
 /// Never select this candidate checker for ordinary browser or native code.
 pub fn check_native_readonly_candidate(p: &Program) -> R<TProgram> {
-    check_impl(p, true)
+    check_impl(p, true, false)
 }
 
-fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
+/// Typed candidate only: callers must restrict the entire tree to the closed
+/// scalar status/out profile and lower every arithmetic error before emission.
+/// Ordinary browser/native entry points retain the original division gate.
+pub fn check_native_portable_scalar_candidate(p: &Program) -> R<TProgram> {
+    check_impl(p, false, true)
+}
+
+fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_scalar_candidate: bool) -> R<TProgram> {
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -995,6 +1003,7 @@ fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
         actors,
         type_names: tn,
         native_readonly_candidate,
+        native_portable_scalar_candidate,
     };
 
     let main = match g.sigs.get(&("main".to_string(), 0)) {
@@ -2763,7 +2772,7 @@ impl<'a> FnCx<'a> {
                     ));
                 }
                 if a.ty == Type::Int && b.ty == Type::Int {
-                    if *op == BinOp::Div {
+                    if *op == BinOp::Div && !self.g.native_portable_scalar_candidate {
                         // Signed quotient truncates toward zero. Admit only
                         // divisions proved incapable of a division-specific
                         // ordinary error until typed error edges are available.

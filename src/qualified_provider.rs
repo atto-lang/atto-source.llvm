@@ -22,8 +22,21 @@ pub(crate) fn export_name(package: &str, version: &str, namespace: &str, symbol:
     result.push_str("_llvm_i64ret0");
     Ok(result)
 }
+pub(crate) fn portable_name(package:&str,version:&str,namespace:&str,symbol:&str)->Result<String,String>{
+    let name=export_name(package,version,namespace,symbol)?;
+    Ok(format!("{}_portable_i64a0",name.strip_suffix("_llvm_i64ret0").ok_or_else(||deny("ABI suffix"))?))
+}
 pub(crate) fn compile(input: &str, package: &str, version: &str, namespace: &str, symbol: &str) -> Result<String,String>{
     let export=export_name(package,version,namespace,symbol)?;
+    let source=selected_source(input,namespace,symbol)?;
+    super::compile_ir_impl_export(&source,super::LibraryProfile::FreestandingCore,None,None,Some(&export))
+}
+pub(crate) fn compile_portable(input:&str,package:&str,version:&str,namespace:&str,symbol:&str)->Result<String,String>{
+    let export=portable_name(package,version,namespace,symbol)?;
+    let source=selected_source(input,namespace,symbol)?;
+    super::qualified_consumer::compile_portable_provider(&source,&export)
+}
+fn selected_source(input:&str,namespace:&str,symbol:&str)->Result<String,String>{
     if input.len()>4096 || input.contains('\0'){return Err(deny("source budget"));}
     let header=format!("namespace {namespace};\npub fnc {symbol}(): int {{ return ");
     let expr=input.strip_prefix(&header).and_then(|s|s.strip_suffix("; }\n"))
@@ -34,8 +47,7 @@ pub(crate) fn compile(input: &str, package: &str, version: &str, namespace: &str
         || expr.contains("//") || expr.contains("/*") || expr.contains("*/") {
         return Err(deny("closed integer expression required"));
     }
-    let source=format!("pub fnc main(): int {{ return {expr}; }}");
-    super::compile_ir_impl_export(&source,super::LibraryProfile::FreestandingCore,None,None,Some(&export))
+    Ok(format!("pub fnc main(): int {{ return {expr}; }}\n"))
 }
 #[cfg(test)]
 mod tests{
