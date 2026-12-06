@@ -37,7 +37,7 @@ jobs:
           case "$1" in
             compile) exec "$COMPILER" "$2";;
             execute)
-              work=$(mktemp -d)
+              work=$(mktemp -d "$PWD/guest-work.XXXXXXXX")
               trap 'rm -rf "$work"' EXIT
               "$COMPILER" "$2" > "$work/guest.ll"
               grep -q '^; ModuleID' "$work/guest.ll"
