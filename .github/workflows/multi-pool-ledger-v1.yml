@@ -27,10 +27,10 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 88677b213ef1f0fde8b7924d93df7208a49593d5
-          test "$(git hash-object verification/multi_pool_reservation_ledger_v1.cpp)" = bd9cc9ab6e094dddc4b13f1703190a65547950cf
-          "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -I src/main/cpp/oreslang/runtime verification/multi_pool_reservation_ledger_v1.cpp -o "$RUNNER_TEMP/multi-pool"
-          "$RUNNER_TEMP/multi-pool" | tee "$RUNNER_TEMP/receipt"
-          echo 'MULTI_POOL_LEDGER_PASS 128 concurrent rounds' | diff - "$RUNNER_TEMP/receipt"
+          test "$(git hash-object verification/multi_pool_reservation_ledger_v1.cpp)" = d25502192a2a88a7e0075c2660ef07c79e6cc624
+          "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie -I src/main/cpp/oreslang/runtime verification/multi_pool_reservation_ledger_v1.cpp -o "$RUNNER_TEMP/multi-pool"
+          timeout 60s "$RUNNER_TEMP/multi-pool" | tee "$RUNNER_TEMP/receipt"
+          echo 'MULTI_POOL_LEDGER_PASS 128 concurrent rounds; 128 stale reuse rounds' | diff - "$RUNNER_TEMP/receipt"
           test "$(git hash-object verification/multi_pool_observer_check.cpp)" = 86cf58eaa66bd07d70066b808cc81f9168632208
           "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie -I src/main/cpp/oreslang/runtime verification/multi_pool_observer_check.cpp -o "$RUNNER_TEMP/multi-pool-observer"
           timeout 60s "$RUNNER_TEMP/multi-pool-observer" | tee "$RUNNER_TEMP/observer"

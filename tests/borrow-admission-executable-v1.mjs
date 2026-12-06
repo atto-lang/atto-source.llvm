@@ -1,10 +1,11 @@
 // Shared executable qualification corpus. No compiler is emulated.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
+import { rejectedOutputClean } from './borrow-admission-output-v1.mjs';
 
 const profiles = ['explicit-legacy', 'borrow-default-v1'];
 const cell = 'define class ParityCell as\n  pub let int value = 0;\nend\n';
@@ -71,18 +72,23 @@ function run(profile, adapter) {
   assert(isAbsolute(adapter), 'adapter must be an absolute executable path');
   const dir=mkdtempSync(join(tmpdir(),'atto-borrow-admission-'));
   const results=[];
-  const invoke=(phase,path)=>spawnSync(adapter,[phase,path,profile],{encoding:'utf8',timeout:90000,maxBuffer:8*1024*1024,shell:false});
+  // Adapter contract: resolve tool paths independently; all case-local output must stay in cwd.
+  const invoke=(phase,path,cwd)=>spawnSync(adapter,[phase,path,profile],{cwd,encoding:'utf8',timeout:90000,maxBuffer:8*1024*1024,shell:false});
   try {
     for (const c of cases(profile)) {
-      const path=join(dir,c.id+(profile==='explicit-legacy'?'.ores':'.atto'));
+      const caseDir=join(dir,c.id);
+      mkdirSync(caseDir);
+      const path=join(caseDir,c.id+(profile==='explicit-legacy'?'.ores':'.atto'));
       writeFileSync(path,c.source,{flag:'wx'});
-      const build=invoke('compile',path);
+      const originalDirectory=lstatSync(caseDir);
+      const build=invoke('compile',path,caseDir);
       let pass=false, detail='';
       if(c.reject) {
-        pass=rejection(build);
-        if(!pass) detail='expected semantic rejection; status='+build.status+' stderr='+String(build.stderr).slice(0,500);
+        const clean=rejectedOutputClean(caseDir,path,c.source,originalDirectory);
+        pass=rejection(build) && clean;
+        if(!pass) detail=!clean?'rejected compile changed source or left case-local output':'expected semantic rejection; status='+build.status+' stderr='+String(build.stderr).slice(0,500);
       } else if(compiled(build)) {
-        const guest=invoke('execute',path);
+        const guest=invoke('execute',path,caseDir);
         pass=guestPassed(guest,c.exit);
         if(!pass) detail='guest status='+guest.status+' stderr='+String(guest.stderr).slice(0,500);
       } else detail='compile status='+build.status+' stderr='+String(build.stderr).slice(0,500);
