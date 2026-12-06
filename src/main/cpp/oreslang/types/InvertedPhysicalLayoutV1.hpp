@@ -52,13 +52,13 @@ public:
             std::uint64_t max_bytes = 16u * 1024u * 1024u)
         : schema_(std::move(schema)),
           physical_(kind, checked_rows(rows), fields_for(schema_), lanes, std::move(groups),
-                    checked_budget(max_bytes), checked_budget(max_bytes)) {}
+                    checked_budget(max_bytes)) {}
 
     const hir::Layout& schema() const noexcept { return schema_; }
     const physical_v1::TypedPhysicalPlan& physical() const noexcept { return physical_; }
     std::uint64_t rows() const noexcept { return physical_.substrate().rows(); }
     std::uint64_t physical_bytes() const noexcept { return physical_.physical_bytes(); }
-    const std::vector<physical_v1::SegmentSpec>& segments() const noexcept {
+    const std::vector<oreslang::dop::SegmentSpec>& segments() const noexcept {
         return physical_.segments();
     }
     physical_v1::PhysicalCell cell(std::uint64_t row, std::uint32_t column) const {
