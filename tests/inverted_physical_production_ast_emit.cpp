@@ -152,17 +152,13 @@ end
             schema, kind, 5, layout == "aosoa" ? 4u : 1u, groups);
         verify_owner_permit_gates(schema, plan);
 
-        std::uint32_t column;
         std::uint64_t bits;
         const std::string field = argv[2];
         if (field == "id") {
-            column = 0;
             bits = 42;
         } else if (field == "enabled") {
-            column = 1;
             bits = 1;
         } else if (field == "weight") {
-            column = 2;
             bits = 0x4045400000000000ULL; // IEEE-754 binary64 42.5
         } else {
             throw std::invalid_argument("unknown field");
