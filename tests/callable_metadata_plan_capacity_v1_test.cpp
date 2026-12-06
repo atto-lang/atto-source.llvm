@@ -4,7 +4,9 @@
 using namespace atto::metadata_v1;
 static void require(bool v) { if (!v) std::abort(); }
 #include "callable_metadata_permutation_v1.hpp"
+#include "callable_metadata_schema_v1.hpp"
 int main() {
+    metadata_schema_v1::run();
     metadata_permutation_v1::run();
     constexpr std::array<std::string_view,cap> labels={"a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p"};
     std::array<Slot,cap> schema{};
