@@ -74,8 +74,12 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
     const auto other_schema = oreslang::dop::hir::Layout::from_decl(other_decl);
     const InvertedPhysicalLayoutPlanV1 other_physical(
         other_schema, oreslang::dop::physical_v1::LayoutKind::aos, 1);
-    require(!permit.valid_for(other_physical),
-            "owner permit was accepted for a different nominal schema");
+    LinearPlan fresh_owner(schema, 1);
+    fresh_owner.push(schema.columns());
+    auto fresh_permit = InvertedPhysicalAccessPermitV1::issue(
+        fresh_owner, "id", 0, InvertedAccessKindV1::Write);
+    require(!fresh_permit.valid_for(other_physical),
+            "live owner permit was accepted for a different nominal schema");
 }
 }
 
