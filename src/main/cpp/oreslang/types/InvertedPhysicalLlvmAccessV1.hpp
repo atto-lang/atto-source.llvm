@@ -23,8 +23,6 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
     if (layout.physical_bytes() == 0 ||
         layout.physical_bytes() > physical_v1::PhysicalLayoutPlanV1::kMaxBytes)
         throw std::invalid_argument("LLVM scalar storage extent outside ABI v1 budget");
-    if (invocation_row >= layout.rows())
-        throw std::out_of_range("LLVM roundtrip invocation row outside logical capacity");
     const auto first_cell = layout.cell(0, column);
     const auto kind = layout.schema().column(column).type;
     const std::uint64_t width = kind == InvertedScalarKind::Bool ? 1u : 8u;
@@ -39,7 +37,7 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
     std::ostringstream ir;
     ir << "; exact typed cell from compiler-owned physical plan v1\n";
     ir << "declare void @llvm.trap()\n";
-    ir << "define i64 @atto_layout_roundtrip(i64 %row) {\nentry:\n";
+    ir << "define i64 @atto_layout_roundtrip(i64 %row, i64 %expected.offset) {\nentry:\n";
     ir << "  %row.in.bounds = icmp ult i64 %row, " << layout.rows() << "\n";
     ir << "  br i1 %row.in.bounds, label %row.valid, label %row.invalid\n";
     ir << "row.invalid:\n";
@@ -63,6 +61,12 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
         ir << "  %access.offset = add i64 %row.offset, "
            << first_cell.absolute_offset << "\n";
     }
+    ir << "  %offset.matches = icmp eq i64 %access.offset, %expected.offset\n";
+    ir << "  br i1 %offset.matches, label %offset.valid, label %offset.invalid\n";
+    ir << "offset.invalid:\n";
+    ir << "  call void @llvm.trap()\n";
+    ir << "  unreachable\n";
+    ir << "offset.valid:\n";
     ir << "  %cell = getelementptr inbounds i8, ptr %base, i64 %access.offset\n";
 
     if (kind == InvertedScalarKind::I64) {
@@ -102,7 +106,10 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
     }
     ir << "}\n";
     ir << "define i32 @main() {\nentry:\n";
-    ir << "  %value = call i64 @atto_layout_roundtrip(i64 " << invocation_row << ")\n";
+    const auto expected_offset = invocation_row < layout.rows()
+        ? layout.cell(invocation_row, column).absolute_offset : 0u;
+    ir << "  %value = call i64 @atto_layout_roundtrip(i64 " << invocation_row
+       << ", i64 " << expected_offset << ")\n";
     // Compare the full loaded representation, not just a lossy low-width
     // projection. The process exit code is zero only for an exact roundtrip.
     ir << "  %expected.payload = add i64 0, " << payload_bits << "\n";
