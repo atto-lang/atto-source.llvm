@@ -91,7 +91,9 @@ public:
      * entire pre-publication cohort rather than only already-frozen waiters.
      */
     bool begin_preparation(Handle* out) {
-        if (out) *out = {};
+        // A live reservation must have an owner-visible handle.
+        if (!out) return false;
+        *out = {};
         std::lock_guard<std::mutex> guard(mutex_);
         if (sealed_ || active_descriptors_ >= max_waiters_) return false;
         const std::size_t slot = find_empty_slot_locked();
@@ -208,6 +210,7 @@ public:
             OresNativeActorScheduler* scheduler,
             OresNativeWakeTicket wake,
             Handle* out) {
+        if (!out) return Registration::Rejected;
         Handle handle{};
         if (!begin_preparation(&handle)) {
             if (out) *out = {};
@@ -216,7 +219,10 @@ public:
         if (out) *out = handle;
         const auto result = register_prepared(handle, bytes, scheduler, wake);
         if (result == Registration::Rejected) {
-            if (!cancel_preparation(handle))
+            // STOP may already have detached the PREPARING descriptor.
+            // Rejection leaves the reserved wake with the caller in either case.
+            if (!cancel_preparation(handle)
+                    && descriptor_state(handle) != DescriptorState::Inactive)
                 throw std::logic_error("async mailbox preparation ownership lost");
         }
         return result;
