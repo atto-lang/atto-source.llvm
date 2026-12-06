@@ -77,7 +77,8 @@ public:
             owner_->layout().name() != nominal_name_ ||
             physical.schema().name() != nominal_name_ ||
             column_ >= owner_->layout().columns() ||
-            column_ >= physical.schema().columns())
+            column_ >= physical.schema().columns() ||
+            owner_->layout().columns() != physical.schema().columns())
             return false;
         const auto& owner_column = owner_->layout().column(column_);
         const auto& physical_column = physical.schema().column(column_);
