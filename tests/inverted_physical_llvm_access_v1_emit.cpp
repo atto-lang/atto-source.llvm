@@ -3,6 +3,7 @@
 #include "oreslang/types/InvertedPhysicalLlvmAccessV1.hpp"
 
 #include <cstdint>
+#include <limits>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -10,7 +11,7 @@
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 3) throw std::invalid_argument("usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight>");
+        if (argc != 4) throw std::invalid_argument("usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row>");
         oreslang::InvertedStructDecl decl;
         decl.name = "Particle";
         decl.fields = {
@@ -41,9 +42,12 @@ int main(int argc, char** argv) {
         else if (field == "enabled") { column = 1; bits = 1; }
         else if (field == "weight") { column = 2; bits = 0x4045400000000000ULL; }
         else throw std::invalid_argument("unknown field");
-        // Row 4 forces the partial final AoSoA tile while remaining valid.
+        std::size_t consumed = 0;
+        const auto row = std::stoull(argv[3], &consumed, 10);
+        if (consumed != std::string(argv[3]).size())
+            throw std::invalid_argument("row must be an unsigned decimal integer");
         std::cout << oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
-            plan, 4, column, bits);
+            plan, row, column, bits);
         return std::cout.good() ? 0 : 74;
     } catch (const std::exception& e) {
         std::cerr << "INVERTED_LLVM_ACCESS_REJECTED: " << e.what() << "\n";
