@@ -59,7 +59,7 @@ private:
     };
     std::map<LeaseToken, ActiveLease> leases_;
     LeaseToken next_lease_{1};
-    enum class DomainState { Active, Retiring, Retired };
+    enum class DomainState { Active, Retiring };
     std::map<std::uint64_t, DomainState> domains_;
     bool domain_active_locked() const {
         if (current_domain_ == 0) return true;
@@ -122,7 +122,7 @@ public:
             if (owner->second.domain == id) owner = owners_.erase(owner);
             else ++owner;
         }
-        it->second = DomainState::Retired;
+        domains_.erase(it); // absent identities cannot be activated again
         return true;
     }
     static bool has_bound_domain() noexcept { return current_domain_ != 0; }
