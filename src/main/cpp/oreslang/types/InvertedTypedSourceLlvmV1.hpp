@@ -135,10 +135,6 @@ inline std::string emit_inverted_typed_source_native_ir_v1(
         const auto expected_name = "%expected." + std::to_string(row) + "." + std::to_string(column);
         ir << "  " << expected_name << " = add i64 0, "
            << inverted_llvm_i64_constant_v1(value.bits) << "\n";
-        const auto comparable = field.type == InvertedScalarKind::Bool ||
-                                field.type == InvertedScalarKind::I64 ||
-                                field.type == InvertedScalarKind::F64;
-        (void)comparable;
         const auto cmp_name = "%matches." + std::to_string(row) + "." + std::to_string(column);
         ir << "  " << cmp_name << " = icmp eq i64 " << loaded << ", "
            << expected_name << "\n";
