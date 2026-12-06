@@ -3,6 +3,7 @@
 # This proves the specialized host codegen primitive only, not .atto frontend
 # integration, runtime ownership, actor safety, or cross-backend parity.
 set -euo pipefail
+trap 'status=$?; printf "LLVM_TEST_COMMAND_FAILED status=%s line=%s command=%q\\n" "$status" "$LINENO" "$BASH_COMMAND" >&2; exit "$status"' ERR
 ulimit -c 0
 emitter="${1:?typed LLVM IR emitter executable}"
 clang="${2:?Clang executable}"
