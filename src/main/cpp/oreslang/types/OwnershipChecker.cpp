@@ -48,6 +48,8 @@ LocalOwnership& local(const Expression& expr, Locals& locals) {
     return it->second;
 }
 
+std::string_view boolean_intrinsic_member(std::string_view name);
+
 void check_value(const Expression& expr, Locals& locals, const Functions& functions);
 
 LocalOwnership& checked_field(const std::string& receiver, const std::string& field,
