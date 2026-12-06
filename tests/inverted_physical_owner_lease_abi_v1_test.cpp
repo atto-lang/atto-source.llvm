@@ -214,6 +214,7 @@ int main() {
     }
 
     // Exercise the exported C ABI wrappers against their process registry.
+    InvertedPhysicalOwnerRuntimeV1::TrustedDomainScope guest_domain(103);
     auto c_owner = std::make_shared<InvertedPhysicalOwnerV1>(
         oreslang::dop::mir::hir::Layout::from_decl(declaration()),
         1, LayoutKind::aos);
@@ -226,6 +227,20 @@ int main() {
         c_handle, 0, "id", c_owner->generation(), &c_token, &c_cell,
         &c_width, &c_extent, &c_generation) == static_cast<std::int32_t>(Status::Ok),
         "C ABI acquire failed");
+    {
+        InvertedPhysicalOwnerRuntimeV1::TrustedDomainScope unbound(0);
+        std::uint64_t denied = 99, w = 99, e = 99, g = 99;
+        const void* cell = c_cell;
+        require(atto_inverted_owner_acquire_read_v1(c_handle, 0, "id",
+            c_owner->generation(), &denied, &cell, &w, &e, &g)
+            == static_cast<std::int32_t>(Status::AccessDenied),
+            "unbound guest acquired lease");
+        require(denied == 0 && cell == nullptr && w == 0 && e == 0 && g == 0,
+            "unbound guest denial exposed metadata");
+        require(atto_inverted_owner_release_v1(c_token)
+            == static_cast<std::int32_t>(Status::AccessDenied),
+            "unbound guest released lease");
+    }
     const std::int64_t c_value = 77;
     std::memcpy(c_cell, &c_value, sizeof(c_value));
     require(atto_inverted_owner_release_v1(c_token) == static_cast<std::int32_t>(Status::Ok),
