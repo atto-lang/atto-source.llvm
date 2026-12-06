@@ -33,7 +33,8 @@ inline std::string inverted_llvm_f64_constant_v1(std::uint64_t bits) {
 inline std::string emit_inverted_typed_source_native_ir_v1(
         const VerifiedInvertedSourceTyped& source,
         physical_v1::LayoutKind layout_kind = physical_v1::LayoutKind::soa,
-        std::uint32_t lanes = 4) {
+        std::uint32_t lanes = 4,
+        std::vector<std::vector<std::uint32_t>> groups = {}) {
     if (!source.mir)
         throw std::invalid_argument("typed inverted native emitter requires verified MIR");
     const auto& module = *source.mir;
@@ -42,7 +43,7 @@ inline std::string emit_inverted_typed_source_native_ir_v1(
     if (rows == 0 || rows > 256 || schema.columns() == 0 ||
             schema.columns() > 64 || source.rows.size() > rows)
         throw std::invalid_argument("typed inverted native emitter budget exceeded");
-    InvertedPhysicalLayoutPlanV1 physical(schema, layout_kind, rows, lanes);
+    InvertedPhysicalLayoutPlanV1 physical(schema, layout_kind, rows, lanes, std::move(groups));
 
     std::vector<std::vector<InvertedScalarLiteral>> expected = source.rows;
     std::size_t write_cursor = 0;
