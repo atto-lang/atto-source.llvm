@@ -49,7 +49,7 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
     ir << "; exact typed cell from compiler-owned physical plan v1\n";
     ir << "declare void @llvm.trap()\n";
     ir << "define i64 @atto_layout_roundtrip(i64 %row, i64 %expected.offset) {\nentry:\n";
-    ir << "  %row.in.bounds = icmp ult i64 %row, " << layout.rows() << "\n";
+    ir << "  %row.in.bounds = icmp ult i64 %row, " << permit.logical_length() << "\n";
     ir << "  br i1 %row.in.bounds, label %row.valid, label %row.invalid\n";
     ir << "row.invalid:\n";
     ir << "  call void @llvm.trap()\n";
@@ -117,7 +117,7 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
     }
     ir << "}\n";
     ir << "define i32 @main() {\nentry:\n";
-    const auto expected_offset = invocation_row < layout.rows()
+    const auto expected_offset = invocation_row < permit.logical_length()
         ? layout.cell(invocation_row, column).absolute_offset : 0u;
     ir << "  %value = call i64 @atto_layout_roundtrip(i64 " << invocation_row
        << ", i64 " << expected_offset << ")\n";
