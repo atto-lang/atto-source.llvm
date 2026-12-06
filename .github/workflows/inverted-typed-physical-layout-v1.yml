@@ -60,4 +60,4 @@ jobs:
             -Isrc/main/cpp tests/inverted_physical_layout_v1_test.cpp \
             -o "$RUNNER_TEMP/inverted-physical-layout"
           timeout 30s "$RUNNER_TEMP/inverted-physical-layout" | tee "$RUNNER_TEMP/layout.log"
-          grep -Fx 'INVERTED_TYPED_PHYSICAL_LAYOUT_V1_PASS configurations=246 live_cells=4485 lane_widths=1026 guest_execution=NOT_CLAIMED' "$RUNNER_TEMP/layout.log"
+          grep -Fx 'INVERTED_TYPED_PHYSICAL_LAYOUT_V1_PASS configurations=1599 live_cells=4485 lane_widths=1026 guest_execution=NOT_CLAIMED' "$RUNNER_TEMP/layout.log"
