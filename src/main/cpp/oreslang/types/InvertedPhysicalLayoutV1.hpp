@@ -30,6 +30,12 @@ class InvertedPhysicalLayoutPlanV1 final {
         return fields;
     }
 
+    static std::uint64_t checked_rows(std::uint64_t rows) {
+        if (rows == 0)
+            throw std::invalid_argument("inverted physical layout capacity must be positive");
+        return rows;
+    }
+
 public:
     InvertedPhysicalLayoutPlanV1(
             hir::Layout schema,
@@ -39,7 +45,7 @@ public:
             std::vector<std::vector<std::uint32_t>> groups = {},
             std::uint64_t max_bytes = 16u * 1024u * 1024u)
         : schema_(std::move(schema)),
-          physical_(kind, rows, fields_for(schema_), lanes, std::move(groups),
+          physical_(kind, checked_rows(rows), fields_for(schema_), lanes, std::move(groups),
                     static_cast<std::uint64_t>(16u * 1024u * 1024u),
                     max_bytes) {}
 
