@@ -24,9 +24,9 @@ void require(bool condition, const char* message) {
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 3)
+        if (argc != 4)
             throw std::invalid_argument(
-                "usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight>");
+                "usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row>");
 
         constexpr std::string_view source = R"atto(
 define inverted struct Particle as
@@ -90,9 +90,14 @@ end
             throw std::invalid_argument("unknown field");
         }
 
-        // Row 4 exercises a partial final AoSoA tile (5 rows, 4 lanes).
+        if (argv[3][0] == '-')
+            throw std::invalid_argument("row must be an unsigned decimal integer");
+        std::size_t consumed = 0;
+        const auto row = std::stoull(argv[3], &consumed, 10);
+        if (consumed != std::string(argv[3]).size())
+            throw std::invalid_argument("row must be an unsigned decimal integer");
         std::cout << oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
-            plan, 4, column, bits);
+            plan, row, column, bits);
         return std::cout.good() ? 0 : 74;
     } catch (const std::exception& error) {
         std::cerr << "INVERTED_LLVM_ACCESS_REJECTED: " << error.what() << "\n";
