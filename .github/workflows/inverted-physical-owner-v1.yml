@@ -51,7 +51,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
-          "$CXX" -std=c++17 "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+          "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
             -fsanitize=address,undefined -fno-omit-frame-pointer \
             -Isrc/main/cpp tests/inverted_physical_owner_v1_test.cpp \
             -o "$RUNNER_TEMP/inverted-physical-owner-v1-test"
@@ -87,9 +87,28 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
-          "$CXX" -std=c++17 "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+          "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
             -fsanitize=address,undefined -fno-omit-frame-pointer \
             -Isrc/main/cpp tests/inverted_physical_owner_lease_abi_v1_test.cpp \
             -o "$RUNNER_TEMP/inverted-physical-owner-lease-abi-v1-test"
           timeout 30s "$RUNNER_TEMP/inverted-physical-owner-lease-abi-v1-test"
           echo "INVERTED_PHYSICAL_OWNER_LEASE_ABI_V1_PASS compiler=$CXX optimization=$OPT scope=runtime-host-abi-not-llvm-guest"
+
+  runtime-lease-thread-sanitizer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute concurrent owner regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          g++ -std=c++17 -pthread -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=thread -Isrc/main/cpp tests/inverted_physical_owner_lease_abi_v1_test.cpp -o "$RUNNER_TEMP/owner-tsan"
+          timeout 60s "$RUNNER_TEMP/owner-tsan"
+          echo OWNER_RUNTIME_TSAN_PASS
