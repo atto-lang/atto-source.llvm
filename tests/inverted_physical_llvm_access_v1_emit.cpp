@@ -11,7 +11,7 @@
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 4) throw std::invalid_argument("usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row>");
+        if (argc != 5) throw std::invalid_argument("usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row> <logical-length>");
         oreslang::InvertedStructDecl decl;
         decl.name = "Particle";
         decl.fields = {
@@ -48,8 +48,14 @@ int main(int argc, char** argv) {
         const auto row = std::stoull(argv[3], &consumed, 10);
         if (consumed != std::string(argv[3]).size())
             throw std::invalid_argument("row must be an unsigned decimal integer");
+        if (argv[4][0] == '-')
+            throw std::invalid_argument("logical length must be an unsigned decimal integer");
+        consumed = 0;
+        const auto logical_length = std::stoull(argv[4], &consumed, 10);
+        if (consumed != std::string(argv[4]).size() || logical_length == 0 || logical_length > 5)
+            throw std::invalid_argument("logical length must be in 1..=5");
         oreslang::dop::hir::LinearPlan owner(schema, 5);
-        for (std::size_t index = 0; index < 5; ++index) owner.push(3);
+        for (std::size_t index = 0; index < logical_length; ++index) owner.push(3);
         auto permit = oreslang::dop::mir::InvertedPhysicalAccessPermitV1::issue(
             owner, field, row, oreslang::dop::mir::InvertedAccessKindV1::Write);
         std::cout << oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
