@@ -1,5 +1,7 @@
 #include "oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp"
 
+#include <atomic>
+#include <thread>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -139,6 +141,41 @@ int main() {
     require(runtime.release(write_token) == Status::UnknownLease,
             "final lease double release succeeded");
     require(runtime.active_lease_count() == 0, "lease registry leaked an active token");
+
+    // Race explicit close against acquisition while the owner object remains alive.
+    for (int iteration = 0; iteration < 128; ++iteration) {
+        InvertedPhysicalOwnerRuntimeV1 concurrent;
+        auto target = std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::mir::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+        target->append_zeroed_row();
+        const auto h = concurrent.register_owner(target);
+        const auto g = target->generation();
+        std::atomic<bool> start{false};
+        std::thread closer([&] {
+            while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+            target->close();
+        });
+        start.store(true, std::memory_order_release);
+        std::uint64_t token = 0, w = 0, e = 0, actual = 0;
+        const void* cell = nullptr;
+        const auto result = concurrent.acquire(h, 0, "id", 0, g, &token,
+            &cell, nullptr, &w, &e, &actual);
+        closer.join();
+        require(result == Status::Ok || result == Status::AccessDenied,
+            "unexpected close/acquire result");
+        if (result == Status::Ok) {
+            std::int64_t value = -1;
+            std::memcpy(&value, cell, sizeof(value));
+            require(value == 0, "close invalidated pinned cell");
+            require(concurrent.release(token) == Status::Ok, "close race release failed");
+        } else {
+            require(token == 0 && cell == nullptr, "closed owner published cell");
+        }
+        require(concurrent.acquire(h, 0, "id", 0, g, &token,
+            &cell, nullptr, &w, &e, &actual) == Status::AccessDenied,
+            "closed owner admitted new lease");
+        require(concurrent.active_lease_count() == 0, "close race leaked lease");
+    }
 
     // Exercise the exported C ABI wrappers against their process registry.
     auto c_owner = std::make_shared<InvertedPhysicalOwnerV1>(
