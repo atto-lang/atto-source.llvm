@@ -25,7 +25,7 @@ class InvertedPhysicalOwnerV1 final {
     throw std::invalid_argument("inverted owner exceeds ABI v1 allocation budget");
   }
  };
- inline static std::atomic<std::uint64_t> next_id_{1}; std::shared_ptr<State> state_;
+ inline static std::atomic<std::uint64_t> next_id_{1}; const std::shared_ptr<State> state_;
  static std::uint64_t allocate_id(){auto id=next_id_.load(std::memory_order_relaxed);
   for(;;){if(id==std::numeric_limits<std::uint64_t>::max())throw std::overflow_error("owner identity exhausted");
    if(next_id_.compare_exchange_weak(id,id+1,std::memory_order_relaxed))return id;}}
@@ -91,6 +91,6 @@ public:
   if(cell.absolute_offset>state_->bytes.size()||width>state_->bytes.size()-cell.absolute_offset)throw std::out_of_range("cell escapes owner allocation");
   if(kind==InvertedOwnerAccessKindV1::Write)state_->writer=true;else ++state_->readers;
   return AccessLease(state_,row,col,static_cast<std::size_t>(cell.absolute_offset),width,kind);}
- void close()noexcept{if(!state_)return;{std::lock_guard<std::mutex>l(state_->mutex);state_->closed=true;}state_.reset();}
+ void close()noexcept{if(!state_)return;{std::lock_guard<std::mutex>l(state_->mutex);state_->closed=true;}}
 };
 }
