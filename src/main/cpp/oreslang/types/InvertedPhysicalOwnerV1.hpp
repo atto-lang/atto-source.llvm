@@ -80,6 +80,8 @@ public:
   if(state_->writer||state_->readers)throw std::logic_error("leases block structural append");
   if(state_->generation==std::numeric_limits<std::uint64_t>::max())throw std::overflow_error("generation exhausted");
   auto row=state_->admission.length();state_->admission.push(state_->admission.layout().columns());++state_->generation;return row;}
+ // Trusted host/runtime primitive only. Guest code must enter through
+ // InvertedPhysicalOwnerRuntimeV1 so execution-domain and token checks apply.
  AccessLease issue(std::size_t row,std::string_view field,InvertedOwnerAccessKindV1 kind){if(!state_)throw std::logic_error("closed owner");
   std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);if(row>=state_->admission.length())throw std::out_of_range("row not initialized");
   if(kind==InvertedOwnerAccessKindV1::Write){if(state_->writer||state_->readers)throw std::logic_error("write lease conflict");}
