@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <exception>
 #include <map>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -110,6 +111,9 @@ public:
         std::string_view field;
         if (!valid_field_name(field_name, field))
             return InvertedOwnerLeaseAbiStatusV1::InvalidArgument;
+
+        if (row > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()))
+            return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
 
         try {
             // Keep registration and admission atomic with respect to
