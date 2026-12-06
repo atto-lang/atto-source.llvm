@@ -19,16 +19,18 @@ class InvertedPhysicalAccessPermitV1 final {
     std::string field_name_;
     std::size_t column_;
     std::size_t row_;
+    std::size_t logical_length_;
     std::size_t operation_count_;
     InvertedAccessKindV1 kind_;
 
     InvertedPhysicalAccessPermitV1(
             const hir::LinearPlan& owner, std::string nominal_name,
             std::string field_name, std::size_t column, std::size_t row,
-            std::size_t operation_count, InvertedAccessKindV1 kind)
+            std::size_t logical_length, std::size_t operation_count,
+            InvertedAccessKindV1 kind)
         : owner_(&owner), nominal_name_(std::move(nominal_name)),
           field_name_(std::move(field_name)), column_(column), row_(row),
-          operation_count_(operation_count), kind_(kind) {}
+          logical_length_(logical_length), operation_count_(operation_count), kind_(kind) {}
 
 public:
     InvertedPhysicalAccessPermitV1(const InvertedPhysicalAccessPermitV1&) = delete;
@@ -46,6 +48,9 @@ public:
         const auto column = owner.layout().field_index(field);
         if (column >= owner.layout().columns())
             throw std::out_of_range("inverted field outside typed owner schema");
+        if (owner.length() == 0)
+            throw std::out_of_range("cannot authorize memory access on an empty inverted owner");
+        const auto logical_length = owner.length();
         const auto before = owner.operations().size();
         if (kind == InvertedAccessKindV1::Read)
             (void)owner.read_runtime_checked(static_cast<std::size_t>(row), field);
@@ -63,10 +68,11 @@ public:
             throw std::logic_error("inverted owner access receipt does not match admitted operation");
         return InvertedPhysicalAccessPermitV1(
             owner, owner.layout().name(), std::string(field), column,
-            static_cast<std::size_t>(row), operations.size(), kind);
+            static_cast<std::size_t>(row), logical_length, operations.size(), kind);
     }
 
     std::size_t row() const noexcept { return row_; }
+    std::size_t logical_length() const noexcept { return logical_length_; }
     std::size_t column() const noexcept { return column_; }
     InvertedAccessKindV1 kind() const noexcept { return kind_; }
     std::string_view field() const noexcept { return field_name_; }
@@ -75,6 +81,7 @@ public:
         if (!owner_ || owner_->closed() ||
             owner_->operations().size() != operation_count_ ||
             owner_->layout().name() != nominal_name_ ||
+            owner_->length() != logical_length_ ||
             physical.schema().name() != nominal_name_ ||
             column_ >= owner_->layout().columns() ||
             column_ >= physical.schema().columns() ||
