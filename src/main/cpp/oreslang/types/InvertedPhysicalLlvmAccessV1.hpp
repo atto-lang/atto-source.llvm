@@ -4,9 +4,7 @@
 // ownership verifier, or authorization to expose the allocation externally.
 #include "oreslang/types/InvertedPhysicalAccessPermitV1.hpp"
 
-#include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -99,11 +97,12 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
         ir << "  %result = zext i8 %loaded to i64\n";
         ir << "  ret i64 %result\n";
     } else if (kind == InvertedScalarKind::F64) {
-        double value = 0.0;
-        static_assert(sizeof(value) == sizeof(payload_bits), "binary64 storage required");
-        std::memcpy(&value, &payload_bits, sizeof(value));
-        if (!std::isfinite(value) || value < -127.0 || value > 127.0)
-            throw std::invalid_argument("LLVM f64 test store requires finite bounded payload");
+        static_assert(sizeof(double) == sizeof(payload_bits) &&
+                      std::numeric_limits<double>::is_iec559,
+                      "IEEE-754 binary64 storage required");
+        // Treat f64 as its exact IEEE-754 payload. NaNs (including payloads),
+        // infinities, signed zero and subnormals must survive a load/store
+        // without host conversion or canonicalization.
         ir << "  store double 0x" << std::hex << std::uppercase
            << std::setw(16) << std::setfill('0') << payload_bits << std::dec
            << ", ptr %cell, align 8\n";
