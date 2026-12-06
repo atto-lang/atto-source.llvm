@@ -182,6 +182,37 @@ int main() {
         require(concurrent.active_lease_count() == 0, "close race leaked lease");
     }
 
+    // Distinct trusted domains on the same scheduler thread.
+    {
+        using Scope = InvertedPhysicalOwnerRuntimeV1::TrustedDomainScope;
+        InvertedPhysicalOwnerRuntimeV1 isolated;
+        Scope actor_a(101);
+        auto target = std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::mir::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+        target->append_zeroed_row();
+        const auto h = isolated.register_owner(target);
+        const auto g = target->generation();
+        std::uint64_t token = 0, w = 0, e = 0, actual = 0;
+        const void* cell = nullptr;
+        require(isolated.acquire(h, 0, "id", 0, g, &token, &cell, nullptr,
+            &w, &e, &actual) == Status::Ok, "own domain acquisition failed");
+        {
+            Scope actor_b(102);
+            std::uint64_t denied = 99;
+            const void* denied_cell = cell;
+            require(isolated.acquire(h, 0, "id", 0, g, &denied, &denied_cell,
+                nullptr, &w, &e, &actual) == Status::AccessDenied,
+                "foreign domain acquired owner");
+            require(denied == 0 && denied_cell == nullptr, "foreign domain exposed cell");
+            require(isolated.release(token) == Status::AccessDenied,
+                "foreign domain released lease");
+            require(!isolated.unregister_owner(h), "foreign domain unregistered owner");
+            require(isolated.active_lease_count() == 1, "foreign domain changed lease count");
+        }
+        require(isolated.release(token) == Status::Ok, "restored domain release failed");
+        require(isolated.unregister_owner(h), "restored domain unregister failed");
+    }
+
     // Exercise the exported C ABI wrappers against their process registry.
     auto c_owner = std::make_shared<InvertedPhysicalOwnerV1>(
         oreslang::dop::mir::hir::Layout::from_decl(declaration()),
