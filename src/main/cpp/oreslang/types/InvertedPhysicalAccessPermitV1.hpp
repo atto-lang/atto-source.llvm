@@ -8,11 +8,15 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace oreslang::dop::mir {
 
 enum class InvertedAccessKindV1 { Read, Write };
 
+// The issuing LinearPlan must outlive this move-only receipt. Any later owner
+// operation, close, or logical-length change invalidates the receipt before
+// code generation; callers must not retain it across owner mutation.
 class InvertedPhysicalAccessPermitV1 final {
     const hir::LinearPlan* owner_;
     std::string nominal_name_;
