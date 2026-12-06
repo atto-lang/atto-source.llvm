@@ -78,19 +78,38 @@ int main() {
             nullptr, &writable_cell, &ignored_width, &ignored_extent, &ignored_gen)
             == Status::AccessDenied,
             "write was admitted while a reader held the cell");
+
+    // Multiple shared readers may coexist and observe the same owner bytes.
+    std::uint64_t second_read_token = 0;
+    const void* second_read_cell = nullptr;
+    require(runtime.acquire(handle, 0, "id", 0, generation, &second_read_token,
+            &second_read_cell, nullptr, &ignored_width, &ignored_extent, &ignored_gen)
+            == Status::Ok,
+            "second compatible read lease was refused");
+    std::int64_t second_readback = 0;
+    std::memcpy(&second_readback, second_read_cell, sizeof(second_readback));
+    require(second_readback == expected, "concurrent read lease observed different bytes");
+    require(runtime.release(second_read_token) == Status::Ok,
+            "second read lease release failed");
     require(runtime.release(read_token) == Status::Ok, "read lease release failed");
 
-    // Stale generations and invalid fields reject before a pointer is returned.
+    // A real structural mutation advances generation. The old generation
+    // must now be rejected even though the row itself remains in bounds.
+    require(owner->append_zeroed_row() == 1, "second row append failed");
+    const auto next_generation = owner->generation();
+    require(next_generation == generation + 1, "owner generation did not advance");
+
+    // Stale generations, invalid fields and out-of-bounds rows reject before a pointer is returned.
     std::uint64_t rejected_token = 0;
-    require(runtime.acquire(handle, 0, "id", 0, generation + 1,
+    require(runtime.acquire(handle, 0, "id", 0, generation,
             &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
             == Status::StaleGeneration && rejected_token == 0 && readonly_cell == nullptr,
-            "stale generation did not fail closed");
-    require(runtime.acquire(handle, 0, "missing", 0, generation,
+            "pre-mutation generation did not fail closed");
+    require(runtime.acquire(handle, 0, "missing", 0, next_generation,
             &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
             == Status::AccessDenied && rejected_token == 0 && readonly_cell == nullptr,
             "unknown field did not fail closed");
-    require(runtime.acquire(handle, 1, "id", 0, generation,
+    require(runtime.acquire(handle, 2, "id", 0, next_generation,
             &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
             == Status::AccessDenied && rejected_token == 0 && readonly_cell == nullptr,
             "out-of-bounds row did not fail closed");
@@ -101,7 +120,7 @@ int main() {
 
     // Unregister prevents new acquisition. The active lease's AccessLease
     // still owns the backing State, so bytes remain valid after owner teardown.
-    require(runtime.acquire(handle, 0, "id", 1, generation, &write_token, nullptr,
+    require(runtime.acquire(handle, 0, "id", 1, next_generation, &write_token, nullptr,
             &writable_cell, &width, &extent, &actual_generation) == Status::Ok,
             "final pin lease acquisition failed");
     require(runtime.unregister_owner(handle), "owner unregister failed");
@@ -112,7 +131,7 @@ int main() {
     std::int64_t pinned_readback = 0;
     std::memcpy(&pinned_readback, writable_cell, sizeof(pinned_readback));
     require(pinned_readback == pinned_value, "active lease did not pin backing bytes");
-    require(runtime.acquire(handle, 0, "id", 0, generation, &rejected_token,
+    require(runtime.acquire(handle, 0, "id", 0, next_generation, &rejected_token,
             &readonly_cell, nullptr, &width, &extent, &actual_generation)
             == Status::UnknownOwner,
             "unregistered owner accepted a new lease");
