@@ -4,6 +4,7 @@
 // it is still a restricted schema/physical-access probe, not general guest
 // lowering or ownership/allocator certification.
 #include "oreslang/frontend/Parser.hpp"
+#include "oreslang/types/InvertedProductionSourceMir.hpp"
 #include "oreslang/types/InvertedPhysicalLlvmAccessV1.hpp"
 #include "oreslang/types/InvertedTypedPlan.hpp"
 
@@ -110,6 +111,42 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 2) {
+            const std::string_view mode(argv[1]);
+            const std::string_view terminal_read =
+                mode == "source-valid" ? "return rows.get(0, left);"
+              : mode == "source-uninitialized" ? "return rows.get(1, left);"
+              : mode == "source-capacity-oob" ? "return rows.get(3, left);"
+              : throw std::invalid_argument("unknown production source fixture");
+            const std::string source =
+                "define inverted struct Pair as\n"
+                "    let left: i64;\n"
+                "    let right: i64;\n"
+                "end\n"
+                "fnc main(): int {\n"
+                "    let rows = InvertedArray<Pair>.with_capacity(3);\n"
+                "    rows.push(10, 20);\n"
+                "    rows.set(0, left, 42);\n" +
+                std::string(terminal_read) + "\n"
+                "}\n";
+            const auto source_program = oreslang::parse_unresolved_program(source);
+            if (source_program.inverted_structs.size() != 1 ||
+                !source_program.inverted_main ||
+                source_program.inverted_main->operations.size() != 3 ||
+                !source_program.functions.empty() || !source_program.classes.empty() ||
+                !source_program.actors.empty() || !source_program.imports.empty())
+                throw std::logic_error("production parser did not preserve the bounded inverted source program");
+            const auto verified = oreslang::dop::mir::verify_production_inverted_i64(source_program);
+            const auto ir = oreslang::dop::mir::emit_native_i64_pair_ir(
+                verified.mir, verified.operands);
+            if (ir.find("store i64 42") == std::string::npos ||
+                ir.find("load i64") == std::string::npos ||
+                ir.find("icmp ult i64") == std::string::npos ||
+                ir.find("call void @llvm.trap()") == std::string::npos)
+                throw std::logic_error("production source MIR omitted typed field operations or bounds guards");
+            std::cout << ir;
+            return std::cout.good() ? 0 : 74;
+        }
         if (argc != 5 && argc != 6)
             throw std::invalid_argument(
                 "usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row> <logical-length> [f64-bits-hex]");
