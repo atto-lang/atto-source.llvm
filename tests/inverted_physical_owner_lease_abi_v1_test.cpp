@@ -206,6 +206,11 @@ int main() {
             require(isolated.acquire(registered, 0, "id", 0, g, &token, &cell,
                 nullptr, &w, &e, &actual) == Status::Ok, "own domain acquisition failed");
             {
+                InvertedPhysicalOwnerRuntimeV1::ExecutionScope nested_same_domain(isolated, a);
+                require(isolated.release(token) == Status::AccessDenied,
+                    "nested execution scope released outer scope lease");
+            }
+            {
                 InvertedPhysicalOwnerRuntimeV1::ExecutionScope actor_b(isolated, b);
                 std::uint64_t denied = 99;
                 const void* denied_cell = cell;
