@@ -26,5 +26,12 @@ public:
         if(!valid_range(lo,hi)||!valid_range(l,h))return std::nullopt;
         return hi<=l||h<=lo;
     }
+    // Same proven allocation, origin, stride, nominal layout and lifetime only.
+    std::optional<bool> field_ranges_disjoint(std::uint64_t lo,std::uint64_t hi,
+        std::uint64_t other_offset,std::uint64_t other_width,std::uint64_t l,std::uint64_t h) const {
+        if(!valid_range(lo,hi)||!valid_range(l,h)||!other_width||
+            other_offset>stride_||other_width>stride_-other_offset)return std::nullopt;
+        return hi<=l||h<=lo||offset_+width_<=other_offset||other_offset+other_width<=offset_;
+    }
 };
 }

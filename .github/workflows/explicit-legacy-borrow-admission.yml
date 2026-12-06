@@ -22,7 +22,7 @@ jobs:
           set -euo pipefail
           export PYTHONDONTWRITEBYTECODE=1
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git rev-parse HEAD:tests/borrow-admission-executable-v1.mjs)" = bd6e99e1a83de1681f36181d611a07415cb76b2e
+          test "$(git rev-parse HEAD:tests/borrow-admission-executable-v1.mjs)" = d3dff47c7238574d7f6822aed25405337b75cf19
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           sudo apt-get update -qq
@@ -37,7 +37,7 @@ jobs:
           case "$1" in
             compile) exec "$COMPILER" "$2";;
             execute)
-              work=$(mktemp -d)
+              work=$(mktemp -d "$PWD/guest-work.XXXXXXXX")
               trap 'rm -rf "$work"' EXIT
               "$COMPILER" "$2" > "$work/guest.ll"
               grep -q '^; ModuleID' "$work/guest.ll"

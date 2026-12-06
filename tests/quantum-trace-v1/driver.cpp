@@ -1,0 +1,5 @@
+#include "SourceCooperationQuantum.h"
+#include <iostream>
+#include <string>
+struct Clock { using rep=int64_t; using period=std::nano; using duration=std::chrono::nanoseconds;using time_point=std::chrono::time_point<Clock>; static constexpr bool is_steady=true; static rep value; static time_point now() noexcept {return time_point(duration(value));}}; Clock::rep Clock::value=0;
+int main(int argc,char**argv){if(argc!=2)return 2; oreslang::runtime::BasicSourceCooperationQuantum<Clock> q(static_cast<uint32_t>(std::stoul(argv[1])),std::chrono::milliseconds(2));std::string op;while(std::cin>>op){int result=-1;if(op=="B")q.beginDispatch();else if(op=="A")q.recordedCooperate();else if(op=="C")std::cin>>Clock::value;else if(op=="E")result=q.completedBackedgeNeedsCheck();else if(op=="P"){int w;std::cin>>w;result=q.shouldCooperateAtCheck(w!=0);}else return 2;std::cout<<result<<' '<<q.hasPendingHandoff()<<' '<<q.pendingHandoffOnNoYieldExit()<<' '<<q.completedBackedgesThisDispatch()<<' '<<q.timeSinceLastCooperate().count()<<'\n';}}

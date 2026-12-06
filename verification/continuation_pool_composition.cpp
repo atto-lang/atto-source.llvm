@@ -72,7 +72,19 @@ void enumerate(const std::vector<int>& a,const std::vector<int>& b,std::size_t i
 }
 int main(){
     const std::vector<std::vector<int>> plans={{0,1,2,2},{3,0,2,4,2,2},{3,0,4,5,2},{3,4,2,0,2},{3,0,2,4,5,2}};
-    for(const auto& a:plans)for(const auto& b:plans){std::vector<int> order;enumerate(a,b,0,0,order);}
-    require(histories==9814&&steps==108584&&denied&&refunds&&quarantines,"census");
+    // Independent combinatorial census: each local plan has fixed outcomes.
+    constexpr std::array<std::array<std::uint64_t,3>,5> outcomes{{{1,1,0},{2,1,0},{1,0,1},{1,1,0},{2,0,1}}};
+    for(std::size_t i=0;i<plans.size();++i)for(std::size_t j=0;j<plans.size();++j){
+        const auto& a=plans[i];const auto& b=plans[j];
+        std::uint64_t n=1;
+        for(std::size_t k=1;k<=a.size();++k)n=n*(b.size()+k)/k;
+        const auto h=histories,s=steps,d=denied,r=refunds,q=quarantines;
+        std::vector<int> order;enumerate(a,b,0,0,order);
+        require(histories-h==n&&steps-s==n*(a.size()+b.size()),"per-plan schedule census");
+        require(denied-d==n*(outcomes[i][0]+outcomes[j][0]),"per-plan denial census");
+        require(refunds-r==n*(outcomes[i][1]+outcomes[j][1]),"per-plan refund census");
+        require(quarantines-q==n*(outcomes[i][2]+outcomes[j][2]),"per-plan quarantine census");
+    }
+    require(histories==9814&&steps==108584&&denied==31556&&refunds==10556&&quarantines==9072,"census");
     std::cout<<"NATIVE_POOL_COMPOSITION_PASS histories="<<histories<<" operations="<<steps<<" capacity_probes="<<steps*2<<" denied="<<denied<<" refunds="<<refunds<<" quarantines="<<quarantines<<'\n';
 }
