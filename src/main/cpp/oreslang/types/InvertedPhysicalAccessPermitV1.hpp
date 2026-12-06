@@ -82,6 +82,7 @@ public:
             owner_->operations().size() != operation_count_ ||
             owner_->layout().name() != nominal_name_ ||
             owner_->length() != logical_length_ ||
+            logical_length_ > physical.rows() ||
             physical.schema().name() != nominal_name_ ||
             column_ >= owner_->layout().columns() ||
             column_ >= physical.schema().columns() ||
