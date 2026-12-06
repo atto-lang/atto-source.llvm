@@ -128,7 +128,11 @@ public:
     // Trusted scheduler only: caller must establish that the domain has
     // stopped executing and no raw cell pointer can be used again.
     // This is not a cancellation request or a quiescence detector.
-    bool drain_quiescent_domain(std::uint64_t id) {
+    bool drain_quiescent_domain(std::uint64_t id) = delete;
+
+private:
+    // Disabled until scheduler-issued quiescence evidence is implemented.
+    bool drain_quiescent_domain_unchecked(std::uint64_t id) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = domains_.find(id);
         if (it == domains_.end() || it->second != DomainState::Retiring) return false;
@@ -138,6 +142,7 @@ public:
         }
         return true;
     }
+public:
     static bool has_bound_domain() noexcept { return current_domain_ != 0; }
     InvertedPhysicalOwnerRuntimeV1() = default;
     InvertedPhysicalOwnerRuntimeV1(const InvertedPhysicalOwnerRuntimeV1&) = delete;
