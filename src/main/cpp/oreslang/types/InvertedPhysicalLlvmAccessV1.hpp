@@ -21,7 +21,7 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
         std::uint32_t column,
         std::uint64_t payload_bits) {
     if (layout.physical_bytes() == 0 ||
-        layout.physical_bytes() > physical_v1::PhysicalLayoutPlanV1::kMaxBytes)
+        layout.physical_bytes() > 16u * 1024u * 1024u)
         throw std::invalid_argument("LLVM scalar storage extent outside ABI v1 budget");
     const auto first_cell = layout.cell(0, column);
     const auto kind = layout.schema().column(column).type;
