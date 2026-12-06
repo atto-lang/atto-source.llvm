@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - 'src/main/cpp/oreslang/types/InvertedPhysicalLayoutV1.hpp'
+      - 'CMakeLists.txt'
+      - 'tests/native_inverted_physical_llvm_access_v1.sh'
+      - 'tests/inverted_physical_llvm_access_v1_emit.cpp'
+      - 'src/main/cpp/oreslang/types/InvertedPhysicalLlvmAccessV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedTypedPlan.hpp'
       - 'src/main/cpp/oreslang/types/DopPhysicalLayoutV1.hpp'
       - 'src/main/cpp/oreslang/runtime/DopHeterogeneousLayout.hpp'
@@ -61,3 +65,38 @@ jobs:
             -o "$RUNNER_TEMP/inverted-physical-layout"
           timeout 30s "$RUNNER_TEMP/inverted-physical-layout" | tee "$RUNNER_TEMP/layout.log"
           grep -Fx 'INVERTED_TYPED_PHYSICAL_LAYOUT_V1_PASS configurations=1599 live_cells=4485 lane_widths=1026 guest_execution=NOT_CLAIMED' "$RUNNER_TEMP/layout.log"
+
+  llvm-load-store:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install native C++ and LLVM IR toolchains
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential clang
+      - name: Emit, compile and execute typed LLVM load/store modules
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          git hash-object \
+            src/main/cpp/oreslang/types/InvertedPhysicalLayoutV1.hpp \
+            src/main/cpp/oreslang/types/InvertedPhysicalLlvmAccessV1.hpp \
+            src/main/cpp/oreslang/types/DopPhysicalLayoutV1.hpp \
+            src/main/cpp/oreslang/runtime/DopHeterogeneousLayout.hpp \
+            tests/inverted_physical_llvm_access_v1_emit.cpp \
+            tests/native_inverted_physical_llvm_access_v1.sh
+          g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+            -Isrc/main/cpp tests/inverted_physical_llvm_access_v1_emit.cpp \
+            -o "$RUNNER_TEMP/inverted-llvm-access-emitter"
+          bash tests/native_inverted_physical_llvm_access_v1.sh \
+            "$RUNNER_TEMP/inverted-llvm-access-emitter" clang
