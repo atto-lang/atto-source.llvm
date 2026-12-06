@@ -1,6 +1,6 @@
 // Emits one real LLVM load/store module from a typed physical layout receipt.
 // The workflow compiles and executes the emitted IR with Clang.
-#include "oreslang/types/InvertedPhysicalLlvmAccessV1.hpp"
+#include "oreslang/types/InvertedPhysicalAccessPermitV1.hpp"
 
 #include <cstdint>
 #include <limits>
@@ -48,8 +48,12 @@ int main(int argc, char** argv) {
         const auto row = std::stoull(argv[3], &consumed, 10);
         if (consumed != std::string(argv[3]).size())
             throw std::invalid_argument("row must be an unsigned decimal integer");
+        oreslang::dop::hir::LinearPlan owner(schema, 5);
+        for (std::size_t index = 0; index < 5; ++index) owner.push(3);
+        auto permit = oreslang::dop::mir::InvertedPhysicalAccessPermitV1::issue(
+            owner, field, row, oreslang::dop::mir::InvertedAccessKindV1::Write);
         std::cout << oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
-            plan, row, column, bits);
+            plan, permit, bits);
         return std::cout.good() ? 0 : 74;
     } catch (const std::exception& e) {
         std::cerr << "INVERTED_LLVM_ACCESS_REJECTED: " << e.what() << "\n";
