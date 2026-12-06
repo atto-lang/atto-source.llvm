@@ -11,6 +11,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -198,8 +199,13 @@ end
         for (std::size_t index = 0; index < logical_length; ++index) owner.push(3);
         auto permit = InvertedPhysicalAccessPermitV1::issue(
             owner, field, row, InvertedAccessKindV1::Write);
-        std::cout << oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
-            plan, permit, bits);
+        const auto emitted_ir = oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
+            plan, std::move(permit), bits);
+        must_reject([&] {
+            (void)oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
+                plan, std::move(permit), bits);
+        }, "access permit was replayed after its first emission");
+        std::cout << emitted_ir;
         return std::cout.good() ? 0 : 74;
     } catch (const std::exception& error) {
         std::cerr << "INVERTED_LLVM_ACCESS_REJECTED: " << error.what() << "\n";

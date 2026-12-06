@@ -14,6 +14,13 @@ namespace oreslang::dop::mir {
 
 enum class InvertedAccessKindV1 { Read, Write };
 
+struct ConsumedInvertedAccessV1 final {
+    std::size_t row;
+    std::size_t logical_length;
+    std::size_t column;
+    InvertedAccessKindV1 kind;
+};
+
 // The issuing LinearPlan must outlive this move-only receipt. Any later owner
 // operation, close, or logical-length change invalidates the receipt before
 // code generation; callers must not retain it across owner mutation.
@@ -39,8 +46,27 @@ class InvertedPhysicalAccessPermitV1 final {
 public:
     InvertedPhysicalAccessPermitV1(const InvertedPhysicalAccessPermitV1&) = delete;
     InvertedPhysicalAccessPermitV1& operator=(const InvertedPhysicalAccessPermitV1&) = delete;
-    InvertedPhysicalAccessPermitV1(InvertedPhysicalAccessPermitV1&&) noexcept = default;
-    InvertedPhysicalAccessPermitV1& operator=(InvertedPhysicalAccessPermitV1&&) noexcept = default;
+    InvertedPhysicalAccessPermitV1(InvertedPhysicalAccessPermitV1&& other) noexcept
+        : owner_(std::exchange(other.owner_, nullptr)),
+          nominal_name_(std::move(other.nominal_name_)),
+          field_name_(std::move(other.field_name_)),
+          column_(other.column_), row_(other.row_),
+          logical_length_(other.logical_length_),
+          operation_count_(other.operation_count_), kind_(other.kind_) {}
+
+    InvertedPhysicalAccessPermitV1& operator=(InvertedPhysicalAccessPermitV1&& other) noexcept {
+        if (this != &other) {
+            owner_ = std::exchange(other.owner_, nullptr);
+            nominal_name_ = std::move(other.nominal_name_);
+            field_name_ = std::move(other.field_name_);
+            column_ = other.column_;
+            row_ = other.row_;
+            logical_length_ = other.logical_length_;
+            operation_count_ = other.operation_count_;
+            kind_ = other.kind_;
+        }
+        return *this;
+    }
 
     static InvertedPhysicalAccessPermitV1 issue(
             hir::LinearPlan& owner, std::string_view field, std::uint64_t row,
@@ -80,6 +106,14 @@ public:
     std::size_t column() const noexcept { return column_; }
     InvertedAccessKindV1 kind() const noexcept { return kind_; }
     std::string_view field() const noexcept { return field_name_; }
+
+    ConsumedInvertedAccessV1 consume_for(const InvertedPhysicalLayoutPlanV1& physical) {
+        if (!valid_for(physical))
+            throw std::logic_error("LLVM access permit is stale, moved-from, or mismatched");
+        const ConsumedInvertedAccessV1 result{row_, logical_length_, column_, kind_};
+        owner_ = nullptr;
+        return result;
+    }
 
     bool valid_for(const InvertedPhysicalLayoutPlanV1& physical) const noexcept {
         if (!owner_ || owner_->closed() ||
