@@ -3,7 +3,9 @@
 #include <iostream>
 using namespace atto::metadata_v1;
 static void require(bool v) { if (!v) std::abort(); }
+#include "callable_metadata_permutation_v1.hpp"
 int main() {
+    metadata_permutation_v1::run();
     constexpr std::array<std::string_view,cap> labels={"a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p"};
     std::array<Slot,cap> schema{};
     for(std::size_t j=0;j<cap;++j) schema[j]={labels[j],Type::i64,true};
