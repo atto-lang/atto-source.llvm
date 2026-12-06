@@ -82,15 +82,15 @@ int main() {
 
     // Stale generations and invalid fields reject before a pointer is returned.
     std::uint64_t rejected_token = 0;
-    require(runtime.acquire(handle, 0, "id", generation + 1, 0,
+    require(runtime.acquire(handle, 0, "id", 0, generation + 1,
             &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
             == Status::StaleGeneration && rejected_token == 0 && readonly_cell == nullptr,
             "stale generation did not fail closed");
-    require(runtime.acquire(handle, 0, "missing", generation, 0,
+    require(runtime.acquire(handle, 0, "missing", 0, generation,
             &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
             == Status::AccessDenied && rejected_token == 0 && readonly_cell == nullptr,
             "unknown field did not fail closed");
-    require(runtime.acquire(handle, 0, "id", generation, 0,
+    require(runtime.acquire(handle, 0, "id", 0, generation,
             nullptr, &readonly_cell, nullptr, &width, &extent, &actual_generation)
             == Status::InvalidArgument,
             "null output was not rejected");
