@@ -1,3 +1,4 @@
+#include "oreslang/frontend/ClosedMetadataScalarV1.hpp"
 #include "oreslang/backend/LlvmCodegen.hpp"
 #include "oreslang/backend/CheckedI32Source.hpp"
 #include "oreslang/frontend/AttoIndexDeclarationsV1.hpp"
@@ -546,6 +547,20 @@ static void require_actor_region_v1_aot_graph(const oreslang::Program& program) 
 }
 
 int main(int argc, char** argv) {
+    if(argc>1 && std::string_view(argv[1])=="--experimental-metadata-scalar-v1"){
+        if(argc!=3 || argv[2][0]=='-'){std::cerr<<"E_METADATA_CLOSED\n";return 2;}
+        try{
+            const auto expected=capture_source_identity(argv[2],4096,"metadata source exceeds limit");
+            const auto source=read_regular_source(argv[2],4096,"metadata source exceeds limit",nullptr,&expected);
+            require_valid_source_utf8(source);
+            const auto ordinary=atto::metadata_scalar_v1::lower(source,false);
+            const auto program=oreslang::parse_program(ordinary);
+            const auto ir=oreslang::emit_verified_llvm_ir(program);
+            std::cout.exceptions(std::ios::badbit|std::ios::failbit);
+            std::cout<<ir;std::cout.flush();return 0;
+        }catch(const std::exception&){std::cerr<<"E_METADATA_CLOSED\n";return 1;}
+    }
+
     // Explicit isolated profile. No target flags, imports, effect receipts or
     // ordinary source grammar changes. Publish IR only after full verification.
     if (argc > 1 && (std::string_view(argv[1]) == "--experimental-checked-i32-v1" ||
