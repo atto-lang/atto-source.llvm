@@ -18,16 +18,15 @@ clang_binary="$(readlink -f "$clang_path")"
 count=0
 for layout in aos soa aosoa soaos; do
   for field in id enabled weight; do
-    case "$field" in
-      id|weight) expected=42 ;;
-      enabled) expected=1 ;;
-    esac
+    expected=0
     ir="$tmp/$layout-$field.ll"
     binary="$tmp/$layout-$field"
     "$emitter" "$layout" "$field" > "$ir"
     [[ -s "$ir" ]] || { echo "FAIL: empty LLVM IR $layout/$field" >&2; exit 1; }
     grep -Fq 'icmp ult i64 %row, 5' "$ir"
     grep -Fq 'call i64 @atto_layout_roundtrip(i64 4)' "$ir"
+    grep -Fq '%expected.payload = add i64 0,' "$ir"
+    grep -Fq '%matches = icmp eq i64 %value, %expected.payload' "$ir"
     if [[ "$layout" == "aosoa" ]]; then
       grep -Fq 'udiv i64 %row, 4' "$ir"
       grep -Fq 'urem i64 %row, 4' "$ir"
@@ -45,7 +44,8 @@ for layout in aos soa aosoa soaos; do
         grep -Fq 'call void @llvm.trap()' "$ir" ;;
       weight)
         grep -Fq 'store double 0x4045400000000000, ptr %cell, align 8' "$ir"
-        grep -Fq 'load double, ptr %cell, align 8' "$ir" ;;
+        grep -Fq 'load double, ptr %cell, align 8' "$ir"
+        grep -Fq 'bitcast double %loaded to i64' "$ir" ;;
     esac
     "$clang_binary" -Werror -Wno-override-module -x ir "$ir" -o "$binary"
     set +e
@@ -53,12 +53,12 @@ for layout in aos soa aosoa soaos; do
     actual=$?
     set -e
     if [[ "$actual" -ne "$expected" ]]; then
-      echo "FAIL: $layout/$field returned $actual, expected $expected" >&2
+      echo "FAIL: $layout/$field returned $actual, expected exact payload status $expected" >&2
       exit 1
     fi
-    echo "LLVM_TYPED_ACCESS layout=$layout field=$field expected_exit=$expected actual_exit=$actual"
+    echo "LLVM_TYPED_ACCESS layout=$layout field=$field exact_payload_status=$actual"
     count=$((count + 1))
   done
 done
 [[ "$count" -eq 12 ]]
-echo 'INVERTED_PHYSICAL_LLVM_ACCESS_V1_PASS modules=12 layouts=4 scalar_types=3 native_execution=true'
+echo 'INVERTED_PHYSICAL_LLVM_ACCESS_V1_PASS modules=12 layouts=4 scalar_types=3 exact_payload_roundtrip=true native_execution=true'
