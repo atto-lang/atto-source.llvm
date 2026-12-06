@@ -186,43 +186,50 @@ int main() {
         require(concurrent.active_lease_count() == 0, "close race leaked lease");
     }
 
-    // Distinct trusted domains on the same scheduler thread.
+    // Distinct trusted domains on the same scheduler thread, with execution
+    // scope accounting preventing retirement while a turn is still active.
     {
-        using Scope = InvertedPhysicalOwnerRuntimeV1::TrustedDomainScope;
         InvertedPhysicalOwnerRuntimeV1 isolated;
         const auto a = isolated.activate_new_domain();
         const auto b = isolated.activate_new_domain();
-        Scope actor_a(a);
         auto target = std::make_shared<InvertedPhysicalOwnerV1>(
             oreslang::dop::mir::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
         target->append_zeroed_row();
-        const auto h = isolated.register_owner(target);
-        const auto g = target->generation();
-        std::uint64_t token = 0, w = 0, e = 0, actual = 0;
-        const void* cell = nullptr;
-        require(isolated.acquire(h, 0, "id", 0, g, &token, &cell, nullptr,
-            &w, &e, &actual) == Status::Ok, "own domain acquisition failed");
-        {
-            Scope actor_b(b);
-            std::uint64_t denied = 99;
-            const void* denied_cell = cell;
-            require(isolated.acquire(h, 0, "id", 0, g, &denied, &denied_cell,
-                nullptr, &w, &e, &actual) == Status::AccessDenied,
-                "foreign domain acquired owner");
-            require(denied == 0 && denied_cell == nullptr, "foreign domain exposed cell");
-            require(isolated.release(token) == Status::AccessDenied,
-                "foreign domain released lease");
-            require(!isolated.unregister_owner(h), "foreign domain unregistered owner");
-            require(isolated.active_lease_count() == 1, "foreign domain changed lease count");
-        }
-        require(isolated.begin_domain_retirement(a), "retirement failed");
-        require(!isolated.finish_domain_retirement(a), "retired with active lease");
-        std::uint64_t denied = 0;
-        const void* denied_cell = nullptr;
-        require(isolated.acquire(h, 0, "id", 0, g, &denied, &denied_cell,
-            nullptr, &w, &e, &actual) == Status::AccessDenied, "retiring domain acquired");
-        require(isolated.release(token) == Status::Ok, "restored domain release failed");
-        require(isolated.finish_domain_retirement(a), "drained retirement failed");
+        const auto h = [&] {
+            InvertedPhysicalOwnerRuntimeV1::ExecutionScope actor_a(isolated, a);
+            const auto registered = isolated.register_owner(target);
+            const auto g = target->generation();
+            std::uint64_t token = 0, w = 0, e = 0, actual = 0;
+            const void* cell = nullptr;
+            require(isolated.acquire(registered, 0, "id", 0, g, &token, &cell,
+                nullptr, &w, &e, &actual) == Status::Ok, "own domain acquisition failed");
+            {
+                InvertedPhysicalOwnerRuntimeV1::ExecutionScope actor_b(isolated, b);
+                std::uint64_t denied = 99;
+                const void* denied_cell = cell;
+                require(isolated.acquire(registered, 0, "id", 0, g, &denied,
+                    &denied_cell, nullptr, &w, &e, &actual) == Status::AccessDenied,
+                    "foreign domain acquired owner");
+                require(denied == 0 && denied_cell == nullptr, "foreign domain exposed cell");
+                require(isolated.release(token) == Status::AccessDenied,
+                    "foreign domain released lease");
+                require(!isolated.unregister_owner(registered), "foreign domain unregistered owner");
+                require(isolated.active_lease_count() == 1, "foreign domain changed lease count");
+            }
+            require(isolated.begin_domain_retirement(a), "retirement failed");
+            require(!isolated.finish_domain_retirement(a),
+                "retirement completed while execution scope was still active");
+            std::uint64_t denied = 0;
+            const void* denied_cell = nullptr;
+            require(isolated.acquire(registered, 0, "id", 0, g, &denied,
+                &denied_cell, nullptr, &w, &e, &actual) == Status::AccessDenied,
+                "retiring domain acquired");
+            require(isolated.release(token) == Status::Ok, "retiring domain could not release lease");
+            require(!isolated.finish_domain_retirement(a),
+                "retirement ignored active execution scope after lease release");
+            return registered;
+        }();
+        require(isolated.finish_domain_retirement(a), "quiescent retirement failed");
         bool retired_owner_rejected = false;
         try { (void)target->issue(0, "id", oreslang::dop::mir::InvertedOwnerAccessKindV1::Read); }
         catch (const std::logic_error&) { retired_owner_rejected = true; }
@@ -231,13 +238,17 @@ int main() {
         try { (void)target->append_zeroed_row(); }
         catch (const std::logic_error&) { retired_append_rejected = true; }
         require(retired_append_rejected, "retired domain owner still accepted mutation");
-        require(!isolated.begin_domain_retirement(a), "retired domain reactivated");
-        require(isolated.acquire(h, 0, "id", 0, g, &denied, &denied_cell,
-            nullptr, &w, &e, &actual) == Status::AccessDenied, "retired domain acquired");
+        bool retired_scope_rejected = false;
+        try { InvertedPhysicalOwnerRuntimeV1::ExecutionScope retired(isolated, a); }
+        catch (const std::logic_error&) { retired_scope_rejected = true; }
+        require(retired_scope_rejected, "retired domain execution scope was recreated");
+        require(isolated.active_lease_count() == 0, "retired domain leaked leases");
+        (void)h;
     }
 
     // Exercise the exported C ABI wrappers against their process registry.
-    InvertedPhysicalOwnerRuntimeV1::TrustedDomainScope guest_domain(oreslang::dop::mir::inverted_physical_owner_runtime_v1().activate_new_domain());
+    auto& global_runtime = oreslang::dop::mir::inverted_physical_owner_runtime_v1();
+    InvertedPhysicalOwnerRuntimeV1::ExecutionScope guest_domain(global_runtime, global_runtime.activate_new_domain());
     auto c_owner = std::make_shared<InvertedPhysicalOwnerV1>(
         oreslang::dop::mir::hir::Layout::from_decl(declaration()),
         1, LayoutKind::aos);
@@ -251,7 +262,7 @@ int main() {
         &c_width, &c_extent, &c_generation) == static_cast<std::int32_t>(Status::Ok),
         "C ABI acquire failed");
     {
-        InvertedPhysicalOwnerRuntimeV1::TrustedDomainScope unbound(0);
+        InvertedPhysicalOwnerRuntimeV1::ExecutionScope unbound(global_runtime, 0);
         std::uint64_t denied = 99, w = 99, e = 99, g = 99;
         const void* cell = c_cell;
         require(atto_inverted_owner_acquire_read_v1(c_handle, 0, "id",
