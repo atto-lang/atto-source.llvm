@@ -186,7 +186,9 @@ int main() {
     {
         using Scope = InvertedPhysicalOwnerRuntimeV1::TrustedDomainScope;
         InvertedPhysicalOwnerRuntimeV1 isolated;
-        Scope actor_a(101);
+        const auto a = isolated.activate_new_domain();
+        const auto b = isolated.activate_new_domain();
+        Scope actor_a(a);
         auto target = std::make_shared<InvertedPhysicalOwnerV1>(
             oreslang::dop::mir::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
         target->append_zeroed_row();
@@ -197,7 +199,7 @@ int main() {
         require(isolated.acquire(h, 0, "id", 0, g, &token, &cell, nullptr,
             &w, &e, &actual) == Status::Ok, "own domain acquisition failed");
         {
-            Scope actor_b(102);
+            Scope actor_b(b);
             std::uint64_t denied = 99;
             const void* denied_cell = cell;
             require(isolated.acquire(h, 0, "id", 0, g, &denied, &denied_cell,
@@ -209,12 +211,21 @@ int main() {
             require(!isolated.unregister_owner(h), "foreign domain unregistered owner");
             require(isolated.active_lease_count() == 1, "foreign domain changed lease count");
         }
+        require(isolated.begin_domain_retirement(a), "retirement failed");
+        require(!isolated.finish_domain_retirement(a), "retired with active lease");
+        std::uint64_t denied = 0;
+        const void* denied_cell = nullptr;
+        require(isolated.acquire(h, 0, "id", 0, g, &denied, &denied_cell,
+            nullptr, &w, &e, &actual) == Status::AccessDenied, "retiring domain acquired");
         require(isolated.release(token) == Status::Ok, "restored domain release failed");
-        require(isolated.unregister_owner(h), "restored domain unregister failed");
+        require(isolated.finish_domain_retirement(a), "drained retirement failed");
+        require(!isolated.begin_domain_retirement(a), "retired domain reactivated");
+        require(isolated.acquire(h, 0, "id", 0, g, &denied, &denied_cell,
+            nullptr, &w, &e, &actual) == Status::AccessDenied, "retired domain acquired");
     }
 
     // Exercise the exported C ABI wrappers against their process registry.
-    InvertedPhysicalOwnerRuntimeV1::TrustedDomainScope guest_domain(103);
+    InvertedPhysicalOwnerRuntimeV1::TrustedDomainScope guest_domain(oreslang::dop::mir::inverted_physical_owner_runtime_v1().activate_new_domain());
     auto c_owner = std::make_shared<InvertedPhysicalOwnerV1>(
         oreslang::dop::mir::hir::Layout::from_decl(declaration()),
         1, LayoutKind::aos);
