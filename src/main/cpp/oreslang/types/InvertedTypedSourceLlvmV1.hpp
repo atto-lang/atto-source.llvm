@@ -42,8 +42,25 @@ inline std::string emit_inverted_typed_source_native_ir_v1(
     const auto& schema = module.layout();
     const auto rows = module.capacity();
     if (rows == 0 || rows > 256 || schema.columns() == 0 ||
-            schema.columns() > 64 || source.rows.size() > rows)
-        throw std::invalid_argument("typed inverted native emitter budget exceeded");
+            schema.columns() > 64 || source.rows.size() > rows ||
+            module.instructions().empty() ||
+            module.instructions().back().kind != OpKind::Close)
+        throw std::invalid_argument("typed inverted native emitter budget/terminal-close check failed");
+    for (const auto& row : source.rows) {
+        if (row.size() != schema.columns())
+            throw std::invalid_argument("typed inverted native row arity mismatch");
+        for (std::size_t column = 0; column < row.size(); ++column) {
+            if (row[column].type != schema.column(column).type ||
+                    (row[column].type == InvertedScalarKind::Bool && row[column].bits > 1))
+                throw std::invalid_argument("typed inverted native row payload/schema mismatch");
+        }
+    }
+    for (const auto& write : source.writes) {
+        if (write.row >= source.rows.size() || write.column >= schema.columns() ||
+                write.value.type != schema.column(write.column).type ||
+                (write.value.type == InvertedScalarKind::Bool && write.value.bits > 1))
+            throw std::invalid_argument("typed inverted native write payload/schema mismatch");
+    }
     InvertedPhysicalLayoutPlanV1 physical(schema, layout_kind, rows, lanes, std::move(groups));
 
     std::vector<std::vector<InvertedScalarLiteral>> expected = source.rows;
