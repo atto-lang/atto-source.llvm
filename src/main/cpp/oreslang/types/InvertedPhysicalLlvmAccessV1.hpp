@@ -93,19 +93,24 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
            << std::setw(16) << std::setfill('0') << payload_bits << std::dec
            << ", ptr %cell, align 8\n";
         ir << "  %loaded = load double, ptr %cell, align 8\n";
-        ir << "  %result = fptosi double %loaded to i64\n";
-        ir << "  ret i64 %result\n";
+        // Preserve all IEEE-754 bits. fptosi would truncate fractional values
+        // and cannot qualify a bit-preserving typed load/store roundtrip.
+        ir << "  %loaded.bits = bitcast double %loaded to i64\n";
+        ir << "  ret i64 %loaded.bits\n";
     } else {
         throw std::invalid_argument("unsupported scalar kind for LLVM load/store v1");
     }
     ir << "}\n";
     ir << "define i32 @main() {\nentry:\n";
     ir << "  %value = call i64 @atto_layout_roundtrip(i64 " << invocation_row << ")\n";
-    ir << "  %status = trunc i64 %value to i32\n";
+    // Compare the full loaded representation, not just a lossy low-width
+    // projection. The process exit code is zero only for an exact roundtrip.
+    ir << "  %expected.payload = add i64 0, " << payload_bits << "\n";
+    ir << "  %matches = icmp eq i64 %value, %expected.payload\n";
+    ir << "  %status = select i1 %matches, i32 0, i32 1\n";
     ir << "  ret i32 %status\n";
     ir << "}\n";
     return ir.str();
-
 }
 
 } // namespace oreslang::dop::mir
