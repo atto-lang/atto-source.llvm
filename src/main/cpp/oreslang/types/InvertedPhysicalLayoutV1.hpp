@@ -3,6 +3,7 @@
 // Planning only: this does not allocate storage, emit LLVM IR, or admit guest
 // execution. The owner/borrow verifier must separately authorize any lowering.
 #include "oreslang/types/InvertedTypedPlan.hpp"
+#include <algorithm>
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
