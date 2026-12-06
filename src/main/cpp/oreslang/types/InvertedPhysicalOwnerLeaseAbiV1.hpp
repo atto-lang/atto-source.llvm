@@ -79,6 +79,7 @@ public:
         TrustedDomainScope(const TrustedDomainScope&) = delete;
         TrustedDomainScope& operator=(const TrustedDomainScope&) = delete;
     };
+    static bool has_bound_domain() noexcept { return current_domain_ != 0; }
     InvertedPhysicalOwnerRuntimeV1() = default;
     InvertedPhysicalOwnerRuntimeV1(const InvertedPhysicalOwnerRuntimeV1&) = delete;
     InvertedPhysicalOwnerRuntimeV1& operator=(const InvertedPhysicalOwnerRuntimeV1&) = delete;
@@ -120,7 +121,7 @@ public:
             void** write_cell_out,
             std::uint64_t* cell_width_out,
             std::uint64_t* allocation_extent_out,
-            std::uint64_t* generation_out) noexcept {
+            std::uint64_t* generation_out, bool require_bound_domain = false) noexcept {
         if (lease_out) *lease_out = 0;
         if (read_cell_out) *read_cell_out = nullptr;
         if (write_cell_out) *write_cell_out = nullptr;
@@ -135,6 +136,9 @@ public:
                                    : true)) {
             return InvertedOwnerLeaseAbiStatusV1::InvalidArgument;
         }
+
+        if (require_bound_domain && !has_bound_domain())
+            return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
 
         std::string_view field;
         if (!valid_field_name(field_name, field))
@@ -238,7 +242,7 @@ extern "C" inline std::int32_t atto_inverted_owner_acquire_read_v1(
     return static_cast<std::int32_t>(
         oreslang::dop::mir::inverted_physical_owner_runtime_v1().acquire(
             owner, row, field, 0, expected_generation, lease_token, cell, nullptr,
-            cell_width, allocation_extent, generation));
+            cell_width, allocation_extent, generation, true));
 }
 
 extern "C" inline std::int32_t atto_inverted_owner_acquire_write_v1(
@@ -249,11 +253,13 @@ extern "C" inline std::int32_t atto_inverted_owner_acquire_write_v1(
     return static_cast<std::int32_t>(
         oreslang::dop::mir::inverted_physical_owner_runtime_v1().acquire(
             owner, row, field, 1, expected_generation, lease_token, nullptr, cell,
-            cell_width, allocation_extent, generation));
+            cell_width, allocation_extent, generation, true));
 }
 
 extern "C" inline std::int32_t atto_inverted_owner_release_v1(
         std::uint64_t lease_token) noexcept {
+    if (!oreslang::dop::mir::InvertedPhysicalOwnerRuntimeV1::has_bound_domain())
+        return static_cast<std::int32_t>(oreslang::dop::mir::InvertedOwnerLeaseAbiStatusV1::AccessDenied);
     return static_cast<std::int32_t>(
         oreslang::dop::mir::inverted_physical_owner_runtime_v1().release(lease_token));
 }
