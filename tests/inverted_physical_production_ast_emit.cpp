@@ -112,6 +112,27 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "source-typed-reject") {
+            constexpr std::string_view mixed_source = R"atto(
+define inverted struct Particle as
+    let id: i64;
+    let enabled: bool;
+    let weight: f64;
+end
+fnc main(): int {
+    let rows = InvertedArray<Particle>.with_capacity(3);
+    rows.push(7, true, f64_bits(9221120237041090626));
+    rows.set(0, enabled, false);
+    rows.set(0, weight, f64_bits(9223372036854775808));
+    return rows.get(0, id);
+}
+)atto";
+            auto program = oreslang::parse_unresolved_program(mixed_source);
+            program.inverted_main->operations[1].typed_value->type =
+                oreslang::InvertedScalarKind::I64;
+            (void)oreslang::dop::mir::verify_production_inverted_typed(program);
+            throw std::logic_error("typed MIR admitted an i64 payload for a bool field");
+        }
         if (argc == 2 && std::string_view(argv[1]) == "source-typed-native") {
             constexpr std::string_view mixed_source = R"atto(
 define inverted struct Particle as
