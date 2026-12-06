@@ -121,7 +121,7 @@ inline std::string emit_inverted_typed_source_native_ir_v1(
                 ir << "  %check.bool." << row << "." << column << " = load i8, ptr %check.cell."
                    << row << "." << column << ", align 1\n";
                 ir << "  %check.bool.ext." << row << "." << column
-                   << " = zext i8 %check.bool." << row << "." << column << " to i64\\n";
+                   << " = zext i8 %check.bool." << row << "." << column << " to i64\n";
                 loaded = "%check.bool.ext." + std::to_string(row) + "." + std::to_string(column);
                 break;
             case InvertedScalarKind::F64:
@@ -168,9 +168,6 @@ inline std::string emit_inverted_typed_source_native_ir_v1(
                 if (operand.row != op.index || operand.column != op.column ||
                         operand.row >= expected.size())
                     throw std::logic_error("typed MIR write operand/order mismatch");
-                const auto bounds = "%bounds.write." + std::to_string(write_cursor);
-                ir << "  " << bounds << " = icmp ult i64 " << op.index
-                   << ", %length.value." << write_cursor << "\n";
                 const auto loaded_length = "%length.value." + std::to_string(write_cursor);
                 ir << "  " << loaded_length << " = load i64, ptr %length, align 8\n";
                 // Re-emit the guard after defining its length operand.
