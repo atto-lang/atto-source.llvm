@@ -6,6 +6,7 @@ on:
       - '.github/workflows/gpu-g1-exact-head-compiler.yml'
       - 'src/main/cpp/oreslang/backend/GpuG1*'
       - 'src/main/cpp/oreslang/main.cpp'
+      - 'scripts/verify-atto-cuda-g1-physical.sh'
       - 'tests/gpu_g1_*'
       - 'tests/fixtures/gpu-g1-*'
       - 'CMakeLists.txt'
@@ -44,6 +45,15 @@ jobs:
           sha256sum src/main/cpp/oreslang/backend/GpuG1EventProvider.hpp \
             src/main/cpp/oreslang/backend/GpuG1CudaDriver.hpp \
             tests/gpu_g1_event_provider_test.cpp tests/gpu_g1_cuda_adapter_compile_test.cpp
+      - name: Exercise physical proof entrypoint with mocked CMake and CTest (host-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in scripts/verify-atto-cuda-g1-physical.sh tests/gpu_g1_physical_entrypoint_host_test.sh; do
+            test "$(git rev-parse "HEAD:$file")" = "$(git hash-object "$file")"
+          done
+          bash -n scripts/verify-atto-cuda-g1-physical.sh
+          bash tests/gpu_g1_physical_entrypoint_host_test.sh scripts/verify-atto-cuda-g1-physical.sh
       - name: Compile and execute typed frontend source tests
         shell: bash
         run: |
