@@ -42,6 +42,8 @@ int main(int argc, char** argv) {
         else if (field == "enabled") { column = 1; bits = 1; }
         else if (field == "weight") { column = 2; bits = 0x4045400000000000ULL; }
         else throw std::invalid_argument("unknown field");
+        if (argv[3][0] == '-')
+            throw std::invalid_argument("row must be an unsigned decimal integer");
         std::size_t consumed = 0;
         const auto row = std::stoull(argv[3], &consumed, 10);
         if (consumed != std::string(argv[3]).size())
