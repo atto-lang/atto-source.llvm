@@ -7,8 +7,9 @@ if [[ $# -ne 1 || ! ${1:-} =~ ^[0-9a-f]{40}$ ]]; then
 fi
 expected=$1
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-if [[ $(git -C "$repo" rev-parse HEAD) != "$expected" ||
-      -n $(git -C "$repo" status --porcelain --untracked-files=normal) ]]; then
+actual=$(git -C "$repo" rev-parse HEAD)
+dirty=$(git -C "$repo" status --porcelain --untracked-files=normal)
+if [[ $actual != "$expected" || -n $dirty ]]; then
     echo 'CUDA G1: wrong head or dirty source tree' >&2
     exit 2
 fi
