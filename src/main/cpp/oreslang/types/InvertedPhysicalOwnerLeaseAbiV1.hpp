@@ -206,8 +206,7 @@ public:
         std::size_t registry_leases = 0;
         for (const auto& lease : leases_)
             if (lease.second.owner_handle == handle) ++registry_leases;
-        if (found->second.owner->active_lease_count() != registry_leases) return false;
-        found->second.owner->close();
+        if (!found->second.owner->close_if_lease_count(registry_leases)) return false;
         owners_.erase(found);
         return true;
     }
