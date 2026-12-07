@@ -11030,7 +11030,7 @@ if(BUILD_TESTING AND ORE_INVERTED_PHYSICAL_CLANG AND CMAKE_SYSTEM_NAME STREQUAL 
             "${ORE_INVERTED_PHYSICAL_CLANG}")
     set_tests_properties(inverted_owner_abi_mir_guest_roundtrip_v1 PROPERTIES TIMEOUT 60)
     add_test(NAME inverted_owner_abi_production_atto_source_guest_v1
-        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_owner_abi_source_guest_v1.sh"
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_owner_abi_source_guest_pr1876_v1.sh"
             "$<TARGET_FILE:oreslang-llvmc>"
             "${ORE_INVERTED_PHYSICAL_CLANG}"
             "$<TARGET_FILE:oreslang-inverted-physical-owner-llvm-guest-v1-test>"
