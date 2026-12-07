@@ -141,6 +141,21 @@ int main() {
             &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
             == Status::AccessDenied && rejected_token == 0 && readonly_cell == nullptr,
             "unknown field did not fail closed");
+
+    // A bounded C ABI field name must be NUL-terminated within the limit.
+    // A full-width nonterminated buffer is rejected and every output is zeroed.
+    char overlong_field[64];
+    std::memset(overlong_field, 'x', sizeof(overlong_field));
+    rejected_token = 99;
+    readonly_cell = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(1));
+    width = extent = actual_generation = 99;
+    require(runtime.acquire(handle, 0, overlong_field, 0, next_generation,
+            &rejected_token, &readonly_cell, nullptr, &width, &extent,
+            &actual_generation) == Status::InvalidArgument,
+            "unterminated field buffer was not rejected");
+    require(rejected_token == 0 && readonly_cell == nullptr &&
+            width == 0 && extent == 0 && actual_generation == 0,
+            "invalid field buffer published ABI outputs");
     require(runtime.acquire(handle, 2, "id", 0, next_generation,
             &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
             == Status::AccessDenied && rejected_token == 0 && readonly_cell == nullptr,
