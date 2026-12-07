@@ -24,7 +24,7 @@ InvertedStructDecl legacy_declaration() {
 }
 InvertedStructDecl verified_mir_declaration() {
     InvertedStructDecl d;
-    d.name = "OwnerBackedPair";
+    d.name = "Pair";
     d.fields = {
         {"left", InvertedScalarKind::I64, true, 0},
         {"right", InvertedScalarKind::I64, true, 0}
@@ -66,7 +66,7 @@ int main(int argc, char** argv) {
         const auto layout = hir::Layout::from_decl(
             verified_mir_guest ? verified_mir_declaration() : legacy_declaration());
         auto owner = std::make_shared<Owner>(
-            layout, verified_mir_guest ? 2u : 1u, physical_v1::LayoutKind::aos);
+            layout, verified_mir_guest ? 4u : 1u, physical_v1::LayoutKind::aos);
         if (!verified_mir_guest)
             require(owner->append_zeroed_row() == 0, "legacy owner row initialization failed");
         const auto generation = owner->generation();
