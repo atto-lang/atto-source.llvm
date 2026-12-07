@@ -59,6 +59,7 @@ private:
         std::thread::id execution_thread;
         std::uint64_t domain;
         std::uint64_t execution_scope_token;
+        OwnerHandle owner_handle;
     };
     std::map<LeaseToken, ActiveLease> leases_;
     LeaseToken next_lease_{1};
@@ -202,6 +203,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         const auto found = owners_.find(handle);
         if (found == owners_.end() || found->second.domain != current_domain_) return false;
+        std::size_t registry_leases = 0;
+        for (const auto& lease : leases_)
+            if (lease.second.owner_handle == handle) ++registry_leases;
+        if (found->second.owner->active_lease_count() != registry_leases) return false;
         found->second.owner->close();
         owners_.erase(found);
         return true;
@@ -282,7 +287,7 @@ public:
                 next_lease_ == std::numeric_limits<LeaseToken>::max())
                 return InvertedOwnerLeaseAbiStatusV1::Exhausted;
             const auto token = next_lease_++;
-            const auto inserted = leases_.emplace(token, ActiveLease{std::move(lease), std::this_thread::get_id(), current_domain_, current_scope_token_}).second;
+            const auto inserted = leases_.emplace(token, ActiveLease{std::move(lease), std::this_thread::get_id(), current_domain_, current_scope_token_, owner_handle}).second;
             if (!inserted) return InvertedOwnerLeaseAbiStatusV1::InternalError;
 
             *lease_out = token;
