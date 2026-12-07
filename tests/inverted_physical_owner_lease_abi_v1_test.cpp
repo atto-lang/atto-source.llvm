@@ -260,6 +260,51 @@ int main() {
         (void)h;
     }
 
+    // Race direct trusted-host lease issuance against unregister. The
+    // outcome must be atomic: either issue wins and unregister refuses, or
+    // unregister closes the owner and issue refuses.
+    for (int iteration = 0; iteration < 128; ++iteration) {
+        InvertedPhysicalOwnerRuntimeV1 racing;
+        const auto domain = racing.activate_new_domain();
+        InvertedPhysicalOwnerRuntimeV1::ExecutionScope scope(racing, domain);
+        auto target = std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::mir::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+        target->append_zeroed_row();
+        const auto handle = racing.register_owner(target);
+        std::atomic<bool> start{false};
+        std::atomic<bool> acquired{false};
+        std::atomic<bool> unexpected_error{false};
+        std::atomic<bool> release_direct{false};
+        std::thread issuer([&] {
+            while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+            std::optional<InvertedPhysicalOwnerV1::AccessLease> direct;
+            try {
+                direct.emplace(target->issue(0, "id",
+                    oreslang::dop::mir::InvertedOwnerAccessKindV1::Read));
+                acquired.store(true, std::memory_order_release);
+            } catch (const std::logic_error&) {
+                acquired.store(false, std::memory_order_release);
+            } catch (...) {
+                unexpected_error.store(true, std::memory_order_release);
+            }
+            while (!release_direct.load(std::memory_order_acquire)) std::this_thread::yield();
+            direct.reset();
+        });
+        start.store(true, std::memory_order_release);
+        const bool unregistered = racing.unregister_owner(handle);
+        release_direct.store(true, std::memory_order_release);
+        issuer.join();
+        require(!unexpected_error.load(std::memory_order_acquire),
+            "unexpected direct issue/unregister race exception");
+        require(acquired.load(std::memory_order_acquire) != unregistered,
+            "direct issue and unregister did not have one atomic winner");
+        if (!unregistered)
+            require(racing.unregister_owner(handle),
+                "unregister did not succeed after direct lease release");
+        require(!racing.unregister_owner(handle),
+            "duplicate unregister succeeded after issue/unregister race");
+    }
+
     // Exercise the exported C ABI wrappers against their process registry.
     auto& global_runtime = oreslang::dop::mir::inverted_physical_owner_runtime_v1();
     InvertedPhysicalOwnerRuntimeV1::ExecutionScope guest_domain(global_runtime, global_runtime.activate_new_domain());
