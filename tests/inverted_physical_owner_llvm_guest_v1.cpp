@@ -72,6 +72,7 @@ int main(int argc, char** argv) {
         const auto generation = owner->generation();
         const auto handle = owner->owner_id();
         const char* field = verified_mir_guest ? "left" : "id";
+        std::uint64_t reported_generation = generation;
 
         {
             Runtime::ExecutionScope scope(runtime, domain);
@@ -92,6 +93,7 @@ int main(int argc, char** argv) {
             require(guest_result == 42, "LLVM guest failed to return owner-backed value");
 
             const auto current_generation = owner->generation();
+            reported_generation = current_generation;
             std::uint64_t token = 0, width = 0, extent = 0, actual_generation = 0;
             const void* cell = nullptr;
             const auto status = atto_inverted_owner_acquire_read_v1(
