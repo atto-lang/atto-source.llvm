@@ -1,6 +1,7 @@
 #include "oreslang/types/InvertedOwnerAbiLlvmI64.hpp"
 
 #include <array>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 
@@ -19,7 +20,7 @@ oreslang::InvertedStructDecl declaration() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     using namespace oreslang::dop::mir;
     const auto schema = oreslang::dop::hir::Layout::from_decl(declaration());
     oreslang::dop::hir::LinearPlan plan(schema, 2);
@@ -32,6 +33,11 @@ int main() {
     operands.rows.push_back({0, 0});
     operands.writes.push_back(42);
     const auto ir = emit_owner_abi_i64_pair_ir(verified, operands);
+    if (argc == 2 && std::string(argv[1]) == "--emit") {
+        std::cout << ir;
+        return std::cout.good() ? 0 : 74;
+    }
+    if (argc != 1) throw std::invalid_argument("unknown emitter test argument");
 
     require(ir.find("@atto_inverted_owner_append_row_v1") != std::string::npos,
             "production Push did not lower to owner append ABI");
