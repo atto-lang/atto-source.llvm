@@ -125,14 +125,17 @@ public:
         ~ExecutionScope() {
             if (execution_thread_ != std::this_thread::get_id() ||
                 current_scope_token_ != scope_token_) std::terminate();
-            if (entered_) {
+            {
                 std::lock_guard<std::mutex> lock(runtime_.mutex_);
-                // A lease cannot be released after this scope token is gone.
-                // Fail closed instead of silently stranding its owner pin.
+                // Every scope token, including the trusted domain-zero
+                // compatibility scope, must release its own ABI leases
+                // before exit. Once the token disappears they are unreleasable.
                 if (runtime_.has_scope_leases_locked(scope_token_)) std::terminate();
-                const auto it = runtime_.domains_.find(domain_);
-                if (it != runtime_.domains_.end() && it->second.active_executions != 0)
-                    --it->second.active_executions;
+                if (entered_) {
+                    const auto it = runtime_.domains_.find(domain_);
+                    if (it != runtime_.domains_.end() && it->second.active_executions != 0)
+                        --it->second.active_executions;
+                }
             }
             current_domain_ = previous_;
             current_scope_token_ = previous_scope_token_;
