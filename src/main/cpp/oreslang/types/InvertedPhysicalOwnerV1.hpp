@@ -96,6 +96,7 @@ public:
  bool quiescent()const noexcept{if(!state_)return true;std::lock_guard<std::mutex>l(state_->mutex);return state_->readers==0&&!state_->writer;}
  std::size_t active_lease_count()const noexcept{if(!state_)return 0;std::lock_guard<std::mutex>l(state_->mutex);return state_->readers+(state_->writer?1u:0u);}
  bool close_if_quiescent()noexcept{if(!state_)return true;std::lock_guard<std::mutex>l(state_->mutex);if(state_->readers!=0||state_->writer)return false;state_->closed=true;return true;}
+ bool close_if_lease_count(std::size_t expected)noexcept{if(!state_)return expected==0;std::lock_guard<std::mutex>l(state_->mutex);if(state_->readers+(state_->writer?1u:0u)!=expected)return false;state_->closed=true;return true;}
  void close()noexcept{if(!state_)return;{std::lock_guard<std::mutex>l(state_->mutex);state_->closed=true;}}
 };
 }
