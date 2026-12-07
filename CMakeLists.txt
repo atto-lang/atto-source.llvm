@@ -10950,6 +10950,20 @@ if(BUILD_TESTING)
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
 endif()
 
+# Owner-ABI MIR lowering rejects unsupported operations and emits no shadow arrays.
+if(BUILD_TESTING)
+    add_executable(oreslang-inverted-owner-abi-llvm-emitter-test
+        tests/inverted_owner_abi_llvm_emitter_test.cpp)
+    target_include_directories(oreslang-inverted-owner-abi-llvm-emitter-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-inverted-owner-abi-llvm-emitter-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-inverted-owner-abi-llvm-emitter-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    add_test(NAME inverted_owner_abi_llvm_emitter_v1
+        COMMAND oreslang-inverted-owner-abi-llvm-emitter-test)
+    set_tests_properties(inverted_owner_abi_llvm_emitter_v1 PROPERTIES TIMEOUT 15)
+endif()
+
 # Owned backing bytes and generation-bound leases for inverted physical layouts.
 # Native owner primitive only; generated LLVM pointer integration remains separate.
 if(BUILD_TESTING)
