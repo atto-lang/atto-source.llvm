@@ -382,18 +382,20 @@ int main() {
             appended_generation, &append_token, &append_cell, &append_width,
             &append_extent, &append_actual) == static_cast<std::int32_t>(Status::Ok),
             "owner ABI append regression could not acquire row");
+    const auto expected_while_leased = append_owner->generation();
     appended_row = 99;
     appended_generation = 99;
-    require(atto_inverted_owner_append_row_v1(append_handle, appended_generation,
+    require(atto_inverted_owner_append_row_v1(append_handle, expected_while_leased,
             &appended_row, &appended_generation) == static_cast<std::int32_t>(Status::AccessDenied),
             "structural append succeeded while a write lease was active");
     require(appended_row == 0 && appended_generation == 0 && append_owner->length() == 2,
             "lease-conflicted append was not failure atomic");
     require(atto_inverted_owner_release_v1(append_token) == static_cast<std::int32_t>(Status::Ok),
             "owner ABI append regression lease release failed");
+    const auto expected_at_capacity = append_owner->generation();
     appended_row = 99;
     appended_generation = 99;
-    require(atto_inverted_owner_append_row_v1(append_handle, append_owner->generation(),
+    require(atto_inverted_owner_append_row_v1(append_handle, expected_at_capacity,
             &appended_row, &appended_generation) == static_cast<std::int32_t>(Status::AccessDenied),
             "owner ABI append exceeded capacity");
     require(appended_row == 0 && appended_generation == 0 && append_owner->length() == 2,
