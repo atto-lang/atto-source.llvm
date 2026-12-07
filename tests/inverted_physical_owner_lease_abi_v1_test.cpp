@@ -35,7 +35,7 @@ int main() {
     using Status = InvertedOwnerLeaseAbiStatusV1;
     InvertedPhysicalOwnerRuntimeV1 runtime;
     auto owner = std::make_shared<InvertedPhysicalOwnerV1>(
-        oreslang::dop::mir::hir::Layout::from_decl(declaration()),
+        oreslang::dop::hir::Layout::from_decl(declaration()),
         4, LayoutKind::aos);
     require(owner->append_zeroed_row() == 0, "row append failed");
     const auto handle = runtime.register_owner(owner);
@@ -156,7 +156,7 @@ int main() {
     for (int iteration = 0; iteration < 128; ++iteration) {
         InvertedPhysicalOwnerRuntimeV1 concurrent;
         auto target = std::make_shared<InvertedPhysicalOwnerV1>(
-            oreslang::dop::mir::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+            oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
         target->append_zeroed_row();
         const auto h = concurrent.register_owner(target);
         const auto g = target->generation();
@@ -194,7 +194,7 @@ int main() {
         const auto a = isolated.activate_new_domain();
         const auto b = isolated.activate_new_domain();
         auto target = std::make_shared<InvertedPhysicalOwnerV1>(
-            oreslang::dop::mir::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+            oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
         target->append_zeroed_row();
         std::optional<InvertedPhysicalOwnerV1::AccessLease> direct_owner_lease;
         const auto h = [&] {
@@ -272,7 +272,7 @@ int main() {
         const auto domain = racing.activate_new_domain();
         InvertedPhysicalOwnerRuntimeV1::ExecutionScope scope(racing, domain);
         auto target = std::make_shared<InvertedPhysicalOwnerV1>(
-            oreslang::dop::mir::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+            oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
         target->append_zeroed_row();
         const auto handle = racing.register_owner(target);
         std::atomic<bool> start{false};
@@ -313,7 +313,7 @@ int main() {
     auto& global_runtime = oreslang::dop::mir::inverted_physical_owner_runtime_v1();
     InvertedPhysicalOwnerRuntimeV1::ExecutionScope guest_domain(global_runtime, global_runtime.activate_new_domain());
     auto c_owner = std::make_shared<InvertedPhysicalOwnerV1>(
-        oreslang::dop::mir::hir::Layout::from_decl(declaration()),
+        oreslang::dop::hir::Layout::from_decl(declaration()),
         1, LayoutKind::aos);
     c_owner->append_zeroed_row();
     const auto c_handle = oreslang::dop::mir::inverted_physical_owner_runtime_v1()
