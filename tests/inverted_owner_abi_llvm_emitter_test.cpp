@@ -30,7 +30,7 @@ int main(int argc, char** argv) {
     plan.close();
     const auto verified = Module::lower(plan);
     I64PairIrOperands operands;
-    operands.rows.push_back({0, 0});
+    operands.rows.push_back({11, 12});
     operands.writes.push_back(42);
     const auto ir = emit_owner_abi_i64_pair_ir(verified, operands);
     if (argc == 2 && std::string(argv[1]) == "--emit") {
@@ -47,6 +47,9 @@ int main(int argc, char** argv) {
             "production ReadField did not lower to owner read lease");
     require(ir.find("@atto_inverted_owner_release_v1") != std::string::npos,
             "owner leases were not explicitly released");
+    require(ir.find("store i64 11, ptr") != std::string::npos &&
+            ir.find("store i64 12, ptr") != std::string::npos,
+            "production Push did not initialize both owner-backed fields");
     require(ir.find("alloca [2 x i64]") == std::string::npos,
             "owner ABI lowering silently allocated shadow stack columns");
     require(ir.find("@owner.abi.field.0") != std::string::npos &&
