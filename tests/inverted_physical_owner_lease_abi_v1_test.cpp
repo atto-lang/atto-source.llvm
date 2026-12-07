@@ -205,6 +205,8 @@ int main() {
             const void* cell = nullptr;
             require(isolated.acquire(registered, 0, "id", 0, g, &token, &cell,
                 nullptr, &w, &e, &actual) == Status::Ok, "own domain acquisition failed");
+            require(!isolated.current_scope_has_no_leases(),
+                "scope reported quiescent while an ABI lease remained active");
             {
                 InvertedPhysicalOwnerRuntimeV1::ExecutionScope nested_same_domain(isolated, a);
                 require(isolated.release(token) == Status::AccessDenied,
@@ -232,6 +234,8 @@ int main() {
                 &denied_cell, nullptr, &w, &e, &actual) == Status::AccessDenied,
                 "retiring domain acquired");
             require(isolated.release(token) == Status::Ok, "retiring domain could not release lease");
+            require(isolated.current_scope_has_no_leases(),
+                "scope remained non-quiescent after its ABI lease was released");
             direct_owner_lease.emplace(target->issue(0, "id",
                 oreslang::dop::mir::InvertedOwnerAccessKindV1::Read));
             require(!isolated.unregister_owner(registered),
