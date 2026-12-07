@@ -33,6 +33,30 @@ oreslang::InvertedStructDecl declaration() {
 
 int main() {
     using Status = InvertedOwnerLeaseAbiStatusV1;
+    // Domain-zero is a trusted-host compatibility scope, not an exemption
+    // from scope-bound lease cleanup.
+    {
+        InvertedPhysicalOwnerRuntimeV1 host_runtime;
+        InvertedPhysicalOwnerRuntimeV1::ExecutionScope host_scope(host_runtime, 0);
+        auto host_owner = std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+        host_owner->append_zeroed_row();
+        const auto host_handle = host_runtime.register_owner(host_owner);
+        const auto host_generation = host_owner->generation();
+        std::uint64_t host_token = 0, host_width = 0, host_extent = 0, host_actual = 0;
+        const void* host_cell = nullptr;
+        require(host_runtime.acquire(host_handle, 0, "id", 0, host_generation,
+            &host_token, &host_cell, nullptr, &host_width, &host_extent, &host_actual)
+            == Status::Ok, "domain-zero host compatibility acquire failed");
+        require(!host_runtime.current_scope_has_no_leases(),
+            "domain-zero scope ignored its active ABI lease");
+        require(host_runtime.release(host_token) == Status::Ok,
+            "domain-zero host compatibility release failed");
+        require(host_runtime.current_scope_has_no_leases(),
+            "domain-zero scope stayed non-quiescent after release");
+        require(host_runtime.unregister_owner(host_handle),
+            "domain-zero host compatibility unregister failed");
+    }
     InvertedPhysicalOwnerRuntimeV1 runtime;
     auto owner = std::make_shared<InvertedPhysicalOwnerV1>(
         oreslang::dop::hir::Layout::from_decl(declaration()),
