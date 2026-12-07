@@ -50,11 +50,6 @@ bool invariant(const State& s, std::string& why) {
     }
     return true;
 }
-template<class F>
-void add(std::set<Key>& seen, std::queue<State>& work, State s, F&& valid) {
-    if (!valid(s)) return;
-    if (seen.insert(key(s)).second) work.push(s);
-}
 struct Result { bool safe; std::size_t states; std::size_t edges; std::string failure; };
 Result explore(Defect defect) {
     State initial;
@@ -70,10 +65,6 @@ Result explore(Defect defect) {
         if (!invariant(s, why)) return {false, seen.size(), edges, why};
         auto push = [&](State n) {
             ++edges;
-            std::string local;
-            if (!invariant(n, local)) {
-                throw std::runtime_error(local);
-            }
             if (seen.insert(key(n)).second) work.push(n);
         };
         if (s.phase == Phase::Active && !s.executing) {
