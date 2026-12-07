@@ -10,6 +10,9 @@ on:
       - 'tests/inverted_physical_owner_lease_abi_v1_test.cpp'
       - 'tests/owner_lease_lifecycle_model_v1.cpp'
       - 'src/main/cpp/oreslang/types/InvertedOwnerAbiLlvmI64.hpp'
+      - 'src/main/cpp/oreslang/main.cpp'
+      - 'tests/native_inverted_owner_abi_source_guest_v1.sh'
+      - 'tests/fixtures/inverted-owner-abi/**'
       - 'tests/inverted_owner_abi_llvm_emitter_test.cpp'
       - 'tests/native_inverted_owner_abi_llvm_mir_guest_v1.sh'
       - 'tests/inverted_physical_owner_llvm_guest_v1.cpp'
@@ -169,7 +172,7 @@ jobs:
       - name: Build owner-backed LLVM guest harness
         run: |
           set -euo pipefail
-          cmake --build build --target oreslang-inverted-physical-owner-llvm-guest-v1-test oreslang-inverted-owner-abi-llvm-emitter-test --parallel 2
+          cmake --build build --target oreslang-llvmc oreslang-inverted-physical-owner-llvm-guest-v1-test oreslang-inverted-owner-abi-llvm-emitter-test --parallel 2
       - name: Execute owner-backed LLVM guests (hand-authored ABI fixture and verified-MIR emission)
         run: |
           set -euo pipefail
