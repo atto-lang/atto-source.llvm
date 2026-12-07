@@ -9,6 +9,8 @@
 
 #include <cstdint>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -42,6 +44,23 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
     stale.snapshot(0);
     require(!permit.valid_for(physical),
             "permit remained valid after owner operation stream advanced");
+
+    // A permit must fail closed after its issuing LinearPlan is destroyed.
+    // It must not retain or dereference a dangling LinearPlan pointer.
+    std::optional<InvertedPhysicalAccessPermitV1> orphaned_permit;
+    {
+        auto short_lived = std::make_unique<LinearPlan>(schema, physical.rows());
+        short_lived->push(schema.columns());
+        orphaned_permit.emplace(InvertedPhysicalAccessPermitV1::issue(
+            *short_lived, "id", 0, InvertedAccessKindV1::Write));
+        require(orphaned_permit->valid_for(physical),
+                "live short-lived owner permit was not valid");
+    }
+    require(!orphaned_permit->valid_for(physical),
+            "permit remained valid after issuing LinearPlan destruction");
+    must_reject([&] {
+        (void)orphaned_permit->consume_for(physical);
+    }, "destroyed LinearPlan permit was consumed");
 
     LinearPlan mutably_borrowed(schema, physical.rows());
     mutably_borrowed.push(schema.columns());
