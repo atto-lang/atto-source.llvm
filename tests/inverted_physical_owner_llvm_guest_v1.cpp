@@ -110,6 +110,25 @@ int main(int argc, char** argv) {
             require(atto_inverted_owner_release_v1(token) ==
                     static_cast<std::int32_t>(Status::Ok),
                     "host read-back lease release failed");
+            if (verified_mir_guest) {
+                std::uint64_t right_token = 0, right_width = 0;
+                std::uint64_t right_extent = 0, right_generation = 0;
+                const void* right_cell = nullptr;
+                const auto right_status = atto_inverted_owner_acquire_read_v1(
+                    handle, 0, "right", current_generation, &right_token,
+                    &right_cell, &right_width, &right_extent, &right_generation);
+                require(right_status == static_cast<std::int32_t>(Status::Ok) &&
+                        right_cell != nullptr && right_width == sizeof(std::int64_t) &&
+                        right_extent >= right_width && right_generation == current_generation,
+                        "host initial Push-value read-back lease failed");
+                std::int64_t right_value = 0;
+                std::memcpy(&right_value, right_cell, sizeof(right_value));
+                require(right_value == 12,
+                        "owner-backed Push did not preserve its second initial field value");
+                require(atto_inverted_owner_release_v1(right_token) ==
+                        static_cast<std::int32_t>(Status::Ok),
+                        "host second-field read-back lease release failed");
+            }
             require(runtime.current_scope_has_no_leases(),
                     "guest or host left an ABI lease active");
         }
