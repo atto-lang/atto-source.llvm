@@ -71,6 +71,11 @@ private:
         const auto it = domains_.find(current_domain_);
         return it != domains_.end() && it->second.state == DomainState::Active;
     }
+    bool has_scope_leases_locked(std::uint64_t token) const {
+        for (const auto& entry : leases_)
+            if (entry.second.execution_scope_token == token) return true;
+        return false;
+    }
 
     static bool valid_field_name(const char* name, std::string_view& out) noexcept {
         if (!name) return false;
@@ -120,14 +125,17 @@ public:
         ~ExecutionScope() {
             if (execution_thread_ != std::this_thread::get_id() ||
                 current_scope_token_ != scope_token_) std::terminate();
-            current_domain_ = previous_;
-            current_scope_token_ = previous_scope_token_;
             if (entered_) {
                 std::lock_guard<std::mutex> lock(runtime_.mutex_);
+                // A lease cannot be released after this scope token is gone.
+                // Fail closed instead of silently stranding its owner pin.
+                if (runtime_.has_scope_leases_locked(scope_token_)) std::terminate();
                 const auto it = runtime_.domains_.find(domain_);
                 if (it != runtime_.domains_.end() && it->second.active_executions != 0)
                     --it->second.active_executions;
             }
+            current_domain_ = previous_;
+            current_scope_token_ = previous_scope_token_;
         }
         ExecutionScope(const ExecutionScope&) = delete;
         ExecutionScope& operator=(const ExecutionScope&) = delete;
@@ -322,6 +330,11 @@ public:
     std::size_t active_lease_count() const noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
         return leases_.size();
+    }
+    bool current_scope_has_no_leases() const noexcept {
+        if (current_domain_ == 0 || current_scope_token_ == 0) return true;
+        std::lock_guard<std::mutex> lock(mutex_);
+        return !has_scope_leases_locked(current_scope_token_);
     }
 };
 
