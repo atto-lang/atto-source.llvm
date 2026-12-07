@@ -9,6 +9,8 @@ on:
       - 'tests/inverted_physical_owner_v1_test.cpp'
       - 'tests/inverted_physical_owner_lease_abi_v1_test.cpp'
       - 'tests/owner_lease_lifecycle_model_v1.cpp'
+      - 'src/main/cpp/oreslang/types/InvertedOwnerAbiLlvmI64.hpp'
+      - 'tests/inverted_owner_abi_llvm_emitter_test.cpp'
       - 'tests/inverted_physical_owner_llvm_guest_v1.cpp'
       - 'tests/inverted_physical_owner_llvm_guest_v1.ll'
       - 'tests/native_inverted_physical_owner_llvm_guest_v1.sh'
@@ -136,6 +138,11 @@ jobs:
             tests/owner_lease_lifecycle_model_v1.cpp \
             -o "$RUNNER_TEMP/owner-lease-model"
           timeout 10s "$RUNNER_TEMP/owner-lease-model"
+          g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+            -Isrc/main/cpp tests/inverted_owner_abi_llvm_emitter_test.cpp \
+            -o "$RUNNER_TEMP/owner-abi-llvm-emitter-test"
+          timeout 10s "$RUNNER_TEMP/owner-abi-llvm-emitter-test"
+          echo "OWNER_ABI_LLVM_EMITTER_PASS"
 
   owner-backed-llvm-guest:
     runs-on: ubuntu-24.04
