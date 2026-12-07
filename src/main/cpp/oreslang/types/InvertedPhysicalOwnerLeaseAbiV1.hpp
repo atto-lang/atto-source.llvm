@@ -222,6 +222,43 @@ public:
         return true;
     }
 
+    // Guest-visible structural mutation is generation-checked and
+    // atomic with the owner's admission lock. Failed appends expose no row
+    // or generation and never partially advance the owner.
+    InvertedOwnerLeaseAbiStatusV1 append_row(
+            OwnerHandle owner_handle, std::uint64_t expected_generation,
+            std::uint64_t* row_out, std::uint64_t* generation_out,
+            bool require_bound_domain = false) noexcept {
+        if (row_out) *row_out = 0;
+        if (generation_out) *generation_out = 0;
+        if (owner_handle == 0 || !row_out || !generation_out)
+            return InvertedOwnerLeaseAbiStatusV1::InvalidArgument;
+        if (require_bound_domain && !has_bound_domain())
+            return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+        try {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!domain_active_locked()) return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+            const auto found = owners_.find(owner_handle);
+            if (found == owners_.end()) return InvertedOwnerLeaseAbiStatusV1::UnknownOwner;
+            if (found->second.domain != current_domain_)
+                return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+            std::size_t row = 0;
+            std::uint64_t generation = 0;
+            if (!found->second.owner->append_zeroed_row_if_generation(
+                    expected_generation, row, generation))
+                return InvertedOwnerLeaseAbiStatusV1::StaleGeneration;
+            *row_out = static_cast<std::uint64_t>(row);
+            *generation_out = generation;
+            return InvertedOwnerLeaseAbiStatusV1::Ok;
+        } catch (const std::overflow_error&) {
+            return InvertedOwnerLeaseAbiStatusV1::Exhausted;
+        } catch (const std::logic_error&) {
+            return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+        } catch (...) {
+            return InvertedOwnerLeaseAbiStatusV1::InternalError;
+        }
+    }
+
     InvertedOwnerLeaseAbiStatusV1 acquire(
             OwnerHandle owner_handle,
             std::uint64_t row,
