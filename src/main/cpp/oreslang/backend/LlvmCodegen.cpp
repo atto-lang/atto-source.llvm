@@ -2159,13 +2159,33 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target,
                         source_key = field_key(expr.name, field.name);
                         source_place = field_storage.at(source_key);
                     } else {
-                        source_key = constructor_sources.at(field.name);
-                        source_place = storage.count(source_key) ? storage.at(source_key) : field_storage.at(source_key);
+                        const auto source_it = constructor_sources.find(field.name);
+                        if (source_it == constructor_sources.end()) {
+                            throw std::runtime_error("owning return is missing constructor source for array field '" +
+                                field.name + "' in class '" + fn.return_class + "'");
+                        }
+                        source_key = source_it->second;
+                        const auto local_source = storage.find(source_key);
+                        if (local_source != storage.end()) {
+                            source_place = local_source->second;
+                        } else {
+                            const auto field_source = field_storage.find(source_key);
+                            if (field_source == field_storage.end()) {
+                                throw std::runtime_error("owning return source place '" + source_key +
+                                    "' is absent for array field '" + field.name + "'");
+                            }
+                            source_place = field_source->second;
+                        }
                     }
                     auto* index = llvm::ConstantInt::get(i64, position++);
                     builder.CreateStore(destination, builder.CreateGEP(loan_ptr, destinations, index));
                     builder.CreateStore(source_place, builder.CreateGEP(loan_ptr, sources, index));
-                    shadows.push_back(array_failure_places.at(source_key));
+                    const auto shadow = array_failure_places.find(source_key);
+                    if (shadow == array_failure_places.end()) {
+                        throw std::runtime_error("owning return cleanup shadow '" + source_key +
+                            "' is absent for array field '" + field.name + "'");
+                    }
+                    shadows.push_back(shadow->second);
                 } else {
                     auto* value = expr.kind == Expression::Kind::Variable
                         ? builder.CreateLoad(i64, field_storage.at(field_key(expr.name, field.name)))
