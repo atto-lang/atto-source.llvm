@@ -281,10 +281,10 @@ int main() {
         std::atomic<bool> release_direct{false};
         std::thread issuer([&] {
             while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
-            std::optional<InvertedPhysicalOwnerV1::AccessLease> direct;
+            std::unique_ptr<InvertedPhysicalOwnerV1::AccessLease> direct;
             try {
-                direct.emplace(target->issue(0, "id",
-                    oreslang::dop::mir::InvertedOwnerAccessKindV1::Read));
+                direct = std::make_unique<InvertedPhysicalOwnerV1::AccessLease>(
+                    target->issue(0, "id", oreslang::dop::mir::InvertedOwnerAccessKindV1::Read));
                 acquired.store(true, std::memory_order_release);
             } catch (const std::logic_error&) {
                 acquired.store(false, std::memory_order_release);
