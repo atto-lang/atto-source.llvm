@@ -335,7 +335,7 @@ public:
         return leases_.size();
     }
     bool current_scope_has_no_leases() const noexcept {
-        if (current_domain_ == 0 || current_scope_token_ == 0) return true;
+        if (current_scope_token_ == 0) return true;
         std::lock_guard<std::mutex> lock(mutex_);
         return !has_scope_leases_locked(current_scope_token_);
     }
