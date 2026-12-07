@@ -57,7 +57,10 @@ int main(int argc, char** argv) {
             // emitted into the host executable's dynamic symbol table.
             using AcquireWrite = decltype(&atto_inverted_owner_acquire_write_v1);
             AcquireWrite volatile acquire_write_entry = &atto_inverted_owner_acquire_write_v1;
+            using ReleaseLease = decltype(&atto_inverted_owner_release_v1);
+            ReleaseLease volatile release_lease_entry = &atto_inverted_owner_release_v1;
             (void)acquire_write_entry;
+            (void)release_lease_entry;
             const auto guest_result = guest(handle, generation);
             require(guest_result == 42, "LLVM guest failed to write/read owner-backed cell");
 
