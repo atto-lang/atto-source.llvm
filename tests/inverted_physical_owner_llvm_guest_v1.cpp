@@ -53,6 +53,11 @@ int main(int argc, char** argv) {
         {
             Runtime::ExecutionScope scope(runtime, domain);
             require(runtime.register_owner(owner) == handle, "owner registration mismatch");
+            // Taking the address forces the inline C ABI entrypoint to be
+            // emitted into the host executable's dynamic symbol table.
+            using AcquireWrite = decltype(&atto_inverted_owner_acquire_write_v1);
+            AcquireWrite volatile acquire_write_entry = &atto_inverted_owner_acquire_write_v1;
+            (void)acquire_write_entry;
             const auto guest_result = guest(handle, generation);
             require(guest_result == 42, "LLVM guest failed to write/read owner-backed cell");
 
