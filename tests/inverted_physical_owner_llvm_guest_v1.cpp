@@ -35,7 +35,8 @@ int main(int argc, char** argv) {
         if (!module) throw std::runtime_error(std::string("dlopen failed: ") + dlerror());
         auto* symbol = dlsym(module, "atto_owner_guest_roundtrip");
         if (!symbol) {
-            const std::string error = dlerror() ? dlerror() : "missing guest symbol";
+            const char* detail = dlerror();
+            const std::string error = detail ? detail : "missing guest symbol";
             dlclose(module);
             throw std::runtime_error("dlsym failed: " + error);
         }
