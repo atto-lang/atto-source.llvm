@@ -234,6 +234,8 @@ int main() {
             require(isolated.release(token) == Status::Ok, "retiring domain could not release lease");
             direct_owner_lease.emplace(target->issue(0, "id",
                 oreslang::dop::mir::InvertedOwnerAccessKindV1::Read));
+            require(!isolated.unregister_owner(registered),
+                "unregister ignored direct owner lease outside registry");
             require(!isolated.finish_domain_retirement(a),
                 "retirement ignored active execution scope after lease release");
             return registered;
