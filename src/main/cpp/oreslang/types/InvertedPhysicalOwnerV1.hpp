@@ -80,6 +80,26 @@ public:
   if(state_->writer||state_->readers)throw std::logic_error("leases block structural append");
   if(state_->generation==std::numeric_limits<std::uint64_t>::max())throw std::overflow_error("generation exhausted");
   auto row=state_->admission.length();state_->admission.push(state_->admission.layout().columns());++state_->generation;return row;}
+ // Runtime ABI variant: compare the caller's generation and append while
+ // holding the same owner mutex. A stale caller cannot mutate the owner.
+ bool append_zeroed_row_if_generation(std::uint64_t expected_generation,
+        std::size_t& row_out, std::uint64_t& generation_out) {
+  row_out = 0;
+  generation_out = 0;
+  if(!state_)throw std::logic_error("closed owner");
+  std::lock_guard<std::mutex>l(state_->mutex);
+  ensure_open(*state_);
+  if(state_->generation != expected_generation) return false;
+  if(state_->writer||state_->readers)throw std::logic_error("leases block structural append");
+  if(state_->generation==std::numeric_limits<std::uint64_t>::max())
+   throw std::overflow_error("generation exhausted");
+  const auto row=state_->admission.length();
+  state_->admission.push(state_->admission.layout().columns());
+  ++state_->generation;
+  row_out=row;
+  generation_out=state_->generation;
+  return true;
+ }
  // Trusted host/runtime primitive only. Guest code must enter through
  // InvertedPhysicalOwnerRuntimeV1 so execution-domain and token checks apply.
  AccessLease issue(std::size_t row,std::string_view field,InvertedOwnerAccessKindV1 kind){if(!state_)throw std::logic_error("closed owner");
