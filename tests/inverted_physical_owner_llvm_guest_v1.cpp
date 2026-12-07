@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
             ? "VERIFIED_MIR_OWNER_GUEST_PASS"
             : "OWNER_BACKED_LLVM_GUEST_PASS")
             << " value=42 owner=" << handle
-            << " generation=" << owner->generation() << "\n";
+            << " generation=" << reported_generation << "\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "OWNER_BACKED_LLVM_GUEST_FAIL: " << e.what() << "\n";
