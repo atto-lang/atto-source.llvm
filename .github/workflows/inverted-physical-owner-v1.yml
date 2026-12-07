@@ -11,6 +11,7 @@ on:
       - 'tests/owner_lease_lifecycle_model_v1.cpp'
       - 'src/main/cpp/oreslang/types/InvertedOwnerAbiLlvmI64.hpp'
       - 'tests/inverted_owner_abi_llvm_emitter_test.cpp'
+      - 'tests/native_inverted_owner_abi_llvm_mir_guest_v1.sh'
       - 'tests/inverted_physical_owner_llvm_guest_v1.cpp'
       - 'tests/inverted_physical_owner_llvm_guest_v1.ll'
       - 'tests/native_inverted_physical_owner_llvm_guest_v1.sh'
@@ -168,8 +169,9 @@ jobs:
       - name: Build owner-backed LLVM guest harness
         run: |
           set -euo pipefail
-          cmake --build build --target oreslang-inverted-physical-owner-llvm-guest-v1-test --parallel 2
-      - name: Execute real owner-backed LLVM guest roundtrip
+          cmake --build build --target oreslang-inverted-physical-owner-llvm-guest-v1-test oreslang-inverted-owner-abi-llvm-emitter-test --parallel 2
+      - name: Execute owner-backed LLVM guests (hand-authored ABI fixture and verified-MIR emission)
         run: |
           set -euo pipefail
-          ctest --test-dir build --output-on-failure -R '^inverted_physical_owner_llvm_guest_roundtrip_v1$'
+          ctest --test-dir build --output-on-failure -R '^(inverted_physical_owner_llvm_guest_roundtrip_v1|inverted_owner_abi_mir_guest_roundtrip_v1)
+
