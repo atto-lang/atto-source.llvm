@@ -8,6 +8,7 @@ on:
       - 'src/main/cpp/oreslang/types/InvertedTypedPlan.hpp'
       - 'tests/inverted_physical_owner_v1_test.cpp'
       - 'tests/inverted_physical_owner_lease_abi_v1_test.cpp'
+      - 'tests/owner_lease_lifecycle_model_v1.cpp'
       - '.github/workflows/inverted-physical-owner-v1.yml'
   push:
     branches: [main]
@@ -112,3 +113,22 @@ jobs:
           g++ -std=c++17 -pthread -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=thread -Isrc/main/cpp tests/inverted_physical_owner_lease_abi_v1_test.cpp -o "$RUNNER_TEMP/owner-tsan"
           timeout 60s "$RUNNER_TEMP/owner-tsan"
           echo OWNER_RUNTIME_TSAN_PASS
+
+  owner-lease-lifecycle-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute bounded lifecycle model and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror \
+            tests/owner_lease_lifecycle_model_v1.cpp \
+            -o "$RUNNER_TEMP/owner-lease-model"
+          timeout 10s "$RUNNER_TEMP/owner-lease-model"
