@@ -199,7 +199,20 @@ public:
                     const auto next_generation = temp();
                     emit(next_generation + " = load i64, ptr " + next_generation_slot + ", align 8");
                     emit("store i64 " + next_generation + ", ptr %owner.abi.generation, align 8");
-                    ++push_index;
+                    // Push initializes every field from its verified MIR
+                    // row operands. Zeroed allocation alone is not equivalent
+                    // to source Push semantics.
+                    const auto& row_values = operands.rows[push_index++];
+                    for (std::size_t column = 0; column < 2; ++column) {
+                        const auto pair = acquire_cell(column, op.index,
+                            "%owner.abi.generation", true);
+                        const auto split = pair.find('|');
+                        const auto cell = pair.substr(0, split);
+                        const auto token = pair.substr(split + 1);
+                        emit("store i64 " + llvm_i64(row_values[column]) +
+                             ", ptr " + cell + ", align 8");
+                        release_cell(token);
+                    }
                     break;
                 }
                 case OpKind::WriteField: {
