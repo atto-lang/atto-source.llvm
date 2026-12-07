@@ -351,6 +351,55 @@ int main() {
     // Exercise the exported C ABI wrappers against their process registry.
     auto& global_runtime = oreslang::dop::mir::inverted_physical_owner_runtime_v1();
     InvertedPhysicalOwnerRuntimeV1::ExecutionScope guest_domain(global_runtime, global_runtime.activate_new_domain());
+    // Source-level push must append through the owner ABI, not a shadow
+    // stack buffer. Stale generation, active lease and capacity denial must
+    // be failure-atomic for both output values and owner geometry.
+    auto append_owner = std::make_shared<InvertedPhysicalOwnerV1>(
+        oreslang::dop::hir::Layout::from_decl(declaration()), 2, LayoutKind::aos);
+    const auto append_handle = global_runtime.register_owner(append_owner);
+    const auto initial_generation = append_owner->generation();
+    std::uint64_t appended_row = 99, appended_generation = 99;
+    require(atto_inverted_owner_append_row_v1(append_handle, initial_generation,
+            &appended_row, &appended_generation) == static_cast<std::int32_t>(Status::Ok),
+            "owner ABI append row zero failed");
+    require(appended_row == 0 && appended_generation == initial_generation + 1 &&
+            append_owner->length() == 1, "owner ABI append did not atomically advance geometry");
+    appended_row = 99;
+    appended_generation = 99;
+    require(atto_inverted_owner_append_row_v1(append_handle, initial_generation,
+            &appended_row, &appended_generation) == static_cast<std::int32_t>(Status::StaleGeneration),
+            "stale owner ABI append was admitted");
+    require(appended_row == 0 && appended_generation == 0 && append_owner->length() == 1,
+            "stale append exposed outputs or changed owner");
+    const auto second_generation = append_owner->generation();
+    require(atto_inverted_owner_append_row_v1(append_handle, second_generation,
+            &appended_row, &appended_generation) == static_cast<std::int32_t>(Status::Ok) &&
+            appended_row == 1 && appended_generation == second_generation + 1,
+            "owner ABI append row one failed");
+    std::uint64_t append_token = 0, append_width = 0, append_extent = 0, append_actual = 0;
+    void* append_cell = nullptr;
+    require(atto_inverted_owner_acquire_write_v1(append_handle, 0, "id",
+            appended_generation, &append_token, &append_cell, &append_width,
+            &append_extent, &append_actual) == static_cast<std::int32_t>(Status::Ok),
+            "owner ABI append regression could not acquire row");
+    appended_row = 99;
+    appended_generation = 99;
+    require(atto_inverted_owner_append_row_v1(append_handle, appended_generation,
+            &appended_row, &appended_generation) == static_cast<std::int32_t>(Status::AccessDenied),
+            "structural append succeeded while a write lease was active");
+    require(appended_row == 0 && appended_generation == 0 && append_owner->length() == 2,
+            "lease-conflicted append was not failure atomic");
+    require(atto_inverted_owner_release_v1(append_token) == static_cast<std::int32_t>(Status::Ok),
+            "owner ABI append regression lease release failed");
+    appended_row = 99;
+    appended_generation = 99;
+    require(atto_inverted_owner_append_row_v1(append_handle, append_owner->generation(),
+            &appended_row, &appended_generation) == static_cast<std::int32_t>(Status::AccessDenied),
+            "owner ABI append exceeded capacity");
+    require(appended_row == 0 && appended_generation == 0 && append_owner->length() == 2,
+            "capacity-denied append was not failure atomic");
+    require(global_runtime.unregister_owner(append_handle),
+            "owner ABI append regression cleanup failed");
     auto c_owner = std::make_shared<InvertedPhysicalOwnerV1>(
         oreslang::dop::hir::Layout::from_decl(declaration()),
         1, LayoutKind::aos);
