@@ -412,6 +412,14 @@ extern "C" inline std::int32_t atto_inverted_owner_acquire_write_v1(
             cell_width, allocation_extent, generation, true));
 }
 
+extern "C" inline std::int32_t atto_inverted_owner_append_row_v1(
+        std::uint64_t owner, std::uint64_t expected_generation,
+        std::uint64_t* row, std::uint64_t* generation) noexcept {
+    return static_cast<std::int32_t>(
+        oreslang::dop::mir::inverted_physical_owner_runtime_v1().append_row(
+            owner, expected_generation, row, generation, true));
+}
+
 extern "C" inline std::int32_t atto_inverted_owner_release_v1(
         std::uint64_t lease_token) noexcept {
     if (!oreslang::dop::mir::InvertedPhysicalOwnerRuntimeV1::has_bound_domain())
