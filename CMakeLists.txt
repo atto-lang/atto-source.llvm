@@ -10967,6 +10967,11 @@ if(BUILD_TESTING)
                 "$<TARGET_FILE:oreslang-inverted-physical-llvm-access-v1-emitter>"
                 "${ORE_INVERTED_PHYSICAL_CLANG}")
         set_tests_properties(inverted_physical_llvm_load_store_v1_native PROPERTIES TIMEOUT 60)
+        add_test(NAME inverted_production_source_mir_native
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_production_source_mir.sh"
+                "$<TARGET_FILE:oreslang-inverted-physical-production-ast-emitter>"
+                "${ORE_INVERTED_PHYSICAL_CLANG}")
+        set_tests_properties(inverted_production_source_mir_native PROPERTIES TIMEOUT 60)
     endif()
 endif()
 
