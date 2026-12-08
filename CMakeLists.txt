@@ -3903,6 +3903,19 @@ if(BUILD_TESTING AND ORE_CLANG)
     else()
         add_test(NAME native_no_gc_ir_audit_unit COMMAND "${CMAKE_COMMAND}" -E false)
     endif()
+    add_executable(atto-llvm-intrinsic-compat-test
+        tests/llvm_intrinsic_compat_api_test.cpp)
+    target_include_directories(atto-llvm-intrinsic-compat-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    # SYSTEM: -Werror below is for this test, not for warnings in LLVM headers.
+    target_include_directories(atto-llvm-intrinsic-compat-test SYSTEM PRIVATE
+        "${LLVM_INCLUDE_DIRS}")
+    target_link_libraries(atto-llvm-intrinsic-compat-test PRIVATE ${ORE_LLVM_LIBS})
+    target_compile_options(atto-llvm-intrinsic-compat-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    add_test(NAME native_llvm_intrinsic_api_compat
+        COMMAND atto-llvm-intrinsic-compat-test)
+    set_tests_properties(native_llvm_intrinsic_api_compat PROPERTIES TIMEOUT 15)
     add_test(NAME native_aot_driver
         COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" aot-driver
             "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compile-aot.sh"
