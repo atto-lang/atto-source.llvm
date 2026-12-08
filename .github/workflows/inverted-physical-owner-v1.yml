@@ -162,7 +162,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential cmake clang llvm-dev
+          sudo apt-get install -y --no-install-recommends build-essential cmake clang llvm-dev libssl-dev ninja-build
       - name: Configure exact source head
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -178,7 +178,30 @@ jobs:
       - name: Execute owner-backed LLVM guests (hand-authored ABI fixture and verified-MIR emission)
         run: |
           set -euo pipefail
-          ctest --test-dir build --output-on-failure -R '^(inverted_physical_owner_llvm_guest_roundtrip_v1|inverted_owner_abi_mir_guest_roundtrip_v1)
+          ctest --test-dir build --output-on-failure --no-tests=error -R '^(inverted_physical_owner_llvm_guest_roundtrip_v1|inverted_owner_abi_mir_guest_roundtrip_v1|inverted_owner_abi_production_atto_source_guest_v1)
+
+  owner-lease-smt-proofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install Z3
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+      - name: Verify exact source head and solve lifecycle safety obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          bash scripts/check_owner_lease_smt_v1.sh "$(command -v z3)"
+
 
 
   owner-lease-smt-proofs:
