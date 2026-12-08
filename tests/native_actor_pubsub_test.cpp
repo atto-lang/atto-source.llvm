@@ -52,6 +52,21 @@ static void membership_epoch_rejoin() {
     check(bus.subscribe(g.group_id(),"epoch",2,1),"fresh subscribe");
     check(bus.publish(g.group_id(),"epoch",1,1,"new").accepted==1,"fresh publish");
     check(bus.try_read(g.group_id(),"epoch",2,1).value()=="new","wrong membership epoch payload");
+    const auto old_group=m.snapshot_group(1)->group_incarnation;
+    check(bus.publish(1,"epoch",1,1,"before-close").accepted==1,"old group payload");
+    check(m.close_group(1),"close old group");
+    auto replacement=m.create_group(1,4);
+    check(m.join(replacement,1,1) && m.join(replacement,2,1),"replacement group joins");
+    check(rejected([&]{ (void)bus.try_read(1,"epoch",2,1); }),"old topic resurrected");
+    bus.define_topic(1,"epoch",Policy::Reliable,1);
+    check(bus.subscribe(1,"epoch",2,1),"replacement subscription");
+    bus.remove_actor_from_group(1,2,1);
+    bus.remove_actor(2,1);
+    check(bus.close_group(1,old_group)==1,"exact old group cleanup");
+    check(bus.close_group(1,old_group)==0,"stale cleanup not idempotent");
+    check(bus.queued_payload_bytes()==0 && bus.allocated_queue_slots()==1,"replacement accounting");
+    check(bus.publish(1,"epoch",1,1,"replacement").sequence==1,"new topic sequence");
+    check(bus.try_read(1,"epoch",2,1).value()=="replacement","replacement queue destroyed");
 }
 int main() {
     membership_epoch_rejoin();
@@ -248,7 +263,7 @@ int main() {
     check(rejected([&] { (void)bus.publish(a.group_id(), "reliable", 13, 1, "bad"); }),
           "non-member publisher admitted");
 
-    check(bus.close_group(a.group_id()) == 2,
+    check(bus.close_group(a.group_id(), memberships.snapshot_group(a.group_id())->group_incarnation) == 2,
           "group close did not remove both A topics");
     check(bus.queued_payload_bytes() == 3,
           "closing A did not reclaim exactly A's queued payload bytes");
@@ -263,10 +278,10 @@ int main() {
           "closing A must not revoke B publication");
     check(bus.try_read(b.group_id(), "lossy", 11, 1).value() == "after-a-close",
           "closing A must not revoke B subscription");
-    bus.remove_actor(11, 1);
+    check(bus.unsubscribe(b.group_id(), "lossy", 11, 1), "explicit live unsubscribe");
     check(bus.subscriber_count(b.group_id(), "lossy") == 0,
           "retiring actor must remove its surviving B subscription");
-    check(bus.close_group(a.group_id()) == 0,
+    check(bus.close_group(a.group_id(), memberships.snapshot_group(a.group_id())->group_incarnation) == 0,
           "repeated group topic shutdown must be idempotent");
     check(bus.queued_payload_bytes() == 0,
           "all native pub-sub payload bytes must be reclaimed");
@@ -319,7 +334,7 @@ int main() {
         (void)bounded.subscribe(b.group_id(), "slot-heavy", 10, 1);
     }), "global queue-slot budget admitted an unbounded empty subscription");
 
-    check(bounded.close_group(b.group_id()) == 2,
+    check(bounded.close_group(b.group_id(), memberships.snapshot_group(b.group_id())->group_incarnation) == 2,
           "bounded group close did not reclaim both topics");
     check(bounded.allocated_queue_slots() == 0,
           "group close leaked preallocated queue slots");
@@ -366,7 +381,7 @@ int main() {
           "retry failed to deliver exactly one value to both recipients");
     check(graph_bounded.queued_payload_bytes() == 0,
           "retry delivery leaked graph bytes");
-    check(graph_bounded.close_group(b.group_id()) == 1,
+    check(graph_bounded.close_group(b.group_id(), memberships.snapshot_group(b.group_id())->group_incarnation) == 1,
           "graph-byte test topic cleanup failed");
     check(graph_bounded.allocated_queue_slots() == 0,
           "graph-byte test leaked queue slots");
