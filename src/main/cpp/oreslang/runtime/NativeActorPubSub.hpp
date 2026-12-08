@@ -247,10 +247,11 @@ public:
             std::size_t capacity) {
         validate_topic(group_id, name, policy, capacity);
         memberships_.with_locked_view([&](const auto& memberships) {
-            if (!memberships.group_exists(group_id))
+            const auto incarnation = memberships.group_incarnation(group_id);
+            if (!incarnation)
                 throw std::logic_error("unknown or closed ActorGroup");
             std::lock_guard<std::mutex> guard(mutex_);
-            TopicKey key{group_id, std::move(name)};
+            TopicKey key{group_id, *incarnation, std::move(name)};
             auto existing = topics_.find(key);
             if (existing != topics_.end()) {
                 if (existing->second.policy != policy
@@ -276,7 +277,7 @@ public:
             const auto epoch = memberships.membership_epoch(group_id, actor_id, generation);
             if (!epoch) throw std::logic_error("subscription requires live ActorGroup membership");
             std::lock_guard<std::mutex> guard(mutex_);
-            TopicRecord& topic = require_topic_locked(group_id, name);
+            TopicRecord& topic = require_topic_locked(group_id, name, memberships);
             prune_stale_locked(group_id, topic, memberships);
             ActorKey actor{actor_id, generation};
             if (topic.subscribers.find(actor) != topic.subscribers.end())
@@ -316,7 +317,9 @@ public:
                 throw std::logic_error(
                     "unsubscribe requires live ActorGroup membership");
             std::lock_guard<std::mutex> guard(mutex_);
-            auto topic = topics_.find(TopicKey{group_id, name});
+            const auto incarnation = view.group_incarnation(group_id);
+            if (!incarnation) return false;
+            auto topic = topics_.find(TopicKey{group_id, *incarnation, name});
             if (topic == topics_.end()) return false;
             prune_stale_locked(group_id, topic->second, view);
             return erase_subscription_locked(
@@ -396,7 +399,7 @@ private:
                 throw std::logic_error(
                     "publication requires live ActorGroup membership");
             std::lock_guard<std::mutex> guard(mutex_);
-            TopicRecord& topic = require_topic_locked(group_id, name);
+            TopicRecord& topic = require_topic_locked(group_id, name, memberships);
             if (require_reliable && topic.policy != DeliveryPolicy::Reliable)
                 throw std::invalid_argument(
                     "try_publish_reliable requires a RELIABLE topic");
@@ -422,7 +425,7 @@ public:
                 throw std::logic_error(
                     "subscription read requires live ActorGroup membership");
             std::lock_guard<std::mutex> guard(mutex_);
-            TopicRecord& topic = require_topic_locked(group_id, name);
+            TopicRecord& topic = require_topic_locked(group_id, name, memberships);
             prune_stale_locked(group_id, topic, memberships);
             auto subscriber =
                 topic.subscribers.find(ActorKey{actor_id, generation});
@@ -462,7 +465,7 @@ public:
                 throw std::logic_error(
                     "subscription read requires live ActorGroup membership");
             std::lock_guard<std::mutex> guard(mutex_);
-            TopicRecord& topic = require_topic_locked(group_id, name);
+            TopicRecord& topic = require_topic_locked(group_id, name, membership_view);
             prune_stale_locked(group_id, topic, membership_view);
             auto subscriber =
                 topic.subscribers.find(ActorKey{actor_id, generation});
@@ -480,30 +483,44 @@ public:
         });
     }
 
-    void remove_actor_from_group(
-            std::uint64_t group_id,
-            std::uint64_t actor_id,
-            std::uint64_t generation) {
-        std::lock_guard<std::mutex> guard(mutex_);
-        ActorKey actor{actor_id, generation};
-        for (auto& entry : topics_) {
-            if (entry.first.group_id != group_id) continue;
-            (void)erase_subscription_locked(entry.second, actor);
-        }
+    // Delayed cleanup is a stale-edge sweep, never an unrestricted revoke
+    // of a replacement membership with the same numeric actor identity.
+    void remove_actor_from_group(std::uint64_t group_id,
+            std::uint64_t actor_id, std::uint64_t generation) {
+        memberships_.with_locked_view([&](const auto& view) {
+            std::lock_guard<std::mutex> guard(mutex_);
+            ActorKey actor{actor_id, generation};
+            for (auto& entry : topics_) {
+                if (entry.first.group_id != group_id) continue;
+                auto it = entry.second.subscribers.find(actor);
+                if (it != entry.second.subscribers.end() &&
+                    (view.group_incarnation(group_id) != std::optional<std::uint64_t>{entry.first.incarnation} ||
+                     view.membership_epoch(group_id, actor_id, generation) != std::optional<std::uint64_t>{it->second.epoch()}))
+                    (void)erase_subscription_locked(entry.second, actor);
+            }
+        });
     }
 
     void remove_actor(std::uint64_t actor_id, std::uint64_t generation) {
-        std::lock_guard<std::mutex> guard(mutex_);
-        ActorKey actor{actor_id, generation};
-        for (auto& entry : topics_)
-            (void)erase_subscription_locked(entry.second, actor);
+        memberships_.with_locked_view([&](const auto& view) {
+            std::lock_guard<std::mutex> guard(mutex_);
+            ActorKey actor{actor_id, generation};
+            for (auto& entry : topics_) {
+                auto it = entry.second.subscribers.find(actor);
+                if (it != entry.second.subscribers.end() &&
+                    (view.group_incarnation(entry.first.group_id) != std::optional<std::uint64_t>{entry.first.incarnation} ||
+                     view.membership_epoch(entry.first.group_id, actor_id, generation) != std::optional<std::uint64_t>{it->second.epoch()}))
+                    (void)erase_subscription_locked(entry.second, actor);
+            }
+        });
     }
 
-    std::size_t close_group(std::uint64_t group_id) {
+    // Trusted host cleanup must identify the exact old group incarnation.
+    std::size_t close_group(std::uint64_t group_id, std::uint64_t incarnation) {
         std::lock_guard<std::mutex> guard(mutex_);
         std::size_t removed = 0;
         for (auto it = topics_.begin(); it != topics_.end();) {
-            if (it->first.group_id != group_id) {
+            if (it->first.group_id != group_id || it->first.incarnation != incarnation) {
                 ++it;
                 continue;
             }
@@ -525,7 +542,7 @@ public:
             const std::string& name) {
         return memberships_.with_locked_view([&](const auto& memberships) {
             std::lock_guard<std::mutex> guard(mutex_);
-            TopicRecord& topic = require_topic_locked(group_id, name);
+            TopicRecord& topic = require_topic_locked(group_id, name, memberships);
             prune_stale_locked(group_id, topic, memberships);
             return topic.subscribers.size();
         });
@@ -552,11 +569,12 @@ private:
 
     struct TopicKey {
         std::uint64_t group_id;
+        std::uint64_t incarnation;
         std::string name;
 
         friend bool operator<(const TopicKey& left, const TopicKey& right) {
-            return std::tie(left.group_id, left.name)
-                < std::tie(right.group_id, right.name);
+            return std::tie(left.group_id, left.incarnation, left.name)
+                < std::tie(right.group_id, right.incarnation, right.name);
         }
     };
 
@@ -710,10 +728,13 @@ private:
         return current > limit || add > limit - current;
     }
 
+    template<class MembershipView>
     TopicRecord& require_topic_locked(
             std::uint64_t group_id,
-            const std::string& name) {
-        auto it = topics_.find(TopicKey{group_id, name});
+            const std::string& name, const MembershipView& view) {
+        const auto incarnation = view.group_incarnation(group_id);
+        if (!incarnation) throw std::logic_error("unknown or closed ActorGroup");
+        auto it = topics_.find(TopicKey{group_id, *incarnation, name});
         if (it == topics_.end())
             throw std::logic_error("unknown native pub-sub topic");
         return it->second;
