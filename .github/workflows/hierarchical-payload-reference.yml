@@ -6,6 +6,7 @@ on:
       - 'verification/split-reservation.c'
       - 'verification/generation-fenced-transfer.c'
       - 'verification/mailbox-escrow-reference.c'
+      - 'verification/future-use-reference.c'
       - '.github/workflows/hierarchical-payload-reference.yml'
 permissions:
   contents: read
@@ -57,3 +58,12 @@ jobs:
           done
           clang -std=c11 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined verification/mailbox-escrow-reference.c -o /tmp/escrow-san
           ASAN_OPTIONS=detect_leaks=1 /tmp/escrow-san
+      - name: Exhaustive future-use reachability (HOST_ONLY)
+        run: |
+          set -euo pipefail
+          for opt in 0 3; do
+            gcc -std=c11 -Wall -Wextra -Werror -O"$opt" verification/future-use-reference.c -o /tmp/future-use
+            /tmp/future-use | grep -Fx 'PASS cases=4194304 positive=3579904'
+          done
+          clang -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined verification/future-use-reference.c -o /tmp/future-use-san
+          ASAN_OPTIONS=detect_leaks=1 /tmp/future-use-san | grep -Fx 'PASS cases=4194304 positive=3579904'
