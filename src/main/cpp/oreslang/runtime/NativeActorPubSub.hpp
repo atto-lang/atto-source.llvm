@@ -240,6 +240,18 @@ public:
             throw std::invalid_argument("invalid native pub-sub limits");
     }
 
+    // Destruction requires external quiescence, like every owner lifetime.
+    // Shared ledgers may outlive a bus: release each remaining edge once.
+    ~NativeActorPubSubAdmission() noexcept {
+        for (const auto& topic : topics_) {
+            for (const auto& subscriber : topic.second.subscribers) {
+                resources_->release_bytes(subscriber.second.payload_bytes);
+                resources_->release_subscription(subscriber.first.actor_id,
+                    subscriber.first.generation, subscriber.second.slots.size());
+            }
+        }
+    }
+
     void define_topic(
             std::uint64_t group_id,
             std::string name,
