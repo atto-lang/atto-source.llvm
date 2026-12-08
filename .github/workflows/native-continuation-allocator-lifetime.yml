@@ -31,7 +31,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = b32c6f198d00cdcb1e40df40cb3829fcc2dc814c
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = 480dab87102aaf7ca422f80f017a2fcd294652a5
           test "$(git hash-object --no-filters tests/native_continuation_allocator_lifetime.cpp)" = dbcf3c10e76615c19197ed0a70da61a346b99776
           case "$PROFILE" in
             optimized) cxx=g++; flags=(-O2);;

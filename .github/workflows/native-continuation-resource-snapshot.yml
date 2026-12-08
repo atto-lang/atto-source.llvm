@@ -1,0 +1,48 @@
+name: Coherent native continuation resource snapshot
+on:
+  pull_request:
+    paths: ['tests/native_continuation_resource_snapshot.cpp', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-resource-snapshot.yml']
+  push:
+    branches: [main]
+    paths: ['tests/native_continuation_resource_snapshot.cpp', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-resource-snapshot.yml']
+permissions:
+  contents: read
+jobs:
+  snapshot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [optimized, address-undefined, thread]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify coherent accounting with actual runtime
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          PROFILE: ${{ matrix.profile }}
+          TSAN_OPTIONS: halt_on_error=1
+          ASAN_OPTIONS: halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = 480dab87102aaf7ca422f80f017a2fcd294652a5
+          test "$(git hash-object --no-filters tests/native_continuation_resource_snapshot.cpp)" = 1ba336b6833feaac97a746ada65c9654bfae868f
+          case "$PROFILE" in
+            optimized) cxx=g++; flags=(-O2);;
+            address-undefined) cxx=clang++; flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all);;
+            thread) cxx=g++; flags=(-O1 -g -fsanitize=thread);;
+            *) exit 2;;
+          esac
+          "$cxx" --version
+          "$cxx" -std=c++20 -pthread -Wall -Wextra -Wpedantic -Werror "${flags[@]}" -Isrc/main/cpp tests/native_continuation_resource_snapshot.cpp -o "$RUNNER_TEMP/snapshot"
+          timeout 120 "$RUNNER_TEMP/snapshot" > "$RUNNER_TEMP/snapshot.out" 2> "$RUNNER_TEMP/snapshot.err"
+          cat "$RUNNER_TEMP/snapshot.out"
+          test ! -s "$RUNNER_TEMP/snapshot.err"
+          grep -Fx 'COHERENT_SNAPSHOT_PASS concurrent_samples=65536 directed=6' "$RUNNER_TEMP/snapshot.out"
+          git diff --exit-code HEAD --
