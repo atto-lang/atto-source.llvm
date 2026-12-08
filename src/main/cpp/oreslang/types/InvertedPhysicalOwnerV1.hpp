@@ -56,6 +56,7 @@ public:
   const std::byte*read_cell()const{validate();return state_->bytes.data()+offset_;}
   std::byte*write_cell()const{validate();if(kind_!=InvertedOwnerAccessKindV1::Write)throw std::logic_error("read lease cannot expose mutable cell");return state_->bytes.data()+offset_;}
   std::size_t extent()const{validate();return state_->bytes.size();}
+  InvertedScalarKind scalar_kind()const{validate();return state_->admission.layout().column(col_).type;}
   std::uint64_t owner_id()const noexcept{return id_;}std::uint64_t generation()const noexcept{return gen_;}
   std::size_t row()const noexcept{return row_;}std::size_t column()const noexcept{return col_;}
   std::size_t offset()const noexcept{return offset_;}std::size_t width()const noexcept{return width_;}
@@ -155,9 +156,12 @@ public:
  // Trusted host/runtime primitive only. Guest code must enter through
  // InvertedPhysicalOwnerRuntimeV1 so execution-domain and token checks apply.
  AccessLease issue(std::size_t row,std::string_view field,InvertedOwnerAccessKindV1 kind){if(!state_)throw std::logic_error("closed owner");
-  std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);if(row>=state_->admission.length())throw std::out_of_range("row not initialized");
+  std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);
+  if(kind!=InvertedOwnerAccessKindV1::Read&&kind!=InvertedOwnerAccessKindV1::Write)throw std::invalid_argument("invalid physical access kind");
+  if(row>=state_->admission.length())throw std::out_of_range("row not initialized");
   if(kind==InvertedOwnerAccessKindV1::Write){if(state_->writer||state_->readers)throw std::logic_error("write lease conflict");}
-  else if(state_->writer)throw std::logic_error("read lease conflict");
+  else {if(state_->writer)throw std::logic_error("read lease conflict");
+   if(state_->readers==std::numeric_limits<std::size_t>::max())throw std::overflow_error("reader count exhausted");}
   auto col=state_->admission.layout().field_index(field);
   if(kind==InvertedOwnerAccessKindV1::Write)(void)state_->admission.write_runtime_checked(row,field);
   else (void)state_->admission.read_runtime_checked(row,field);
