@@ -4,6 +4,7 @@ on:
     paths:
       - 'verification/hierarchical-payload-reference.c'
       - 'verification/split-reservation.c'
+      - 'verification/generation-fenced-transfer.c'
       - '.github/workflows/hierarchical-payload-reference.yml'
 permissions:
   contents: read
@@ -37,3 +38,12 @@ jobs:
           done
           clang -std=c11 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined verification/split-reservation.c -o /tmp/split-san
           ASAN_OPTIONS=detect_leaks=1 /tmp/split-san
+      - name: Generation-fenced transfer (HOST_ONLY)
+        run: |
+          set -euo pipefail
+          for opt in 0 3; do
+            gcc -std=c11 -Wall -Wextra -Werror -O"$opt" -pthread verification/generation-fenced-transfer.c -o /tmp/transfer
+            /tmp/transfer
+          done
+          clang -std=c11 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined verification/generation-fenced-transfer.c -o /tmp/transfer-san
+          ASAN_OPTIONS=detect_leaks=1 /tmp/transfer-san
