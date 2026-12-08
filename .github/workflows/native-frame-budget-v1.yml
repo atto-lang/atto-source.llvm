@@ -1,0 +1,32 @@
+name: Native frame budget reference v1
+on:
+  pull_request:
+    paths:
+      - 'experiments/frame-budget-v1/**'
+      - '.github/workflows/native-frame-budget-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-source C++17 reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object experiments/frame-budget-v1/ActorFrameBudgetV1.hpp)" = 72c910442d78e90092d8532eff042e206a849d3a
+          test "$(git hash-object experiments/frame-budget-v1/actor_frame_budget_v1_test.cpp)" = 07179d566df1c6df863786a61ba3dc1b521f2972
+          for opt in 0 3; do
+            g++ -std=c++17 -Wall -Wextra -Werror -pthread -O"$opt" experiments/frame-budget-v1/actor_frame_budget_v1_test.cpp -o "$RUNNER_TEMP/frame-budget-$opt"
+            timeout 90 "$RUNNER_TEMP/frame-budget-$opt"
+          done
+          clang++ -std=c++17 -Wall -Wextra -Werror -pthread -O1 -g -fsanitize=address,undefined experiments/frame-budget-v1/actor_frame_budget_v1_test.cpp -o "$RUNNER_TEMP/frame-budget-san"
+          timeout 90 "$RUNNER_TEMP/frame-budget-san"
