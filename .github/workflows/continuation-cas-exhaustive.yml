@@ -1,0 +1,56 @@
+name: Bounded CAS reference exhaustive refinement
+on:
+  pull_request:
+    paths:
+      - 'formal/continuation_cas_history.cpp'
+      - 'formal/continuation_cas_exhaustive.cpp'
+      - '.github/workflows/continuation-cas-exhaustive.yml'
+  push:
+    paths:
+      - 'formal/continuation_cas_history.cpp'
+      - 'formal/continuation_cas_exhaustive.cpp'
+      - '.github/workflows/continuation-cas-exhaustive.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact sources and run bounded proof checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/continuation_cas_history.cpp)" = 158b7455c5b29e044d49f30e43201446c6f227c6
+          test "$(git hash-object formal/continuation_cas_exhaustive.cpp)" = b62e791fcc420f168a3a2f47f36088f972fcc692
+          scratch=$(mktemp -d "$RUNNER_TEMP/cas-refinement.XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          "$CXX" --version
+          for mode in optimized sanitized; do
+            flags=(-O2)
+            if [ "$mode" = sanitized ]; then
+              flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all)
+            fi
+            for src in continuation_cas_history continuation_cas_exhaustive; do
+              "$CXX" -std=c++20 -pthread -Wall -Wextra -Werror "${flags[@]}" "formal/$src.cpp" -o "$scratch/test"
+              timeout 120s "$scratch/test" > "$scratch/$src.out" 2> "$scratch/$src.err"
+              test ! -s "$scratch/$src.err"
+              cat "$scratch/$src.out"
+            done
+            printf '%s\n' 'concurrent histories=1080 sequential controls=3 mutations=3/3' | diff - "$scratch/continuation_cas_history.out"
+            printf '%s\n' 'CAS_TRANSITIONS_PASS states=34 transitions=204 replay=20 early_reclaim=8 late_pin=3' 'CAS_ORDERED_HISTORIES_PASS histories=46656 wrong_return=46656 wrong_final=46656 precedence_controls=2' | diff - "$scratch/continuation_cas_exhaustive.out"
+          done
+          git diff --exit-code HEAD --

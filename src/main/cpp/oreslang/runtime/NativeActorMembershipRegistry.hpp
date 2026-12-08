@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -7,6 +8,8 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <optional>
+#include <vector>
 #include <stdexcept>
 #include <utility>
 
@@ -73,6 +76,47 @@ public:
 
     std::uint64_t runtime_id() const noexcept { return runtime_id_; }
 
+    // Trusted host-only transaction view. Lock order: membership before
+    // dependent delivery locks. Callback must not call the registry again,
+    // invoke guest code, or retain this view beyond the callback.
+    class LockedView final {
+    public:
+        LockedView(const LockedView&) = delete;
+        LockedView& operator=(const LockedView&) = delete;
+        std::optional<std::uint64_t> group_incarnation(std::uint64_t group_id) const {
+            const auto it = owner_.groups_.find(group_id);
+            if (it == owner_.groups_.end()) return std::nullopt;
+            return it->second.incarnation;
+        }
+        bool group_exists(std::uint64_t group_id) const {
+            return group_incarnation(group_id).has_value();
+        }
+        std::optional<std::uint64_t> membership_epoch(
+                std::uint64_t group_id, std::uint64_t actor_id,
+                std::uint64_t generation) const {
+            const auto a = owner_.actors_.find(actor_id);
+            if (a == owner_.actors_.end() || a->second.generation != generation)
+                return std::nullopt;
+            const auto m = a->second.groups.find(group_id);
+            if (m == a->second.groups.end()) return std::nullopt;
+            return m->second;
+        }
+        bool contains(std::uint64_t group_id, std::uint64_t actor_id,
+                      std::uint64_t generation) const {
+            return membership_epoch(group_id, actor_id, generation).has_value();
+        }
+    private:
+        friend class NativeActorMembershipRegistry;
+        explicit LockedView(const NativeActorMembershipRegistry& owner) : owner_(owner) {}
+        const NativeActorMembershipRegistry& owner_;
+    };
+
+    template<class Fn>
+    auto with_locked_view(Fn&& fn) const {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return std::forward<Fn>(fn)(LockedView(*this));
+    }
+
     // Trusted runtime registration. An actor ID may not be reused while the
     // prior incarnation is live, even if all its group memberships are gone.
     bool register_actor(std::uint64_t actor_id, std::uint64_t generation) {
@@ -98,7 +142,7 @@ public:
         if (groups_.size() >= max_groups_)
             throw std::logic_error("cooperation group registry capacity exceeded");
         const std::uint64_t epoch = next_epoch_locked();
-        groups_.emplace(group_id, GroupRecord{epoch, max_members, {}});
+        groups_.emplace(group_id, GroupRecord{epoch, epoch, max_members, {}});
         return JoinCapability(instance_id_, group_id, epoch);
     }
 
@@ -126,9 +170,13 @@ public:
         if (group.members.size() >= group.max_members)
             throw std::logic_error("cooperation group capacity exceeded");
         const ActorKey key{actor_id, generation};
+        // A distinct membership epoch is minted on each successful fresh
+        // join; rotation and idempotent joins never renew existing edges.
+        // Exhaustion fails closed before either membership index changes.
+        const auto membership_epoch = next_epoch_locked();
         group.members.insert(key);
         try {
-            actor->second.groups.insert(capability.group_id_);
+            actor->second.groups.emplace(capability.group_id_, membership_epoch);
         } catch (...) {
             group.members.erase(key); // strong exception safety across indexes
             throw;
@@ -172,8 +220,8 @@ public:
         auto it = actors_.find(actor_id);
         if (it == actors_.end() || it->second.generation != generation)
             return false;
-        for (auto group_id : it->second.groups) {
-            auto group = groups_.find(group_id);
+        for (const auto& membership : it->second.groups) {
+            auto group = groups_.find(membership.first);
             if (group != groups_.end())
                 group->second.members.erase(ActorKey{actor_id, generation});
         }
@@ -187,6 +235,88 @@ public:
         auto it = groups_.find(group_id);
         return it != groups_.end()
             && it->second.members.count(ActorKey{actor_id, generation}) != 0;
+    }
+
+    // Trusted-host local pg-style snapshot; allocation and copy are bounded by
+    // the group's max_members, and no guest delivery runs under the lock.
+    // The result is an instant-in-time view, NOT a live-delivery permit:
+    // all senders must re-authenticate the actor incarnation at mailbox
+    // admission and accept per-recipient STOP/revocation races.
+    struct Member {
+        std::uint64_t actor_id;
+        std::uint64_t generation;
+    };
+    struct Snapshot {
+        std::uint64_t runtime_id;
+        std::uint64_t registry_incarnation;
+        std::uint64_t group_id;
+        std::uint64_t join_epoch;
+        std::uint64_t group_incarnation; // stable on rotate_join, new on close/create
+        std::vector<Member> members;
+    };
+    std::optional<Snapshot> snapshot_group(std::uint64_t group_id) const {
+        std::lock_guard<std::mutex> guard(mutex_);
+        const auto it = groups_.find(group_id);
+        if (it == groups_.end()) return std::nullopt;
+        Snapshot result{runtime_id_, instance_id_, group_id, it->second.epoch,
+                        it->second.incarnation, {}};
+        result.members.reserve(it->second.members.size());
+        for (const auto& actor : it->second.members)
+            result.members.push_back(Member{actor.first, actor.second});
+        return result;
+    }
+
+    // The broadcaster's recipient limit must be checked while the group is
+    // locked, BEFORE allocating/copying a potentially large membership list.
+    // A missing group is distinct from a limit rejection, and both return
+    // without allocating a snapshot. No guest callback runs under this lock.
+    enum class SnapshotStatus : std::uint8_t { ok, group_missing, recipient_limit };
+    struct LimitedSnapshot {
+        SnapshotStatus status;
+        std::optional<Snapshot> snapshot;
+    };
+    LimitedSnapshot snapshot_group_limited(std::uint64_t group_id,
+                                           std::size_t max_recipients) const {
+        std::lock_guard<std::mutex> guard(mutex_);
+        const auto it = groups_.find(group_id);
+        if (it == groups_.end())
+            return {SnapshotStatus::group_missing, std::nullopt};
+        if (max_recipients == 0 || it->second.members.size() > max_recipients)
+            return {SnapshotStatus::recipient_limit, std::nullopt};
+        Snapshot snap{runtime_id_, instance_id_, group_id, it->second.epoch,
+                      it->second.incarnation, {}};
+        snap.members.reserve(it->second.members.size());
+        for (const auto& member : it->second.members)
+            snap.members.push_back(Member{member.first, member.second});
+        return {SnapshotStatus::ok, std::move(snap)};
+    }
+
+    // Revalidate a *snapshot's group incarnation*, not just the numeric ID.
+    // A closed and recreated group may reuse the same ID; an old broadcast
+    // must never target members of its replacement. Rotation of join permits
+    // deliberately leaves this membership check valid for existing members.
+    // This is a host-only point-in-time check. Actual mailbox admission must
+    // independently enforce generation, STOP, quotas and authorization.
+    bool contains_snapshot_member(const Snapshot& snapshot, Member member) const {
+        // Snapshots are sorted because the registry uses std::set<ActorKey>.
+        // Do not let a later join be retroactively authorized by an older
+        // snapshot: each addressable recipient must have been snapshotted.
+        const auto prior = std::lower_bound(snapshot.members.begin(),
+            snapshot.members.end(), member,
+            [](const Member& a, const Member& b) {
+                return a.actor_id < b.actor_id ||
+                    (a.actor_id == b.actor_id && a.generation < b.generation);
+            });
+        if (prior == snapshot.members.end() ||
+            prior->actor_id != member.actor_id ||
+            prior->generation != member.generation) return false;
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (snapshot.runtime_id != runtime_id_ ||
+            snapshot.registry_incarnation != instance_id_) return false;
+        const auto it = groups_.find(snapshot.group_id);
+        return it != groups_.end() &&
+            it->second.incarnation == snapshot.group_incarnation &&
+            it->second.members.count(ActorKey{member.actor_id, member.generation}) != 0;
     }
 
     std::size_t member_count(std::uint64_t group_id) const {
@@ -207,10 +337,11 @@ private:
     using ActorKey = std::pair<std::uint64_t, std::uint64_t>;
     struct ActorRecord {
         std::uint64_t generation;
-        std::set<std::uint64_t> groups;
+        std::map<std::uint64_t, std::uint64_t> groups; // group ID -> membership epoch
     };
     struct GroupRecord {
         std::uint64_t epoch;
+        std::uint64_t incarnation;
         std::size_t max_members;
         std::set<ActorKey> members;
     };

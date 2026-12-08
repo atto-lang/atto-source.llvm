@@ -1,4 +1,7 @@
 #include "oreslang/runtime/MultiActorCarrier.hpp"
+#include "oreslang/runtime/NativeSelectContinuationFence.hpp"
+#include "oreslang/runtime/ActorOwnedI64Heap.h"
+#include <memory_resource>
 
 #include <atomic>
 #include <chrono>
@@ -441,7 +444,123 @@ static void test_bad_fuel_and_start_constraints() {
     REQUIRE(invalid);
     carrier.join();
 }
+
+namespace {
+// Host-side orchestration of a genuinely compiler-emitted scalar frame.
+// This does not claim guest heap lowering or asynchronous I/O support.
+using RetirementFence = NativeSelectContinuationFence<2>;
+class RetirementMetadata final : public std::pmr::memory_resource {
+    alignas(std::max_align_t) std::array<std::byte, 4096> bytes_{};
+    std::pmr::monotonic_buffer_resource backing_{
+        bytes_.data(), bytes_.size(), std::pmr::null_memory_resource()};
+public:
+    std::size_t allocations = 0, releases = 0;
+private:
+    void* do_allocate(std::size_t n, std::size_t a) override {
+        auto* p = backing_.allocate(n, a);
+        ++allocations;
+        return p;
+    }
+    void do_deallocate(void* p, std::size_t n, std::size_t a) override {
+        ++releases;
+        backing_.deallocate(p, n, a);
+    }
+    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override {
+        return this == &other;
+    }
+};
+struct GuestRetirement {
+    Frame frame{};
+    OresActorI64Heap* heap = nullptr;
+    OresActorLoan loan{};
+    RetirementFence::Execution execution;
+    std::atomic<bool> entered{false}, release_slice{false};
+    unsigned cleanup = 0;
+};
+MultiActorCarrier::Outcome retirement_slice(
+        void* raw, MultiActorCarrier::Message message,
+        MultiActorCarrier::Cause cause, std::uint64_t fuel) noexcept {
+    auto& s = *static_cast<GuestRetirement*>(raw);
+    REQUIRE(cause == MultiActorCarrier::Cause::initial && message.sequence == 1);
+    REQUIRE(s.execution.valid() && fuel == 32);
+    auto turn = ores_actor_i64_heap_enter(s.heap, 701, 1);
+    const auto slot = ores_actor_i64_heap_new(s.heap, turn, 42);
+    REQUIRE(ores_actor_i64_heap_read(s.heap, turn, slot) == 42);
+    s.loan = ores_actor_i64_heap_borrow(s.heap, turn, slot);
+    ores_actor_i64_heap_leave(s.heap, turn);
+    oreslang_rt_slow_frame_init(&s.frame);
+    REQUIRE(oreslang_rt_slow_frame_step(&s.frame, fuel) == 1);
+    REQUIRE(s.frame.state == 1 && s.frame.count > 0 && s.frame.count <= fuel);
+    s.entered.store(true, std::memory_order_release);
+    // Hold the already-admitted slice until CONTROL is accepted. No sleep
+    // or timing inference is used to establish the cancellation order.
+    while (!s.release_slice.load(std::memory_order_acquire))
+        std::this_thread::yield();
+    return MultiActorCarrier::Outcome::cooperate;
+}
+void retirement_cancel(void* raw, MultiActorCarrier::Message message,
+                       bool had_active) noexcept {
+    auto& s = *static_cast<GuestRetirement*>(raw);
+    REQUIRE(had_active && message.sequence == 1 && s.frame.state == 1);
+    oreslang_rt_slow_frame_cancel(&s.frame);
+    REQUIRE(s.frame.state == 3);
+    ores_actor_i64_heap_retire(s.heap);
+    REQUIRE(s.execution.close());
+    ++s.cleanup;
+}
+void test_compiled_guest_split_retirement() {
+    RetirementMetadata metadata;
+    RetirementFence::Ticket stale;
+    {
+        RetirementFence fence(std::allocator_arg,
+            std::pmr::polymorphic_allocator<std::byte>(&metadata), 1);
+        GuestRetirement state;
+        state.heap = ores_actor_i64_heap_open(701, 1, 2);
+        REQUIRE(state.heap != nullptr);
+        auto pending = fence.try_register_continuation(1);
+        auto runnable = fence.try_register_continuation(1);
+        REQUIRE(pending.status == RetirementFence::AdmissionStatus::accepted);
+        REQUIRE(runnable.status == RetirementFence::AdmissionStatus::accepted);
+        stale = pending.ticket;
+        state.execution = fence.try_claim(runnable.ticket);
+        REQUIRE(state.execution.valid());
+        {
+            MultiActorCarrier carrier(32);
+            const auto actor = carrier.register_actor(&state, retirement_slice, retirement_cancel);
+            auto producer = carrier.producer();
+            carrier.start();
+            REQUIRE(producer.try_send(actor, {1, 0}));
+            REQUIRE(until([&] { return state.entered.load(std::memory_order_acquire); }, 2s));
+            REQUIRE(producer.request_cancel(actor));
+            REQUIRE(fence.close() && !fence.retirement_ready());
+            REQUIRE(!stale.active());
+            state.release_slice.store(true, std::memory_order_release);
+            REQUIRE(until([&] { return carrier.actor_stats(actor).retired; }, 2s));
+            carrier.join();
+            const auto stats = carrier.stats();
+            REQUIRE(stats.accepted == 1 && stats.completed == 0 && stats.abandoned == 1);
+            REQUIRE(stats.cancelled_active == 1 && stats.protocol_failures == 0);
+            REQUIRE(state.cleanup == 1 && state.frame.state == 3);
+            REQUIRE(fence.retirement_ready() && !state.execution.valid());
+            REQUIRE(!producer.try_send(actor, {2, 0}));
+        }
+        // Even after the generated cancellation and actual carrier join,
+        // the independent native read loan must retain the payload heap.
+        REQUIRE(ores_actor_i64_heap_try_destroy(state.heap) == 0);
+        ores_actor_i64_heap_release(state.heap, state.loan);
+        REQUIRE(ores_actor_i64_heap_try_destroy(state.heap) == 1);
+        state.heap = nullptr;
+        REQUIRE(!stale.active() && metadata.releases == 0);
+    }
+    REQUIRE(!stale.active() && metadata.allocations > 0 && metadata.releases == 0);
+    stale = {};
+    REQUIRE(metadata.allocations == metadata.releases);
+    std::puts("COMPILED_SCALAR_GUEST_SPLIT_RETIREMENT_PASS");
+}
+}
+
 int main() {
+    test_compiled_guest_split_retirement();
     test_tokens_cannot_cross_carrier_lifetimes();
     test_bad_fuel_and_start_constraints();
     test_invalid_outcome_fails_closed();

@@ -1,0 +1,40 @@
+name: Native frame obligation capacity and allocation denial
+on:
+  pull_request:
+    paths:
+      - src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.*
+      - tests/native_actor_frame_obligation_capacity_test.c
+      - .github/workflows/native-frame-obligation-capacity.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+        opt: [-O1, -O2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Execute actual ABI with direct allocation denial
+        env:
+          CC: ${{ matrix.cc }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          "$CC" -std=c11 "$OPT" -g -Wall -Wextra -Werror -pedantic -fno-builtin -fsanitize=address,undefined -fno-sanitize-recover=all -pthread -Isrc/main/cpp tests/native_actor_frame_obligation_capacity_test.c src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.c -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o "$RUNNER_TEMP/frame"
+          for symbol in malloc calloc realloc; do
+            set +e
+            "$RUNNER_TEMP/frame" "$symbol"
+            rc=$?
+            set -e
+            test "$rc" = 97
+          done
+          echo 'FRAME_OBLIGATION_DENIAL_CONTROLS_PASS count=3'
+          timeout 90s "$RUNNER_TEMP/frame" | tee "$RUNNER_TEMP/frame.log"
+          grep -Fx 'FRAME_OBLIGATION_CAPACITY_PASS frames=16384 tickets=32768 comparisons=16384' "$RUNNER_TEMP/frame.log"
