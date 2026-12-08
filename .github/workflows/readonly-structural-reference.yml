@@ -27,3 +27,4 @@ jobs:
           clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -g verify.cpp -o /tmp/projection-clang
           /tmp/projection-clang
           python3 loan_model.py
+          bash nested/run.sh

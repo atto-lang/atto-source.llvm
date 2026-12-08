@@ -1,0 +1,3 @@
+# Nested ownership reference
+
+Exhaustive finite state oracle (2 owners, 3 handles, depth 2, 2 shared loans per owner/frame). C++ and Node replay 2595 transitions over 173 reachable states. Four mutants detected, 1111 divergences, four unsafe acceptance traces. GCC and Clang ASan/UBSan executed locally, two exception scenarios per build. Run bash run.sh. Only canonical whole-owner identities, no alias discovery, partial-field loans, reborrows or actual compiler refinement. Scope guards require lexical use, no manual frame leave while live. No production admission change. Exact blob checks accompany local receipts.
