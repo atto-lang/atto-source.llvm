@@ -68,7 +68,26 @@ static void membership_epoch_rejoin() {
     check(bus.publish(1,"epoch",1,1,"replacement").sequence==1,"new topic sequence");
     check(bus.try_read(1,"epoch",2,1).value()=="replacement","replacement queue destroyed");
 }
+static void shared_ledger_owner_drop() {
+    NativeActorMembershipRegistry m(102, 4, 4);
+    auto g=m.create_group(1,4);
+    check(m.register_actor(1,1) && m.register_actor(2,1), "ledger actors");
+    check(m.join(g,1,1) && m.join(g,2,1), "ledger joins");
+    auto ledger=std::make_shared<NativeActorPubSubResourceLedger>(1,16,1);
+    using Bus=NativeActorPubSubAdmission<std::string>;
+    for(int i=0;i<32;++i) {
+        {
+            Bus bus(m,1,1,16,16,1,1,ledger);
+            bus.define_topic(1,"drop",Bus::DeliveryPolicy::Reliable,1);
+            check(bus.subscribe(1,"drop",2,1),"ledger subscribe");
+            check(bus.publish(1,"drop",1,1,"abc").accepted==1,"ledger publish");
+            check(ledger->queued_payload_bytes()==3 && ledger->allocated_queue_slots()==1,"ledger charge");
+        }
+        check(ledger->queued_payload_bytes()==0 && ledger->allocated_queue_slots()==0,"owner drop leaked ledger");
+    }
+}
 int main() {
+    shared_ledger_owner_drop();
     membership_epoch_rejoin();
     NativeActorMembershipRegistry memberships(90, 8, 4);
     auto a = memberships.create_group(1, 8);
