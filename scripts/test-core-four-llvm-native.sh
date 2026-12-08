@@ -26,7 +26,14 @@ export ATTO_CORE_FOUR_COMPILE_ARGV_JSON='["bash","scripts/compile-aot.sh","{sour
 export ATTO_CORE_FOUR_RUN_ARGV_JSON='["{artifact}"]'
 for level in 0 2; do
   export ORESLANG_LLVM_AOT_OPT_LEVEL="$level"
-  node scripts/run-core-four-guest.mjs > "$tmp/receipt-O$level.json"
+  if node scripts/run-core-four-guest.mjs > "$tmp/receipt-O$level.json"; then
+    :
+  else
+    status=$?
+    echo "core-four: O$level observer failed (exit $status)" >&2
+    cat "$tmp/receipt-O$level.json" >&2
+    exit "$status"
+  fi
   node -e '
     const fs=require("node:fs");
     const x=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
@@ -35,7 +42,9 @@ for level in 0 2; do
     if(x.observations.some(o=>o.status!=="local-executed-observation"))
       process.exit(1);
   ' "$tmp/receipt-O$level.json" || {
-    echo "core-four: O$level compiled guest receipts incomplete" >&2; exit 1;
+    echo "core-four: O$level compiled guest receipts incomplete" >&2
+    cat "$tmp/receipt-O$level.json" >&2
+    exit 1;
   }
   printf 'CORE_FOUR_LLVM_LOCAL_GUEST_PASS|head=%s|O%s|fixtures=2|compilation=real|source_model=no\n' "$EXPECTED_HEAD" "$level"
 done
