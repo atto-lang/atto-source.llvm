@@ -12,6 +12,8 @@ on:
       - formal/actor-isolation-frame-vm-receipts.smt2
       - formal/actor-frame-partition.smt2
       - tests/actor_frame_partition_test.c
+      - tests/actor_settlement_gate_test.c
+      - formal/actor-settlement-gates.smt2
       - tests/source_actor_*.c
       - tests/actor_frame_arena_test.cpp
       - tests/actor_scalar_compiler_admission_test.cpp
@@ -77,6 +79,10 @@ jobs:
               -fsanitize=address,undefined -I src/main/cpp/oreslang/runtime \
               tests/actor_frame_partition_test.c -o "$RUNNER_TEMP/frame-partition-$mode"
             "$RUNNER_TEMP/frame-partition-$mode"
+            clang -x "$mode" -std="$standard" -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+              -fsanitize=address,undefined -I src/main/cpp/oreslang/runtime \
+              tests/actor_settlement_gate_test.c -o "$RUNNER_TEMP/actor-settlement-$mode"
+            "$RUNNER_TEMP/actor-settlement-$mode"
           done
       - name: Verify terminal receipt accounting model
         run: |
@@ -98,6 +104,11 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/frame-partition.expected"
           diff -u "$RUNNER_TEMP/frame-partition.expected" "$RUNNER_TEMP/frame-partition.out"
           cat "$RUNNER_TEMP/frame-partition.out"
+          z3 -smt2 formal/actor-settlement-gates.smt2 > "$RUNNER_TEMP/actor-settlement.out" 2> "$RUNNER_TEMP/actor-settlement.err"
+          test ! -s "$RUNNER_TEMP/actor-settlement.err"
+          printf '%s\n' unsat unsat sat sat sat sat > "$RUNNER_TEMP/actor-settlement.expected"
+          diff -u "$RUNNER_TEMP/actor-settlement.expected" "$RUNNER_TEMP/actor-settlement.out"
+          cat "$RUNNER_TEMP/actor-settlement.out"
           echo 'ABSTRACT_RECEIPT_ACCOUNTING_ONLY; NOT compiler execution'
   actor-frame-mainline:
     runs-on: ubuntu-24.04
