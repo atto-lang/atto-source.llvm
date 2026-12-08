@@ -5,10 +5,17 @@
 #include "llvm/Config/llvm-config.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/BasicBlock.h"
+#include "llvm/IR/Instruction.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Module.h"
 
 namespace oreslang {
+// LLVM 23 getTerminator assumes a well-formed block; lowering may not have emitted its terminator yet.
+inline bool native_block_has_terminator(const llvm::BasicBlock* block) {
+    return block && !block->empty() && block->back().isTerminator();
+}
+
 inline llvm::Type* native_pointer_type(llvm::LLVMContext& context, llvm::Type* pointee) {
 #if LLVM_VERSION_MAJOR >= 23
     (void)pointee;
