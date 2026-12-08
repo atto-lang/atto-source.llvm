@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/NativePubSubSlotLedger.hpp'
       - 'tests/native_pubsub_slot_ledger_test.cpp'
+      - 'tests/native_pubsub_slot_allocation_test.cpp'
       - 'src/main/cpp/oreslang/runtime/NativeActorPubSub.hpp'
       - '.github/workflows/native-pubsub-slot-receipts.yml'
 permissions:
@@ -24,7 +25,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          for source in tests/native_pubsub_slot_ledger_test.cpp tests/native_pubsub_registry_binding_integration.cpp tests/native_pubsub_stale_sweep_test.cpp tests/native_actor_pubsub_test.cpp; do
+          for source in tests/native_pubsub_slot_ledger_test.cpp tests/native_pubsub_slot_allocation_test.cpp tests/native_pubsub_registry_binding_integration.cpp tests/native_pubsub_stale_sweep_test.cpp tests/native_actor_pubsub_test.cpp; do
             g++ -std=c++17 -pthread -Wall -Wextra -Wpedantic -Werror -O2 -I src/main/cpp -I src/main/cpp/oreslang/runtime "$source" -o "$RUNNER_TEMP/check"
             timeout 60s "$RUNNER_TEMP/check"
             g++ -std=c++17 -pthread -Wall -Wextra -Wpedantic -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -I src/main/cpp -I src/main/cpp/oreslang/runtime "$source" -o "$RUNNER_TEMP/check-san"
