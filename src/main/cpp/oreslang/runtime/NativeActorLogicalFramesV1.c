@@ -17,12 +17,15 @@ typedef struct {
     uint32_t depth;
     int active;
 } TurnSlot;
+typedef struct { uint64_t tickets[2]; } FrameObligations;
 struct OresNativeActorLogicalFramesV1 {
     pthread_mutex_t mutex;
     uint64_t owner, incarnation, domain;
     uint32_t max_turns, max_depth, frame_bytes;
     TurnSlot* turns;
     uint64_t* frame_generations;
+    FrameObligations* obligations;
+    uint64_t next_ticket;
     unsigned char* bytes;
 };
 static _Atomic uint64_t next_domain = 1;
@@ -85,9 +88,11 @@ OresNativeActorLogicalFramesV1* ores_logical_frames_v1_open(
     s->turns = calloc(turns, sizeof(*s->turns));
     s->frame_generations = calloc((size_t)turns * depth, sizeof(uint64_t));
     s->bytes = calloc((size_t)turns * depth, bytes);
-    if (!s->turns || !s->frame_generations || !s->bytes ||
+    s->obligations = calloc((size_t)turns * depth, sizeof(*s->obligations));
+    s->next_ticket = 1;
+    if (!s->turns || !s->frame_generations || !s->bytes || !s->obligations ||
         pthread_mutex_init(&s->mutex, NULL) != 0) {
-        free(s->turns); free(s->frame_generations); free(s->bytes); free(s);
+        free(s->turns); free(s->frame_generations); free(s->bytes); free(s->obligations); free(s);
         return NULL;
     }
     return s;
@@ -172,10 +177,51 @@ int ores_logical_frames_v1_write(OresNativeActorLogicalFramesV1* s,
         OresLogicalFrameV1 f, uint32_t offset, const void* data, uint32_t bytes) {
     return frame_access(s, f, offset, (void*)data, bytes, 1);
 }
+static int kind_index(uint32_t kind) {
+    if (kind == ORES_LOGICAL_FRAME_PIN_V1) return 0;
+    if (kind == ORES_LOGICAL_FRAME_CLEANUP_V1) return 1;
+    return -1;
+}
+static int frame_retained(const OresNativeActorLogicalFramesV1* s, size_t i) {
+    return s->obligations[i].tickets[0] || s->obligations[i].tickets[1];
+}
+int ores_logical_frames_v1_retain(OresNativeActorLogicalFramesV1* s,
+        OresLogicalFrameV1 f, OresLogicalFrameObligationKindV1 kind,
+        OresLogicalFrameObligationV1* out) {
+    int k = kind_index((uint32_t)kind);
+    if (!out || k < 0 || !lock(s)) return 0;
+    int ok = 0;
+    if (valid_frame(s, f) && s->next_ticket != UINT64_MAX) {
+        size_t i = index_of(s, f.turn.slot, f.depth);
+        if (!s->obligations[i].tickets[k]) {
+            uint64_t ticket = s->next_ticket++;
+            s->obligations[i].tickets[k] = ticket;
+            *out = (OresLogicalFrameObligationV1){f, ticket, (uint32_t)kind};
+            ok = 1;
+        }
+    }
+    unlock(s); return ok;
+}
+int ores_logical_frames_v1_release(OresNativeActorLogicalFramesV1* s,
+        OresLogicalFrameObligationV1 obligation) {
+    int k = kind_index(obligation.kind);
+    if (k < 0 || !obligation.ticket || !lock(s)) return 0;
+    int ok = 0;
+    OresLogicalFrameV1 f = obligation.frame;
+    if (valid_frame(s, f)) {
+        size_t i = index_of(s, f.turn.slot, f.depth);
+        if (s->obligations[i].tickets[k] == obligation.ticket) {
+            s->obligations[i].tickets[k] = 0;
+            ok = 1;
+        }
+    }
+    unlock(s); return ok;
+}
 int ores_logical_frames_v1_pop(OresNativeActorLogicalFramesV1* s,
         OresLogicalFrameV1 f) {
     if (!lock(s)) return 0;
-    int ok = valid_frame(s, f) && s->turns[f.turn.slot].depth == f.depth + 1;
+    int ok = valid_frame(s, f) && s->turns[f.turn.slot].depth == f.depth + 1 &&
+        !frame_retained(s, index_of(s, f.turn.slot, f.depth));
     if (ok) {
         wipe(s->bytes + index_of(s, f.turn.slot, f.depth) * s->frame_bytes, s->frame_bytes);
         --s->turns[f.turn.slot].depth;
@@ -186,6 +232,10 @@ static int finish(OresNativeActorLogicalFramesV1* s, OresLogicalTurnV1 t,
                   int cancel) {
     if (!lock(s)) return 0;
     int ok = valid_turn(s, t) && (cancel || s->turns[t.slot].depth == 0);
+    /* Under the same lock, preflight every live frame before changing bytes
+     * or depth. A denied cancel is atomic even when only an outer frame is pinned. */
+    for (uint32_t d = 0; ok && d < s->turns[t.slot].depth; ++d)
+        if (frame_retained(s, index_of(s, t.slot, d))) ok = 0;
     if (ok) {
         size_t start = index_of(s, t.slot, 0);
         wipe(s->bytes + start * s->frame_bytes,
@@ -207,6 +257,6 @@ int ores_logical_frames_v1_close(OresNativeActorLogicalFramesV1* s) {
     wipe(s->bytes, (size_t)s->max_turns * s->max_depth * s->frame_bytes);
     unlock(s);
     pthread_mutex_destroy(&s->mutex);
-    free(s->turns); free(s->frame_generations); free(s->bytes); free(s);
+    free(s->turns); free(s->frame_generations); free(s->bytes); free(s->obligations); free(s);
     return 1;
 }

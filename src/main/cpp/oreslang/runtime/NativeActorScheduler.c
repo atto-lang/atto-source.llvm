@@ -105,6 +105,8 @@ struct WakeCredit {
     /* Scheduler timer wheel handle while a monotonic deadline owns this
      * TRANSFERRED wake (contracts/v1/TIMER_ENGINE_V1.md), else 0. */
     uint64_t timer;
+    uint64_t periodic_epoch, periodic_period, periodic_last, periodic_deadline;
+    unsigned periodic_timer_won;
     /* I/O readiness watch (index + 1) owning this TRANSFERRED wake, else 0,
      * and the readiness mask delivered with its READY publication. */
     uint32_t io_watch;
@@ -744,6 +746,8 @@ static void drop_lane_waits_locked(OresNativeActorScheduler* s, size_t i) {
         detach_channel_wait_locked(w);
         if (w == s->scalar_join.waiter) s->scalar_join.waiter = NULL;
         w->timer = 0;
+        w->periodic_epoch = w->periodic_period = w->periodic_last = w->periodic_deadline = 0;
+        w->periodic_timer_won = 0;
         w->io_watch = 0;
         --s->reserved_wakes;
         --lane->wake_live;
@@ -2607,6 +2611,7 @@ static size_t poll_timers_locked(OresNativeActorScheduler* s) {
             if (w->timer != due[k].handle || w->state != WAKE_TRANSFERRED) abort();
             w->timer = 0;
             ++s->timers_fired;
+            w->periodic_timer_won = w->periodic_period != 0;
             (void)publish_wake_locked(s, w, ORES_NATIVE_WAKE_READY);
             ++published;
         }
@@ -2753,6 +2758,34 @@ int ores_native_actor_scheduler_arm_periodic_wake(
         timer_now_locked(s), &release);
     if (ok) {
         ok = arm_timer_at_locked(s, ticket, w, release.release_ns);
+        if (ok) {
+            w->periodic_epoch = epoch_ns;
+            w->periodic_period = period_ns;
+            w->periodic_last = last_index;
+            w->periodic_deadline = release.release_ns;
+            *out_index = release.index;
+            *out_skipped = release.skipped;
+        }
+    }
+    unlock(s);
+    return ok;
+}
+int ores_native_actor_scheduler_current_periodic_release(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket,
+        uint64_t* out_index, uint64_t* out_skipped) {
+    if (!s || !out_index || !out_skipped || out_index == out_skipped
+            || !ores_native_actor_scheduler_is_current_ready_wake(s, ticket)) return 0;
+    lock(s);
+    WakeCredit* w = matching_wake_locked(s, ticket);
+    OresNativePeriodicRelease release;
+    int ok = 0;
+    if (w && w->state == WAKE_EXECUTING && w->periodic_timer_won
+            && w->claimed_clock_valid && w->claimed_ns >= s->timer_origin) {
+        const uint64_t now = w->claimed_ns - s->timer_origin;
+        ok = now >= w->periodic_deadline
+            && ores_native_periodic_next(w->periodic_epoch, w->periodic_period,
+                    w->periodic_last, now, &release)
+            && release.release_ns <= now;
         if (ok) {
             *out_index = release.index;
             *out_skipped = release.skipped;

@@ -393,7 +393,7 @@ pub fnc main(): int {
   return shelf.first.size;
 }
 """, "native field assignment requires direct named class receiver"),
-    "nested-actor-send-colliding-local": ("""define class Box as
+    "nested-actor-send-colliding-local": ("""define class ValueCell as
   pub let int items = 0;
 end
 define actor Worker as {
@@ -402,7 +402,7 @@ define actor Worker as {
 }
 pub fnc main(): int {
   const items = spawn Worker();
-  let mut Box box = new Box();
+  let mut ValueCell box = new ValueCell();
   box.items.send(5);
   stop items;
   return 42;

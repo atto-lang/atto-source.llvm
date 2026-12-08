@@ -24,6 +24,7 @@ using Functions = std::unordered_map<std::string, const Function*>;
 
 struct LocalOwnership {
     Mode mode = Mode::Value;
+    bool incoming_borrow = false; // exact caller-held formal, not a local view
     bool moved = false;
     bool heap_owned = false; // Experimental region slots cannot transfer ownership yet.
     bool native_box_i64 = false; // non-Copy Box<int> with compiler-validated .get
@@ -265,7 +266,7 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
     std::size_t positional = 0;
     bool named_seen = false;
     for (std::size_t i = 0; i < expr.arguments.size(); ++i) {
-        const Expression& argument = *expr.arguments[i];
+        Expression& argument = *expr.arguments[i];
         const std::string label = expr.argument_names.empty()
                 ? std::string{} : expr.argument_names[i];
         std::size_t formal = positional;
@@ -294,8 +295,30 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
                 reject(argument, "ownership violation: by-value class parameters require move/drop lowering");
             check_value(argument, locals, functions);
         } else {
-            // Acquire first so malformed loans preserve precise diagnostics
-            // for temporaries and missing explicit 'rt borrow' markers.
+            // Bounded implicit forwarding of an existing class formal.
+            // Normalize to the exact explicit loan operation before checking;
+            // never mint authority for owners, local views, scalar values,
+            // mutable destinations, hidden array regions or unproven places.
+            if (parameter.mode == Mode::Borrow && !parameter.class_name.empty() &&
+                    argument.kind == Expression::Kind::Variable) {
+                const auto source = locals.find(argument.name);
+                if (source != locals.end() && source->second.incoming_borrow &&
+                    source->second.mode != Mode::Value && !source->second.record_view &&
+                    !source->second.class_name.empty() &&
+                    source->second.class_array_fields.empty() && !argument.native_box_read) {
+                    auto original = std::make_unique<Expression>(std::move(argument));
+                    Expression normalized{};
+                    normalized.kind = Expression::Kind::Borrow;
+                    normalized.offset = original->offset;
+                    normalized.resolved_type = original->resolved_type;
+                    normalized.resolved_class = original->resolved_class;
+                    normalized.sum_type = original->sum_type;
+                    normalized.left = std::move(original);
+                    argument = std::move(normalized);
+                }
+            }
+            // Identical lifetime, alias, type and moved-state checks for both
+            // spellings. The normalized node also drives ordinary LLVM lowering.
             Loan loan = acquire(argument, parameter.mode, locals);
             const auto& source = locals.at(loan.name);
             // A class-field projection supplies a borrowed i64 pointer,
@@ -429,6 +452,7 @@ void check_value(const Expression& expr, Locals& locals, const Functions& functi
         case Expression::Kind::ShiftRight:
         case Expression::Kind::ShiftUnsignedRight:
         case Expression::Kind::Modulo:
+        case Expression::Kind::BitAnd:
         case Expression::Kind::BitXor:
         case Expression::Kind::Equal:
         case Expression::Kind::NotEqual:
@@ -536,6 +560,7 @@ void check_pure_guard(const Expression& expr, Locals& locals, const Functions& f
         case Expression::Kind::ShiftRight:
         case Expression::Kind::ShiftUnsignedRight:
         case Expression::Kind::Modulo:
+        case Expression::Kind::BitAnd:
         case Expression::Kind::BitXor:
         case Expression::Kind::Equal:
         case Expression::Kind::NotEqual:
@@ -625,6 +650,7 @@ void check_caught_throw_scalar_read(const Expression& expr, Locals& locals,
         case Expression::Kind::ShiftRight:
         case Expression::Kind::ShiftUnsignedRight:
         case Expression::Kind::Modulo:
+        case Expression::Kind::BitAnd:
         case Expression::Kind::BitXor:
         case Expression::Kind::Equal:
         case Expression::Kind::NotEqual:
@@ -779,6 +805,7 @@ void validate_i64_ownership(Program& program) {
             }
             LocalOwnership entry;
             entry.mode = param.mode;
+            entry.incoming_borrow = param.mode != Mode::Value;
             // By-value scalar parameters own data that may be lent exclusively;
             // their identifiers remain read-only. Borrowed parameters retain
             // caller loans. Const locals do not gain referent mutability.

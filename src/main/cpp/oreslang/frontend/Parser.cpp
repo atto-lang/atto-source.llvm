@@ -574,12 +574,12 @@ public:
         // '[' / ']' are plain tokens: only the GPU launch geometry and the
         // GPU kernel body envelope consume them; anywhere else the parser
         // rejects them before IR exactly like any other unexpected symbol.
-        // '^' is the caret return marker. '&' stays an unsupported token:
-        // there is no address-of, and the lexer rejects it before parsing.
+        // '^' is the caret return marker. Bare '&' is admitted only as
+        // typed infix integer AND; unary address-of remains unsupported.
         // Single pipe is a token for explicit unsupported actor union diagnostics.
         // This does not admit union lowering or scalar bitwise OR; longest-match
         // pipeline and Boolean operators have already been handled above.
-        if (std::string_view("(){}[],:;+-*/%=.<>@?!^|").find(ch) != std::string_view::npos) {
+        if (std::string_view("(){}[],:;+-*/%=.<>@?!^|&").find(ch) != std::string_view::npos) {
             ++at_;
             return {Kind::Symbol, source_.substr(start, 1), start};
         }
@@ -695,6 +695,7 @@ bool native_pure_scalar_tree(const Expression& expr, std::size_t depth = 1) {
             expr.kind == Expression::Kind::ShiftRight ||
             expr.kind == Expression::Kind::ShiftUnsignedRight ||
             expr.kind == Expression::Kind::Modulo ||
+            expr.kind == Expression::Kind::BitAnd ||
             expr.kind == Expression::Kind::BitXor ||
             expr.kind == Expression::Kind::Equal ||
             expr.kind == Expression::Kind::NotEqual ||
@@ -956,7 +957,7 @@ bool native_constructor_scalar_tree(const Expression& expr,
             expr.kind == Kind::Multiply || expr.kind == Kind::Remainder ||
             expr.kind == Kind::ShiftLeft || expr.kind == Kind::ShiftRight ||
             expr.kind == Kind::ShiftUnsignedRight ||
-            expr.kind == Kind::Modulo || expr.kind == Kind::BitXor ||
+            expr.kind == Kind::Modulo || expr.kind == Kind::BitAnd || expr.kind == Kind::BitXor ||
             expr.kind == Kind::Equal ||
             expr.kind == Kind::NotEqual || expr.kind == Kind::Less ||
             expr.kind == Kind::LessEqual || expr.kind == Kind::Greater ||
@@ -3585,7 +3586,10 @@ private:
             if (!accept(")")) {
                 do {
                     Parameter::Mode mode = Parameter::Mode::Value;
-                    if (accept("borrow")) {
+                    if (token_.text == "borrow") {
+                        const auto marker_offset = token_.offset + token_.text.size();
+                        advance();
+                        if (token_.text == "!" && token_.offset == marker_offset) advance();
                         mode = accept("mut") ? Parameter::Mode::BorrowMut
                                              : Parameter::Mode::Borrow;
                     }
@@ -5286,7 +5290,12 @@ private:
                         name_first = true;
                     }
                 }
-                if (accept("borrow")) {
+                if (token_.text == "borrow") {
+                    const auto marker_offset = token_.offset + token_.text.size();
+                    advance();
+                    // Canonical attached bang is an alias for the existing
+                    // parameter ownership mode; a spaced bang is not a modifier.
+                    if (token_.text == "!" && token_.offset == marker_offset) advance();
                     parameter.mode = accept("mut") ? Parameter::Mode::BorrowMut
                                                     : Parameter::Mode::Borrow;
                 }
@@ -7041,6 +7050,96 @@ private:
                 value.statements.push_back(std::move(scope));
                 continue;
             }
+            if (token_.text == "while" && !experimental_rt_scalar_loop_ && [&] {
+                Lexer look = lexer_;
+                auto first = look.next();
+                if (first.text == "(") first = look.next();
+                if (first.kind != Kind::Identifier || look.next().text != "<") return false;
+                (void)look.next();
+                auto delimiter = look.next().text;
+                if (delimiter == ")") delimiter = look.next().text;
+                if (delimiter != "{" && delimiter != "do") return false;
+                const auto binding = look.next().text;
+                if (binding != "const" && binding != "val" && binding != "let") return false;
+                return look.next().kind == Kind::Identifier && look.next().text == "=" && look.next().text == "spawn";
+            }()) {
+                // A narrow native CFG vertical slice: one scoped actor lifetime
+                // per iteration, closed by a synchronous physical stop/join.
+                // This deliberately does not permit actor refs, loans or
+                // continuations to cross an asynchronous loop back-edge.
+                if (!owner.empty() || relative_import_unit_ || terminal_try_finally || return_guards_started ||
+                        value.bounded_actor_churn || value.scalar_while ||
+                        value.name != "main" || !value.exported ||
+                        !value.parameters.empty() || value.returns_void ||
+                        value.return_type != ScalarType::I64 ||
+                        value.locals.size() != 1 ||
+                        !value.statements.empty() || !value.early_returns.empty() ||
+                        !value.actor_spawns.empty() || !value.actor_actions.empty() ||
+                        !value.actor_field_writes.empty() ||
+                        !value.source_tasks.empty() || !value.future_pipelines.empty() ||
+                        !value.ready_await_actor.empty() ||
+                        !value.done_await_actor.empty() ||
+                        value.has_declared_effects)
+                    fail("bounded actor churn requires isolated zero-argument pub int main");
+                const LocalBinding& local = value.locals.front();
+                if (!(local.assignable || local.owner_mutable) ||
+                        local.heap_owned || local.int_array ||
+                        !local.class_name.empty() || local.scalar_type != ScalarType::I64 ||
+                        !local.initializer ||
+                        local.initializer->kind != Expression::Kind::Integer)
+                    fail("bounded actor churn requires one mutable scalar int counter");
+                auto loop = std::make_unique<BoundedActorChurnLoop>();
+                loop->counter = local.name;
+                loop->initial = local.initializer->integer;
+                require("while");
+                const bool parenthesized = accept("(");
+                if (identifier() != loop->counter)
+                    fail("bounded actor churn condition must use the unique counter");
+                require("<");
+                loop->upper_bound = integer_literal();
+                if (parenthesized) require(")");
+                const bool braced = accept("{");
+                if (!braced) require("do");
+                if (!(accept("const") || accept("val") || accept("let")))
+                    fail("bounded actor churn requires a fresh scoped actor binding");
+                loop->worker.offset = token_.offset;
+                loop->worker.name = identifier();
+                if (loop->worker.name == loop->counter)
+                    fail("bounded actor churn actor ref shadows the loop counter");
+                require("=");
+                require("spawn");
+                loop->worker.actor_type = identifier();
+                require("(");
+                require(")");
+                require(";");
+                loop->worker.declared_type.kind = SourceType::Kind::ActorRef;
+                loop->worker.declared_type.argument = loop->worker.actor_type;
+                // Terminal stop is the only admitted actor effect in this v1
+                // block; it waits for the actual actor VM and heap to retire.
+                // Send/await/throw/return/escape cannot be silently lowered.
+                require("stop");
+                if (identifier() != loop->worker.name)
+                    fail("bounded actor churn must stop its exact scoped actor");
+                require(";");
+                if (identifier() != loop->counter)
+                    fail("bounded actor churn must increment its unique counter");
+                require("=");
+                if (identifier() != loop->counter)
+                    fail("bounded actor churn increment must read its unique counter");
+                require("+");
+                if (integer_literal() != 1)
+                    fail("bounded actor churn increment must be exactly one");
+                require(";");
+                if (braced) require("}");
+                else if (!accept("done")) require("end");
+                if (loop->initial < 0 || loop->upper_bound < loop->initial ||
+                        loop->upper_bound > 1024)
+                    fail("bounded actor churn count must be within 0..1024");
+                value.bounded_actor_churn = std::move(loop);
+                if (token_.text != "return" && token_.text != "^")
+                    fail("bounded actor churn must be followed by one scalar return");
+                continue;
+            }
             if (token_.text == "while" && experimental_rt_scalar_loop_) {
                 if (value.scalar_while || value.locals.size() != 1 ||
                         !value.statements.empty() || !value.early_returns.empty() ||
@@ -7164,7 +7263,9 @@ private:
             // The initial native finally slice admits only guarded returns
             // and a terminal return in the protected region. No potentially
             // throwing calls, nested effects or suspension can be skipped.
-            if (terminal_try_finally && token_.text != "if")
+            const bool protected_do_if = terminal_try_finally && token_.text == "do" &&
+                peek_next().text == "if";
+            if (terminal_try_finally && token_.text != "if" && !protected_do_if)
                 fail("native terminal try supports only return guards and final return");
             if (token_.text == "do") {
                 const std::string next(peek_next().text);
@@ -7663,6 +7764,8 @@ private:
                     (value.result->kind != Expression::Kind::Variable ||
                      value.result->name != value.scalar_while->counter))
                 fail("experimental scalar loop must return the counter");
+            if (value.bounded_actor_churn && !valid_bounded_actor_churn(value))
+                fail("bounded actor churn requires the exact scoped actor and final counter");
             if (terminal_try_finally && !nonthrowing_protected_read(*value.result))
                 fail("native protected try return requires nonthrowing scalar/field read");
         }
@@ -7917,10 +8020,6 @@ private:
         if (block) { require(";"); require("}"); }
         require(";");
         require_return_marker();
-        if (identifier() != callable)
-            fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal call must target local callable");
-        require("(");
-        auto call = make_expression(Expression::Kind::Call, helper.offset);
         const auto explicit_arity = helper.parameters.size();
         std::unordered_set<std::string> captured;
         std::vector<std::string> capture_order;
@@ -7934,27 +8033,87 @@ private:
         collect(*helper.result);
         if (explicit_arity + capture_order.size() > 8)
             fail("NATIVE_LEADING_LAMBDA_PROFILE: total scalar slots exceed eight");
-        const std::unordered_set<std::string> no_bindings;
-        std::size_t argument_budget = 128;
-        for (std::size_t i = 0; i < explicit_arity; ++i) {
-            if (i) require(",");
-            call->arguments.push_back(leading_scalar_body(no_bindings, argument_budget));
-        }
-        require(")");
-        require(";");
         for (const auto& name : capture_order) {
             Parameter param;
             param.name = name;
             param.scalar_type = ScalarType::I64;
             helper.parameters.push_back(std::move(param));
-            auto read = make_expression(Expression::Kind::Variable, helper.offset);
-            read->name = name;
-            call->arguments.push_back(std::move(read));
         }
         helper.name = "$atto_leading_scalar$" + std::to_string(leading_scalar_helpers_.size());
-        call->name = helper.name;
-        call->argument_names.resize(call->arguments.size());
-        value.result = std::move(call);
+        std::size_t budget = 128;
+        unsigned calls = 0;
+        std::function<std::unique_ptr<Expression>(unsigned, unsigned, bool)> terminal;
+        terminal = [&](unsigned depth, unsigned precedence, bool argument) -> std::unique_ptr<Expression> {
+            using K = Expression::Kind;
+            if (depth > 16 || budget == 0)
+                fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal budget");
+            --budget;
+            const auto offset = token_.offset;
+            std::unique_ptr<Expression> left;
+            if (accept("(")) {
+                left = terminal(depth + 1, 0, argument);
+                require(")");
+            } else if (argument && token_.kind == Kind::Symbol && token_.text == "-") {
+                advance();
+                if (token_.kind == Kind::Integer) {
+                    std::string digits(token_.text);
+                    if (!digits.empty() && digits.front() != '_' &&
+                        digits.back() != '_' && digits.find("__") == std::string::npos) {
+                        digits.erase(std::remove(digits.begin(), digits.end(), '_'), digits.end());
+                        digits.erase(0, digits.find_first_not_of('0'));
+                        if (digits == "9223372036854775808") {
+                            left = make_expression(K::Integer, offset);
+                            left->integer = std::numeric_limits<std::int64_t>::min();
+                            advance();
+                        }
+                    }
+                }
+                if (!left) {
+                    left = make_expression(K::Negate, offset);
+                    left->left = terminal(depth + 1, 3, true);
+                }
+            } else if (argument && token_.kind == Kind::Integer) {
+                left = make_expression(K::Integer, offset);
+                left->integer = integer_literal();
+            } else {
+                if (identifier() != callable || ++calls > 16)
+                    fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal call must target local callable");
+                require("(");
+                auto call = make_expression(K::Call, offset);
+                call->name = helper.name;
+                for (std::size_t i = 0; i < explicit_arity; ++i) {
+                    if (i) require(",");
+                    // All nested arguments share the caller's depth, node and call limits.
+                    call->arguments.push_back(terminal(depth + 1, 0, true));
+                }
+                require(")");
+                for (const auto& name : capture_order) {
+                    auto read = make_expression(K::Variable, offset);
+                    read->name = name;
+                    call->arguments.push_back(std::move(read));
+                }
+                call->argument_names.resize(call->arguments.size());
+                left = std::move(call);
+            }
+            for (;;) {
+                const auto sym = [&](std::string_view spelling) {
+                    return token_.kind == Kind::Symbol && token_.text == spelling;
+                };
+                const unsigned binding = sym("*") ? 2u : (sym("+") || sym("-")) ? 1u : 0u;
+                if (binding == 0 || binding < precedence) return left;
+                if (budget == 0) fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal budget");
+                --budget;
+                const auto kind = sym("*") ? K::Multiply : sym("+") ? K::Add : K::Subtract;
+                const auto op_offset = token_.offset;
+                advance();
+                auto op = make_expression(kind, op_offset);
+                op->left = std::move(left);
+                op->right = terminal(depth + 1, binding + 1, argument);
+                left = std::move(op);
+            }
+        };
+        value.result = terminal(0, 0, false);
+        require(";");
         leading_scalar_helpers_.push_back(std::move(helper));
     }
 
@@ -8198,8 +8357,21 @@ private:
         return left;
     }
 
-    std::unique_ptr<Expression> integer_xor() {
+    std::unique_ptr<Expression> integer_and() {
         auto left = equality();
+        while (token_.text == "&") {
+            const auto offset = token_.offset;
+            advance();
+            auto expr = make_expression(Expression::Kind::BitAnd, offset);
+            expr->left = std::move(left);
+            expr->right = equality();
+            left = std::move(expr);
+        }
+        return left;
+    }
+
+    std::unique_ptr<Expression> integer_xor() {
+        auto left = integer_and();
         // Adjacent ^^ is signed-i64 XOR. Equality binds more tightly,
         // as in the current Java grammar; named Xor remains Boolean.
         while (token_.text == "^^") {
@@ -8207,7 +8379,7 @@ private:
             advance();
             auto expr = make_expression(Expression::Kind::BitXor, offset);
             expr->left = std::move(left);
-            expr->right = equality();
+            expr->right = integer_and();
             left = std::move(expr);
         }
         return left;
@@ -9267,7 +9439,7 @@ private:
                 case K::Integer: case K::Boolean: case K::String:
                 case K::Negate: case K::Abs: case K::LogicalNot:
                 case K::Add: case K::Subtract: case K::Multiply:
-                case K::Remainder: case K::Modulo: case K::BitXor:
+                case K::Remainder: case K::Modulo: case K::BitAnd: case K::BitXor:
                 case K::Equal: case K::NotEqual: case K::Less:
                 case K::LessEqual: case K::Greater: case K::GreaterEqual:
                 case K::LogicalAnd: case K::LogicalOr: case K::LogicalXor:
@@ -9386,24 +9558,64 @@ private:
                 require(")");
                 return expr;
             }
-            if (receiver != "stdio" || (expr->name != "print" && expr->name != "println"))
+            if (receiver != "stdio" || (expr->name != "print" && expr->name != "println" && expr->name != "log"))
                 fail("unsupported native stdio operation");
-            // Java stdio.print/println concatenate arguments without an
-            // inserted separator and append at most one newline. Lower all
-            // string arguments to the existing checked string-concat AST so
-            // evaluation order, type admission, effects and region ownership
-            // are identical to ordinary string concatenation.
             require("(");
-            expr->left = expression();
-            std::size_t argc = 1;
-            while (accept(",")) {
-                if (++argc > 32) fail("native stdio argument count exceeds 32");
+            std::vector<std::unique_ptr<Expression>> values;
+            if (!accept(")")) {
+                do {
+                    if (values.size() == 32) fail("native stdio argument count exceeds 32");
+                    values.push_back(expression());
+                } while (accept(","));
+                require(")");
+            }
+            // Existing one-value print/println retains ordinary typed lowering.
+            if (values.size() == 1 && expr->name != "log") {
+                expr->left = std::move(values.front());
+                return expr;
+            }
+            // Fold only closed scalar literals. No guest evaluation is erased.
+            // Newline is part of the immutable record, not a separate host call.
+            const bool spaced = expr->name == "log";
+            const bool newline = expr->name != "print";
+            std::string record;
+            constexpr std::size_t max_bytes = 65536;
+            auto append = [&](std::string_view part) {
+                if (part.size() > max_bytes - record.size())
+                    fail("E_STDOUT_RECORD_LIMIT: native static stdio exceeds 65536 bytes");
+                record.append(part);
+            };
+            bool literals = true;
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                const auto& v = *values[i];
+                std::string text;
+                if (v.kind == Expression::Kind::String) text = v.name;
+                else if (v.kind == Expression::Kind::Integer) text = std::to_string(v.integer);
+                else if (v.kind == Expression::Kind::Boolean) text = v.boolean ? "true" : "false";
+                else if (v.kind == Expression::Kind::Negate && v.left &&
+                         v.left->kind == Expression::Kind::Integer &&
+                         v.left->integer >= 0)
+                    text = std::to_string(-v.left->integer);
+                else { literals = false; break; }
+                if (spaced && i != 0) append(" ");
+                append(text);
+            }
+            if (literals) {
+                if (newline) append("\n");
+                expr->left = make_expression(Expression::Kind::String, offset);
+                expr->left->name = std::move(record);
+                expr->name = "print";
+                return expr;
+            }
+            if (spaced) fail("E_STDOUT_LITERAL: native log requires scalar literals in this profile");
+            // Preserve existing dynamic string concatenation and evaluation order.
+            expr->left = std::move(values.front());
+            for (std::size_t i = 1; i < values.size(); ++i) {
                 auto joined = make_expression(Expression::Kind::Add, offset);
                 joined->left = std::move(expr->left);
-                joined->right = expression();
+                joined->right = std::move(values[i]);
                 expr->left = std::move(joined);
             }
-            require(")");
             return expr;
         }
         if (accept("(")) {
@@ -10304,6 +10516,7 @@ private:
             case Expression::Kind::ShiftRight:
             case Expression::Kind::ShiftUnsignedRight:
             case Expression::Kind::Modulo:
+            case Expression::Kind::BitAnd:
             case Expression::Kind::BitXor:
             case Expression::Kind::Equal:
             case Expression::Kind::NotEqual:
@@ -10592,6 +10805,7 @@ private:
             case Expression::Kind::ShiftRight:
             case Expression::Kind::ShiftUnsignedRight:
             case Expression::Kind::Modulo:
+            case Expression::Kind::BitAnd:
             case Expression::Kind::BitXor: {
                 ScalarType left = validate_scalar_expression(
                     *expr.left, variables, functions, depth + 1);
@@ -11129,6 +11343,8 @@ private:
                     throw std::runtime_error(
                         "source actor bootstrap requires zero-argument int main without early returns");
             }
+            if (fn.bounded_actor_churn && !valid_bounded_actor_churn_program(program, fn))
+                throw std::runtime_error("bounded actor churn failed native ownership admission");
             for (const auto& spawn : fn.actor_spawns) {
                 const auto it = actor_types.find(spawn.actor_type);
                 if (it == actor_types.end())
