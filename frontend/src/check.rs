@@ -322,6 +322,7 @@ struct ClassInfo {
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
     new_idx: u32,
+    flat_copy_idx: Option<u32>,
     ctor_idx: Option<u32>,
     ctor_params: Vec<Type>,
 }
@@ -904,6 +905,11 @@ fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
         let fields = fields_of(&c.name, &c.fields, false, 0)?;
         let mut methods = methods_of(&c.name, &c.methods, &c.fields)?;
         let new_idx = take();
+        // First donor slice: closed int/bool fields only. Both copy modes
+        // have identical semantics here; no nested references or hooks.
+        let flat_copy_idx = (fields.iter().all(|f| matches!(f.ty, Type::Int | Type::Bool))
+            && !methods.iter().any(|m| matches!(m.name.as_str(), "copy" | "copy_deep")))
+            .then(&mut take);
         let ctor_idx = c.ctor.as_ref().map(|_| take());
         for m in &mut methods {
             m.idx = take();
@@ -917,6 +923,7 @@ fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
             fields,
             methods,
             new_idx,
+            flat_copy_idx,
             ctor_idx,
             ctor_params,
         });
@@ -1184,6 +1191,27 @@ fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
             locals: vec![me],
             body,
         });
+        // Compiler-private copier; copy the current scalar slots, not the
+        // constructor's initial values. No constructor invocation.
+        if let Some(index) = info.flat_copy_idx {
+            let source = TE { e: TExpr::Local(0), ty: me };
+            let target = TE { e: TExpr::Local(1), ty: me };
+            let mut body = vec![TStmt::Set(1, TE {
+                e: TExpr::Alloc((info.fields.len() as u32 * FIELD_BYTES).max(FIELD_BYTES)),
+                ty: me,
+            })];
+            for f in &info.fields {
+                let value = TE { e: TExpr::FieldGet {
+                    obj: Box::new(source.clone()), offset: f.slot,
+                }, ty: f.ty };
+                body.push(TStmt::FieldSet { obj: target.clone(), offset: f.slot, ty: f.ty, value });
+            }
+            body.push(TStmt::Return(Some(target)));
+            funcs[index as usize] = Some(TFunc {
+                name: format!("{}.$copy_flat", c.name), params: vec![me],
+                ret: me, locals: vec![me], body,
+            });
+        }
         for (m, mi) in c.methods.iter().zip(&info.methods) {
             let owner = Owner::Class {
                 c: ci as u32,
@@ -1724,9 +1752,13 @@ impl<'a> FnCx<'a> {
                     Some(t) => Some(self.resolve(*t, *pos)?),
                     None => None,
                 };
-                let v = match want {
-                    Some(t) => self.consume_expected(init, t)?,
-                    None => self.consume(init)?,
+                let v = match &init.kind {
+                    ExprKind::Call(name, args) if matches!(name.as_str(), "\0copy_shallow_scalar" | "\0copy_deep_scalar") =>
+                        self.copy_operand(args, init.pos, true)?,
+                    _ => match want {
+                        Some(t) => self.consume_expected(init, t)?,
+                        None => self.consume(init)?,
+                    },
                 };
                 if let Some(t) = want {
                     if t != v.ty {
@@ -3515,19 +3547,28 @@ impl<'a> FnCx<'a> {
         Ok(Item::Typed(ty))
     }
 
+    fn copy_operand(&mut self, args: &[Expr], pos: Pos, binding: bool) -> R<TE> {
+        if args.len() != 1 {
+            return Err(type_err(pos, "copy requires exactly one operand"));
+        }
+        let value = self.value(&args[0])?;
+        if matches!(value.ty, Type::Int | Type::Bool) { return Ok(value); }
+        if let Type::Class(ci) = value.ty {
+            if binding && self.owner == Owner::TopLevel
+                && matches!(&args[0].kind, ExprKind::Var(_))
+                && matches!(&value.e, TExpr::Local(_)) {
+                if let Some(idx) = self.g.classes[ci as usize].flat_copy_idx {
+                    return Ok(TE { ty: value.ty, e: TExpr::Call(idx, vec![value]) });
+                }
+            }
+        }
+        Err(Diagnostic::new(pos, "E_COPY_UNPROVEN",
+            "copy requires int/bool or a named closed int/bool class in a local binding"))
+    }
+
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         if matches!(name, "\0copy_shallow_scalar" | "\0copy_deep_scalar") {
-            if args.len() != 1 {
-                return Err(type_err(pos, "copy requires exactly one operand"));
-            }
-            // Value check (not consume): copying a scalar never transfers
-            // ownership. Reject heap types, references and other unproven values.
-            let value = self.value(&args[0])?;
-            if !matches!(value.ty, Type::Int | Type::Bool) {
-                return Err(Diagnostic::new(pos, "E_COPY_UNPROVEN",
-                    "only int and bool copy operands are admitted by this profile"));
-            }
-            return Ok(value);
+            return self.copy_operand(args, pos, false);
         }
         if name == "\0is_omitted" {
             if self.owner != Owner::TopLevel || args.len() != 1 {
