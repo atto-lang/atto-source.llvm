@@ -1,0 +1,46 @@
+name: Actor slab memory pressure v1
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp'
+      - 'src/main/cpp/oreslang/runtime/SlabMemoryPressureV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/ManagedRef.hpp'
+      - 'tests/actor_slab_memory_pressure_v1_test.cpp'
+      - 'formal/SlabMemoryPressureV1.smt2'
+      - '.github/workflows/actor-slab-memory-pressure-v1.yml'
+permissions:
+  contents: read
+jobs:
+  pressure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head native slab tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp)" = '604e093963e497978f55a520d7817044f88741ca'
+          test "$(git hash-object src/main/cpp/oreslang/runtime/SlabMemoryPressureV1.hpp)" = 'd44ba895caeae6fd2944dfc97876760702fd3c5e'
+          test "$(git hash-object tests/actor_slab_memory_pressure_v1_test.cpp)" = 'c51b0840587db12f41639764aff351e015ca4e67'
+          for opt in 0 3; do
+            g++ -std=c++20 -Wall -Wextra -Werror -O"$opt" -I src/main/cpp tests/actor_slab_memory_pressure_v1_test.cpp -o "$RUNNER_TEMP/slab-pressure"
+            "$RUNNER_TEMP/slab-pressure" | grep -Fx 'SLAB_PRESSURE_PASS 65536 336 65200 1024'
+          done
+          clang++ -std=c++20 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp tests/actor_slab_memory_pressure_v1_test.cpp -o "$RUNNER_TEMP/slab-pressure-san"
+          "$RUNNER_TEMP/slab-pressure-san" | grep -Fx 'SLAB_PRESSURE_PASS 65536 336 65200 1024'
+      - name: Check abstract snapshot invariants
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/SlabMemoryPressureV1.smt2)" = '9a8a2d3235d2d571ea01c64a02ef0633ab4bef4c'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 60s z3 -smt2 formal/SlabMemoryPressureV1.smt2 > "$RUNNER_TEMP/pressure.out"
+          cat "$RUNNER_TEMP/pressure.out"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff -u - "$RUNNER_TEMP/pressure.out"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
