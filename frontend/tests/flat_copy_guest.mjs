@@ -12,7 +12,7 @@ const cases=[
  ['nested-negation',main('let bool a = false; let bool b = copy! !a; let bool c = copy!! !a; return (b && c) ? 42 : 0;'),42],
  ['precedence',main('return copy! 20 + copy!! 22;'),42],
  ['flat-shallow',flat+main('let Box a = new Box(); let Box b = copy! a; a.n = 11; b.n = 31; return a.n+b.n;'),42],
- ['flat-deep',flat+main('let Box a = new Box(); let Box b = copy!! a; a.n = 12; b.n = 30; return a.n+b.n;'),42],
+ ['flat-deep-no-consent',flat+main('let Box a = new Box(); let Box b = copy!! a; return b.n;'),'E_COPY_OPT_IN_REQUIRED'],
  ['flat-third',flat+main('let Box a = new Box(); let Box b = copy! a; let Box c = copy! b; a.n = 10; b.n = 12; return a.n+b.n+c.n;'),42],
  ['moved-source',flat+main('let Box a = new Box(); let Box b = a; let Box c = copy! a; return b.n+c.n;'),'E_MOVED'],
  ['temporary-class-call',flat+'\nfnc read(Box x): int { return x.n; }\n'+main('let Box a = new Box(); return read(copy! a);'),'E_COPY_UNPROVEN'],
@@ -21,12 +21,12 @@ const cases=[
  ['immutable-root',flat+main('let Box a = new Box(); val Box b = copy! a; b.n = 5; return 42;'),'E_IMMUTABLE'],
  ['private-slot',flat.replace('pub let','let')+main('let Box a = new Box(); let Box b = copy! a; b.n = 5; return 42;'),'E_PRIVATE'],
  ['bad-bang',main('return copy!!! 42;'),'E_TYPE'],
- ['current-value',flat+main('let Box a = new Box(); a.n = 41; let Box b = copy!! a; a.n = 1; return a.n+b.n;'),42],
+ ['current-value',flat+main('let Box a = new Box(); a.n = 41; let Box b = copy! a; a.n = 1; return a.n+b.n;'),42],
  ['string-field', 'define class Box as pub let string s = "x"; end\n'+main('let Box a = new Box(); let Box b = copy! a; return 42;'), 'E_COPY_UNPROVEN'],
  ['rebound-root',flat+main('let Box a = new Box(); let Box b = copy! a; b = new Box(); b.n = 5; return 42;'),'E_OWNERSHIP'],
  ['rhs-moves-root',flat+'\nfnc take_value(Box x): int { return x.n; }\n'+main('let Box a = new Box(); let Box b = copy! a; b.n = take_value(b); return 42;'),'E_OWNERSHIP'],
  ['branch-authority-denial',flat+main('let Box a = new Box(); if true { a.n = 2; } return 42;'),'E_OWNERSHIP'],
- ['bool-isolation','define class Flags as pub let bool b = true; end\n'+main('let Flags a = new Flags(); let Flags b = copy!! a; b.b = false; return (a.b && !b.b) ? 42 : 0;'),42],
+ ['bool-isolation','define class Flags as pub let bool b = true; end\n'+main('let Flags a = new Flags(); let Flags b = copy! a; b.b = false; return (a.b && !b.b) ? 42 : 0;'),42],
 ];
 assert.equal(new Set(cases.map(([id])=>id)).size,cases.length,'duplicate guest case ID');
 const dir=mkdtempSync(join(tmpdir(),'atto-copy-modes-'));

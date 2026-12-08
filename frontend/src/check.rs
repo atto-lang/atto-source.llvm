@@ -346,6 +346,7 @@ struct Globals<'a> {
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
     native_readonly_candidate: bool,
+    browser_flat_copy: bool,
 }
 
 /// Where the code being checked lives.
@@ -1009,6 +1010,7 @@ fn check_impl(p: &Program, native_readonly_candidate: bool, browser_flat_copy: b
         actors,
         type_names: tn,
         native_readonly_candidate,
+        browser_flat_copy,
     };
 
     let main = match g.sigs.get(&("main".to_string(), 0)) {
@@ -1769,7 +1771,7 @@ impl<'a> FnCx<'a> {
                 };
                 let v = match &init.kind {
                     ExprKind::Call(name, args) if matches!(name.as_str(), "\0copy_shallow_scalar" | "\0copy_deep_scalar") =>
-                        self.copy_operand(args, init.pos, true)?,
+                        self.copy_operand(name, args, init.pos, true)?,
                     _ => match want {
                         Some(t) => self.consume_expected(init, t)?,
                         None => self.consume(init)?,
@@ -3597,13 +3599,19 @@ impl<'a> FnCx<'a> {
         Ok(Item::Typed(ty))
     }
 
-    fn copy_operand(&mut self, args: &[Expr], pos: Pos, binding: bool) -> R<TE> {
+    fn copy_operand(&mut self, op: &str, args: &[Expr], pos: Pos, binding: bool) -> R<TE> {
         if args.len() != 1 {
             return Err(type_err(pos, "copy requires exactly one operand"));
         }
         let value = self.value(&args[0])?;
         if matches!(value.ty, Type::Int | Type::Bool) { return Ok(value); }
         if let Type::Class(ci) = value.ty {
+            // Merged spec #251 requires explicit nominal DeepCopyable<Self>.
+            // This frontend cannot yet authenticate that declaration witness.
+            if self.g.browser_flat_copy && op == "\0copy_deep_scalar" {
+                return Err(Diagnostic::new(pos, "E_COPY_OPT_IN_REQUIRED",
+                    "nominal deep copy requires verified DeepCopyable<Self> consent"));
+            }
             if binding && self.owner == Owner::TopLevel && self.flat_linear
                 && matches!(&args[0].kind, ExprKind::Var(_))
                 && matches!(&value.e, TExpr::Local(slot) if self.flat_fresh.contains(slot) && !self.moved.contains(slot)) {
@@ -3618,7 +3626,7 @@ impl<'a> FnCx<'a> {
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         if matches!(name, "\0copy_shallow_scalar" | "\0copy_deep_scalar") {
-            return self.copy_operand(args, pos, false);
+            return self.copy_operand(name, args, pos, false);
         }
         if name == "\0is_omitted" {
             if self.owner != Owner::TopLevel || args.len() != 1 {
