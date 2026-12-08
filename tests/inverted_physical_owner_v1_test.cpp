@@ -30,7 +30,21 @@ void exercise(oreslang::dop::physical_v1::LayoutKind kind,std::uint32_t lanes,st
  rejects<std::out_of_range>([&]{(void)o.issue(5,"id",mir::InvertedOwnerAccessKindV1::Read);},"capacity row admitted");
  rejects<std::invalid_argument>([&]{(void)o.issue(0,"missing",mir::InvertedOwnerAccessKindV1::Read);},"unknown field admitted");
 }}
-int main(){using L=oreslang::dop::physical_v1::LayoutKind;exercise(L::aos,1);exercise(L::soa,1);exercise(L::aosoa,4);exercise(L::soaos,1,{{0,2},{1}});
+void runtime_volume(){
+ using namespace oreslang::dop;
+ using O=mir::InvertedPhysicalOwnerV1;
+ using K=mir::InvertedOwnerAccessKindV1;
+ O o(hir::Layout::from_decl(decl()),8192,physical_v1::LayoutKind::aosoa,4);
+ for(std::size_t i=0;i<8192;++i)check(o.append_zeroed_row()==i,"runtime append beyond compiler budget");
+ const auto generation=o.generation();
+ for(std::size_t i=0;i<16384;++i){
+  {auto w=o.issue(i%8192,"id",K::Write);std::uint64_t v=i;std::memcpy(w.write_cell(),&v,8);}
+  {auto r=o.issue(i%8192,"id",K::Read);std::uint64_t v=0;std::memcpy(&v,r.read_cell(),8);check(v==i,"runtime volume payload");}
+ }
+ rejects<std::out_of_range>([&]{(void)o.append_zeroed_row();},"full owner append");
+ check(o.length()==8192&&o.generation()==generation,"failed append mutated runtime rows");
+}
+int main(){runtime_volume();using L=oreslang::dop::physical_v1::LayoutKind;exercise(L::aos,1);exercise(L::soa,1);exercise(L::aosoa,4);exercise(L::soaos,1,{{0,2},{1}});
  using O=oreslang::dop::mir::InvertedPhysicalOwnerV1;std::optional<O::AccessLease>pinned;std::uint64_t id=0;
  {auto o=std::make_unique<O>(oreslang::dop::hir::Layout::from_decl(decl()),1,L::aos);o->append_zeroed_row();
   auto lease=o->issue(0,"id",oreslang::dop::mir::InvertedOwnerAccessKindV1::Write);id=lease.owner_id();std::int64_t v=314159;std::memcpy(lease.write_cell(),&v,8);
