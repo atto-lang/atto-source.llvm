@@ -43,7 +43,7 @@ fn execute_bounded(command: &mut Command, prefix: &Path) -> Result<Output, Strin
 
 // Native stop receipts are evidence only after complete schema and accounting
 // validation. Do not accept substring matches or duplicate fields.
-fn stop_receipt(line: &str) -> Result<(u64, i64), String> {
+fn stop_receipt(line: &str) -> Result<(u64, i64, u64, u64, u64), String> {
     let mut words = line.split_ascii_whitespace();
     require(words.next() == Some("SOURCE_ACTOR_SPAWN_STOP_VERIFIED"),
         "invalid stop receipt marker")?;
@@ -51,10 +51,10 @@ fn stop_receipt(line: &str) -> Result<(u64, i64), String> {
     for word in words {
         let (key, value) = word.split_once('=').ok_or("invalid stop receipt field")?;
         require(matches!(key, "constructor_on_worker" | "released" | "ready" |
-            "accepted" | "processed" | "abandoned" | "last") &&
+            "accepted" | "processed" | "abandoned" | "last" | "successful" | "failed" | "failure_code") &&
             fields.insert(key, value).is_none(), "unknown or duplicate stop field")?;
     }
-    require(fields.len() == 7, "incomplete stop receipt")?;
+    require(fields.len() == 10, "incomplete stop receipt")?;
     let unsigned = |key: &str| -> Result<u64, String> {
         let value = fields.get(key).ok_or("missing stop field")?;
         let n = value.parse::<u64>().map_err(|_| "invalid stop counter")?;
@@ -71,7 +71,12 @@ fn stop_receipt(line: &str) -> Result<(u64, i64), String> {
         unsigned("released")? == 1, "actor startup or release not verified")?;
     require(processed.checked_add(abandoned) == Some(accepted) && abandoned == 0,
         "invalid terminal message accounting")?;
-    Ok((processed, last))
+    let successful = unsigned("successful")?;
+    let failed = unsigned("failed")?;
+    let failure_code = unsigned("failure_code")?;
+    require(successful.checked_add(failed) == Some(processed) &&
+        ((failure_code == 0) == (failed == 0)), "invalid guest settlement accounting")?;
+    Ok((processed, last, successful, failed, failure_code))
 }
 
 // All fields in frame/VM receipts are nonnegative for this execution profile.
@@ -104,7 +109,7 @@ fn verify_frame_vm(frame: &str, vm: &str, expected_error: u64) -> Result<u64, St
             ["actor", "steps", "tail_calls", "non_tail_calls", "peak_frames",
              "checkpoints", "error"])?;
     require(actor != 0 && vm_actor == actor, "mismatched actor receipts")?;
-    require(bytes == 65536 && high_water <= 8192 && released == 1,
+    require(bytes == 65536 && high_water <= 32 && released == 1,
         "frame retirement not verified")?;
     require(steps > 0 && peak > 0 && peak <= 64 && checkpoints <= steps / 256 &&
         error == expected_error && (expected_error != 1 || peak == 64),
@@ -117,11 +122,11 @@ mod receipt_tests {
     #[test]
     fn frame_and_vm_receipts_bind_same_actor() {
         use super::verify_frame_vm;
-        let f = "SOURCE_ACTOR_FRAME_RETIRE_VERIFIED actor=42 bytes=65536 high_water=8192 slot_calls=2 released=1";
+        let f = "SOURCE_ACTOR_FRAME_RETIRE_VERIFIED actor=42 bytes=65536 high_water=32 slot_calls=2 released=1";
         let v = "SOURCE_ACTOR_SCALAR_VM_VERIFIED actor=42 steps=512 tail_calls=0 non_tail_calls=63 peak_frames=64 checkpoints=2 error=1";
         assert_eq!(verify_frame_vm(f, v, 1).unwrap(), 42);
         for (old, new) in [("actor=42", "actor=43"), ("bytes=65536", "bytes=65535"),
-            ("high_water=8192", "high_water=8193"), ("released=1", "released=0"),
+            ("high_water=32", "high_water=33"), ("released=1", "released=0"),
             ("released=1", "released=1 released=0"), ("slot_calls=2", "")] {
             assert!(verify_frame_vm(&f.replace(old, new), v, 1).is_err());
         }
@@ -136,13 +141,15 @@ mod receipt_tests {
 
 
     use super::stop_receipt;
-    const GOOD: &str = "SOURCE_ACTOR_SPAWN_STOP_VERIFIED constructor_on_worker=1 released=1 ready=1 accepted=2 processed=2 abandoned=0 last=9";
+    const GOOD: &str = "SOURCE_ACTOR_SPAWN_STOP_VERIFIED constructor_on_worker=1 released=1 ready=1 accepted=2 processed=2 abandoned=0 last=9 successful=2 failed=0 failure_code=0";
 
     #[test]
     fn admits_complete_canonical_receipt_only() {
-        assert_eq!(stop_receipt(GOOD).unwrap(), (2, 9));
-        assert_eq!(stop_receipt(&GOOD.replace("last=9", "last=-9")).unwrap(), (2, -9));
+        assert_eq!(stop_receipt(GOOD).unwrap(), (2, 9, 2, 0, 0));
+        assert_eq!(stop_receipt(&GOOD.replace("last=9", "last=-9")).unwrap(), (2, -9, 2, 0, 0));
         for (old, new) in [
+            ("successful=2", "successful=1"), ("failed=0", "failed=1"),
+            ("failure_code=0", "failure_code=1"), ("successful=2", ""),
             ("ready=1", "ready=0"), ("released=1", "released=0"),
             ("constructor_on_worker=1", "constructor_on_worker=0"),
             ("accepted=2", "accepted=3"), ("processed=2", "processed=3"),
@@ -272,9 +279,9 @@ pub fn run_cases(compiler: &Path, clang: &Path, root: &Path) -> Result<(), Strin
         let receipts = stopped.iter().map(|line| stop_receipt(line))
             .collect::<Result<Vec<_>, _>>()?;
         // The harness physically stops failed, replacement, then sibling.
-        // Fault result is not specified here; the two successful actors are.
-        require(receipts[0].0 == 1 && receipts[1] == (1, 11) &&
-            receipts[2] == (2, 9),
+        // Main's failure receipt records a failed callback, never a success.
+        require(receipts[0] == (1, 0, 0, 1, 0xA7700001) && receipts[1] == (1, 11, 1, 0, 0) &&
+            receipts[2] == (2, 9, 2, 0, 0),
             format!("{name}: unexpected terminal delivery receipts: {receipts:?}"))?;
         println!("PASS compiled actor isolation {name}: nonoverlapping native frame arenas, quota fault, sibling and replacement");
     }
