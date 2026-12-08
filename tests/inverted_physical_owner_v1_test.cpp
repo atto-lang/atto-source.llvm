@@ -11,7 +11,7 @@ template<class E,class F>void rejects(F&&f,const char*m){try{f();}catch(const E&
 oreslang::InvertedStructDecl decl(){oreslang::InvertedStructDecl d;d.name="Particle";
  d.fields={{"id",oreslang::InvertedScalarKind::I64,true,0},{"enabled",oreslang::InvertedScalarKind::Bool,true,0},{"weight",oreslang::InvertedScalarKind::F64,true,0}};return d;}
 void exercise(oreslang::dop::physical_v1::LayoutKind kind,std::uint32_t lanes,std::vector<std::vector<std::uint32_t>>groups={}){
- using namespace oreslang::dop;using O=mir::InvertedPhysicalOwnerV1;O o(mir::hir::Layout::from_decl(decl()),5,kind,lanes,std::move(groups));
+ using namespace oreslang::dop;using O=mir::InvertedPhysicalOwnerV1;O o(hir::Layout::from_decl(decl()),5,kind,lanes,std::move(groups));
  check(o.capacity()==5&&o.length()==0,"initial geometry");
  rejects<std::out_of_range>([&]{(void)o.issue(0,"id",mir::InvertedOwnerAccessKindV1::Read);},"uninitialized row admitted");
  for(std::size_t i=0;i<5;++i)check(o.append_zeroed_row()==i,"append index");
@@ -32,7 +32,7 @@ void exercise(oreslang::dop::physical_v1::LayoutKind kind,std::uint32_t lanes,st
 }}
 int main(){using L=oreslang::dop::physical_v1::LayoutKind;exercise(L::aos,1);exercise(L::soa,1);exercise(L::aosoa,4);exercise(L::soaos,1,{{0,2},{1}});
  using O=oreslang::dop::mir::InvertedPhysicalOwnerV1;std::optional<O::AccessLease>pinned;std::uint64_t id=0;
- {auto o=std::make_unique<O>(oreslang::dop::mir::hir::Layout::from_decl(decl()),1,L::aos);o->append_zeroed_row();
+ {auto o=std::make_unique<O>(oreslang::dop::hir::Layout::from_decl(decl()),1,L::aos);o->append_zeroed_row();
   auto lease=o->issue(0,"id",oreslang::dop::mir::InvertedOwnerAccessKindV1::Write);id=lease.owner_id();std::int64_t v=314159;std::memcpy(lease.write_cell(),&v,8);
   pinned.emplace(std::move(lease));o.reset();}
  check(pinned->active()&&pinned->owner_id()==id,"owner destroyed before lease");

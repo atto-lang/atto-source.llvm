@@ -11,19 +11,19 @@ constexpr std::size_t budget=16u*1024u*1024u;
 thread_local bool observe=false, fail_payload=false, forbid_alloc=false;
 thread_local std::size_t payloads=0;
 }
-void* operator new(std::size_t n){
+[[gnu::noinline]] void* operator new(std::size_t n){
  if(observe&&n>=budget){++payloads;if(fail_payload)throw std::bad_alloc();}
  if(forbid_alloc)throw std::bad_alloc();
  if(auto p=std::malloc(n?n:1))return p;
  throw std::bad_alloc();
 }
-void operator delete(void* p)noexcept{std::free(p);}
-void operator delete(void* p,std::size_t)noexcept{std::free(p);}
+[[gnu::noinline]] void operator delete(void* p)noexcept{std::free(p);}
+[[gnu::noinline]] void operator delete(void* p,std::size_t)noexcept{std::free(p);}
 namespace {
 using O=oreslang::dop::mir::InvertedPhysicalOwnerV1;
 using K=oreslang::dop::mir::InvertedOwnerAccessKindV1;
 using L=oreslang::dop::physical_v1::LayoutKind;
-using H=oreslang::dop::mir::hir::Layout;
+using H=oreslang::dop::hir::Layout;
 void check(bool b,const char*m){if(!b)throw std::runtime_error(m);}
 template<class E,class F>void rejects(F f){try{f();}catch(const E&){return;}throw std::runtime_error("expected rejection");}
 H schema(bool padded=false,bool writable=true){
@@ -48,7 +48,7 @@ void long_lived(){
  rejects<std::logic_error>([&]{(void)immutable.issue(0,"id",K::Write);});
  auto r=immutable.issue(0,"id",K::Read);std::uint64_t zero=1;std::memcpy(&zero,r.read_cell(),8);check(zero==0,"immutable initial value");
  // Preserve the compiler-only trace ceiling.
- oreslang::dop::mir::hir::LinearPlan plan(schema(),8192);
+ oreslang::dop::hir::LinearPlan plan(schema(),8192);
  for(unsigned i=0;i<4095;++i)plan.push(1);
  rejects<std::overflow_error>([&]{plan.push(1);});
  check(plan.length()==4095,"compiler budget failure mutated length");
