@@ -11,7 +11,7 @@ void require(bool value, const char* message) {
 }
 oreslang::InvertedStructDecl declaration() {
     oreslang::InvertedStructDecl d;
-    d.name = "OwnerBackedPair";
+    d.name = "Pair";
     d.fields = {
         {"left", oreslang::InvertedScalarKind::I64, true, 0},
         {"right", oreslang::InvertedScalarKind::I64, true, 0}
@@ -23,7 +23,7 @@ oreslang::InvertedStructDecl declaration() {
 int main(int argc, char** argv) {
     using namespace oreslang::dop::mir;
     const auto schema = oreslang::dop::hir::Layout::from_decl(declaration());
-    oreslang::dop::hir::LinearPlan plan(schema, 2);
+    oreslang::dop::hir::LinearPlan plan(schema, 4);
     plan.push(2);
     plan.write_runtime_checked(0, "left");
     plan.read_runtime_checked(0, "left");
@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
     }
     if (argc != 1) throw std::invalid_argument("unknown emitter test argument");
 
-    require(ir.find("@atto_inverted_owner_append_row_v1") != std::string::npos,
+    require(ir.find("@atto_inverted_owner_append_i64_pair_v1") != std::string::npos,
             "production Push did not lower to owner append ABI");
     require(ir.find("@atto_inverted_owner_acquire_write_v1") != std::string::npos,
             "production WriteField did not lower to owner write lease");
@@ -47,16 +47,17 @@ int main(int argc, char** argv) {
             "production ReadField did not lower to owner read lease");
     require(ir.find("@atto_inverted_owner_release_v1") != std::string::npos,
             "owner leases were not explicitly released");
-    require(ir.find("store i64 11, ptr") != std::string::npos &&
-            ir.find("store i64 12, ptr") != std::string::npos,
-            "production Push did not initialize both owner-backed fields");
+    require(ir.find("i64 11, i64 12, ptr") != std::string::npos &&
+            ir.find("@atto_inverted_owner_validate_i64_pair_v1") != std::string::npos &&
+            ir.find("store i64 11, ptr") == std::string::npos,
+            "production Push did not lower as a single schema-checked transaction");
     require(ir.find("alloca [2 x i64]") == std::string::npos,
             "owner ABI lowering silently allocated shadow stack columns");
     require(ir.find("@owner.abi.field.0") != std::string::npos &&
             ir.find("c\"left\\00\"") != std::string::npos,
             "field ABI name was not emitted as a bounded NUL-terminated constant");
 
-    // Four acquisitions: two Push fields, one WriteField, one ReadField.
+    // Two acquisitions: one WriteField and one ReadField. Push is atomic.
     // Each has five post-acquire guards (token, width, extent, generation, cell).
     const std::string release_call = " = call i32 @atto_inverted_owner_release_v1(i64 ";
     std::size_t cleanup_edges = 0;
@@ -65,7 +66,7 @@ int main(int argc, char** argv) {
         if (end != std::string::npos && ir.compare(end + 1, 24, "  call void @llvm.trap()") == 0)
             ++cleanup_edges;
     }
-    require(cleanup_edges == 20, "missing lease release on post-acquire trap edge");
+    require(cleanup_edges == 10, "missing lease release on post-acquire trap edge");
 
     // Unsupported mutation must fail before it can return a partial module.
     oreslang::dop::hir::LinearPlan erase_plan(schema, 2);

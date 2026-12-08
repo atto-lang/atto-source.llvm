@@ -267,6 +267,51 @@ public:
         }
     }
 
+    InvertedOwnerLeaseAbiStatusV1 validate_empty_i64_pair(
+            OwnerHandle handle, std::uint64_t generation, const char* nominal,
+            const char* first, const char* second, std::uint32_t flags,
+            std::uint64_t capacity) noexcept {
+        std::string_view n,x,y;
+        if (!handle || !valid_field_name(nominal,n) || !valid_field_name(first,x) ||
+                !valid_field_name(second,y)) return InvertedOwnerLeaseAbiStatusV1::InvalidArgument;
+        if (!has_bound_domain()) return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+        try {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!domain_active_locked()) return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+            const auto it=owners_.find(handle);
+            if (it==owners_.end()) return InvertedOwnerLeaseAbiStatusV1::UnknownOwner;
+            if (it->second.domain!=current_domain_) return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+            return it->second.owner->validate_empty_i64_pair(generation,n,x,y,flags,capacity)
+                ? InvertedOwnerLeaseAbiStatusV1::Ok : InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+        } catch (const std::logic_error&) { return InvertedOwnerLeaseAbiStatusV1::AccessDenied; }
+        catch (...) { return InvertedOwnerLeaseAbiStatusV1::InternalError; }
+    }
+
+    InvertedOwnerLeaseAbiStatusV1 append_i64_pair(
+            OwnerHandle handle, std::uint64_t generation, std::uint64_t expected_row,
+            std::int64_t first, std::int64_t second, std::uint64_t* row_out,
+            std::uint64_t* generation_out) noexcept {
+        if (row_out) *row_out=0;
+        if (generation_out) *generation_out=0;
+        if (!handle || !row_out || !generation_out || row_out==generation_out)
+            return InvertedOwnerLeaseAbiStatusV1::InvalidArgument;
+        if (!has_bound_domain()) return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+        try {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!domain_active_locked()) return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+            const auto it=owners_.find(handle);
+            if (it==owners_.end()) return InvertedOwnerLeaseAbiStatusV1::UnknownOwner;
+            if (it->second.domain!=current_domain_) return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+            std::size_t row=0; std::uint64_t next=0;
+            if (!it->second.owner->append_i64_pair_if_generation(generation,expected_row,first,second,row,next))
+                return InvertedOwnerLeaseAbiStatusV1::StaleGeneration;
+            *row_out=static_cast<std::uint64_t>(row); *generation_out=next;
+            return InvertedOwnerLeaseAbiStatusV1::Ok;
+        } catch (const std::overflow_error&) { return InvertedOwnerLeaseAbiStatusV1::Exhausted; }
+        catch (const std::logic_error&) { return InvertedOwnerLeaseAbiStatusV1::AccessDenied; }
+        catch (...) { return InvertedOwnerLeaseAbiStatusV1::InternalError; }
+    }
+
     InvertedOwnerLeaseAbiStatusV1 acquire(
             OwnerHandle owner_handle,
             std::uint64_t row,
@@ -436,4 +481,19 @@ extern "C" inline std::int32_t atto_inverted_owner_release_v1(
         return static_cast<std::int32_t>(oreslang::dop::mir::InvertedOwnerLeaseAbiStatusV1::AccessDenied);
     return static_cast<std::int32_t>(
         oreslang::dop::mir::inverted_physical_owner_runtime_v1().release(lease_token));
+}
+
+extern "C" inline std::int32_t atto_inverted_owner_validate_i64_pair_v1(
+        std::uint64_t owner, std::uint64_t generation, const char* nominal,
+        const char* first, const char* second, std::uint32_t flags,
+        std::uint64_t capacity) noexcept {
+    return static_cast<std::int32_t>(oreslang::dop::mir::inverted_physical_owner_runtime_v1()
+        .validate_empty_i64_pair(owner,generation,nominal,first,second,flags,capacity));
+}
+extern "C" inline std::int32_t atto_inverted_owner_append_i64_pair_v1(
+        std::uint64_t owner, std::uint64_t generation, std::uint64_t row,
+        std::int64_t first, std::int64_t second, std::uint64_t* row_out,
+        std::uint64_t* generation_out) noexcept {
+    return static_cast<std::int32_t>(oreslang::dop::mir::inverted_physical_owner_runtime_v1()
+        .append_i64_pair(owner,generation,row,first,second,row_out,generation_out));
 }

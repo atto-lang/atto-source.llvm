@@ -1,6 +1,8 @@
 #pragma once
 #include "oreslang/types/InvertedPhysicalLayoutV1.hpp"
+#include <array>
 #include <atomic>
+#include <cstring>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -98,6 +100,56 @@ public:
   ++state_->generation;
   row_out=row;
   generation_out=state_->generation;
+  return true;
+ }
+ // Exact restricted guest schema: order, nominal name, scalar type, width,
+ // mutability, export bit, capacity, generation and initial empty state.
+ bool validate_empty_i64_pair(std::uint64_t expected_generation,
+      std::string_view nominal, std::string_view first, std::string_view second,
+      std::uint32_t flags, std::uint64_t capacity) const {
+  std::lock_guard<std::mutex> l(state_->mutex);
+  ensure_open(*state_);
+  const auto& schema=state_->admission.layout();
+  if (schema.columns()!=2 || schema.name()!=nominal ||
+      state_->admission.capacity()!=capacity || state_->admission.length()!=0 ||
+      state_->generation!=expected_generation || state_->writer || state_->readers) return false;
+  const auto& x=schema.column(0); const auto& y=schema.column(1);
+  const std::uint32_t actual=(x.mutable_field?1u:0u)|(y.mutable_field?2u:0u)|(schema.exported()?4u:0u);
+  return flags==actual && x.name==first && y.name==second &&
+      x.type==InvertedScalarKind::I64 && y.type==InvertedScalarKind::I64 &&
+      x.element_bytes==8 && y.element_bytes==8;
+ }
+ // Atomic initial row publication. All potentially throwing validation and
+ // geometry calculation precede HIR publication; after push only noexcept
+ // byte copies and scalar assignments remain under the same owner mutex.
+ bool append_i64_pair_if_generation(std::uint64_t expected_generation,
+      std::uint64_t expected_row, std::int64_t first, std::int64_t second,
+      std::size_t& row_out, std::uint64_t& generation_out) {
+  row_out=0; generation_out=0;
+  std::lock_guard<std::mutex> l(state_->mutex); ensure_open(*state_);
+  if(state_->generation!=expected_generation) return false;
+  if(state_->writer || state_->readers) throw std::logic_error("leases block structural append");
+  if(state_->generation==std::numeric_limits<std::uint64_t>::max())
+   throw std::overflow_error("generation exhausted");
+  const auto& schema=state_->admission.layout();
+  const auto row=state_->admission.length();
+  if(row!=expected_row || row>=state_->admission.capacity() || schema.columns()!=2)
+   throw std::logic_error("owner pair append row or schema mismatch");
+  std::array<std::size_t,2> offsets{};
+  for(std::size_t i=0;i<2;++i) {
+   const auto& col=schema.column(i);
+   if(col.type!=InvertedScalarKind::I64 || col.element_bytes!=8)
+    throw std::logic_error("owner pair append requires i64 fields");
+   const auto cell=state_->physical.cell(row,static_cast<std::uint32_t>(i));
+   if(cell.absolute_offset>state_->bytes.size() || 8>state_->bytes.size()-cell.absolute_offset)
+    throw std::out_of_range("owner pair cell escapes allocation");
+   offsets[i]=static_cast<std::size_t>(cell.absolute_offset);
+  }
+  state_->admission.push(2);
+  std::memcpy(state_->bytes.data()+offsets[0],&first,sizeof(first));
+  std::memcpy(state_->bytes.data()+offsets[1],&second,sizeof(second));
+  ++state_->generation;
+  row_out=row; generation_out=state_->generation;
   return true;
  }
  // Trusted host/runtime primitive only. Guest code must enter through

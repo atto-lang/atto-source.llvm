@@ -2,7 +2,7 @@
 // Supported subset: Push -> field Set -> field Get -> terminal return.
 define inverted struct Pair as
     let left: int;
-    right: int;
+    let right: int;
 end
 
 fnc main(): int {
