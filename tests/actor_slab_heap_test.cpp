@@ -359,12 +359,17 @@ static void scoped_pool_rejects_stale_incarnations() {
     const auto initial = pool.acquire_scoped();
     REQUIRE(initial);
     REQUIRE(pool.available() == 0);
-    REQUIRE(!pool.release(initial.data()));
+    void* const first_address = pool.resolve_scoped(initial);
+    REQUIRE(first_address != nullptr);
+    REQUIRE(!pool.release(first_address));
+    REQUIRE(foreign.resolve_scoped(initial) == nullptr);
+    REQUIRE(legacy.resolve_scoped(initial) == nullptr);
+    REQUIRE(pool.resolve_scoped(Pool::Lease{}) == nullptr);
     REQUIRE(!foreign.release_scoped(initial));
     REQUIRE(!legacy.release_scoped(initial));
     REQUIRE(!pool.release_scoped(Pool::Lease{}));
     {
-        ActorSlabHeap actor(initial.data(), pool.slot_bytes());
+        ActorSlabHeap actor(first_address, pool.slot_bytes());
         REQUIRE(actor.ok());
         const auto r = actor.allocate(64);
         REQUIRE(r);
@@ -372,16 +377,18 @@ static void scoped_pool_rejects_stale_incarnations() {
         actor.retire();
     }
     REQUIRE(pool.release_scoped(initial));
+    REQUIRE(pool.resolve_scoped(initial) == nullptr);
     REQUIRE(!pool.release_scoped(initial));
     for (unsigned i=0;i<4096;++i) {
         const auto live = pool.acquire_scoped();
-        REQUIRE(live && live.data() == initial.data());
+        REQUIRE(live && pool.resolve_scoped(live) == first_address);
+        REQUIRE(pool.resolve_scoped(initial) == nullptr);
         REQUIRE(!pool.release_scoped(initial));
-        REQUIRE(!pool.release(live.data()));
+        REQUIRE(!pool.release(pool.resolve_scoped(live)));
         REQUIRE(pool.available() == 0);
         REQUIRE(!pool.acquire_scoped());
         {
-            ActorSlabHeap actor(live.data(),pool.slot_bytes());
+            ActorSlabHeap actor(pool.resolve_scoped(live),pool.slot_bytes());
             REQUIRE(actor.ok());
             const auto r = actor.allocate(64);
             REQUIRE(r);
@@ -391,6 +398,7 @@ static void scoped_pool_rejects_stale_incarnations() {
             actor.retire();
         }
         REQUIRE(pool.release_scoped(live));
+        REQUIRE(pool.resolve_scoped(live) == nullptr);
         REQUIRE(!pool.release_scoped(live));
         REQUIRE(pool.available() == 1);
     }
