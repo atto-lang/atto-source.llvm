@@ -10,6 +10,8 @@ on:
       - tests/rust-harness/**
       - formal/actor-isolation-stop-accounting.smt2
       - formal/actor-isolation-frame-vm-receipts.smt2
+      - formal/actor-frame-partition.smt2
+      - tests/actor_frame_partition_test.c
       - tests/source_actor_*.c
       - tests/actor_frame_arena_test.cpp
       - tests/actor_scalar_compiler_admission_test.cpp
@@ -66,6 +68,16 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/actor-receipt-target
         run: cargo test --locked --manifest-path tests/rust-harness/Cargo.toml receipt_tests
+      - name: Execute shared direct-slot partition in C and C++
+        run: |
+          set -euo pipefail
+          for mode in c c++; do
+            if [ "$mode" = c ]; then standard=c11; else standard=c++17; fi
+            clang -x "$mode" -std="$standard" -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+              -fsanitize=address,undefined -I src/main/cpp/oreslang/runtime \
+              tests/actor_frame_partition_test.c -o "$RUNNER_TEMP/frame-partition-$mode"
+            "$RUNNER_TEMP/frame-partition-$mode"
+          done
       - name: Verify terminal receipt accounting model
         run: |
           set -euo pipefail
@@ -81,6 +93,11 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/frame-vm.expected"
           diff -u "$RUNNER_TEMP/frame-vm.expected" "$RUNNER_TEMP/frame-vm.out"
           cat "$RUNNER_TEMP/frame-vm.out"
+          z3 -smt2 formal/actor-frame-partition.smt2 > "$RUNNER_TEMP/frame-partition.out" 2> "$RUNNER_TEMP/frame-partition.err"
+          test ! -s "$RUNNER_TEMP/frame-partition.err"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/frame-partition.expected"
+          diff -u "$RUNNER_TEMP/frame-partition.expected" "$RUNNER_TEMP/frame-partition.out"
+          cat "$RUNNER_TEMP/frame-partition.out"
           echo 'ABSTRACT_RECEIPT_ACCOUNTING_ONLY; NOT compiler execution'
   actor-frame-mainline:
     runs-on: ubuntu-24.04
