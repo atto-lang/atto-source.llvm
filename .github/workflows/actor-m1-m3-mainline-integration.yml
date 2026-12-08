@@ -9,6 +9,7 @@ on:
       - tests/source_actor_e2e.py
       - tests/rust-harness/**
       - formal/actor-isolation-stop-accounting.smt2
+      - formal/actor-isolation-frame-vm-receipts.smt2
       - tests/source_actor_*.c
       - tests/actor_frame_arena_test.cpp
       - tests/actor_scalar_compiler_admission_test.cpp
@@ -75,6 +76,11 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/actor-receipt.expected"
           diff -u "$RUNNER_TEMP/actor-receipt.expected" "$RUNNER_TEMP/actor-receipt.out"
           cat "$RUNNER_TEMP/actor-receipt.out"
+          z3 -smt2 formal/actor-isolation-frame-vm-receipts.smt2 > "$RUNNER_TEMP/frame-vm.out" 2> "$RUNNER_TEMP/frame-vm.err"
+          test ! -s "$RUNNER_TEMP/frame-vm.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/frame-vm.expected"
+          diff -u "$RUNNER_TEMP/frame-vm.expected" "$RUNNER_TEMP/frame-vm.out"
+          cat "$RUNNER_TEMP/frame-vm.out"
           echo 'ABSTRACT_RECEIPT_ACCOUNTING_ONLY; NOT compiler execution'
   actor-frame-mainline:
     runs-on: ubuntu-24.04
