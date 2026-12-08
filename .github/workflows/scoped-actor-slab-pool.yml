@@ -1,0 +1,37 @@
+name: Scoped actor slab region pool (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp'
+      - 'tests/actor_slab_heap_test.cpp'
+      - 'tests/formal/scoped-slab-pool-model-v1.mjs'
+      - '.github/workflows/scoped-actor-slab-pool.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run actual native slab tests and sanitizer regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          g++ -std=c++17 -O2 -Isrc/main/cpp tests/actor_slab_heap_test.cpp -o /tmp/slab-native
+          /tmp/slab-native | tee /tmp/slab-native.txt
+          grep -Fx 'SCOPED_POOL_PASS reuse=4096' /tmp/slab-native.txt
+          clang++ -std=c++17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -Isrc/main/cpp tests/actor_slab_heap_test.cpp -o /tmp/slab-san
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/slab-san | tee /tmp/slab-san.txt
+          grep -Fx 'SCOPED_POOL_PASS reuse=4096' /tmp/slab-san.txt
+      - name: Check finite reference model
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/formal/scoped-slab-pool-model-v1.mjs)" = b910dc6fb92c1000099d724c74ae711a85ebdc3b
+          node tests/formal/scoped-slab-pool-model-v1.mjs | tee /tmp/scoped-model.json
+          node -e 'const a=require("/tmp/scoped-model.json");const assert=require("node:assert/strict");assert.deepEqual(a.baseline,{states:47,edges:799,accepted:70,denied:729});for(const k of ["foreign","stale","exhaust"])assert.ok(a.controls[k].bad)'
