@@ -7,6 +7,8 @@ on:
       - 'src/main/cpp/oreslang/types/InvertedPhysicalLayoutV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedTypedPlan.hpp'
       - 'tests/inverted_physical_owner_v1_test.cpp'
+      - 'src/main/cpp/oreslang/types/InvertedOwnerScalarLlvmV1.hpp'
+      - 'tests/inverted_owner_scalar_llvm_v1*'
       - 'tests/inverted_physical_owner_lease_abi_v1_test.cpp'
       - 'tests/owner_lease_lifecycle_model_v1.cpp'
       - 'tests/formal/owner_lease_invariants_v1.smt2'
@@ -30,6 +32,8 @@ on:
       - 'src/main/cpp/oreslang/types/InvertedPhysicalLayoutV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedTypedPlan.hpp'
       - 'tests/inverted_physical_owner_v1_test.cpp'
+      - 'src/main/cpp/oreslang/types/InvertedOwnerScalarLlvmV1.hpp'
+      - 'tests/inverted_owner_scalar_llvm_v1*'
       - 'tests/inverted_physical_owner_lease_abi_v1_test.cpp'
       - '.github/workflows/inverted-physical-owner-v1.yml'
 permissions:
@@ -70,6 +74,21 @@ jobs:
             -o "$RUNNER_TEMP/inverted-physical-owner-v1-test"
           timeout 30s "$RUNNER_TEMP/inverted-physical-owner-v1-test"
           echo "INVERTED_PHYSICAL_OWNER_V1_PASS compiler=$CXX optimization=$OPT"
+
+      - name: Execute LLVM scalar leaves on actual owner bytes
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          clang -Wno-override-module "$OPT" -c tests/inverted_owner_scalar_llvm_v1.ll -o "$RUNNER_TEMP/owner-leaves.o"
+          "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp \
+            tests/inverted_owner_scalar_llvm_v1_test.cpp "$RUNNER_TEMP/owner-leaves.o" -o "$RUNNER_TEMP/owner-llvm"
+          timeout 30s "$RUNNER_TEMP/owner-llvm"
+          echo "OWNER_LLVM_LEAF_PASS (host bridge, not .atto guest)"
 
   runtime-lease-abi:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -178,7 +197,30 @@ jobs:
       - name: Execute owner-backed LLVM guests (hand-authored ABI fixture and verified-MIR emission)
         run: |
           set -euo pipefail
-          ctest --test-dir build --output-on-failure -R '^(inverted_physical_owner_llvm_guest_roundtrip_v1|inverted_owner_abi_mir_guest_roundtrip_v1)
+          ctest --test-dir build --output-on-failure -R '^(inverted_physical_owner_llvm_guest_roundtrip_v1|inverted_owner_abi_mir_guest_roundtrip_v1|inverted_owner_abi_production_atto_source_guest_v1)
+
+  owner-lease-smt-proofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install Z3
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+      - name: Verify exact source head and solve lifecycle safety obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          bash scripts/check_owner_lease_smt_v1.sh "$(command -v z3)"
+
 
 
   owner-lease-smt-proofs:
