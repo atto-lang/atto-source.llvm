@@ -63,7 +63,9 @@ private:
         OwnerHandle owner_handle;
     };
     std::map<LeaseToken, ActiveLease> leases_;
-    LeaseToken next_lease_{1};
+    // Globally unique, not just registry-local: a foreign copied token must
+    // never alias another live token inside a different execution registry.
+    inline static std::atomic<LeaseToken> next_lease_{1};
     enum class DomainState { Active, Retiring };
     struct DomainRecord { DomainState state{DomainState::Active}; std::size_t active_executions{0}; };
     std::map<std::uint64_t, DomainRecord> domains_;
@@ -383,10 +385,13 @@ public:
             if (mode == 0) read_cell = lease.read_cell();
             else write_cell = lease.write_cell();
 
-            if (next_lease_ == 0 ||
-                next_lease_ == std::numeric_limits<LeaseToken>::max())
-                return InvertedOwnerLeaseAbiStatusV1::Exhausted;
-            const auto token = next_lease_++;
+            auto token = next_lease_.load(std::memory_order_relaxed);
+            for (;;) {
+                if (token == 0 || token == std::numeric_limits<LeaseToken>::max())
+                    return InvertedOwnerLeaseAbiStatusV1::Exhausted;
+                if (next_lease_.compare_exchange_weak(token, token + 1,
+                        std::memory_order_relaxed)) break;
+            }
             const auto inserted = leases_.emplace(token, ActiveLease{std::move(lease), std::this_thread::get_id(), current_domain_, current_scope_token_, owner_handle}).second;
             if (!inserted) return InvertedOwnerLeaseAbiStatusV1::InternalError;
 

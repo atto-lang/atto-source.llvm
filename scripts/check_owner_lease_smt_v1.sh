@@ -29,3 +29,14 @@ if [[ "$SCOPE_OUTPUT" != "$SCOPE_EXPECTED" ]]; then
   exit 1
 fi
 echo "OWNER_SCOPE_CLEANUP_SMT_PASS safety=8 controls=4"
+
+PAIR_MODEL="$ROOT/tests/formal/owner_pair_publication_v1.smt2"
+test -s "$PAIR_MODEL"
+PAIR_OUTPUT="$("$SOLVER" -smt2 "$PAIR_MODEL")"
+PAIR_EXPECTED="$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+if [[ "$PAIR_OUTPUT" != "$PAIR_EXPECTED" ]]; then
+  printf '%s\n' "$PAIR_OUTPUT" >&2
+  echo "OWNER_PAIR_PUBLICATION_SMT_FAIL expected=6_unsat_4_sat" >&2
+  exit 1
+fi
+echo "OWNER_PAIR_PUBLICATION_SMT_PASS safety=6 controls=4"

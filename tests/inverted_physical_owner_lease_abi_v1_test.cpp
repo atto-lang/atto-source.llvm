@@ -57,6 +57,34 @@ int main() {
         require(host_runtime.unregister_owner(host_handle),
             "domain-zero host compatibility unregister failed");
     }
+    // A token minted by registry A must not alias B's active token even
+    // when the caller is legitimately executing in B's scope.
+    {
+        InvertedPhysicalOwnerRuntimeV1 a, b;
+        auto make_owner = [] {
+            auto p = std::make_shared<InvertedPhysicalOwnerV1>(
+                oreslang::dop::hir::Layout::from_decl(declaration()),1,LayoutKind::aos);
+            p->append_zeroed_row(); return p;
+        };
+        auto oa=make_owner(), ob=make_owner();
+        const auto ha=a.register_owner(oa), hb=b.register_owner(ob);
+        InvertedPhysicalOwnerRuntimeV1::ExecutionScope sa(a,0);
+        std::uint64_t ta=0,tb=0,w=0,e=0,g=0;
+        const void* cell=nullptr;
+        require(a.acquire(ha,0,"id",0,oa->generation(),&ta,&cell,nullptr,&w,&e,&g)==Status::Ok,
+            "registry A token acquisition failed");
+        {
+            InvertedPhysicalOwnerRuntimeV1::ExecutionScope sb(b,0);
+            require(b.acquire(hb,0,"id",0,ob->generation(),&tb,&cell,nullptr,&w,&e,&g)==Status::Ok,
+                "registry B token acquisition failed");
+            require(ta!=tb,"cross-registry lease token identity alias");
+            require(b.release(ta)==Status::UnknownLease && b.active_lease_count()==1,
+                "foreign token consumed unrelated registry lease");
+            require(b.release(tb)==Status::Ok,"registry B own token release failed");
+            require(b.unregister_owner(hb),"registry B unregister failed");
+        }
+        require(a.release(ta)==Status::Ok && a.unregister_owner(ha),"registry A cleanup failed");
+    }
     // Domain-zero scopes must not be usable in an unrelated runtime registry.
     {
         InvertedPhysicalOwnerRuntimeV1 first, second;
