@@ -1,0 +1,44 @@
+name: Inverted physical owner concurrent close
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/types/InvertedPhysicalOwnerV1.hpp'
+      - 'tests/inverted_physical_owner_close_v1_test.cpp'
+      - '.github/workflows/inverted-owner-close-v1.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    if: ${{ github.event.pull_request.head.repo.id == github.repository_id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {compiler: g++, sanitizer: 'address,undefined'}
+          - {compiler: clang++, sanitizer: 'address,undefined'}
+          - {compiler: g++, sanitizer: thread}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head owner regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.compiler }}
+          SAN: ${{ matrix.sanitizer }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential clang libclang-rt-dev
+          "$CXX" --version
+          "$CXX" -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize="$SAN" -fno-omit-frame-pointer -fno-sanitize-recover=all -no-pie -Isrc/main/cpp tests/inverted_physical_owner_close_v1_test.cpp -o "$RUNNER_TEMP/close"
+          timeout 90s "$RUNNER_TEMP/close"
+          "$CXX" -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize="$SAN" -fno-omit-frame-pointer -fno-sanitize-recover=all -no-pie -Isrc/main/cpp tests/inverted_physical_owner_v1_test.cpp -o "$RUNNER_TEMP/owner"
+          timeout 90s "$RUNNER_TEMP/owner"
+          test -z "$(git status --porcelain --untracked-files=all)"
