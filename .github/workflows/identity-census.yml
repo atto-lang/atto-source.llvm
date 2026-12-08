@@ -3,7 +3,7 @@ on:
   push:
     branches: ['test/decl-id-census-20261207']
   pull_request:
-    paths: ['src/incremental_declaration_id.rs','tests/identity_census.rs','tests/identity_census.sh','.github/workflows/identity-census.yml']
+    paths: ['src/incremental_declaration_id.rs','tests/identity_census.rs','tests/identity_census.sh','tests/identity_negative_census.rs','tests/run_identity_negative_census.sh','.github/workflows/identity-census.yml']
 permissions:
   contents: read
 jobs:
@@ -12,4 +12,4 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - run: rustc --version && bash tests/identity_census.sh
+      - run: rustc --version && bash tests/identity_census.sh && bash tests/run_identity_negative_census.sh
