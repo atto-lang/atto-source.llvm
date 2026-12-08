@@ -82,12 +82,14 @@ int main(int argc, char** argv) {
             using AppendRow = decltype(&atto_inverted_owner_append_row_v1);
             using AcquireWrite = decltype(&atto_inverted_owner_acquire_write_v1);
             using ReleaseLease = decltype(&atto_inverted_owner_release_v1);
+            auto volatile acquire_read_entry = &atto_inverted_owner_acquire_read_v1;
             AppendRow volatile append_row_entry = &atto_inverted_owner_append_row_v1;
             AcquireWrite volatile acquire_write_entry = &atto_inverted_owner_acquire_write_v1;
             ReleaseLease volatile release_lease_entry = &atto_inverted_owner_release_v1;
             auto volatile pair_entry = &atto_inverted_owner_append_i64_pair_v1;
             auto volatile schema_entry = &atto_inverted_owner_validate_i64_pair_v1;
             (void)pair_entry; (void)schema_entry;
+            (void)acquire_read_entry;
             (void)append_row_entry;
             (void)acquire_write_entry;
             (void)release_lease_entry;

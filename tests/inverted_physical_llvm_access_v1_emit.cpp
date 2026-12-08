@@ -12,7 +12,7 @@
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 5) throw std::invalid_argument("usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row> <logical-length>");
+        if (argc != 5 && argc != 6) throw std::invalid_argument("usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row> <logical-length> [16-hex-f64-bits]");
         oreslang::InvertedStructDecl decl;
         decl.name = "Particle";
         decl.fields = {
@@ -42,6 +42,13 @@ int main(int argc, char** argv) {
         else if (field == "enabled") { bits = 1; }
         else if (field == "weight") { bits = 0x4045400000000000ULL; }
         else throw std::invalid_argument("unknown field");
+        if (argc == 6) {
+            const std::string payload = argv[5];
+            if (field != "weight" || payload.size() != 16 ||
+                payload.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+                throw std::invalid_argument("explicit payload requires exactly 16 hexadecimal f64 digits");
+            bits = std::stoull(payload, nullptr, 16);
+        }
         if (argv[3][0] == '-')
             throw std::invalid_argument("row must be an unsigned decimal integer");
         std::size_t consumed = 0;
