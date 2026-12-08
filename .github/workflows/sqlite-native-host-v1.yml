@@ -1,0 +1,35 @@
+name: LLVM SQLite native host v1
+on:
+  pull_request:
+    paths:
+      - 'native/sqlite-host/**'
+      - 'native/CMakeLists.txt'
+      - '.github/workflows/sqlite-native-host-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: atto-lang/atto-db
+          ref: 72a78b82f57f25788572b9ed740622c277ff281b
+          path: .sqlite-provider
+          persist-credentials: false
+      - name: Execute pinned native host CMake profile
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          cmake -S native/sqlite-host -B "$d" -DATTO_SQLITE_PROVIDER="$PWD/.sqlite-provider" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$d" --parallel 2
+          ctest --test-dir "$d" --output-on-failure

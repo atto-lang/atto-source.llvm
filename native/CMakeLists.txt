@@ -209,3 +209,9 @@ endif()
 add_test(NAME parametric_bundle_bounded_refinement COMMAND atto_parametric_bundle_bounded_refinement_test)
 set_tests_properties(parametric_bundle_bounded_refinement PROPERTIES TIMEOUT 30)
 
+
+# Optional trusted SQLite host provider. Not linked into the guest compiler by default.
+option(ATTO_SQLITE_NATIVE_HOST_V1 "Build pinned SQLite host reference" OFF)
+if(ATTO_SQLITE_NATIVE_HOST_V1)
+  add_subdirectory(sqlite-host)
+endif()
