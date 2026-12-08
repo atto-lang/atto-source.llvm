@@ -98,18 +98,26 @@ public:
                 || static_cast<std::uint64_t>(arena_bytes) > max_addressable_span
                 || (arena_base & (kQuantum - 1)) != 0) return std::nullopt;
         if (encoded_ == 0) return std::uintptr_t{0};
-        const auto index = static_cast<std::uint64_t>(encoded_ - 1);
-        const auto offset = index << AlignmentShift;
-        if (offset >= arena_bytes
-                || arena_base > std::numeric_limits<std::uintptr_t>::max() - offset) {
+        const auto offset = checked_region_offset(arena_bytes, 1);
+        if (!offset || arena_base > std::numeric_limits<std::uintptr_t>::max() - *offset)
             return std::nullopt;
-        }
-        return arena_base + static_cast<std::uintptr_t>(offset);
+        return arena_base + static_cast<std::uintptr_t>(*offset);
     }
 
     std::optional<std::uintptr_t> decode(const void* arena_base,
                                           std::size_t arena_bytes) const noexcept {
         return decode(reinterpret_cast<std::uintptr_t>(arena_base), arena_bytes);
+    }
+
+    // Geometry only; independent of host pointer width and allocation authority.
+    constexpr std::optional<std::uint64_t> checked_region_offset(
+            std::uint64_t region_bytes, std::uint64_t access_bytes) const noexcept {
+        if (encoded_ == 0 || region_bytes > max_addressable_span || access_bytes == 0)
+            return std::nullopt;
+        const auto offset = (static_cast<std::uint64_t>(encoded_) - 1) << AlignmentShift;
+        if (offset >= region_bytes || access_bytes > region_bytes - offset)
+            return std::nullopt;
+        return offset;
     }
 
     constexpr bool is_null() const noexcept { return encoded_ == 0; }

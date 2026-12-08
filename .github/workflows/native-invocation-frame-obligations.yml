@@ -1,0 +1,37 @@
+name: Native invocation frame obligation fences
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/ActorInvocationFrame*.hpp'
+      - 'tests/native_actor_invocation_frame*test.cpp'
+      - '.github/workflows/native-invocation-frame-obligations.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cc: gcc, cxx: g++}
+          - {cc: clang, cxx: clang++}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test actual frame store and scheduler lease bridge
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          flags=(-O1 -g -Wall -Wextra -Werror -pedantic -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp)
+          "$CXX" -std=c++17 "${flags[@]}" tests/native_actor_invocation_frame_obligations_test.cpp -o "$RUNNER_TEMP/store"
+          "$RUNNER_TEMP/store" | tee "$RUNNER_TEMP/store.log"
+          grep -Fx 'INVOCATION_FRAME_OBLIGATIONS_PASS cases=30' "$RUNNER_TEMP/store.log"
+          "$CC" -std=c11 "${flags[@]}" -c src/main/cpp/oreslang/runtime/NativeActorScheduler.c -o "$RUNNER_TEMP/scheduler.o"
+          "$CXX" -std=c++17 "${flags[@]}" tests/native_actor_invocation_frame_bridge_test.cpp "$RUNNER_TEMP/scheduler.o" -o "$RUNNER_TEMP/bridge"
+          timeout 40s "$RUNNER_TEMP/bridge" | tee "$RUNNER_TEMP/bridge.log"
+          grep -Fx ACTOR_INVOCATION_FRAME_NATIVE_SCHEDULER_BRIDGE_PASS "$RUNNER_TEMP/bridge.log"
