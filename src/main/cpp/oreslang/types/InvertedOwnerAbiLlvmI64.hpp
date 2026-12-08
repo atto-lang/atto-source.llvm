@@ -171,7 +171,8 @@ public:
 
         code_ = "; verified MIR -> owner-backed LLVM lease ABI v1\n";
         code_ += "declare void @llvm.trap()\n";
-        code_ += "declare i32 @atto_inverted_owner_append_row_v1(i64, i64, ptr, ptr)\n";
+        code_ += "declare i32 @atto_inverted_owner_validate_i64_pair_v1(i64, i64, ptr, ptr, ptr, i32, i64)\n";
+        code_ += "declare i32 @atto_inverted_owner_append_i64_pair_v1(i64, i64, i64, i64, i64, ptr, ptr)\n";
         code_ += "declare i32 @atto_inverted_owner_acquire_read_v1(i64, i64, ptr, i64, ptr, ptr, ptr, ptr, ptr)\n";
         code_ += "declare i32 @atto_inverted_owner_acquire_write_v1(i64, i64, ptr, i64, ptr, ptr, ptr, ptr, ptr)\n";
         code_ += "declare i32 @atto_inverted_owner_release_v1(i64)\n";
@@ -183,7 +184,19 @@ public:
                 " = private unnamed_addr constant [" + std::to_string(name.size() + 1) +
                 " x i8] c\"" + llvm_bytes(name) + "\", align 1\n";
         }
+        const auto& nominal = module.layout().name();
+        if (nominal.empty() || nominal.size() >= 64 || nominal.find('\0') != std::string::npos)
+            throw std::invalid_argument("owner ABI nominal name outside bounded C ABI");
+        code_ += "@owner.abi.nominal = private unnamed_addr constant [" +
+            std::to_string(nominal.size()+1) + " x i8] c\"" + llvm_bytes(nominal) + "\", align 1\n";
+        const auto flags = (module.layout().column(0).mutable_field ? 1u : 0u) |
+            (module.layout().column(1).mutable_field ? 2u : 0u) |
+            (module.layout().exported() ? 4u : 0u);
         code_ += "define i64 @atto_owner_backed_main(i64 %owner, i64 %initial.generation) {\nentry:\n";
+        const auto schema_status = temp();
+        emit(schema_status + " = call i32 @atto_inverted_owner_validate_i64_pair_v1(i64 %owner, i64 %initial.generation, ptr @owner.abi.nominal, ptr @owner.abi.field.0, ptr @owner.abi.field.1, i32 " +
+             std::to_string(flags) + ", i64 " + std::to_string(module.capacity()) + ")");
+        require_status(schema_status);
         emit("%owner.abi.generation = alloca i64, align 8");
         emit("store i64 %initial.generation, ptr %owner.abi.generation, align 8");
         std::size_t push_index = 0, write_index = 0;
@@ -202,8 +215,11 @@ public:
                     const auto generation = temp();
                     emit(generation + " = load i64, ptr %owner.abi.generation, align 8");
                     const auto status = temp();
-                    emit(status + " = call i32 @atto_inverted_owner_append_row_v1(i64 %owner, i64 " +
-                         generation + ", ptr " + row_slot + ", ptr " + next_generation_slot + ")");
+                    const auto& row_values = operands.rows[push_index++];
+                    emit(status + " = call i32 @atto_inverted_owner_append_i64_pair_v1(i64 %owner, i64 " +
+                         generation + ", i64 " + std::to_string(op.index) + ", i64 " +
+                         llvm_i64(row_values[0]) + ", i64 " + llvm_i64(row_values[1]) +
+                         ", ptr " + row_slot + ", ptr " + next_generation_slot + ")");
                     require_status(status);
                     const auto row = temp();
                     emit(row + " = load i64, ptr " + row_slot + ", align 8");
@@ -213,20 +229,6 @@ public:
                     const auto next_generation = temp();
                     emit(next_generation + " = load i64, ptr " + next_generation_slot + ", align 8");
                     emit("store i64 " + next_generation + ", ptr %owner.abi.generation, align 8");
-                    // Push initializes every field from its verified MIR
-                    // row operands. Zeroed allocation alone is not equivalent
-                    // to source Push semantics.
-                    const auto& row_values = operands.rows[push_index++];
-                    for (std::size_t column = 0; column < 2; ++column) {
-                        const auto pair = acquire_cell(column, op.index,
-                            "%owner.abi.generation", true);
-                        const auto split = pair.find('|');
-                        const auto cell = pair.substr(0, split);
-                        const auto token = pair.substr(split + 1);
-                        emit("store i64 " + llvm_i64(row_values[column]) +
-                             ", ptr " + cell + ", align 8");
-                        release_cell(token);
-                    }
                     break;
                 }
                 case OpKind::WriteField: {

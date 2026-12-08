@@ -426,6 +426,51 @@ int main() {
     // Exercise the exported C ABI wrappers against their process registry.
     auto& global_runtime = oreslang::dop::mir::inverted_physical_owner_runtime_v1();
     InvertedPhysicalOwnerRuntimeV1::ExecutionScope guest_domain(global_runtime, global_runtime.activate_new_domain());
+    // Atomic pair push: exact schema, immutable initialization, failed append
+    // leaves both values and geometry untouched, across all physical layouts.
+    for (const auto kind : {LayoutKind::aos, LayoutKind::soa, LayoutKind::aosoa, LayoutKind::soaos}) {
+        oreslang::InvertedStructDecl d;
+        d.name="Pair";
+        d.fields={{"left",oreslang::InvertedScalarKind::I64,true,0},
+                  {"right",oreslang::InvertedScalarKind::I64,false,0}};
+        auto pair=std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(d),2,kind,kind==LayoutKind::aosoa?4u:1u,
+            kind==LayoutKind::soaos?std::vector<std::vector<std::uint32_t>>{{0},{1}}:
+            std::vector<std::vector<std::uint32_t>>{});
+        const auto handle=global_runtime.register_owner(pair);
+        const auto gen=pair->generation();
+        auto ok=static_cast<std::int32_t>(Status::Ok);
+        require(atto_inverted_owner_validate_i64_pair_v1(handle,gen,"Pair","left","right",1,2)==ok,
+            "exact pair schema rejected");
+        require(atto_inverted_owner_validate_i64_pair_v1(handle,gen,"Other","left","right",1,2)!=ok &&
+                atto_inverted_owner_validate_i64_pair_v1(handle,gen,"Pair","right","left",1,2)!=ok &&
+                atto_inverted_owner_validate_i64_pair_v1(handle,gen,"Pair","left","right",3,2)!=ok &&
+                atto_inverted_owner_validate_i64_pair_v1(handle,gen,"Pair","left","right",1,3)!=ok,
+            "nominal/order/mutability/capacity substitution accepted");
+        std::uint64_t row=99,next=99;
+        require(atto_inverted_owner_append_i64_pair_v1(handle,gen,1,11,12,&row,&next)!=ok &&
+            row==0 && next==0 && pair->length()==0 && pair->generation()==gen,
+            "wrong row mutated owner");
+        require(atto_inverted_owner_append_i64_pair_v1(handle,gen,0,11,12,&row,&next)==ok &&
+            row==0 && next==gen+1 && pair->length()==1,"atomic pair append failed");
+        require(atto_inverted_owner_append_i64_pair_v1(handle,gen,1,99,99,&row,&next)!=ok &&
+            row==0 && next==0 && pair->length()==1 && pair->generation()==gen+1,
+            "stale pair append changed owner");
+        {
+            auto l=pair->issue(0,"left",oreslang::dop::mir::InvertedOwnerAccessKindV1::Read);
+            auto rr=pair->issue(0,"right",oreslang::dop::mir::InvertedOwnerAccessKindV1::Read);
+            std::int64_t left=0,right=0;
+            std::memcpy(&left,l.read_cell(),8); std::memcpy(&right,rr.read_cell(),8);
+            require(left==11 && right==12,"partially initialized pair");
+            require(atto_inverted_owner_append_i64_pair_v1(handle,gen+1,1,99,99,&row,&next)!=ok &&
+                row==0 && next==0 && pair->length()==1,"live lease allowed append");
+        }
+        bool immutable_denied=false;
+        try { (void)pair->issue(0,"right",oreslang::dop::mir::InvertedOwnerAccessKindV1::Write); }
+        catch(const std::logic_error&) { immutable_denied=true; }
+        require(immutable_denied,"immutable field became writable after initialization");
+        require(global_runtime.unregister_owner(handle),"pair cleanup failed");
+    }
     // Source-level push must append through the owner ABI, not a shadow
     // stack buffer. Stale generation, active lease and capacity denial must
     // be failure-atomic for both output values and owner geometry.
