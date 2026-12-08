@@ -1,0 +1,51 @@
+name: Queue delivery shared scalar guard
+on:
+  pull_request:
+    paths: ['contracts/queue-delivery-v1/**', '.github/workflows/queue-delivery-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Bind source and fixture to exact commit
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto
+          sha256sum contracts/queue-delivery-v1/lease-guards.atto
+      - name: Build production LLVM compiler
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang llvm-dev
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build --parallel 2 --target oreslang-llvmc
+          sha256sum build/oreslang-llvmc
+      - name: Compile and execute baseline and five weakened guests at O0 and O2
+        run: |
+          set -euo pipefail
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 2d2790c735c493afd2b03121d4dc706101fad500
+          node contracts/queue-delivery-v1/generate.mjs "$RUNNER_TEMP/queue-guests"
+          for input in "$RUNNER_TEMP/queue-guests/"*.atto; do
+            expected=1
+            [[ "$(basename "$input")" != baseline.atto ]] || expected=42
+            build/oreslang-llvmc "$input" > "$RUNNER_TEMP/queue.ll"
+            test -s "$RUNNER_TEMP/queue.ll"
+            for opt in O0 O2; do
+              clang "-$opt" -Werror -Wno-override-module -x ir "$RUNNER_TEMP/queue.ll" -o "$RUNNER_TEMP/queue"
+              code=0
+              timeout 10 "$RUNNER_TEMP/queue" || code=$?
+              test "$code" -eq "$expected"
+            done
+          done
+          echo 'QUEUE_DELIVERY_SCALAR_PASS cases=27 mutants=5 opt=O0,O2'
