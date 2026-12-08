@@ -1,0 +1,26 @@
+name: Temporal identity and exception CFG analysis
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/analysis/temporal_identity_plan_v2.hpp','tests/temporal_identity_plan_v2_test.cpp','.github/workflows/temporal-identity-plan-v2.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          ${{ matrix.cc }} -std=c++20 -O2 -g -Wall -Wextra -Wconversion -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/analysis tests/temporal_identity_plan_v2_test.cpp -o "$RUNNER_TEMP/plan"
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 timeout 180 "$RUNNER_TEMP/plan"
+          git diff --exit-code HEAD --

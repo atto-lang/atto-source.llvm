@@ -1,0 +1,37 @@
+name: Named range partition formal model
+on:
+  pull_request:
+    paths:
+      - 'tests/named_range_partition_model.cpp'
+      - '.github/workflows/named-range-partition-model.yml'
+  push:
+    branches:
+      - 'formal/named-range-partition-model-20261203'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [clang++, g++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile and execute sanitizer and optimized model
+        env:
+          CXX: ${{ matrix.compiler }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          expected='NAMED_RANGE_MODEL_PASS cases=284184 admitted=549 observations=2189'
+          "$CXX" -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wpedantic -Werror tests/named_range_partition_model.cpp -o "$RUNNER_TEMP/model-san"
+          test "$("$RUNNER_TEMP/model-san")" = "$expected"
+          "$CXX" -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror tests/named_range_partition_model.cpp -o "$RUNNER_TEMP/model-opt"
+          test "$("$RUNNER_TEMP/model-opt")" = "$expected"
+          printf '%s\n' "$expected"

@@ -1,0 +1,24 @@
+name: LLVM scalar promotion direct IR mutations
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/backend/VerifiedScalarPromotionV1.hpp'
+      - 'tests/verified_scalar_promotion_v1_test.cpp'
+      - '.github/workflows/native-scalar-promotion-mutations.yml'
+permissions:
+  contents: read
+jobs:
+  mutations:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Execute actual LLVM IR mutation checks
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-18-dev clang-18
+          clang++-18 $(llvm-config-18 --cxxflags) -std=c++17 -O2 -DNDEBUG -I src/main/cpp tests/verified_scalar_promotion_v1_test.cpp $(llvm-config-18 --ldflags --system-libs --libs core asmparser transformutils) -o "$RUNNER_TEMP/mutations"
+          "$RUNNER_TEMP/mutations"

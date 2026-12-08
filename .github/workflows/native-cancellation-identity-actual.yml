@@ -1,0 +1,52 @@
+name: Actual native cancellation identity and retirement
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/TaskCancellation.hpp', 'tests/native_task_cancellation_test.cpp', '.github/workflows/native-cancellation-identity-actual.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/runtime/TaskCancellation.hpp', 'tests/native_task_cancellation_test.cpp', '.github/workflows/native-cancellation-identity-actual.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Actual native cancellation suite
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CC: ${{ matrix.cc }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for f in src/main/cpp/oreslang/runtime/TaskCancellation.hpp tests/native_task_cancellation_test.cpp; do test "$(git hash-object "$f")" = "$(git rev-parse "HEAD:$f")"; done
+          grep -F 'registration_identity_exhaustion();' tests/native_task_cancellation_test.cpp
+          grep -F 'captured_callback_lifetime_retirement_barrier();' tests/native_task_cancellation_test.cpp
+          grep -F 'immediate_callback_lifetime_retirement_barrier();' tests/native_task_cancellation_test.cpp
+          grep -F 'dispatch_preparation_failure_is_atomic();' tests/native_task_cancellation_test.cpp
+          grep -F 'cancellation_batch_preparation_is_atomic();' tests/native_task_cancellation_test.cpp
+          grep -F 'ownership_preparation_failure_is_atomic();' tests/native_task_cancellation_test.cpp
+          "$CC" -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc/main/cpp tests/native_task_cancellation_test.cpp -o "$RUNNER_TEMP/cancellation"
+          timeout 90s "$RUNNER_TEMP/cancellation"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo "ACTUAL_NATIVE_CANCELLATION_PASS CC=$CC"
+      - name: Actual GCC ThreadSanitizer suite
+        if: matrix.cc == 'g++'
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=thread -fno-pie -no-pie -Isrc/main/cpp tests/native_task_cancellation_test.cpp -o "$RUNNER_TEMP/cancellation-tsan"
+          TSAN_OPTIONS=halt_on_error=1 timeout 90s "$RUNNER_TEMP/cancellation-tsan"
+          git diff --exit-code HEAD --
+          echo 'ACTUAL_NATIVE_CANCELLATION_TSAN_PASS'

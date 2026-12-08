@@ -52,13 +52,15 @@ static int wait_ticket(atto_fs_async_service *service, atto_fs_host_actor *actor
 int main(void) {
     char base[] = "/tmp/atto-fs-async-real-XXXXXX";
     assert(mkdtemp(base));
-    char root[512], data[512], out[512], source[512], dest[512], outside[512];
+    char root[512], data[512], out[512], source[512], dest[512], outside[512], fifo[512];
     path_join(root, sizeof(root), base, "root"); assert(mkdir(root, 0700) == 0);
     path_join(data, sizeof(data), root, "data"); assert(mkdir(data, 0700) == 0);
     path_join(out, sizeof(out), root, "out"); assert(mkdir(out, 0700) == 0);
     path_join(source, sizeof(source), data, "input.txt");
     path_join(dest, sizeof(dest), out, "copy.txt");
     path_join(outside, sizeof(outside), base, "outside.txt");
+    path_join(fifo, sizeof(fifo), data, "pipe");
+    assert(mkfifo(fifo, 0600) == 0);
     write_file(source, "host-async");
     write_file(outside, "outside");
 
@@ -73,6 +75,15 @@ int main(void) {
     };
     atto_fs_broker broker;
     assert(atto_fs_broker_init_layers(&broker, root, &policy) == 0);
+    /* No writer ever opens this FIFO. A blocking open would hang before
+     * the regular-file check; the enclosing CTest timeout fails that bug. */
+    uint8_t fifo_output[64], fifo_expected[64];
+    memset(fifo_output, 0xB7, sizeof(fifo_output));
+    memset(fifo_expected, 0xB7, sizeof(fifo_expected));
+    size_t fifo_used = 123u;
+    assert(atto_fs_broker_read(&broker, 77u, 5u, "data/pipe", fifo_output,
+                              sizeof(fifo_output), &fifo_used) == -EACCES);
+    assert(fifo_used == 0u && memcmp(fifo_output, fifo_expected, sizeof(fifo_output)) == 0);
     atto_fs_host_actor actor = {77u, 5u, 123u, 6u};
     atto_fs_host_actor foreign = {77u, 5u, 999u, 6u};
     atto_fs_async_service *service = NULL;
@@ -98,6 +109,17 @@ int main(void) {
     uint8_t bytes[64];
     memset(bytes, 0xAB, sizeof(bytes));
     size_t used = 123u;
+    int submit_rc = -EAGAIN;
+    for (unsigned attempt=0; attempt<1000000u; ++attempt) {
+        submit_rc = atto_fs_async_submit_read(service, &actor, "data/pipe",
+                                              sizeof(fifo_output), &ticket);
+        if (submit_rc != -EAGAIN) break;
+        if ((attempt & 255u) == 0u) sched_yield();
+    }
+    assert(submit_rc == 0 && ticket != 0u);
+    fifo_used = 123u;
+    assert(wait_ticket(service, &actor, ticket, fifo_output, sizeof(fifo_output), &fifo_used) == -EACCES);
+    assert(fifo_used == 0u && memcmp(fifo_output, fifo_expected, sizeof(fifo_output)) == 0);
     assert(atto_fs_async_submit_read(service, &actor, "data/input.txt", sizeof(bytes), &ticket)==0);
     assert(atto_fs_async_poll(service, &foreign, ticket, bytes, sizeof(bytes), &used)==-EACCES);
     assert(used==0u && bytes[0]==0xAB);
@@ -139,6 +161,14 @@ int main(void) {
     assert(atto_fs_async_forget_actor(service,&actor)==0);
     atto_fs_async_destroy(service);
     atto_fs_broker_close(&broker);
+    assert(unlink(fifo) == 0);
+    assert(unlink(source) == 0);
+    assert(unlink(dest) == 0);
+    assert(unlink(outside) == 0);
+    assert(rmdir(data) == 0);
+    assert(rmdir(out) == 0);
+    assert(rmdir(root) == 0);
+    assert(rmdir(base) == 0);
     puts("ATTO_FS_ASYNC_REAL_BROKER_HOST_ONLY_TEST_PASS");
     return 0;
 }

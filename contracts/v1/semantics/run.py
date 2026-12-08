@@ -19,7 +19,7 @@ CLASSES = {
     "llvm": {
         "unknown_name": r"unknown parameter",
         "call_arity": r"wrong call arity",
-        "duplicate_declaration": r"duplicate function",
+        "duplicate_declaration": r"(?:duplicate function|function '[^'\r\n]+' already has arity [0-9]+; parameter and return types do not select overloads)",
         "integer_overflow": r"overflows signed 64-bit",
         "unterminated_comment": r"unterminated block comment",
         "ownership_violation": r"(borrow|ownership|mutat)",
