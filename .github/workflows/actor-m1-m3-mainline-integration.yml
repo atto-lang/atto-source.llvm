@@ -7,6 +7,8 @@ on:
       - src/main/cpp/oreslang/frontend/**
       - src/main/cpp/oreslang/runtime/**
       - tests/source_actor_e2e.py
+      - tests/rust-harness/**
+      - formal/actor-isolation-stop-accounting.smt2
       - tests/source_actor_*.c
       - tests/actor_frame_arena_test.cpp
       - tests/actor_scalar_compiler_admission_test.cpp
@@ -59,6 +61,21 @@ jobs:
             "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
           sha256sum "$RUNNER_TEMP/actor-m3-ast-admission"
+      - name: Execute typed Rust actor receipt admission tests
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/actor-receipt-target
+        run: cargo test --locked --manifest-path tests/rust-harness/Cargo.toml receipt_tests
+      - name: Verify terminal receipt accounting model
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq z3
+          z3 -smt2 formal/actor-isolation-stop-accounting.smt2 > "$RUNNER_TEMP/actor-receipt.out" 2> "$RUNNER_TEMP/actor-receipt.err"
+          test ! -s "$RUNNER_TEMP/actor-receipt.err"
+          printf '%s\n' unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/actor-receipt.expected"
+          diff -u "$RUNNER_TEMP/actor-receipt.expected" "$RUNNER_TEMP/actor-receipt.out"
+          cat "$RUNNER_TEMP/actor-receipt.out"
+          echo 'ABSTRACT_RECEIPT_ACCOUNTING_ONLY; NOT compiler execution'
   actor-frame-mainline:
     runs-on: ubuntu-24.04
     timeout-minutes: 70
