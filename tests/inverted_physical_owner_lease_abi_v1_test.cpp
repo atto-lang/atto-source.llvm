@@ -337,6 +337,47 @@ int main() {
         (void)h;
     }
 
+    // Retirement may close a quiescent owner before encountering a later
+    // pinned owner. A false result means pending, not rollback or reactivation.
+    {
+        InvertedPhysicalOwnerRuntimeV1 retiring;
+        const auto domain = retiring.activate_new_domain();
+        auto first = std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+        auto second = std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+        require(first->owner_id() < second->owner_id(), "expected monotonic owner identities");
+        first->append_zeroed_row();
+        second->append_zeroed_row();
+        std::optional<InvertedPhysicalOwnerV1::AccessLease> pin;
+        {
+            InvertedPhysicalOwnerRuntimeV1::ExecutionScope scope(retiring, domain);
+            retiring.register_owner(first);
+            retiring.register_owner(second);
+            pin.emplace(second->issue(0, "id",
+                oreslang::dop::mir::InvertedOwnerAccessKindV1::Read));
+            require(retiring.begin_domain_retirement(domain), "multi-owner retirement failed");
+        }
+        require(!retiring.finish_domain_retirement(domain), "retired with pinned second owner");
+        bool first_closed = false;
+        try { (void)first->generation(); }
+        catch (const std::logic_error&) { first_closed = true; }
+        require(first_closed, "quiescent first owner was not reclaimed");
+        require(second->generation() > 0, "pinned second owner closed prematurely");
+        bool scope_denied = false;
+        try { InvertedPhysicalOwnerRuntimeV1::ExecutionScope scope(retiring, domain); }
+        catch (const std::logic_error&) { scope_denied = true; }
+        require(scope_denied, "pending retirement allowed reactivation");
+        require(!retiring.finish_domain_retirement(domain), "retry bypassed direct lease pin");
+        pin.reset();
+        require(retiring.finish_domain_retirement(domain), "retirement retry failed after release");
+        bool second_closed = false;
+        try { (void)second->generation(); }
+        catch (const std::logic_error&) { second_closed = true; }
+        require(second_closed, "second owner not reclaimed on retry");
+        require(!retiring.finish_domain_retirement(domain), "retired domain completed twice");
+    }
+
     // Race direct trusted-host lease issuance against unregister. The
     // outcome must be atomic: either issue wins and unregister refuses, or
     // unregister closes the owner and issue refuses.
