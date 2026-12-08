@@ -1,6 +1,7 @@
 #include "oreslang/runtime/SourceActorBootstrap.h"
 #include "oreslang/runtime/NativeActorLogicalFramesV1.h"
 #include "oreslang/runtime/SourceActorScalarVM.h"
+#include "oreslang/runtime/SourceActorSettlementV1.h"
 #include "oreslang/runtime/NativeOresVM.h"
 #include "oreslang/runtime/NativeAwaitTraceBridge.h"
 #include <pthread.h>
@@ -1515,8 +1516,10 @@ static void deliver(void* raw, size_t slot, uint64_t payload) {
             instance->heap, turn.domain, turn.epoch, (int64_t)payload);
         source_frame_leave(instance, turn);
 
-        if (!frame_faulted && !frame_active
-            && atomic_load_explicit(&instance->frame_vm_error, memory_order_acquire) == ORES_SCALAR_OK
+        if (ores_source_sync_commit_allowed(frame_faulted, frame_active,
+                atomic_load_explicit(&instance->frame_active, memory_order_acquire),
+                atomic_load_explicit(&instance->frame_vm_active, memory_order_acquire),
+                atomic_load_explicit(&instance->frame_vm_error, memory_order_acquire) == ORES_SCALAR_OK)
             && ores_logical_frames_v1_end(instance->logical_frames, logical)) {
             succeeded = 1;
         } else {
@@ -2255,15 +2258,15 @@ static void source_actor_join_claimed(
      * get_done parity requires physical quiescence, not a logical stop bit.
      * Reclaim the actor-owned heap only after the VM terminal acknowledgement.
      */
+    ensure(ores_source_reclaim_allowed(
+        ores_native_vm_poll_done(group.vm, ORES_NATIVE_VM_MAIN, instance->ref),
+        instance->awaiting.data.execution_id != 0,
+        atomic_load_explicit(&instance->frame_active, memory_order_acquire),
+        atomic_load_explicit(&instance->frame_vm_active, memory_order_acquire)));
+    /* Close checks every logical retention obligation before heap retirement. */
+    ensure(ores_logical_frames_v1_close(instance->logical_frames));
     ores_actor_i64_heap_retire(instance->heap);
     ensure(ores_actor_i64_heap_try_destroy(instance->heap));
-    /* Physical STOP acknowledgement gates both heap and logical-frame free. */
-    ensure(!instance->awaiting.data.execution_id);
-    ensure(ores_logical_frames_v1_close(instance->logical_frames));
-    /* Both logical Task obligations and physical scratch must be drained
-     * before publishing the supervisor finalization receipt. */
-    ensure(atomic_load_explicit(&instance->frame_active, memory_order_acquire) == 0);
-    ensure(atomic_load_explicit(&instance->frame_vm_active, memory_order_acquire) == 0);
     if (instance->frame_words) {
         volatile uint64_t* frame = (volatile uint64_t*)instance->frame_words;
         for (size_t i = 0; i < SOURCE_ACTOR_FRAME_WORDS; ++i) frame[i] = 0;
