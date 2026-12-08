@@ -3,6 +3,7 @@
 # This proves the specialized host codegen primitive only, not .atto frontend
 # integration, runtime ownership, actor safety, or cross-backend parity.
 set -euo pipefail
+trap 'status=$?; printf "LLVM_TEST_COMMAND_FAILED status=%s line=%s command=%q\\n" "$status" "$LINENO" "$BASH_COMMAND" >&2; exit "$status"' ERR
 ulimit -c 0
 emitter="${1:?typed LLVM IR emitter executable}"
 clang="${2:?Clang executable}"
@@ -62,12 +63,17 @@ for layout in aos soa aosoa soaos; do
     invalid_bin="$tmp/$layout-$field-oob"
     "$emitter" "$layout" "$field" 5 5 > "$invalid_ir"
     grep -Fq 'icmp ult i64 %row, 5' "$invalid_ir"
-    grep -Fq 'call void @atto_layout_roundtrip(i64 5, i64 0)' "$invalid_ir"
+    if ! grep -Fq 'call i64 @atto_layout_roundtrip(i64 5, i64 0)' "$invalid_ir"; then
+      echo "FAIL: out-of-bounds call was not emitted for $layout/$field" >&2
+      grep -n 'atto_layout_roundtrip' "$invalid_ir" >&2 || true
+      exit 1
+    fi
     "$clang_binary" -Werror -Wno-override-module -x ir "$invalid_ir" -o "$invalid_bin"
-    set +e
-    "$invalid_bin" >/dev/null 2>&1
-    invalid_status=$?
-    set -e
+    if "$invalid_bin" >/dev/null 2>&1; then
+      invalid_status=0
+    else
+      invalid_status=$?
+    fi
     if [[ "$invalid_status" -eq 0 ]]; then
       echo "FAIL: out-of-bounds row admitted for $layout/$field" >&2
       exit 1
@@ -80,12 +86,17 @@ for layout in aos soa aosoa soaos; do
     tail_bin="$tmp/$layout-$field-uninitialized-tail"
     "$emitter" "$layout" "$field" 2 2 > "$tail_ir"
     grep -Fq 'icmp ult i64 %row, 2' "$tail_ir"
-    grep -Fq 'call i64 @atto_layout_roundtrip(i64 2, i64 0)' "$tail_ir"
+    if ! grep -Fq 'call i64 @atto_layout_roundtrip(i64 2, i64 0)' "$tail_ir"; then
+      echo "FAIL: logical-tail call was not emitted for $layout/$field" >&2
+      grep -n 'atto_layout_roundtrip' "$tail_ir" >&2 || true
+      exit 1
+    fi
     "$clang_binary" -Werror -Wno-override-module -x ir "$tail_ir" -o "$tail_bin"
-    set +e
-    "$tail_bin" >/dev/null 2>&1
-    tail_status=$?
-    set -e
+    if "$tail_bin" >/dev/null 2>&1; then
+      tail_status=0
+    else
+      tail_status=$?
+    fi
     if [[ "$tail_status" -eq 0 ]]; then
       echo "FAIL: uninitialized row admitted for $layout/$field" >&2
       exit 1

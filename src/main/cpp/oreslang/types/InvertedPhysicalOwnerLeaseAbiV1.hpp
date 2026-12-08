@@ -179,6 +179,9 @@ public:
         it->second.state = DomainState::Retiring;
         return true;
     }
+    // Incremental, monotone reclamation: false means retirement is pending,
+    // not that prior owner closures were rolled back. A later retry continues
+    // with the remaining owners; the domain never becomes Active again.
     bool finish_domain_retirement(std::uint64_t id) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = domains_.find(id);
