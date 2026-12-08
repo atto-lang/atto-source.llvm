@@ -791,8 +791,7 @@ public:
     public:
         Lease() noexcept = default;
         explicit operator bool() const noexcept { return slot_ != nullptr; }
-        // Caller must retire the associated heap before releasing this lease.
-        void* data() const noexcept { return slot_; }
+        // Nonempty receipt, not proof of current authority. Resolve via the pool.
     };
 
     BasicActorHeapRegionPool(std::uint32_t slots, std::size_t slot_bytes, bool scoped = false)
@@ -879,12 +878,20 @@ public:
         return Lease(issuer_, generations_[index], base_ + std::size_t{index} * slot_bytes_);
     }
 
-    // Single scheduler owner; not a concurrent reclamation or pinning proof.
-    // A copied stale lease cannot release a subsequent incarnation.
-    bool release_scoped(const Lease& lease) noexcept {
+    // Revalidate on every new access. Returned address is a trusted host
+    // borrow; callers must not retain it across retirement or release.
+    void* resolve_scoped(const Lease& lease) const noexcept {
         std::uint32_t index = 0;
         if (!scoped_ || lease.issuer_ != issuer_ || !slot_index(lease.slot_, index)
-                || acquired_[index] == 0 || generations_[index] != lease.generation_) return false;
+                || acquired_[index] == 0 || generations_[index] != lease.generation_) return nullptr;
+        return lease.slot_;
+    }
+
+    // Single scheduler owner; not a concurrent reclamation or pinning proof.
+    // Caller must retire the associated heap before releasing.
+    bool release_scoped(const Lease& lease) noexcept {
+        std::uint32_t index = 0;
+        if (!resolve_scoped(lease) || !slot_index(lease.slot_, index)) return false;
         recycle(index, generations_[index] == std::numeric_limits<std::uint64_t>::max());
         return true;
     }
