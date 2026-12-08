@@ -11,7 +11,8 @@ test -x "$SOLVER"
 test -s "$MODEL"
 OUTPUT="$("$SOLVER" -smt2 "$MODEL")"
 UNSAT_COUNT="$(printf '%s\n' "$OUTPUT" | grep -Ec '^unsat$' || true)"
-if [[ "$UNSAT_COUNT" -ne 10 ]] || printf '%s\n' "$OUTPUT" | grep -Eq '^(sat|unknown|error)$'; then
+EXPECTED="$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat)"
+if [[ "$OUTPUT" != "$EXPECTED" ]]; then
   printf '%s\n' "$OUTPUT" >&2
   echo "OWNER_LEASE_SMT_FAIL expected=10_unsat actual=$UNSAT_COUNT" >&2
   exit 1

@@ -21,6 +21,9 @@ on:
       - 'tests/inverted_physical_owner_llvm_guest_v1.ll'
       - 'tests/native_inverted_physical_owner_llvm_guest_v1.sh'
       - 'CMakeLists.txt'
+      - 'tests/owner_retirement_atomic_model_v1.mjs'
+      - 'tests/formal/owner_scope_cleanup_v1.smt2'
+      - 'tests/formal/owner_pair_publication_v1.smt2'
       - '.github/workflows/inverted-physical-owner-v1.yml'
   push:
     branches: [main]
@@ -31,6 +34,9 @@ on:
       - 'src/main/cpp/oreslang/types/InvertedTypedPlan.hpp'
       - 'tests/inverted_physical_owner_v1_test.cpp'
       - 'tests/inverted_physical_owner_lease_abi_v1_test.cpp'
+      - 'tests/owner_retirement_atomic_model_v1.mjs'
+      - 'tests/formal/owner_scope_cleanup_v1.smt2'
+      - 'tests/formal/owner_pair_publication_v1.smt2'
       - '.github/workflows/inverted-physical-owner-v1.yml'
 permissions:
   contents: read
@@ -144,6 +150,8 @@ jobs:
             tests/owner_lease_lifecycle_model_v1.cpp \
             -o "$RUNNER_TEMP/owner-lease-model"
           timeout 10s "$RUNNER_TEMP/owner-lease-model"
+          node --version
+          node tests/owner_retirement_atomic_model_v1.mjs
           g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
             -Isrc/main/cpp tests/inverted_owner_abi_llvm_emitter_test.cpp \
             -o "$RUNNER_TEMP/owner-abi-llvm-emitter-test"
@@ -178,30 +186,9 @@ jobs:
       - name: Execute owner-backed LLVM guests (hand-authored ABI fixture and verified-MIR emission)
         run: |
           set -euo pipefail
-          ctest --test-dir build --output-on-failure --no-tests=error -R '^(inverted_physical_owner_llvm_guest_roundtrip_v1|inverted_owner_abi_mir_guest_roundtrip_v1|inverted_owner_abi_production_atto_source_guest_v1)
-
-  owner-lease-smt-proofs:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - name: Install Z3
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends z3
-      - name: Verify exact source head and solve lifecycle safety obligations
-        env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test -z "$(git status --porcelain=v1 --untracked-files=all)"
-          bash scripts/check_owner_lease_smt_v1.sh "$(command -v z3)"
-
+          for test_name in inverted_physical_owner_llvm_guest_roundtrip_v1 inverted_owner_abi_mir_guest_roundtrip_v1 inverted_owner_abi_production_atto_source_guest_v1; do
+            ctest --test-dir build --output-on-failure --no-tests=error -R "^$test_name$"
+          done
 
   owner-lease-smt-proofs:
     runs-on: ubuntu-24.04
