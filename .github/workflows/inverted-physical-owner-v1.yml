@@ -6,6 +6,8 @@ on:
       - 'src/main/cpp/oreslang/types/InvertedPhysicalLayoutV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedTypedPlan.hpp'
       - 'tests/inverted_physical_owner_v1_test.cpp'
+      - 'src/main/cpp/oreslang/types/InvertedOwnerScalarLlvmV1.hpp'
+      - 'tests/inverted_owner_scalar_llvm_v1*'
       - '.github/workflows/inverted-physical-owner-v1.yml'
   push:
     branches: [main]
@@ -14,6 +16,8 @@ on:
       - 'src/main/cpp/oreslang/types/InvertedPhysicalLayoutV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedTypedPlan.hpp'
       - 'tests/inverted_physical_owner_v1_test.cpp'
+      - 'src/main/cpp/oreslang/types/InvertedOwnerScalarLlvmV1.hpp'
+      - 'tests/inverted_owner_scalar_llvm_v1*'
       - '.github/workflows/inverted-physical-owner-v1.yml'
 permissions:
   contents: read
@@ -53,3 +57,17 @@ jobs:
             -o "$RUNNER_TEMP/inverted-physical-owner-v1-test"
           timeout 30s "$RUNNER_TEMP/inverted-physical-owner-v1-test"
           echo "INVERTED_PHYSICAL_OWNER_V1_PASS compiler=$CXX optimization=$OPT"
+      - name: Execute LLVM scalar leaves on actual owner bytes
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          clang -Wno-override-module "$OPT" -c tests/inverted_owner_scalar_llvm_v1.ll -o "$RUNNER_TEMP/owner-leaves.o"
+          "$CXX" -std=c++17 "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp \
+            tests/inverted_owner_scalar_llvm_v1_test.cpp "$RUNNER_TEMP/owner-leaves.o" -o "$RUNNER_TEMP/owner-llvm"
+          timeout 30s "$RUNNER_TEMP/owner-llvm"
+          echo "OWNER_LLVM_LEAF_PASS (host bridge, not .atto guest)"
