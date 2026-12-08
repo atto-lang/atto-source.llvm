@@ -207,7 +207,7 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
     } else {
         parser::Parser::new(toks).parse_program()?
     };
-    let typed = check::check(&program)?;
+    let typed = if isolated || native_c { check::check(&program)? } else { check::check_browser_flat_copy(&program)? };
     let bytes = if isolated { wasm::emit_isolated_core(&typed)? } else { wasm::emit(&typed) };
     if bytes.len() > wasm::MAX_OUTPUT {
         return Err(Diagnostic::new(

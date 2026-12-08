@@ -658,17 +658,22 @@ fn generator_arg(f: &Func, target: &Func, args: &[Expr]) -> Option<TGenArg> {
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
-    check_impl(p, false)
+    check_impl(p, false, false)
+}
+
+/// Browser-only heap copy capability; never use for native or isolated core.
+pub(crate) fn check_browser_flat_copy(p: &Program) -> R<TProgram> {
+    check_impl(p, false, true)
 }
 
 /// Candidate typed tree only. The native backend must subsequently prove
 /// the closed readonly stack-object profile before emitting any artifact.
 /// Never select this candidate checker for ordinary browser or native code.
 pub fn check_native_readonly_candidate(p: &Program) -> R<TProgram> {
-    check_impl(p, true)
+    check_impl(p, true, false)
 }
 
-fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
+fn check_impl(p: &Program, native_readonly_candidate: bool, browser_flat_copy: bool) -> R<TProgram> {
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -909,7 +914,7 @@ fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
         let new_idx = take();
         // First donor slice: closed int/bool fields only. Both copy modes
         // have identical semantics here; no nested references or hooks.
-        let flat_copy_idx = (c.ctor.is_none() && methods.is_empty() && fields.iter().all(|f| matches!(f.ty, Type::Int | Type::Bool))
+        let flat_copy_idx = (browser_flat_copy && c.ctor.is_none() && methods.is_empty() && fields.iter().all(|f| matches!(f.ty, Type::Int | Type::Bool))
             && !methods.iter().any(|m| matches!(m.name.as_str(), "copy" | "copy_deep")))
             .then(&mut take);
         let ctor_idx = c.ctor.as_ref().map(|_| take());
