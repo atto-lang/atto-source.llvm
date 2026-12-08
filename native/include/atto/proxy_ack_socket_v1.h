@@ -19,6 +19,12 @@ bool atto_proxy_ack_socket_init_v1(atto_proxy_ack_socket_v1 *, int, const atto_p
 bool atto_proxy_ack_socket_open_v1(atto_proxy_ack_socket_v1 *, uint8_t, uint64_t, uint64_t, uint64_t, size_t *);
 atto_socket_result_v1 atto_proxy_ack_socket_send_v1(atto_proxy_ack_socket_v1 *, size_t, const uint8_t *, size_t);
 atto_socket_result_v1 atto_proxy_ack_socket_read_v1(atto_proxy_ack_socket_v1 *, uint8_t *, size_t, size_t *);
+/* Absolute CLOCK_MONOTONIC nanoseconds, nonzero. Expired before admission
+ * rejects without mutation; expiry after admission poisons the session.
+ * No hard real-time guarantee (mutex and syscall scheduling). */
+bool atto_proxy_ack_socket_now_v1(uint64_t *);
+atto_socket_result_v1 atto_proxy_ack_socket_send_until_v1(atto_proxy_ack_socket_v1 *, size_t, const uint8_t *, size_t, uint64_t);
+atto_socket_result_v1 atto_proxy_ack_socket_read_until_v1(atto_proxy_ack_socket_v1 *, uint8_t *, size_t, size_t *, uint64_t);
 bool atto_proxy_ack_socket_apply_v1(atto_proxy_ack_socket_v1 *, size_t, const uint8_t *, size_t);
 /* Stop admission and request shutdown. True only after successful close;
  * false can mean draining or terminal close failure. Never retries close. */
