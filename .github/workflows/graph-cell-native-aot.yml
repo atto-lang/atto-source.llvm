@@ -1,0 +1,53 @@
+name: Fixed binary graph actual LLVM native AOT guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'scripts/**'
+      - 'CMakeLists.txt'
+      - 'tests/graph-cell/**'
+      - '.github/workflows/graph-cell-native-aot.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Bind exact candidate and fixture
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/graph-cell/graph-cell.atto)" = 90cd680609dc5f4551a54f3cca4dec4aa0b4837e
+          test "$(git hash-object tests/graph-cell/driver.atto)" = 81dc88d0e8c89a2316d50b7a4833f6a9a3e4b640
+          test "$(git hash-object tests/graph-cell/graph-cell-oracle.mjs)" = abe3919454b8f71b795d772fc93daf43dc55acdc
+      - name: Build actual native LLVM compiler and IR auditor
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build llvm-dev clang
+          cmake -S . -B build/graph-native -G Ninja -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build build/graph-native --target oreslang-llvmc oreslang-no-gc-ir-audit -j 2
+      - name: Compile unchanged Atto graph and execute native AOT at O0 and O2
+        run: |
+          set -euo pipefail
+          export ORESLANG_LLVMC="$PWD/build/graph-native/oreslang-llvmc"
+          export ORES_NO_GC_IR_AUDIT="$PWD/build/graph-native/oreslang-no-gc-ir-audit"
+          export ORESLANG_AOT_LTO=off ORESLANG_AOT_OBJECT_PIPELINE=direct ORESLANG_LLVM_AOT_PROFILE=off
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cat tests/graph-cell/graph-cell.atto tests/graph-cell/driver.atto > "$tmp/graph.atto"
+          for opt in 0 2; do
+            ORESLANG_LLVM_AOT_OPT_LEVEL="$opt" bash scripts/compile-aot.sh "$tmp/graph.atto" "$tmp/graph-$opt"
+            timeout 180 "$tmp/graph-$opt" 2>"$tmp/stderr-$opt" | node tests/graph-cell/native-stream.mjs | tee "$tmp/receipt-$opt"
+            test ! -s "$tmp/stderr-$opt"
+            grep -Fx 'LLVM_GRAPH_STREAM_PASS {"binaryInputs":65536,"cells":2097152,"rejected":16}' "$tmp/receipt-$opt"
+          done
