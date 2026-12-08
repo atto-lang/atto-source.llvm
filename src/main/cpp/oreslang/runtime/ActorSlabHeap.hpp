@@ -745,9 +745,59 @@ class BasicActorHeapRegionPool final {
     // release must never publish the same slot twice for concurrent actors.
     std::unique_ptr<std::uint8_t[]> acquired_;
     std::uint32_t free_count_ = 0;
+    // Opt-in: legacy pointer-only callers cannot release scoped slots.
+    bool scoped_ = false;
+    std::uint64_t issuer_ = 0;
+    std::unique_ptr<std::uint64_t[]> generations_;
+
+    bool slot_index(void* slot, std::uint32_t& index) const noexcept {
+        if (!base_ || !slot) return false;
+        const auto address = reinterpret_cast<std::uintptr_t>(slot);
+        const auto base_address = reinterpret_cast<std::uintptr_t>(base_);
+        if (address < base_address) return false;
+        const auto delta = address - base_address;
+        if (delta >= slot_bytes_ * slots_ || delta % slot_bytes_ != 0) return false;
+        index = static_cast<std::uint32_t>(delta / slot_bytes_);
+        return true;
+    }
+
+    void recycle(std::uint32_t index, bool quarantine) noexcept {
+        acquired_[index] = 0;
+#if ORES_SLAB_HEAP_HAS_MMAP && defined(MADV_DONTNEED)
+        // Only advise complete OS pages; a sub-page neighbour may be live.
+        const long page = ::sysconf(_SC_PAGESIZE);
+        if (page > 0) {
+            const auto width = static_cast<std::size_t>(page);
+            auto* slot = base_ + std::size_t{index} * slot_bytes_;
+            const auto rem = reinterpret_cast<std::uintptr_t>(slot) % width;
+            const auto skip = rem == 0 ? 0 : width - rem;
+            if (skip < slot_bytes_) {
+                const auto length = (slot_bytes_ - skip) / width * width;
+                if (length != 0) ::madvise(slot + skip, length, MADV_DONTNEED);
+            }
+        }
+#endif
+        if (!quarantine) free_[free_count_++] = index;
+    }
 
 public:
-    BasicActorHeapRegionPool(std::uint32_t slots, std::size_t slot_bytes) {
+    class Lease final {
+        friend class BasicActorHeapRegionPool;
+        std::uint64_t issuer_ = 0;
+        std::uint64_t generation_ = 0;
+        void* slot_ = nullptr;
+        Lease(std::uint64_t issuer, std::uint64_t generation, void* slot) noexcept
+            : issuer_(issuer), generation_(generation), slot_(slot) {}
+    public:
+        Lease() noexcept = default;
+        explicit operator bool() const noexcept { return slot_ != nullptr; }
+        // Caller must retire the associated heap before releasing this lease.
+        void* data() const noexcept { return slot_; }
+    };
+
+    BasicActorHeapRegionPool(std::uint32_t slots, std::size_t slot_bytes, bool scoped = false)
+        : scoped_(scoped), issuer_(scoped ? next_slab_issuer() : 0) {
+        if (scoped_ && issuer_ == 0) return;
         if (slot_bytes > std::numeric_limits<std::size_t>::max() - (PageBytes - 1)) return;
         slot_bytes_ = (slot_bytes + PageBytes - 1)
                     / PageBytes * PageBytes;
@@ -771,9 +821,11 @@ public:
 #endif
         free_.reset(new (std::nothrow) std::uint32_t[slots]);
         acquired_.reset(new (std::nothrow) std::uint8_t[slots]());
-        if (!free_ || !acquired_) {
+        if (scoped_) generations_.reset(new (std::nothrow) std::uint64_t[slots]());
+        if (!free_ || !acquired_ || (scoped_ && !generations_)) {
             free_.reset();
             acquired_.reset();
+            generations_.reset();
             ::munmap(mapping, slot_bytes_ * slots);
             return;
         }
@@ -796,7 +848,7 @@ public:
     std::uint32_t available() const noexcept { return free_count_; }
 
     void* acquire() noexcept {
-        if (!base_ || free_count_ == 0) return nullptr;
+        if (scoped_ || !base_ || free_count_ == 0) return nullptr;
         const std::uint32_t index = free_[free_count_ - 1];
         // Fail closed if free-list metadata becomes corrupt; never hand a
         // live actor's memory to another actor.
@@ -806,29 +858,34 @@ public:
         return base_ + std::size_t{index} * slot_bytes_;
     }
 
-    // Call after the slot's heap retired (which scrubbed its carved pages).
+    // Pointer-only compatibility mode. It cannot distinguish stale addresses
+    // after reuse; new callers should choose the scoped pool profile.
     bool release(void* slot) noexcept {
-        if (!base_ || !slot || free_count_ == slots_) return false;
-        // Integer-range validation avoids relational/subtraction operations
-        // on an unrelated (possibly forged) pointer.
-        const auto address = reinterpret_cast<std::uintptr_t>(slot);
-        const auto base_address = reinterpret_cast<std::uintptr_t>(base_);
-        if (address < base_address) return false;
-        const std::size_t delta = static_cast<std::size_t>(address - base_address);
-        if (delta >= slot_bytes_ * slots_ || delta % slot_bytes_ != 0) return false;
-        const auto index = static_cast<std::uint32_t>(delta / slot_bytes_);
-        if (acquired_[index] == 0) return false; // duplicate or never acquired
-        acquired_[index] = 0;
-#if ORES_SLAB_HEAP_HAS_MMAP && defined(MADV_DONTNEED)
-        // Give back only OS pages lying entirely inside this slot: sub-page
-        // slots share OS pages with live neighbours. The retired heap already
-        // scrubbed its carved pages, so the shared remainder holds no data.
-        const auto os_page = static_cast<std::uintptr_t>(::sysconf(_SC_PAGESIZE));
-        const auto lo = (reinterpret_cast<std::uintptr_t>(slot) + os_page - 1) / os_page * os_page;
-        const auto hi = (reinterpret_cast<std::uintptr_t>(slot) + slot_bytes_) / os_page * os_page;
-        if (hi > lo) ::madvise(reinterpret_cast<void*>(lo), hi - lo, MADV_DONTNEED);
-#endif
-        free_[free_count_++] = index;
+        std::uint32_t index = 0;
+        if (scoped_ || free_count_ == slots_ || !slot_index(slot, index)
+                || acquired_[index] == 0) return false;
+        recycle(index, false);
+        return true;
+    }
+
+    Lease acquire_scoped() noexcept {
+        if (!scoped_ || !base_ || free_count_ == 0) return {};
+        const auto index = free_[free_count_ - 1];
+        if (index >= slots_ || acquired_[index] != 0
+                || generations_[index] == std::numeric_limits<std::uint64_t>::max()) return {};
+        --free_count_;
+        acquired_[index] = 1;
+        ++generations_[index];
+        return Lease(issuer_, generations_[index], base_ + std::size_t{index} * slot_bytes_);
+    }
+
+    // Single scheduler owner; not a concurrent reclamation or pinning proof.
+    // A copied stale lease cannot release a subsequent incarnation.
+    bool release_scoped(const Lease& lease) noexcept {
+        std::uint32_t index = 0;
+        if (!scoped_ || lease.issuer_ != issuer_ || !slot_index(lease.slot_, index)
+                || acquired_[index] == 0 || generations_[index] != lease.generation_) return false;
+        recycle(index, generations_[index] == std::numeric_limits<std::uint64_t>::max());
         return true;
     }
 };
