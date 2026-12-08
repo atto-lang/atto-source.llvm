@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp'
       - 'tests/actor_slab_heap_test.cpp'
+      - 'tests/scoped_actor_region_pool_neighbor_test.cpp'
       - 'tests/formal/scoped-slab-pool-model-v1.mjs'
       - 'tests/formal/scoped-slab-pool-inductive-v1.smt2'
       - 'tests/formal/scoped-slab-pool-retirement-v2.mjs'
@@ -52,3 +53,10 @@ jobs:
           test "$(git hash-object tests/formal/scoped-slab-pool-retirement-v2.mjs)" = 5ce26ed4a33f4d770797e64ade897b8150268645
           node tests/formal/scoped-slab-pool-retirement-v2.mjs | tee /tmp/pool-retirement.json
           node -e 'const a=require("/tmp/pool-retirement.json");const assert=require("node:assert/strict");assert.deepEqual(a.baseline,{states:41,edges:1763,admitted:70,denied:1693});for(const k of ["stale","late-pin","duplicate-unpin","scrub-pinned","skip-scrub","early-release"])assert.ok(a.controls[k].bad)'
+      - name: Stress actual scoped pool subpage neighbors (HOST_ONLY)
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O2 -Isrc/main/cpp tests/scoped_actor_region_pool_neighbor_test.cpp -o /tmp/pool-neighbor
+          /tmp/pool-neighbor | grep -Fx 'PASS scoped pool neighbor lifecycle cases=100000'
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc/main/cpp tests/scoped_actor_region_pool_neighbor_test.cpp -o /tmp/pool-neighbor-san
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/pool-neighbor-san | grep -Fx 'PASS scoped pool neighbor lifecycle cases=100000'
