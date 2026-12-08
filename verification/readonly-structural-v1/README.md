@@ -9,3 +9,5 @@ Caller obligations: trustworthy field metadata and valid C++ array/string_view l
 Local GCC -Wall -Wextra -Werror -O2 and Clang ASan/UBSan each executed 5760 bounded comparisons and eight boundary/order checks; all five weakened reference predicates detected (14,7,7,7,3 divergences). Exact source blob IDs 0bc4f8050977d3b1f03f86710c2809cec048e949 and 13306ccafa217f986e3d0280f519c7ade7057359. No actual Atto guest execution.
 
 Live main differs substantially from the migrated PR-reported base. Preserve current callable selector, foreign ABI, specialization, isolate and actor restrictions. Do not activate legacy structural lowering without a semantic port and executed compiler proof.
+
+The independent lexical loan model enumerates 37449 histories of length 0–5 over two owners. It compares an incremental state machine to a pairwise ordering predicate and detects all four weakened models (2432,1150,1150,6348 divergences). Exact Git blob bcf8aad322f9c67e0faedc58417690fdd9b5b8bb. This abstracts one synchronous call and does not establish actual compiler loan enforcement, exceptional cleanup or nested-call refinement.
