@@ -25,6 +25,7 @@
 #include <charconv>
 #include <limits>
 #include <memory>
+#include <cstring>
 #include <optional>
 #include <functional>
 #include <cctype>
@@ -2707,11 +2708,48 @@ private:
         return static_cast<std::size_t>(n);
     }
 
+    InvertedScalarLiteral inverted_source_scalar(InvertedScalarKind expected) {
+        InvertedScalarLiteral value;
+        value.type = expected;
+        switch (expected) {
+            case InvertedScalarKind::I64: {
+                const auto signed_value = signed_integer_literal();
+                value.bits = static_cast<std::uint64_t>(signed_value);
+                return value;
+            }
+            case InvertedScalarKind::Bool:
+                if (accept("true")) value.bits = 1;
+                else if (accept("false")) value.bits = 0;
+                else fail("inverted bool payload requires true or false literal");
+                return value;
+            case InvertedScalarKind::F64: {
+                // The first source ABI uses an explicit raw-bits constructor.
+                // It preserves NaN payloads, signed zero, infinities and
+                // subnormals without locale-dependent decimal conversion.
+                require("f64_bits"); require("(");
+                if (token_.kind != Kind::Integer)
+                    fail("f64_bits requires one unsigned decimal u64 payload");
+                std::string digits(token_.text);
+                if (digits.empty() || digits.front() == '_' || digits.back() == '_' ||
+                        digits.find("__") != std::string::npos)
+                    fail("malformed f64_bits payload");
+                digits.erase(std::remove(digits.begin(), digits.end(), '_'), digits.end());
+                const auto parsed = std::from_chars(
+                    digits.data(), digits.data() + digits.size(), value.bits, 10);
+                if (parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size())
+                    fail("f64_bits payload exceeds unsigned 64-bit range");
+                advance();
+                require(")");
+                return value;
+            }
+            default:
+                fail("unsupported inverted scalar literal kind");
+        }
+    }
+
     InvertedSourceMain inverted_source_main(const InvertedStructDecl& decl) {
-        if (decl.fields.size() != 2 ||
-                decl.fields[0].type != InvertedScalarKind::I64 ||
-                decl.fields[1].type != InvertedScalarKind::I64)
-            fail("production inverted main requires precisely two i64 fields");
+        if (decl.fields.empty() || decl.fields.size() > 64)
+            fail("production inverted main requires 1..64 typed scalar fields");
         InvertedSourceMain result;
         result.schema_name = decl.name;
         require("fnc"); require("main"); require("("); require(")");
@@ -2750,15 +2788,34 @@ private:
             if (accept("push")) {
                 op.kind = InvertedSourceOperation::Kind::Push;
                 require("(");
-                op.values[0] = signed_integer_literal();
-                require(",");
-                op.values[1] = signed_integer_literal();
+                op.typed_values.reserve(decl.fields.size());
+                for (std::size_t field_index = 0; field_index < decl.fields.size(); ++field_index) {
+                    if (field_index) require(",");
+                    const auto literal = inverted_source_scalar(decl.fields[field_index].type);
+                    op.typed_values.push_back(literal);
+                    if (decl.fields.size() == 2 &&
+                            decl.fields[0].type == InvertedScalarKind::I64 &&
+                            decl.fields[1].type == InvertedScalarKind::I64) {
+                        std::memcpy(&op.values[field_index], &literal.bits, sizeof(literal.bits));
+                    }
+                }
                 require(")");
             } else if (accept("set")) {
                 op.kind = InvertedSourceOperation::Kind::WriteField;
                 require("("); op.index = inverted_source_index();
                 require(","); op.field = identifier(); require(",");
-                op.value = signed_integer_literal(); require(")");
+                const auto field = std::find_if(decl.fields.begin(), decl.fields.end(),
+                    [&](const InvertedStructField& candidate) {
+                        return candidate.name == op.field;
+                    });
+                if (field == decl.fields.end())
+                    fail("inverted set references unknown field");
+                op.typed_value = inverted_source_scalar(field->type);
+                if (field->type == InvertedScalarKind::I64) {
+                    std::memcpy(&op.value, &op.typed_value->bits,
+                                sizeof(op.typed_value->bits));
+                }
+                require(")");
             } else if (accept("erase_swap")) {
                 op.kind = InvertedSourceOperation::Kind::EraseSwap;
                 require("("); op.index = inverted_source_index(); require(")");
