@@ -394,6 +394,8 @@ struct FnCx<'a> {
     dead_division_arm: bool,
     /// Class-typed locals whose value has been moved out.
     moved: BTreeSet<u32>,
+    flat_fresh: BTreeSet<u32>,
+    flat_linear: bool,
     imports: &'a mut Vec<Import>,
     data: &'a mut Vec<u8>,
 }
@@ -907,7 +909,7 @@ fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
         let new_idx = take();
         // First donor slice: closed int/bool fields only. Both copy modes
         // have identical semantics here; no nested references or hooks.
-        let flat_copy_idx = (fields.iter().all(|f| matches!(f.ty, Type::Int | Type::Bool))
+        let flat_copy_idx = (c.ctor.is_none() && methods.is_empty() && fields.iter().all(|f| matches!(f.ty, Type::Int | Type::Bool))
             && !methods.iter().any(|m| matches!(m.name.as_str(), "copy" | "copy_deep")))
             .then(&mut take);
         let ctor_idx = c.ctor.as_ref().map(|_| take());
@@ -1581,6 +1583,8 @@ impl<'a> FnCx<'a> {
             return_divisor: None,
             dead_division_arm: false,
             moved: BTreeSet::new(),
+            flat_fresh: BTreeSet::new(),
+            flat_linear: true,
             imports,
             data,
         }
@@ -1746,6 +1750,12 @@ impl<'a> FnCx<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) -> R<TStmt> {
+        // Only straight-line lexical ownership is proved in this port.
+        if !matches!(s, Stmt::Bind { .. } | Stmt::Assign { .. } | Stmt::FieldAssign { .. }
+            | Stmt::Expr(_) | Stmt::Return(..) | Stmt::Block(_)) {
+            self.flat_linear = false;
+            self.flat_fresh.clear();
+        }
         Ok(match s {
             Stmt::Bind { kind, name, ty, init, pos } => {
                 let want = match ty {
@@ -1778,6 +1788,12 @@ impl<'a> FnCx<'a> {
                         "generator handles must be consumed by for-in until owned bindings support close"));
                 }
                 let slot = self.declare(name, v.ty, *kind == BindKind::Let, *pos)?;
+                if self.flat_linear && self.owner == Owner::TopLevel
+                    && matches!(v.ty, Type::Class(ci) if self.g.classes[ci as usize].flat_copy_idx.is_some())
+                    && (matches!(&init.kind, ExprKind::New(..)) || matches!(&init.kind,
+                        ExprKind::Call(op, _) if matches!(op.as_str(), "\0copy_shallow_scalar" | "\0copy_deep_scalar"))) {
+                    self.flat_fresh.insert(slot);
+                }
                 TStmt::Set(slot, v)
             }
             Stmt::Assign { name, value, pos } => {
@@ -1799,7 +1815,8 @@ impl<'a> FnCx<'a> {
                         format!("cannot assign {} to '{name}' of type {}", self.tn(v.ty), self.tn(ty)),
                     ));
                 }
-                // a reassigned object binding owns a value again
+                // Rebinding may recover ownership but not a fresh-copy witness.
+                self.flat_fresh.remove(&slot);
                 self.moved.remove(&slot);
                 TStmt::Set(slot, v)
             }
@@ -2436,6 +2453,33 @@ impl<'a> FnCx<'a> {
     }
 
     fn field_assign(&mut self, target: &Expr, field: &str, value: &Expr, pos: Pos) -> R<TStmt> {
+        if let ExprKind::Var(name) = &target.kind {
+            if self.owner == Owner::TopLevel && self.flat_linear {
+                let local = self.lookup(name).ok_or_else(|| Diagnostic::new(pos, "E_UNBOUND", "unknown copy root"))?;
+                let (slot, ty, mutable) = (local.slot, local.ty, local.mutable);
+                if let Type::Class(ci) = ty {
+                    if self.flat_fresh.contains(&slot) && !self.moved.contains(&slot) {
+                        if !mutable { return Err(Diagnostic::new(pos, "E_IMMUTABLE", "read-only copy root")); }
+                        let class = &self.g.classes[ci as usize];
+                        let f = class.fields.iter().find(|f| f.name == field)
+                            .ok_or_else(|| Diagnostic::new(pos, "E_UNBOUND", "unknown copy field"))?;
+                        if !f.public { return Err(Diagnostic::new(pos, "E_PRIVATE", "private copy field")); }
+                        if f.mode != FieldMode::Constructor { return Err(Diagnostic::new(pos, "E_IMMUTABLE", "fixed copy field")); }
+                        let (offset, fty) = (f.slot, f.ty);
+                        // No calls, transfers or effects during the authority-sensitive RHS.
+                        if !matches!(&value.kind, ExprKind::Int(_) | ExprKind::Bool(_)) {
+                            return Err(Diagnostic::new(pos, "E_OWNERSHIP", "flat copy write requires literal scalar RHS"));
+                        }
+                        let v = self.value(value)?;
+                        if v.ty != fty { return Err(type_err(value.pos, "copy field type mismatch")); }
+                        if !self.flat_linear || !self.flat_fresh.contains(&slot) || self.moved.contains(&slot) {
+                            return Err(Diagnostic::new(pos, "E_OWNERSHIP", "copy root lost authority during RHS"));
+                        }
+                        return Ok(TStmt::FieldSet { obj: TE { e: TExpr::Local(slot), ty }, offset, ty: fty, value: v });
+                    }
+                }
+            }
+        }
         if !matches!(target.kind, ExprKind::SelfRef) {
             return Err(Diagnostic::new(
                 pos,
@@ -2594,6 +2638,7 @@ impl<'a> FnCx<'a> {
                     format!("cannot move '{name}' inside a loop: it is declared outside the loop"),
                 ));
             }
+            self.flat_fresh.remove(&slot);
             self.moved.insert(slot);
         }
         Ok(v)
@@ -3554,9 +3599,9 @@ impl<'a> FnCx<'a> {
         let value = self.value(&args[0])?;
         if matches!(value.ty, Type::Int | Type::Bool) { return Ok(value); }
         if let Type::Class(ci) = value.ty {
-            if binding && self.owner == Owner::TopLevel
+            if binding && self.owner == Owner::TopLevel && self.flat_linear
                 && matches!(&args[0].kind, ExprKind::Var(_))
-                && matches!(&value.e, TExpr::Local(_)) {
+                && matches!(&value.e, TExpr::Local(slot) if self.flat_fresh.contains(slot) && !self.moved.contains(slot)) {
                 if let Some(idx) = self.g.classes[ci as usize].flat_copy_idx {
                     return Ok(TE { ty: value.ty, e: TExpr::Call(idx, vec![value]) });
                 }
