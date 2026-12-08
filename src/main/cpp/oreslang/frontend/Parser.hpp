@@ -703,13 +703,24 @@ struct InvertedStructDecl {
 // One strictly local and bounded source-to-MIR slice. These are parsed
 // production source operations, NOT LLVM IR or a compiler authorization;
 // an independent typed HIR/MIR verifier must admit the complete stream.
+// Exact typed scalar payload carried from production parsing into typed MIR.
+// F64 is represented by its IEEE-754 binary64 bit pattern; no host float
+// conversion is permitted in the frontend or in schema admission.
+struct InvertedScalarLiteral {
+    InvertedScalarKind type = InvertedScalarKind::I64;
+    std::uint64_t bits = 0;
+};
 struct InvertedSourceOperation {
     enum class Kind { Push, WriteField, EraseSwap, ReturnRead };
     Kind kind = Kind::Push;
     std::size_t index = 0;
     std::string field;
+    // Legacy two-i64 bridge fields retained until its guest emitter is retired.
     std::array<std::int64_t, 2> values{};
     std::int64_t value = 0;
+    // Authoritative typed representation for heterogeneous source operations.
+    std::vector<InvertedScalarLiteral> typed_values;
+    std::optional<InvertedScalarLiteral> typed_value;
 };
 struct InvertedSourceMain {
     std::string schema_name;

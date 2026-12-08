@@ -10948,8 +10948,7 @@ if(BUILD_TESTING)
         cxx_std_17)
     target_compile_options(oreslang-inverted-physical-production-ast-emitter PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
-
-
+endif()
 
 # Owned backing bytes and generation-bound leases for inverted physical layouts.
 # Native owner primitive only; generated LLVM pointer integration remains separate.

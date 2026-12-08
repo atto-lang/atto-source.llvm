@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <mutex>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -67,6 +68,8 @@ public:
           restart_ticks_(restart_budget_, 0) {}
 
     void reserve_child(const SupervisorFailureLane::ActorKey& child) {
+        std::lock_guard<std::mutex> lock(admission_mutex_);
+        if (shutdown_fenced_) throw std::logic_error("child reservation after shutdown fence");
         child_failures_.reserve(child);
     }
 
@@ -106,6 +109,20 @@ public:
     // concurrent producer sets it, stranding a pending CONTROL event.
     bool urgent() const {
         return child_failures_.pending_count() != 0;
+    }
+
+    // Nonparking fence: exclude active logical turns and concurrent reservations.
+    // Uncertain effects must be reconciled before committing shutdown.
+    bool try_fence_shutdown() {
+        if (lease_.test_and_set(std::memory_order_acquire)) return false;
+        struct Release {
+            std::atomic_flag& lease;
+            ~Release() { lease.clear(std::memory_order_release); }
+        } release{lease_};
+        std::unique_lock<std::mutex> admission(admission_mutex_, std::try_to_lock);
+        if (!admission.owns_lock() || effect_pending_) return false;
+        shutdown_fenced_ = true;
+        return true;
     }
 
     // Observers read only the atomic effect tag; receipt access is serialized.
@@ -236,7 +253,7 @@ public:
                         // Materialize the retained receipt before consuming
                         // restart budget or invoking the host.
                         begin_effect(*next, Effect::Restart);
-                        if (consume_restart_slot(restart_tick) &&
+                        if (!shutdown_fenced_ && consume_restart_slot(restart_tick) &&
                                 hooks.on_restart(next->notice())) {
                             settle_effect();
                         } else {
@@ -264,7 +281,7 @@ public:
             }
             return Admitted::Control;
         }
-        if (!ordinary_mail_ready) return Admitted::None;
+        if (!ordinary_mail_ready || shutdown_fenced_) return Admitted::None;
         hooks.on_user_turn();
         return Admitted::User;
     }
@@ -343,6 +360,9 @@ private:
     std::atomic<std::size_t> restart_count_{0};
     std::uint64_t last_restart_tick_ = 0;
     std::atomic<std::size_t> restarts_used_{0}; // one CONTROL writer; concurrent host observers
+    // Written under both locks; reservation and policy readers hold their respective lock.
+    bool shutdown_fenced_ = false;
+    std::mutex admission_mutex_;
     std::atomic_flag lease_ = ATOMIC_FLAG_INIT;
     // Supervisor logical-turn owned, not a guest ActorRef or public token.
     // Retained on uncertain STOP, restart or escalation for explicit recovery.
