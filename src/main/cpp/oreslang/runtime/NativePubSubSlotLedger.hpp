@@ -22,12 +22,13 @@ public:
     public:
         Receipt() = default;
     };
-    struct ByteChange { Receipt receipt; std::size_t expected; std::size_t replacement; };
+    struct ByteChange { Receipt receipt; std::size_t expected; std::size_t replacement; std::uint64_t version; };
     struct Usage { std::size_t slots; std::size_t bytes; };
     NativePubSubSlotLedger(std::size_t actor_limit, std::size_t slot_limit,
-            std::size_t byte_limit = std::numeric_limits<std::size_t>::max())
-        : actor_limit_(actor_limit), slot_limit_(slot_limit), byte_limit_(byte_limit), domain_(make_owner()) {
-        if (!actor_limit || !slot_limit || !byte_limit) throw std::invalid_argument("invalid resource limits");
+            std::size_t byte_limit = std::numeric_limits<std::size_t>::max(),
+            std::uint64_t revision_limit = std::numeric_limits<std::uint64_t>::max())
+        : actor_limit_(actor_limit), slot_limit_(slot_limit), byte_limit_(byte_limit), revision_limit_(revision_limit), domain_(make_owner()) {
+        if (!actor_limit || !slot_limit || !byte_limit || !revision_limit) throw std::invalid_argument("invalid resource limits");
     }
     Receipt reserve(const Owner& owner, std::uint64_t actor, std::uint64_t generation, std::size_t slots) {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -37,7 +38,7 @@ public:
         auto count = counts_.find(key);
         if (count != counts_.end() && count->second >= actor_limit_) throw std::logic_error("actor quota exceeded");
         if (next_ == std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("receipt exhausted");
-        auto inserted = entries_.emplace(next_, Entry{owner,key,slots,0});
+        auto inserted = entries_.emplace(next_, Entry{owner,key,slots,0,0});
         if (!inserted.second) throw std::logic_error("duplicate receipt identity");
         try {
             if (count == counts_.end()) count = counts_.emplace(key,0).first;
@@ -61,13 +62,18 @@ public:
             const auto& c=changes[i];
             if(c.receipt.domain_!=domain_ || (i && c.receipt.id_==changes[i-1].receipt.id_)) return false;
             auto e=entries_.find(c.receipt.id_);
-            if(e==entries_.end() || e->second.owner!=owner || e->second.bytes!=c.expected) return false;
+            if(e==entries_.end() || e->second.owner!=owner || e->second.bytes!=c.expected ||
+                    e->second.version!=c.version || e->second.version>=revision_limit_) return false;
             if(c.expected>bytes_-removed || c.replacement>byte_limit_-added) return false;
             removed+=c.expected;
             added+=c.replacement;
         }
         if(added>byte_limit_-(bytes_-removed)) return false;
-        for(std::size_t i=0;i<n;++i) entries_.find(changes[i].receipt.id_)->second.bytes=changes[i].replacement;
+        for(std::size_t i=0;i<n;++i) {
+            auto& entry=entries_.find(changes[i].receipt.id_)->second;
+            entry.bytes=changes[i].replacement;
+            ++entry.version;
+        }
         bytes_=bytes_-removed+added;
         return true;
     }
@@ -89,8 +95,9 @@ public:
     std::size_t used() const { return usage().slots; }
 private:
     using Key = std::pair<std::uint64_t,std::uint64_t>;
-    struct Entry { Owner owner; Key key; std::size_t slots,bytes; };
+    struct Entry { Owner owner; Key key; std::size_t slots,bytes; std::uint64_t version; };
     const std::size_t actor_limit_,slot_limit_,byte_limit_;
+    const std::uint64_t revision_limit_;
     const Owner domain_;
     mutable std::mutex mutex_;
     std::map<Key,std::size_t> counts_;
