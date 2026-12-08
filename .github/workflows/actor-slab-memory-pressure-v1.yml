@@ -7,6 +7,9 @@ on:
       - 'src/main/cpp/oreslang/runtime/ManagedRef.hpp'
       - 'tests/actor_slab_memory_pressure_v1_test.cpp'
       - 'formal/SlabMemoryPressureV1.smt2'
+      - 'formal/SlabPressureTransitionsV1.smt2'
+      - 'tests/slab-pressure-oracle-v1.mjs'
+      - 'tests/slab-pressure-oracle-v1.cpp'
       - '.github/workflows/actor-slab-memory-pressure-v1.yml'
 permissions:
   contents: read
@@ -44,3 +47,20 @@ jobs:
           cat "$RUNNER_TEMP/pressure.out"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff -u - "$RUNNER_TEMP/pressure.out"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+      - name: Exact cross-language scalar pressure transcript
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/slab-pressure-oracle-v1.mjs)" = 'f680e33239d8dea23f9bc4bb027ba25ba1330616'
+          test "$(git hash-object tests/slab-pressure-oracle-v1.cpp)" = 'b71c5a2c56c60c9aec620db618209500c97c13ef'
+          node tests/slab-pressure-oracle-v1.mjs > "$RUNNER_TEMP/js-pressure.out"
+          g++ -std=c++20 -Wall -Wextra -Werror -O2 -I src/main/cpp/oreslang/runtime tests/slab-pressure-oracle-v1.cpp -o "$RUNNER_TEMP/pressure-oracle"
+          "$RUNNER_TEMP/pressure-oracle" > "$RUNNER_TEMP/cpp-pressure.out"
+          diff -u "$RUNNER_TEMP/js-pressure.out" "$RUNNER_TEMP/cpp-pressure.out"
+          echo '8089340477656f0fbe11486308923be9dd12ae4e68c490098d4d685b4c4fe020  '"$RUNNER_TEMP/js-pressure.out" | sha256sum --check -
+      - name: Prove abstract allocation and release accounting
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/SlabPressureTransitionsV1.smt2)" = '3ed48d41b0eaddcc74e5441d4dc24594c77c7f53'
+          timeout 60s z3 -smt2 formal/SlabPressureTransitionsV1.smt2 > "$RUNNER_TEMP/transitions.out"
+          cat "$RUNNER_TEMP/transitions.out"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff -u - "$RUNNER_TEMP/transitions.out"
