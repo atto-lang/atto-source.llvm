@@ -58,8 +58,19 @@ enum {
     ORES_SCALAR_MAX_INSTRUCTIONS = 4096,
     ORES_SCALAR_MAX_FRAMES = 64,
     ORES_SCALAR_MAX_LOCAL_SLOTS = 4,
-    ORES_SCALAR_MAX_OPERAND_SLOTS = 16
+    ORES_SCALAR_MAX_OPERAND_SLOTS = 16,
+    ORES_SCALAR_DIRECT_SLOTS = 32,
+    ORES_SCALAR_FRAME_WORDS = 48,
+    ORES_SCALAR_ARENA_WORDS = 8192
 };
+
+/* Only the prefix belongs to compiler-emitted direct scalar places. The
+ * interpreter owns the rest of the arena; a checked slot request must never
+ * return a pointer into its PC, locals or operand storage. This is not a
+ * sandbox against hostile native pointer arithmetic. */
+static inline int ores_scalar_direct_slot_valid(uint64_t slot) {
+    return slot < ORES_SCALAR_DIRECT_SLOTS;
+}
 
 /* The caller is compiler-generated code inside an admitted physical native
  * source actor callback. The runtime stores real PC, function, parameter,

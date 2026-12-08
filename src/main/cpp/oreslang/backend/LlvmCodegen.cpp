@@ -1,6 +1,7 @@
 #include "oreslang/backend/LlvmCodegen.hpp"
 #include "oreslang/backend/NativeFlatClasses.hpp"
 #include "oreslang/backend/ActorScalarFrameLowering.hpp"
+#include "oreslang/runtime/SourceActorScalarVM.h"
 #include "oreslang/types/NativeSumTypes.hpp"
 #include "oreslang/frontend/CallableSelector.hpp"
 #include "oreslang/runtime/TargetAbi.hpp"
@@ -2848,8 +2849,8 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target,
         // Opaque heap ownership tokens remain separate compiler scratch.
         std::size_t next_frame_slot = 0;
         auto actor_scalar_place = [&](const std::string& name) -> llvm::Value* {
-            if (next_frame_slot >= 8192)
-                throw std::runtime_error("source actor scalar frame exceeds 64 KiB");
+            if (!ores_scalar_direct_slot_valid(next_frame_slot))
+                throw std::runtime_error("source actor direct scalar slots exceed reserved prefix");
             llvm::Value* address = builder.CreateCall(sourceFrameI64Slot,
                 {currentDomain, currentEpoch,
                  llvm::ConstantInt::get(i64, next_frame_slot++)},

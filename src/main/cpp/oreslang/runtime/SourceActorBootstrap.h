@@ -189,7 +189,8 @@ void oreslang_source_actor_send(void* actor, int64_t payload);
  * physical actor callback turn after validating the native actor heap owner.
  * A source-compiled synchronous on_message places its parameter, cached
  * fields and owned scalar locals into separate actor-incarnation-owned
- * 64-KiB native frame bytes. Index is an i64 slot (0..8191); this is not an
+ * 64-KiB native frame bytes. Direct access is restricted to slots 0..31;
+ * the interpreter owns the remaining storage. This is not an
  * arbitrary guest pointer API and MUST NOT be exposed by the parser/imports.
  * The slot pointer is valid only until the current actor callback returns;
  * no async/capture/return of the pointer is permitted. Native recursion or

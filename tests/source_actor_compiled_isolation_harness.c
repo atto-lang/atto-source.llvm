@@ -45,11 +45,17 @@ static void initialize(OresActorI64Heap* heap, uint64_t domain, uint64_t epoch) 
     int64_t* first = NULL;
     int64_t* last = NULL;
     check(oreslang_source_actor_frame_i64_slot_checked(domain, epoch, 0, &first));
-    check(oreslang_source_actor_frame_i64_slot_checked(domain, epoch, 8191, &last));
-    check((uintptr_t)last - (uintptr_t)first == 65528);
+    check(oreslang_source_actor_frame_i64_slot_checked(domain, epoch, 31, &last));
+    check((uintptr_t)last - (uintptr_t)first == 248);
     check(*first == 0 && *last == 0);
     int64_t* denied = first;
-    check(!oreslang_source_actor_frame_i64_slot_checked(domain, epoch, 8192, &denied));
+    for (uint64_t slot = 32; slot <= 8192; ++slot) {
+        denied = first;
+        check(!oreslang_source_actor_frame_i64_slot_checked(domain, epoch, slot, &denied));
+        check(denied == NULL);
+    }
+    denied = first;
+    check(!oreslang_source_actor_frame_i64_slot_checked(domain, epoch, UINT64_MAX, &denied));
     check(denied == NULL);
     atomic_store_explicit(&addresses[index], (uintptr_t)first, memory_order_release);
     atomic_store_explicit(&domains[index], domain, memory_order_release);

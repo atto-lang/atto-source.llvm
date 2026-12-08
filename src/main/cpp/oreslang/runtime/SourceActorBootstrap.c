@@ -17,9 +17,9 @@
 #define SOURCE_GROUP_MAILBOX 128u
 #define SOURCE_TRACE_EXECUTIONS 128u
 #define SOURCE_TRACE_CONTINUATIONS 128u
-#define SOURCE_ACTOR_FRAME_WORDS 8192u /* 64 KiB, actor-incarnation owned */
-#define SOURCE_SCALAR_FRAME_BASE 32u /* reserve M2 handler scalar slots */
-#define SOURCE_SCALAR_FRAME_WORDS 48u /* header + 4 typed locals + 16 operands */
+#define SOURCE_ACTOR_FRAME_WORDS ORES_SCALAR_ARENA_WORDS
+#define SOURCE_SCALAR_FRAME_BASE ORES_SCALAR_DIRECT_SLOTS
+#define SOURCE_SCALAR_FRAME_WORDS ORES_SCALAR_FRAME_WORDS
 #define SOURCE_SCALAR_FRAME_MAGIC UINT64_C(0x4154544f46524d33)
 #define SOURCE_SCALAR_TAG_I64 UINT64_C(1)
 #define SOURCE_SCALAR_TAG_BOOL UINT64_C(2)
@@ -199,7 +199,7 @@ int oreslang_source_actor_frame_i64_slot_checked(
     if (!actor || actor->magic != SOURCE_ACTOR_MAGIC
         || !actor->frame_words || !domain || !epoch
         || actor->frame_domain != domain || actor->frame_epoch != epoch
-        || index >= SOURCE_ACTOR_FRAME_WORDS
+        || !ores_scalar_direct_slot_valid(index)
         || atomic_load_explicit(&actor->frame_active, memory_order_acquire) != 1)
         return 0;
     if (actor->frame_slot_calls == UINT64_MAX)
