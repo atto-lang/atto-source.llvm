@@ -60,6 +60,7 @@ public:
         return Decision::ClaimsEligible;
     }
 };
+#ifndef ATTO_AUTH_CACHE_NO_MAIN
 int main() {
     unsigned checks=0;
     const auto require=[&](bool x){++checks;if(!x) std::abort();};
@@ -126,3 +127,4 @@ int main() {
     }
     std::cout<<"SPARSE_AUTH_NATIVE_HOST_PASS checks="<<checks<<'\n';
 }
+#endif
