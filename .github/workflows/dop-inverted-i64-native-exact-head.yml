@@ -26,7 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == workflow_dispatch ]]
-          test "$EXPECTED_REPO" = ores-truffle-oreslang/oreslang-source.llvm
+          test "$EXPECTED_REPO" = atto-lang/atto-source.llvm
           test "$SOURCE_REPO" = "$EXPECTED_REPO"
           echo DOP_LLVM_SOURCE_ORG_ONLY=true
       - name: Checkout immutable LLVM source HEAD
