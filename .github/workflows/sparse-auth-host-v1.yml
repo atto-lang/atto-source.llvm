@@ -2,6 +2,7 @@ name: Sparse auth invalidation native host reference
 on:
   pull_request:
     paths:
+      - 'contracts/v1/auth_u64_storage_v1.cpp'
       - 'contracts/v1/sparse_auth_host.cpp'
       - '.github/workflows/sparse-auth-host-v1.yml'
   push:
@@ -28,3 +29,10 @@ jobs:
           /tmp/auth-native
           clang++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -g contracts/v1/sparse_auth_host.cpp -o /tmp/auth-san
           /tmp/auth-san
+      - name: Execute canonical unsigned storage codec
+        run: |
+          set -euo pipefail
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O2 contracts/v1/auth_u64_storage_v1.cpp -o /tmp/auth-codec
+          /tmp/auth-codec
+          clang++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer contracts/v1/auth_u64_storage_v1.cpp -o /tmp/auth-codec-san
+          /tmp/auth-codec-san
