@@ -76,7 +76,9 @@ int main() {
             require(!second.unregister_owner(h), "foreign scope unregistered owner");
             require(second.active_lease_count() == 0, "foreign scope leaked a lease");
             bool registration_denied = false;
-            try { second.register_owner(target); }
+            auto fresh = std::make_shared<InvertedPhysicalOwnerV1>(
+                oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+            try { second.register_owner(fresh); }
             catch (const std::logic_error&) { registration_denied = true; }
             require(registration_denied, "foreign scope registered an owner");
             {
