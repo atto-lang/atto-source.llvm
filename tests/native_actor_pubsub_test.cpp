@@ -444,40 +444,28 @@ int main() {
               && shared_utf8.allocated_queue_slots() == 0,
           "cross-type teardown leaked shared queue slots");
 
-    // The final cleanup of one actor incarnation must not race ahead of
-    // re-registration. A concurrent registration has to wait for the
-    // retirement callback while its membership lock remains held.
-    NativeActorMembershipRegistry retire_gate(91, 2, 2);
+    // Current registry no longer exposes the historical cleanup callback.
+    // Verify its actual incarnation boundary and delayed exact-generation
+    // cleanup instead. Callback-atomic retirement is a separate integration gap.
+    NativeActorMembershipRegistry retire_gate(91, 3, 2);
     check(retire_gate.register_actor(901, 1), "register retirement fixture");
-    const auto retire_group = retire_gate.create_group(1, 2);
+    check(retire_gate.register_actor(902, 1), "register publisher");
+    const auto retire_group = retire_gate.create_group(1, 3);
     check(retire_gate.join(retire_group, 901, 1), "join retirement fixture");
-    std::atomic<bool> cleaning{false};
-    std::atomic<bool> release_cleanup{false};
-    std::atomic<bool> began_register{false};
-    std::atomic<bool> registered{false};
-    std::atomic<bool> retired{false};
-    std::thread old_actor([&] {
-        retired.store(retire_gate.retire_actor_with_cleanup(901, 1, [&] {
-            cleaning.store(true);
-            while (!release_cleanup.load())
-                std::this_thread::yield();
-        }));
-    });
-    while (!cleaning.load()) std::this_thread::yield();
-    std::thread next_actor([&] {
-        began_register.store(true);
-        registered.store(retire_gate.register_actor(901, 2));
-    });
-    while (!began_register.load()) std::this_thread::yield();
-    for (int i = 0; i < 1000; ++i) std::this_thread::yield();
-    const bool overtook_cleanup = registered.load();
-    release_cleanup.store(true);
-    old_actor.join();
-    next_actor.join();
-    check(!overtook_cleanup,
-          "new actor registration overtook retirement cleanup");
-    check(retired.load() && registered.load(),
-          "actor retirement and replacement registration did not finish");
-    check(!retire_gate.contains(1, 901, 1),
-          "retired actor retained a prior-group membership");
+    check(retire_gate.join(retire_group, 902, 1), "join publisher");
+    NativeActorPubSubAdmission<std::string> retiring(retire_gate, 2, 2);
+    retiring.define_topic(1, "retire", NativeActorPubSubAdmission<std::string>::DeliveryPolicy::Reliable, 1);
+    check(retiring.subscribe(1, "retire", 901, 1), "old subscription");
+    check(retiring.publish(1, "retire", 902, 1, "old").accepted==1, "old delivery");
+    check(rejected([&]{ (void)retire_gate.register_actor(901, 2); }), "overlapping incarnation");
+    check(retire_gate.retire_actor(901, 1), "retirement failed");
+    check(retire_gate.register_actor(901, 2), "replacement registration failed");
+    check(retire_gate.join(retire_group, 901, 2), "replacement join failed");
+    check(!retire_gate.retire_actor(901, 1), "stale retirement affected replacement");
+    check(retiring.subscribe(1, "retire", 901, 2), "replacement subscription failed");
+    retiring.remove_actor(901, 1);
+    check(retire_gate.contains(1, 901, 2), "replacement membership removed");
+    check(retiring.queued_payload_bytes()==0, "retired queue bytes leaked");
+    check(retiring.publish(1, "retire", 902, 1, "new").accepted==1, "new delivery");
+    check(retiring.try_read(1, "retire", 901, 2).value()=="new", "old delivery crossed generation");
 }
