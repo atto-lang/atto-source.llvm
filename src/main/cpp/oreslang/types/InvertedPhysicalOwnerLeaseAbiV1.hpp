@@ -51,6 +51,7 @@ private:
     };
     std::map<OwnerHandle, RegisteredOwner> owners_;
     // Trusted host scope only; not a guest-callable authorization interface.
+    inline static thread_local InvertedPhysicalOwnerRuntimeV1* current_runtime_{nullptr};
     inline static thread_local std::uint64_t current_domain_{0};
     inline static thread_local std::uint64_t current_scope_token_{0};
     inline static std::atomic<std::uint64_t> next_scope_token_{1};
@@ -66,7 +67,11 @@ private:
     enum class DomainState { Active, Retiring };
     struct DomainRecord { DomainState state{DomainState::Active}; std::size_t active_executions{0}; };
     std::map<std::uint64_t, DomainRecord> domains_;
+    bool scope_matches_runtime() const noexcept {
+        return current_runtime_ == nullptr || current_runtime_ == this;
+    }
     bool domain_active_locked() const {
+        if (!scope_matches_runtime()) return false;
         if (current_domain_ == 0) return true;
         const auto it = domains_.find(current_domain_);
         return it != domains_.end() && it->second.state == DomainState::Active;
@@ -91,6 +96,7 @@ public:
     class ExecutionScope final {
         InvertedPhysicalOwnerRuntimeV1& runtime_;
         const std::uint64_t domain_;
+        InvertedPhysicalOwnerRuntimeV1* const previous_runtime_;
         const std::uint64_t previous_;
         const std::uint64_t previous_scope_token_;
         const std::uint64_t scope_token_;
@@ -98,7 +104,7 @@ public:
         bool entered_{false};
     public:
         ExecutionScope(InvertedPhysicalOwnerRuntimeV1& runtime, std::uint64_t domain)
-            : runtime_(runtime), domain_(domain), previous_(current_domain_),
+            : runtime_(runtime), domain_(domain), previous_runtime_(current_runtime_), previous_(current_domain_),
               previous_scope_token_(current_scope_token_),
               scope_token_([] {
                   auto value = next_scope_token_.load(std::memory_order_relaxed);
@@ -119,12 +125,13 @@ public:
                 ++it->second.active_executions;
                 entered_ = true;
             }
+            current_runtime_ = &runtime_;
             current_domain_ = domain_;
             current_scope_token_ = scope_token_;
         }
         ~ExecutionScope() {
             if (execution_thread_ != std::this_thread::get_id() ||
-                current_scope_token_ != scope_token_) std::terminate();
+                current_runtime_ != &runtime_ || current_scope_token_ != scope_token_) std::terminate();
             {
                 std::lock_guard<std::mutex> lock(runtime_.mutex_);
                 // Every scope token, including the trusted domain-zero
@@ -137,6 +144,7 @@ public:
                         --it->second.active_executions;
                 }
             }
+            current_runtime_ = previous_runtime_;
             current_domain_ = previous_;
             current_scope_token_ = previous_scope_token_;
         }
@@ -210,7 +218,7 @@ public:
     // by each AccessLease keeps bytes alive until release; new acquisitions
     // fail because the owner handle is no longer present.
     bool unregister_owner(OwnerHandle handle) noexcept {
-        if (handle == 0) return false;
+        if (handle == 0 || !scope_matches_runtime()) return false;
         std::lock_guard<std::mutex> lock(mutex_);
         const auto found = owners_.find(handle);
         if (found == owners_.end() || found->second.domain != current_domain_) return false;
@@ -355,6 +363,7 @@ public:
 
     InvertedOwnerLeaseAbiStatusV1 release(LeaseToken token) noexcept {
         if (token == 0) return InvertedOwnerLeaseAbiStatusV1::InvalidArgument;
+        if (!scope_matches_runtime()) return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
         std::lock_guard<std::mutex> lock(mutex_);
         const auto found = leases_.find(token);
         if (found == leases_.end())
@@ -372,6 +381,7 @@ public:
         return leases_.size();
     }
     bool current_scope_has_no_leases() const noexcept {
+        if (!scope_matches_runtime()) return false;
         if (current_scope_token_ == 0) return true;
         std::lock_guard<std::mutex> lock(mutex_);
         return !has_scope_leases_locked(current_scope_token_);

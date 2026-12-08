@@ -57,6 +57,38 @@ int main() {
         require(host_runtime.unregister_owner(host_handle),
             "domain-zero host compatibility unregister failed");
     }
+    // Domain-zero scopes must not be usable in an unrelated runtime registry.
+    {
+        InvertedPhysicalOwnerRuntimeV1 first, second;
+        auto target = std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+        target->append_zeroed_row();
+        const auto h = second.register_owner(target);
+        const auto g = target->generation();
+        {
+            InvertedPhysicalOwnerRuntimeV1::ExecutionScope scope(first, 0);
+            std::uint64_t token = 99, w = 99, e = 99, actual = 99;
+            const void* cell = nullptr;
+            require(second.acquire(h, 0, "id", 0, g, &token, &cell,
+                nullptr, &w, &e, &actual) == Status::AccessDenied &&
+                token == 0 && cell == nullptr && w == 0 && e == 0 && actual == 0,
+                "foreign registry accepted a domain-zero scope");
+            require(!second.unregister_owner(h), "foreign scope unregistered owner");
+            require(second.active_lease_count() == 0, "foreign scope leaked a lease");
+            bool registration_denied = false;
+            try { second.register_owner(target); }
+            catch (const std::logic_error&) { registration_denied = true; }
+            require(registration_denied, "foreign scope registered an owner");
+            {
+                InvertedPhysicalOwnerRuntimeV1::ExecutionScope nested(second, 0);
+                require(second.acquire(h, 0, "id", 0, g, &token, &cell,
+                    nullptr, &w, &e, &actual) == Status::Ok, "nested registry acquire failed");
+                require(second.release(token) == Status::Ok, "nested registry release failed");
+            }
+            require(!second.unregister_owner(h), "nested registry scope was not restored");
+        }
+        require(second.unregister_owner(h), "unscoped trusted host cleanup failed");
+    }
     InvertedPhysicalOwnerRuntimeV1 runtime;
     auto owner = std::make_shared<InvertedPhysicalOwnerV1>(
         oreslang::dop::hir::Layout::from_decl(declaration()),
