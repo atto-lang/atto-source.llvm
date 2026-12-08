@@ -2,6 +2,7 @@
 
 #include "oreslang/runtime/NativeActorMembershipRegistry.hpp"
 #include "oreslang/runtime/NativePubSubRegistryBinding.hpp"
+#include "oreslang/runtime/NativePubSubSlotLedger.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -80,12 +81,9 @@ public:
             std::size_t max_subscriptions_per_actor,
             std::size_t max_total_bytes,
             std::size_t max_total_queue_slots)
-        : max_subscriptions_per_actor_(max_subscriptions_per_actor),
-          max_total_bytes_(max_total_bytes),
-          max_total_queue_slots_(max_total_queue_slots) {
-        if (max_subscriptions_per_actor_ == 0
-                || max_total_bytes_ == 0
-                || max_total_queue_slots_ == 0)
+        : slot_ledger_(max_subscriptions_per_actor, max_total_queue_slots),
+          max_total_bytes_(max_total_bytes) {
+        if (max_total_bytes_ == 0)
             throw std::invalid_argument("invalid native pub-sub shared limits");
     }
 
@@ -93,43 +91,17 @@ public:
         registry_binding_.bind(registry.registry_incarnation());
     }
 
-    void reserve_subscription(
-            std::uint64_t actor_id,
-            std::uint64_t generation,
-            std::size_t queue_slots) {
-        std::lock_guard<std::mutex> guard(mutex_);
-        if (queue_slots == 0
-                || allocated_queue_slots_ > max_total_queue_slots_
-                || queue_slots > max_total_queue_slots_ - allocated_queue_slots_)
-            throw std::logic_error(
-                "native pub-sub shared queue-slot budget exceeded");
+    using SlotOwner = detail::NativePubSubSlotLedger::Owner;
+    using SlotReceipt = detail::NativePubSubSlotLedger::Receipt;
 
-        const ActorKey actor{actor_id, generation};
-        auto it = subscriptions_.find(actor);
-        const std::size_t current =
-            it == subscriptions_.end() ? 0 : it->second;
-        if (current >= max_subscriptions_per_actor_)
-            throw std::logic_error(
-                "native pub-sub shared actor subscription quota exceeded");
-
-        if (it == subscriptions_.end())
-            it = subscriptions_.emplace(actor, 0).first;
-        ++it->second;
-        allocated_queue_slots_ += queue_slots;
+    SlotReceipt reserve_subscription(const SlotOwner& owner,
+            std::uint64_t actor_id, std::uint64_t generation, std::size_t slots) {
+        return slot_ledger_.reserve(owner, actor_id, generation, slots);
     }
 
-    void release_subscription(
-            std::uint64_t actor_id,
-            std::uint64_t generation,
-            std::size_t queue_slots) {
-        std::lock_guard<std::mutex> guard(mutex_);
-        const ActorKey actor{actor_id, generation};
-        auto it = subscriptions_.find(actor);
-        if (it == subscriptions_.end() || it->second == 0
-                || queue_slots > allocated_queue_slots_)
-            throw std::logic_error("native pub-sub shared ledger underflow");
-        if (--it->second == 0) subscriptions_.erase(it);
-        allocated_queue_slots_ -= queue_slots;
+    void release_subscription(const SlotOwner& owner, const SlotReceipt& receipt) {
+        if (!slot_ledger_.release(owner, receipt))
+            throw std::logic_error("invalid or settled native pub-sub slot receipt");
     }
 
     bool try_reserve_bytes(std::size_t bytes) {
@@ -165,21 +137,15 @@ public:
     }
 
     std::size_t allocated_queue_slots() const {
-        std::lock_guard<std::mutex> guard(mutex_);
-        return allocated_queue_slots_;
+        return slot_ledger_.used();
     }
 
 private:
-    using ActorKey = std::pair<std::uint64_t, std::uint64_t>;
-
     detail::NativePubSubRegistryBinding registry_binding_;
-    const std::size_t max_subscriptions_per_actor_;
+    detail::NativePubSubSlotLedger slot_ledger_;
     const std::size_t max_total_bytes_;
-    const std::size_t max_total_queue_slots_;
     mutable std::mutex mutex_;
-    std::map<ActorKey, std::size_t> subscriptions_;
     std::size_t queued_payload_bytes_ = 0;
-    std::size_t allocated_queue_slots_ = 0;
 };
 
 /**
@@ -253,8 +219,7 @@ public:
         for (const auto& topic : topics_) {
             for (const auto& subscriber : topic.second.subscribers) {
                 resources_->release_bytes(subscriber.second.payload_bytes);
-                resources_->release_subscription(subscriber.first.actor_id,
-                    subscriber.first.generation, subscriber.second.slots.size());
+                resources_->release_subscription(slot_owner_, subscriber.second.slot_receipt);
             }
         }
     }
@@ -306,8 +271,9 @@ public:
              * accounting. A failed allocation changes no quota state.
              */
             Queue queue(topic.capacity, *epoch);
-            resources_->reserve_subscription(
-                actor_id, generation, topic.capacity);
+            const auto receipt = resources_->reserve_subscription(
+                slot_owner_, actor_id, generation, topic.capacity);
+            queue.slot_receipt = receipt;
             try {
                 auto inserted =
                     topic.subscribers.emplace(actor, std::move(queue));
@@ -315,8 +281,7 @@ public:
                     throw std::logic_error(
                         "duplicate native pub-sub subscription");
             } catch (...) {
-                resources_->release_subscription(
-                    actor_id, generation, topic.capacity);
+                resources_->release_subscription(slot_owner_, receipt);
                 throw;
             }
             return true;
@@ -545,10 +510,7 @@ public:
             }
             for (const auto& subscriber : it->second.subscribers) {
                 resources_->release_bytes(subscriber.second.payload_bytes);
-                resources_->release_subscription(
-                    subscriber.first.actor_id,
-                    subscriber.first.generation,
-                    subscriber.second.slots.size());
+                resources_->release_subscription(slot_owner_, subscriber.second.slot_receipt);
             }
             it = topics_.erase(it);
             ++removed;
@@ -576,8 +538,7 @@ public:
                         std::optional<std::uint64_t>{it->first.incarnation}) {
                     for (const auto& sub : topic.subscribers) {
                         resources_->release_bytes(sub.second.payload_bytes);
-                        resources_->release_subscription(sub.first.actor_id,
-                            sub.first.generation, sub.second.slots.size());
+                        resources_->release_subscription(slot_owner_, sub.second.slot_receipt);
                     }
                     result.subscriptions += before;
                     it = topics_.erase(it);
@@ -692,6 +653,7 @@ private:
             --size;
         }
 
+        NativeActorPubSubResourceLedger::SlotReceipt slot_receipt;
         std::vector<Slot> slots;
         std::uint64_t membership_epoch;
         std::size_t head = 0;
@@ -801,8 +763,7 @@ private:
         auto subscriber = topic.subscribers.find(actor);
         if (subscriber == topic.subscribers.end()) return false;
         resources_->release_bytes(subscriber->second.payload_bytes);
-        resources_->release_subscription(
-            actor.actor_id, actor.generation, subscriber->second.slots.size());
+        resources_->release_subscription(slot_owner_, subscriber->second.slot_receipt);
         topic.subscribers.erase(subscriber);
         return true;
     }
@@ -819,10 +780,8 @@ private:
                 ++it;
                 continue;
             }
-            const ActorKey stale = it->first;
             resources_->release_bytes(it->second.payload_bytes);
-            resources_->release_subscription(
-                stale.actor_id, stale.generation, it->second.slots.size());
+            resources_->release_subscription(slot_owner_, it->second.slot_receipt);
             it = topic.subscribers.erase(it);
         }
     }
@@ -938,6 +897,7 @@ private:
     const std::size_t max_bytes_per_subscription_;
     const std::size_t max_queue_capacity_;
     std::shared_ptr<NativeActorPubSubResourceLedger> resources_;
+    const NativeActorPubSubResourceLedger::SlotOwner slot_owner_ = detail::NativePubSubSlotLedger::make_owner();
     mutable std::mutex mutex_;
     std::map<TopicKey, TopicRecord> topics_;
 };
