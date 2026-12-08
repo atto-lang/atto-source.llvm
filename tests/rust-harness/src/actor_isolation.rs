@@ -41,6 +41,67 @@ fn execute_bounded(command: &mut Command, prefix: &Path) -> Result<Output, Strin
     })
 }
 
+// Native stop receipts are evidence only after complete schema and accounting
+// validation. Do not accept substring matches or duplicate fields.
+fn stop_receipt(line: &str) -> Result<(u64, i64), String> {
+    let mut words = line.split_ascii_whitespace();
+    require(words.next() == Some("SOURCE_ACTOR_SPAWN_STOP_VERIFIED"),
+        "invalid stop receipt marker")?;
+    let mut fields = std::collections::BTreeMap::new();
+    for word in words {
+        let (key, value) = word.split_once('=').ok_or("invalid stop receipt field")?;
+        require(matches!(key, "constructor_on_worker" | "released" | "ready" |
+            "accepted" | "processed" | "abandoned" | "last") &&
+            fields.insert(key, value).is_none(), "unknown or duplicate stop field")?;
+    }
+    require(fields.len() == 7, "incomplete stop receipt")?;
+    let unsigned = |key: &str| -> Result<u64, String> {
+        let value = fields.get(key).ok_or("missing stop field")?;
+        let n = value.parse::<u64>().map_err(|_| "invalid stop counter")?;
+        require(n.to_string() == *value, "noncanonical stop counter")?;
+        Ok(n)
+    };
+    let raw = fields.get("last").ok_or("missing last result")?;
+    let last = raw.parse::<i64>().map_err(|_| "invalid last result")?;
+    require(last.to_string() == *raw, "noncanonical last result")?;
+    let accepted = unsigned("accepted")?;
+    let processed = unsigned("processed")?;
+    let abandoned = unsigned("abandoned")?;
+    require(unsigned("constructor_on_worker")? == 1 && unsigned("ready")? == 1 &&
+        unsigned("released")? == 1, "actor startup or release not verified")?;
+    require(processed.checked_add(abandoned) == Some(accepted) && abandoned == 0,
+        "invalid terminal message accounting")?;
+    Ok((processed, last))
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::stop_receipt;
+    const GOOD: &str = "SOURCE_ACTOR_SPAWN_STOP_VERIFIED constructor_on_worker=1 released=1 ready=1 accepted=2 processed=2 abandoned=0 last=9";
+
+    #[test]
+    fn admits_complete_canonical_receipt_only() {
+        assert_eq!(stop_receipt(GOOD).unwrap(), (2, 9));
+        assert_eq!(stop_receipt(&GOOD.replace("last=9", "last=-9")).unwrap(), (2, -9));
+        for (old, new) in [
+            ("ready=1", "ready=0"), ("released=1", "released=0"),
+            ("constructor_on_worker=1", "constructor_on_worker=0"),
+            ("accepted=2", "accepted=3"), ("processed=2", "processed=3"),
+            ("accepted=2", "accepted=02"), ("last=9", "last=+9"),
+            ("last=9", "last=-0"), ("abandoned=0", "abandoned=1"),
+            ("accepted=2", "accepted=18446744073709551616"),
+            ("last=9", "last=9223372036854775808"),
+            ("last=9", ""), ("last=9", "other=9"),
+            ("last=9", "last=9 last=9"),
+            ("released=1", "released=1 released=0"),
+        ] {
+            assert!(stop_receipt(&GOOD.replace(old, new)).is_err(), "{old} -> {new}");
+        }
+        assert!(stop_receipt(&GOOD.replace("accepted=2 processed=2 abandoned=0",
+            "accepted=0 processed=18446744073709551615 abandoned=1")).is_err());
+    }
+}
+
 pub fn run_cases(compiler: &Path, clang: &Path, root: &Path) -> Result<(), String> {
     let temp = TempDir::new("atto-actor-isolation-").map_err(|e| e.to_string())?;
     let fixture = root.join("tests/fixtures/atto-actor-scalar-nontail-overflow.atto");
@@ -146,14 +207,15 @@ pub fn run_cases(compiler: &Path, clang: &Path, root: &Path) -> Result<(), Strin
             .lines()
             .filter(|line| line.starts_with("SOURCE_ACTOR_SPAWN_STOP_VERIFIED "))
             .collect();
-        require(
-            stopped.len() == 3
-                && stopped.iter().all(|line| {
-                    let fields: Vec<_> = line.split_whitespace().collect();
-                    fields.contains(&"released=1") && fields.contains(&"abandoned=0")
-                }),
-            format!("{name}: missing physical actor stop receipts"),
-        )?;
+        require(stopped.len() == 3,
+            format!("{name}: missing physical actor stop receipts"))?;
+        let receipts = stopped.iter().map(|line| stop_receipt(line))
+            .collect::<Result<Vec<_>, _>>()?;
+        // The harness physically stops failed, replacement, then sibling.
+        // Fault result is not specified here; the two successful actors are.
+        require(receipts[0].0 == 1 && receipts[1] == (1, 11) &&
+            receipts[2] == (2, 9),
+            format!("{name}: unexpected terminal delivery receipts: {receipts:?}"))?;
         println!("PASS compiled actor isolation {name}: nonoverlapping native frame arenas, quota fault, sibling and replacement");
     }
     Ok(())
