@@ -1,0 +1,29 @@
+name: Hierarchical payload reference (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/hierarchical-payload-reference.c'
+      - '.github/workflows/hierarchical-payload-reference.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact source and run native reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 3; do
+            gcc -std=c11 -Wall -Wextra -Werror -O"$opt" -pthread verification/hierarchical-payload-reference.c -o /tmp/hier
+            /tmp/hier
+          done
+          clang -std=c11 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined verification/hierarchical-payload-reference.c -o /tmp/hier-san
+          ASAN_OPTIONS=detect_leaks=1 /tmp/hier-san
