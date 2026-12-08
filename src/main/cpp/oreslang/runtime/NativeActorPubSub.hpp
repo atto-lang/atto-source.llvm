@@ -1,6 +1,7 @@
 #pragma once
 
 #include "oreslang/runtime/NativeActorMembershipRegistry.hpp"
+#include "oreslang/runtime/NativePubSubRegistryBinding.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -88,6 +89,10 @@ public:
             throw std::invalid_argument("invalid native pub-sub shared limits");
     }
 
+    void bind_registry(const NativeActorMembershipRegistry& registry) {
+        registry_binding_.bind(registry.registry_incarnation());
+    }
+
     void reserve_subscription(
             std::uint64_t actor_id,
             std::uint64_t generation,
@@ -167,6 +172,7 @@ public:
 private:
     using ActorKey = std::pair<std::uint64_t, std::uint64_t>;
 
+    detail::NativePubSubRegistryBinding registry_binding_;
     const std::size_t max_subscriptions_per_actor_;
     const std::size_t max_total_bytes_;
     const std::size_t max_total_queue_slots_;
@@ -238,6 +244,7 @@ public:
                 || max_queue_capacity_ == 0
                 || max_total_queue_slots == 0)
             throw std::invalid_argument("invalid native pub-sub limits");
+        resources_->bind_registry(memberships_);
     }
 
     // Destruction requires external quiescence, like every owner lifetime.
