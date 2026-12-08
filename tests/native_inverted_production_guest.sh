@@ -71,6 +71,17 @@ audit_ir() {
         echo "FAIL: forged, mutated or contaminated inverted no-GC IR audit" >&2
         exit 1
     fi
+    # Return the exact SHA inspected by the auditor, not a later unrelated
+    # snapshot from after Clang or after native execution.
+    printf '%s\n' "$before"
+}
+
+require_digest() {
+    local file="${1:?checked file}" expected="${2:?expected sha}" label="${3:?label}"
+    if [[ "$(hash_file "$file")" != "$expected" ]]; then
+        echo "FAIL: $label changed after audited/compiled identity capture" >&2
+        exit 1
+    fi
 }
 # The real auditor must deny a tracing-GC symbol before any native guest
 # compilation; a stand-in that always prints SUCCESS cannot qualify parity.
@@ -116,7 +127,7 @@ PY
 for fixture in positive-column-get.atto positive-column-bounded.atto positive-production-erase-swap.atto positive-immutable-column-swap.atto; do
     case_fixture_sha="$(hash_file "$fixtures/$fixture")" || exit 1
     "$compiler" "$fixtures/$fixture" > "$tmp/guest.ll"
-    audit_ir "$tmp/guest.ll"
+    guest_ir_sha="$(audit_ir "$tmp/guest.ll")" || exit 1
     for required in '; typed MIR, experimental local i64 pair LLVM IR' \
         'load i1, ptr %alive' 'icmp ult i64' \
         'store volatile i1 false, ptr %alive' 'store volatile i64 0'; do
@@ -126,35 +137,56 @@ for fixture in positive-column-get.atto positive-column-bounded.atto positive-pr
         fi
     done
     for optimization in -O0 -O2; do
+        require_digest "$tmp/guest.ll" "$guest_ir_sha" "audited guest IR before clang"
         "$clang" "$optimization" -x ir "$tmp/guest.ll" -o "$tmp/guest"
+        require_digest "$tmp/guest.ll" "$guest_ir_sha" "audited guest IR after clang"
+        guest_binary_sha="$(hash_file "$tmp/guest")" || exit 1
         expect_native_exit_42 "$tmp/guest" "$fixture" "$optimization"
+        require_digest "$tmp/guest" "$guest_binary_sha" "executed guest image"
         if [[ "$(hash_file "$fixtures/$fixture")" != "$case_fixture_sha" ]]; then
             echo "FAIL: source fixture changed during native execution: $fixture" >&2
             exit 1
         fi
         printf 'DOP_NATIVE_CASE=%s OPT=%s SOURCE_SHA256=%s IR_SHA256=%s BINARY_SHA256=%s EXIT=42\n' \
             "$fixture" "$optimization" "$case_fixture_sha" \
-            "$(hash_file "$tmp/guest.ll")" "$(hash_file "$tmp/guest")"
+            "$guest_ir_sha" "$guest_binary_sha"
     done
 done
 
 # Canonical cross-backend candidate: explicit row reuse after swap-delete.
 # This validates dense-index behavior only, not stale generation-fenced handles.
 if [[ ! -f "$contracts/swap-reuse.atto" ||
+      ! -f "$contracts/column-write-42.atto" ||
+      ! -f "$contracts/immutable-write-rejected.atto" ||
       ! -f "$contracts/removed-index-trap.atto" ]]; then
     echo "FAIL: canonical DOP v1 fixture corpus absent" >&2
     exit 1
 fi
 swap_fixture_sha="$(hash_file "$contracts/swap-reuse.atto")" || exit 1
+write_fixture_sha="$(hash_file "$contracts/column-write-42.atto")" || exit 1
+immutable_fixture_sha="$(hash_file "$contracts/immutable-write-rejected.atto")" || exit 1
 trap_fixture_sha="$(hash_file "$contracts/removed-index-trap.atto")" || exit 1
-"$compiler" "$contracts/swap-reuse.atto" > "$tmp/reuse.ll"
-audit_ir "$tmp/reuse.ll"
-for optimization in -O0 -O2; do
-    "$clang" "$optimization" -x ir "$tmp/reuse.ll" -o "$tmp/reuse"
-    expect_native_exit_42 "$tmp/reuse" "swap-reuse.atto" "$optimization"
-    printf 'DOP_NATIVE_CASE=%s OPT=%s SOURCE_SHA256=%s IR_SHA256=%s BINARY_SHA256=%s EXIT=42\n' \
-        swap-reuse.atto "$optimization" "$swap_fixture_sha" \
-        "$(hash_file "$tmp/reuse.ll")" "$(hash_file "$tmp/reuse")"
+# The exact same column-write source blob is committed to the Java compiler
+# fixture corpus. This is a native guest test, not a Java backend pass.
+for canonical in swap-reuse.atto column-write-42.atto; do
+    canonical_sha="$(hash_file "$contracts/$canonical")" || exit 1
+    "$compiler" "$contracts/$canonical" > "$tmp/canonical.ll"
+    canonical_ir_sha="$(audit_ir "$tmp/canonical.ll")" || exit 1
+    for optimization in -O0 -O2; do
+        require_digest "$tmp/canonical.ll" "$canonical_ir_sha" "canonical IR before clang"
+        "$clang" "$optimization" -x ir "$tmp/canonical.ll" -o "$tmp/canonical"
+        require_digest "$tmp/canonical.ll" "$canonical_ir_sha" "canonical IR after clang"
+        canonical_binary_sha="$(hash_file "$tmp/canonical")" || exit 1
+        expect_native_exit_42 "$tmp/canonical" "$canonical" "$optimization"
+        require_digest "$tmp/canonical" "$canonical_binary_sha" "executed canonical guest"
+        if [[ "$(hash_file "$contracts/$canonical")" != "$canonical_sha" ]]; then
+            echo "FAIL: canonical source changed during native test" >&2
+            exit 1
+        fi
+        printf 'DOP_NATIVE_CASE=%s OPT=%s SOURCE_SHA256=%s IR_SHA256=%s BINARY_SHA256=%s EXIT=42\n' \
+            "$canonical" "$optimization" "$canonical_sha" \
+            "$canonical_ir_sha" "$canonical_binary_sha"
+    done
 done
 
 # A guest read past logical length is dynamically guarded, rather than
@@ -162,7 +194,7 @@ done
 for bounds_source in "$fixtures/negative-two-column-out-of-bounds.atto" \
                      "$contracts/removed-index-trap.atto"; do
 "$compiler" "$bounds_source" > "$tmp/bounds.ll"
-audit_ir "$tmp/bounds.ll"
+bounds_ir_sha="$(audit_ir "$tmp/bounds.ll")" || exit 1
 if ! grep -Fq 'call void @llvm.trap()' "$tmp/bounds.ll" ||
    ! grep -Fq 'icmp ult i64' "$tmp/bounds.ll"; then
     echo "FAIL: production bounds guest emitted no guarded trap" >&2
@@ -171,7 +203,10 @@ fi
 # Real signal evidence at both optimization levels; shell exit 132/133 can
 # be forged by a normal return. Python checks SIGILL/SIGTRAP termination.
 for optimization in -O0 -O2; do
+    require_digest "$tmp/bounds.ll" "$bounds_ir_sha" "audited bounds IR before clang"
     "$clang" "$optimization" -x ir "$tmp/bounds.ll" -o "$tmp/bounds"
+    require_digest "$tmp/bounds.ll" "$bounds_ir_sha" "audited bounds IR after clang"
+    bounds_binary_sha="$(hash_file "$tmp/bounds")" || exit 1
     python3 - "$tmp/bounds" <<'PY'
 import resource
 import signal
@@ -191,6 +226,9 @@ if result.returncode not in (-signal.SIGILL, -signal.SIGTRAP):
         f"FAIL: bounds guest expected a real SIGILL/SIGTRAP, got {result.returncode}"
     )
 PY
+    require_digest "$tmp/bounds" "$bounds_binary_sha" "executed bounds guest"
+    printf 'DOP_BOUNDS_CASE=%s OPT=%s IR_SHA256=%s BINARY_SHA256=%s SIGNAL=VERIFIED_SIGILL_OR_SIGTRAP\n' \
+        "${bounds_source##*/}" "$optimization" "$bounds_ir_sha" "$bounds_binary_sha"
 done
 done
 
@@ -256,6 +294,20 @@ for item in \
     fi
 done
 
+# Shared Java/LLVM negative: the declared immutable second column must
+# be rejected before the compiler emits a single byte of LLVM IR.
+if "$compiler" "$contracts/immutable-write-rejected.atto" \
+    > "$tmp/unsafe.ll" 2> "$tmp/error.txt"; then
+    echo 'FAIL: shared immutable-write guest was admitted' >&2
+    exit 1
+fi
+if [[ -s "$tmp/unsafe.ll" ]] ||
+   ! grep -Fq 'immutable inverted field' "$tmp/error.txt"; then
+    echo 'FAIL: canonical immutable-write rejection omitted expected diagnostic' >&2
+    cat "$tmp/error.txt" >&2
+    exit 1
+fi
+
 # Unsupported runtime/target/analysis options must fail closed before any
 # LLVM IR bytes escape. Do not grant Wasm, hard-RT or allocator claims.
 for option in --profile=native-hard-rt --target=wasm32 \
@@ -276,10 +328,12 @@ if [[ "$(hash_file "$compiler")" != "$compiler_sha" ||
       "$(hash_file "$clang_path")" != "$clang_sha" ||
       "$(hash_file "$auditor")" != "$auditor_sha" ||
       "$(hash_file "$contracts/swap-reuse.atto")" != "$swap_fixture_sha" ||
+      "$(hash_file "$contracts/column-write-42.atto")" != "$write_fixture_sha" ||
+      "$(hash_file "$contracts/immutable-write-rejected.atto")" != "$immutable_fixture_sha" ||
       "$(hash_file "$contracts/removed-index-trap.atto")" != "$trap_fixture_sha" ]]; then
     echo 'FAIL: inverted native toolchain or canonical fixture changed during gate' >&2
     exit 1
 fi
-printf 'DOP_SOURCE_COMPILER_SHA256=%s\nDOP_CLANG_SHA256=%s\nDOP_IR_AUDITOR_SHA256=%s\nDOP_SWAP_FIXTURE_SHA256=%s\nDOP_TRAP_FIXTURE_SHA256=%s\n' \
-    "$compiler_sha" "$clang_sha" "$auditor_sha" "$swap_fixture_sha" "$trap_fixture_sha"
-printf 'PASS: production .atto -> typed MIR -> no-GC-screened IR, 10 bounded native exit-42 (O0/O2), 4 bounds signals, 5 source rejects, 5 mode rejects, known-GC denied (linked/FFI audit still unproven)\n'
+printf 'DOP_SOURCE_COMPILER_SHA256=%s\nDOP_CLANG_SHA256=%s\nDOP_IR_AUDITOR_SHA256=%s\nDOP_SWAP_FIXTURE_SHA256=%s\nDOP_WRITE_FIXTURE_SHA256=%s\nDOP_IMMUTABLE_FIXTURE_SHA256=%s\nDOP_TRAP_FIXTURE_SHA256=%s\n' \
+    "$compiler_sha" "$clang_sha" "$auditor_sha" "$swap_fixture_sha" "$write_fixture_sha" "$immutable_fixture_sha" "$trap_fixture_sha"
+printf 'PASS: production .atto -> typed MIR -> no-GC-screened IR, 12 bounded native exit-42 (O0/O2), 4 bounds signals, 6 source rejects, 5 mode rejects, known-GC denied (linked/FFI audit still unproven)\n'
