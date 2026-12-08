@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'verification/hierarchical-payload-reference.c'
+      - 'verification/split-reservation.c'
       - '.github/workflows/hierarchical-payload-reference.yml'
 permissions:
   contents: read
@@ -27,3 +28,12 @@ jobs:
           done
           clang -std=c11 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined verification/hierarchical-payload-reference.c -o /tmp/hier-san
           ASAN_OPTIONS=detect_leaks=1 /tmp/hier-san
+      - name: Split reservation reference (HOST_ONLY)
+        run: |
+          set -euo pipefail
+          for opt in 0 3; do
+            gcc -std=c11 -Wall -Wextra -Werror -O"$opt" -pthread verification/split-reservation.c -o /tmp/split
+            /tmp/split
+          done
+          clang -std=c11 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined verification/split-reservation.c -o /tmp/split-san
+          ASAN_OPTIONS=detect_leaks=1 /tmp/split-san
