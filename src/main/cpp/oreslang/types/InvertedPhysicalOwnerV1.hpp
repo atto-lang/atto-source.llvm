@@ -17,17 +17,20 @@ class InvertedPhysicalOwnerV1 final {
   hir::LinearPlan admission; InvertedPhysicalLayoutPlanV1 physical; std::vector<std::byte> bytes;
   const std::uint64_t id; std::uint64_t generation{1}; std::size_t readers{0};
   bool writer{false},closed{false}; std::mutex mutex;
+  static std::size_t checked_extent(const InvertedPhysicalLayoutPlanV1& layout){
+   const auto extent=layout.physical_bytes();
+   if(!extent||extent>16u*1024u*1024u||extent>std::numeric_limits<std::size_t>::max())
+    throw std::invalid_argument("inverted owner exceeds ABI v1 allocation budget");
+   return static_cast<std::size_t>(extent);
+  }
   State(hir::Layout schema,std::size_t cap,physical_v1::LayoutKind kind,std::uint32_t lanes,
         std::vector<std::vector<std::uint32_t>> groups,std::uint64_t owner_id)
    :admission(schema,cap),physical(std::move(schema),kind,cap,lanes,std::move(groups)),
-    bytes(static_cast<std::size_t>(physical.physical_bytes())),id(owner_id) {
-   if(!physical.physical_bytes()||physical.physical_bytes()>16u*1024u*1024u)
-    throw std::invalid_argument("inverted owner exceeds ABI v1 allocation budget");
-  }
+    bytes(checked_extent(physical)),id(owner_id) {}
  };
- inline static std::atomic<std::uint64_t> next_id_{1}; std::shared_ptr<State> state_;
+ inline static std::atomic<std::uint64_t> next_id_{1}; const std::shared_ptr<State> state_;
  static std::uint64_t allocate_id(){auto id=next_id_.load(std::memory_order_relaxed);
-  for(;;){if(id==std::numeric_limits<std::uint64_t>::max())throw std::overflow_error("owner identity exhausted");
+  for(;;){if(!id||id==std::numeric_limits<std::uint64_t>::max())throw std::overflow_error("owner identity exhausted");
    if(next_id_.compare_exchange_weak(id,id+1,std::memory_order_relaxed))return id;}}
  static void ensure_open(const State&s){if(s.closed)throw std::logic_error("inverted owner is closed");}
 public:
@@ -60,7 +63,10 @@ public:
   std::size_t offset()const noexcept{return offset_;}std::size_t width()const noexcept{return width_;}
   InvertedOwnerAccessKindV1 kind()const noexcept{return kind_;}bool active()const noexcept{return active_;}
   void release()noexcept{if(!active_||!state_)return;auto s=std::move(state_);
-   {std::lock_guard<std::mutex>l(s->mutex);if(kind_==InvertedOwnerAccessKindV1::Write)s->writer=false;else if(s->readers)--s->readers;}
+   std::vector<std::byte> retired;
+   {std::lock_guard<std::mutex>l(s->mutex);if(kind_==InvertedOwnerAccessKindV1::Write)s->writer=false;else if(s->readers)--s->readers;
+    if(s->closed&&!s->writer&&!s->readers)retired.swap(s->bytes);}
+   // Dispose outside the owner mutex; no admitted lease can still use bytes.
    active_=false;id_=gen_=0;row_=col_=offset_=width_=0;}
  };
  InvertedPhysicalOwnerV1(hir::Layout schema,std::size_t cap,physical_v1::LayoutKind kind,std::uint32_t lanes=1,
@@ -75,7 +81,7 @@ public:
  std::size_t capacity()const{if(!state_)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);return state_->physical.rows();}
  std::size_t length()const{if(!state_)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);return state_->admission.length();}
  std::size_t byte_extent()const{if(!state_)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);return state_->bytes.size();}
- std::uint64_t owner_id()const noexcept{return state_?state_->id:0;}
+ std::uint64_t owner_id()const noexcept{std::lock_guard<std::mutex>l(state_->mutex);return state_->closed?0:state_->id;}
  std::uint64_t generation()const{if(!state_)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);return state_->generation;}
  std::size_t append_zeroed_row(){if(!state_)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);
   if(state_->writer||state_->readers)throw std::logic_error("leases block structural append");
@@ -95,6 +101,13 @@ public:
   if(cell.absolute_offset>state_->bytes.size()||width>state_->bytes.size()-cell.absolute_offset)throw std::out_of_range("cell escapes owner allocation");
   if(kind==InvertedOwnerAccessKindV1::Write)state_->writer=true;else ++state_->readers;
   return AccessLease(state_,row,col,static_cast<std::size_t>(cell.absolute_offset),width,kind);}
- void close()noexcept{if(!state_)return;{std::lock_guard<std::mutex>l(state_->mutex);state_->closed=true;}state_.reset();}
+ // Explicit close may race with admission/query/release while the Owner object
+ // itself remains alive. Destruction and same-lease concurrent use require
+ // external lifetime coordination. Raw cell pointers expire with their lease.
+ void close()noexcept{
+  std::vector<std::byte> retired;
+  {std::lock_guard<std::mutex>l(state_->mutex);state_->closed=true;
+   if(!state_->writer&&!state_->readers)retired.swap(state_->bytes);}
+ }
 };
 }
