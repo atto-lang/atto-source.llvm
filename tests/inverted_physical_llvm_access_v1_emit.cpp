@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <iostream>
+#include <utility>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -59,7 +60,7 @@ int main(int argc, char** argv) {
         auto permit = oreslang::dop::mir::InvertedPhysicalAccessPermitV1::issue(
             owner, field, row, oreslang::dop::mir::InvertedAccessKindV1::Write);
         std::cout << oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
-            plan, permit, bits);
+            plan, std::move(permit), bits);
         return std::cout.good() ? 0 : 74;
     } catch (const std::exception& e) {
         std::cerr << "INVERTED_LLVM_ACCESS_REJECTED: " << e.what() << "\n";
