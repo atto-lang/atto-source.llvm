@@ -99,5 +99,30 @@ int main() {
     Cache<1> exhausted(1,UINT64_MAX-1,{},true);
     require(exhausted.apply(1,UINT64_MAX,{Kind::User,7,2},true));
     require(exhausted.check(ids,two,true,false,cert(1,UINT64_MAX),10)==Decision::CheckAuthority);
+    // Match Rust/Cranelift/Java recovery vectors at unsigned boundaries.
+    for(unsigned mask=0;mask<16;++mask) {
+        std::array<Floor,4> fs{};
+        Tuple versions{};
+        for(unsigned i=0;i<4;++i) {
+            versions[i]=(mask&(1u<<i)) ? UINT64_MAX : (std::uint64_t{1}<<63);
+            fs[i]={static_cast<Kind>(i),7,versions[i]};
+        }
+        for(unsigned omitted=0;omitted<4;++omitted) {
+            Cache<4> t(1,0,fs,true);
+            require(!t.apply(1,2,{fs[omitted].kind,7,UINT64_MAX},true));
+            std::array<Floor,3> partial{};
+            unsigned j=0;
+            for(unsigned i=0;i<4;++i) if(i!=omitted) partial[j++]=fs[i];
+            require(!t.recover(2,0,partial,true,true,10));
+            auto rollback=fs;
+            --rollback[omitted].version;
+            require(!t.recover(2,0,rollback,true,true,10));
+            require(t.recover(2,0,fs,true,true,10));
+            auto stale=versions;
+            --stale[omitted];
+            require(t.check(ids,stale,true,false,cert(2,0),10)==Decision::CheckAuthority);
+            require(t.check(ids,versions,true,false,cert(2,0),10)==Decision::ClaimsEligible);
+        }
+    }
     std::cout<<"SPARSE_AUTH_NATIVE_HOST_PASS checks="<<checks<<'\n';
 }
