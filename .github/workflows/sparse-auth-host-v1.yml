@@ -4,6 +4,7 @@ on:
     paths:
       - 'contracts/v1/auth_u64_storage_v1.cpp'
       - 'contracts/v1/sparse_auth_host.cpp'
+      - 'contracts/v1/fresh_delivery_v1.cpp'
       - 'contracts/v1/fenced_outbox_recipient.cpp'
       - 'contracts/v1/authenticated_cache_v1.cpp'
       - '.github/workflows/sparse-auth-host-v1.yml'
@@ -52,3 +53,10 @@ jobs:
           /tmp/outbox-native
           clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -g contracts/v1/fenced_outbox_recipient.cpp -lsqlite3 -lcrypto -o /tmp/outbox-san
           /tmp/outbox-san
+      - name: Execute native freshness-sensitive delivery reference
+        run: |
+          set -euo pipefail
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O2 contracts/v1/fresh_delivery_v1.cpp -lcrypto -o /tmp/fresh-delivery
+          /tmp/fresh-delivery
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -g contracts/v1/fresh_delivery_v1.cpp -lcrypto -o /tmp/fresh-delivery-san
+          /tmp/fresh-delivery-san
