@@ -1,6 +1,6 @@
 // Emits one real LLVM load/store module from a typed physical layout receipt.
 // The workflow compiles and executes the emitted IR with Clang.
-#include "oreslang/types/InvertedPhysicalAccessPermitV1.hpp"
+#include "oreslang/types/InvertedPhysicalLlvmAccessV1.hpp"
 
 #include <cstdint>
 #include <limits>
@@ -8,10 +8,12 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <utility>
+#include <string_view>
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 5) throw std::invalid_argument("usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row> <logical-length>");
+        if (argc != 5 && argc != 6) throw std::invalid_argument("usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row> <logical-length> [f64-hex-bits]");
         oreslang::InvertedStructDecl decl;
         decl.name = "Particle";
         decl.fields = {
@@ -35,13 +37,19 @@ int main(int argc, char** argv) {
                 : std::vector<std::vector<std::uint32_t>>{};
         oreslang::dop::mir::InvertedPhysicalLayoutPlanV1 plan(
             schema, kind, 5, layout == "aosoa" ? 4u : 1u, groups);
-        std::uint32_t column;
         std::uint64_t bits;
         const std::string field = argv[2];
-        if (field == "id") { column = 0; bits = 42; }
-        else if (field == "enabled") { column = 1; bits = 1; }
-        else if (field == "weight") { column = 2; bits = 0x4045400000000000ULL; }
+        if (field == "id") { bits = 42; }
+        else if (field == "enabled") { bits = 1; }
+        else if (field == "weight") { bits = 0x4045400000000000ULL; }
         else throw std::invalid_argument("unknown field");
+        if (argc == 6) {
+            const std::string_view raw(argv[5]);
+            if (field != "weight" || raw.size() != 16 ||
+                raw.find_first_not_of("0123456789abcdefABCDEF") != std::string_view::npos)
+                throw std::invalid_argument("expected exactly 16 hexadecimal f64 bits");
+            bits = std::stoull(std::string(raw), nullptr, 16);
+        }
         if (argv[3][0] == '-')
             throw std::invalid_argument("row must be an unsigned decimal integer");
         std::size_t consumed = 0;
@@ -58,8 +66,23 @@ int main(int argc, char** argv) {
         for (std::size_t index = 0; index < logical_length; ++index) owner.push(3);
         auto permit = oreslang::dop::mir::InvertedPhysicalAccessPermitV1::issue(
             owner, field, row, oreslang::dop::mir::InvertedAccessKindV1::Write);
-        std::cout << oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
-            plan, permit, bits);
+        // Exact schema includes the export bit, even for equal nominal names.
+        auto different_export = decl;
+        different_export.exported = !decl.exported;
+        const auto other_schema = oreslang::dop::hir::Layout::from_decl(different_export);
+        const oreslang::dop::mir::InvertedPhysicalLayoutPlanV1 other_plan(
+            other_schema, kind, 5, layout == "aosoa" ? 4u : 1u, groups);
+        if (permit.valid_for(other_plan))
+            throw std::logic_error("access permit admitted mismatched export bit");
+        const auto ir = oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
+            plan, std::move(permit), bits);
+        bool replay_denied = false;
+        try {
+            (void)oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
+                plan, std::move(permit), bits);
+        } catch (const std::logic_error&) { replay_denied = true; }
+        if (!replay_denied) throw std::logic_error("access permit replay admitted");
+        std::cout << ir;
         return std::cout.good() ? 0 : 74;
     } catch (const std::exception& e) {
         std::cerr << "INVERTED_LLVM_ACCESS_REJECTED: " << e.what() << "\n";
