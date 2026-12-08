@@ -1,0 +1,52 @@
+; Mathematical integer model for guarded signed-i64 sampling.
+; p abstracts q*d, with Euclidean reconstruction k=p+r, 0<=r<d.
+; The quotient-product nonnegativity premise follows from k>=0,d>0.
+(set-logic QF_LIA)
+(declare-const k Int)
+(declare-const d Int)
+(declare-const p Int)
+(declare-const r Int)
+(define-fun admitted () Bool (and (<= 0 k) (<= k 9223372036854775807) (<= 1 d) (<= d 65536)))
+(define-fun reconstruction () Bool (and (<= 0 p) (<= 0 r) (< r d) (= k (+ p r))))
+; No zero divisor / signed overflow special divisor is admitted.
+(push)
+(assert admitted)
+(assert (or (= d 0) (= d (- 1))))
+(check-sat)
+(pop)
+; Product in signed-i64 range.
+(push)
+(assert admitted)
+(assert reconstruction)
+(assert (or (< p 0) (> p 9223372036854775807)))
+(check-sat)
+(pop)
+; Divisibility equality iff remainder zero.
+(push)
+(assert admitted)
+(assert reconstruction)
+(assert (xor (= p k) (= r 0)))
+(check-sat)
+(pop)
+; Remainder lies within signed-i64 range.
+(push)
+(assert admitted)
+(assert reconstruction)
+(assert (or (< r 0) (> r 65535)))
+(check-sat)
+(pop)
+; Mutation: inverted remainder predicate must have a counterexample.
+(push)
+(assert admitted)
+(assert reconstruction)
+(assert (xor (= p k) (not (= r 0))))
+(check-sat)
+(pop)
+; Mutation: remove positive divisor guard, zero is reachable.
+(push)
+(assert (<= 0 k))
+(assert (<= k 9223372036854775807))
+(assert (<= d 65536))
+(assert (= d 0))
+(check-sat)
+(pop)

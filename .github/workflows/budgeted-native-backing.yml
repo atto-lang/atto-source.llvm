@@ -1,0 +1,35 @@
+name: Native requested-byte backing ledger
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/BudgetedBacking.hpp','verification/budgeted_backing.cpp','src/main/cpp/oreslang/runtime/PhysicalReservationLedgerV1.hpp','.github/workflows/budgeted-native-backing.yml']
+  push:
+    branches: ['feat/budgeted-native-backing-adapter-20261203']
+permissions:
+  contents: read
+jobs:
+  backing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact production ledger and backing candidate
+        env:
+          CXX: ${{ matrix.compiler }}
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object src/main/cpp/oreslang/runtime/BudgetedBacking.hpp verification/budgeted_backing.cpp src/main/cpp/oreslang/runtime/PhysicalReservationLedgerV1.hpp
+          "$CXX" -std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread -Isrc/main/cpp/oreslang/runtime verification/budgeted_backing.cpp -o "$RUNNER_TEMP/backing"
+          "$RUNNER_TEMP/backing" | tee "$RUNNER_TEMP/actual"
+          grep -Fx 'BACKING_LEDGER_PASS cases=35937 injected=11440 budget_denials=24497 contention=256 alloc_calls=57729 frees=46289' "$RUNNER_TEMP/actual"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

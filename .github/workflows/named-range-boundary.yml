@@ -1,0 +1,34 @@
+name: Named range signed i64 boundary reference
+on:
+  pull_request:
+    paths:
+      - 'formal/NamedRangeBoundary.smt2'
+      - '.github/workflows/named-range-boundary.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact reference and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/NamedRangeBoundary.smt2)" = 95726a61bb18c11d8382a25e1766440bf8c570a7
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          actual="$(timeout 60s z3 formal/NamedRangeBoundary.smt2 | paste -sd ' ' -)"
+          printf '%s\n' "$actual"
+          test "$actual" = 'unsat unsat unsat unsat unsat unsat sat sat sat sat'
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

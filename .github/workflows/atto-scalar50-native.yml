@@ -17,6 +17,8 @@ on:
       - '.github/workflows/atto-core-alloc-collections-candidate.yml'
       - scripts/compare-atto-js-llvm-receipts.mjs
       - tests/atto_js_llvm_receipt_comparison.test.mjs
+      - src/main/cpp/oreslang/backend/IndexVerifiedLlvmCfgV1.hpp
+      - tests/index-checked-branch-cfg.mjs
   workflow_dispatch:
 permissions:
   contents: read
@@ -59,6 +61,8 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
             -DATTO_EXPECTED_SOURCE_SHA="$EXPECTED_SOURCE_SHA"
           cmake --build build --target oreslang-llvmc --parallel 2
+      - name: Verify checked branch SSA and execute LLVM guests at O0 and O2
+        run: ctest --test-dir build --output-on-failure --no-tests=error -V -R '^native_index_checked_branch_cfg$'
       - name: Compile staged core, alloc and collections source modules
         shell: bash
         run: |
