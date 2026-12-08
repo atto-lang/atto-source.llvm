@@ -2955,7 +2955,8 @@ private:
                         if (!then_form) require("{");
                         conditional.else_statements = branch_arm(false, then_form);
                         if (!then_form) require("}");
-                    } else if (!then_form) require("else");
+                    }
+                    // An omitted else is an empty false arm, as for nested conditionals.
                     require("fi");
                     value.statements.push_back(std::move(conditional));
                 }
