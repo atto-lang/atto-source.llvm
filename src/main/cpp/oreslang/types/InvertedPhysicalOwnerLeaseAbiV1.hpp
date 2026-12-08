@@ -18,6 +18,7 @@
 #include <string_view>
 #include <utility>
 #include <thread>
+#include <vector>
 
 namespace oreslang::dop::mir {
 
@@ -31,6 +32,22 @@ enum class InvertedOwnerLeaseAbiStatusV1 : std::int32_t {
     Exhausted = 6,
     InternalError = 7
 };
+
+namespace owner_lease_detail {
+// Only unique, nonzero, non-wrapping IDs are issued. Exhaustion is terminal.
+// Relaxed CAS suffices for uniqueness; registry mutexes publish lease records.
+inline bool issue_identity(std::atomic<std::uint64_t>& counter, std::uint64_t& out) noexcept {
+    out = 0;
+    auto value = counter.load(std::memory_order_relaxed);
+    for (;;) {
+        if (value == 0 || value == std::numeric_limits<std::uint64_t>::max()) return false;
+        if (counter.compare_exchange_weak(value, value + 1, std::memory_order_relaxed)) {
+            out = value;
+            return true;
+        }
+    }
+}
+} // namespace owner_lease_detail
 
 // Synchronous host ABI only: release is restricted to the acquiring thread.
 // Thread identity is not actor identity; suspension/migration is not supported.
@@ -109,13 +126,10 @@ public:
             : runtime_(runtime), domain_(domain), previous_runtime_(current_runtime_), previous_(current_domain_),
               previous_scope_token_(current_scope_token_),
               scope_token_([] {
-                  auto value = next_scope_token_.load(std::memory_order_relaxed);
-                  for (;;) {
-                      if (value == std::numeric_limits<std::uint64_t>::max())
-                          throw std::overflow_error("execution scope token exhausted");
-                      if (next_scope_token_.compare_exchange_weak(value, value + 1,
-                              std::memory_order_relaxed)) return value;
-                  }
+                  std::uint64_t value = 0;
+                  if (!owner_lease_detail::issue_identity(next_scope_token_, value))
+                      throw std::overflow_error("execution scope token exhausted");
+                  return value;
               }()), execution_thread_(std::this_thread::get_id()) {
             if (domain_ != 0) {
                 std::lock_guard<std::mutex> lock(runtime_.mutex_);
@@ -159,13 +173,10 @@ public:
     // compatibility; exhaustion is permanent rather than wrapping.
     static std::uint64_t allocate_execution_domain() {
         static std::atomic<std::uint64_t> next{1};
-        auto candidate = next.load(std::memory_order_relaxed);
-        for (;;) {
-            if (candidate == std::numeric_limits<std::uint64_t>::max())
-                throw std::overflow_error("execution domain identity exhausted");
-            if (next.compare_exchange_weak(candidate, candidate + 1,
-                    std::memory_order_relaxed)) return candidate;
-        }
+        std::uint64_t candidate = 0;
+        if (!owner_lease_detail::issue_identity(next, candidate))
+            throw std::overflow_error("execution domain identity exhausted");
+        return candidate;
     }
     // Trusted scheduler only. Registry-local lifecycle; identities are never recycled.
     std::uint64_t activate_new_domain() {
@@ -187,11 +198,32 @@ public:
         if (it == domains_.end() || it->second.state != DomainState::Retiring) return false;
         if (it->second.active_executions != 0) return false;
         for (const auto& entry : leases_) if (entry.second.domain == id) return false;
+        // Lock every owner in ascending globally unique handle order before
+        // checking quiescence. A direct host lease cannot slip between the
+        // preflight and close; a denied retirement leaves ALL owners unchanged.
+        std::vector<std::unique_lock<std::mutex>> owner_locks;
+        try {
+            for (const auto& entry : owners_) {
+                if (entry.second.domain == id)
+                    owner_locks.emplace_back(entry.second.owner->state_->mutex);
+            }
+        } catch (...) {
+            return false; // allocation/lock failure precedes any mutation
+        }
+        for (const auto& entry : owners_) {
+            if (entry.second.domain != id) continue;
+            const auto& state = *entry.second.owner->state_;
+            if (state.readers != 0 || state.writer) return false;
+        }
+        for (const auto& entry : owners_) {
+            if (entry.second.domain == id) entry.second.owner->state_->closed = true;
+        }
+        // Release owner locks before destroying any last owner shared_ptr:
+        // its destructor also takes the owner mutex. Closed is terminal.
+        owner_locks.clear();
         for (auto owner = owners_.begin(); owner != owners_.end();) {
-            if (owner->second.domain == id) {
-                if (!owner->second.owner->close_if_quiescent()) return false;
-                owner = owners_.erase(owner);
-            } else ++owner;
+            if (owner->second.domain == id) owner = owners_.erase(owner);
+            else ++owner;
         }
         domains_.erase(it); // absent identities cannot be activated again
         return true;
@@ -385,13 +417,9 @@ public:
             if (mode == 0) read_cell = lease.read_cell();
             else write_cell = lease.write_cell();
 
-            auto token = next_lease_.load(std::memory_order_relaxed);
-            for (;;) {
-                if (token == 0 || token == std::numeric_limits<LeaseToken>::max())
-                    return InvertedOwnerLeaseAbiStatusV1::Exhausted;
-                if (next_lease_.compare_exchange_weak(token, token + 1,
-                        std::memory_order_relaxed)) break;
-            }
+            LeaseToken token = 0;
+            if (!owner_lease_detail::issue_identity(next_lease_, token))
+                return InvertedOwnerLeaseAbiStatusV1::Exhausted;
             const auto inserted = leases_.emplace(token, ActiveLease{std::move(lease), std::this_thread::get_id(), current_domain_, current_scope_token_, owner_handle}).second;
             if (!inserted) return InvertedOwnerLeaseAbiStatusV1::InternalError;
 

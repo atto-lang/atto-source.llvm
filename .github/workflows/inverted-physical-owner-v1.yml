@@ -203,7 +203,6 @@ jobs:
           bash scripts/check_owner_lease_smt_v1.sh "$(command -v z3)"
 
 
-
   owner-lease-smt-proofs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

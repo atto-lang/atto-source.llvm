@@ -1,6 +1,7 @@
 #include "oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp"
 
 #include <atomic>
+#include <array>
 #include <thread>
 #include <cstdint>
 #include <cstring>
@@ -8,6 +9,9 @@
 #include <optional>
 #include <stdexcept>
 #include <vector>
+#include <set>
+#include <limits>
+#include <type_traits>
 
 namespace {
 using oreslang::dop::mir::InvertedPhysicalOwnerV1;
@@ -33,6 +37,105 @@ oreslang::InvertedStructDecl declaration() {
 
 int main() {
     using Status = InvertedOwnerLeaseAbiStatusV1;
+    using Scope = InvertedPhysicalOwnerRuntimeV1::ExecutionScope;
+    static_assert(!std::is_copy_constructible_v<Scope> && !std::is_move_constructible_v<Scope>);
+    static_assert(!std::is_copy_assignable_v<Scope> && !std::is_move_assignable_v<Scope>);
+    // Exercise the real shared issuer with an isolated counter, not global state.
+    {
+        constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+        std::atomic<std::uint64_t> counter{max-64};
+        std::array<std::vector<std::uint64_t>,8> ids;
+        std::array<unsigned,8> denials{};
+        std::array<std::thread,8> workers;
+        for (std::size_t i=0;i<workers.size();++i) {
+            workers[i]=std::thread([&,i]{
+                for (unsigned j=0;j<16;++j) {
+                    std::uint64_t out=99;
+                    if (oreslang::dop::mir::owner_lease_detail::issue_identity(counter,out))
+                        ids[i].push_back(out);
+                    else { require(out==0,"denied issuer exposed identity"); ++denials[i]; }
+                }
+            });
+        }
+        for (auto& t:workers) t.join();
+        std::set<std::uint64_t> unique;
+        unsigned count=0, denied=0;
+        for (std::size_t i=0;i<ids.size();++i) {
+            denied+=denials[i];
+            for (auto v:ids[i]) { require(v>=max-64 && v<max,"identity escaped range"); unique.insert(v); ++count; }
+        }
+        require(count==64 && unique.size()==64 && denied==64 && counter.load()==max,
+                "concurrent issuer exhaustion mismatch");
+        for (unsigned i=0;i<16;++i) {
+            std::uint64_t out=99;
+            require(!oreslang::dop::mir::owner_lease_detail::issue_identity(counter,out) && out==0,
+                    "terminal exhaustion was not preserved");
+        }
+    }
+    // A denied retirement must not partially close an earlier owner.
+    {
+        InvertedPhysicalOwnerRuntimeV1 r;
+        const auto d=r.activate_new_domain();
+        auto first=std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()),1,LayoutKind::aos);
+        auto second=std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()),1,LayoutKind::aos);
+        first->append_zeroed_row(); second->append_zeroed_row();
+        std::optional<InvertedPhysicalOwnerV1::AccessLease> pin;
+        {
+            Scope s(r,d);
+            r.register_owner(first); r.register_owner(second);
+            pin.emplace(second->issue(0,"id",oreslang::dop::mir::InvertedOwnerAccessKindV1::Read));
+            require(r.begin_domain_retirement(d),"begin multi-owner retirement failed");
+        }
+        require(!r.finish_domain_retirement(d),"pinned later owner failed to block retirement");
+        require(first->length()==1 && second->length()==1,"denial partially closed owners");
+        auto other=first->issue(0,"id",oreslang::dop::mir::InvertedOwnerAccessKindV1::Read);
+        other.release(); pin.reset();
+        require(r.finish_domain_retirement(d),"quiescent multi-owner retirement failed");
+        for (const auto& p:{first,second}) {
+            bool denied=false;
+            try { (void)p->length(); } catch(const std::logic_error&) { denied=true; }
+            require(denied,"retirement failed to close all owners");
+        }
+    }
+    // Stale releases cannot consume fresh or unrelated live reader records.
+    {
+        InvertedPhysicalOwnerRuntimeV1 r;
+        auto p=std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()),1,LayoutKind::aos);
+        p->append_zeroed_row();
+        const auto h=r.register_owner(p), generation=p->generation();
+        std::vector<std::uint64_t> retired;
+        {
+            Scope s(r,0);
+            for(unsigned i=0;i<64;++i) {
+                std::uint64_t a=0,b=0,c=0,w=0,e=0,g=0;
+                const void *pa=nullptr,*pb=nullptr,*pc=nullptr;
+                require(r.acquire(h,0,"id",0,generation,&a,&pa,nullptr,&w,&e,&g)==Status::Ok,"old read acquire");
+                require(r.acquire(h,0,"enabled",0,generation,&b,&pb,nullptr,&w,&e,&g)==Status::Ok,"unrelated read acquire");
+                require(r.release(a)==Status::Ok,"old release");
+                retired.push_back(a);
+                require(r.acquire(h,0,"id",0,generation,&c,&pc,nullptr,&w,&e,&g)==Status::Ok,"fresh read acquire");
+                for(auto old:retired) {
+                    require(old!=c && old!=b && r.release(old)==Status::UnknownLease,"stale release accepted");
+                    require(r.active_lease_count()==2,"stale release changed registry");
+                    std::uint64_t denied=99; void* write=nullptr;
+                    require(r.acquire(h,0,"id",1,generation,&denied,nullptr,&write,&w,&e,&g)==Status::AccessDenied
+                            && denied==0 && write==nullptr,"stale release removed reader exclusion");
+                }
+                require(r.release(c)==Status::Ok && r.release(b)==Status::Ok,"live readers not releasable");
+            }
+        }
+        {
+            Scope later(r,0);
+            std::uint64_t fresh=0,w=0,e=0,g=0; const void* cell=nullptr;
+            require(r.acquire(h,0,"id",0,generation,&fresh,&cell,nullptr,&w,&e,&g)==Status::Ok,"later read");
+            for(auto old:retired) require(r.release(old)==Status::UnknownLease && r.active_lease_count()==1,
+                "later stale release modified live registry");
+            require(r.release(fresh)==Status::Ok && r.unregister_owner(h),"later cleanup failed");
+        }
+    }
     // Domain-zero is a trusted-host compatibility scope, not an exemption
     // from scope-bound lease cleanup.
     {

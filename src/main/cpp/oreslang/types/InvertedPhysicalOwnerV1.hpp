@@ -15,6 +15,7 @@
 namespace oreslang::dop::mir {
 enum class InvertedOwnerAccessKindV1 { Read, Write };
 class InvertedPhysicalOwnerV1 final {
+ friend class InvertedPhysicalOwnerRuntimeV1;
  struct State final {
   hir::LinearPlan admission; InvertedPhysicalLayoutPlanV1 physical; std::vector<std::byte> bytes;
   const std::uint64_t id; std::uint64_t generation{1}; std::size_t readers{0};
@@ -157,7 +158,9 @@ public:
  AccessLease issue(std::size_t row,std::string_view field,InvertedOwnerAccessKindV1 kind){if(!state_)throw std::logic_error("closed owner");
   std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);if(row>=state_->admission.length())throw std::out_of_range("row not initialized");
   if(kind==InvertedOwnerAccessKindV1::Write){if(state_->writer||state_->readers)throw std::logic_error("write lease conflict");}
+  else if(kind!=InvertedOwnerAccessKindV1::Read)throw std::invalid_argument("invalid owner access kind");
   else if(state_->writer)throw std::logic_error("read lease conflict");
+  else if(state_->readers==std::numeric_limits<std::size_t>::max())throw std::overflow_error("reader count exhausted");
   auto col=state_->admission.layout().field_index(field);
   if(kind==InvertedOwnerAccessKindV1::Write)(void)state_->admission.write_runtime_checked(row,field);
   else (void)state_->admission.read_runtime_checked(row,field);
