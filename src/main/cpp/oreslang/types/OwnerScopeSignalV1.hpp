@@ -1,14 +1,25 @@
 #pragma once
 #include <atomic>
 #include <memory>
+#include <stdexcept>
 
 namespace oreslang::dop::mir {
-// Trusted host signal only. It grants no registry, pointer or release authority.
-// A handle can outlive the scope, but cannot cancel a replacement scope.
+// Lexical host signal chain. No memory or release authority is transferred.
 class OwnerScopeSignalV1 final {
     enum class Phase : unsigned { Active, Cancelled, Exited };
-    using State = std::atomic<Phase>;
-    const std::shared_ptr<State> state_{std::make_shared<State>(Phase::Active)};
+    struct State {
+        std::atomic<Phase> phase{Phase::Active};
+        const std::shared_ptr<const State> parent;
+        const unsigned depth;
+        explicit State(std::shared_ptr<const State> p)
+            : parent(p), depth(p ? p->depth + 1 : 1) {}
+    };
+    const std::shared_ptr<State> state_;
+    static std::shared_ptr<State> create(const OwnerScopeSignalV1* parent) {
+        if (parent && (!parent->admits() || parent->state_->depth >= 64))
+            throw std::logic_error("inactive or excessively nested owner scope");
+        return std::make_shared<State>(parent ? parent->state_ : nullptr);
+    }
 public:
     class Handle final {
         friend class OwnerScopeSignalV1;
@@ -19,11 +30,12 @@ public:
             const auto state = state_.lock();
             if (!state) return false;
             auto expected = Phase::Active;
-            return state->compare_exchange_strong(expected, Phase::Cancelled,
+            return state->phase.compare_exchange_strong(expected, Phase::Cancelled,
                 std::memory_order_seq_cst);
         }
     };
-    OwnerScopeSignalV1() = default;
+    explicit OwnerScopeSignalV1(const OwnerScopeSignalV1* parent = nullptr)
+        : state_(create(parent)) {}
     OwnerScopeSignalV1(const OwnerScopeSignalV1&) = delete;
     OwnerScopeSignalV1& operator=(const OwnerScopeSignalV1&) = delete;
     OwnerScopeSignalV1(OwnerScopeSignalV1&&) = delete;
@@ -31,8 +43,15 @@ public:
     ~OwnerScopeSignalV1() { finish(); }
     Handle handle() const noexcept { return Handle(state_); }
     bool admits() const noexcept {
-        return state_->load(std::memory_order_seq_cst) == Phase::Active;
+        // All phases are monotone. If every load sees Active, they were
+        // all Active at the first load. No allocation or recursion here.
+        for (const auto* p = state_.get(); p;) {
+            if (p->phase.load(std::memory_order_seq_cst) != Phase::Active) return false;
+            // State ancestry is immutable and retained by the child.
+            p = p->parent.get();
+        }
+        return true;
     }
-    void finish() noexcept { state_->store(Phase::Exited, std::memory_order_seq_cst); }
+    void finish() noexcept { state_->phase.store(Phase::Exited, std::memory_order_seq_cst); }
 };
 } // namespace oreslang::dop::mir

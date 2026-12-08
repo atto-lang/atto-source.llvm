@@ -130,7 +130,7 @@ public:
         ExecutionScope(InvertedPhysicalOwnerRuntimeV1& runtime, std::uint64_t domain)
             : runtime_(runtime), domain_(domain), previous_runtime_(current_runtime_), previous_(current_domain_),
               previous_scope_token_(current_scope_token_), previous_signal_(current_signal_),
-              scope_token_([] {
+              signal_(previous_signal_), scope_token_([] {
                   std::uint64_t value = 0;
                   if (!owner_lease_detail::issue_identity(next_scope_token_, value))
                       throw std::overflow_error("execution scope token exhausted");

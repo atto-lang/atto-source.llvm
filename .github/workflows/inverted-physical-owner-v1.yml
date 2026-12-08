@@ -6,6 +6,7 @@ on:
       - 'src/main/cpp/oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp'
       - 'src/main/cpp/oreslang/types/OwnerScopeSignalV1.hpp'
       - 'tests/owner_scope_signal_v1_test.cpp'
+      - 'tests/owner_nested_scope_signal_v1_test.cpp'
       - 'src/main/cpp/oreslang/types/InvertedPhysicalLayoutV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedTypedPlan.hpp'
       - 'tests/inverted_physical_owner_v1_test.cpp'
@@ -34,6 +35,7 @@ on:
       - 'src/main/cpp/oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp'
       - 'src/main/cpp/oreslang/types/OwnerScopeSignalV1.hpp'
       - 'tests/owner_scope_signal_v1_test.cpp'
+      - 'tests/owner_nested_scope_signal_v1_test.cpp'
       - 'src/main/cpp/oreslang/types/InvertedPhysicalLayoutV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedTypedPlan.hpp'
       - 'tests/inverted_physical_owner_v1_test.cpp'
@@ -117,6 +119,8 @@ jobs:
           timeout 30s "$RUNNER_TEMP/inverted-physical-owner-lease-abi-v1-test"
           "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/types tests/owner_scope_signal_v1_test.cpp -o "$RUNNER_TEMP/owner-scope-signal"
           timeout 60s "$RUNNER_TEMP/owner-scope-signal"
+          "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/types tests/owner_nested_scope_signal_v1_test.cpp -o "$RUNNER_TEMP/owner-nested-scope-signal"
+          timeout 60s "$RUNNER_TEMP/owner-nested-scope-signal"
           echo "INVERTED_PHYSICAL_OWNER_LEASE_ABI_V1_PASS compiler=$CXX optimization=$OPT scope=runtime-host-abi-not-llvm-guest"
 
   runtime-lease-thread-sanitizer:
@@ -138,6 +142,8 @@ jobs:
           timeout 60s "$RUNNER_TEMP/owner-tsan"
           g++ -std=c++17 -pthread -O1 -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG -fsanitize=thread -Isrc/main/cpp/oreslang/types tests/owner_scope_signal_v1_test.cpp -o "$RUNNER_TEMP/scope-signal-tsan"
           timeout 90s "$RUNNER_TEMP/scope-signal-tsan"
+          g++ -std=c++17 -pthread -O1 -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG -fsanitize=thread -Isrc/main/cpp/oreslang/types tests/owner_nested_scope_signal_v1_test.cpp -o "$RUNNER_TEMP/nested-scope-signal-tsan"
+          timeout 90s "$RUNNER_TEMP/nested-scope-signal-tsan"
           echo OWNER_RUNTIME_TSAN_PASS
 
   owner-lease-lifecycle-model:
