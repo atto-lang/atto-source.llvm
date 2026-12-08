@@ -22,8 +22,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object experiments/frame-budget-v1/ActorFrameBudgetV1.hpp)" = 72c910442d78e90092d8532eff042e206a849d3a
-          test "$(git hash-object experiments/frame-budget-v1/actor_frame_budget_v1_test.cpp)" = 07179d566df1c6df863786a61ba3dc1b521f2972
+          test "$(git hash-object experiments/frame-budget-v1/ActorFrameBudgetV1.hpp)" = 46955e8888ec0e6471201ddcf6289b423e39e53d
+          test "$(git hash-object experiments/frame-budget-v1/actor_frame_budget_v1_test.cpp)" = 9391666ba1fa5283694551e45f580dce72d74a8d
           for opt in 0 3; do
             g++ -std=c++17 -Wall -Wextra -Werror -pthread -O"$opt" experiments/frame-budget-v1/actor_frame_budget_v1_test.cpp -o "$RUNNER_TEMP/frame-budget-$opt"
             timeout 90 "$RUNNER_TEMP/frame-budget-$opt"
