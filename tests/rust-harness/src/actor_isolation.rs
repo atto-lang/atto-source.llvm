@@ -74,8 +74,67 @@ fn stop_receipt(line: &str) -> Result<(u64, i64), String> {
     Ok((processed, last))
 }
 
+// All fields in frame/VM receipts are nonnegative for this execution profile.
+// Parse canonical u64 values, rejecting duplicate, missing and unknown keys.
+fn unsigned_receipt<const N: usize>(line: &str, marker: &str,
+    keys: [&str; N]) -> Result<[u64; N], String> {
+    let mut words = line.split_ascii_whitespace();
+    require(words.next() == Some(marker), "invalid receipt marker")?;
+    let mut values = [0; N];
+    let mut seen = [false; N];
+    for word in words {
+        let (key, value) = word.split_once('=').ok_or("invalid receipt field")?;
+        let index = keys.iter().position(|k| *k == key).ok_or("unknown receipt field")?;
+        require(!seen[index], "duplicate receipt field")?;
+        let number = value.parse::<u64>().map_err(|_| "invalid receipt integer")?;
+        require(number.to_string() == value, "noncanonical receipt integer")?;
+        seen[index] = true;
+        values[index] = number;
+    }
+    require(seen.iter().all(|b| *b), "incomplete receipt")?;
+    Ok(values)
+}
+
+fn verify_frame_vm(frame: &str, vm: &str, expected_error: u64) -> Result<u64, String> {
+    let [actor, bytes, high_water, _slot_calls, released] = unsigned_receipt(
+        frame, "SOURCE_ACTOR_FRAME_RETIRE_VERIFIED",
+        ["actor", "bytes", "high_water", "slot_calls", "released"])?;
+    let [vm_actor, steps, _tail, _non_tail, peak, checkpoints, error] =
+        unsigned_receipt(vm, "SOURCE_ACTOR_SCALAR_VM_VERIFIED",
+            ["actor", "steps", "tail_calls", "non_tail_calls", "peak_frames",
+             "checkpoints", "error"])?;
+    require(actor != 0 && vm_actor == actor, "mismatched actor receipts")?;
+    require(bytes == 65536 && high_water <= 8192 && released == 1,
+        "frame retirement not verified")?;
+    require(steps > 0 && peak > 0 && peak <= 64 && checkpoints <= steps / 256 &&
+        error == expected_error && (expected_error != 1 || peak == 64),
+        "unexpected actor VM outcome")?;
+    Ok(actor)
+}
+
 #[cfg(test)]
 mod receipt_tests {
+    #[test]
+    fn frame_and_vm_receipts_bind_same_actor() {
+        use super::verify_frame_vm;
+        let f = "SOURCE_ACTOR_FRAME_RETIRE_VERIFIED actor=42 bytes=65536 high_water=8192 slot_calls=2 released=1";
+        let v = "SOURCE_ACTOR_SCALAR_VM_VERIFIED actor=42 steps=512 tail_calls=0 non_tail_calls=63 peak_frames=64 checkpoints=2 error=1";
+        assert_eq!(verify_frame_vm(f, v, 1).unwrap(), 42);
+        for (old, new) in [("actor=42", "actor=43"), ("bytes=65536", "bytes=65535"),
+            ("high_water=8192", "high_water=8193"), ("released=1", "released=0"),
+            ("released=1", "released=1 released=0"), ("slot_calls=2", "")] {
+            assert!(verify_frame_vm(&f.replace(old, new), v, 1).is_err());
+        }
+        for (old, new) in [("actor=42", "actor=0"), ("steps=512", "steps=0"),
+            ("peak_frames=64", "peak_frames=63"), ("checkpoints=2", "checkpoints=3"),
+            ("error=1", "error=0"), ("error=1", "error=01"),
+            ("error=1", "error=0 error=1"), ("tail_calls=0", "unknown=0")] {
+            assert!(verify_frame_vm(f, &v.replace(old, new), 1).is_err());
+        }
+        assert!(verify_frame_vm(f, v, 0).is_err());
+    }
+
+
     use super::stop_receipt;
     const GOOD: &str = "SOURCE_ACTOR_SPAWN_STOP_VERIFIED constructor_on_worker=1 released=1 ready=1 accepted=2 processed=2 abandoned=0 last=9";
 
@@ -195,14 +254,15 @@ pub fn run_cases(compiler: &Path, clang: &Path, root: &Path) -> Result<(), Strin
             vm.len() == 3,
             format!("{name}: missing per-actor VM receipts: {diagnostics}"),
         )?;
-        require(
-            vm[0].contains("peak_frames=64 ") && vm[0].ends_with("error=1"),
-            format!("{name}: missing actor-local frame-quota fault: {}", vm[0]),
-        )?;
-        require(
-            vm[1..].iter().all(|line| line.ends_with("error=0")),
-            format!("{name}: failure leaked to sibling or replacement"),
-        )?;
+        let frames: Vec<_> = diagnostics.lines()
+            .filter(|line| line.starts_with("SOURCE_ACTOR_FRAME_RETIRE_VERIFIED "))
+            .collect();
+        require(frames.len() == 3, "missing frame-retirement receipts")?;
+        let mut actors = std::collections::BTreeSet::new();
+        for (index, (frame, machine)) in frames.iter().zip(&vm).enumerate() {
+            let actor = verify_frame_vm(frame, machine, if index == 0 { 1 } else { 0 })?;
+            require(actors.insert(actor), "duplicate actor retirement identity")?;
+        }
         let stopped: Vec<_> = diagnostics
             .lines()
             .filter(|line| line.starts_with("SOURCE_ACTOR_SPAWN_STOP_VERIFIED "))
