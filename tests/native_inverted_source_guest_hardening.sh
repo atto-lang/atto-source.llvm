@@ -170,7 +170,9 @@ fnc main(): int {
 }
 fnc other(): int { return 1; }'
 
-expect_reject pointer_member 'inverted struct member requires fixed scalar' \
+# Pointer<T> is rejected earlier by the general native-AOT provenance gate;
+# still require nonzero exit and zero emitted IR in expect_reject.
+expect_reject pointer_member 'native Pointer<T> full-AOT lowering unsupported: requires typed region/generation provenance, bounds, ownership and deterministic cleanup before LLVM IR' \
 'define inverted struct Row as
     let value: Pointer<int>;
     token: int;
