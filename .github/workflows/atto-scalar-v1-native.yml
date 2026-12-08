@@ -14,6 +14,9 @@ on:
       - 'tests/rust-harness/src/main.rs'
       - 'tests/rust-harness/src/atto_scalar_v1.rs'
       - 'tests/test_atto_scalar_native_gate.py'
+      - 'tests/formal/named-i64-candidate.ll'
+      - 'tests/formal/named-i64-candidate.smt2'
+      - 'tests/formal/replay-named-i64-candidate.py'
       - 'tests/atto_named_i64_native.py'
       - 'tests/test_atto_named_i64_native.py'
       - 'tests/fixtures/named-i64-arithmetic-v1.tsv'
@@ -52,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake clang llvm-dev python3 cargo
+          sudo apt-get install -y build-essential cmake clang llvm-dev python3 cargo z3
           clang --version
       - name: Verify exact 19 .atto sources and adversarial fixtures with Rust
         shell: bash
@@ -69,6 +72,14 @@ jobs:
           python3 -O -m unittest discover -s tests -p 'test_atto_scalar_subprocess.py' -v
           python3 -m unittest discover -s tests -p 'test_atto_named_i64_native.py' -v
           python3 -O -m unittest discover -s tests -p 'test_atto_named_i64_native.py' -v
+      - name: Execute isolated native arithmetic reference and SMT mutations (NOT Atto guest parity)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/formal/replay-named-i64-candidate.py | tee /tmp/atto-named-i64-reference.log
+          grep -Fx 'ISOLATED_LLVM_REFERENCE original -O0 cases=16672 mismatches=0' /tmp/atto-named-i64-reference.log
+          grep -Fx 'ISOLATED_LLVM_REFERENCE original -O2 cases=16672 mismatches=0' /tmp/atto-named-i64-reference.log
+          grep -Fx 'CONDITIONAL_SMT unsat=7 sat=3; PRODUCTION_COMPILER_NOT_EXECUTED' /tmp/atto-named-i64-reference.log
       - name: Build actual native LLVM compiler from exact source HEAD
         shell: bash
         run: |
