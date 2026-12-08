@@ -40,6 +40,56 @@ int main() {
     using Scope = InvertedPhysicalOwnerRuntimeV1::ExecutionScope;
     static_assert(!std::is_copy_constructible_v<Scope> && !std::is_move_constructible_v<Scope>);
     static_assert(!std::is_copy_assignable_v<Scope> && !std::is_move_assignable_v<Scope>);
+    // Existing ABI pins survive a cross-thread cancellation. New acquisitions
+    // and structural mutations fail, but release is still exact-thread/scope.
+    for (unsigned i=0; i<64; ++i) {
+        InvertedPhysicalOwnerRuntimeV1 r;
+        const auto domain=r.activate_new_domain();
+        auto owner=std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()),2,LayoutKind::aos);
+        owner->append_zeroed_row();
+        std::optional<oreslang::dop::mir::OwnerScopeSignalV1::Handle> old;
+        std::uint64_t handle=0;
+        {
+            Scope s(r,domain);
+            old.emplace(s.cancellation_handle());
+            handle=r.register_owner(owner);
+            std::uint64_t lease=0,width=0,extent=0,generation=0;
+            void* cell=nullptr;
+            require(r.acquire(handle,0,"id",1,owner->generation(),&lease,nullptr,&cell,&width,&extent,&generation)==Status::Ok,
+                    "initial write pin failed");
+            const std::int64_t value=static_cast<std::int64_t>(i)+17;
+            std::memcpy(cell,&value,sizeof(value));
+            std::thread cancel([&]{ require(old->cancel(),"cross-thread cancellation failed"); });
+            cancel.join();
+            require(!old->cancel(),"duplicate cancellation succeeded");
+            std::int64_t read=0;
+            std::memcpy(&read,cell,sizeof(read));
+            require(read==value,"cancel revoked existing write pin");
+            const void* denied_cell=nullptr;
+            std::uint64_t denied=99,w=99,e=99,g=99;
+            require(r.acquire(handle,0,"id",0,owner->generation(),&denied,&denied_cell,nullptr,&w,&e,&g)==Status::AccessDenied &&
+                    denied==0 && denied_cell==nullptr && w==0 && e==0 && g==0,"cancelled scope admitted read");
+            require(r.release(lease)==Status::Ok,"cleanup release denied");
+            std::uint64_t row=99,next=99;
+            require(r.append_row(handle,owner->generation(),&row,&next)==Status::AccessDenied &&
+                    row==0 && next==0,"cancelled scope admitted append");
+            bool nested_denied=false;
+            try { Scope nested(r,domain); } catch(const std::logic_error&) { nested_denied=true; }
+            require(nested_denied,"cancelled parent admitted nested scope");
+            require(r.current_scope_has_no_leases(),"cleanup leaked lease");
+        }
+        require(!old->cancel(),"expired scope signal accepted");
+        {
+            Scope fresh(r,domain);
+            require(!old->cancel(),"stale signal affected replacement");
+            std::uint64_t lease=0,w=0,e=0,g=0;
+            const void* cell=nullptr;
+            require(r.acquire(handle,0,"id",0,owner->generation(),&lease,&cell,nullptr,&w,&e,&g)==Status::Ok,"replacement admission denied");
+            require(r.release(lease)==Status::Ok,"replacement cleanup denied");
+        }
+        require(r.begin_domain_retirement(domain) && r.finish_domain_retirement(domain),"cancelled domain failed quiescent retirement");
+    }
     // Exercise the real shared issuer with an isolated counter, not global state.
     {
         constexpr auto max = std::numeric_limits<std::uint64_t>::max();

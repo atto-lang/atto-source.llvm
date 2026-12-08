@@ -5,6 +5,7 @@
 // and release it immediately afterward. The returned pointer addresses only
 // the admitted cell, never the owner's allocation base.
 #include "oreslang/types/InvertedPhysicalOwnerV1.hpp"
+#include "oreslang/types/OwnerScopeSignalV1.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -71,6 +72,7 @@ private:
     inline static thread_local InvertedPhysicalOwnerRuntimeV1* current_runtime_{nullptr};
     inline static thread_local std::uint64_t current_domain_{0};
     inline static thread_local std::uint64_t current_scope_token_{0};
+    inline static thread_local OwnerScopeSignalV1* current_signal_{nullptr};
     inline static std::atomic<std::uint64_t> next_scope_token_{1};
     struct ActiveLease {
         Owner::AccessLease lease;
@@ -91,6 +93,7 @@ private:
     }
     bool domain_active_locked() const {
         if (!scope_matches_runtime()) return false;
+        if (current_signal_ && !current_signal_->admits()) return false;
         if (current_domain_ == 0) return true;
         const auto it = domains_.find(current_domain_);
         return it != domains_.end() && it->second.state == DomainState::Active;
@@ -118,19 +121,23 @@ public:
         InvertedPhysicalOwnerRuntimeV1* const previous_runtime_;
         const std::uint64_t previous_;
         const std::uint64_t previous_scope_token_;
+        OwnerScopeSignalV1* const previous_signal_;
+        OwnerScopeSignalV1 signal_;
         const std::uint64_t scope_token_;
         const std::thread::id execution_thread_;
         bool entered_{false};
     public:
         ExecutionScope(InvertedPhysicalOwnerRuntimeV1& runtime, std::uint64_t domain)
             : runtime_(runtime), domain_(domain), previous_runtime_(current_runtime_), previous_(current_domain_),
-              previous_scope_token_(current_scope_token_),
+              previous_scope_token_(current_scope_token_), previous_signal_(current_signal_),
               scope_token_([] {
                   std::uint64_t value = 0;
                   if (!owner_lease_detail::issue_identity(next_scope_token_, value))
                       throw std::overflow_error("execution scope token exhausted");
                   return value;
               }()), execution_thread_(std::this_thread::get_id()) {
+            if (previous_signal_ && !previous_signal_->admits())
+                throw std::logic_error("cancelled parent scope cannot enter nested scope");
             if (domain_ != 0) {
                 std::lock_guard<std::mutex> lock(runtime_.mutex_);
                 const auto it = runtime_.domains_.find(domain_);
@@ -144,7 +151,9 @@ public:
             current_runtime_ = &runtime_;
             current_domain_ = domain_;
             current_scope_token_ = scope_token_;
+            current_signal_ = &signal_;
         }
+        OwnerScopeSignalV1::Handle cancellation_handle() const noexcept { return signal_.handle(); }
         ~ExecutionScope() {
             if (execution_thread_ != std::this_thread::get_id() ||
                 current_runtime_ != &runtime_ || current_scope_token_ != scope_token_) std::terminate();
@@ -160,9 +169,11 @@ public:
                         --it->second.active_executions;
                 }
             }
+            signal_.finish();
             current_runtime_ = previous_runtime_;
             current_domain_ = previous_;
             current_scope_token_ = previous_scope_token_;
+            current_signal_ = previous_signal_;
         }
         ExecutionScope(const ExecutionScope&) = delete;
         ExecutionScope& operator=(const ExecutionScope&) = delete;
