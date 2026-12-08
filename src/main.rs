@@ -5,6 +5,7 @@ use std::io::{Read as IoRead, Write as IoWrite};
 use std::process::{Command, Stdio};
 
 mod target_native;
+mod namespace_provider;
 /// Experimental compiler metadata identity, not resolver or cache authority.
 pub mod incremental_declaration_id;
 mod owned_unwind;
@@ -850,6 +851,16 @@ fn link_registered_http_import(
     Ok((application_tokens, Some(library)))
 }
 
+// Explicit bounded native IR session. No persistent authority or partial IR claim.
+#[derive(Default)]
+struct IncrementalSession { prior:Option<(String,LibraryProfile,String)> }
+impl IncrementalSession {
+    fn build(&mut self,source:&str,profile:LibraryProfile,cold:bool)->Result<(String,bool),String>{
+        if !cold {if let Some((old,p,ir))=&self.prior {if old==source&&*p==profile{return Ok((ir.clone(),true));}}}
+        let ir=compile_ir_with_profile(source,profile)?;
+        self.prior=Some((source.to_owned(),profile,ir.clone()));Ok((ir,false))
+    }
+}
 pub fn compile_ir(source: &str) -> Result<String, String> {
     compile_ir_with_profile(source, LibraryProfile::Hosted)
 }
@@ -868,9 +879,18 @@ fn compile_ir_with_effect_profile(
 fn compile_ir_impl(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
-    mut partitions: Option<&mut Vec<String>>,
+    partitions: Option<&mut Vec<String>>,
 ) -> Result<String, String> {
-    if partitions.is_some() && (profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
+    match admit_ir_impl(source, profile, effect_profile, partitions.is_some())? {
+        AdmittedIr::Direct(ir) => Ok(ir),
+        AdmittedIr::Typed(typed) => emit_admitted_ir_impl(&typed, partitions, None),
+    }
+}
+
+enum AdmittedIr { Direct(String), Typed(TProgram) }
+fn admit_ir_impl(source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>, partitioned: bool) -> Result<AdmittedIr,String> {
+    if partitioned && (profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
         return Err("E_INCREMENTAL_OBJECT: closed core profile required".into());
     }
     if source.len() > atto_compiler::SOURCE_CAP {
@@ -903,10 +923,10 @@ fn compile_ir_impl(
     }
     // The closed hosted sequence profile must never bypass strict effect or
     // freestanding/partition gates. Other source retains the normal path.
-    if profile == LibraryProfile::Hosted && effect_profile.is_none() && partitions.is_none()
+    if profile == LibraryProfile::Hosted && effect_profile.is_none() && !partitioned
         && source.lines().next() != Some("// atto-ownership: borrow-default-v1") {
         if let Some(ir) = sequence_index_guest::try_lower(&toks).map_err(|e| e.to_string())? {
-            return Ok(ir);
+            return Ok(AdmittedIr::Direct(ir));
         }
     }
     let (toks, linked_http) = link_registered_http_import(toks, profile)?;
@@ -922,7 +942,7 @@ fn compile_ir_impl(
             .map_err(|e| e.to_string())?;
         native_readonly::admit_source(&program)?;
         let candidate = check::check_native_readonly_candidate(&program).map_err(|e| e.to_string())?;
-        return native_readonly::emit(&program, &candidate);
+        return native_readonly::emit(&program, &candidate).map(AdmittedIr::Direct);
     }
     let mut program = if target_native::requires_target_link(&toks) {
         target_native::lower(&toks)?
@@ -988,6 +1008,30 @@ fn compile_ir_impl(
     if !main.params.is_empty() || main.ret != Type::Int {
         return Err("E_UNSUPPORTED_NATIVE_MAIN: requires main(): int".into());
     }
+    Ok(AdmittedIr::Typed(typed))
+}
+fn verify_provider(typed:&TProgram, symbol:&str,arity:usize)->Result<usize,String>{
+    if !typed.actors.is_empty() { return Err("E_NAMESPACE_PROFILE: provider actor denied".into()); }
+    let (idx,provider)=typed.funcs.iter().enumerate().find(|(_,f)|f.name==symbol)
+        .ok_or("E_NAMESPACE_SYMBOL: checked provider missing")?;
+    if provider.ret!=Type::Int||provider.params.len()!=arity||provider.params.iter().any(|t|*t!=Type::Int){
+        return Err("E_NAMESPACE_ARITY: checked provider ABI mismatch".into());
+    }
+    Ok(idx)
+}
+fn admit_ir_source(source:&str,profile:LibraryProfile,provider_entry:Option<(&str,usize)>)->Result<TProgram,String>{
+    if profile!=LibraryProfile::FreestandingCore {return Err("E_NAMESPACE_PROFILE: closed core required".into());}
+    match admit_ir_impl(source,profile,None,false)? {
+        AdmittedIr::Typed(typed)=>{if let Some((symbol,arity))=provider_entry {verify_provider(&typed,symbol,arity)?;} Ok(typed)},
+        AdmittedIr::Direct(_)=>Err("E_NAMESPACE_PROFILE: alternate lowering denied".into()),
+    }
+}
+fn emit_admitted_ir(typed:&TProgram,provider_entry:Option<(&str,usize)>)->Result<String,String>{
+    emit_admitted_ir_impl(typed,None,provider_entry)
+}
+fn emit_admitted_ir_impl(typed:&TProgram, mut partitions:Option<&mut Vec<String>>, provider_entry:Option<(&str,usize)>)->Result<String,String>{
+    let native_actor_mode=!typed.actors.is_empty();
+    if provider_entry.is_some() && partitions.is_some(){return Err("E_NAMESPACE_PROFILE: partitioned provider denied".into());}
     let mut out = String::from(
         "; Atto scalar native AOT: checked typed frontend, direct LLVM IR, no guest interpreter\n\
          declare void @llvm.trap()\n\
@@ -1095,6 +1139,16 @@ fn compile_ir_impl(
             );
         }
         out.push_str("recv_invalid:\n  call void @llvm.trap()\n  unreachable\n}\n");
+    }
+    if let Some((symbol,arity))=provider_entry {
+        let (idx,provider)=typed.funcs.iter().enumerate().find(|(_,f)|f.name==symbol)
+            .ok_or("E_NAMESPACE_SYMBOL: checked provider missing")?;
+        if provider.ret!=Type::Int||provider.params.len()!=arity||provider.params.iter().any(|t|*t!=Type::Int){
+            return Err("E_NAMESPACE_ARITY: checked provider ABI mismatch".into());
+        }
+        let args=(0..arity).map(|i|format!("i64 %p{i}")).collect::<Vec<_>>().join(", ");
+        let _=writeln!(out,"define i64 @atto_namespace_provider({args}) {{\nentry:\n  %answer = call i64 @atto_func_{idx}({args})\n  ret i64 %answer\n}}\n");
+        return Ok(out);
     }
     let finish = if native_actor_mode { "  call void @atto_actor_finish()\n" }
         else { "" };
@@ -1223,6 +1277,20 @@ fn validate_native_artifact(path: &std::path::Path) -> Result<(), String> {
 fn cli() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
+    if args.first().is_some_and(|mode|mode=="--emit-namespace-provider-ir"){
+        if args.len()!=3&&args.len()!=4{return Err("E_NAMESPACE_PROFILE: provider arguments".into());}
+        let namespace=&args[1];let symbol=&args[2];
+        let arity=match args.get(3).map(String::as_str){None|Some("0")=>0,Some("1")=>1,Some("2")=>2,Some("3")=>3,Some("4")=>4,_=>return Err("E_NAMESPACE_ARITY: invalid expected arity".into())};
+        {
+            let mut bytes=Vec::new();
+            std::io::stdin().lock().take(4097).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+            if bytes.len()>4096{return Err("E_NAMESPACE_PROFILE: source budget".into());}
+            let source=std::str::from_utf8(&bytes).map_err(|_|"invalid UTF-8")?;
+            let ir=namespace_provider::compile_arity(source,namespace,symbol,arity)?;
+            return std::io::stdout().lock().write_all(ir.as_bytes()).map_err(|e|e.to_string());
+        }
+    }
+
     // Diagnostic-only compiler facts. Never reflect requested lock values as
     // measured capabilities; a separate trusted receipt must bind the binary.
     if args.iter().any(|a| a == "--venv-compiler-facts-v1") {
@@ -1326,6 +1394,16 @@ fn cli() -> Result<(), String> {
     staged.publish()
 }
 
+// Canonical compiler-cache host substrate, exact shared Rust source vectors.
+mod sha256;
+mod compiler_cache_key;
+mod compiler_artifact_receipt;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod compiler_artifact_store;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod compiler_cache_key_policy;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod compiler_cache_ledger;
 fn main() {
     if let Err(e) = cli() {
         eprintln!("{e}");
@@ -1336,6 +1414,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn incremental_native_ir_session_executes_clean_and_edited_artifacts(){
+        let a="pub fnc main(): int { return 41+1; }";let b="pub fnc main(): int { return 41+2; }";
+        let mut s=IncrementalSession::default();
+        let (cold,hit)=s.build(a,LibraryProfile::Hosted,true).unwrap();assert!(!hit);assert_eq!(cold,compile_ir(a).unwrap());
+        let (warm,hit)=s.build(a,LibraryProfile::Hosted,false).unwrap();assert!(hit);assert_eq!(warm,cold);
+        let (edit,hit)=s.build(b,LibraryProfile::Hosted,false).unwrap();assert!(!hit);assert_eq!(edit,compile_ir(b).unwrap());
+        let bad="pub fnc main(): int { return missing; }";assert_eq!(s.build(bad,LibraryProfile::Hosted,false).unwrap_err(),compile_ir(bad).unwrap_err());
+        assert_eq!(s.build(b,LibraryProfile::Hosted,false).unwrap(),(edit.clone(),true));
+        assert!(!s.build(b,LibraryProfile::FreestandingCore,false).unwrap().1);
+        let dir=std::env::temp_dir().join(format!("atto-llvm-incremental-{}",std::process::id()));std::fs::create_dir(&dir).unwrap();
+        for (ir,expected) in [(cold,42),(warm,42),(edit,43)]{let src=dir.join("guest.ll");let exe=dir.join("guest");std::fs::write(&src,ir).unwrap();assert!(std::process::Command::new("clang").arg(&src).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(std::process::Command::new(&exe).status().unwrap().code(),Some(expected));}
+        std::fs::remove_dir_all(dir).unwrap();println!("INCREMENTAL_LLVM|native-guest=42/43|profile-fenced|rollback");
+    }
+
 
     #[test]
     fn compiled_http_namespace_imports_real_backend_owned_ast() {
