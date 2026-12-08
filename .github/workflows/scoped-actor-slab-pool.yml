@@ -5,6 +5,7 @@ on:
       - 'src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp'
       - 'tests/actor_slab_heap_test.cpp'
       - 'tests/formal/scoped-slab-pool-model-v1.mjs'
+      - 'tests/formal/scoped-slab-pool-inductive-v1.smt2'
       - '.github/workflows/scoped-actor-slab-pool.yml'
 permissions:
   contents: read
@@ -35,3 +36,12 @@ jobs:
           test "$(git hash-object tests/formal/scoped-slab-pool-model-v1.mjs)" = b910dc6fb92c1000099d724c74ae711a85ebdc3b
           node tests/formal/scoped-slab-pool-model-v1.mjs | tee /tmp/scoped-model.json
           node -e 'const a=require("/tmp/scoped-model.json");const assert=require("node:assert/strict");assert.deepEqual(a.baseline,{states:47,edges:799,accepted:70,denied:729});for(const k of ["foreign","stale","exhaust"])assert.ok(a.controls[k].bad)'
+      - name: Check inductive generation proof
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/formal/scoped-slab-pool-inductive-v1.smt2)" = ae8a963e7e8de3437affd78bc605dc3a150a0e2f
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 tests/formal/scoped-slab-pool-inductive-v1.smt2 > /tmp/pool-proof
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > /tmp/pool-expected
+          diff -u /tmp/pool-expected /tmp/pool-proof
