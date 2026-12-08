@@ -8,6 +8,9 @@ on:
       - 'tests/actor_slab_memory_pressure_v1_test.cpp'
       - 'formal/SlabMemoryPressureV1.smt2'
       - 'formal/SlabPressureTransitionsV1.smt2'
+      - 'src/main/cpp/oreslang/runtime/ActorSlabTemporalHeap.hpp'
+      - 'tests/actor_slab_temporal_memory_snapshot_v1_test.cpp'
+      - 'formal/temporal-memory-snapshot-v1.mjs'
       - 'tests/slab-pressure-oracle-v1.mjs'
       - 'tests/slab-pressure-oracle-v1.cpp'
       - '.github/workflows/actor-slab-memory-pressure-v1.yml'
@@ -64,3 +67,16 @@ jobs:
           timeout 60s z3 -smt2 formal/SlabPressureTransitionsV1.smt2 > "$RUNNER_TEMP/transitions.out"
           cat "$RUNNER_TEMP/transitions.out"
           printf '%s\n' unsat unsat unsat unsat sat sat sat | diff -u - "$RUNNER_TEMP/transitions.out"
+      - name: Coherent lifecycle snapshot and bounded model
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/cpp/oreslang/runtime/ActorSlabTemporalHeap.hpp)" = '4c93656c1611cc7dbe1b6200c170c7a752fd3f32'
+          test "$(git hash-object tests/actor_slab_temporal_memory_snapshot_v1_test.cpp)" = 'ea12619079db1c9f94fd655bbc9f96d6c1996edf'
+          test "$(git hash-object formal/temporal-memory-snapshot-v1.mjs)" = '4b418436e585e1dd05ead0d172623d8e80116c37'
+          node formal/temporal-memory-snapshot-v1.mjs | grep -Fx 'TEMPORAL_MEMORY_MODEL_PASS {"baseline":{"states":45,"edges":540,"snapshots":45,"admitted":294},"mutations":[{"m":"retired-zero","bad":"snapshot accounting","edges":36,"snapshots":4},{"m":"omit-draining","bad":"snapshot accounting","edges":120,"snapshots":11},{"m":"early-release","bad":"pin lost","edges":67,"snapshots":6}]}'
+          for opt in 0 3; do
+            g++ -std=c++20 -pthread -Wall -Wextra -Werror -O"$opt" -I src/main/cpp tests/actor_slab_temporal_memory_snapshot_v1_test.cpp -o "$RUNNER_TEMP/temporal-memory"
+            "$RUNNER_TEMP/temporal-memory" | grep -Fx 'TEMPORAL_MEMORY_SNAPSHOT_PASS races=256 observations=65536'
+          done
+          clang++ -std=c++20 -pthread -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp tests/actor_slab_temporal_memory_snapshot_v1_test.cpp -o "$RUNNER_TEMP/temporal-memory-san"
+          "$RUNNER_TEMP/temporal-memory-san" | grep -Fx 'TEMPORAL_MEMORY_SNAPSHOT_PASS races=256 observations=65536'
