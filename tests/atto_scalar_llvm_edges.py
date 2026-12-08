@@ -20,6 +20,9 @@ POSITIVE = (
     ("grouped-type-first", "pub fnc main():int{int x=(2+3)*4;return x+22;}", 42),
     ("retired-symbols-in-comments", "pub fnc main():int{/* ^^ % ^ */return 42;} // ^^ % ^\n", 42),
     ("branch-inferred-const", "pub fnc main():int{if(true){const x=7;return x*6;} fi return 0;}", 42),
+    ("branch-false-fallthrough", "pub fnc main():int{if(false){const x=7;return x*6;} fi return 42;}", 42),
+    ("branch-explicit-else", "pub fnc main():int{if(false){const x=7;return x*6;} else {const y=6;return y*7;} fi return 0;}", 42),
+    ("nested-optional-else", "pub fnc main():int{if(true){const x=7;if(false){const y=1;return y;} fi return x*6;} fi return 0;}", 42),
 )
 NEGATIVE = (
     ("duplicate-formal", "fnc add(x:int,int x):int{return x;}pub fnc main():int{return add(20,22);}", "duplicate parameter"),
@@ -34,6 +37,8 @@ NEGATIVE = (
     ("no-bool-int-coercion", "pub fnc main():int{return true+2;}", None),
     ("branch-inferred-const-rebind", "pub fnc main():int{if(true){const x=7;x=8;return x;} fi return 0;}", "assignment requires an unloaned mutable scalar slot"),
     ("branch-inferred-nonliteral", "pub fnc main():int{if(true){const x=40+2;return x;} fi return 0;}", "native inferred const requires a checked int literal initializer"),
+    ("branch-missing-fi", "pub fnc main():int{if(true){const x=7;return x*6;} return 0;}", "expected 'fi'"),
+    ("branch-local-escape", "pub fnc main():int{if(false){const x=7;return x*6;} fi return x;}", None),
 )
 
 
