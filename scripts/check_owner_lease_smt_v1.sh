@@ -17,3 +17,15 @@ if [[ "$UNSAT_COUNT" -ne 10 ]] || printf '%s\n' "$OUTPUT" | grep -Eq '^(sat|unkn
   exit 1
 fi
 echo "OWNER_LEASE_SMT_PASS checks=$UNSAT_COUNT"
+
+# Separate registry-scope and cleanup transition obligations, including explicit SAT controls.
+SCOPE_MODEL="$ROOT/tests/formal/owner_scope_cleanup_v1.smt2"
+test -s "$SCOPE_MODEL"
+SCOPE_OUTPUT="$("$SOLVER" -smt2 "$SCOPE_MODEL")"
+SCOPE_EXPECTED="$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+if [[ "$SCOPE_OUTPUT" != "$SCOPE_EXPECTED" ]]; then
+  printf '%s\n' "$SCOPE_OUTPUT" >&2
+  echo "OWNER_SCOPE_CLEANUP_SMT_FAIL expected=8_unsat_4_sat" >&2
+  exit 1
+fi
+echo "OWNER_SCOPE_CLEANUP_SMT_PASS safety=8 controls=4"
