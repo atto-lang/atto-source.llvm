@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'verification/lane_queue_host.cpp'
+      - 'verification/lane_transfer.smt2'
       - '.github/workflows/lane-queue-host.yml'
 permissions:
   contents: read
@@ -26,6 +27,12 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object --no-filters verification/lane_queue_host.cpp)" = c0d751562ca39af52c85e8778fd447311cbf4ff9
+          test "$(git hash-object --no-filters verification/lane_transfer.smt2)" = 38a8013a4db84fb4729d223c3d372159c360783f
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          actual="$(z3 -T:30 verification/lane_transfer.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat')"
           g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/lane_queue_host.cpp -o "$RUNNER_TEMP/queue"
           timeout 30 "$RUNNER_TEMP/queue" | tee "$RUNNER_TEMP/queue.log"
           grep -Fx 'LANE_QUEUE_HOST_PASS races=2000' "$RUNNER_TEMP/queue.log"
