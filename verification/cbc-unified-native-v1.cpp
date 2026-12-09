@@ -90,7 +90,59 @@ static void need(bool ok){if(!ok)std::abort();}
 static std::vector<Inst> ops(const std::array<unsigned,3>& a,Op op,unsigned begin=0,unsigned end=3){std::vector<Inst> out;for(unsigned i=begin;i<end;++i)out.push_back({op,a[i]});return out;}
 static bool reverse_of(const std::array<unsigned,3>& a,const std::array<unsigned,3>& b){return std::equal(a.begin(),a.end(),b.rbegin());}
 static std::string key(const std::array<unsigned,3>& a){std::string s;for(auto v:a)s+=static_cast<char>('a'+v);return s;}
+// Rank certificates for the same checked graph. Normal nodes have rank -1.
+// The checker revalidates the graph before accepting a caller-supplied vector.
+static bool check_ranks(const Graph& g,const std::vector<int>& ranks){
+    if(!verify(g)||ranks.size()!=g.size())return false;
+    const auto count=std::count_if(g.begin(),g.end(),[](const Node& n){return n.channel!=Channel::normal;});
+    for(unsigned i=0;i<g.size();++i){
+        if(g[i].channel==Channel::normal){if(ranks[i]!=-1)return false;continue;}
+        if(ranks[i]<0||ranks[i]>=count)return false;
+        for(auto e:g[i].edges)if(g[e.dest].channel!=Channel::normal&&ranks[i]<=ranks[e.dest])return false;
+    }
+    return true;
+}
+static std::optional<std::vector<int>> generate_ranks(const Graph& g){
+    if(!verify(g))return std::nullopt;
+    std::vector<unsigned> degree(g.size()),order;
+    std::vector<int> ranks(g.size(),-1);
+    for(unsigned i=0;i<g.size();++i)if(g[i].channel!=Channel::normal){
+        ranks[i]=0;for(auto e:g[i].edges)if(g[e.dest].channel!=Channel::normal)++degree[e.dest];
+    }
+    for(unsigned i=0;i<g.size();++i)if(ranks[i]>=0&&!degree[i])order.push_back(i);
+    for(unsigned at=0;at<order.size();++at)for(auto e:g[order[at]].edges)
+        if(ranks[e.dest]>=0&&!--degree[e.dest])order.push_back(e.dest);
+    for(auto it=order.rbegin();it!=order.rend();++it)for(auto e:g[*it].edges)
+        if(ranks[e.dest]>=0)ranks[*it]=std::max(ranks[*it],ranks[e.dest]+1);
+    if(!check_ranks(g,ranks))return std::nullopt;
+    return ranks;
+}
+static int rank_trace(){
+    unsigned dags=0,accepted=0;
+    for(unsigned mask=0;mask<65536;++mask){
+        Graph g(6);g[0]={Channel::normal,0,{},{},Exit::none};g[5]={Channel::normal,0,{},{},Exit::ret};
+        for(unsigned i=0;i<4;++i){
+            g[0].edges.push_back({i+1,Event::emit_throw,1});
+            g[i+1]={Channel::thrown,1,{},{},Exit::none};
+            for(unsigned j=0;j<4;++j)if(mask&(1u<<(4*i+j)))g[i+1].edges.push_back({j+1,Event::keep,0});
+            g[i+1].edges.push_back({5,Event::handle_throw,1});
+        }
+        auto r=generate_ranks(g);
+        if(!r){std::printf("%u\tREJECT\n",mask);continue;}
+        ++dags;std::printf("%u\t",mask);for(unsigned i=1;i<=4;++i)std::printf("%d",(*r)[i]);std::printf("\t");
+        for(unsigned code=0;code<256;++code){
+            std::vector<int> p(6,-1);for(unsigned i=0;i<4;++i)p[i+1]=(code>>(2*i))&3u;
+            bool ok=check_ranks(g,p);accepted+=ok;std::putchar(ok?'1':'0');
+        }
+        std::putchar('\n');
+    }
+    need(dags==543&&accepted==7108);
+    const Graph g{{Channel::normal,0,{},{{1,Event::emit_throw,1}},Exit::none},{Channel::thrown,1,{},{{2,Event::handle_throw,1}},Exit::none},{Channel::normal,0,{},{},Exit::ret}};
+    need(check_ranks(g,{-1,0,-1}));need(!check_ranks(g,{-1,1,-1}));need(!check_ranks(g,{0,0,-1}));need(!check_ranks(g,{-1,-1,-1}));need(!check_ranks(g,{-1,0}));
+    return 0;
+}
 int main(int argc,char** argv){
+    if(argc==2&&std::string_view(argv[1])=="--rank-trace")return rank_trace();
     const bool trace=argc==2&&std::string_view(argv[1])=="--trace";
     if(argc!=1&&!trace)return 2;
     constexpr std::array<std::array<unsigned,3>,6> orders{{{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}}};
