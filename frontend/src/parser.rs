@@ -9,6 +9,9 @@ use crate::ast::*;
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
 
+// Internal-only construction tag, consumed by attached value lowering.
+pub(crate) const STRUCT_MAKE_PREFIX: &str = "\0struct_make:";
+
 pub const MAX_DEPTH: u32 = 128;
 pub const MAX_FUNCS: usize = 1024;
 pub const MAX_PARAMS: usize = 32;
@@ -3846,6 +3849,13 @@ impl Parser {
                 "self" => {
                     self.advance();
                     ExprKind::SelfRef
+                }
+                "make" if self.struct_value_bindings.is_some()
+                    && matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::LParen => {
+                    self.advance();
+                    let (owner, _) = self.ident("a nominal struct name after 'make'")?;
+                    let args = self.parse_args()?;
+                    ExprKind::Call(format!("{STRUCT_MAKE_PREFIX}{owner}"), args)
                 }
                 "new" => {
                     self.advance();
