@@ -338,7 +338,7 @@ struct ActorInfo {
 struct Globals<'a> {
     sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)>,
     names: BTreeMap<String, Vec<usize>>,
-    exclusive_mutators: BTreeSet<(String, usize)>,
+    exclusive_mutators: BTreeSet<u32>,
     classes: Vec<ClassInfo>,
     enums: &'a [EnumDecl],
     actors: Vec<ActorInfo>,
@@ -1074,7 +1074,7 @@ pub fn check(p: &Program) -> R<TProgram> {
     // Preserve the legacy suffix-mut consuming ABI; prefix mut never falls
     // back to it. Broader effects/profile migration remain unadmitted.
     let mut exclusive_mutators = BTreeSet::new();
-    for f in &p.funcs {
+    for (declaration_id, f) in p.funcs.iter().enumerate() {
         if !f.params.iter().any(|q| q.exclusive) { continue; }
         let valid = f.params.len() == 1 && f.params[0].exclusive && !f.is_generator && res(f.ret)? == Type::Void
             && matches!(res(f.params[0].ty)?, Type::Class(ci) if classes[ci as usize].closed_copy_tree
@@ -1085,7 +1085,7 @@ pub fn check(p: &Program) -> R<TProgram> {
         if !valid {
             return Err(Diagnostic::new(f.pos, "E_COPY_UNPROVEN", "exclusive formal requires a closed single-leaf synchronous scalar mutator"));
         }
-        exclusive_mutators.insert((f.name.clone(), f.params.len()));
+        exclusive_mutators.insert(declaration_id as u32);
     }
     for c in &p.classes {
         if c.ctor.as_ref().is_some_and(|k| k.params.iter().any(|q| q.exclusive)) ||
@@ -1209,6 +1209,7 @@ pub fn check(p: &Program) -> R<TProgram> {
         let body = body_check(
             &g,
             Owner::TopLevel,
+            Some(i as u32),
             &named,
             None,
             ret,
@@ -1252,6 +1253,7 @@ pub fn check(p: &Program) -> R<TProgram> {
             let body = body_check(
                 &g,
                 owner,
+                None,
                 &named,
                 None,
                 Type::Void,
@@ -1357,7 +1359,7 @@ pub fn check(p: &Program) -> R<TProgram> {
             }
             named.extend(m.params.iter().zip(&mi.params).map(|(q, t)| (q.name.as_str(), *t, q.mutable)));
             let label = format!("{}.{}", c.name, m.name);
-            let body = body_check(&g, owner, &named, None, mi.ret, &m.body, &label, m.pos, &mut imports, &mut data)?;
+            let body = body_check(&g, owner, None, &named, None, mi.ret, &m.body, &label, m.pos, &mut imports, &mut data)?;
             funcs[mi.idx as usize] = Some(TFunc {
                 name: label,
                 params: named.iter().map(|x| x.1).collect(),
@@ -1383,6 +1385,7 @@ pub fn check(p: &Program) -> R<TProgram> {
             let body = body_check(
                 &g,
                 owner,
+                None,
                 &named,
                 Some((r.mail.as_str(), info.payload)),
                 Type::Void,
@@ -1421,7 +1424,7 @@ pub fn check(p: &Program) -> R<TProgram> {
                 .map(|(q, t)| (q.name.as_str(), *t, q.mutable))
                 .collect();
             let label = format!("{}.{}", a.name, m.name);
-            let body = body_check(&g, owner, &named, None, mi.ret, &m.body, &label, m.pos, &mut imports, &mut data)?;
+            let body = body_check(&g, owner, None, &named, None, mi.ret, &m.body, &label, m.pos, &mut imports, &mut data)?;
             funcs[mi.idx as usize] = Some(TFunc {
                 name: label,
                 params: mi.params.clone(),
@@ -1581,6 +1584,7 @@ fn field_init(g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, import
 fn body_check(
     g: &Globals,
     owner: Owner,
+    declaration_id: Option<u32>,
     named: &[(&str, Type, bool)],
     mail: Option<(&str, Type)>,
     ret: Type,
@@ -1613,7 +1617,7 @@ fn body_check(
             });
         }
     }
-    if owner == Owner::TopLevel && g.exclusive_mutators.contains(&(label.to_string(), named.len())) {
+    if owner == Owner::TopLevel && declaration_id.is_some_and(|id| g.exclusive_mutators.contains(&id)) {
         cx.fresh_copy_roots.insert(0);
     }
     cx.scopes.push(Vec::new());
@@ -3825,7 +3829,7 @@ impl<'a> FnCx<'a> {
                 })
             }
         };
-        let targs = if self.g.exclusive_mutators.contains(&(name.to_string(), args.len())) {
+        let targs = if self.g.exclusive_mutators.contains(&idx) {
             vec![self.exclusive_nested_arg(&args[0], params[0])?]
         } else { self.args(name, args, &params)? };
         Ok(TE {
