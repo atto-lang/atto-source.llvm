@@ -7,6 +7,8 @@ on:
       - 'runtime/**'
       - 'contracts/queue-delivery-v1/**'
       - 'tests/queue-lease-native-boundaries.mjs'
+      - 'tests/llvm-full-width-observer.mjs'
+      - 'tests/observer-test.mjs'
       - '.github/workflows/queue-lease-portable-boundaries.yml'
 permissions:
   contents: read
@@ -32,7 +34,14 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
           test "$(git hash-object --no-filters contracts/queue-delivery-v1/boundary-guests.mjs)" = 5d77157e763d7bf6d90f0fcfb0247d176b1b4cfb
-          test "$(git hash-object --no-filters tests/queue-lease-native-boundaries.mjs)" = 4b6205a8217fdf41861f1ed03a830308ec1bd8cc
+          test "$(git hash-object --no-filters tests/queue-lease-native-boundaries.mjs)" = 46af9eaf1eb57e5189210972b7145a300417c5eb
+          test "$(git hash-object --no-filters tests/llvm-full-width-observer.mjs)" = bb0b5564e3cf4293ede2f2dee222afe342c6a071
+          test "$(git hash-object --no-filters tests/observer-test.mjs)" = d7f84b53abbd07bab300e19f1b3b5a180aaf9d05
+      - name: Execute observer self-test (synthetic IR only)
+        run: |
+          set -euo pipefail
+          node tests/observer-test.mjs | tee "$RUNNER_TEMP/observer"
+          grep -Fx 'OBSERVER_SELFTEST_PASS full_width=20 legacy_status_one_aliases=12 rejected_shapes=5' "$RUNNER_TEMP/observer"
       - name: Build official compiler
         run: |
           set -euo pipefail

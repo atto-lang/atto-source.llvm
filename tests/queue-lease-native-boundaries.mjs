@@ -4,6 +4,7 @@ import {mkdtempSync,writeFileSync,readFileSync,rmSync,realpathSync} from 'node:f
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {boundaryGuests} from '../contracts/queue-delivery-v1/boundary-guests.mjs';
+import {observeNativeIR,observerC} from './llvm-full-width-observer.mjs';
 
 const [mode,compilerPath]=process.argv.slice(2);
 assert.ok(['llvm','forge'].includes(mode)&&compilerPath);
@@ -40,10 +41,10 @@ for(const g of corpus.guests){
     if(mode==='llvm'){
       const ir=run(compiler,[input],0,g.name+' compile');
       assert.ok(ir.trim(),g.name+' empty IR');
-      const ll=join(dir,'guest.ll');writeFileSync(ll,ir);
+      const ll=join(dir,'guest.ll'),observer=join(dir,'observer.c');writeFileSync(ll,observeNativeIR(ir));writeFileSync(observer,observerC);
       for(const opt of ['O0','O2']){
-        run('clang',['-'+opt,'-Werror','-Wno-override-module','-x','ir',ll,'-o',binary],0,g.name+' '+opt+' link');
-        run(binary,[],Number(g.expected),g.name+' '+opt+' execute',10000);
+        run('clang',['-'+opt,'-Werror','-Wno-override-module','-x','ir',ll,'-x','c',observer,'-o',binary],0,g.name+' '+opt+' link');
+        assert.equal(run(binary,[],0,g.name+' '+opt+' execute',10000),g.expected+'\n',g.name+' full-width result');
         executions++;
       }
     }else{
