@@ -2,6 +2,7 @@ name: SSA callable leaf reference (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_muldiv_reference.py'
       - 'tests/ssa_checked_reference.py'
       - 'tests/ssa_dynamic_reference.py'
       - 'tests/ssa-leaf-reference-v1.py'
@@ -38,6 +39,10 @@ jobs:
           test "$(uname -m)" = x86_64
           test "$(git hash-object --no-filters tests/ssa_dynamic_reference.py)" = debb4f779d3583f4701e3ed3fd74b80e9ae4fe14
           test "$(git hash-object --no-filters tests/ssa_checked_reference.py)" = 84a8804b463b4c8d7e75b702311762b53f8f2a12
+          test "$(git hash-object --no-filters tests/ssa_muldiv_reference.py)" = 5258b47dbb39faa15e43dea16b7af36fde9153d6
+          python3 tests/ssa_muldiv_reference.py llvm | tee /tmp/muldiv-ssa.log
+          grep -Fx '{"mode": "llvm-O0", "cases": 1350, "passed": 1350, "mulReject": 258, "divReject": 48, "mutants": [258, 204]}' /tmp/muldiv-ssa.log
+          grep -Fx '{"mode": "llvm-O2", "cases": 1350, "passed": 1350, "mulReject": 258, "divReject": 48, "mutants": [258, 204]}' /tmp/muldiv-ssa.log
           python3 tests/ssa_checked_reference.py llvm | tee /tmp/checked-ssa.log
           grep -Fx '{"mode": "llvm-O0", "cases": 726, "passed": 726, "overflow": 168, "mutants": [168, 112]}' /tmp/checked-ssa.log
           grep -Fx '{"mode": "llvm-O2", "cases": 726, "passed": 726, "overflow": 168, "mutants": [168, 112]}' /tmp/checked-ssa.log
