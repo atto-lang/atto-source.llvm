@@ -1,0 +1,110 @@
+#pragma once
+#include <array>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <utility>
+
+namespace oreslang::runtime {
+// Standalone host reference. Construct on owner, retain until callers exit.
+// Fixed storage; linear scans are bounded, not lock-free or hard realtime.
+template<std::size_t N> class OwnerCompletionPump {
+    static_assert(N>0 && N<=65536, "bounded capacity");
+    struct Identity {};
+    static std::shared_ptr<const Identity>& local_identity() {
+        static thread_local std::shared_ptr<const Identity> id;
+        return id;
+    }
+    static auto bind_owner() {
+        auto& id=local_identity();
+        if(!id)id=std::make_shared<const Identity>();
+        return id;
+    }
+public:
+    class Ticket {
+        friend class OwnerCompletionPump;
+        std::shared_ptr<const Identity> pump_;
+        std::size_t slot_;
+        std::uint64_t generation_;
+        Ticket(std::shared_ptr<const Identity> p,std::size_t s,std::uint64_t g)
+          :pump_(std::move(p)),slot_(s),generation_(g){}
+    public:
+        Ticket(const Ticket&)=default;
+        Ticket& operator=(const Ticket&)=default;
+    };
+    enum class Result { ran, timeout, drained, foreign, busy };
+private:
+    enum class Phase { free, reserved, ready, running };
+    struct Slot { Phase phase=Phase::free; std::uint64_t generation=0,value=0; };
+    const std::shared_ptr<const Identity> owner_=bind_owner();
+    const std::shared_ptr<const Identity> identity_=std::make_shared<const Identity>();
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::array<Slot,N> slots_{};
+    std::array<std::size_t,N> ready_{};
+    std::size_t head_=0,tail_=0,count_=0,live_=0;
+    bool sealed_=false,active_=false;
+    static std::size_t advance(std::size_t i){return i+1==N?0:i+1;}
+    bool valid(const Ticket& t) const {
+        return t.pump_.get()==identity_.get() && t.slot_<N && slots_[t.slot_].generation==t.generation_;
+    }
+    void release(std::size_t i){slots_[i].phase=Phase::free;slots_[i].value=0;--live_;}
+    struct Exit {
+        OwnerCompletionPump& pump; std::size_t slot;
+        ~Exit(){
+            {std::lock_guard<std::mutex> hold(pump.mutex_);pump.release(slot);pump.active_=false;}
+            pump.cv_.notify_one();
+        }
+    };
+public:
+    // Reserve before initiating I/O. Exhausted generations permanently retire
+    // their slot; no wrapping, no caller-supplied identity or generation.
+    std::optional<Ticket> reserve(){
+        std::lock_guard<std::mutex> hold(mutex_);
+        if(sealed_)return {};
+        for(std::size_t i=0;i<N;++i){auto& s=slots_[i];
+            if(s.phase==Phase::free && s.generation!=std::numeric_limits<std::uint64_t>::max()){
+                ++s.generation;s.phase=Phase::reserved;++live_;
+                return Ticket(identity_,i,s.generation);
+            }
+        }
+        return {};
+    }
+    // Complete an accepted reservation, including after seal. Publish and
+    // predicate update are one locked transition. Duplicate/stale tickets fail.
+    bool complete(const Ticket& t,std::uint64_t value){
+        {std::lock_guard<std::mutex> hold(mutex_);
+         if(!valid(t)||slots_[t.slot_].phase!=Phase::reserved)return false;
+         auto& s=slots_[t.slot_];s.value=value;s.phase=Phase::ready;
+         ready_[tail_]=t.slot_;tail_=advance(tail_);++count_;}
+        cv_.notify_one();return true;
+    }
+    // Cancellation only wins before completion. A ready or active callback
+    // must drain; cancellation of external I/O is a separate host obligation.
+    bool cancel(const Ticket& t){
+        {std::lock_guard<std::mutex> hold(mutex_);
+         if(!valid(t)||slots_[t.slot_].phase!=Phase::reserved)return false;
+         release(t.slot_);}
+        cv_.notify_one();return true;
+    }
+    void seal(){
+        {std::lock_guard<std::mutex> hold(mutex_);sealed_=true;}
+        cv_.notify_one();
+    }
+    template<class F> Result run_one(std::chrono::milliseconds timeout,F&& f){
+        if(local_identity().get()!=owner_.get())return Result::foreign;
+        std::unique_lock<std::mutex> hold(mutex_);
+        if(active_)return Result::busy;
+        if(!cv_.wait_for(hold,timeout,[&]{return count_!=0||(sealed_&&live_==0);}))return Result::timeout;
+        if(count_==0)return Result::drained;
+        const auto i=ready_[head_];head_=advance(head_);--count_;
+        const auto value=slots_[i].value;slots_[i].phase=Phase::running;active_=true;
+        hold.unlock();Exit exit{*this,i};std::forward<F>(f)(value);return Result::ran;
+    }
+};
+} // namespace oreslang::runtime
