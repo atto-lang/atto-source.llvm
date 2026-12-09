@@ -1,4 +1,5 @@
 // Host reference: actor lock first, then lane locks in ascending order.
+#include "migration_budget.hpp"
 #include <array>
 #include <barrier>
 #include <cassert>
@@ -12,7 +13,7 @@ public:
     struct Ticket { unsigned actor; uint64_t gen; bool operator==(const Ticket&) const = default; };
 private:
     enum Phase { idle, ready, running };
-    struct Actor { std::mutex lock; uint64_t gen=0; Phase phase=idle; unsigned lane=0; };
+    struct Actor { std::mutex lock; uint64_t gen=0; Phase phase=idle; unsigned lane=0; MigrationBudget migration; };
     struct Lane { std::mutex lock; std::array<Ticket,2> entries{}; unsigned size=0; };
     std::array<Actor,8> actors{};
     std::array<Lane,4> lanes{};
@@ -30,16 +31,17 @@ public:
         auto& a=actors[id]; auto& q=lanes[lane];
         std::lock_guard actor_guard(a.lock); std::lock_guard lane_guard(q.lock);
         if(a.phase!=idle||a.gen==UINT64_MAX||q.size==q.entries.size()) return 0;
-        ++a.gen; a.phase=ready; a.lane=lane; q.entries[q.size++]={id,a.gen}; return a.gen;
+        ++a.gen; if(!a.migration.reset(a.gen)) std::terminate(); a.phase=ready; a.lane=lane; q.entries[q.size++]={id,a.gen}; return a.gen;
     }
     bool transfer(Ticket t,unsigned from,unsigned to) {
         if(t.actor>=actors.size()||from>=lanes.size()||to>=lanes.size()||from==to||domain(from)!=domain(to)) return false;
         auto& a=actors[t.actor]; std::lock_guard actor_guard(a.lock);
-        if(!live(a,t,ready,from)) return false;
+        if(!live(a,t,ready,from)||!a.migration.permits(t.gen)) return false;
         std::lock_guard low(lanes[from<to?from:to].lock);
         std::lock_guard high(lanes[from<to?to:from].lock);
         auto& src=lanes[from]; auto& dst=lanes[to];
         if(!src.size||src.entries[src.size-1]!=t||dst.size==dst.entries.size()) return false;
+        if(!a.migration.consume(t.gen)) std::terminate();
         --src.size; dst.entries[dst.size++]=t; a.lane=to; return true;
     }
     bool claim(Ticket t,unsigned lane) {
@@ -81,6 +83,12 @@ public:
 };
 int main() {
     using T=Queues::Ticket;
+    Queues bounded;
+    assert(bounded.enqueue(0,0)==1);
+    assert(bounded.transfer(T{0,1},0,1)&&bounded.transfer(T{0,1},1,0));
+    assert(!bounded.transfer(T{0,1},0,1)&&bounded.claim(T{0,1},0)&&bounded.finish(T{0,1},0));
+    assert(bounded.enqueue(0,1)==2&&!bounded.transfer(T{0,1},1,0)&&bounded.transfer(T{0,2},1,0));
+    assert(bounded.invariant());
     constexpr unsigned rounds=2000;
     std::array<Queues,rounds> slots;
     std::array<bool,rounds> left{},right{};
