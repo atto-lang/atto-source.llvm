@@ -2,6 +2,7 @@
 // No source lowering, physical destruction or backend certification.
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -141,7 +142,52 @@ static int rank_trace(){
     need(check_ranks(g,{-1,0,-1}));need(!check_ranks(g,{-1,1,-1}));need(!check_ranks(g,{0,0,-1}));need(!check_ranks(g,{-1,-1,-1}));need(!check_ranks(g,{-1,0}));
     return 0;
 }
+// Fixed numeric node identities; validate old certificate and new graph first.
+// This is a host-reference predicate, not an incremental compiler cache.
+static std::optional<unsigned> reuse_ranks(const Graph& old,const std::vector<int>& ranks,const Graph& current){
+    if(old.size()!=current.size()||!check_ranks(old,ranks)||!verify(current))return std::nullopt;
+    for(unsigned i=0;i<old.size();++i)if((old[i].channel==Channel::normal)!=(current[i].channel==Channel::normal))return std::nullopt;
+    unsigned checked=0;
+    for(unsigned i=0;i<current.size();++i)if(ranks[i]>=0){
+        for(auto e:current[i].edges)if(ranks[e.dest]>=0){
+            auto unchanged=std::any_of(old[i].edges.begin(),old[i].edges.end(),[&](Edge p){return p.dest==e.dest;});
+            if(!unchanged){++checked;if(ranks[i]<=ranks[e.dest])return std::nullopt;}
+        }
+    }
+    return checked;
+}
+static Graph rank_graph(unsigned mask){
+    Graph g(6);g[0]={Channel::normal,0,{},{},Exit::none};g[5]={Channel::normal,0,{},{},Exit::ret};
+    for(unsigned i=0;i<4;++i){
+        g[0].edges.push_back({i+1,Event::emit_throw,1});
+        g[i+1]={Channel::thrown,1,{},{},Exit::none};
+        for(unsigned j=0;j<4;++j)if(mask&(1u<<(4*i+j)))g[i+1].edges.push_back({j+1,Event::keep,0});
+        g[i+1].edges.push_back({5,Event::handle_throw,1});
+    }
+    return g;
+}
+static int reuse_trace(){
+    struct Case {unsigned mask;Graph graph;std::vector<int> ranks;};
+    std::vector<Case> dags;
+    for(unsigned m=0;m<65536;++m){auto g=rank_graph(m);auto r=generate_ranks(g);if(r)dags.push_back({m,std::move(g),std::move(*r)});}
+    unsigned pairs=0,reused=0,deletion=0,added=0;
+    for(const auto& a:dags)for(const auto& b:dags){
+        auto result=reuse_ranks(a.graph,a.ranks,b.graph);
+        need(result.has_value()==check_ranks(b.graph,a.ranks));++pairs;
+        if(!(b.mask&~a.mask)){need(result.has_value());++deletion;}
+        if(result){++reused;need(*result==static_cast<unsigned>(std::popcount(b.mask&~a.mask)));added+=*result;}
+        std::printf("%u\t%u\t%d\t%d\n",a.mask,b.mask,result?1:0,result?static_cast<int>(*result):-1);
+    }
+    need(pairs==294849&&reused==21857&&deletion==9449&&added==15888);
+    auto g=rank_graph(0);auto ranks=generate_ranks(g);need(ranks.has_value());
+    auto invalid=*ranks;invalid[1]=4;need(!reuse_ranks(g,invalid,g));
+    auto normal=g;normal[0].edges[0].event=Event::keep;normal[0].edges[0].tag=0;normal[1]={Channel::normal,0,{},{},Exit::ret};
+    need(verify(normal));need(!reuse_ranks(g,*ranks,normal));
+    need(!reuse_ranks(g,*ranks,rank_graph(1)));
+    return 0;
+}
 int main(int argc,char** argv){
+    if(argc==2&&std::string_view(argv[1])=="--reuse-trace")return reuse_trace();
     if(argc==2&&std::string_view(argv[1])=="--rank-trace")return rank_trace();
     const bool trace=argc==2&&std::string_view(argv[1])=="--trace";
     if(argc!=1&&!trace)return 2;
