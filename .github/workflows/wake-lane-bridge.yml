@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'verification/wake_lane_bridge.cpp'
+      - 'verification/wake_lane_retry.cpp'
       - 'verification/lane_lock.cpp'
       - 'verification/migration_budget.hpp'
       - 'src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp'
@@ -29,7 +30,7 @@ jobs:
           test "$HEAD_REPO_ID" = "$REPO_ID"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters verification/wake_lane_bridge.cpp)" = 376ec9744eb3a5a3c726474d0469391d5f9553cc
+          test "$(git hash-object --no-filters verification/wake_lane_bridge.cpp)" = 73db95024aa164dd572e82593b038954f36cdf0f
           test "$(git hash-object --no-filters verification/lane_lock.cpp)" = c713632320f95613b2fb0e50f24b25a8d7bd4f8a
           test "$(git hash-object --no-filters verification/migration_budget.hpp)" = 4188443a3582a5e8e31e3cd90c3d9012e135e9d2
           test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp)" = 48b58c1468ee34d5b4cf19e0c0fbada5a1bdc46a
@@ -40,4 +41,11 @@ jobs:
           timeout 30 "$RUNNER_TEMP/bridge-san" | grep -Fx 'WAKE_LANE_BRIDGE_PASS wake_retire=2000 cancel_wake=2000'
           g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=thread verification/wake_lane_bridge.cpp -o "$RUNNER_TEMP/bridge-tsan"
           TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/bridge-tsan" | grep -Fx 'WAKE_LANE_BRIDGE_PASS wake_retire=2000 cancel_wake=2000'
+          test "$(git hash-object --no-filters verification/wake_lane_retry.cpp)" = 39b9a28a79ac53437bc06b8033352c039d00b166
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/wake_lane_retry.cpp -o "$RUNNER_TEMP/retry"
+          timeout 30 "$RUNNER_TEMP/retry" | grep -Fx 'WAKE_RETRY_PASS drained=2000 dual_release=2000 transfer=1'
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all verification/wake_lane_retry.cpp -o "$RUNNER_TEMP/retry-san"
+          timeout 30 "$RUNNER_TEMP/retry-san" | grep -Fx 'WAKE_RETRY_PASS drained=2000 dual_release=2000 transfer=1'
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=thread verification/wake_lane_retry.cpp -o "$RUNNER_TEMP/retry-tsan"
+          TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/retry-tsan" | grep -Fx 'WAKE_RETRY_PASS drained=2000 dual_release=2000 transfer=1'
           test -z "$(git status --porcelain --untracked-files=all)"
