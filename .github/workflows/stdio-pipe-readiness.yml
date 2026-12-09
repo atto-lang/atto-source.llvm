@@ -1,0 +1,36 @@
+name: Real pipe readiness host reference
+on:
+  pull_request:
+    paths: ['experiments/park-retire-gate-v1/**', '.github/workflows/stdio-pipe-readiness.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact head real kernel pipe test
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          d=experiments/park-retire-gate-v1
+          scratch=$(mktemp -d "$RUNNER_TEMP/stdio-pipe.XXXXXX")
+          git hash-object "$d/ready_reservation.cpp" "$d/stdio_scheduler.cpp" "$d/pipe_readiness.cpp"
+          sed '/^static void boundaries()/,$d' "$d/ready_reservation.cpp" > "$scratch/ready_table.hpp"
+          sed '/^static void transfer/,$d' "$d/stdio_scheduler.cpp" > "$scratch/output_lane.hpp"
+          cp "$d/pipe_readiness.cpp" "$scratch/"
+          for opt in O0 O3; do
+            g++ -std=c++20 -Wall -Wextra -Werror -pedantic -pthread "-$opt" "$scratch/pipe_readiness.cpp" -o "$scratch/test"
+            timeout 30 "$scratch/test"
+          done
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -pthread -O1 -g -fsanitize=address,undefined "$scratch/pipe_readiness.cpp" -o "$scratch/san"
+          timeout 30 "$scratch/san"
+          test -z "$(git status --porcelain --untracked-files=all)"
