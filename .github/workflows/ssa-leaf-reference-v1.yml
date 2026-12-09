@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'tests/ssa-leaf-reference-v1.py'
+      - 'tests/ssa_leaf_abi_x86_64.s'
+      - 'tests/ssa_leaf_abi_reference_v1.py'
       - '.github/workflows/ssa-leaf-reference-v1.yml'
   workflow_dispatch:
 permissions:
@@ -25,6 +27,9 @@ jobs:
           test -z "$(git status --porcelain=v1)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object --no-filters tests/ssa-leaf-reference-v1.py)" = 675679b8b043582bc3bfd8fc53431b2bccdbd408
+          test "$(git hash-object --no-filters tests/ssa_leaf_abi_x86_64.s)" = 9bc398625a7e38e65ab9c942ad3d4feadeccb93f
+          test "$(git hash-object --no-filters tests/ssa_leaf_abi_reference_v1.py)" = 9fb7deb85d6eea08010b67ac34e5065218ab91cc
           test "$(uname -m)" = x86_64
+          python3 tests/ssa_leaf_abi_reference_v1.py
           test "$(python3 tests/ssa-leaf-reference-v1.py)" = 'x86_functions=136 x86_calls=2176 arm_functions_assembled=136'
           echo 'SSA_LEAF_REFERENCE_PASS standalone native reference only'
