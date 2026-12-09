@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compile and execute LLVM IR emitted from real production Atto inverted main.
-# This exact source slice supports only two i64 fields in the current parser.
+# Covers the restricted two-i64 and heterogeneous typed-source fixtures.
 set -euo pipefail
 ulimit -c 0
 emitter="${1:?production source-to-MIR emitter}"
@@ -39,9 +39,12 @@ for mode in uninitialized capacity-oob; do
   "$tmp/$mode" >/dev/null 2>&1
   status=$?
   set -e
-  [[ "$status" -ne 0 ]] || {
-    echo "FAIL: production source $mode row escaped runtime bounds guard" >&2; exit 1;
-  }
+  # LLVM trap lowers to SIGILL or SIGTRAP on supported native targets.
+  # Do not count arbitrary failures (including a segfault or launch failure).
+  case "$status" in
+    132|133) ;;
+    *) echo "FAIL: production source $mode expected trap, got status $status" >&2; exit 1 ;;
+  esac
   echo "INVERTED_PRODUCTION_SOURCE_MIR $mode trap_status=$status"
 done
 
@@ -75,8 +78,8 @@ set +e
 "$emitter" source-typed-reject >"$tmp/reject.out" 2>"$tmp/reject.err"
 reject_status=$?
 set -e
-[[ "$reject_status" -ne 0 ]] || {
-  echo 'FAIL: typed MIR admitted i64 payload for bool schema field' >&2; exit 1;
+[[ "$reject_status" -eq 2 && ! -s "$tmp/reject.out" ]] || {
+  echo "FAIL: typed MIR must reject with status 2 and no emitted IR; got $reject_status" >&2; exit 1;
 }
 grep -Fq 'typed inverted write scalar kind mismatch' "$tmp/reject.err"
 echo "INVERTED_PRODUCTION_SOURCE_MIR typed_kind_mismatch_rejected=true status=$reject_status"
