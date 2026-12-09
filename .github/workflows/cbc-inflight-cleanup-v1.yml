@@ -1,0 +1,46 @@
+name: CBC in-flight cleanup (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/CbcInFlightCleanupV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/CbcDropOrderV1.hpp'
+      - 'verification/inflight-cleanup-v1.cpp'
+      - 'formal/CbcInFlightCleanupV1.smt2'
+      - '.github/workflows/cbc-inflight-cleanup-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head in-flight cleanup and sanitizer tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -Isrc/main/cpp/oreslang/runtime verification/inflight-cleanup-v1.cpp -o "$RUNNER_TEMP/inflight-$opt"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime verification/inflight-cleanup-v1.cpp -o "$RUNNER_TEMP/inflight-san"
+          g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -Isrc/main/cpp/oreslang/runtime verification/inflight-cleanup-v1.cpp -o "$RUNNER_TEMP/inflight-tsan"
+          for mode in 0 3 san tsan; do
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 60 "$RUNNER_TEMP/inflight-$mode" > "$RUNNER_TEMP/inflight-$mode.tsv" 2> "$RUNNER_TEMP/inflight-$mode.log"
+            grep -Fx 'CBC_INFLIGHT_PASS races=256 callbacks=1024 replacement=256 controls=2' "$RUNNER_TEMP/inflight-$mode.log"
+            test "$(wc -l < "$RUNNER_TEMP/inflight-$mode.tsv")" -eq 256
+            printf '%s  %s\n' 216f66ea8c40fb6ff0bb6120227ab50081275a7e8c703292418c205c7ccd8246 "$RUNNER_TEMP/inflight-$mode.tsv" | sha256sum -c -
+          done
+          git diff --exit-code HEAD --
+      - name: Replay abstract claim and commit conservation
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcInFlightCleanupV1.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
