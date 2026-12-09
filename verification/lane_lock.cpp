@@ -113,6 +113,7 @@ public:
         return true;
     }
 };
+#ifndef ATTO_LANE_QUEUE_LIBRARY_ONLY
 int main() {
     using T=Queues::Ticket;
     using namespace oreslang::numa;
@@ -153,3 +154,4 @@ int main() {
     mover.join();killer.join();
     std::cout<<"LANE_LOCK_PASS opposite=2000 cancel=2000\n";
 }
+#endif
