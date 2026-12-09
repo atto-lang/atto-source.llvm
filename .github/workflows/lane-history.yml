@@ -42,4 +42,7 @@ jobs:
           g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all verification/lane_history.cpp -o "$RUNNER_TEMP/history-san"
           timeout 30 "$RUNNER_TEMP/history-san" | tee "$RUNNER_TEMP/history-san.log"
           grep -Ex 'LANE_HISTORY_PASS histories=6000 calls=18000 controls=2 elapsed_ms=[0-9]+' "$RUNNER_TEMP/history-san.log"
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=thread verification/lane_history.cpp -o "$RUNNER_TEMP/history-tsan"
+          TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/history-tsan" | tee "$RUNNER_TEMP/history-tsan.log"
+          grep -Ex 'LANE_HISTORY_PASS histories=6000 calls=18000 controls=2 elapsed_ms=[0-9]+' "$RUNNER_TEMP/history-tsan.log"
           test -z "$(git status --porcelain --untracked-files=all)"
