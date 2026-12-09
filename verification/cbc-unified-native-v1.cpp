@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <deque>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 namespace cbc {
 enum class Channel { normal, thrown, raised, panic, cancel };
@@ -87,26 +89,30 @@ using namespace cbc;
 static void need(bool ok){if(!ok)std::abort();}
 static std::vector<Inst> ops(const std::array<unsigned,3>& a,Op op,unsigned begin=0,unsigned end=3){std::vector<Inst> out;for(unsigned i=begin;i<end;++i)out.push_back({op,a[i]});return out;}
 static bool reverse_of(const std::array<unsigned,3>& a,const std::array<unsigned,3>& b){return std::equal(a.begin(),a.end(),b.rbegin());}
-int main(){
+static std::string key(const std::array<unsigned,3>& a){std::string s;for(auto v:a)s+=static_cast<char>('a'+v);return s;}
+int main(int argc,char** argv){
+    const bool trace=argc==2&&std::string_view(argv[1])=="--trace";
+    if(argc!=1&&!trace)return 2;
     constexpr std::array<std::array<unsigned,3>,6> orders{{{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}}};
     unsigned cases=0,positive=0;
-    auto check=[&](const Graph& g,bool expected){need(verify(g)==expected);++cases;positive+=expected;};
+    auto check=[&](const Graph& g,bool expected,const std::string& id){const bool actual=verify(g);need(actual==expected);++cases;positive+=actual;if(trace)std::printf("%s\t%d\n",id.c_str(),actual);};
     for(auto ch:{Channel::thrown,Channel::raised})for(auto a:orders)for(auto d:orders)for(unsigned split=0;split<=3;++split)for(unsigned emit:{1u,2u,3u,0u})for(unsigned handle:{1u,2u,3u,0u}){
         check({{Channel::normal,0,ops(a,Op::acquire),{{1,ch==Channel::thrown?Event::emit_throw:Event::emit_raise,emit}},Exit::none},
             {ch,emit,ops(d,Op::consume,0,split),{{2,Event::keep,0}},Exit::none},
             {ch,emit,ops(d,Op::consume,split),{{3,ch==Channel::thrown?Event::handle_throw:Event::handle_raise,handle}},Exit::none},
-            {Channel::normal,0,{},{},Exit::ret}},emit<=2&&emit>0&&emit==handle&&reverse_of(a,d));
+            {Channel::normal,0,{},{},Exit::ret}},emit<=2&&emit>0&&emit==handle&&reverse_of(a,d),
+            std::string("E\t")+(ch==Channel::thrown?"THROW":"RAISE")+"\t"+key(a)+"\t"+key(d)+"\t"+std::to_string(split)+"\t"+std::to_string(emit)+"\t"+std::to_string(handle));
     }
     for(auto a:orders)for(auto b:orders)for(auto d:orders)for(unsigned tag:{1u,2u}){
         check({{Channel::normal,0,{},{{1,Event::keep,0},{2,Event::keep,0}},Exit::none},
             {Channel::normal,0,ops(a,Op::acquire),{{3,Event::emit_throw,tag}},Exit::none},
             {Channel::normal,0,ops(b,Op::acquire),{{3,Event::emit_throw,tag}},Exit::none},
             {Channel::thrown,tag,ops(d,Op::consume),{{4,Event::handle_throw,tag}},Exit::none},
-            {Channel::normal,0,{},{},Exit::ret}},a==b&&reverse_of(a,d));
+            {Channel::normal,0,{},{},Exit::ret}},a==b&&reverse_of(a,d),"J\t"+key(a)+"\t"+key(b)+"\t"+key(d)+"\t"+std::to_string(tag));
     }
     for(auto ch:{Channel::panic,Channel::cancel})for(auto a:orders)for(auto d:orders){
         check({{Channel::normal,0,ops(a,Op::acquire),{{1,ch==Channel::panic?Event::panic:Event::cancel,0}},Exit::none},
-            {ch,0,ops(d,Op::consume),{},ch==Channel::panic?Exit::panicked:Exit::cancelled}},reverse_of(a,d));
+            {ch,0,ops(d,Op::consume),{},ch==Channel::panic?Exit::panicked:Exit::cancelled}},reverse_of(a,d),std::string("T\t")+(ch==Channel::panic?"PANIC":"CANCEL")+"\t"+key(a)+"\t"+key(d));
     }
     need(cases==5112&&positive==120);
     const Node terminal{Channel::normal,0,{},{},Exit::ret};
@@ -121,5 +127,5 @@ int main(){
     need(!verify({{Channel::normal,0,{{Op::use,0}},{},Exit::ret}}));
     need(!verify({{Channel::normal,0,{{Op::acquire,256}},{},Exit::ret}}));
     need(!verify({{Channel::normal,0,{},{{1,Event::emit_throw,1}},Exit::none},{Channel::thrown,1,{},{{2,Event::keep,0}},Exit::none},{Channel::thrown,2,{},{{3,Event::handle_throw,2}},Exit::none},terminal}));
-    std::printf("CBC_NATIVE_UNIFIED_PASS cases=%u positive=%u negative=%u controls=10\n",cases,positive,cases-positive);
+    if(!trace)std::printf("CBC_NATIVE_UNIFIED_PASS cases=%u positive=%u negative=%u controls=10\n",cases,positive,cases-positive);
 }
