@@ -1,0 +1,42 @@
+name: Shared checked i32 matrix native execution
+on:
+  pull_request:
+    paths:
+      - 'tests/checked_i32_shared_matrix*.mjs'
+      - 'tests/fixtures/checked-i32-guard-boundary-matrix-v1.json'
+      - 'src/main/cpp/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/shared-checked-i32-matrix.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source head and shared fixture
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git hash-object tests/fixtures/checked-i32-guard-boundary-matrix-v1.json)" = 55976da3e81412321747a07e8318585d3fa3c340
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+      - name: Check independent fixture oracle and rejection paths
+        run: node --test tests/checked_i32_shared_matrix.test.mjs
+      - name: Install LLVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-19-dev clang-19 ninja-build libssl-dev libzstd-dev binutils
+      - name: Build actual compiler and execute pinned source guests
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm
+          cmake --build build --target oreslang-llvmc --parallel 2
+          node tests/checked_i32_shared_matrix.mjs build/oreslang-llvmc clang-19
+          git diff --exit-code HEAD --
