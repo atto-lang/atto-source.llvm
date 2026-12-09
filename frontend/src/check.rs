@@ -664,6 +664,24 @@ fn generator_arg(f: &Func, target: &Func, args: &[Expr]) -> Option<TGenArg> {
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
+    // Presence-argument ABI is not yet integrated in this donor branch.
+    // Inspect ASTs independently of parsing, including generated signatures.
+    let params = p.funcs.iter().flat_map(|f| f.params.iter())
+        .chain(p.classes.iter().flat_map(|c| c.ctor.iter().flat_map(|k| k.params.iter())))
+        .chain(p.classes.iter().flat_map(|c| c.methods.iter().flat_map(|m| m.params.iter())))
+        .chain(p.actors.iter().flat_map(|a| a.methods.iter().flat_map(|m| m.params.iter())))
+        .chain(p.actor_interface.iter().flat_map(|a| a.methods.iter().flat_map(|m| m.params.iter())));
+    for q in params {
+        if q.exclusive && !q.mutable {
+            return Err(Diagnostic::new(q.pos, "E_COPY_UNPROVEN", "exclusive formal must be mutable"));
+        }
+        if q.omittable {
+            if q.mutable || q.exclusive || !matches!(q.ty, Type::OptionInt | Type::OptionResultIntStr) {
+                return Err(Diagnostic::new(q.pos, "E_OMITTABLE_DEFAULT", "omission requires an immutable Option formal"));
+            }
+            return Err(Diagnostic::new(q.pos, "E_UNSUPPORTED", "omittable parameter presence ABI is not integrated"));
+        }
+    }
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -1365,6 +1383,7 @@ pub fn check(p: &Program) -> R<TProgram> {
         for (m, mi) in a.methods.iter().zip(&info.methods) {
             for (q, t) in m.params.iter().zip(&mi.params).map(|(q, t)| (q, *t)).chain(std::iter::once((
                 &Param {
+                    omittable: false,
                     name: String::new(),
                     ty: mi.ret,
                     mutable: false,

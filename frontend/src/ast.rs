@@ -201,6 +201,8 @@ pub struct Func {
 
 #[derive(Clone, Debug)]
 pub struct Param {
+    /// Independent name-position omission marker, not a type or loan flag.
+    pub omittable: bool,
     pub name: String,
     pub ty: Type,
     pub mutable: bool,

@@ -1494,34 +1494,42 @@ impl Parser {
             return Err(unsupported(pos, "structural parameters"));
         }
         let exclusive = self.eat_word("mut");
-        // compatibility form `name: type [mut]`
-        if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
+        let name_first = matches!(self.peek(), Tok::Ident(_))
+            && (*self.peek_at(1) == Tok::Colon
+                || (*self.peek_at(1) == Tok::Question && *self.peek_at(2) == Tok::Colon));
+        let (name, pos, ty, mutable, omittable) = if name_first {
             let (name, pos) = self.ident("a parameter name")?;
-            self.advance();
+            let omittable = self.eat(&Tok::Question);
+            self.expect(Tok::Colon, "':' after parameter name")?;
             let ty = self.parse_type()?;
             let mutable = self.eat_word("mut");
-            if exclusive && mutable { return Err(Diagnostic::new(pos, "E_SYNTAX", "duplicate mut formal")); }
-            let mut param = self.finish_param(name, ty, mutable || exclusive, pos)?;
-            param.exclusive = exclusive;
-            return Ok(param);
+            (name, pos, ty, mutable, omittable)
+        } else {
+            let ty = self.parse_type()?;
+            let mutable = self.eat_word("mut");
+            let (name, pos) = self.ident("a parameter name")?;
+            let omittable = self.eat(&Tok::Question);
+            (name, pos, ty, mutable, omittable)
+        };
+        if exclusive && mutable {
+            return Err(Diagnostic::new(pos, "E_SYNTAX", "duplicate mut formal"));
         }
-        let ty = self.parse_type()?;
-        let mutable = self.eat_word("mut");
-        let (name, pos) = self.ident("a parameter name")?;
-        if exclusive && mutable { return Err(Diagnostic::new(pos, "E_SYNTAX", "duplicate mut formal")); }
-        let mut param = self.finish_param(name, ty, mutable || exclusive, pos)?;
-        param.exclusive = exclusive;
-        Ok(param)
+        self.finish_param(name, ty, mutable || exclusive, exclusive, omittable, pos)
     }
 
-    fn finish_param(&self, name: String, ty: Type, mutable: bool, pos: Pos) -> R<Param> {
+    fn finish_param(&self, name: String, ty: Type, mutable: bool, exclusive: bool,
+        omittable: bool, pos: Pos) -> R<Param> {
         if ty == Type::Void {
             return Err(Diagnostic::new(pos, "E_TYPE", "a parameter cannot have type void"));
         }
         if *self.peek() == Tok::Assign {
             return Err(unsupported(self.pos(), "default parameter values"));
         }
-        Ok(Param { name, ty, mutable, exclusive: false, pos })
+        if omittable && (mutable || exclusive || !matches!(ty, Type::OptionInt | Type::OptionResultIntStr)) {
+            return Err(Diagnostic::new(pos, "E_OMITTABLE_DEFAULT",
+                "omission requires an immutable Option formal"));
+        }
+        Ok(Param { name, ty, mutable, exclusive, omittable, pos })
     }
 
     // ----------------------------------------------------------- statements
