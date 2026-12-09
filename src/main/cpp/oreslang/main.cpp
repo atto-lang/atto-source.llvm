@@ -1,6 +1,7 @@
 #include "oreslang/frontend/ClosedMetadataScalarV1.hpp"
 #include "oreslang/backend/LlvmCodegen.hpp"
 #include "oreslang/backend/CheckedI32Source.hpp"
+#include "oreslang/backend/TypedOverflowRecoveryV1.hpp"
 #include "oreslang/frontend/AttoIndexDeclarationsV1.hpp"
 #include "oreslang/backend/GradualArrayBoundsV1.hpp"
 #include "oreslang/backend/CountedReadyGuest.hpp"
@@ -720,6 +721,22 @@ int main(int argc, char** argv) {
         }catch(const std::exception& e){
             print_safe_diagnostic(std::cerr,e.what(),512);
             std::cerr<<'\n';
+            return 2;
+        }
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "--typed-overflow-recovery-v1") {
+        try {
+            if (argc != 3 || std::filesystem::path(argv[2]).extension() != ".atto")
+                throw std::invalid_argument("usage: --typed-overflow-recovery-v1 source.atto");
+            const auto source = read_regular_source(argv[2], 16384, "typed recovery source exceeds limit");
+            require_valid_source_utf8(source);
+            const auto ir = oreslang::typed_overflow_v1::compile(source);
+            std::cout << ir;
+            std::cout.flush();
+            return std::cout ? 0 : 1;
+        } catch (const std::exception& e) {
+            print_safe_diagnostic(std::cerr,e.what(),512);
+            std::cerr << '\n';
             return 2;
         }
     }
