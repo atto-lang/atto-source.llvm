@@ -48,6 +48,32 @@ int main() {
         next.close(); np.reset();
         REQUIRE(next.retired() && next.recycled() && pool.available()==1);
     }
+    // Rounded small and large block padding must not become visible to a pin.
+    {
+        P ppool(1,16*1024,2);
+        auto session=ppool.open(8);
+        auto p=session.pin(),q=session.pin();
+        REQUIRE(session && p && q);
+        for (const std::size_t bytes : {std::size_t{1},std::size_t{17},std::size_t{1001}}) {
+            auto h=p.allocate(bytes);
+            REQUIRE(h);
+            REQUIRE(p.write(h.value,bytes-1,0x71)==SlabStatus::Ok);
+            REQUIRE(q.read(h.value,bytes-1).value==0x71);
+            REQUIRE(p.write(h.value,bytes,0x72)==SlabStatus::InvalidSize);
+            REQUIRE(q.read(h.value,bytes).status==SlabStatus::InvalidSize);
+            REQUIRE(q.read(h.value,std::numeric_limits<std::size_t>::max()).status==SlabStatus::InvalidSize);
+            const auto copy=h.value;
+            REQUIRE(p.free(h.value)==SlabStatus::Ok);
+            REQUIRE(!q.read(copy,0));
+        }
+        auto fresh=p.allocate(17);
+        REQUIRE(fresh);
+        session.close();
+        REQUIRE(q.write(fresh.value,16,0x73)==SlabStatus::Ok);
+        REQUIRE(q.write(fresh.value,17,0x74)==SlabStatus::InvalidSize);
+        p.reset();q.reset();
+        REQUIRE(session.retired() && session.recycled());
+    }
     // Session destruction requests close; a surviving pin keeps the heap and
     // pool alive. Even destruction of the public pool wrapper cannot unmap it.
     P::Pin survivor;
