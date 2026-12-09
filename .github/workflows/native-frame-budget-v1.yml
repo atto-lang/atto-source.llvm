@@ -30,3 +30,13 @@ jobs:
           done
           clang++ -std=c++17 -Wall -Wextra -Werror -pthread -O1 -g -fsanitize=address,undefined experiments/frame-budget-v1/actor_frame_budget_v1_test.cpp -o "$RUNNER_TEMP/frame-budget-san"
           timeout 90 "$RUNNER_TEMP/frame-budget-san"
+      - name: Execute preallocated execution frame reference
+        run: |
+          set -euo pipefail
+          test "$(git hash-object experiments/frame-budget-v1/execution_frame_stack_v1.cpp)" = ac306d0781501db09cc996fe77978e15b5711dfa
+          for opt in 0 3; do
+            g++ -std=c++17 -Wall -Wextra -Werror -pthread -O"$opt" experiments/frame-budget-v1/execution_frame_stack_v1.cpp -o "$RUNNER_TEMP/execution-frames-$opt"
+            timeout 90 "$RUNNER_TEMP/execution-frames-$opt"
+          done
+          clang++ -std=c++17 -Wall -Wextra -Werror -pthread -O1 -g -fsanitize=address,undefined experiments/frame-budget-v1/execution_frame_stack_v1.cpp -o "$RUNNER_TEMP/execution-frames-san"
+          timeout 90 "$RUNNER_TEMP/execution-frames-san"
