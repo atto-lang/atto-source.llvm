@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'tests/ssa-leaf-reference-v1.py'
+      - 'tests/ssa_leaf_llvm_reference.py'
       - 'tests/ssa_leaf_abi_x86_64.s'
       - 'tests/ssa_leaf_abi_reference_v1.py'
       - 'tests/ssa_leaf_abi_x86_64_v2.s'
@@ -31,7 +32,12 @@ jobs:
           test "$(git hash-object --no-filters tests/ssa-leaf-reference-v1.py)" = 675679b8b043582bc3bfd8fc53431b2bccdbd408
           test "$(git hash-object --no-filters tests/ssa_leaf_abi_x86_64.s)" = 9bc398625a7e38e65ab9c942ad3d4feadeccb93f
           test "$(git hash-object --no-filters tests/ssa_leaf_abi_reference_v1.py)" = 9fb7deb85d6eea08010b67ac34e5065218ab91cc
+          test "$(git hash-object --no-filters tests/ssa_leaf_llvm_reference.py)" = ac9568a5c2c5f67138a7f8167645670425f66b46
           test "$(uname -m)" = x86_64
+          python3 tests/ssa_leaf_llvm_reference.py | tee /tmp/llvm-ssa-leaf.log
+          grep -Fx -- '-O0 LLVM_LEAF_PASS cases=142 calls=2272 branchDetected=116 phiDetected=120' /tmp/llvm-ssa-leaf.log
+          grep -Fx -- '-O2 LLVM_LEAF_PASS cases=142 calls=2272 branchDetected=116 phiDetected=120' /tmp/llvm-ssa-leaf.log
+          grep -Fx '{"cases": 142, "nativeCalls": 4544, "armFunctionsCompiled": 426, "malformedRejected": 8}' /tmp/llvm-ssa-leaf.log
           python3 tests/ssa_leaf_abi_reference_v1.py
           test "$(git hash-object --no-filters tests/ssa_leaf_abi_x86_64_v2.s)" = 32db8419cb82a0e3aaeca947584a9dda8f4e8409
           test "$(git hash-object --no-filters tests/ssa_leaf_abi_reference_v2.py)" = 84db35ae990e6fa57261c1976de47cf3c651c9f7
