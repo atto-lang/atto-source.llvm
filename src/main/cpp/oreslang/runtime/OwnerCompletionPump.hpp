@@ -12,7 +12,7 @@
 
 namespace oreslang::runtime {
 // Standalone host reference. Construct on owner, retain until callers exit.
-// Fixed storage; linear scans are bounded, not lock-free or hard realtime.
+// Fixed storage and O(1) free-slot indexing; not lock-free or hard realtime.
 template<std::size_t N> class OwnerCompletionPump {
     static_assert(N>0 && N<=65536, "bounded capacity");
     struct Identity {};
@@ -46,14 +46,18 @@ private:
     std::mutex mutex_;
     std::condition_variable cv_;
     std::array<Slot,N> slots_{};
-    std::array<std::size_t,N> ready_{};
+    std::array<std::size_t,N> ready_{},free_{};
+    std::size_t free_count_=0;
     std::size_t head_=0,tail_=0,count_=0,live_=0;
     bool sealed_=false,active_=false;
     static std::size_t advance(std::size_t i){return i+1==N?0:i+1;}
     bool valid(const Ticket& t) const {
         return t.pump_.get()==identity_.get() && t.slot_<N && slots_[t.slot_].generation==t.generation_;
     }
-    void release(std::size_t i){slots_[i].phase=Phase::free;slots_[i].value=0;--live_;}
+    void release(std::size_t i){
+        slots_[i].phase=Phase::free;slots_[i].value=0;--live_;
+        if(slots_[i].generation!=std::numeric_limits<std::uint64_t>::max())free_[free_count_++]=i;
+    }
     struct Exit {
         OwnerCompletionPump& pump; std::size_t slot;
         ~Exit(){
@@ -62,18 +66,22 @@ private:
         }
     };
 public:
+    OwnerCompletionPump():OwnerCompletionPump(0){}
+    // Seeded host-only constructor for deterministic exhaustion qualification.
+    explicit OwnerCompletionPump(std::uint64_t initial_generation){
+        for(std::size_t i=0;i<N;++i){
+            slots_[i].generation=initial_generation;
+            if(initial_generation!=std::numeric_limits<std::uint64_t>::max())free_[free_count_++]=N-1-i;
+        }
+    }
     // Reserve before initiating I/O. Exhausted generations permanently retire
     // their slot; no wrapping, no caller-supplied identity or generation.
     std::optional<Ticket> reserve(){
         std::lock_guard<std::mutex> hold(mutex_);
-        if(sealed_)return {};
-        for(std::size_t i=0;i<N;++i){auto& s=slots_[i];
-            if(s.phase==Phase::free && s.generation!=std::numeric_limits<std::uint64_t>::max()){
-                ++s.generation;s.phase=Phase::reserved;++live_;
-                return Ticket(identity_,i,s.generation);
-            }
-        }
-        return {};
+        if(sealed_||free_count_==0)return {};
+        const auto i=free_[--free_count_];auto& s=slots_[i];
+        ++s.generation;s.phase=Phase::reserved;++live_;
+        return Ticket(identity_,i,s.generation);
     }
     // Complete an accepted reservation, including after seal. Publish and
     // predicate update are one locked transition. Duplicate/stale tickets fail.
