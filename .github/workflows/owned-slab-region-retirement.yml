@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp'
       - 'src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp'
+      - 'src/main/cpp/oreslang/runtime/OwnedSlabByteRange.hpp'
       - 'tests/owned_actor_slab_region_pool_test.cpp'
       - 'tests/owned_slab_preflight_geometry_test.cpp'
       - 'tests/formal/owned-slab-preflight-v1.smt2'
@@ -29,7 +30,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp)" = 4a1e08c938d911c911ab1e2b6f9593d4ab06f780
           test "$(git hash-object tests/owned_slab_preflight_geometry_test.cpp)" = 5d7fdc051c91b61e666e85ea54a35dab986411d7
-          test "$(git hash-object src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp)" = 508c873b43afc4dbd27d37e2373d470426836227
+          test "$(git hash-object src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp)" = ace1e2f11df837ef708570397cdff0224eaa7c49
           test "$(git hash-object tests/owned_actor_slab_region_pool_test.cpp)" = 98088f1ba19012d07cd2770551e2a064d9f1030c
           g++ -std=c++17 -Wall -Wextra -Werror -O2 -Isrc/main/cpp tests/owned_actor_slab_region_pool_test.cpp -o /tmp/owned-slab
           /tmp/owned-slab | tee /tmp/owned-slab.txt
