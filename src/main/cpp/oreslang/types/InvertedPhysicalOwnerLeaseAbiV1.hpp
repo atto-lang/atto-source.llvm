@@ -227,7 +227,11 @@ public:
             if (state.readers != 0 || state.writer) return false;
         }
         for (const auto& entry : owners_) {
-            if (entry.second.domain == id) entry.second.owner->state_->closed = true;
+            if (entry.second.domain == id) {
+                auto& state = *entry.second.owner->state_;
+                state.closed = true;
+                Owner::reclaim_closed_backing_locked(state);
+            }
         }
         // Release owner locks before destroying any last owner shared_ptr:
         // its destructor also takes the owner mutex. Closed is terminal.

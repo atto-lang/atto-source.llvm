@@ -76,6 +76,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/types/InvertedPhysicalOwnerV1.hpp)" = ae6b4f8d261a8fa7b83577363a0acfe12476879c
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp)" = b4b4c26d0b2bfeba6f4091c1936a7fbf956b694a
+          test "$(git hash-object --no-filters tests/inverted_physical_owner_v1_test.cpp)" = ec4341dc4fb3291ed9b555a7d7eaeed2fd2a0ff3
           "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
             -fsanitize=address,undefined -fno-omit-frame-pointer \
             -Isrc/main/cpp tests/inverted_physical_owner_v1_test.cpp \
