@@ -4,6 +4,8 @@ on:
     paths:
       - 'tests/checked_i32_shared_matrix*.mjs'
       - 'tests/checked_i32_scale_reference.c'
+      - 'tests/checked_i32_scale_policy.cpp'
+      - 'tests/checked_i32_scale_emission.mjs'
       - 'tests/checked_i32_scale_reference.mjs'
       - 'tests/fixtures/checked-i32-guard-boundary-matrix-v1.json'
       - 'tests/fixtures/checked-i32-predicate-witness-composition.smt2'
@@ -107,6 +109,14 @@ jobs:
             grep -Fx 'I32_SCALE_WASM_REFERENCE_PASS cases=2159031 admitted=1188039 denied=970992' "$RUNNER_TEMP/scale-wasm-$opt.log"
           done
           echo NATIVE_AND_WASM_REFERENCE_ONLY_NOT_ATTO_COMPILER
+      - name: Execute production scale admission helper under UBSan
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/cpp/oreslang/backend/CheckedI32Scale.hpp)" = 8eb3d3dd16eaf3978483cd2a4026a9d394591ed2
+          test "$(git hash-object tests/checked_i32_scale_policy.cpp)" = e430a4d79a9ba15e93fce149b723852b912598d4
+          clang++-19 -std=c++17 -Wall -Wextra -Werror -O2 -fsanitize=undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/backend tests/checked_i32_scale_policy.cpp -o "$RUNNER_TEMP/scale-policy"
+          "$RUNNER_TEMP/scale-policy" | tee "$RUNNER_TEMP/scale-policy.log"
+          grep -Fx 'LLVM_I32_SCALE_POLICY_PASS factors=131109 intervals=3630 witnesses=1966080' "$RUNNER_TEMP/scale-policy.log"
       - name: Build actual compiler and execute pinned source guests
         run: |
           set -euo pipefail
@@ -114,4 +124,9 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm
           cmake --build build --target oreslang-llvmc --parallel 2
           node tests/checked_i32_shared_matrix.mjs build/oreslang-llvmc clang-19
+          test "$(git hash-object src/main/cpp/oreslang/backend/CheckedI32Source.hpp)" = be1880a77b957db7fb9d74a72587a0cd07ad9235
+          test "$(git hash-object src/main/cpp/oreslang/main.cpp)" = cf18265b86a7c4b872e20fcc7580940e062158ee
+          test "$(git hash-object tests/checked_i32_scale_emission.mjs)" = fb6a69c96793e36bad3818db5bcd42de042e6cf4
+          node tests/checked_i32_scale_emission.mjs build/oreslang-llvmc clang-19 | tee "$RUNNER_TEMP/scale-emission.log"
+          grep -Fx 'LLVM_I32_SCALE_EMISSION_PASS modules=120 values=1308 static_denials=120 retained=6' "$RUNNER_TEMP/scale-emission.log"
           git diff --exit-code HEAD --
