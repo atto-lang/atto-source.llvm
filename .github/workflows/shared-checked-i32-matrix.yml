@@ -7,6 +7,8 @@ on:
       - 'tests/fixtures/checked-i32-predicate-witness-composition.smt2'
       - 'tests/fixtures/checked-i32-arithmetic-transfer.smt2'
       - 'tests/fixtures/checked-i32-multiply-machine.smt2'
+      - 'tests/fixtures/checked-i32-division-monotonicity.smt2'
+      - 'tests/fixtures/checked-i32-reassociation-validation.smt2'
       - 'src/main/cpp/**'
       - 'CMakeLists.txt'
       - '.github/workflows/shared-checked-i32-matrix.yml'
@@ -49,6 +51,12 @@ jobs:
           test "$(git hash-object tests/fixtures/checked-i32-multiply-machine.smt2)" = 0156444a55b1d1bd217a3ab495db135126fcad59
           timeout 60s z3 tests/fixtures/checked-i32-multiply-machine.smt2 > "$RUNNER_TEMP/multiply-machine.log"
           printf '%s\n' unsat unsat unsat sat | diff - "$RUNNER_TEMP/multiply-machine.log"
+          test "$(git hash-object tests/fixtures/checked-i32-division-monotonicity.smt2)" = 8d7e5969dd9db3acd180f95a9ea33c70ab6e8079
+          timeout 60s z3 tests/fixtures/checked-i32-division-monotonicity.smt2 > "$RUNNER_TEMP/checked-i32-division-monotonicity.smt2.log"
+          printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/checked-i32-division-monotonicity.smt2.log"
+          test "$(git hash-object tests/fixtures/checked-i32-reassociation-validation.smt2)" = c345cf4f939ea0291393682094c748ffbb59765a
+          timeout 60s z3 tests/fixtures/checked-i32-reassociation-validation.smt2 > "$RUNNER_TEMP/checked-i32-reassociation-validation.smt2.log"
+          printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/checked-i32-reassociation-validation.smt2.log"
       - name: Check independent fixture oracle and rejection paths
         run: node --test tests/checked_i32_shared_matrix.test.mjs
       - name: Install LLVM
