@@ -16,6 +16,7 @@ on:
       - 'tests/fixtures/checked-i32-rewrite-context-ledger.smt2'
       - 'tests/fixtures/checked-i32-scalar-strength-reduction.smt2'
       - 'tests/fixtures/checked-i32-strength-reduction-intervals.smt2'
+      - 'tests/fixtures/checked-i32-scale-thresholds.smt2'
       - 'src/main/cpp/**'
       - 'CMakeLists.txt'
       - '.github/workflows/shared-checked-i32-matrix.yml'
@@ -80,6 +81,10 @@ jobs:
           timeout 60s z3 tests/fixtures/checked-i32-strength-reduction-intervals.smt2 > "$RUNNER_TEMP/shift-interval.log" 2> "$RUNNER_TEMP/shift-interval.err"
           test ! -s "$RUNNER_TEMP/shift-interval.err"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/shift-interval.log"
+          test "$(git hash-object tests/fixtures/checked-i32-scale-thresholds.smt2)" = 97a296ce6403774fbb09f73bb6fa7f1de2a150c3
+          timeout 60s z3 tests/fixtures/checked-i32-scale-thresholds.smt2 > "$RUNNER_TEMP/scale-thresholds.log" 2> "$RUNNER_TEMP/scale-thresholds.err"
+          test ! -s "$RUNNER_TEMP/scale-thresholds.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/scale-thresholds.log"
       - name: Check independent fixture oracle and rejection paths
         run: node --test tests/checked_i32_shared_matrix.test.mjs
       - name: Install LLVM
