@@ -2,6 +2,7 @@ name: SSA callable leaf reference (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_transaction_reference/**'
       - 'tests/ssa_muldiv_reference.py'
       - 'tests/ssa_checked_reference.py'
       - 'tests/ssa_dynamic_reference.py'
@@ -59,3 +60,12 @@ jobs:
           test "$(python3 tests/ssa_leaf_abi_reference_v2.py)" = 'ABI_V2_PASS calls=2048 mutants=12'
           test "$(python3 tests/ssa-leaf-reference-v1.py)" = 'x86_functions=136 x86_calls=2176 arm_functions_assembled=136'
           echo 'SSA_LEAF_REFERENCE_PASS standalone native reference only'
+          test "$(git hash-object --no-filters tests/ssa_transaction_reference/transaction.c)" = ab970e6f84dbc88e5dcc9ed374a6f5ac92b3a0c1
+          test "$(git hash-object --no-filters tests/ssa_transaction_reference/Transaction.java)" = da4a3f1128dbdb9e34eb3b0af917c9b6b11354cf
+          test "$(git hash-object --no-filters tests/ssa_transaction_reference/replay.py)" = 6ae98ba294276a5f6ecda6ec5fdb6aaeff374a6d
+          python3 tests/ssa_transaction_reference/replay.py | tee /tmp/transaction-ssa.log
+          grep -Fx '{"mode": "LLVM-O0", "cases": 19773, "first_reject": 8190, "late_reject": 909, "passed": 19773, "mutants": [810, 606]}' /tmp/transaction-ssa.log
+          grep -Fx '{"mode": "LLVM-O2", "cases": 19773, "first_reject": 8190, "late_reject": 909, "passed": 19773, "mutants": [810, 606]}' /tmp/transaction-ssa.log
+          grep -Fx '{"mode": "JVM-Xint", "cases": 19773, "first_reject": 8190, "late_reject": 909, "passed": 19773, "mutants": [810, 606]}' /tmp/transaction-ssa.log
+          grep -Fx '{"mode": "JVM-Xcomp", "cases": 19773, "first_reject": 8190, "late_reject": 909, "passed": 19773, "mutants": [810, 606]}' /tmp/transaction-ssa.log
+          grep -Fx '{"mode": "Wasm", "cases": 19773, "first_reject": 8190, "late_reject": 909, "passed": 19773, "mutants": [810, 606]}' /tmp/transaction-ssa.log
