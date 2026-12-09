@@ -29,3 +29,26 @@ fn omission_never_grants_mutability_or_exclusive_authority() {
         assert_eq!(err.code, "E_OMITTABLE_DEFAULT");
     }
 }
+
+#[test]
+fn exclusive_authority_cannot_be_shared_by_overloads() {
+    let decl = "define class Scores as pub let int n = 20; end\n";
+    let mutator = "fnc adjust(mut Scores s): void { s.n = 22; }\n";
+    let same_arity = "fnc adjust(int x): int { return x; }\n";
+    let main = "pub fnc main(): int { return 42; }";
+    for pair in [
+        format!("{mutator}{same_arity}"),
+        format!("{same_arity}{mutator}"),
+    ] {
+        let p = parse(&format!("{decl}{pair}{main}"));
+        let err = check::check(&p).err().unwrap();
+        assert_eq!(err.code, "E_COPY_UNPROVEN");
+        assert!(err.message.contains("unambiguous declaration"));
+    }
+    let different_arity = "fnc adjust(int x, int y): int { return x+y; }\n";
+    let p = parse(&format!("{decl}{mutator}{different_arity}{main}"));
+    assert!(check::check(&p).is_ok());
+    let separate = "fnc other(int x): int { return x; }\n";
+    let p = parse(&format!("{decl}{mutator}{separate}{main}"));
+    assert!(check::check(&p).is_ok());
+}
