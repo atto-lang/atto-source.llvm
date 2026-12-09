@@ -5,6 +5,7 @@
 #include <iostream>
 #include <limits>
 #include <mutex>
+#include <condition_variable>
 #include <optional>
 #include <thread>
 #include <barrier>
@@ -35,6 +36,7 @@ class ReadyTable {
     };
     const uint64_t table_;
     std::mutex mutex_;
+    std::condition_variable ready_;
     std::array<Slot,N> slots_{};
     std::array<size_t,N> queue_{};
     size_t head_=0, count_=0;
@@ -49,6 +51,21 @@ class ReadyTable {
         assert(count_<N); // each live slot owns one reserved queue credit
         queue_[(head_+count_)%N]=i;
         ++count_; s.queued=true;
+        ready_.notify_one();
+    }
+    bool stopped() const {
+        if(!sealed_) return false;
+        for(const auto& s:slots_) if(s.live) return false;
+        return true;
+    }
+    std::optional<Receipt> pop_locked() {
+        if(!count_) return {};
+        auto i=queue_[head_]; head_=(head_+1)%N; --count_;
+        auto& s=slots_[i]; assert(s.live && s.queued && s.retired && s.outcome!=Outcome::pending);
+        Receipt r{Ticket{table_,i,s.serial,s.identity},s.outcome,s.frame};
+        auto serial=s.serial; s=Slot{}; s.serial=serial;
+        if(stopped()) ready_.notify_all();
+        return r;
     }
 public:
     // Trusted runtime supplies a nonzero, never-reused table ID.
@@ -79,6 +96,7 @@ public:
         auto* s=match(t);
         if(!s || s->armed) return false;
         auto serial=s->serial; *s=Slot{}; s->serial=serial;
+        if(stopped()) ready_.notify_all();
         return true;
     }
     // Only the channel's authoritative admission owner may settle.
@@ -98,16 +116,18 @@ public:
     }
     std::optional<Receipt> dispatch() {
         std::lock_guard lock(mutex_);
-        if(!count_) return {};
-        auto i=queue_[head_]; head_=(head_+1)%N; --count_;
-        auto& s=slots_[i]; assert(s.live && s.queued && s.retired && s.outcome!=Outcome::pending);
-        Receipt r{Ticket{table_,i,s.serial,s.identity},s.outcome,s.frame};
-        auto serial=s.serial; s=Slot{}; s.serial=serial;
-        return r;
+        return pop_locked();
+    }
+    // Idle worker waits atomically on the predicate, including spurious wakes.
+    // Null means sealed and drained, never merely temporarily empty.
+    std::optional<Receipt> wait_dispatch() {
+        std::unique_lock lock(mutex_);
+        ready_.wait(lock,[this]{return count_!=0 || stopped();});
+        return pop_locked();
     }
     // Admission owner must arbitrate shutdown against actual channel commit
     // before reporting failure. Seal only prevents new reservations here.
-    void seal() { std::lock_guard lock(mutex_); sealed_=true; }
+    void seal() { std::lock_guard lock(mutex_); sealed_=true; ready_.notify_all(); }
     std::pair<size_t,size_t> accounting() {
         std::lock_guard lock(mutex_);
         size_t live=0,queued=0;
@@ -159,7 +179,7 @@ static void concurrent() {
                 if(stale) { assert(!q.complete(*stale,Outcome::cancelled)); assert(!q.retire(*stale,0)); }
                 std::array<bool,2> seen{};
                 while(!seen[0] || !seen[1]) {
-                    auto r=q.dispatch(); if(!r) { std::this_thread::yield(); continue; }
+                    auto r=q.wait_dispatch(); assert(r);
                     auto k=r->ticket.identity.actor-1; assert(k<2 && !seen[k]);
                     assert(r->ticket==tickets[k]); assert(r->frame==r->ticket.identity.wait_epoch*10+k);
                     assert(r->outcome==(k?Outcome::failed:Outcome::admitted));
@@ -206,4 +226,32 @@ static void arm_rollback() {
     armer.join();roller.join();
     std::cout<<"ARM_ROLLBACK_PASS rounds="<<rounds<<" armed="<<arm_wins<<" rolled="<<rollback_wins<<'\n';
 }
-int main(){boundaries();concurrent();arm_rollback();}
+static void notification() {
+    constexpr unsigned rounds=2000;
+    // Already-published work is observed without needing a future signal.
+    // Late completions after seal drain before all idle workers exit.
+    unsigned total=0;
+    for(unsigned i=0;i<rounds;++i){
+        ReadyTable<2> q(7); // isolated table lifetime; production IDs never repeat
+        auto a=*q.reserve({1,1,1,1}); auto b=*q.reserve({1,2,1,1});
+        assert(q.arm(a));
+        if(i%2==0){assert(q.complete(a,Outcome::admitted));assert(q.retire(a,123));}
+        std::barrier start(3);
+        std::atomic<unsigned> delivered{0},exits{0};
+        auto worker=[&]{start.arrive_and_wait();while(auto r=q.wait_dispatch()){
+            assert(r->ticket==a && r->frame==123 && r->outcome==Outcome::admitted);
+            ++delivered;
+        } ++exits;};
+        std::thread x(worker),y(worker);
+        start.arrive_and_wait(); q.seal();
+        assert(!q.arm(b));
+        if(i%2==1){assert(q.retire(a,123));assert(q.complete(a,Outcome::admitted));}
+        assert(q.rollback(b));
+        x.join();y.join();
+        assert(delivered==1 && exits==2);
+        assert((q.accounting()==std::pair<size_t,size_t>{0,0}));
+        total+=delivered;
+    }
+    std::cout<<"NOTIFY_PASS rounds="<<rounds<<" dispatches="<<total<<" worker_exits="<<2*rounds<<'\n';
+}
+int main(){boundaries();concurrent();arm_rollback();notification();}
