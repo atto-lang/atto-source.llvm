@@ -5,6 +5,7 @@ on:
       - 'verification/generator-class-plan.c'
       - 'verification/generator-class-choice.c'
       - 'verification/generator-dedicated-arena.c'
+      - 'verification/generator-coalesce.c'
       - '.github/workflows/generator-class-plan-reference.yml'
 permissions:
   contents: read
@@ -41,3 +42,9 @@ jobs:
           done
           clang -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined verification/generator-dedicated-arena.c -o /tmp/dedicated-arena-san
           ASAN_OPTIONS=detect_leaks=1 /tmp/dedicated-arena-san | grep -Fx 'PASS cases=25 cycles=25600 stale_or_exhausted_denials=25675'
+          for opt in 0 3; do
+            gcc -std=c11 -Wall -Wextra -Werror -O"$opt" verification/generator-coalesce.c -o /tmp/coalesce
+            /tmp/coalesce | grep -Fx 'PASS cases=4913 merges=935 splits=1094 stale_or_foreign=19652'
+          done
+          clang -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined verification/generator-coalesce.c -o /tmp/coalesce-san
+          ASAN_OPTIONS=detect_leaks=1 /tmp/coalesce-san | grep -Fx 'PASS cases=4913 merges=935 splits=1094 stale_or_foreign=19652'
