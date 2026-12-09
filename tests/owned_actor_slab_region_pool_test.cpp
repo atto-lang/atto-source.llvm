@@ -14,6 +14,21 @@ int main() {
     P pool(1, 16*1024, 2);
     REQUIRE(pool.ok() && pool.available() == 1);
     REQUIRE(!pool.open(0));
+    // Deterministically impossible capacities must never acquire/quarantine
+    // a slot. The exact boundary fits the table, even without payload space.
+    for (unsigned round=0; round<4096; ++round) {
+        for (std::uint32_t cap : {0u,2041u,2048u,1073741824u,UINT32_MAX}) {
+            REQUIRE(!pool.open(cap));
+            REQUIRE(pool.available()==1);
+        }
+    }
+    {
+        auto edge=pool.open(2040);
+        REQUIRE(edge && pool.available()==0);
+        edge.close();
+        REQUIRE(edge.retired() && edge.recycled() && pool.available()==1);
+    }
+    std::puts("OWNED_SLAB_PREFLIGHT_PASS invalid_requests=20480 capacity_boundary=2040");
     for (unsigned cycle=0; cycle<4096; ++cycle) {
         auto session=pool.open(8);
         REQUIRE(session && pool.available()==0);
