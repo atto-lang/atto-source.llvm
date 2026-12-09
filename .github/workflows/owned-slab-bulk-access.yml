@@ -1,0 +1,51 @@
+name: Owned slab bulk access (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp'
+      - 'src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp'
+      - 'src/main/cpp/oreslang/runtime/OwnedSlabByteRange.hpp'
+      - 'tests/owned_slab_bulk_access_test.cpp'
+      - 'tests/owned_slab_byte_range_test.cpp'
+      - 'tests/formal/owned-slab-range-u64-v1.smt2'
+      - '.github/workflows/owned-slab-bulk-access.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute range arithmetic and actual owning slab tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp)" = 4a1e08c938d911c911ab1e2b6f9593d4ab06f780
+          test "$(git hash-object src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp)" = ace1e2f11df837ef708570397cdff0224eaa7c49
+          test "$(git hash-object src/main/cpp/oreslang/runtime/OwnedSlabByteRange.hpp)" = 59468bd1cb1fb428220c158e5cb437750dec15e8
+          test "$(git hash-object tests/owned_slab_byte_range_test.cpp)" = 5c3af43efbd4884caa296bf7f46962d3eb3da5b0
+          test "$(git hash-object tests/owned_slab_bulk_access_test.cpp)" = cb8e736f4d434b466b0860a471ae2e5cf00beeaa
+          for test in owned_slab_byte_range_test owned_slab_bulk_access_test; do
+            g++ -std=c++17 -Wall -Wextra -Werror -O2 -Isrc/main/cpp "tests/$test.cpp" -o "/tmp/$test"
+            "/tmp/$test" | tee "/tmp/$test.out"
+            clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -Isrc/main/cpp "tests/$test.cpp" -o "/tmp/$test-san"
+            ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 "/tmp/$test-san" | tee "/tmp/$test-san.out"
+            diff -u "/tmp/$test.out" "/tmp/$test-san.out"
+          done
+          grep -Fx 'OWNED_RANGE_PASS cases=2282922 admitted=713069' /tmp/owned_slab_byte_range_test.out
+          grep -Fx 'OWNED_BULK_PASS profiles=3 cycles=384' /tmp/owned_slab_bulk_access_test.out
+      - name: Prove 64-bit interval guard
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/formal/owned-slab-range-u64-v1.smt2)" = 064e67ea70f4ef9ec972006a4a04b5796d9649f7
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 tests/formal/owned-slab-range-u64-v1.smt2 > /tmp/proof
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > /tmp/expected
+          diff -u /tmp/expected /tmp/proof

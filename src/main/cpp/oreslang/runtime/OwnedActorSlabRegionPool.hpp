@@ -1,6 +1,8 @@
 #pragma once
 
 #include "oreslang/runtime/ActorSlabHeap.hpp"
+#include "oreslang/runtime/OwnedSlabByteRange.hpp"
+#include <cstring>
 #include <memory>
 #include <new>
 #include <utility>
@@ -60,13 +62,16 @@ public:
         friend class Session;
         std::shared_ptr<State> state_;
         explicit Pin(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
-        Result<void*> address(const ScopedHandle& h, std::size_t index) const noexcept {
+        Result<void*> address(const ScopedHandle& h, std::size_t offset,
+                              std::size_t count) const noexcept {
             if (!state_ || !state_->heap) return {SlabStatus::Retired, nullptr};
             const auto ref = state_->heap->resolve_scoped_handle(h.raw_);
             if (!ref) return {ref.status, nullptr};
-            // index < extent also excludes SIZE_MAX, so index + 1 is safe.
-            if (index >= h.extent_) return {SlabStatus::InvalidSize, nullptr};
-            return state_->heap->resolve(ref.value, index + 1);
+            std::size_t end = 0;
+            if (!detail::owned_slab_range_end(h.extent_, offset, count, end))
+                return {SlabStatus::InvalidSize, nullptr};
+            // Even an empty operation must validate a live handle and range.
+            return state_->heap->resolve(ref.value, end);
         }
     public:
         Pin() noexcept = default;
@@ -93,14 +98,36 @@ public:
             return state_->heap->free_scoped_handle(h.raw_);
         }
         Result<std::uint8_t> read(const ScopedHandle& h, std::size_t index) const noexcept {
-            const auto p = address(h, index);
+            const auto p = address(h, index, 1);
             if (!p) return {p.status, 0};
             return {SlabStatus::Ok, static_cast<const std::uint8_t*>(p.value)[index]};
         }
         SlabStatus write(const ScopedHandle& h, std::size_t index, std::uint8_t value) noexcept {
-            const auto p = address(h, index);
+            const auto p = address(h, index, 1);
             if (!p) return p.status;
             static_cast<std::uint8_t*>(p.value)[index] = value;
+            return SlabStatus::Ok;
+        }
+
+        // Trusted caller supplies a valid host buffer of at least count bytes.
+        // No raw heap address escapes. No allocation or per-byte handle lookup.
+        // Rejected operations do not modify either buffer.
+        SlabStatus read_bytes(const ScopedHandle& h, std::size_t offset,
+                              void* destination, std::size_t count) const noexcept {
+            const auto p = address(h, offset, count);
+            if (!p) return p.status;
+            if (count == 0) return SlabStatus::Ok;
+            if (!destination) return SlabStatus::InvalidRef;
+            std::memmove(destination, static_cast<const std::byte*>(p.value) + offset, count);
+            return SlabStatus::Ok;
+        }
+        SlabStatus write_bytes(const ScopedHandle& h, std::size_t offset,
+                               const void* source, std::size_t count) noexcept {
+            const auto p = address(h, offset, count);
+            if (!p) return p.status;
+            if (count == 0) return SlabStatus::Ok;
+            if (!source) return SlabStatus::InvalidRef;
+            std::memmove(static_cast<std::byte*>(p.value) + offset, source, count);
             return SlabStatus::Ok;
         }
     };
@@ -139,6 +166,8 @@ public:
 
     Session open(std::uint32_t handle_capacity) {
         if (!ok() || !Heap::scoped_handle_capacity_fits(pool_->slot_bytes(), handle_capacity)) return {};
+        // Single scheduler: a full pool can deny before allocating State.
+        if (pool_->available() == 0) return {};
         auto state = std::make_shared<State>(pool_, max_pins_);
         state->lease = pool_->acquire_scoped();
         if (!state->lease) return {};
