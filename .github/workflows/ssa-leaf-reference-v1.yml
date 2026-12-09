@@ -5,6 +5,8 @@ on:
       - 'tests/ssa-leaf-reference-v1.py'
       - 'tests/ssa_leaf_abi_x86_64.s'
       - 'tests/ssa_leaf_abi_reference_v1.py'
+      - 'tests/ssa_leaf_abi_x86_64_v2.s'
+      - 'tests/ssa_leaf_abi_reference_v2.py'
       - '.github/workflows/ssa-leaf-reference-v1.yml'
   workflow_dispatch:
 permissions:
@@ -31,5 +33,8 @@ jobs:
           test "$(git hash-object --no-filters tests/ssa_leaf_abi_reference_v1.py)" = 9fb7deb85d6eea08010b67ac34e5065218ab91cc
           test "$(uname -m)" = x86_64
           python3 tests/ssa_leaf_abi_reference_v1.py
+          test "$(git hash-object --no-filters tests/ssa_leaf_abi_x86_64_v2.s)" = 32db8419cb82a0e3aaeca947584a9dda8f4e8409
+          test "$(git hash-object --no-filters tests/ssa_leaf_abi_reference_v2.py)" = 84db35ae990e6fa57261c1976de47cf3c651c9f7
+          test "$(python3 tests/ssa_leaf_abi_reference_v2.py)" = 'ABI_V2_PASS calls=2048 mutants=12'
           test "$(python3 tests/ssa-leaf-reference-v1.py)" = 'x86_functions=136 x86_calls=2176 arm_functions_assembled=136'
           echo 'SSA_LEAF_REFERENCE_PASS standalone native reference only'
