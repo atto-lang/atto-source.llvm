@@ -1,0 +1,32 @@
+name: Native owner completion benchmark
+on:
+  pull_request:
+    paths:
+      - 'tests/owner_completion_benchmark.cpp'
+      - 'src/main/cpp/oreslang/runtime/OwnerCompletionPump.hpp'
+      - '.github/workflows/owner-completion-benchmark.yml'
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact native benchmark
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          g++ --version
+          lscpu
+          g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp/oreslang/runtime tests/owner_completion_benchmark.cpp -o "$RUNNER_TEMP/bench"
+          for run in 1 2 3; do
+            timeout 90 "$RUNNER_TEMP/bench" | tee "$RUNNER_TEMP/result"
+            grep -Fx 'NATIVE_OWNER_BENCH_PASS capacities=3 rounds=600000 samples=60000' "$RUNNER_TEMP/result"
+          done
+          git diff --exit-code HEAD --
