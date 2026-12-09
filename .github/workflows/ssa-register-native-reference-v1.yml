@@ -1,0 +1,38 @@
+name: SSA register native reference (not guest parity)
+on:
+  pull_request:
+    paths:
+      - 'tests/ssa-register-native-v1.c'
+      - 'tests/ssa-register-aarch64-v1.s'
+      - '.github/workflows/ssa-register-native-reference-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-source native register reference and assemble AArch64
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters tests/ssa-register-native-v1.c)" = aef405f1597319854c015a39a9896ce635342d62
+          test "$(git hash-object --no-filters tests/ssa-register-aarch64-v1.s)" = 65a9a594f9d70bac2ceb67656141bc3e6b78dbc8
+          test "$(uname -m)" = x86_64
+          clang --version
+          clang -std=c11 -O2 -Wall -Wextra -Werror tests/ssa-register-native-v1.c -o /tmp/atto-ssa-reg
+          test "$(/tmp/atto-ssa-reg)" = x86_register_checks=265216
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined tests/ssa-register-native-v1.c -o /tmp/atto-ssa-reg-san
+          test "$(/tmp/atto-ssa-reg-san)" = x86_register_checks=265216
+          clang --target=aarch64-linux-gnu -c tests/ssa-register-aarch64-v1.s -o /tmp/atto-ssa-reg-arm.o
+          readelf -h /tmp/atto-ssa-reg-arm.o | grep -F AArch64
+          echo 'SSA_REGISTER_NATIVE_REFERENCE_PASS x86 executed ARM64 assembled only'
