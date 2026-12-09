@@ -1,0 +1,37 @@
+name: Stable generator arena native reference
+on:
+  pull_request:
+    paths:
+      - 'tests/stable_generator_arena_replay.cpp'
+      - 'tests/fixtures/stable-generator-arena-v1.trace'
+      - '.github/workflows/stable-generator-arena-native.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact input blobs and execute native reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          source=tests/stable_generator_arena_replay.cpp
+          fixture=tests/fixtures/stable-generator-arena-v1.trace
+          test "$(git hash-object "$source")" = 'b9a61046e6b9366fea75367820f8b2687c6fb3a1'
+          test "$(git hash-object "$fixture")" = 'f59348632f48e36802783638763d5ccd4047c3c2'
+          for opt in O0 O3; do
+            g++ -std=c++20 -Wall -Wextra -Werror -pedantic "-$opt" "$source" -o "/tmp/stable-$opt"
+            "/tmp/stable-$opt" "$fixture" | tee "/tmp/stable-$opt.txt"
+            grep -Fx 'STABLE_ARENA_REPLAY_PASS profiles=5 operations=10421' "/tmp/stable-$opt.txt"
+          done
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "$source" -o /tmp/stable-sanitized
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/stable-sanitized "$fixture" | tee /tmp/stable-sanitized.txt
+          grep -Fx 'STABLE_ARENA_REPLAY_PASS profiles=5 operations=10421' /tmp/stable-sanitized.txt
+          test -z "$(git status --porcelain)"
