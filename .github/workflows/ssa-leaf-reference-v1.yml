@@ -2,6 +2,7 @@ name: SSA callable leaf reference (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_checked_reference.py'
       - 'tests/ssa_dynamic_reference.py'
       - 'tests/ssa-leaf-reference-v1.py'
       - 'tests/ssa_leaf_llvm_reference.py'
@@ -36,6 +37,10 @@ jobs:
           test "$(git hash-object --no-filters tests/ssa_leaf_llvm_reference.py)" = ac9568a5c2c5f67138a7f8167645670425f66b46
           test "$(uname -m)" = x86_64
           test "$(git hash-object --no-filters tests/ssa_dynamic_reference.py)" = debb4f779d3583f4701e3ed3fd74b80e9ae4fe14
+          test "$(git hash-object --no-filters tests/ssa_checked_reference.py)" = 84a8804b463b4c8d7e75b702311762b53f8f2a12
+          python3 tests/ssa_checked_reference.py llvm | tee /tmp/checked-ssa.log
+          grep -Fx '{"mode": "llvm-O0", "cases": 726, "passed": 726, "overflow": 168, "mutants": [168, 112]}' /tmp/checked-ssa.log
+          grep -Fx '{"mode": "llvm-O2", "cases": 726, "passed": 726, "overflow": 168, "mutants": [168, 112]}' /tmp/checked-ssa.log
           python3 tests/ssa_dynamic_reference.py llvm | tee /tmp/dynamic-ssa.log
           grep -Fx '{"mode": "llvm-O0", "cases": 2304, "passed": 2304, "mutants": [936, 2016, 1728]}' /tmp/dynamic-ssa.log
           grep -Fx '{"mode": "llvm-O2", "cases": 2304, "passed": 2304, "mutants": [936, 2016, 1728]}' /tmp/dynamic-ssa.log
