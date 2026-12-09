@@ -7,6 +7,11 @@ test "$(git hash-object "$root/typed_overflow_wasm_host.mjs")" = a23c0c980994fed
 test "$(git hash-object "$root/typed_overflow_wasmtime_guest.c")" = 10b8e30cb7ad5ef37d3e0aaaaf809ccd7f52fef5
 "$runtime" --version
 node --version
+clang-18 --version
+mapfile -t archives < <(find /usr/lib/llvm-18/lib/clang -type f -name "*builtins*wasm32*.a" | sort)
+test "${#archives[@]}" -eq 1
+builtins="${archives[0]}"
+sha256sum "$builtins"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -21,12 +26,12 @@ for variant in direct named helper; do
     test ! -s compiler.stderr
     test -s "$variant.ll"
     for opt in 0 2; do
-        clang --target=wasm32 -Wno-override-module -O"$opt" -c "$variant.ll" -o guest.o
-        clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export=oreslang_scalar_entry -Wl,--export=__heap_base -Wl,--export-memory guest.o -o direct.wasm
+        clang-18 --target=wasm32 -Wno-override-module -O"$opt" -c "$variant.ll" -o guest.o
+        clang-18 --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export=oreslang_scalar_entry -Wl,--export=__heap_base -Wl,--export-memory guest.o "$builtins" -o direct.wasm
         timeout 30 node "$root/typed_overflow_wasm_host.mjs" direct.wasm > node.stdout
         grep -Fx 'WASM_RECOVERY_ORACLE_PASS calls=6591 normal=3558 mul_catch=2730 propagated=297 div_catch=6' node.stdout
-        clang --target=wasm32 -ffreestanding -std=c11 -Wall -Wextra -Werror -O2 -c "$root/typed_overflow_wasmtime_guest.c" -o oracle.o
-        clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export=verify guest.o oracle.o -o checked.wasm
+        clang-18 --target=wasm32 -ffreestanding -std=c11 -Wall -Wextra -Werror -O2 -c "$root/typed_overflow_wasmtime_guest.c" -o oracle.o
+        clang-18 --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export=verify guest.o oracle.o "$builtins" -o checked.wasm
         timeout 30 node --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";const m=new WebAssembly.Module(fs.readFileSync("checked.wasm"));assert.deepEqual(WebAssembly.Module.imports(m),[]);assert.equal(new WebAssembly.Instance(m).exports.verify(),6591);'
         timeout 30 "$runtime" run --invoke verify checked.wasm > wasmtime.stdout 2> wasmtime.stderr
         grep -Fx '6591' wasmtime.stdout
