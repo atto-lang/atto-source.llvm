@@ -64,6 +64,14 @@ def actor_receipt(line):
     assert items["ready"] in (0, 1), items
     if items["constructor_on_worker"] == 0:
         assert items["ready"] == items["processed"] == items["last"] == 0, items
+    assert all(0 <= value <= (1 << 64) - 1 for key, value in items.items()
+               if key != "last"), items
+    assert -(1 << 63) <= items["last"] < (1 << 63), items
+    assert items["processed"] <= items["accepted"], items
+    assert items["abandoned"] == items["accepted"] - items["processed"], items
+    assert items["successful"] <= items["processed"], items
+    assert items["failed"] == items["processed"] - items["successful"], items
+    assert items["failure_code"] == 0 or items["failed"] > 0, items
     return items
 
 def last_for(name, actor_index, processed):
