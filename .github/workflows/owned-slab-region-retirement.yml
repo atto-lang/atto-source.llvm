@@ -1,0 +1,41 @@
+name: Owned actor slab region retirement (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp'
+      - 'src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp'
+      - 'tests/owned_actor_slab_region_pool_test.cpp'
+      - 'tests/formal/owned-slab-retirement-v1.smt2'
+      - '.github/workflows/owned-slab-region-retirement.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute actual actor slab ownership tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp)" = 45730b495393cd5748904f88fdca27deb6aef94d
+          test "$(git hash-object tests/owned_actor_slab_region_pool_test.cpp)" = fa9fc38cfcacbb001b9e0a357d0e2c8beb75405a
+          g++ -std=c++17 -Wall -Wextra -Werror -O2 -Isrc/main/cpp tests/owned_actor_slab_region_pool_test.cpp -o /tmp/owned-slab
+          /tmp/owned-slab | grep -Fx 'OWNED_SLAB_RETIREMENT_PASS cycles=4096'
+          clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -Isrc/main/cpp tests/owned_actor_slab_region_pool_test.cpp -o /tmp/owned-slab-san
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/owned-slab-san | grep -Fx 'OWNED_SLAB_RETIREMENT_PASS cycles=4096'
+      - name: Check abstract pin-count retirement proof
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/formal/owned-slab-retirement-v1.smt2)" = 50e34bb426eb6044487cc70aa21282105a5c9019
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 tests/formal/owned-slab-retirement-v1.smt2 > /tmp/owned-proof
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > /tmp/owned-expected
+          diff -u /tmp/owned-expected /tmp/owned-proof
