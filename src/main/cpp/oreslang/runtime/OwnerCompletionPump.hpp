@@ -100,6 +100,13 @@ public:
         {std::lock_guard<std::mutex> hold(mutex_);sealed_=true;}
         cv_.notify_one();
     }
+    // Stable terminal predicate: once sealed and empty, no future reserve
+    // or completion can create new live work. Does not imply physical I/O
+    // termination outside this ledger.
+    bool sealed_and_drained(){
+        std::lock_guard<std::mutex> hold(mutex_);
+        return sealed_ && live_==0 && !active_;
+    }
     // Owner-only advisory guard for a composed dispatch path. Only the owner
     // can start a callback, so the result remains valid on its current stack
     // until it enters another pump operation. Not an external execution lease.
