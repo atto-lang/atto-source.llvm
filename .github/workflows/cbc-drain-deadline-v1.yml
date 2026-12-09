@@ -1,0 +1,47 @@
+name: CBC cleanup deadline (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/CbcInFlightCleanupV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/CbcDropOrderV1.hpp'
+      - 'verification/deadline-v1.cpp'
+      - 'formal/CbcDrainDeadlineV1.smt2'
+      - '.github/workflows/cbc-drain-deadline-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head deadline and in-flight ownership checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          inc=src/main/cpp/oreslang/runtime
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -I"$inc" verification/deadline-v1.cpp -o "$RUNNER_TEMP/deadline-$opt"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/deadline-v1.cpp -o "$RUNNER_TEMP/deadline-san"
+          g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/deadline-v1.cpp -o "$RUNNER_TEMP/deadline-tsan"
+          for mode in 0 3 san tsan; do
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 15 "$RUNNER_TEMP/deadline-$mode" > "$RUNNER_TEMP/deadline-$mode.tsv" 2> "$RUNNER_TEMP/deadline-$mode.log"
+            grep -Fx 'CBC_DEADLINE_PASS serial=8 calls=8 concurrent=4 waiters=8 controls=1' "$RUNNER_TEMP/deadline-$mode.log"
+            test "$(wc -l < "$RUNNER_TEMP/deadline-$mode.tsv")" -eq 8
+            printf '%s  %s\n' e5eea3f0ade8491c8071896facfe37bf9ffff27e39260fa6faa20e57257156e6 "$RUNNER_TEMP/deadline-$mode.tsv" | sha256sum -c -
+          done
+          git diff --exit-code HEAD --
+      - name: Replay abstract drain outcome obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcDrainDeadlineV1.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
