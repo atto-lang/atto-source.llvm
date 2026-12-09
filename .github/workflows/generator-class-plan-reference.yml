@@ -6,6 +6,7 @@ on:
       - 'verification/generator-class-choice.c'
       - 'verification/generator-dedicated-arena.c'
       - 'verification/generator-coalesce.c'
+      - 'verification/generator-free-index.c'
       - '.github/workflows/generator-class-plan-reference.yml'
 permissions:
   contents: read
@@ -48,3 +49,9 @@ jobs:
           done
           clang -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined verification/generator-coalesce.c -o /tmp/coalesce-san
           ASAN_OPTIONS=detect_leaks=1 /tmp/coalesce-san | grep -Fx 'PASS cases=4913 merges=935 splits=1094 stale_or_foreign=19652'
+          for opt in 0 3; do
+            gcc -std=c11 -Wall -Wextra -Werror -O"$opt" verification/generator-free-index.c -o /tmp/free-index
+            /tmp/free-index | grep -Fx 'PASS masks=131072 queries=2477743 churn=1000000 denials=370546'
+          done
+          clang -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined verification/generator-free-index.c -o /tmp/free-index-san
+          ASAN_OPTIONS=detect_leaks=1 /tmp/free-index-san | grep -Fx 'PASS masks=131072 queries=2477743 churn=1000000 denials=370546'
