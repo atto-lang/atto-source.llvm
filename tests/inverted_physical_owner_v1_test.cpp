@@ -5,6 +5,8 @@
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#include <atomic>
+#include <thread>
 namespace {
 void check(bool b,const char*m){if(!b)throw std::runtime_error(m);}
 template<class E,class F>void rejects(F&&f,const char*m){try{f();}catch(const E&){return;}throw std::runtime_error(m);}
@@ -29,8 +31,39 @@ void exercise(oreslang::dop::physical_v1::LayoutKind kind,std::uint32_t lanes,st
  {auto r=o.issue(2,"weight",mir::InvertedOwnerAccessKindV1::Read);std::uint64_t got=0;std::memcpy(&got,r.read_cell(),8);check(got==negzero,"f64 bits lost");}
  rejects<std::out_of_range>([&]{(void)o.issue(5,"id",mir::InvertedOwnerAccessKindV1::Read);},"capacity row admitted");
  rejects<std::invalid_argument>([&]{(void)o.issue(0,"missing",mir::InvertedOwnerAccessKindV1::Read);},"unknown field admitted");
-}}
+}
+
+void concurrent_close(oreslang::dop::physical_v1::LayoutKind kind,std::uint32_t lanes,std::vector<std::vector<std::uint32_t>>groups={}){
+ using namespace oreslang::dop;using O=mir::InvertedPhysicalOwnerV1;using K=mir::InvertedOwnerAccessKindV1;
+ for(unsigned iteration=0;iteration<32;++iteration){
+  O o(mir::hir::Layout::from_decl(decl()),2,kind,lanes,groups);
+  o.append_zeroed_row();
+  {auto w=o.issue(0,"id",K::Write);std::int64_t v=iteration;std::memcpy(w.write_cell(),&v,8);}
+  auto pin=o.issue(0,"id",K::Read);
+  std::atomic<unsigned> ready{0};std::atomic<bool> start{false},done{false},failed{false};
+  auto gate=[&]{ready.fetch_add(1);while(!start.load())std::this_thread::yield();};
+  auto reader=[&]{gate();try{
+   while(!done.load()){
+    try {auto r=o.issue(0,"id",K::Read);std::int64_t value=-1;std::memcpy(&value,r.read_cell(),8);
+     if(value!=static_cast<std::int64_t>(iteration))failed.store(true);}
+    catch(const std::logic_error&){break;}
+   }
+  }catch(...){failed.store(true);}};
+  std::thread r1(reader),r2(reader),c1([&]{gate();o.close();done.store(true);}),c2([&]{gate();o.close();});
+  while(ready.load()!=4)std::this_thread::yield();
+  start.store(true);r1.join();r2.join();c1.join();c2.join();
+  check(!failed.load(),"concurrent close and read failed");
+  check(o.owner_id()==0,"closed owner identity remained visible");
+  rejects<std::logic_error>([&]{(void)o.issue(0,"id",K::Read);},"post-close admission");
+  rejects<std::logic_error>([&]{(void)o.append_zeroed_row();},"post-close append");
+  rejects<std::logic_error>([&]{(void)o.length();},"post-close length");
+  std::int64_t got=-1;std::memcpy(&got,pin.read_cell(),8);check(got==static_cast<std::int64_t>(iteration),"closed owner lost live pin");
+  pin.release();o.close();
+ }
+}
+}
 int main(){using L=oreslang::dop::physical_v1::LayoutKind;exercise(L::aos,1);exercise(L::soa,1);exercise(L::aosoa,4);exercise(L::soaos,1,{{0,2},{1}});
+ concurrent_close(L::aos,1);concurrent_close(L::soa,1);concurrent_close(L::aosoa,4);concurrent_close(L::soaos,1,{{0,2},{1}});
  using O=oreslang::dop::mir::InvertedPhysicalOwnerV1;std::optional<O::AccessLease>pinned;std::uint64_t id=0;
  {auto o=std::make_unique<O>(oreslang::dop::mir::hir::Layout::from_decl(decl()),1,L::aos);o->append_zeroed_row();
   auto lease=o->issue(0,"id",oreslang::dop::mir::InvertedOwnerAccessKindV1::Write);id=lease.owner_id();std::int64_t v=314159;std::memcpy(lease.write_cell(),&v,8);
