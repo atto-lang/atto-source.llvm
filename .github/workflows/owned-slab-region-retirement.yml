@@ -6,6 +6,7 @@ on:
       - 'src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp'
       - 'tests/owned_actor_slab_region_pool_test.cpp'
       - 'tests/formal/owned-slab-retirement-v1.smt2'
+      - 'tests/formal/owned-slab-requested-extent-v1.smt2'
       - '.github/workflows/owned-slab-region-retirement.yml'
 permissions:
   contents: read
@@ -24,8 +25,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp)" = 45730b495393cd5748904f88fdca27deb6aef94d
-          test "$(git hash-object tests/owned_actor_slab_region_pool_test.cpp)" = fa9fc38cfcacbb001b9e0a357d0e2c8beb75405a
+          test "$(git hash-object src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp)" = a4002b0c98ae1a9aff220ea597ec27ea2ce04c6d
+          test "$(git hash-object tests/owned_actor_slab_region_pool_test.cpp)" = 104db640a3a1b0253d389458cabcda2d4331b5c3
           g++ -std=c++17 -Wall -Wextra -Werror -O2 -Isrc/main/cpp tests/owned_actor_slab_region_pool_test.cpp -o /tmp/owned-slab
           /tmp/owned-slab | grep -Fx 'OWNED_SLAB_RETIREMENT_PASS cycles=4096'
           clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -Isrc/main/cpp tests/owned_actor_slab_region_pool_test.cpp -o /tmp/owned-slab-san
@@ -39,3 +40,7 @@ jobs:
           z3 tests/formal/owned-slab-retirement-v1.smt2 > /tmp/owned-proof
           printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > /tmp/owned-expected
           diff -u /tmp/owned-expected /tmp/owned-proof
+          test "$(git hash-object tests/formal/owned-slab-requested-extent-v1.smt2)" = 01567b7dd912dd2f978e4339fe270ed5e22f76d2
+          z3 tests/formal/owned-slab-requested-extent-v1.smt2 > /tmp/extent-proof
+          printf 'unsat\nunsat\nunsat\nsat\n' > /tmp/extent-expected
+          diff -u /tmp/extent-expected /tmp/extent-proof
