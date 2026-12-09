@@ -144,6 +144,13 @@ fn publish(root:&Path,bytes:&[u8])->Result<(),String>{
 /// read, compile, link and publish. Stale abandoned locks require offline
 /// operator recovery. No independent anti-rollback or hostile-writer claim.
 pub fn build_persistent(clang:&Path,root:&Path,scope:&str,pin:&[u8;32],source:&str,cold:bool)->Result<NativeBuild,String>{
+    build_persistent_checked(clang,root,scope,pin,source,cold,|_|Ok(()))
+}
+/// Trusted host validation while the cooperative writer lock is held.
+/// No persistent bytes change when validation rejects the linked candidate.
+/// The callback must not modify the cache or installation; it is not a sandbox.
+pub fn build_persistent_checked(clang:&Path,root:&Path,scope:&str,pin:&[u8;32],source:&str,cold:bool,
+    validate:impl FnOnce(&NativeBuild)->Result<(),String>)->Result<NativeBuild,String>{
     let _lock=acquire(root)?;
     let mut session=NativeObjectSession::new(clang)?;
     let id=identity(&session,scope,pin)?;
@@ -154,7 +161,7 @@ pub fn build_persistent(clang:&Path,root:&Path,scope:&str,pin:&[u8;32],source:&s
     if !cold{
         if let Some(bytes)=&old{session.previous=decode(bytes,&id)?;}
     }
-    let mut result=session.build(source,cold)?;
+    let mut result=session.build_checked(source,cold,validate)?;
     if identity(&session,scope,pin)?!=id{return Err(error("installation changed during build"));}
     if result.retained{
         match encode(&id,&session.previous){
@@ -184,6 +191,51 @@ mod tests{
     }
     fn build(root:&Path,source:&str,pin:&[u8;32],cold:bool)->Result<NativeBuild,String>{
         build_persistent(&clang(),root,"workspace:example",pin,source,cold)
+    }
+    #[test]
+    fn persistent_checked_publication_preserves_absent_and_prior(){
+        let scratch=Scratch::new().unwrap();let root=&scratch.0;
+        let path=root.join("generation.bin");
+        let reject=|candidate:&NativeBuild|{
+            assert_eq!(run(&candidate.executable),42);
+            Err("host rejected initial".into())
+        };
+        assert_eq!(build_persistent_checked(&clang(),root,"workspace:example",&[1;32],A,false,reject).unwrap_err(),"host rejected initial");
+        assert!(!path.exists());
+        assert!(!root.join(".generation.lock").exists());
+        build(root,A,&[1;32],false).unwrap();
+        let old=fs::read(&path).unwrap();
+        let inode=fs::metadata(&path).unwrap().ino();
+        let edit=A.replace("x + 39","x + 40");
+        let reject_edit=|candidate:&NativeBuild|{
+            assert_eq!((candidate.compiled,candidate.reused),(1,3));
+            assert_eq!(run(&candidate.executable),43);
+            Err("host rejected edit".into())
+        };
+        assert_eq!(build_persistent_checked(&clang(),root,"workspace:example",&[1;32],&edit,false,reject_edit).unwrap_err(),"host rejected edit");
+        assert_eq!(fs::read(&path).unwrap(),old);
+        assert_eq!(fs::metadata(&path).unwrap().ino(),inode);
+        assert_eq!(build(root,A,&[1;32],false).unwrap().reused,4);
+        let reject_cold=|candidate:&NativeBuild|{
+            assert_eq!((candidate.compiled,candidate.reused),(4,0));
+            assert_eq!(run(&candidate.executable),43);
+            Err("host rejected cold edit".into())
+        };
+        assert_eq!(build_persistent_checked(&clang(),root,"workspace:example",&[1;32],&edit,true,reject_cold).unwrap_err(),"host rejected cold edit");
+        assert_eq!(fs::read(&path).unwrap(),old);
+        assert_eq!(fs::metadata(&path).unwrap().ino(),inode);
+        assert!(!root.join(".generation.lock").exists());
+        assert_eq!(build(root,A,&[1;32],false).unwrap().reused,4);
+        let accepted=build_persistent_checked(&clang(),root,"workspace:example",&[1;32],&edit,false,|candidate|{
+            assert_eq!(run(&candidate.executable),43);Ok(())
+        }).unwrap();
+        assert_eq!((accepted.compiled,accepted.reused),(1,3));
+        let warm=build_persistent_checked(&clang(),root,"workspace:example",&[1;32],&edit,false,|candidate|{
+            assert_eq!((candidate.compiled,candidate.reused),(0,4));
+            assert_eq!(run(&candidate.executable),43);Ok(())
+        }).unwrap();
+        assert_eq!(warm.reused,4);
+        println!("LLVM_CHECKED_PERSISTENT|initial=absent|edit=preserved|warm_hit=validated|guest=42/43");
     }
     #[test]
     fn persistent_restart_native_guest(){

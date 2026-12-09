@@ -1,0 +1,32 @@
+name: Native two-carrier cooperation handoff
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/**','tests/native_multicarrier_handoff_test.c','.github/workflows/native-multicarrier-handoff.yml']
+permissions:
+  contents: read
+jobs:
+  handoff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - name: Require local head
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute real native scheduler handoffs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CC: ${{ matrix.cc }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          "$CC" -std=c11 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -DORESLANG_NATIVE_SCHED_VALIDATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -I src/main/cpp tests/native_multicarrier_handoff_test.c src/main/cpp/oreslang/runtime/NativeActorScheduler.c src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.c -o "$RUNNER_TEMP/handoff"
+          timeout 90 "$RUNNER_TEMP/handoff"

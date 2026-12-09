@@ -1,13 +1,18 @@
-//! AOT lowering for a closed, scalar Atto subset: checked typed frontend -> LLVM IR.
-//! Unsupported guest constructs are explicit errors, never silently stubbed.
+// AOT lowering for a closed, scalar Atto subset: checked typed frontend -> LLVM IR.
+// Unsupported guest constructs are explicit errors, never silently stubbed.
 use std::fmt::Write as _;
 use std::io::{Read as IoRead, Write as IoWrite};
 use std::process::{Command, Stdio};
 
 mod target_native;
+/// Experimental compiler metadata identity, not resolver or cache authority.
+pub mod incremental_declaration_id;
 mod owned_unwind;
 mod effect_check;
 mod native_readonly;
+mod sequence_index_guest;
+// Explicit host-side experimental API; no default CLI activation.
+pub mod incremental_core;
 // Experimental host-only native object cache; not enabled by the CLI.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod incremental_objects;
@@ -74,6 +79,8 @@ struct FunctionEmitter<'a> {
     direct_params: Vec<bool>,
     stable_symbols: Option<&'a [String]>,
     direct_callees: std::collections::BTreeSet<String>,
+    // Innermost scalar loop's (break, continue) targets.
+    loop_targets: Vec<(String, String)>,
 }
 
 impl<'a> FunctionEmitter<'a> {
@@ -93,6 +100,7 @@ impl<'a> FunctionEmitter<'a> {
         Ok(Self {
             program, func, out: String::new(), counter: 0,
             terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None, direct_callees: Default::default(),
+            loop_targets: Vec::new(),
         })
     }
 
@@ -107,6 +115,11 @@ impl<'a> FunctionEmitter<'a> {
                     }
                 }
                 TStmt::Block(nested) => Self::scan_parameter_writes(nested, direct),
+                TStmt::Loop { body, update, .. } => {
+                    Self::scan_parameter_writes(body, direct);
+                    Self::scan_parameter_writes(update, direct);
+                }
+                TStmt::Break | TStmt::Continue => {}
                 TStmt::If(arms, fallback) => {
                     for (_, nested) in arms {
                         Self::scan_parameter_writes(nested, direct);
@@ -501,6 +514,57 @@ impl<'a> FunctionEmitter<'a> {
                 self.terminated = true;
             }
             TStmt::Block(block) => self.block(block)?,
+            TStmt::Loop { cond, body, update } => {
+                // This scalar CFG is not an actor suspension or scheduling
+                // proof. Preserve the existing fail-closed actor boundary.
+                if !self.program.actors.is_empty() {
+                    return Err("E_UNSUPPORTED_NATIVE_STMT: actor loop requires scheduling lowering".into());
+                }
+                // The checked frontend currently produces only a simple
+                // assignment in the C-style for update. Never let arbitrary
+                // control transfers or cleanup execute as an update.
+                if update.iter().any(|s| !matches!(s, TStmt::Set(_, _))) {
+                    return Err("E_UNSUPPORTED_NATIVE_STMT: non-scalar loop update".into());
+                }
+                let header = self.id("loop_cond");
+                let entry = self.id("loop_body");
+                let step = self.id("loop_update");
+                let done = self.id("loop_exit");
+                self.branch(&header);
+                self.label(&header);
+                if let Some(test) = cond {
+                    if test.ty != Type::Bool {
+                        return Err("E_INTERNAL: non-boolean checked loop condition".into());
+                    }
+                    let cv = self.expr(test)?;
+                    self.instr(format!("br i1 {cv}, label %{entry}, label %{done}"));
+                    self.terminated = true;
+                } else {
+                    self.branch(&entry);
+                }
+                self.label(&entry);
+                self.loop_targets.push((done.clone(), step.clone()));
+                let result = self.block(body);
+                self.loop_targets.pop();
+                result?;
+                if !self.terminated {
+                    self.branch(&step);
+                }
+                self.label(&step);
+                self.block(update)?;
+                if !self.terminated {
+                    self.branch(&header);
+                }
+                // An unconditional loop with no break has an unreachable
+                // exit. The existing function terminator policy remains.
+                self.label(&done);
+            }
+            TStmt::Break | TStmt::Continue => {
+                let (done, step) = self.loop_targets.last()
+                    .ok_or("E_INTERNAL: loop transfer outside scalar loop")?;
+                let target = if matches!(statement, TStmt::Break) { done } else { step }.clone();
+                self.branch(&target);
+            }
             // Exhaustive checked match/switch has a defensive impossible
             // fallback. Preserve it as a trap plus a terminator, not naked
             // LLVM unreachable (which would make an unexpected edge UB).
@@ -837,6 +901,14 @@ fn compile_ir_impl(
     if profile == LibraryProfile::FreestandingCore {
         admit_freestanding_tokens(&toks)?;
     }
+    // The closed hosted sequence profile must never bypass strict effect or
+    // freestanding/partition gates. Other source retains the normal path.
+    if profile == LibraryProfile::Hosted && effect_profile.is_none() && partitions.is_none()
+        && source.lines().next() != Some("// atto-ownership: borrow-default-v1") {
+        if let Some(ir) = sequence_index_guest::try_lower(&toks).map_err(|e| e.to_string())? {
+            return Ok(ir);
+        }
+    }
     let (toks, linked_http) = link_registered_http_import(toks, profile)?;
     // The explicit source profile selects a separate closed native proof.
     // Never alter the legacy checker or freestanding/effect admission.
@@ -1150,12 +1222,28 @@ fn validate_native_artifact(path: &std::path::Path) -> Result<(), String> {
 
 fn cli() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Diagnostic-only compiler facts. Never reflect requested lock values as
+    // measured capabilities; a separate trusted receipt must bind the binary.
+    if args.iter().any(|a| a == "--venv-compiler-facts-v1") {
+        if args.len() != 1 { return Err("E_ARGS: --venv-compiler-facts-v1 must be used alone".into()); }
+        use std::io::Write as _;
+        let mut out = std::io::stdout().lock();
+        let result = writeln!(out, "atto-compiler-facts-v1\nbackend=llvm\nversion={}\ncompiler_host_arch={}\ncompiler_host_os={}\noutput_family=llvm-native-aot-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized",
+            env!("CARGO_PKG_VERSION"), std::env::consts::ARCH, std::env::consts::OS).and_then(|_| out.flush());
+        return result.map_err(|e| e.to_string());
+    }
+
     // Isolated library ABI: explicit IR only, never an executable main.
     if let [src, flag, out, mode] = args.as_slice() {
-        if flag == "-o" && mode == "--owned-unwind-v1" {
+        if flag == "-o" && (mode == "--owned-unwind-v1" || mode == "--growing-array-host-backed-v1") {
             if !src.ends_with(".atto") { return Err("E_SOURCE: input must have the .atto extension".into()); }
             let content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
-            let ir = owned_unwind::compile(&content)?;
+            let ir = if mode == "--growing-array-host-backed-v1" {
+                if content.len()>65536 || content.starts_with('\u{feff}') || content.contains('\0') {return Err("E_SEQUENCE_SOURCE".into());}
+                let tokens=atto_compiler::lexer::lex(&content).map_err(|d|d.to_string())?;
+                sequence_index_guest::lower_growing_host(&tokens).map_err(|d|d.to_string())?
+            } else {owned_unwind::compile(&content)?};
             let (staged, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
             file.write_all(ir.as_bytes()).map_err(|e|format!("E_OUTPUT: {e}"))?;
             file.flush().map_err(|e|format!("E_OUTPUT: {e}"))?;

@@ -285,6 +285,7 @@ fn main() {
         ("sum-result-schema-matrix", r#"pub routine main():int{val Result<int,int> ii=Ok(0);val Result<int,bool> ib=Err(false);val Result<bool,int> bi=Ok(false);val Result<String,bool> sb=Ok("");val Result<String,String> ss=Err("");return ii.is_ok()&&ii.unwrap()==0&&ib.is_err()&&bi.is_ok()&&!bi.unwrap()&&sb.is_ok()&&sb.unwrap()==""&&ss.is_err()?0:1;}"#, ""),
         ("imported-canonical-sum-identity", r#"import module sums from './sums.ores';pub routine main():int{val Option<String> item=sums.choose(true);val Result<bool,String> result=sums.checked(false);return item.unwrap()=="module"&&result.is_err()?0:1;}"#, ""),
         ("actual-routing-option-capture", include_str!("fixtures/native-class-string/routing-option-capture.ores"), ""),
+        ("console-unwrapped-option-scalar", r#"pub routine main():int{val Option<int> item=Some(42);stdio.print(item.unwrap());return 0;}"#, "42"),
         ("sum-zero-false-empty-distinguish-absence", r#"pub routine main():int{val Option<int> zero=Some(0);val Option<bool> no=Some(false);val Option<String> empty=Some("");val Option<int> absent=None;val Result<bool,bool> ok=Ok(false);val Result<bool,bool> err=Err(false);return zero.is_some()&&zero.unwrap()==0&&no.is_some()&&!no.unwrap()&&empty.is_some()&&empty.unwrap()==""&&absent.is_none()&&ok.is_ok()&&!ok.unwrap()&&err.is_err()?0:1;}"#, ""),
         ("sum-typed-parameters-and-returns", r#"fnc relay(Option<int> item):Option<int>{return item;}fnc observe(borrow Option<int> item):int{return item.unwrap_or(7);}fnc result(bool ok):Result<String,int>{return ok?Ok("yes"):Err(0);}pub routine main():int{val Option<int> item=Some(42);val Option<int> copy=relay(item);val Result<String,int> good=result(true);val Result<String,int> bad=result(false);return observe(rt borrow copy)==42&&item.unwrap()==42&&good.unwrap()=="yes"&&bad.unwrap_or("no")=="no"?0:1;}"#, ""),
         ("sum-fallback-is-eager", r#"fnc fallback():int{stdio.print("fallback;");return 17;}pub routine main():int{val Option<int> yes=Some(42);val Option<int> no=None;val Result<int,String> good=Ok(29);val Result<int,String> bad=Err("missing");return yes.unwrap_or(fallback())==42&&no.unwrap_or(fallback())==17&&good.unwrap_or(fallback())==29&&bad.unwrap_or(fallback())==17?0:1;}"#, "fallback;fallback;fallback;fallback;"),
@@ -867,7 +868,10 @@ fn main() {
                 (&unrelated, "output must be absent or a regular non-symlink file"),
                 (&hard, "must not alias"),
             ] {
-                let rejected = run(Command::new(driver).env("ORESLANG_LLVMC", &fake_compiler)
+                // The configured driver is a Bash source file, like the
+                // top-level macOS matrix invocation; its checkout mode need
+                // not be executable. Keep the real alias guard in this test.
+                let rejected = run(Command::new("bash").arg(driver).env("ORESLANG_LLVMC", &fake_compiler)
                     .env("CLANG", &fake_clang).arg(&source).arg(destination));
                 let stderr = String::from_utf8_lossy(&rejected.stderr);
                 assert_eq!(rejected.status.code(), Some(64), "AOT alias guard for {}: {stderr}", destination.display());
@@ -902,7 +906,7 @@ fn main() {
             let binary = scratch.0.join(format!("standalone-{case_index}"));
             assert!(!binary.exists(), "stale standalone case {case_index}");
             fs::write(&path, source).unwrap();
-            let built = run(Command::new(driver)
+            let built = run(Command::new("bash").arg(driver)
                 .env("ORESLANG_LLVMC", fs::canonicalize(&compiler).unwrap())
                 .env("CLANG", &clang).arg(&path).arg(&binary));
             assert!(built.status.success(), "AOT driver case {case_index}: {}", String::from_utf8_lossy(&built.stderr));
@@ -1147,7 +1151,17 @@ fn main() {
         ),
         (
             "wrong-console-type",
-            "pub fnc main():int{stdio.print(42);return 0;}".to_owned(),
+            "pub routine main():int{val Option<int> item=Some(42);stdio.print(item);return 0;}".to_owned(),
+            foo.to_owned(),
+        ),
+        (
+            "console-tagged-call-admission",
+            "fnc choose(bool first):Option<int>{if first;then return Some(42);fi return None;}pub fnc main():int{stdio.print(choose(true));return 0;}".to_owned(),
+            foo.to_owned(),
+        ),
+        (
+            "console-array-ownership-escape",
+            "pub fnc main():int{val Array<int> values=new Array<int>();stdio.print(values);return 0;}".to_owned(),
             foo.to_owned(),
         ),
         (
@@ -1194,13 +1208,21 @@ fn main() {
             foo.to_owned(),
         ),
     ];
-    for (name, source, dependency) in &negatives {
+    for (case_index, (name, source, dependency)) in negatives.iter().enumerate() {
         let guest_name = if name.starts_with("adt-conditional-") {
             "main.atto"
         } else { "main.ores" };
-        fs::write(scratch.0.join(guest_name), source).unwrap();
-        fs::write(scratch.0.join("main-1.ores"), dependency).unwrap();
-        let rejected = run(Command::new(&compiler).arg(scratch.0.join(guest_name)));
+        // Each negative owns its complete source tree. In particular, a
+        // previously executed .atto or .ores entry must not remain alongside
+        // this case and influence package discovery or a diagnostic.
+        let case_dir = scratch.0.join(format!("negative-{case_index}"));
+        fs::create_dir(&case_dir).unwrap();
+        let entry = case_dir.join(guest_name);
+        fs::write(&entry, source).unwrap();
+        fs::write(case_dir.join("main-1.ores"), dependency).unwrap();
+        assert_eq!(fs::read_to_string(&entry).unwrap().as_str(), source.as_str(),
+                   "{name}: source readback mismatch");
+        let rejected = run(Command::new(&compiler).arg(&entry));
         assert_eq!(
             rejected.status.code(),
             Some(1),
@@ -1233,11 +1255,15 @@ fn main() {
             "record-return-moved-local" => Some("record return requires"),
             "record-return-not-os-status" => Some("OS entrypoint requires"),
             "record-return-unknown-type" => Some("unknown record class"),
+            "wrong-console-type" => Some("stdio requires string, int or bool"),
+            "console-tagged-call-admission" => Some("stdio requires string, int or bool"),
+            "console-array-ownership-escape" => Some("native Array<int> is non-Copy and cannot escape"),
             _ => None,
         };
         if let Some(boundary) = expected_boundary {
             assert!(String::from_utf8_lossy(&rejected.stderr).contains(boundary),
-                "{name}: wrong boundary: {}", String::from_utf8_lossy(&rejected.stderr));
+                "{name}: wrong boundary (expected {boundary:?}, entry {entry:?}, source {source:?}): {}",
+                String::from_utf8_lossy(&rejected.stderr));
         }
         if *name == "actor-string-region-boundary" {
             assert!(

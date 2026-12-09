@@ -127,3 +127,38 @@ with tempfile.TemporaryDirectory() as temp:
         result = run(compiler, "--index-cfg-v1", str(src), unit)
         assert result.returncode != 0 and not result.stdout, result
 print("LLVM_VERIFIED_CFG_GUEST_PASS positives=2 negatives=3")
+
+
+# Independent repeated-build check: same source, same IR and link paths,
+# interpose BOTH host index modes. No assertion of all-target reproducibility.
+with tempfile.TemporaryDirectory() as temp:
+    root = pathlib.Path(temp)
+    src, ll, exe = root / "stable.atto", root / "stable.ll", root / "stable"
+    pairs = 0
+    for name, (text, expected) in cases.items():
+        src.write_bytes(text.encode("utf-8"))
+        raw = src.read_bytes()
+        for opt in ("-O0", "-O2"):
+            def build():
+                ir = run(compiler, str(src))
+                assert ir.returncode == 0 and ir.stdout, ir.stderr
+                ll.write_bytes(ir.stdout)
+                linked = run(clang, opt, str(ll), "-o", str(exe))
+                assert linked.returncode == 0, linked.stderr
+                return ir.stdout, exe.read_bytes()
+            before = build()
+            for unit in ("logical", "src/日本😀/a\"b", "src/e\u0301"):
+                facts = run(compiler, "--index-facts-v1", str(src), unit)
+                cfg = run(compiler, "--index-cfg-v1", str(src), unit)
+                assert facts.returncode == cfg.returncode == 0, (facts.stderr, cfg.stderr)
+                a = json.loads(facts.stdout.splitlines()[0])
+                b = json.loads(cfg.stdout)
+                assert a["unit"] == b["unit"] == unit
+                assert a["source_sha256"] == b["source_sha256"] == hashlib.sha256(raw).hexdigest()
+                assert src.read_bytes() == raw
+            assert before == build(), (name, opt, "indexing changed IR/native bytes")
+            guest = run(str(exe))
+            assert guest.returncode == expected and not guest.stdout and not guest.stderr
+            pairs += 1
+    assert pairs == 4
+    print("LLVM_INDEX_NATIVE_INVARIANCE pairs=4 guest_calls=4 identity_pairs=12")

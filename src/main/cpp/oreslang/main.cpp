@@ -1,5 +1,8 @@
+#include "oreslang/frontend/ClosedMetadataScalarV1.hpp"
 #include "oreslang/backend/LlvmCodegen.hpp"
+#include "oreslang/backend/CheckedI32Source.hpp"
 #include "oreslang/frontend/AttoIndexDeclarationsV1.hpp"
+#include "oreslang/backend/GradualArrayBoundsV1.hpp"
 #include "oreslang/backend/CountedReadyGuest.hpp"
 #include "oreslang/backend/DurableCounterV1Guest.hpp"
 #include "oreslang/backend/DurableScalarV1Guest.hpp"
@@ -221,7 +224,7 @@ static void require_sealed_scalar_aot_graph(const oreslang::Program& program,
                                              bool allow_class_fields = false) {
     using namespace oreslang;
     namespace detail = oreslang::realtime_detail;
-    if (!program.actors.empty() ||
+    if (program.native_continuation || !program.actors.empty() ||
         (!allow_class_fields && !program.classes.empty()) ||
         !program.generators.empty() || !program.cooperative_loops.empty() ||
         !program.imports.empty() || !program.contracts.empty() ||
@@ -544,6 +547,71 @@ static void require_actor_region_v1_aot_graph(const oreslang::Program& program) 
 }
 
 int main(int argc, char** argv) {
+    if(argc>1 && std::string_view(argv[1])=="--experimental-metadata-scalar-v1"){
+        if(argc!=3 || argv[2][0]=='-'){std::cerr<<"E_METADATA_CLOSED\n";return 2;}
+        try{
+            const auto expected=capture_source_identity(argv[2],4096,"metadata source exceeds limit");
+            const auto source=read_regular_source(argv[2],4096,"metadata source exceeds limit",nullptr,&expected);
+            require_valid_source_utf8(source);
+            const auto ordinary=atto::metadata_scalar_v1::lower(source,false);
+            const auto program=oreslang::parse_program(ordinary);
+            const auto ir=oreslang::emit_verified_llvm_ir(program);
+            std::cout.exceptions(std::ios::badbit|std::ios::failbit);
+            std::cout<<ir;std::cout.flush();return 0;
+        }catch(const std::exception&){std::cerr<<"E_METADATA_CLOSED\n";return 1;}
+    }
+
+    // Explicit isolated profile. No target flags, imports, effect receipts or
+    // ordinary source grammar changes. Publish IR only after full verification.
+    if (argc > 1 && (std::string_view(argv[1]) == "--experimental-checked-i32-v1" ||
+                     std::string_view(argv[1]) == "--experimental-static-checked-i32-v1")) {
+        if (argc != 3 || argv[2][0] == '-') {
+            std::cerr << "usage: oreslang-llvmc --experimental-checked-i32-v1 SOURCE\n";
+            return 2;
+        }
+        try {
+            constexpr std::size_t limit = 65536;
+            const auto expected = capture_source_identity(argv[2], limit, "i32 source too large");
+            const auto source = read_regular_source(argv[2], limit, "i32 source too large", nullptr, &expected);
+            require_valid_source_utf8(source);
+            const auto ir = oreslang::checked_i32_source::compile(source,
+                std::string_view(argv[1]) == "--experimental-static-checked-i32-v1");
+            std::cout.exceptions(std::ios::badbit | std::ios::failbit);
+            std::cout << ir; std::cout.flush(); return 0;
+        } catch (const std::exception& error) {
+            if (std::string_view(error.what()) == "E_CHECKED_I32_UNPROVEN")
+                std::cerr << "E_CHECKED_I32_UNPROVEN: arithmetic not proven safe\n";
+            else std::cerr << "E_CHECKED_I32_SOURCE: rejected source or unsupported profile\n";
+            return 1;
+        }
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "--verify-bounds-v1") {
+        if (argc != 5 || argv[3][0] == '-' ||
+                (std::string_view(argv[2]) != "report" && std::string_view(argv[2]) != "require")) {
+            std::cerr << "usage: oreslang-llvmc --verify-bounds-v1 report|require SOURCE CALLABLE\n";
+            return 2;
+        }
+        try {
+            constexpr std::size_t limit = 64u * 1024u;
+            const auto expected = capture_source_identity(argv[3], limit, "bounds source too large");
+            const auto source = read_regular_source(argv[3], limit, "bounds source too large", nullptr, &expected);
+            require_valid_source_utf8(source);
+            if (source.find("// ores:") != std::string::npos)
+                throw std::runtime_error("E_VERIFY_BOUNDS_UNSUPPORTED: target directives require separate admission");
+            const auto program = oreslang::parse_program(source);
+            const auto ir = oreslang::emit_verified_llvm_ir(program);
+            const bool require = std::string_view(argv[2]) == "require";
+            const auto report = oreslang::gradual_array_bounds_v1::verify(program, source, argv[4], require);
+            std::cout.exceptions(std::ios::badbit | std::ios::failbit);
+            if (require) std::cout << ir;
+            else std::cout << report << '\n';
+            std::cout.flush();
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "oreslang-llvmc: " << error.what() << '\n';
+            return 1;
+        }
+    }
     // Dedicated opt-in host-side projection. No ordinary compilation path,
     // output artifact, CLI capability, or runtime is changed by this mode.
     if (argc > 1 && (std::string_view(argv[1]) == "--index-facts-v1" || std::string_view(argv[1]) == "--index-cfg-v1")) {
@@ -1600,6 +1668,11 @@ int main(int argc, char** argv) {
         if (sealed_scalar_aot) require_sealed_scalar_aot_graph(ast);
         if (sealed_class_fields_aot) require_sealed_scalar_aot_graph(ast, true);
         if (actor_region_v1_aot) require_actor_region_v1_aot_graph(ast);
+
+        if (ast.native_continuation &&
+                (tree_shake || native_hard_rt_profile || rt_check_only || rt_report_seen ||
+                 constraint_descriptors_only))
+            throw std::runtime_error("native channel continuation ABI requires ordinary hosted AOT");
 
         if (frontend_check_only) {
             // Source decoding, import admission and supported-subset parsing

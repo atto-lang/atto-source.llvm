@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, fs, io::Read, path::{Path,PathBuf},
 
 #[path = "incremental_object_store.rs"]
 mod persistent;
-pub use persistent::build_persistent;
+pub use persistent::{build_persistent,build_persistent_checked};
 
 const MAX_RETAINED: usize=16*1024*1024;
 const MAX_OBJECT: usize=2*1024*1024;
@@ -69,6 +69,13 @@ impl NativeObjectSession {
         Ok(Self{clang,version,previous:BTreeMap::new()})
     }
     pub fn build(&mut self,source:&str,cold:bool)->Result<NativeBuild,String>{
+        self.build_checked(source,cold,|_|Ok(()))
+    }
+    /// Trusted host validation after actual linking, before replacing or
+    /// evicting the previous object generation. Called even on warm hits.
+    /// A returned error preserves the prior generation; no guest authority.
+    pub fn build_checked(&mut self,source:&str,cold:bool,
+        validate:impl FnOnce(&NativeBuild)->Result<(),String>)->Result<NativeBuild,String>{
         let mut partitions=Vec::new();
         compile_ir_impl(source,LibraryProfile::FreestandingCore,None,Some(&mut partitions))?;
         if partitions.is_empty()||partitions.len()>129{
@@ -106,9 +113,12 @@ impl NativeObjectSession {
             .args(&paths).arg("-o").arg(&binary).status().map_err(|e|e.to_string())?;
         if !status.success(){return Err("E_INCREMENTAL_OBJECT: native link failed".into());}
         let executable=read_bounded(&binary,MAX_BINARY)?;
-        // Publication only after actual successful link and bounded read.
+        let candidate=NativeBuild{executable,compiled,reused,retained};
+        validate(&candidate)?;
+        // Publication only after actual successful link, bounded read and
+        // trusted validation (including on non-retained candidates).
         self.previous=next;
-        Ok(NativeBuild{executable,compiled,reused,retained})
+        Ok(candidate)
     }
 }
 
@@ -140,6 +150,47 @@ mod tests {
         assert!(child.wait().unwrap().success());
         Command::new(path).status().unwrap().code().unwrap()
     }
+    #[test]
+    fn checked_publication_rejects_linked_candidate_and_validates_hits(){
+        let mut session=NativeObjectSession::new(&clang()).unwrap();
+        let a=session.build(A,false).unwrap();
+        let mut called=false;
+        let rejected=session.build_checked(B,false,|candidate|{
+            called=true;
+            assert_eq!((candidate.compiled,candidate.reused),(1,3));
+            assert_eq!(run(&candidate.executable),43);
+            Err("host validation rejected candidate".into())
+        });
+        assert!(called);
+        assert_eq!(rejected.unwrap_err(),"host validation rejected candidate");
+        let recovered=session.build(A,false).unwrap();
+        assert_eq!((recovered.compiled,recovered.reused),(0,4));
+        assert_eq!(run(&recovered.executable),42);
+        let cold=session.build_checked(B,true,|candidate|{
+            assert_eq!((candidate.compiled,candidate.reused),(4,0));
+            assert_eq!(run(&candidate.executable),43);
+            Err("reject cold edit".into())
+        });
+        assert_eq!(cold.unwrap_err(),"reject cold edit");
+        let recovered_cold=session.build(A,false).unwrap();
+        assert_eq!((recovered_cold.compiled,recovered_cold.reused),(0,4));
+        assert_eq!(run(&recovered_cold.executable),42);
+        let b=session.build_checked(B,false,|candidate|{
+            assert_eq!(run(&candidate.executable),43);
+            Ok(())
+        }).unwrap();
+        assert_eq!((b.compiled,b.reused),(1,3));
+        let hit=session.build_checked(B,false,|candidate|{
+            assert_eq!((candidate.compiled,candidate.reused),(0,4));
+            assert_eq!(run(&candidate.executable),43);
+            Err("reject warm hit".into())
+        });
+        assert_eq!(hit.unwrap_err(),"reject warm hit");
+        assert_eq!(session.build(B,false).unwrap().reused,4);
+        assert_eq!(run(&a.executable),42);
+        println!("LLVM_CHECKED_MEMORY|rejected_edit=preserved|warm_hit=validated|guest=42/43");
+    }
+
     #[test]
     fn incremental_native_objects_execute_and_relink(){
         let mut session=NativeObjectSession::new(&clang()).unwrap();

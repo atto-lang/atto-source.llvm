@@ -1,0 +1,38 @@
+name: Native scalar defer capture stack IR
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/**'
+      - 'tests/native-defer-pipeline-trace.sh'
+      - 'tests/native-defer-stack-ir.mjs'
+      - 'tests/native-defer-stack-cfg.mjs'
+      - 'tests/fixtures/native-defer-pipeline-capture.atto'
+      - '.github/workflows/native-defer-stack-ir.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y llvm-dev clang binutils
+      - name: Inspect emitted capture slots and execute real guests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node tests/native-defer-stack-ir.mjs --self-test
+          node tests/native-defer-stack-cfg.mjs --self-test
+          cmake -S . -B "$RUNNER_TEMP/build" -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc --parallel 2
+          "$RUNNER_TEMP/build/oreslang-llvmc" tests/fixtures/native-defer-pipeline-capture.atto > "$RUNNER_TEMP/guest.ll"
+          node tests/native-defer-stack-ir.mjs "$RUNNER_TEMP/guest.ll"
+          node tests/native-defer-stack-cfg.mjs "$RUNNER_TEMP/guest.ll"
+          bash tests/native-defer-pipeline-trace.sh "$RUNNER_TEMP/build/oreslang-llvmc" clang tests/fixtures/native-defer-pipeline-capture.atto
+          sha256sum "$RUNNER_TEMP/guest.ll"
+          git diff --exit-code HEAD --
