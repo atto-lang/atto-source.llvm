@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/OwnerCompletionPump.hpp'
       - 'tests/owner_completion_pump_test.cpp'
+      - 'tests/owner_completion_retirement_test.cpp'
       - '.github/workflows/owner-completion-pump.yml'
 permissions:
   contents: read
@@ -22,9 +23,19 @@ jobs:
         run: |
           set -eu
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/cpp/oreslang/runtime/OwnerCompletionPump.hpp)" = 90c14531f3384cf4448f2b30846ae12ccd4ed9fb
+          test "$(git hash-object tests/owner_completion_retirement_test.cpp)" = b75d529c91d0bdf29caf469f56f797e7b52b710b
           for opt in -O0 -O2; do
             g++ -std=c++17 "$opt" -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp/oreslang/runtime tests/owner_completion_pump_test.cpp -o /tmp/atto-pump-gcc
             timeout 40 /tmp/atto-pump-gcc
           done
           clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp/oreslang/runtime tests/owner_completion_pump_test.cpp -o /tmp/atto-pump-clang
           timeout 40 /tmp/atto-pump-clang
+
+          for opt in -O0 -O2; do
+            g++ -std=c++17 "$opt" -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp/oreslang/runtime tests/owner_completion_retirement_test.cpp -o "$RUNNER_TEMP/atto-retirement-gcc"
+            timeout 40 "$RUNNER_TEMP/atto-retirement-gcc"
+          done
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp/oreslang/runtime tests/owner_completion_retirement_test.cpp -o "$RUNNER_TEMP/atto-retirement-clang"
+          ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 timeout 40 "$RUNNER_TEMP/atto-retirement-clang"
