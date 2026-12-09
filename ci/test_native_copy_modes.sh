@@ -17,7 +17,9 @@ positive() {
     clang -x ir -O"$opt" -o "$work/$id-O$opt.exe" "$work/$id.ll"
     readelf -h "$work/$id-O$opt.exe" | grep -q 'Class:[[:space:]]*ELF64'
     local status=0
-    timeout 10s "$work/$id-O$opt.exe" || status=$?
+    timeout 10s "$work/$id-O$opt.exe" > "$work/$id-O$opt.stdout" 2> "$work/$id-O$opt.stderr" || status=$?
+    test ! -s "$work/$id-O$opt.stdout"
+    test ! -s "$work/$id-O$opt.stderr"
     test "$status" = 42
   done
   echo "PASS native scalar copy $id O0/O2"
