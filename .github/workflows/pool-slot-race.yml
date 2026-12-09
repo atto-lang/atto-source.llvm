@@ -1,0 +1,24 @@
+name: Actual pool slot race history
+on:
+  pull_request:
+    paths: ['verification/pool-slot-race-v1.cpp', 'verification/pool-slot-race-oracle.mjs', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp', '.github/workflows/pool-slot-race.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Actual concurrent ledger and real-time oracle
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/pool-slot-race-v1.cpp)" = ec98aea1c347fa920e5b1387bcc7b0b63ce23084
+          test "$(git hash-object verification/pool-slot-race-oracle.mjs)" = 8cb7d3ee9c852c27311528339cfd63b4ef6a250a
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src/main/cpp/oreslang/runtime verification/pool-slot-race-v1.cpp -o "$RUNNER_TEMP/race"
+          timeout 60s "$RUNNER_TEMP/race" > "$RUNNER_TEMP/history"
+          node verification/pool-slot-race-oracle.mjs < "$RUNNER_TEMP/history"

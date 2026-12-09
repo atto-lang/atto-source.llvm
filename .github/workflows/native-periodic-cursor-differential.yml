@@ -1,0 +1,48 @@
+name: Native periodic cursor differential (host only)
+on:
+  pull_request:
+    paths:
+      - 'tests/native_periodic_cursor_differential.c'
+      - 'src/main/cpp/oreslang/runtime/NativePeriodicRelease.h'
+      - '.github/workflows/native-periodic-cursor-differential.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc
+            flags: '-O0'
+          - cc: gcc
+            flags: '-O2'
+          - cc: gcc
+            flags: '-O1 -fsanitize=undefined -fno-sanitize-recover=all'
+          - cc: clang
+            flags: '-O2 -fsanitize=undefined -fno-sanitize-recover=all'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source and execute production header
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CC: ${{ matrix.cc }}
+          FLAGS: ${{ matrix.flags }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          "$CC" --version
+          "$CC" -std=c11 -Wall -Wextra -Werror $FLAGS -I src/main/cpp/oreslang/runtime tests/native_periodic_cursor_differential.c -o "$RUNNER_TEMP/cursor-audit"
+          actual="$("$RUNNER_TEMP/cursor-audit")"
+          printf '%s\n' "$actual"
+          test "$actual" = 'cases=1160000 accepted=526552 rejected=633448 null_control=pass'
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

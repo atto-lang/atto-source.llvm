@@ -191,6 +191,15 @@ public:
         state_->generation = generation;
     }
 
+    // Allocator-aware initialization. The allocator's backing storage must
+    // remain valid until all Ticket copies and Execution leases are destroyed,
+    // including after logical close or destruction of this fence. In particular,
+    // a borrowed memory_resource must outlive the shared control block.
+    template <class Allocator>
+    NativeSelectContinuationFence(std::allocator_arg_t, const Allocator& allocator,
+                                  std::uint64_t generation = 1)
+        : state_(allocate_state(allocator, generation)) {}
+
     // A claimed execution may retain State after the owning fence dies.
     // Revoke all queued tickets before relinquishing the owner's reference.
     ~NativeSelectContinuationFence() noexcept { (void)close(); }
@@ -235,32 +244,45 @@ public:
         return true;
     }
 
-    Ticket register_continuation(std::uint64_t expected_generation) {
+    enum class AdmissionStatus { accepted, closed, stale_generation, capacity_exhausted, identity_exhausted };
+
+    struct Admission final {
+        AdmissionStatus status;
+        Ticket ticket;
+    };
+
+    // Routine denials are values; mutex acquisition failures may still throw.
+    [[nodiscard]] Admission try_register_continuation(std::uint64_t expected_generation) {
         std::lock_guard<std::mutex> guard(state_->mutex);
         if (state_->closed)
-            throw std::logic_error("continuation fence is closed");
+            return {AdmissionStatus::closed, {}};
         if (expected_generation != state_->generation)
-            throw std::logic_error("stale actor generation");
+            return {AdmissionStatus::stale_generation, {}};
 
-        if (MaxTickets - state_->free_count + state_->executing >= MaxTickets)
-            throw std::overflow_error(
-                "continuation physical capacity exhausted");
-        if (state_->free_count == 0)
-            throw std::overflow_error(
-                "continuation ticket capacity exhausted");
+        if (state_->executing >= state_->free_count)
+            return {AdmissionStatus::capacity_exhausted, {}};
+        if (state_->next_id == std::numeric_limits<std::uint64_t>::max())
+            return {AdmissionStatus::identity_exhausted, {}};
         const auto index = state_->free_indices[state_->free_count - 1];
-        if (state_->next_id ==
-            std::numeric_limits<std::uint64_t>::max())
-            throw std::overflow_error(
-                "continuation ticket identity exhausted");
-
         const auto id = state_->next_id++;
         --state_->free_count;
         auto& slot = state_->slots[index];
         slot.id = id;
         slot.generation = state_->generation;
         slot.active = true;
-        return Ticket(state_, index, id, state_->generation);
+        return {AdmissionStatus::accepted, Ticket(state_, index, id, state_->generation)};
+    }
+
+    Ticket register_continuation(std::uint64_t expected_generation) {
+        auto result = try_register_continuation(expected_generation);
+        switch (result.status) {
+        case AdmissionStatus::accepted: return std::move(result.ticket);
+        case AdmissionStatus::closed: throw std::logic_error("continuation fence is closed");
+        case AdmissionStatus::stale_generation: throw std::logic_error("stale actor generation");
+        case AdmissionStatus::capacity_exhausted: throw std::overflow_error("continuation physical capacity exhausted");
+        case AdmissionStatus::identity_exhausted: throw std::overflow_error("continuation ticket identity exhausted");
+        }
+        throw std::logic_error("unknown continuation admission status");
     }
 
     Execution try_claim(const Ticket& ticket) {
@@ -285,22 +307,51 @@ public:
         return Execution(state_, ticket.generation_);
     }
 
-    bool advance(std::uint64_t expected_generation) {
+    // Trusted host: retain before starting physical I/O, not at completion.
+    // The move-only lease must survive observer cancellation until the actual
+    // operation is terminal. Shares capacity and STOP/advance fence with claims.
+    [[nodiscard]] Execution try_retain_external(std::uint64_t expected_generation) {
         std::lock_guard<std::mutex> guard(state_->mutex);
-        if (state_->closed ||
-            expected_generation != state_->generation ||
-            state_->executing != 0)
-            return false;
-        if (state_->generation ==
-            std::numeric_limits<std::uint64_t>::max())
-            throw std::overflow_error("actor generation exhausted");
+        if (state_->closed || state_->generation != expected_generation ||
+            state_->executing >= state_->free_count) return {};
+        ++state_->executing;
+        return Execution(state_, expected_generation);
+    }
 
+    enum class AdvanceStatus { advanced, closed, stale_generation, execution_retained, generation_exhausted };
+
+    // Routine advancement denials are values; mutex acquisition may still throw.
+    [[nodiscard]] AdvanceStatus try_advance(std::uint64_t expected_generation) {
+        std::lock_guard<std::mutex> guard(state_->mutex);
+        if (state_->closed) return AdvanceStatus::closed;
+        if (expected_generation != state_->generation)
+            return AdvanceStatus::stale_generation;
+        if (state_->executing != 0) return AdvanceStatus::execution_retained;
+        if (state_->generation == std::numeric_limits<std::uint64_t>::max())
+            return AdvanceStatus::generation_exhausted;
         ++state_->generation;
         clear_pending(*state_);
-        return true;
+        return AdvanceStatus::advanced;
+    }
+
+    bool advance(std::uint64_t expected_generation) {
+        const auto status = try_advance(expected_generation);
+        if (status == AdvanceStatus::generation_exhausted)
+            throw std::overflow_error("actor generation exhausted");
+        return status == AdvanceStatus::advanced;
     }
 
 private:
+    template <class Allocator>
+    static std::shared_ptr<State> allocate_state(const Allocator& allocator,
+                                                 std::uint64_t generation) {
+        if (generation == 0)
+            throw std::invalid_argument("continuation generation must be positive");
+        auto state = std::allocate_shared<State>(allocator);
+        state->generation = generation;
+        return state;
+    }
+
     std::shared_ptr<State> state_;
 };
 

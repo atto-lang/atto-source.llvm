@@ -5,13 +5,13 @@ fn parse(source: &str) -> atto_compiler::ast::Program {
 }
 
 #[test]
-fn independent_formal_metadata_and_fail_closed_abi() {
+fn independent_formal_metadata_and_integrated_abi() {
     for form in ["Option<int> x?", "x?: Option<int>"] {
         let p = parse(&format!("fnc f({form}): int {{ return 42; }} pub fnc main(): int {{ return 42; }}"));
         let q = &p.funcs[0].params[0];
         assert!(q.omittable && !q.exclusive && !q.mutable);
         assert_eq!(q.ty, Type::OptionInt);
-        assert_eq!(check::check(&p).err().unwrap().code, "E_UNSUPPORTED");
+        assert!(check::check(&p).is_ok());
     }
     let mut p = parse("fnc f(int x): int { return x; } pub fnc main(): int { return 42; }");
     p.funcs[0].params[0].omittable = true;

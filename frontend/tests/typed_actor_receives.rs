@@ -156,3 +156,15 @@ fn suspension_aliases_share_the_existing_bounded_scalar_profile() {
         assert!(compile(&identifier).is_err(), "{spelling}");
     }
 }
+
+#[test]
+fn canonical_bool_actor_negative_fixtures_do_not_emit_wasm() {
+    for (source, expected) in [
+        (include_str!("fixtures/typed-actor-bool-v1/02-receives-handler-mismatch.atto"), "E_ACTOR_RECEIVES"),
+        (include_str!("fixtures/typed-actor-bool-v1/03-sends-void-invalid.atto"), "E_ACTOR_SEND_CONTRACT"),
+        (include_str!("fixtures/typed-actor-bool-v1/04-duplicate-sends-clause.atto"), "E_ACTOR_CONTRACT"),
+    ] {
+        let error = compile(source).expect_err("canonical negative must not emit Wasm");
+        assert_eq!(error.code, expected);
+    }
+}

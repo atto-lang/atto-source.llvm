@@ -1,10 +1,18 @@
+#include "oreslang/types/NativeNumericErrorAbi.hpp"
+#include "oreslang/types/ActorSendOrder.hpp"
 #include "oreslang/backend/LlvmCodegen.hpp"
+#include "oreslang/backend/VerifiedScalarPromotionV1.hpp"
+#include "oreslang/backend/IndexVerifiedLlvmCfgV1.hpp"
+#include "oreslang/backend/ContinuationCheckpointGraphV1.hpp"
 #include "oreslang/backend/PointerIntCodegen.hpp"
 #include "oreslang/backend/NativeFlatClasses.hpp"
 #include "oreslang/types/NativeSumTypes.hpp"
 #include "oreslang/frontend/CallableSelector.hpp"
 #include "oreslang/frontend/NativeScalarSpecialization.hpp"
 #include "oreslang/runtime/TargetAbi.hpp"
+#include "oreslang/runtime/SourceContinuation.h"
+#include "oreslang/runtime/SourceActorBootstrap.h"
+#include "oreslang/runtime/SourceCooperationQuantum.h"
 #include "oreslang/runtime/OresIsolateAbi.h"
 #include "oreslang/runtime/SourceIdentityV1.hpp"
 
@@ -19,6 +27,7 @@
 
 #include "llvm/Config/llvm-config.h"
 #include "llvm/IR/BasicBlock.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
@@ -39,6 +48,15 @@ namespace oreslang {
 
 // Guest identifiers exclude $, so native selector suffixes cannot alias source names.
 namespace {
+
+template <typename Map>
+const typename Map::mapped_type& require_native_entry(const Map& map,
+        const std::string& key, const char* context) {
+    const auto found = map.find(key);
+    if (found == map.end())
+        throw std::out_of_range(std::string("native lowering missing ") + context + " for '" + key + "'");
+    return found->second;
+}
 
 std::string field_key(const std::string& receiver, const std::string& field) {
     return receiver + "." + field;
@@ -90,12 +108,15 @@ struct RegionMoveLowering {
     // Source-owned Box<int> identifiers remain non-Copy even though the
     // native owned region stores their values as opaque generation tokens.
     const std::unordered_set<std::string>* native_box_names = nullptr;
+    bool hosted_trap_arithmetic = false;
+    llvm::BasicBlock* checked_failure = nullptr;
+    const std::unordered_map<std::string, llvm::Value*>* iterator_item_tags = nullptr;
 };
 
 llvm::Value* receiver_array_region(const Expression& receiver, const RegionMoveLowering* moves) {
     if (receiver.kind == Expression::Kind::Field && receiver.left &&
             moves->class_array_regions)
-        return moves->class_array_regions->at(native_place_key(*receiver.left));
+        return require_native_entry(*moves->class_array_regions, native_place_key(*receiver.left), "array receiver region");
     return moves->array_region;
 }
 
@@ -108,11 +129,11 @@ llvm::Value* array_handle_address(const Expression& receiver,
     if (!moves) throw std::runtime_error("native Array<int> operation lacks region");
     if (receiver.kind == Expression::Kind::Variable && moves->array_names &&
             moves->array_names->count(receiver.name))
-        return storage.at(receiver.name);
+        return require_native_entry(storage, receiver.name, "array receiver storage");
     if (receiver.kind == Expression::Kind::Field && receiver.left &&
             moves->array_fields) {
         const std::string key = native_place_key(receiver);
-        if (moves->array_fields->count(key)) return fields.at(key);
+        if (moves->array_fields->count(key)) return require_native_entry(fields, key, "array field storage");
     }
     throw std::runtime_error("native Array<int> receiver is not an owned place");
 }
@@ -143,7 +164,8 @@ llvm::AllocaInst* entry_alloca(llvm::IRBuilder<>& builder, llvm::Type* type, llv
 llvm::Value* checked_signed_arithmetic(llvm::IRBuilder<>& builder,
                                       llvm::Intrinsic::ID operation,
                                       llvm::Value* left, llvm::Value* right,
-                                      const std::string& name) {
+                                      const std::string& name,
+                                      llvm::BasicBlock* failure = nullptr) {
     // Source int follows the shared no-wrapping i64 contract. Use defined
     // overflow intrinsics, never poison-producing nsw arithmetic. A target
     // trap is the current failure ABI; typed actor errors remain separate.
@@ -153,12 +175,45 @@ llvm::Value* checked_signed_arithmetic(llvm::IRBuilder<>& builder,
     auto* pair = builder.CreateCall(intrinsic, {left, right}, name + ".checked");
     auto* value = builder.CreateExtractValue(pair, {0}, name + ".value");
     auto* overflow = builder.CreateExtractValue(pair, {1}, name + ".overflow");
-    auto* failed = llvm::BasicBlock::Create(builder.getContext(), name + ".trap", parent);
+    auto* failed = failure ? failure :
+        llvm::BasicBlock::Create(builder.getContext(), name + ".trap", parent);
     auto* proceed = llvm::BasicBlock::Create(builder.getContext(), name + ".ok", parent);
     builder.CreateCondBr(overflow, failed, proceed);
-    builder.SetInsertPoint(failed);
-    builder.CreateCall(native_trap(*module));
-    builder.CreateUnreachable();
+    if (!failure) {
+        builder.SetInsertPoint(failed);
+        builder.CreateCall(native_trap(*module));
+        builder.CreateUnreachable();
+    }
+    builder.SetInsertPoint(proceed);
+    return value;
+}
+
+// Closed trap expressions have no calls, owners or suspension. The shared
+// overflow edge short-circuits later operands; ordinary lowering is unchanged.
+llvm::Value* lower_trapped_overflow(const Expression& e, llvm::IRBuilder<>& builder,
+                                    llvm::Type* i64, llvm::BasicBlock* failure) {
+    using K = Expression::Kind;
+    if (e.kind == K::Integer)
+        return llvm::ConstantInt::getSigned(i64, e.integer);
+    const bool negate = e.kind == K::Negate;
+    if (!negate && e.kind != K::Add && e.kind != K::Subtract && e.kind != K::Multiply)
+        throw std::runtime_error("unproved arithmetic operand in native trap");
+    if (!e.left || (!negate && !e.right))
+        throw std::runtime_error("incomplete native trap arithmetic");
+    auto* lhs = negate ? llvm::ConstantInt::get(i64, 0)
+                       : lower_trapped_overflow(*e.left, builder, i64, failure);
+    auto* rhs = lower_trapped_overflow(negate ? *e.left : *e.right, builder, i64, failure);
+    const auto op = negate || e.kind == K::Subtract ? llvm::Intrinsic::ssub_with_overflow
+        : e.kind == K::Multiply ? llvm::Intrinsic::smul_with_overflow
+        : llvm::Intrinsic::sadd_with_overflow;
+    auto* module = builder.GetInsertBlock()->getModule();
+    auto* function = builder.GetInsertBlock()->getParent();
+    auto* intrinsic = native_intrinsic(*module, op, {i64});
+    auto* checked = builder.CreateCall(intrinsic, {lhs, rhs}, "trap.arithmetic.checked");
+    auto* value = builder.CreateExtractValue(checked, {0}, "trap.arithmetic.value");
+    auto* overflow = builder.CreateExtractValue(checked, {1}, "trap.arithmetic.overflow");
+    auto* proceed = llvm::BasicBlock::Create(builder.getContext(), "trap.arithmetic.ok", function);
+    builder.CreateCondBr(overflow, failure, proceed);
     builder.SetInsertPoint(proceed);
     return value;
 }
@@ -176,15 +231,47 @@ llvm::Value* lower(const Expression& expr,
             // or silently reinterpret an unrelated native handle.
             return lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
         case Expression::Kind::SumConstruct: {
-            // Independent backend gate: a trap-origin Ok may only wrap the
-            // statically total integer subset. Never accidentally catch host,
-            // ordinary guest, panic or cancellation errors by fabricating Some.
-            if (expr.trap_origin && (expr.name != "Ok" ||
-                    expr.arguments.size() != 1 ||
-                    !native_trap_pure_integer(*expr.arguments.front()) ||
-                    expr.sum_type != "Result<int,Error>"))
-                throw std::runtime_error("unproved native trap AST reached LLVM codegen");
             const auto& type = native_sum(*moves->sum_program, expr.sum_type);
+            // Only the compiler-owned closed trap slice may mint this Error
+            // carrier. Do not admit calls, host effects or arbitrary Error objects.
+            if ((type.trap_error && !expr.trap_origin) ||
+                    (expr.trap_origin && (!type.trap_error ||
+                    type.kind != NativeSumType::Kind::Result ||
+                    type.value_type != ScalarType::I64 || expr.name != "Ok" ||
+                    expr.arguments.size() != 1 || !expr.arguments.front() ||
+                    !native_trap_pure_integer(*expr.arguments.front()) ||
+                    expr.sum_type != "Result<int,Error>")))
+                throw std::runtime_error("unproved native trap AST reached LLVM codegen");
+            if (expr.trap_origin && moves->hosted_trap_arithmetic &&
+                    expr.arguments.front()->kind != Expression::Kind::Integer) {
+                // Stable arithmetic Error ABI ID; still opaque to source.
+                constexpr auto overflow_id = static_cast<std::uint32_t>(types::NativeNumericError::ArithmeticOverflow);
+                auto* function = builder.GetInsertBlock()->getParent();
+                auto* failed = llvm::BasicBlock::Create(builder.getContext(), "trap.arithmetic.err", function);
+                auto* join = llvm::BasicBlock::Create(builder.getContext(), "trap.arithmetic.result", function);
+                auto* payload = lower_trapped_overflow(*expr.arguments.front(), builder, i64, failed);
+                auto* success = builder.GetInsertBlock();
+                builder.CreateBr(join);
+                builder.SetInsertPoint(failed);
+                builder.CreateBr(join);
+                builder.SetInsertPoint(join);
+                auto* tag = builder.CreatePHI(i64, 2, "trap.result.tag");
+                auto* ok = builder.CreatePHI(i64, 2, "trap.result.ok");
+                auto* error = builder.CreatePHI(i64, 2, "trap.result.error");
+                tag->addIncoming(llvm::ConstantInt::get(i64, 0), success);
+                tag->addIncoming(llvm::ConstantInt::get(i64, 1), failed);
+                ok->addIncoming(payload, success);
+                ok->addIncoming(llvm::ConstantInt::get(i64, 0), failed);
+                error->addIncoming(llvm::ConstantInt::get(i64, 0), success);
+                error->addIncoming(llvm::ConstantInt::get(i64, overflow_id), failed);
+                auto* fields = entry_alloca(builder, i64, llvm::ConstantInt::get(i64, 3), "trap.result.fields");
+                builder.CreateStore(tag, fields);
+                builder.CreateStore(ok, builder.CreateGEP(i64, fields, llvm::ConstantInt::get(i64, 1)));
+                builder.CreateStore(error, builder.CreateGEP(i64, fields, llvm::ConstantInt::get(i64, 2)));
+                return builder.CreateCall(moves->record_new,
+                    {llvm::ConstantInt::get(i64, moves->record_schemas->at(expr.sum_type)),
+                     llvm::ConstantInt::get(i64, 3), fields}, "trap.result");
+            }
             const bool option = type.kind == NativeSumType::Kind::Option;
             const std::size_t count = option ? 2 : 3;
             const bool error = expr.name == "Err";
@@ -330,7 +417,17 @@ llvm::Value* lower(const Expression& expr,
                     llvm::ConstantInt::get(i64, moves->record_schemas->at(cls.name)),
                     llvm::ConstantInt::get(i64, cls.fields.size()), values}, "return.record.handle");
             }
-            llvm::Value* stored = builder.CreateLoad(i64, storage.at(expr.name),
+            if (moves && moves->iterator_item_tags) {
+                const auto tag = moves->iterator_item_tags->find(expr.name);
+                if (tag != moves->iterator_item_tags->end()) {
+                    auto* present = llvm::BasicBlock::Create(builder.getContext(),
+                        "iterator.item.present", builder.GetInsertBlock()->getParent());
+                    builder.CreateCondBr(builder.CreateICmpEQ(builder.CreateLoad(i64, tag->second),
+                        llvm::ConstantInt::get(i64, 0)), present, moves->checked_failure);
+                    builder.SetInsertPoint(present);
+                }
+            }
+            llvm::Value* stored = builder.CreateLoad(i64, require_native_entry(storage, expr.name, "variable storage"),
                 expr.name + ".read");
             if (moves && moves->live_flags &&
                     moves->live_flags->count(expr.name))
@@ -475,9 +572,19 @@ llvm::Value* lower(const Expression& expr,
             return storage.at(expr.left->name);
         }
         case Expression::Kind::Negate: {
+            // A nonnegative signed-i64 literal has no evaluation effects and
+            // its mathematical negation is always representable. Keep this
+            // narrow constant case out of the runtime checked block chain.
+            // Negative literal operands (in particular INT64_MIN), variables
+            // and all other expressions still use checked runtime negation.
+            if (expr.left && expr.left->kind == Expression::Kind::Integer &&
+                    expr.left->integer >= 0) {
+                return llvm::ConstantInt::getSigned(i64, -expr.left->integer);
+            }
             auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::ssub_with_overflow,
-                llvm::ConstantInt::get(i64, 0), value, "neg");
+                llvm::ConstantInt::get(i64, 0), value, "neg",
+                moves ? moves->checked_failure : nullptr);
         }
         case Expression::Kind::Abs: {
             auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
@@ -487,7 +594,8 @@ llvm::Value* lower(const Expression& expr,
             // result without relying on host std::abs or LLVM nsw poison.
             auto* negated = checked_signed_arithmetic(
                 builder, llvm::Intrinsic::ssub_with_overflow,
-                llvm::ConstantInt::get(i64, 0), value, "abs.neg");
+                llvm::ConstantInt::get(i64, 0), value, "abs.neg",
+                moves ? moves->checked_failure : nullptr);
             auto* negative = builder.CreateICmpSLT(
                 value, llvm::ConstantInt::get(i64, 0), "abs.negative");
             return builder.CreateSelect(negative, negated, value, "abs");
@@ -531,19 +639,19 @@ llvm::Value* lower(const Expression& expr,
                 return builder.CreateCall(runtime, {left, right}, "string.concat");
             }
             return checked_signed_arithmetic(builder, llvm::Intrinsic::sadd_with_overflow,
-                left, right, "add");
+                left, right, "add", moves ? moves->checked_failure : nullptr);
         }
         case Expression::Kind::Subtract: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::ssub_with_overflow,
-                left, right, "sub");
+                left, right, "sub", moves ? moves->checked_failure : nullptr);
         }
         case Expression::Kind::Multiply: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::smul_with_overflow,
-                left, right, "mul");
+                left, right, "mul", moves ? moves->checked_failure : nullptr);
         }
         case Expression::Kind::ShiftLeft:
         case Expression::Kind::ShiftRight:
@@ -560,23 +668,50 @@ llvm::Value* lower(const Expression& expr,
             // and oversized distances BEFORE any shift instruction exists.
             auto* module = builder.GetInsertBlock()->getModule();
             auto* parent = builder.GetInsertBlock()->getParent();
-            auto* invalid = llvm::BasicBlock::Create(
+            auto* failure = moves ? moves->checked_failure : nullptr;
+            auto* invalid = failure ? failure : llvm::BasicBlock::Create(
                 builder.getContext(), "shift.distance.invalid", parent);
             auto* valid = llvm::BasicBlock::Create(
                 builder.getContext(), "shift.distance.valid", parent);
             builder.CreateCondBr(builder.CreateICmpULT(
                 distance, llvm::ConstantInt::get(i64, 64)), valid, invalid);
-            builder.SetInsertPoint(invalid);
-            // Typed runtime errors are a trap on the native target: fail
-            // closed rather than Java's exception-class parity.
-            builder.CreateCall(native_trap(*module));
-            builder.CreateUnreachable();
+            if (!failure) {
+                builder.SetInsertPoint(invalid);
+                builder.CreateCall(native_trap(*module));
+                builder.CreateUnreachable();
+            }
             builder.SetInsertPoint(valid);
             if (expr.kind == Expression::Kind::ShiftLeft)
                 return builder.CreateShl(left, distance, "shift.left");
             if (expr.kind == Expression::Kind::ShiftRight)
                 return builder.CreateAShr(left, distance, "shift.signed.right");
             return builder.CreateLShr(left, distance, "shift.unsigned.right");
+        }
+        case Expression::Kind::Divide: {
+            if (!expr.left || !expr.right)
+                throw std::runtime_error("native integer division requires two operands");
+            // Keep recoverable and resumable failure semantics out of this
+            // terminal-only slice rather than accidentally bypassing cleanup.
+            if (moves && moves->checked_failure)
+                throw std::runtime_error("E_DIVISION_PROFILE_UNSUPPORTED: dynamic division in checked continuation");
+            auto* lhs = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
+            auto* rhs = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
+            auto* parent = builder.GetInsertBlock()->getParent();
+            auto* failed = llvm::BasicBlock::Create(builder.getContext(), "div.trap", parent);
+            auto* proceed = llvm::BasicBlock::Create(builder.getContext(), "div.ok", parent);
+            auto* zero = builder.CreateICmpEQ(rhs, llvm::ConstantInt::get(i64, 0));
+            auto* overflow = builder.CreateAnd(
+                builder.CreateICmpEQ(lhs, llvm::ConstantInt::getSigned(i64, INT64_MIN)),
+                builder.CreateICmpEQ(rhs, llvm::ConstantInt::getSigned(i64, -1)));
+            auto* fault = builder.CreateOr(zero, overflow, "div.fault");
+            builder.CreateCondBr(fault, failed, proceed);
+            builder.SetInsertPoint(failed);
+            builder.CreateCall(native_trap(*parent->getParent()));
+            builder.CreateUnreachable();
+            builder.SetInsertPoint(proceed);
+            // Defined even in a constant-folded unreachable success block.
+            auto* safe = builder.CreateSelect(fault, llvm::ConstantInt::get(i64, 1), rhs);
+            return builder.CreateSDiv(lhs, safe, "div");
         }
         case Expression::Kind::Remainder:
         case Expression::Kind::Modulo: {
@@ -611,6 +746,11 @@ llvm::Value* lower(const Expression& expr,
                 builder.CreateAdd(remainder, right, "mod.add"),
                 builder.CreateSub(remainder, right, "mod.sub"), "mod.adjusted");
             return builder.CreateSelect(negative, adjusted, remainder, "mod");
+        }
+        case Expression::Kind::BitAnd: {
+            llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
+            llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
+            return builder.CreateAnd(left, right, "bitand");
         }
         case Expression::Kind::BitXor: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
@@ -698,6 +838,76 @@ llvm::Value* lower(const Expression& expr,
             result->addIncoming(rightCanonical, rhsExit);
             return result;
         }
+        case Expression::Kind::ClosedRecur: {
+            if (!valid_closed_recur(expr))
+                throw std::runtime_error("E_VALUE_LOOP_PROFILE: invalid closed recur lowering");
+            using K = Expression::Kind;
+            std::unordered_map<std::string, llvm::Value*> state;
+            auto operand = [&](auto&& self, const Expression& e) -> llvm::Value* {
+                if (e.kind == K::Integer) return llvm::ConstantInt::getSigned(i64, e.integer);
+                if (e.kind == K::Boolean) return llvm::ConstantInt::get(i64, e.boolean ? 1 : 0);
+                if (e.kind == K::Variable) return state.at(e.name);
+                auto* lhs = self(self, *e.left);
+                if (e.kind == K::Negate)
+                    return checked_signed_arithmetic(builder, llvm::Intrinsic::ssub_with_overflow,
+                        llvm::ConstantInt::get(i64, 0), lhs, "recur.neg");
+                auto* rhs = self(self, *e.right);
+                llvm::Value* cmp = nullptr;
+                switch (e.kind) {
+                    case K::Add: return checked_signed_arithmetic(builder, llvm::Intrinsic::sadd_with_overflow, lhs, rhs, "recur.add");
+                    case K::Subtract: return checked_signed_arithmetic(builder, llvm::Intrinsic::ssub_with_overflow, lhs, rhs, "recur.sub");
+                    case K::Multiply: return checked_signed_arithmetic(builder, llvm::Intrinsic::smul_with_overflow, lhs, rhs, "recur.mul");
+                    case K::Equal: cmp = builder.CreateICmpEQ(lhs, rhs); break;
+                    case K::NotEqual: cmp = builder.CreateICmpNE(lhs, rhs); break;
+                    case K::Less: cmp = builder.CreateICmpSLT(lhs, rhs); break;
+                    case K::LessEqual: cmp = builder.CreateICmpSLE(lhs, rhs); break;
+                    case K::Greater: cmp = builder.CreateICmpSGT(lhs, rhs); break;
+                    case K::GreaterEqual: cmp = builder.CreateICmpSGE(lhs, rhs); break;
+                    default: throw std::runtime_error("invalid closed recur operand");
+                }
+                return builder.CreateZExt(cmp, i64);
+            };
+            std::vector<llvm::Value*> initial;
+            for (std::size_t i = 0; i < expr.recur_names.size(); ++i) {
+                auto* v = operand(operand, *expr.recur_initializers[i]);
+                initial.push_back(v);
+                state.emplace(expr.recur_names[i], v);
+            }
+            auto* entry = builder.GetInsertBlock();
+            auto* fn = entry->getParent();
+            auto* header = llvm::BasicBlock::Create(builder.getContext(), "recur.header", fn);
+            auto* join = llvm::BasicBlock::Create(builder.getContext(), "recur.join", fn);
+            builder.CreateBr(header);
+            builder.SetInsertPoint(header);
+            std::vector<llvm::PHINode*> phis;
+            for (std::size_t i = 0; i < initial.size(); ++i) {
+                auto* phi = builder.CreatePHI(i64, 2, "recur.state");
+                phi->addIncoming(initial[i], entry);
+                phis.push_back(phi);
+                state.at(expr.recur_names[i]) = phi;
+            }
+            std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> exits;
+            for (std::size_t i = 0; i < expr.recur_predicates.size(); ++i) {
+                auto* condition = operand(operand, *expr.recur_predicates[i]);
+                auto* taken = llvm::BasicBlock::Create(builder.getContext(), "recur.break", fn);
+                auto* next = llvm::BasicBlock::Create(builder.getContext(), "recur.next", fn);
+                builder.CreateCondBr(builder.CreateICmpNE(condition, llvm::ConstantInt::get(i64, 0)), taken, next);
+                builder.SetInsertPoint(taken);
+                auto* value = operand(operand, *expr.recur_results[i]);
+                exits.emplace_back(value, builder.GetInsertBlock());
+                builder.CreateBr(join);
+                builder.SetInsertPoint(next);
+            }
+            std::vector<llvm::Value*> updates;
+            for (const auto& update : expr.recur_updates) updates.push_back(operand(operand, *update));
+            auto* backedge = builder.GetInsertBlock();
+            for (std::size_t i = 0; i < phis.size(); ++i) phis[i]->addIncoming(updates[i], backedge);
+            builder.CreateBr(header);
+            builder.SetInsertPoint(join);
+            auto* result = builder.CreatePHI(i64, static_cast<unsigned>(exits.size()), "recur.result");
+            for (const auto& exit : exits) result->addIncoming(exit.first, exit.second);
+            return result;
+        }
         case Expression::Kind::Conditional: {
             // Type admission has proven a bool condition and compatible arm
             // result types; ownership admission has proven a valid affine join.
@@ -747,7 +957,7 @@ llvm::Value* lower(const Expression& expr,
         case Expression::Kind::Call: {
             const std::string call_selector = native_function_slot(
                 expr.name, expr.arguments.size());
-            llvm::Function* callee = functions.at(call_selector);
+            llvm::Function* callee = require_native_entry(functions, call_selector, "call declaration");
             if (moves && moves->frozen_scalar_dispatch) {
                 const auto* witness = moves->frozen_scalar_dispatch->find_direct(call_selector);
                 if (witness) {
@@ -773,9 +983,9 @@ llvm::Value* lower(const Expression& expr,
             }
             const std::vector<std::size_t> no_hidden;
             const auto& hidden = moves && moves->class_array_parameters
-                ? moves->class_array_parameters->at(native_function_slot(expr.name, expr.arguments.size())) : no_hidden;
+                ? require_native_entry(*moves->class_array_parameters, call_selector, "call region parameters") : no_hidden;
             const bool owning = moves && moves->owning_results &&
-                moves->owning_results->at(native_function_slot(expr.name, expr.arguments.size()));
+                require_native_entry(*moves->owning_results, call_selector, "call owning-result metadata");
             if (callee->arg_size() != expr.arguments.size() + hidden.size() + (owning ? 2 : 0)) {
                 throw std::runtime_error("native named call argument count mismatch");
             }
@@ -841,6 +1051,314 @@ llvm::Value* lower(const Expression& expr,
     throw std::runtime_error("invalid expression kind while lowering LLVM IR");
 }
 
+std::string emit_native_continuation(const NativeContinuationProgram& task) {
+    using Operation = NativeContinuationProgram::Operation;
+    llvm::LLVMContext context;
+    llvm::Module module("oreslang-source-continuation", context);
+    llvm::IRBuilder<> b(context);
+    auto* i32 = b.getInt32Ty();
+    auto* i64 = b.getInt64Ty();
+    auto* ptr = b.getPtrTy();
+    auto arm = module.getOrInsertFunction("oreslang_source_continuation_arm",
+        llvm::FunctionType::get(i32, {ptr, i32, i32, i32, i64}, false));
+    auto run = module.getOrInsertFunction("oreslang_source_continuation_run",
+        llvm::FunctionType::get(i32, {i32, ptr, i32, i32, ptr}, false));
+    static_assert(ORES_SOURCE_CONT_QUANTUM_DEFAULT ==
+        runtime::SourceCooperationQuantum::kMaxBackedgesPerDispatch);
+    static_assert(ORES_SOURCE_CONT_QUANTUM_MIN ==
+        runtime::SourceCooperationQuantum::kMinConfiguredBackedges);
+    static_assert(ORES_SOURCE_CONT_QUANTUM_MAX ==
+        runtime::SourceCooperationQuantum::kMaxConfiguredBackedges);
+    auto quantum = module.getOrInsertFunction("oreslang_source_continuation_quantum",
+        llvm::FunctionType::get(i32, {ptr}, false));
+    llvm::FunctionCallee join;
+    if (task.child.result && !task.async_iterator)
+        join = module.getOrInsertFunction("oreslang_source_continuation_join",
+            llvm::FunctionType::get(i32, {ptr, i32, i32, ptr}, false));
+    llvm::FunctionCallee channel;
+    if (task.data_channel)
+        channel = module.getOrInsertFunction("oreslang_source_continuation_channel",
+            llvm::FunctionType::get(i32, {ptr, i32, i32, i32, i64, ptr}, false));
+    llvm::FunctionCallee leave_critical;
+    if (task.critical_gate)
+        leave_critical = module.getOrInsertFunction("oreslang_source_continuation_leave_critical",
+            llvm::FunctionType::get(i32, {ptr, i32}, false));
+    llvm::FunctionCallee begin_channel_future, await_channel_future;
+    if (task.channel_futures) {
+        begin_channel_future = module.getOrInsertFunction("oreslang_source_continuation_begin_channel_future",
+            llvm::FunctionType::get(i32, {ptr, i32, i32, i32, i64}, false));
+        await_channel_future = module.getOrInsertFunction("oreslang_source_continuation_await_channel_future",
+            llvm::FunctionType::get(i32, {ptr, i32, i32, i32, ptr}, false));
+    }
+    auto* step = llvm::Function::Create(
+        llvm::FunctionType::get(i32, {ptr, i32, i32, ptr, i64, ptr}, false),
+        llvm::Function::InternalLinkage, "__oreslang_source_continuation_step", module);
+    auto* scope = step->getArg(0);
+    auto* lane = step->getArg(1);
+    auto* pc = step->getArg(2);
+    auto* frame = step->getArg(3);
+    auto* input = step->getArg(4);
+    auto* result = step->getArg(5);
+    auto* entry = llvm::BasicBlock::Create(context, "entry", step);
+    auto* root = llvm::BasicBlock::Create(context, "root", step);
+    auto* child = task.child.result ? llvm::BasicBlock::Create(context, "child", step) : nullptr;
+    auto* invalid = llvm::BasicBlock::Create(context, "invalid", step);
+    b.SetInsertPoint(entry);
+    auto* dispatch = b.CreateSwitch(lane, invalid, 2);
+    dispatch->addCase(b.getInt32(ORES_SOURCE_CONT_ROOT), root);
+    if (child) dispatch->addCase(b.getInt32(ORES_SOURCE_CONT_CHILD), child);
+    b.SetInsertPoint(invalid);
+    b.CreateRet(b.getInt32(ORES_SOURCE_CONT_FAILED));
+
+    std::uint32_t services = (task.data_channel || task.async_iterator)
+        ? ORES_SOURCE_CONT_CHANNELS : 0;
+    if (task.async_iterator) services |= ORES_SOURCE_CONT_ITERATOR;
+    else if (child) services |= ORES_SOURCE_CONT_SCALAR_JOIN;
+    if (task.critical_gate) services |= ORES_SOURCE_CONT_CRITICAL_GATE;
+    if (task.channel_futures) services |= ORES_SOURCE_CONT_CHANNEL_FUTURES;
+    std::unordered_map<const llvm::BasicBlock*, const llvm::BasicBlock*> checkpoint_exits;
+    auto emit_activation = [&](const NativeContinuationProgram::Activation& activation,
+                               llvm::BasicBlock* start) {
+        b.SetInsertPoint(start);
+        std::unordered_map<std::string, llvm::Value*> locals;
+        std::unordered_map<std::string, llvm::Value*> iterator_item_tags;
+        const bool has_backedge = std::any_of(activation.steps.begin(), activation.steps.end(),
+            [](const auto& operation) { return operation.operation == Operation::Backedge; });
+        llvm::Value* reductions = nullptr;
+        llvm::Value* dispatch_quantum = nullptr;
+        if (has_backedge) {
+            services |= ORES_SOURCE_CONT_REDUCTIONS;
+            dispatch_quantum = b.CreateCall(quantum, {scope}, "dispatch.quantum");
+            reductions = b.CreateAlloca(i32, nullptr, "dispatch.backedges");
+            b.CreateStore(b.getInt32(0), reductions);
+        }
+        auto add_slot = [&](const std::string& binding) {
+            if (binding.empty() || locals.count(binding)) return;
+            if (locals.size() >= ORES_SOURCE_CONT_FRAME_SLOTS)
+                throw std::runtime_error("native continuation exceeds its scalar frame slots");
+            locals.emplace(binding, b.CreateInBoundsGEP(
+                i64, frame, b.getInt32(locals.size()), binding));
+        };
+        for (const auto& operation : activation.steps) {
+            if (operation.operation == Operation::IteratorNext) {
+                const auto value = operation.binding + ".value";
+                const auto tag = operation.binding + ".done";
+                add_slot(value);
+                add_slot(tag);
+                iterator_item_tags.emplace(value, locals.at(tag));
+            } else {
+                add_slot(operation.binding);
+            }
+        }
+        std::vector<llvm::BasicBlock*> code;
+        for (std::size_t i = 0; i <= activation.steps.size(); ++i)
+            code.push_back(llvm::BasicBlock::Create(context, start->getName() + ".step", step));
+        auto* resume = b.CreateSwitch(pc, invalid, activation.steps.size() + 1);
+        resume->addCase(b.getInt32(0), code.front());
+        RegionMoveLowering arithmetic;
+        arithmetic.checked_failure = invalid;
+        arithmetic.iterator_item_tags = &iterator_item_tags;
+        auto lower_scalar = [&](const Expression& expression) {
+            return lower(expression, b, i64, locals, {}, {}, &arithmetic);
+        };
+        auto immediate_or_resume = [&](llvm::Value* status, llvm::ConstantInt* state,
+                llvm::BasicBlock* next, llvm::Value* received) {
+            auto* suspend = llvm::BasicBlock::Create(context, "operation.pending", step);
+            b.CreateCondBr(b.CreateICmpEQ(status, b.getInt32(ORES_SOURCE_CONT_ENTERED)), next, suspend);
+            b.SetInsertPoint(suspend);
+            b.CreateRet(status);
+            if (!received) {
+                resume->addCase(state, next);
+                return;
+            }
+            auto* delivery = llvm::BasicBlock::Create(context, "operation.delivery", step);
+            resume->addCase(state, delivery);
+            b.SetInsertPoint(delivery);
+            b.CreateStore(input, received);
+            b.CreateBr(next);
+        };
+        for (std::size_t i = 0; i < activation.steps.size(); ++i) {
+            const auto& operation = activation.steps[i];
+            auto* next = code[i + 1];
+            b.SetInsertPoint(code[i]);
+            std::uint32_t opcode = 0;
+            switch (operation.operation) {
+                case Operation::Read:
+                case Operation::Write: {
+                    const auto state = b.getInt32(i + 1);
+                    const bool write = operation.operation == Operation::Write;
+                    auto* received = write ? nullptr : locals.at(operation.binding);
+                    auto* payload = write ? lower_scalar(*operation.value) : b.getInt64(0);
+                    auto* status = b.CreateCall(channel, {scope, lane, state,
+                        b.getInt32(write ? ORES_SOURCE_CONT_WRITE : ORES_SOURCE_CONT_READ),
+                        payload, write ? llvm::ConstantPointerNull::get(ptr) : received});
+                    immediate_or_resume(status, state, next, received);
+                    continue;
+                }
+                case Operation::BeginRead:
+                case Operation::BeginWrite: {
+                    auto* value = operation.value ? lower_scalar(*operation.value) : b.getInt64(0);
+                    auto* submitted = b.CreateCall(begin_channel_future,
+                        {scope, lane, b.getInt32(operation.target),
+                            b.getInt32(operation.operation == Operation::BeginWrite), value});
+                    b.CreateCondBr(b.CreateICmpNE(submitted, b.getInt32(0)), next, invalid);
+                    continue;
+                }
+                case Operation::AwaitChannel: {
+                    const auto state = b.getInt32(i + 1);
+                    const bool read = !operation.binding.empty();
+                    auto* output = read ? locals.at(operation.binding) : result;
+                    auto* status = b.CreateCall(await_channel_future,
+                        {scope, lane, b.getInt32(operation.target), state, output});
+                    immediate_or_resume(status, state, next, read ? output : nullptr);
+                    continue;
+                }
+                case Operation::Join: {
+                    const auto state = b.getInt32(i + 1);
+                    auto* output = locals.at(operation.binding);
+                    auto* status = b.CreateCall(join, {scope, lane, state, output});
+                    immediate_or_resume(status, state, next, output);
+                    continue;
+                }
+                case Operation::IteratorNext: opcode = ORES_SOURCE_CONT_ITER_NEXT; break;
+                case Operation::IteratorClose: opcode = ORES_SOURCE_CONT_ITER_CLOSE; break;
+                case Operation::Yield: opcode = ORES_SOURCE_CONT_ITER_YIELD; break;
+                case Operation::CriticalEnter: {
+                    const auto state = b.getInt32(i + 1);
+                    auto* admission = b.CreateCall(arm, {scope, lane, state,
+                        b.getInt32(ORES_SOURCE_CONT_CRITICAL), b.getInt64(0)});
+                    auto* suspend = llvm::BasicBlock::Create(context, "critical.pending", step);
+                    b.CreateCondBr(b.CreateICmpEQ(admission, b.getInt32(ORES_SOURCE_CONT_ENTERED)),
+                        next, suspend);
+                    b.SetInsertPoint(suspend);
+                    b.CreateRet(admission);
+                    resume->addCase(state, next);
+                    continue;
+                }
+                case Operation::CriticalLeave:
+                case Operation::CriticalReturn: {
+                    auto* value = operation.value ? lower_scalar(*operation.value) : nullptr;
+                    auto* after_release = value
+                        ? llvm::BasicBlock::Create(context, "critical.return", step) : next;
+                    auto* released = b.CreateCall(leave_critical, {scope, lane});
+                    b.CreateCondBr(b.CreateICmpEQ(released, b.getInt32(1)), after_release, invalid);
+                    if (value) {
+                        b.SetInsertPoint(after_release);
+                        b.CreateStore(value, result);
+                        b.CreateRet(b.getInt32(ORES_SOURCE_CONT_DONE));
+                    }
+                    continue;
+                }
+                case Operation::Sleep:
+                    services |= ORES_SOURCE_CONT_TIMERS;
+                    opcode = ORES_SOURCE_CONT_SLEEP;
+                    break;
+                case Operation::Readable:
+                    services |= ORES_SOURCE_CONT_IO;
+                    opcode = ORES_SOURCE_CONT_READABLE;
+                    break;
+                case Operation::Cooperate:
+                    services |= ORES_SOURCE_CONT_TASKS;
+                    opcode = ORES_SOURCE_CONT_COOPERATE;
+                    break;
+                case Operation::Store:
+                    b.CreateStore(lower_scalar(*operation.value), locals.at(operation.binding));
+                    b.CreateBr(next);
+                    continue;
+                case Operation::Branch:
+                    b.CreateCondBr(b.CreateICmpNE(lower_scalar(*operation.value), b.getInt64(0)),
+                        next, code.at(operation.target));
+                    continue;
+                case Operation::Jump:
+                    b.CreateBr(code.at(operation.target));
+                    continue;
+                case Operation::Backedge: {
+                    services |= ORES_SOURCE_CONT_TASKS;
+                    opcode = ORES_SOURCE_CONT_COOPERATE;
+                    next = code.at(operation.target);
+                    auto* committed = b.CreateAdd(b.CreateLoad(i32, reductions),
+                        b.getInt32(1), "dispatch.backedges.committed");
+                    b.CreateStore(committed, reductions);
+                    auto* exhausted = llvm::BasicBlock::Create(context, "backedge.cooperate", step);
+                    // Only a committed backedge consumes the dispatch budget.
+                    // The loop returns to the scheduler at the cap, with all
+                    // live scalar state already stored in its activation.
+                    const auto* checkpoint = b.GetInsertBlock();
+                    b.CreateCondBr(b.CreateICmpULT(committed, dispatch_quantum),
+                        next, exhausted);
+                    checkpoint_exits.emplace(checkpoint, exhausted);
+                    b.SetInsertPoint(exhausted);
+                    break;
+                }
+            }
+            llvm::Value* payload = b.getInt64(operation.delay_ns);
+            if (operation.value) payload = lower_scalar(*operation.value);
+            const auto state = b.getInt32(i + 1);
+            b.CreateRet(b.CreateCall(arm, {scope, lane, state, b.getInt32(opcode), payload}));
+            // Only scheduler reentry can assign a delivered result. Ordinary
+            // control-flow edges directly enter the following operation.
+            if (!operation.binding.empty()) {
+                auto* delivery = llvm::BasicBlock::Create(context, "resume.delivery", step);
+                resume->addCase(state, delivery);
+                b.SetInsertPoint(delivery);
+                if (operation.operation == Operation::IteratorNext) {
+                    b.CreateStore(input, locals.at(operation.binding + ".value"));
+                    auto* input_done = b.CreateInBoundsGEP(i64, frame,
+                        b.getInt32(ORES_SOURCE_CONT_INPUT_DONE_SLOT), "iterator.input.done");
+                    b.CreateStore(b.CreateLoad(i64, input_done), locals.at(operation.binding + ".done"));
+                } else {
+                    b.CreateStore(input, locals.at(operation.binding));
+                }
+                b.CreateBr(next);
+            } else {
+                resume->addCase(state, next);
+            }
+        }
+        b.SetInsertPoint(code.back());
+        b.CreateStore(lower_scalar(*activation.result), result);
+        b.CreateRet(b.getInt32(ORES_SOURCE_CONT_DONE));
+    };
+    emit_activation(task.root, root);
+    if (child) emit_activation(task.child, child);
+
+    auto* main = llvm::Function::Create(llvm::FunctionType::get(i32, {i32, ptr}, false),
+        llvm::Function::ExternalLinkage, "main", module);
+    b.SetInsertPoint(llvm::BasicBlock::Create(context, "entry", main));
+    b.CreateRet(b.CreateCall(run, {main->getArg(0), main->getArg(1), b.getInt32(task.capacity),
+        b.getInt32(services), step}));
+
+    std::string diagnostics;
+    llvm::raw_string_ostream errors(diagnostics);
+    if (llvm::verifyModule(module, &errors))
+        throw std::runtime_error("invalid native continuation IR: " + errors.str());
+    // Verify the actual emitted step CFG, including resume and failure
+    // branches, before returning IR. Only the committed reduction gates
+    // emitted above are eligible cuts; ordinary immediate-ready paths are not.
+    std::unordered_map<const llvm::BasicBlock*, std::size_t> block_ids;
+    for (const auto& block : *step) block_ids.emplace(&block, block_ids.size());
+    std::vector<std::vector<std::size_t>> graph(block_ids.size());
+    std::vector<bool> cuts(block_ids.size(), false);
+    for (const auto& block : *step) {
+        const auto id = block_ids.at(&block);
+        for (const auto* successor : llvm::successors(&block))
+            graph[id].push_back(block_ids.at(successor));
+        const auto gate = checkpoint_exits.find(&block);
+        if (gate == checkpoint_exits.end()) continue;
+        const auto* branch = llvm::dyn_cast<llvm::BranchInst>(block.getTerminator());
+        if (!branch || !branch->isConditional() ||
+                branch->getSuccessor(1) != gate->second ||
+                !llvm::isa<llvm::ReturnInst>(gate->second->getTerminator()))
+            throw std::runtime_error("invalid emitted continuation checkpoint gate");
+        cuts[id] = true;
+    }
+    if (!checkpoint_graph_v1::allCyclesCrossCheckpoint(graph, cuts))
+        throw std::runtime_error("native continuation CFG has a cycle without a reduction checkpoint");
+    std::string result_ir;
+    llvm::raw_string_ostream output(result_ir);
+    module.print(output, nullptr);
+    return output.str();
+}
+
 } // namespace
 
 static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32_target,
@@ -851,18 +1369,39 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                                   const std::vector<CheckedSourceRoutineV1>& checked_routines,
                                   const std::vector<CheckedLogSiteV1>& checked_sites,
                                   bool tenant_vm_guest,
-                                  const std::unordered_set<std::string>& interface_declarations) {
+                                  const std::unordered_set<std::string>& interface_declarations,
+                                  const char* hosted_linux_triple = nullptr, std::string* cfg_functions = nullptr) {
+    for (const auto& fn : source.functions) {
+        if (fn.bounded_actor_churn && (wasm32_target || cortex_m_target ||
+                bounded_allocator_provider || !isolate_entry.empty() || actor_region_v1 ||
+                tenant_vm_guest || hosted_linux_triple || cfg_functions ||
+                !checked_routines.empty() || !checked_sites.empty() ||
+                !interface_declarations.empty() || !valid_bounded_actor_churn_program(source, fn)))
+            throw std::runtime_error("bounded actor churn requires checked ordinary native trusted-main lowering");
+    }
+    if (source.native_continuation) {
+        if (wasm32_target || cortex_m_target || bounded_allocator_provider ||
+                !isolate_entry.empty() || actor_region_v1 || tenant_vm_guest ||
+                !checked_routines.empty() || !checked_sites.empty() ||
+                !interface_declarations.empty() || hosted_linux_triple || cfg_functions)
+            throw std::runtime_error("native channel task requires ordinary hosted AOT");
+        return emit_native_continuation(*source.native_continuation);
+    }
+    if (hosted_linux_triple && (wasm32_target || cortex_m_target || bounded_allocator_provider ||
+            tenant_vm_guest || !isolate_entry.empty() || actor_region_v1 ||
+            !checked_routines.empty() || !checked_sites.empty() || !interface_declarations.empty()))
+        throw std::runtime_error("hosted Linux cross target conflicts with unqualified lowering profile");
     for (const auto& fn : source.functions)
         for (const auto& binding : fn.locals)
             if (binding.native_box_i64 &&
                     (wasm32_target || cortex_m_target ||
-                     !isolate_entry.empty() || tenant_vm_guest || sizeof(void*) != 8 ||
+                     !isolate_entry.empty() || tenant_vm_guest || hosted_linux_triple || sizeof(void*) != 8 ||
                      fn.name != "main" || !fn.parameters.empty()))
                 throw std::runtime_error(
                     "ATTO_BOX_MAIN_V1_REJECT: Box<int> requires hosted native 64-bit main ABI");
     if (source.pointer_int_plan) {
         if (wasm32_target || cortex_m_target || bounded_allocator_provider ||
-                tenant_vm_guest || !source.functions.empty() ||
+                tenant_vm_guest || hosted_linux_triple || !source.functions.empty() ||
                 !source.actors.empty() || !source.classes.empty() ||
                 !source.imports.empty())
             throw std::runtime_error(
@@ -1099,26 +1638,44 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     // tokens, including in scalar-only modules without declared actors.
     for (const auto& fn : source.functions)
         if (fn.name.compare(0, sizeof("oreslang_source_actor_frame_") - 1,
-                            "oreslang_source_actor_frame_") == 0)
+                            "oreslang_source_actor_frame_") == 0 ||
+                fn.name == "oreslang_source_actor_spawn_planned_task_id")
             throw std::runtime_error("reserved native actor frame ABI symbol collision");
 
     for (const auto& actor : source.actors) {
-        // The frontend can stage one typed, capture-free actor Task and its
-        // explicit 'return await' edge, but a synchronous on_message ABI
-        // cannot suspend. Never emit its placeholder scalar result or route
-        // it through the top-level synthetic Task<int> pool: that would
-        // silently execute guest work outside the owning actor domain.
-        if (!actor.on_message.actor_task_await_name.empty() ||
-                !actor.on_message.source_tasks.empty())
-            throw std::runtime_error(
-                "ATTO_TASK_E_ACTOR_LOWERING_PENDING: actor-owned task/await requires compiler-generated continuation frames on the native TASK/WAKE scheduler");
+        const auto& method = actor.on_message;
+        if (!method.actor_task_await_name.empty() || !method.source_tasks.empty()) {
+            if (wasm32_target || cortex_m_target || tenant_vm_guest)
+                throw std::runtime_error(
+                    "ATTO_TASK_E_ACTOR_LOWERING_PENDING: actor-owned task/await requires the hosted native TASK/WAKE scheduler");
+            if (method.actor_task_await_name.empty() || method.source_tasks.size() != 1 ||
+                    !method.source_tasks.front().awaited || !method.source_tasks.front().result ||
+                    method.source_tasks.front().name != method.actor_task_await_name ||
+                    method.source_tasks.front().steps.size() > ORES_SOURCE_ACTOR_TASK_MAX_STEPS ||
+                    !method.locals.empty() || !method.actor_field_writes.empty())
+                throw std::runtime_error("invalid typed native actor task plan");
+        }
         if (actor.max_actor_threads != MaxActorThreads::LOW) {
             throw std::runtime_error("parallel actor LLVM lowering requires compiler-proven per-turn actor state isolation");
         }
     }
+    // The scalar bootstrap emitter lowers ordinary statements and actor
+    // actions in distinct phases. Even if a future frontend or staged AST
+    // admits mixed operations, this backend must not silently reorder them.
+    for (const auto& fn : source.functions) {
+        validate_actor_send_order(fn);
+        const bool actor_bootstrap = !fn.actor_spawns.empty() ||
+            !fn.actor_actions.empty() || !fn.actor_sends.empty() ||
+            !fn.actor_stops.empty() || !fn.ready_await_actor.empty() ||
+            !fn.done_await_actor.empty();
+        if (actor_bootstrap && (!fn.statements.empty() || !fn.early_returns.empty()))
+            throw std::runtime_error(
+                "native actor bootstrap mixed statement/action ordering requires checked lowering");
+    }
+
     if (wasm32_target && cortex_m_target) throw std::runtime_error("conflicting LLVM target selectors");
     if (source.functions.size() == 1 && source.functions.front().scalar_while) {
-        if (wasm32_target || !source.classes.empty() || !source.actors.empty())
+        if (wasm32_target || hosted_linux_triple || !source.classes.empty() || !source.actors.empty())
             throw std::runtime_error("experimental scalar loop unsupported target/owners");
         return emit_scalar_while_frame_llvm_ir(*source.functions.front().scalar_while);
     }
@@ -1369,6 +1926,25 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 || actual.isLittleEndian() != (profile.endian() == "little"))
             throw std::runtime_error("wasm32 target ABI/data layout mismatch");
     }
+    if (hosted_linux_triple) {
+        // Same IR as the host target, stamped for another hosted Linux machine.
+        // The guest heap word stays 32-bit on every one of these (Offset32).
+        if (wasm32_target || cortex_m_target || tenant_vm_guest || bounded_allocator_provider)
+            throw std::runtime_error("hosted Linux cross target conflicts with another target selector");
+        const auto profile = TargetAbi::parse(hosted_linux_triple);
+        if (!profile.experimental_hosted_linux_ir())
+            throw std::runtime_error("target has no hosted Linux IR lowering");
+#if LLVM_VERSION_MAJOR >= 21
+        module.setTargetTriple(llvm::Triple(std::string(profile.triple())));
+#else
+        module.setTargetTriple(std::string(profile.triple()));
+#endif
+        module.setDataLayout(std::string(profile.data_layout()));
+        const auto& actual = module.getDataLayout();
+        if (actual.getPointerSizeInBits(0) != profile.pointer_bits()
+                || actual.isLittleEndian() != (profile.endian() == "little"))
+            throw std::runtime_error("hosted Linux target ABI/data layout mismatch");
+    }
     auto* i64 = llvm::Type::getInt64Ty(context);
     llvm::Type* i32 = llvm::Type::getInt32Ty(context);
     llvm::Type* loan_ptr = native_pointer_type(context, i64);
@@ -1553,11 +2129,12 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     llvm::FunctionCallee fieldInit, fieldInitMutable, fieldRead, fieldWrite;
     // All compiler-generated source actor references are non-address
     // 64-bit incarnation IDs, including root CONTROL await callbacks.
-    llvm::FunctionCallee sourceSpawn, sourceSend, sourceStop, sourceRequestStop,
-        sourceAwaitReady, sourceAwaitDone;
+    llvm::FunctionCallee sourceSpawn, sourceSpawnTask, sourceSpawnPlannedTask, sourceSend, sourceStop, sourceRequestStop,
+        sourceAwaitReady, sourceAwaitDone, sourceWaitReadyBlocking;
     llvm::FunctionCallee actorScopedNew, actorScopedDrop;
     llvm::FunctionCallee actorFramePush, actorFrameStore, actorFrameLoad, actorFramePop;
-    std::unordered_map<std::string, llvm::Function*> actorInits, actorHandlers;
+    std::unordered_map<std::string, llvm::Function*> actorInits, actorHandlers, actorTaskResumes;
+    std::unordered_map<std::string, llvm::GlobalVariable*> actorTaskPlans;
     if (!source.actors.empty() && wasm32_target && tenant_vm_guest) {
         // References are i64 here, and name actors only within the caller's own VM. Each import is
         // checked against exactly this signature when the guest is admitted.
@@ -1600,6 +2177,11 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             llvm::FunctionType::get(voidTy, {i64, i64}, false));
         sourceStop = module.getOrInsertFunction("oreslang_source_actor_stop_id",
             llvm::FunctionType::get(voidTy, {i64}, false));
+        if (std::any_of(source.functions.begin(), source.functions.end(),
+                [](const Function& f) { return bool(f.bounded_actor_churn); }))
+            sourceWaitReadyBlocking = module.getOrInsertFunction(
+                "oreslang_source_actor_wait_ready_blocking_id",
+                llvm::FunctionType::get(i32, {i64}, false));
         sourceRequestStop = module.getOrInsertFunction(
             "oreslang_source_actor_request_stop_id",
             llvm::FunctionType::get(voidTy, {i64}, false));
@@ -1614,9 +2196,41 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             actorInits.emplace(actor.name, llvm::Function::Create(
                 llvm::FunctionType::get(voidTy, {native_ptr, i64, i64}, false),
                 llvm::Function::ExternalLinkage, prefix + "init", module));
-            actorHandlers.emplace(actor.name, llvm::Function::Create(
-                llvm::FunctionType::get(i64, {native_ptr, i64, i64, i64}, false),
-                llvm::Function::ExternalLinkage, prefix + "on_message", module));
+            if (actor.on_message.actor_task_await_name.empty()) {
+                actorHandlers.emplace(actor.name, llvm::Function::Create(
+                    llvm::FunctionType::get(i64, {native_ptr, i64, i64, i64}, false),
+                    llvm::Function::ExternalLinkage, prefix + "on_message", module));
+            } else {
+                sourceSpawnTask = module.getOrInsertFunction("oreslang_source_actor_spawn_task_id",
+                    llvm::FunctionType::get(i64, {native_ptr, native_ptr, native_ptr, i64}, false));
+                const auto& steps = actor.on_message.source_tasks.front().steps;
+                if (!steps.empty()) {
+                    sourceSpawnPlannedTask = module.getOrInsertFunction(
+                        "oreslang_source_actor_spawn_planned_task_id",
+                        llvm::FunctionType::get(i64,
+                            {native_ptr, native_ptr, native_ptr, i64, native_ptr, i64}, false));
+                    auto* entry = llvm::StructType::get(context, {i64, i64});
+                    std::vector<llvm::Constant*> entries;
+                    for (const auto& step : steps) {
+                        const auto kind = step.kind == SourceTaskI64Binding::Step::Kind::Sleep
+                            ? ORES_SOURCE_ACTOR_TASK_SLEEP : ORES_SOURCE_ACTOR_TASK_COOPERATE;
+                        entries.push_back(llvm::ConstantStruct::get(entry, {
+                            llvm::ConstantInt::get(i64, kind),
+                            llvm::ConstantInt::get(i64, step.delay_ns)}));
+                    }
+                    auto* plan_type = llvm::ArrayType::get(entry, entries.size());
+                    auto* plan = new llvm::GlobalVariable(module, plan_type, true,
+                        llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(plan_type, entries),
+                        prefix + "task_steps");
+                    actorTaskPlans.emplace(actor.name, plan);
+                }
+                actorHandlers.emplace(actor.name, llvm::Function::Create(
+                    llvm::FunctionType::get(i32, {native_ptr}, false),
+                    llvm::Function::ExternalLinkage, prefix + "task_body", module));
+                actorTaskResumes.emplace(actor.name, llvm::Function::Create(
+                    llvm::FunctionType::get(i64, {i64}, false),
+                    llvm::Function::ExternalLinkage, prefix + "task_resume", module));
+            }
         }
     }
     std::unordered_map<std::string, llvm::Function*> declarations;
@@ -1848,13 +2462,15 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         // converted from a host address. Linear ActorRef cannot escape into
         // source scalar values, native calls, or foreign FFI.
         std::unordered_map<std::string, llvm::Value*> actorRefs;
-        for (const auto& spawn : fn.actor_spawns) {
+        auto emit_actor_spawn = [&](const ActorSpawnBinding& spawn) {
+            if (tenant_vm_guest && spawn.after_actor_effect)
+                throw std::runtime_error("late actor spawn requires physical host stop semantics");
             if (tenant_vm_guest) {
                 const auto kind = std::find_if(source.actors.begin(), source.actors.end(),
                     [&](const ActorDecl& a) { return a.name == spawn.actor_type; }) - source.actors.begin();
                 actorRefs.emplace(spawn.name, builder.CreateCall(sourceSpawn,
                     {llvm::ConstantInt::get(i64, static_cast<std::uint64_t>(kind))}, spawn.name + ".actor.ref"));
-                continue;
+                return;
             }
             llvm::Value* ctor = builder.CreatePointerCast(actorInits.at(spawn.actor_type),
                 native_ptr);
@@ -1862,13 +2478,27 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 native_ptr);
             const auto actor = std::find_if(source.actors.begin(), source.actors.end(),
                 [&](const ActorDecl& a) { return a.name == spawn.actor_type; });
-            llvm::Value* ref = builder.CreateCall(sourceSpawn,
-                {ctor, handler,
-                    llvm::ConstantInt::get(i64,
-                        actor->fields.size() + actor->on_message.locals.size())},
-                spawn.name + ".actor.checked.id");
+            auto* fields = llvm::ConstantInt::get(i64,
+                actor->fields.size() + actor->on_message.locals.size());
+            const auto continuation = actorTaskResumes.find(spawn.actor_type);
+            llvm::Value* ref;
+            const auto name = spawn.name + ".actor.checked.id";
+            if (continuation == actorTaskResumes.end()) {
+                ref = builder.CreateCall(sourceSpawn, {ctor, handler, fields}, name);
+            } else {
+                auto* resume = builder.CreatePointerCast(continuation->second, native_ptr);
+                const auto plan = actorTaskPlans.find(spawn.actor_type);
+                if (plan == actorTaskPlans.end())
+                    ref = builder.CreateCall(sourceSpawnTask, {ctor, handler, resume, fields}, name);
+                else
+                    ref = builder.CreateCall(sourceSpawnPlannedTask, {ctor, handler, resume, fields,
+                        builder.CreatePointerCast(plan->second, native_ptr),
+                        llvm::ConstantInt::get(i64, actor->on_message.source_tasks.front().steps.size())}, name);
+            }
             actorRefs.emplace(spawn.name, ref);
-        }
+        };
+        for (const auto& spawn : fn.actor_spawns)
+            if (!spawn.after_actor_effect) emit_actor_spawn(spawn);
         // An explicitly "owned int" lives in a bounded native C region;
         // ordinary int remains stack-owned. Both allow only call-scoped loans.
         struct LocalSlot {
@@ -2016,6 +2646,9 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         region_moves.native_box_names = &native_box_names;
         region_moves.sum_program = &source;
         region_moves.sum_check = sum_check;
+        region_moves.hosted_trap_arithmetic = !wasm32_target && !cortex_m_target &&
+            !bounded_allocator_provider && !tenant_vm_guest && !actor_region_v1 &&
+            source.actors.empty();
         region_moves.frozen_scalar_dispatch = &frozen_i64_dispatch;
         region_moves.frozen_scalar_callees = &frozen_scalar_callees;
         region_moves.frozen_scalar_symbols = &frozen_scalar_symbols;
@@ -2575,7 +3208,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                         storage, field_storage, declarations, &region_moves);
                 }
                 init = new_checked_array(local.name);
-                result.array_shadow = array_failure_places.at(local.name);
+                result.array_shadow = require_native_entry(array_failure_places, local.name, "scoped array cleanup shadow");
                 array_names.insert(local.name);
                 if (local.initializer) {
                     if (!array_region || !array_failure || !array_failure_status)
@@ -2665,7 +3298,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         lower_arm = [&](const std::vector<Statement>& arm) {
             const auto scope_start = active_scopes.size();
             for (const auto& action : arm) {
-                if (builder.GetInsertBlock()->getTerminator()) break;
+                if (native_block_has_terminator(builder.GetInsertBlock())) break;
                 if (action.kind == Statement::Kind::ForEach || action.kind == Statement::Kind::ForIndex || action.kind == Statement::Kind::Conditional || action.kind == Statement::Kind::Return || action.kind == Statement::Kind::UsingTelemetrySpan || action.kind == Statement::Kind::Loop || action.kind == Statement::Kind::Break || action.kind == Statement::Kind::Continue) {
                     lower_control(action); continue;
                 }
@@ -2681,7 +3314,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             }
             while (active_scopes.size() > scope_start) {
                 const auto scope = active_scopes.back(); active_scopes.pop_back();
-                if (!builder.GetInsertBlock()->getTerminator()) end_scope(scope);
+                if (!native_block_has_terminator(builder.GetInsertBlock())) end_scope(scope);
                 else forget_scope(scope);
             }
         };
@@ -2706,7 +3339,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 loop_targets.emplace_back(header, exit);
                 lower_arm(stmt.then_statements);
                 loop_targets.pop_back();
-                if (!builder.GetInsertBlock()->getTerminator())
+                if (!native_block_has_terminator(builder.GetInsertBlock()))
                     builder.CreateBr(header);
                 builder.SetInsertPoint(exit);
                 return;
@@ -2724,7 +3357,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 active_telemetry_scopes.push_back(token);
                 lower_arm(stmt.then_statements);
                 active_telemetry_scopes.pop_back();
-                if (!builder.GetInsertBlock()->getTerminator())
+                if (!native_block_has_terminator(builder.GetInsertBlock()))
                     builder.CreateCall(telemetryEnd, {token});
                 return;
             }
@@ -2750,7 +3383,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 auto* condition = lower(*stmt.condition, builder, i64, storage, field_storage, declarations, &region_moves);
                 builder.CreateCondBr(builder.CreateICmpNE(condition, llvm::ConstantInt::get(i64, 0)), body, exit);
                 builder.SetInsertPoint(body); lower_arm(stmt.then_statements);
-                if (!builder.GetInsertBlock()->getTerminator()) {
+                if (!native_block_has_terminator(builder.GetInsertBlock())) {
                     auto* next = lower(*stmt.loop_step, builder, i64, storage, field_storage, declarations, &region_moves);
                     builder.CreateStore(next, counter.address); builder.CreateBr(header);
                 }
@@ -2772,7 +3405,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 auto* element = builder.CreateCall(arrayGet, {selected, handle, index});
                 auto scope = scoped_value(*stmt.branch_local, element); active_scopes.push_back(scope);
                 lower_arm(stmt.then_statements); active_scopes.pop_back();
-                if (!builder.GetInsertBlock()->getTerminator()) {
+                if (!native_block_has_terminator(builder.GetInsertBlock())) {
                     end_scope(scope);
                     auto* next = builder.CreateAdd(index, llvm::ConstantInt::get(i64, 1));
                     auto* tail = builder.GetInsertBlock(); builder.CreateBr(header); index->addIncoming(next, tail);
@@ -2790,8 +3423,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             auto* no = llvm::BasicBlock::Create(context, "if.else", function);
             auto* join = llvm::BasicBlock::Create(context, "if.merge", function);
             builder.CreateCondBr(builder.CreateICmpNE(condition, llvm::ConstantInt::get(i64, 0)), yes, no);
-            builder.SetInsertPoint(yes); lower_arm(stmt.then_statements); const bool yes_live = !builder.GetInsertBlock()->getTerminator(); if (yes_live) builder.CreateBr(join);
-            builder.SetInsertPoint(no); lower_arm(stmt.else_statements); const bool no_live = !builder.GetInsertBlock()->getTerminator(); if (no_live) builder.CreateBr(join);
+            builder.SetInsertPoint(yes); lower_arm(stmt.then_statements); const bool yes_live = !native_block_has_terminator(builder.GetInsertBlock()); if (yes_live) builder.CreateBr(join);
+            builder.SetInsertPoint(no); lower_arm(stmt.else_statements); const bool no_live = !native_block_has_terminator(builder.GetInsertBlock()); if (no_live) builder.CreateBr(join);
             builder.SetInsertPoint(join); if (!yes_live && !no_live) builder.CreateUnreachable();
         };
         if (fn.caught_throw_value) {
@@ -2824,7 +3457,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 deferred_effects.push_back(&stmt);
                 continue;
             }
-            if (builder.GetInsertBlock()->getTerminator()) break;
+            if (native_block_has_terminator(builder.GetInsertBlock())) break;
             if (stmt.kind == Statement::Kind::ScopedLocal) {
                 const auto& local = *stmt.branch_local;
                 auto* value = (local.initializer && !local.int_array)
@@ -2839,6 +3472,76 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 lower_control(stmt); continue;
             }
             lower_effect(stmt);
+        }
+
+        if (fn.bounded_actor_churn) {
+            // First dynamic actor-CFG slice. Scope the opaque actor ref to
+            // exactly one bounded iteration. Each sourceStop is a trusted,
+            // synchronous stop+join physical-quiescence barrier, so the ref,
+            // actor heap and scheduler group have been retired before the
+            // next loop back-edge can admit another incarnation.
+            if (wasm32_target || cortex_m_target || fn.name != "main" ||
+                    !fn.actor_spawns.empty() || !fn.actor_actions.empty() ||
+                    !fn.ready_await_actor.empty() || !fn.done_await_actor.empty())
+                throw std::runtime_error(
+                    "bounded actor churn requires a native trusted-main lifetime");
+            const auto& loop = *fn.bounded_actor_churn;
+            const auto a = std::find_if(source.actors.begin(), source.actors.end(),
+                [&](const ActorDecl& entry) {
+                    return entry.name == loop.worker.actor_type;
+                });
+            if (a == source.actors.end() || !sourceSpawn.getCallee() ||
+                    !sourceWaitReadyBlocking.getCallee() || !sourceStop.getCallee())
+                throw std::runtime_error(
+                    "bounded actor churn missing verified source-actor runtime");
+            llvm::Value* counter_slot = storage.at(loop.counter);
+            auto* condition = llvm::BasicBlock::Create(
+                context, "actor.churn.condition", function);
+            auto* body = llvm::BasicBlock::Create(
+                context, "actor.churn.scoped.body", function);
+            auto* complete = llvm::BasicBlock::Create(
+                context, "actor.churn.complete", function);
+            builder.CreateBr(condition);
+            builder.SetInsertPoint(condition);
+            llvm::Value* current = builder.CreateLoad(
+                i64, counter_slot, loop.counter + ".current");
+            llvm::Value* active = builder.CreateICmpSLT(
+                current, llvm::ConstantInt::getSigned(i64, loop.upper_bound));
+            builder.CreateCondBr(active, body, complete);
+            builder.SetInsertPoint(body);
+            llvm::Value* ctor = builder.CreatePointerCast(
+                actorInits.at(loop.worker.actor_type), native_ptr);
+            llvm::Value* handler = builder.CreatePointerCast(
+                actorHandlers.at(loop.worker.actor_type), native_ptr);
+            llvm::Value* scoped_actor = builder.CreateCall(
+                sourceSpawn,
+                {ctor, handler, llvm::ConstantInt::get(
+                    i64, a->fields.size() + a->on_message.locals.size())},
+                loop.worker.name + ".scoped.actor.id");
+            // Join the constructor's READY transition on trusted main.
+            // A naked spawn(); stop() can cancel before construction and
+            // would falsely count an uninitialized actor incarnation.
+            // This is explicitly host-only blocking glue, never a carrier
+            // suspension or the source ActorRef.get_ready() Future protocol.
+            auto* readiness = builder.CreateCall(sourceWaitReadyBlocking, {scoped_actor});
+            auto* ready = llvm::BasicBlock::Create(context, "actor.churn.ready", function);
+            auto* rejected = llvm::BasicBlock::Create(context, "actor.churn.ready.denied", function);
+            builder.CreateCondBr(builder.CreateICmpEQ(readiness,
+                llvm::ConstantInt::get(i32, ORES_SOURCE_ACTOR_STARTUP_READY)), ready, rejected);
+            builder.SetInsertPoint(rejected);
+            // A failed READY cannot count as a successful iteration.
+            auto panic = module.getOrInsertFunction("abort",
+                llvm::FunctionType::get(llvm::Type::getVoidTy(context), {}, false));
+            builder.CreateCall(panic);
+            builder.CreateUnreachable();
+            builder.SetInsertPoint(ready);
+            builder.CreateCall(sourceStop, {scoped_actor});
+            llvm::Value* next = builder.CreateAdd(
+                current, llvm::ConstantInt::get(i64, 1),
+                loop.counter + ".checked.next");
+            builder.CreateStore(next, counter_slot);
+            builder.CreateBr(condition);
+            builder.SetInsertPoint(complete);
         }
 
         /*
@@ -2979,10 +3682,12 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 },
                 "future.await.done.result");
         } else {
-            // Emit observable actor effects in source order. Reordering all
-            // sends ahead of all stops executes stopped workers' messages.
+            // Emit observable actor effects in source order, including
+            // late construction after the earlier actor physically retires.
             for (const auto& action : fn.actor_actions) {
-                if (action.kind == ActorAction::Kind::Send) {
+                if (action.kind == ActorAction::Kind::Spawn) {
+                    emit_actor_spawn(fn.actor_spawns.at(action.index));
+                } else if (action.kind == ActorAction::Kind::Send) {
                     const auto& send = fn.actor_sends.at(action.index);
                     llvm::Value* payload = lower(
                         *send.payload,
@@ -3073,15 +3778,15 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                     llvm::Value* source_place = nullptr;
                     if (expr.kind == Expression::Kind::Variable) {
                         source_key = field_key(expr.name, field.name);
-                        source_place = field_storage.at(source_key);
+                        source_place = require_native_entry(field_storage, source_key, "owning return field storage");
                     } else {
-                        source_key = constructor_sources.at(field.name);
-                        source_place = storage.count(source_key) ? storage.at(source_key) : field_storage.at(source_key);
+                        source_key = require_native_entry(constructor_sources, field.name, "owning return constructor source");
+                        source_place = storage.count(source_key) ? require_native_entry(storage, source_key, "owning return local storage") : require_native_entry(field_storage, source_key, "owning return projected storage");
                     }
                     auto* index = llvm::ConstantInt::get(i64, position++);
                     builder.CreateStore(destination, builder.CreateGEP(loan_ptr, destinations, index));
                     builder.CreateStore(source_place, builder.CreateGEP(loan_ptr, sources, index));
-                    shadows.push_back(array_failure_places.at(source_key));
+                    shadows.push_back(require_native_entry(array_failure_places, source_key, "owning return cleanup shadow"));
                 } else {
                     auto* value = expr.kind == Expression::Kind::Variable
                         ? builder.CreateLoad(i64, field_storage.at(field_key(expr.name, field.name)))
@@ -3184,6 +3889,54 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                     ? lower_return(*fn.result)
                     : nullptr);
             emit_lexical_cleanup();
+            // A synchronous same-signature forwarding call can reuse the incoming
+            // borrow argument register. Do not mark a call that can touch a new
+            // caller-frame slot, must run cleanup, or crosses a different ABI.
+            // 'tail' is a target-dependent optimization hint, not a musttail
+            // guarantee; the original calling convention remains unchanged.
+            if (!wasm32_target && !cortex_m_target && !bounded_allocator_provider &&
+                !tenant_vm_guest && source.actors.empty() && !awaited_result &&
+                !fn.returns_void && fn.result && fn.result->kind == Expression::Kind::Call &&
+                !fn.parameters.empty() && fn.parameters.size() <= 6 &&
+                function->arg_size() == fn.parameters.size() &&
+                std::all_of(fn.parameters.begin(), fn.parameters.end(), [](const auto& p) {
+                    return p.mode != Parameter::Mode::Value;
+                }) &&
+                function->size() == 1) {
+                if (auto* call = llvm::dyn_cast_or_null<llvm::CallInst>(result)) {
+                    auto* target = call->getCalledFunction();
+                    if (target && target != function && !target->isIntrinsic() &&
+                        call->getFunctionType() == function->getFunctionType() &&
+                        call->getCallingConv() == function->getCallingConv() &&
+                        call->getCallingConv() == target->getCallingConv() &&
+                        call->arg_size() == function->arg_size() &&
+                        !call->hasOperandBundles() && call == &function->getEntryBlock().back()) {
+                        // Only positional identity. Reordering or duplicating
+                        // an incoming reference may be a legal call, but is
+                        // not this no-movement optimization. No ABI changes.
+                        bool frame_free = true;
+                        for (unsigned i = 0; i < call->arg_size(); ++i) {
+                            if (!function->getArg(i)->getType()->isPointerTy() ||
+                                call->getArgOperand(i) != function->getArg(i)) {
+                                frame_free = false;
+                                break;
+                            }
+                        }
+                        for (const auto& instruction : function->getEntryBlock()) {
+                            // Class setup may have emitted unused field addresses.
+                            // No loads, stores, allocation, calls, checks or cleanup
+                            // may precede the forwarding call in this initial slice.
+                            if (&instruction != call &&
+                                !(llvm::isa<llvm::GetElementPtrInst>(instruction) &&
+                                  instruction.use_empty())) {
+                                frame_free = false;
+                                break;
+                            }
+                        }
+                        if (frame_free) call->setTailCallKind(llvm::CallInst::TCK_Tail);
+                    }
+                }
+            }
             if (fn.returns_void) builder.CreateRetVoid();
             else builder.CreateRet(result);
         } else {
@@ -3195,7 +3948,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 if (!fn.returns_void) builder.CreateStore(value, return_snapshot);
                 builder.CreateBr(cleanup);
             };
-            if (!builder.GetInsertBlock()->getTerminator()) {
+            if (!native_block_has_terminator(builder.GetInsertBlock())) {
                 for (const auto& guard : fn.early_returns) {
                     llvm::Value* conditionValue = nullptr;
                     if (guard.condition) {
@@ -3663,6 +4416,24 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         auto* handler = actorHandlers.at(actor.name);
         llvm::BasicBlock* entry = llvm::BasicBlock::Create(context, "entry", handler);
         llvm::IRBuilder<> builder(entry);
+        if (const auto resume = actorTaskResumes.find(actor.name);
+                resume != actorTaskResumes.end()) {
+            // DATA owns no source values across this capture-free suspension.
+            // TASK returns a checked scalar into the actor arena. The guest's
+            // explicit 'return await' is entered on the later WAKE turn.
+            RegionMoveLowering task_context;
+            task_context.checked_failure =
+                llvm::BasicBlock::Create(context, "task.arithmetic.failure", handler);
+            auto* result = lower(*actor.on_message.source_tasks.front().result,
+                builder, i64, noStorage, noStorage, noFunctions, &task_context);
+            builder.CreateStore(result, handler->getArg(0));
+            builder.CreateRet(builder.getInt32(1));
+            builder.SetInsertPoint(task_context.checked_failure);
+            builder.CreateRet(builder.getInt32(0));
+            builder.SetInsertPoint(llvm::BasicBlock::Create(context, "entry", resume->second));
+            builder.CreateRet(resume->second->getArg(0));
+            continue;
+        }
         auto args = handler->arg_begin();
         llvm::Value* actorHeap = &*args++;
         llvm::Value* currentDomain = &*args++;
@@ -4145,6 +4916,19 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         errors.flush();
         throw std::runtime_error("invalid generated LLVM module: " + diagnostics);
     }
+    // Only the compiler-minted direct scalar closure helper profile.
+    // Ordinary modules, foreign ABI, task and ownership profiles are unchanged.
+    if (!wasm32_target && !cortex_m_target && !tenant_vm_guest &&
+        isolate_entry.empty() && !actor_region_v1 && !bounded_allocator_provider &&
+        !cfg_functions && source.functions.size()==2 &&
+        source.classes.empty() && source.actors.empty() &&
+        verified_scalar_promotion_v1::promote(module)) {
+        std::string post_diagnostics;
+        llvm::raw_string_ostream post_errors(post_diagnostics);
+        if (llvm::verifyModule(module,&post_errors))
+            throw std::runtime_error("invalid promoted closure scalar IR: "+post_errors.str());
+    }
+    if (cfg_functions) *cfg_functions = index_llvm_cfg_v1::functions(source, module);
     std::string result;
     llvm::raw_string_ostream output(result);
     module.print(output, nullptr);
@@ -4158,10 +4942,23 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target,
                                   const std::string& isolate_entry, bool actor_region_v1,
                                   const std::vector<CheckedSourceRoutineV1>& checked_routines,
                                   const std::vector<CheckedLogSiteV1>& checked_sites,
-                                  bool tenant_vm_guest) {
+                                  bool tenant_vm_guest, const char* hosted_linux_triple) {
     return emit_verified_llvm_ir_impl(source, wasm32_target, cortex_m_target,
         bounded_allocator_provider, isolate_entry, actor_region_v1,
-        checked_routines, checked_sites, tenant_vm_guest, {});
+        checked_routines, checked_sites, tenant_vm_guest, {}, hosted_linux_triple);
+}
+
+std::string emit_verified_scalar_cfg_v1(const Program& source, std::string_view text, std::string_view unit) {
+    // Reuse the existing closed-declaration gate; the actual body is obtained
+    // from verified LLVM instructions, not the declaration facts.
+    (void)index_facts_v1::declarations(source,text,unit,/*allow_public_cfg=*/true);
+    std::string functions;
+    (void)emit_verified_llvm_ir_impl(source,false,false,false,{},false,{},{},false,{},nullptr,&functions);
+    if (functions.empty()) throw std::runtime_error("lowering did not reach CFG receipt hook");
+    const auto digest=package_interface::sha256(std::vector<std::uint8_t>(text.begin(),text.end()));
+    return "{\"schema\":\"atto-index-scalar-cfg-v1\",\"producer\":\"atto-source.llvm\",\"unit\":"+
+        index_facts_v1::json_unit(unit)+",\"source_sha256\":"+index_facts_v1::json_ascii(digest)+
+        ",\"scope\":\"normal-flow-scalar-ssa\",\"functions\":["+functions+"]}";
 }
 
 std::string emit_verified_scalar_namespace_consumer(

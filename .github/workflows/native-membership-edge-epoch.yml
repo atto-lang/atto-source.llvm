@@ -1,0 +1,38 @@
+name: Native membership edge epoch host qualification
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeActorMembershipRegistry.hpp'
+      - 'tests/native_actor_membership_epoch_test.cpp'
+      - '.github/workflows/native-membership-edge-epoch.yml'
+permissions:
+  contents: read
+jobs:
+  native-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify repository identity
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute host matrix
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          ASAN_OPTIONS: halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorMembershipRegistry.hpp)" = fd61f20bc40f60c5b84038ec22bfb355a55c92ba
+          test "$(git hash-object tests/native_actor_membership_epoch_test.cpp)" = 2ef676a9f0d8305913c8d802ada062029a4396fb
+          for compiler in g++ clang++; do
+            for opt in -O1 -O2; do
+              "$compiler" -std=c++17 "$opt" -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -I src/main/cpp tests/native_actor_membership_epoch_test.cpp -o "$RUNNER_TEMP/membership-epoch"
+              timeout 60s "$RUNNER_TEMP/membership-epoch"
+            done
+          done
