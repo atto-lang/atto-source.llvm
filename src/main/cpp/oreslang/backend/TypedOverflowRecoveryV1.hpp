@@ -165,7 +165,6 @@ class Compiler {
             }while(eat(","));
             need(")");
         }
-        if(main&&!names.empty())reject("entry arity");
         need(":");need("int");need("{");
         std::vector<llvm::Type*> types(names.size(),i64);
         fn=llvm::Function::Create(llvm::FunctionType::get(pair,types,false),
@@ -206,13 +205,15 @@ public:
     std::string compile(){
         while(at<tokens.size())function();
         if(!entry||!has_region)reject("missing entry or typed region");
-        // Match the existing linked scalar host ABI. This closed profile
-        // ignores the four input slots; only publishes output on status zero.
+        // Match the existing linked scalar host ABI. Map at most four i64
+        // parameters positionally; unused slots are ignored. Publish only on success.
         auto* ptr=native_pointer_type(ctx,i64);
         auto* wrapper=llvm::Function::Create(llvm::FunctionType::get(i32,{i64,i64,i64,i64,ptr},false),
             llvm::Function::ExternalLinkage,"oreslang_scalar_entry",module);
         b.SetInsertPoint(llvm::BasicBlock::Create(ctx,"entry",wrapper));
-        auto* result=b.CreateCall(entry);
+        std::vector<llvm::Value*> args;
+        for (unsigned i=0;i<entry->arg_size();++i) args.push_back(wrapper->getArg(i));
+        auto* result=b.CreateCall(entry,args);
         auto* rc=b.CreateExtractValue(result,{1});
         auto* publish=llvm::BasicBlock::Create(ctx,"publish",wrapper);
         auto* denied=llvm::BasicBlock::Create(ctx,"propagate",wrapper);
