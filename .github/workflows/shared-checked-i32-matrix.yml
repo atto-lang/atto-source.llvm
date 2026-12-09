@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'tests/checked_i32_shared_matrix*.mjs'
+      - 'tests/checked_i32_scale_reference.c'
+      - 'tests/checked_i32_scale_reference.mjs'
       - 'tests/fixtures/checked-i32-guard-boundary-matrix-v1.json'
       - 'tests/fixtures/checked-i32-predicate-witness-composition.smt2'
       - 'tests/fixtures/checked-i32-arithmetic-transfer.smt2'
@@ -83,7 +85,23 @@ jobs:
       - name: Install LLVM
         run: |
           sudo apt-get update
-          sudo apt-get install -y llvm-19-dev clang-19 ninja-build libssl-dev libzstd-dev binutils
+          sudo apt-get install -y llvm-19-dev clang-19 lld-19 ninja-build libssl-dev libzstd-dev binutils
+      - name: Native and Wasm checked-scale reference (not Atto guests)
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/checked_i32_scale_reference.c)" = 515372fd9469733e8a1d78808a18081f8c8c66d1
+          test "$(git hash-object tests/checked_i32_scale_reference.mjs)" = 0a59a7ff61d401a46e361ceb76ef8c5620937c55
+          clang-19 --version
+          node --version
+          for opt in 0 2; do
+            clang-19 -std=c17 -O"$opt" -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -DNATIVE_REPLAY tests/checked_i32_scale_reference.c -o "$RUNNER_TEMP/scale-native-$opt"
+            "$RUNNER_TEMP/scale-native-$opt" | tee "$RUNNER_TEMP/scale-native-$opt.log"
+            grep -Fx 'I32_SCALE_NATIVE_REFERENCE_PASS cases=2159031 admitted=1188039 denied=970992' "$RUNNER_TEMP/scale-native-$opt.log"
+            clang-19 --target=wasm32 -ffreestanding -nostdlib -O"$opt" -Wl,--no-entry -Wl,--export=scale_mul -Wl,--export=scale_shift tests/checked_i32_scale_reference.c -o "$RUNNER_TEMP/scale-$opt.wasm"
+            node tests/checked_i32_scale_reference.mjs "$RUNNER_TEMP/scale-$opt.wasm" | tee "$RUNNER_TEMP/scale-wasm-$opt.log"
+            grep -Fx 'I32_SCALE_WASM_REFERENCE_PASS cases=2159031 admitted=1188039 denied=970992' "$RUNNER_TEMP/scale-wasm-$opt.log"
+          done
+          echo NATIVE_AND_WASM_REFERENCE_ONLY_NOT_ATTO_COMPILER
       - name: Build actual compiler and execute pinned source guests
         run: |
           set -euo pipefail
