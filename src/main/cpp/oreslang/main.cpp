@@ -564,7 +564,8 @@ int main(int argc, char** argv) {
     // Explicit isolated profile. No target flags, imports, effect receipts or
     // ordinary source grammar changes. Publish IR only after full verification.
     if (argc > 1 && (std::string_view(argv[1]) == "--experimental-checked-i32-v1" ||
-                     std::string_view(argv[1]) == "--experimental-static-checked-i32-v1")) {
+                     std::string_view(argv[1]) == "--experimental-static-checked-i32-v1" ||
+                     std::string_view(argv[1]) == "--experimental-static-checked-i32-scale-v1")) {
         if (argc != 3 || argv[2][0] == '-') {
             std::cerr << "usage: oreslang-llvmc --experimental-checked-i32-v1 SOURCE\n";
             return 2;
@@ -574,8 +575,10 @@ int main(int argc, char** argv) {
             const auto expected = capture_source_identity(argv[2], limit, "i32 source too large");
             const auto source = read_regular_source(argv[2], limit, "i32 source too large", nullptr, &expected);
             require_valid_source_utf8(source);
+            const bool strength_reduce = std::string_view(argv[1]) == "--experimental-static-checked-i32-scale-v1";
             const auto ir = oreslang::checked_i32_source::compile(source,
-                std::string_view(argv[1]) == "--experimental-static-checked-i32-v1");
+                strength_reduce || std::string_view(argv[1]) == "--experimental-static-checked-i32-v1",
+                strength_reduce);
             std::cout.exceptions(std::ios::badbit | std::ios::failbit);
             std::cout << ir; std::cout.flush(); return 0;
         } catch (const std::exception& error) {
