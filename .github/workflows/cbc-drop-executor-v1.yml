@@ -1,0 +1,46 @@
+name: CBC dependency destructor executor (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/CbcDrop*.hpp'
+      - 'verification/drop-executor-v1.cpp'
+      - 'formal/CbcDropExecutorV1.smt2'
+      - '.github/workflows/cbc-drop-executor-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head destructor callbacks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -Isrc/main/cpp/oreslang/runtime verification/drop-executor-v1.cpp -o "$RUNNER_TEMP/drop-$opt"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime verification/drop-executor-v1.cpp -o "$RUNNER_TEMP/drop-san"
+          for mode in 0 3 san; do
+            ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/drop-$mode" > "$RUNNER_TEMP/drop-$mode.tsv" 2> "$RUNNER_TEMP/drop-$mode.log"
+            grep -Fx 'CBC_DROP_EXEC_PASS cases=1048576 accepted=88671 callbacks=32572 reentries=32572 controls=3' "$RUNNER_TEMP/drop-$mode.log"
+            test "$(wc -l < "$RUNNER_TEMP/drop-$mode.tsv")" -eq 1048576
+            printf '%s  %s\n' c50b705c144533ee27088c2d0422aecaab64cf90f364d924528a28f8afee6e32 "$RUNNER_TEMP/drop-$mode.tsv" | sha256sum -c -
+          done
+          cmp "$RUNNER_TEMP/drop-0.tsv" "$RUNNER_TEMP/drop-3.tsv"
+          cmp "$RUNNER_TEMP/drop-0.tsv" "$RUNNER_TEMP/drop-san.tsv"
+          git diff --exit-code HEAD --
+      - name: Replay abstract callback lifecycle obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcDropExecutorV1.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
