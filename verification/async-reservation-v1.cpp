@@ -12,11 +12,15 @@ static void need(bool ok){if(!ok)std::abort();}
 int main(){
     unsigned cases=0, reads=0, duplicate=0;
     for(unsigned i=0;i<32;++i){
-        L l({8,3}); R r(l), foreign(l);
+        L l({8,3}), other({8,3}); R r(l), foreign(other);
+        auto foreign_owner=foreign.admit({6,2},3); need(foreign_owner.has_value());
         auto a=r.admit({6,2},3), peer=r.admit({2,1},1);
         need(a&&peer&&l.used()==L::Counts{8,3});
         need(!r.admit({0,0},1));
         need(foreign.confirm_relinquished(*a,1)==C::rejected);
+        need(!foreign.request_cancel(*a)&&other.used()==L::Counts{6,2});
+        need(foreign.confirm_relinquished(*foreign_owner,1)==C::pending);
+        need(foreign.confirm_relinquished(*foreign_owner,2)==C::retired&&other.used()==L::Counts{});
         need(r.confirm_relinquished(*a,0)==C::rejected);
         need(r.confirm_relinquished(*a,3)==C::rejected);
         int fd[2]; need(pipe(fd)==0);
