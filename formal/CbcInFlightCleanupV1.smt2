@@ -1,0 +1,52 @@
+; Abstract per-slot linearized claim/commit model. External registry lifetime
+; synchronization, no cross-slot dependencies, and returning callbacks assumed.
+; Not a C++ refinement, lock-freedom or scheduler liveness proof.
+(set-logic QF_LIA)
+(declare-const n Int)
+(declare-const stored Int)
+(declare-const flight Int)
+(declare-const done Int)
+(declare-const s2 Int)
+(declare-const f2 Int)
+(declare-const d2 Int)
+(declare-const cancel Bool)
+(declare-const c2 Bool)
+(declare-const op Int) ; 0 claim, 1 commit, 2 cancel
+(define-fun inv ((s Int) (f Int) (d Int)) Bool
+  (and (>= s 0) (>= f 0) (<= f 1) (>= d 0) (= (+ s f d) n)))
+(assert (>= n 0))
+(define-fun step () Bool (or
+  (and (= op 0) (> stored 0) (= flight 0) (= s2 (- stored 1)) (= f2 1) (= d2 done) (= c2 cancel))
+  (and (= op 1) (= flight 1) (= s2 stored) (= f2 0) (= d2 (+ done 1)) (= c2 cancel))
+  (and (= op 2) (= s2 stored) (= f2 flight) (= d2 done) c2)))
+(push)
+(assert (not (inv n 0 0)))
+(check-sat)
+(pop)
+(push)
+(assert (and (inv stored flight done) step (not (inv s2 f2 d2))))
+(check-sat)
+(pop)
+(push)
+(assert (and (inv stored flight done) step (= op 0) (= flight 1)))
+(check-sat)
+(pop)
+(push)
+(assert (and (inv stored flight done) step cancel (not c2)))
+(check-sat)
+(pop)
+(push)
+; A fully committed plan has no stored or in-flight ownership.
+(assert (and (inv stored flight done) (= done n) (or (> stored 0) (> flight 0))))
+(check-sat)
+(pop)
+(push)
+; Cancellation can be accepted while the callback remains in-flight.
+(assert (and (inv stored flight done) step (= op 2) (= flight 1) (not cancel) c2 (= f2 1)))
+(check-sat)
+(pop)
+(push)
+; Mistaking a claimed callback for a completed one permits premature retirement.
+(assert (and (inv stored flight done) (= stored 0) (= flight 1) (< done n)))
+(check-sat)
+(pop)
