@@ -1861,6 +1861,10 @@ impl Parser {
         let init = if self.struct_target && self.is_word("copy") && *self.peek_at(1) == Tok::Bang
             && matches!(self.peek_at(2), Tok::Ident(_)) && *self.peek_at(3) == Tok::Semi {
             let copy_pos = self.pos();
+            let bang = self.toks[self.i + 1].pos;
+            if bang.line != copy_pos.line || bang.col != copy_pos.col + 4 {
+                return Err(Diagnostic::new(copy_pos, "E_SYNTAX", "copy! requires an adjacent bang"));
+            }
             self.advance();
             self.advance();
             let (source, source_pos) = self.ident("a local scalar struct after copy!")?;
@@ -2576,10 +2580,18 @@ impl Parser {
             let bang = self.toks[self.i + 1].pos;
             self.advance();
             self.advance();
-            let deep = bang.line == pos.line && bang.col == pos.col + 4
-                && *self.peek() == Tok::Bang && self.pos().line == bang.line
+            if bang.line != pos.line || bang.col != pos.col + 4 {
+                return Err(Diagnostic::new(pos, "E_SYNTAX", "copy! requires an adjacent bang"));
+            }
+            let deep = *self.peek() == Tok::Bang && self.pos().line == bang.line
                 && self.pos().col == bang.col + 1;
-            if deep { self.advance(); }
+            if deep {
+                let second = self.advance().pos;
+                if *self.peek() == Tok::Bang && self.pos().line == second.line
+                    && self.pos().col == second.col + 1 {
+                    return Err(Diagnostic::new(pos, "E_TYPE", "copy!!! is not a copy operator"));
+                }
+            }
             let inner = self.parse_unary()?;
             let name = if deep { "$copy_deep" } else { "$copy_shallow" };
             return Ok(Expr { kind: ExprKind::Call(name.to_owned(), vec![inner]), pos });
