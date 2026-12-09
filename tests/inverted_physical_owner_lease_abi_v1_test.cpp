@@ -140,6 +140,8 @@ int main() {
         }
         require(!r.finish_domain_retirement(d),"pinned later owner failed to block retirement");
         require(first->length()==1 && second->length()==1,"denial partially closed owners");
+        require(first->owner_id()!=0 && second->owner_id()!=0,"denial partially revoked identities");
+        require(second->active_lease_count()==1,"denial lost pinned owner accounting");
         auto other=first->issue(0,"id",oreslang::dop::mir::InvertedOwnerAccessKindV1::Read);
         other.release(); pin.reset();
         require(r.finish_domain_retirement(d),"quiescent multi-owner retirement failed");
@@ -147,6 +149,7 @@ int main() {
             bool denied=false;
             try { (void)p->length(); } catch(const std::logic_error&) { denied=true; }
             require(denied,"retirement failed to close all owners");
+            require(p->owner_id()==0 && p->quiescent(),"retired owner identity or lease debt");
         }
     }
     // Stale releases cannot consume fresh or unrelated live reader records.
@@ -425,6 +428,7 @@ int main() {
         const auto result = concurrent.acquire(h, 0, "id", 0, g, &token,
             &cell, nullptr, &w, &e, &actual);
         closer.join();
+        require(target->owner_id() == 0, "closed owner exposed public identity");
         require(result == Status::Ok || result == Status::AccessDenied,
             "unexpected close/acquire result");
         if (result == Status::Ok) {
@@ -439,6 +443,8 @@ int main() {
             &cell, nullptr, &w, &e, &actual) == Status::AccessDenied,
             "closed owner admitted new lease");
         require(concurrent.active_lease_count() == 0, "close race leaked lease");
+        require(target->quiescent() && target->active_lease_count() == 0,
+                "closed owner retained lease debt");
     }
 
     // Distinct trusted domains on the same scheduler thread, with execution
