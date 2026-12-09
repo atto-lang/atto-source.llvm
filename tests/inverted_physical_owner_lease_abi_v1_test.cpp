@@ -131,6 +131,9 @@ int main() {
         auto second=std::make_shared<InvertedPhysicalOwnerV1>(
             oreslang::dop::hir::Layout::from_decl(declaration()),1,LayoutKind::aos);
         first->append_zeroed_row(); second->append_zeroed_row();
+        const auto first_backing=first->retained_backing_capacity_bytes();
+        const auto second_backing=second->retained_backing_capacity_bytes();
+        require(first_backing>0 && second_backing>0,"missing initial backing");
         std::optional<InvertedPhysicalOwnerV1::AccessLease> pin;
         {
             Scope s(r,d);
@@ -142,6 +145,8 @@ int main() {
         require(first->length()==1 && second->length()==1,"denial partially closed owners");
         require(first->owner_id()!=0 && second->owner_id()!=0,"denial partially revoked identities");
         require(second->active_lease_count()==1,"denial lost pinned owner accounting");
+        require(first->retained_backing_capacity_bytes()==first_backing &&
+                second->retained_backing_capacity_bytes()==second_backing,"denial reclaimed backing");
         auto other=first->issue(0,"id",oreslang::dop::mir::InvertedOwnerAccessKindV1::Read);
         other.release(); pin.reset();
         require(r.finish_domain_retirement(d),"quiescent multi-owner retirement failed");
@@ -150,6 +155,7 @@ int main() {
             try { (void)p->length(); } catch(const std::logic_error&) { denied=true; }
             require(denied,"retirement failed to close all owners");
             require(p->owner_id()==0 && p->quiescent(),"retired owner identity or lease debt");
+            require(p->retained_backing_capacity_bytes()==0,"retired domain retained backing");
         }
     }
     // Stale releases cannot consume fresh or unrelated live reader records.

@@ -76,9 +76,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
-          test "$(git hash-object --no-filters src/main/cpp/oreslang/types/InvertedPhysicalOwnerV1.hpp)" = ae6b4f8d261a8fa7b83577363a0acfe12476879c
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/types/InvertedPhysicalOwnerV1.hpp)" = 0ebd234713e10037830b30036a0489713011ee28
           test "$(git hash-object --no-filters src/main/cpp/oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp)" = 59507f904fd384882a100cf61ade21618b27eebc
-          test "$(git hash-object --no-filters tests/inverted_physical_owner_v1_test.cpp)" = ec4341dc4fb3291ed9b555a7d7eaeed2fd2a0ff3
+          test "$(git hash-object --no-filters tests/inverted_physical_owner_v1_test.cpp)" = 0992d39d08584f6c4da6893db56b3caed10fe76a
           "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
             -fsanitize=address,undefined -fno-omit-frame-pointer \
             -Isrc/main/cpp tests/inverted_physical_owner_v1_test.cpp \
@@ -116,7 +116,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
           test "$(git hash-object --no-filters src/main/cpp/oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp)" = 59507f904fd384882a100cf61ade21618b27eebc
-          test "$(git hash-object --no-filters tests/inverted_physical_owner_lease_abi_v1_test.cpp)" = 3531dc2f660cdca719d3e741f72f903adbe780a4
+          test "$(git hash-object --no-filters tests/inverted_physical_owner_lease_abi_v1_test.cpp)" = 87104ed611aa6f5eb7b711c9f76e844c631e4a16
           "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
             -fsanitize=address,undefined -fno-omit-frame-pointer \
             -Isrc/main/cpp tests/inverted_physical_owner_lease_abi_v1_test.cpp \

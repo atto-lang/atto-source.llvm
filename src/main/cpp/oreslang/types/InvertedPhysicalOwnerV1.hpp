@@ -173,6 +173,11 @@ public:
   if(cell.absolute_offset>state_->bytes.size()||width>state_->bytes.size()-cell.absolute_offset)throw std::out_of_range("cell escapes owner allocation");
   if(kind==InvertedOwnerAccessKindV1::Write)state_->writer=true;else ++state_->readers;
   return AccessLease(state_,row,col,static_cast<std::size_t>(cell.absolute_offset),width,kind);}
+ // Trusted host diagnostic: retained vector capacity, not RSS or total
+ // allocation footprint. Available after close; exposes no payload address.
+ std::size_t retained_backing_capacity_bytes()const noexcept{
+  std::lock_guard<std::mutex>l(state_->mutex);return state_->bytes.capacity();
+ }
  bool quiescent()const noexcept{if(!state_)return true;std::lock_guard<std::mutex>l(state_->mutex);return state_->readers==0&&!state_->writer;}
  std::size_t active_lease_count()const noexcept{if(!state_)return 0;std::lock_guard<std::mutex>l(state_->mutex);return state_->readers+(state_->writer?1u:0u);}
  bool close_if_quiescent()noexcept{if(!state_)return true;std::lock_guard<std::mutex>l(state_->mutex);if(state_->readers!=0||state_->writer)return false;state_->closed=true;reclaim_closed_backing_locked(*state_);return true;}
