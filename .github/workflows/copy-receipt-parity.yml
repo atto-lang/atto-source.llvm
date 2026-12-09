@@ -1,0 +1,26 @@
+name: LLVM copy receipt parity
+on:
+  pull_request:
+    paths: ['frontend/tests/copy_guest_receipt*.mjs', '.github/workflows/copy-receipt-parity.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify actual LLVM guest receipt helper
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object frontend/tests/copy_guest_receipt.mjs
+          node --test frontend/tests/copy_guest_receipt.test.mjs
+          test -z "$(git status --porcelain --untracked-files=all)"
