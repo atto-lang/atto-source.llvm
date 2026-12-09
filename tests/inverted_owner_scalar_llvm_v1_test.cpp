@@ -12,7 +12,7 @@ template<class E,class F>void reject(F f){try{f();}catch(const E&){return;}throw
 void run(physical_v1::LayoutKind kind,std::uint32_t lanes,std::vector<std::vector<std::uint32_t>> groups={}){
     oreslang::InvertedStructDecl d;d.name="Particle";
     d.fields={{"id",oreslang::InvertedScalarKind::I64,true,0},{"enabled",oreslang::InvertedScalarKind::Bool,true,0},{"weight",oreslang::InvertedScalarKind::F64,true,0}};
-    O o(mir::hir::Layout::from_decl(d),5,kind,lanes,std::move(groups));
+    O o(hir::Layout::from_decl(d),5,kind,lanes,std::move(groups));
     for(std::size_t r=0;r<5;++r)check(o.append_zeroed_row()==r);
     reject<std::invalid_argument>([&]{(void)o.issue(0,"id",static_cast<K>(99));});
     const std::array<std::uint64_t,5> fp{{0,0x8000000000000000ULL,0x7ff8000000001234ULL,0x7ff0000000000000ULL,1}};
