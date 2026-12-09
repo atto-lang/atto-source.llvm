@@ -3,7 +3,7 @@
 // event source after arm; retire only after physical execution has stopped.
 #define ATTO_LANE_QUEUE_LIBRARY_ONLY
 #include "lane_lock.cpp"
-#include <bit>
+#include "pending_index.hpp"
 #include <algorithm>
 #include <utility>
 
@@ -47,20 +47,15 @@ private:
     }
     // Each lane index is protected by its own admission gate.
     // One bit per actor; pending actors cannot migrate or change generation.
-    struct PendingIndex { unsigned mask=0, next=0; };
-    std::array<PendingIndex,4> cursors{};
-    static_assert(std::tuple_size_v<decltype(slots)> < sizeof(unsigned)*8);
-    static unsigned bit(unsigned id) { return 1u<<id; }
+    std::array<PendingIndex<8>,4> cursors{};
+    static_assert(std::tuple_size_v<decltype(slots)> == 8);
     void mark_pending(Slot& s,unsigned id) {
         assert(s.notified&&!s.cancelled&&(s.phase==armed||s.phase==parked));
-        auto& index=cursors[s.lane];
-        assert(!(index.mask&bit(id)));
-        index.mask|=bit(id);s.phase=pending;
+        if(!cursors[s.lane].insert(id))std::terminate();
+        s.phase=pending;
     }
     void clear_pending(const Slot& s,unsigned id) {
-        auto& index=cursors[s.lane];
-        assert(s.phase==pending&&(index.mask&bit(id)));
-        index.mask&=~bit(id);
+        if(s.phase!=pending||!cursors[s.lane].remove(id))std::terminate();
     }
     const bool automatic;
     void capacity_released(unsigned lane) {
@@ -69,12 +64,13 @@ private:
     static bool exact(const Slot& s,Ticket t) { return t.gen!=0&&s.gen==t.gen; }
     // Under the adapter actor lock, queue operations take their own locks.
     // No path from the private queue back to an adapter lock.
-    bool publish(Slot& s,unsigned id) {
+    bool publish(Slot& s,unsigned id,bool selected=false) {
         assert(s.phase==pending&&!s.cancelled&&s.notified);
         const auto next=q.enqueue(id,s.lane);
         if(!next)return false; // capacity unavailable; retain notification
         assert(next==s.gen+1);
-        clear_pending(s,id);
+        if(selected){if(!cursors[s.lane].commit(id))std::terminate();}
+        else clear_pending(s,id);
         s.gen=next;s.phase=ready;s.notified=false;return true;
     }
     // Requires admission gate, no slot lock. A positive budget permits one
@@ -83,13 +79,12 @@ private:
     bool service_pending_locked(unsigned lane,unsigned budget) {
         if(lane>=cursors.size()||budget==0)return false;
         auto& c=cursors[lane];
-        if(!c.mask)return false;
-        const unsigned upper=c.mask&(~0u<<c.next);
-        const unsigned id=std::countr_zero(upper?upper:c.mask);
+        const auto candidate=c.candidate();
+        if(!candidate)return false;
+        const unsigned id=*candidate;
         auto& s=slots[id];std::lock_guard slot_guard(s.lock);
         assert(s.phase==pending&&s.lane==lane&&s.notified&&!s.cancelled);
-        if(!publish(s,id))return false;
-        c.next=(id+1)%slots.size();return true;
+        return publish(s,id,true);
     }
 public:
     explicit WakeLanes(bool auto_retry=false):automatic(auto_retry) {}
@@ -201,16 +196,16 @@ public:
     bool invariant(){
         std::array<std::unique_lock<std::mutex>,4> gates;
         for(unsigned i=0;i<gates.size();++i)gates[i]=std::unique_lock(admissions[i]);
-        std::array<unsigned,4> expected{};
+        std::array<PendingIndex<8>,4> expected{};
         for(unsigned id=0;id<slots.size();++id){
             auto& s=slots[id];std::lock_guard guard(s.lock);
             if(s.phase==pending){
                 if(s.lane>=cursors.size()||!s.notified||s.cancelled||!s.gen)return false;
-                expected[s.lane]|=bit(id);
+                if(!expected[s.lane].insert(id))return false;
             }
         }
         for(unsigned lane=0;lane<cursors.size();++lane)
-            if(cursors[lane].mask!=expected[lane]||cursors[lane].next>=slots.size())return false;
+            if(!cursors[lane].membership_matches(expected[lane]))return false;
         return q.invariant();
     }
 };

@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'verification/wake_lane_bridge.cpp'
+      - 'verification/pending_index.hpp'
+      - 'verification/pending_index_test.cpp'
       - 'verification/wake_lane_retry.cpp'
       - 'verification/wake_lane_priority.cpp'
       - 'verification/wake_lane_domain.cpp'
@@ -34,7 +36,8 @@ jobs:
           test "$HEAD_REPO_ID" = "$REPO_ID"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters verification/wake_lane_bridge.cpp)" = 7ca1f5340c65f8979547208dba740963186e1492
+          test "$(git hash-object --no-filters verification/wake_lane_bridge.cpp)" = 6e9c6c07f69f8658fb0f92e16c10c339474a84c0
+          test "$(git hash-object --no-filters verification/pending_index.hpp)" = cbaf8e05469156fc5ed67dd7c830741cb0a6d11f
           test "$(git hash-object --no-filters verification/lane_lock.cpp)" = c713632320f95613b2fb0e50f24b25a8d7bd4f8a
           test "$(git hash-object --no-filters verification/migration_budget.hpp)" = 4188443a3582a5e8e31e3cd90c3d9012e135e9d2
           test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp)" = 48b58c1468ee34d5b4cf19e0c0fbada5a1bdc46a
@@ -80,4 +83,9 @@ jobs:
             g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize="$san" -no-pie verification/wake_lane_transaction.cpp -o "$RUNNER_TEMP/transaction-san"
             TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/transaction-san" | grep -Fx 'WAKE_TRANSACTION_PASS cancel_races=2000 lane_cycles=4000'
           done
+          test "$(git hash-object --no-filters verification/pending_index_test.cpp)" = 1095c944b805d0dbc116818efb4bf4ae719546ca
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror verification/pending_index_test.cpp -o "$RUNNER_TEMP/hierarchy"
+          timeout 30 "$RUNNER_TEMP/hierarchy" | grep -Fx 'PENDING_HIERARCHY_PASS sizes=10 random_ops=200000 dense_slots=6729'
+          g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie verification/pending_index_test.cpp -o "$RUNNER_TEMP/hierarchy-san"
+          timeout 30 "$RUNNER_TEMP/hierarchy-san" | grep -Fx 'PENDING_HIERARCHY_PASS sizes=10 random_ops=200000 dense_slots=6729'
           test -z "$(git status --porcelain --untracked-files=all)"
