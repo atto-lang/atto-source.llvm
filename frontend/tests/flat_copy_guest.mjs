@@ -26,6 +26,9 @@ const cases=[
  ['rebound-root',flat+main('let Box a = new Box(); let Box b = copy! a; b = new Box(); b.n = 5; return 42;'),'E_OWNERSHIP'],
  ['rhs-moves-root',flat+'\nfnc take_value(Box x): int { return x.n; }\n'+main('let Box a = new Box(); let Box b = copy! a; b.n = take_value(b); return 42;'),'E_OWNERSHIP'],
  ['branch-authority-denial',flat+main('let Box a = new Box(); if true { a.n = 2; } return 42;'),'E_OWNERSHIP'],
+ ['two-field-snapshot','define class Pair as pub let int x = 10; pub let int y = 11; end\n'+main('let Pair a = new Pair(); a.x = 20; let Pair b = copy! a; a.x = 1; b.y = 10; return a.x+a.y+b.x+b.y;'),42],
+ ['two-field-third-copy','define class Pair as pub let int x = 4; pub let int y = 5; end\n'+main('let Pair a = new Pair(); let Pair b = copy! a; b.x = 10; let Pair c = copy! b; a.y = 1; b.y = 12; c.x = 10; return a.x+a.y+b.x+b.y+c.x+c.y;'),42],
+ ['mixed-scalar-snapshot','define class Flags as pub let int n = 20; pub let bool flag = true; end\n'+main('let Flags a = new Flags(); let Flags b = copy! a; a.flag = false; b.n = 22; return (!a.flag && b.flag) ? a.n+b.n : 0;'),42],
  ['bool-isolation','define class Flags as pub let bool b = true; end\n'+main('let Flags a = new Flags(); let Flags b = copy! a; b.b = false; return (a.b && !b.b) ? 42 : 0;'),42],
 ];
 assert.equal(new Set(cases.map(([id])=>id)).size,cases.length,'duplicate guest case ID');
