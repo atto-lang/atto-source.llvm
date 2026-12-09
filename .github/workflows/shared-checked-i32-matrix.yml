@@ -19,6 +19,7 @@ on:
       - 'tests/fixtures/checked-i32-scalar-strength-reduction.smt2'
       - 'tests/fixtures/checked-i32-strength-reduction-intervals.smt2'
       - 'tests/fixtures/checked-i32-scale-thresholds.smt2'
+      - 'tests/fixtures/checked-i32-llvm-scale-guard.smt2'
       - 'src/main/cpp/**'
       - 'CMakeLists.txt'
       - '.github/workflows/shared-checked-i32-matrix.yml'
@@ -87,6 +88,10 @@ jobs:
           timeout 60s z3 tests/fixtures/checked-i32-scale-thresholds.smt2 > "$RUNNER_TEMP/scale-thresholds.log" 2> "$RUNNER_TEMP/scale-thresholds.err"
           test ! -s "$RUNNER_TEMP/scale-thresholds.err"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/scale-thresholds.log"
+          test "$(git hash-object tests/fixtures/checked-i32-llvm-scale-guard.smt2)" = 6e9e04f1919fb0a9ea84a0e10fcb7a5d0a4e1ac8
+          timeout 60s z3 tests/fixtures/checked-i32-llvm-scale-guard.smt2 > "$RUNNER_TEMP/llvm-scale-guard.log" 2> "$RUNNER_TEMP/llvm-scale-guard.err"
+          test ! -s "$RUNNER_TEMP/llvm-scale-guard.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/llvm-scale-guard.log"
       - name: Check independent fixture oracle and rejection paths
         run: node --test tests/checked_i32_shared_matrix.test.mjs
       - name: Install LLVM
