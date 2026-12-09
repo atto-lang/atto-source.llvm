@@ -8,7 +8,21 @@
 using namespace oreslang::runtime;
 using namespace std::chrono_literals;
 static void check(bool b){if(!b)std::abort();}
+// After two serial cycles through N slots, all N must still support
+// their final generation. A LIFO free stack fails this for N>1.
+template<std::size_t N> static void balanced_reuse(){
+    using P=OwnerCompletionPump<N,3>;P p;
+    for(std::size_t i=0;i<2*N;++i){auto t=p.reserve();check(t.has_value());check(p.cancel(*t));}
+    std::vector<typename P::Ticket> last;last.reserve(N);
+    for(std::size_t i=0;i<N;++i){auto t=p.reserve();check(t.has_value());last.push_back(*t);}
+    check(!p.reserve());
+    for(const auto& t:last)check(p.cancel(t));
+    check(!p.reserve());p.seal();check(p.run_one(0ms,[](auto){check(false);})==P::Result::drained);
+}
 int main(){
+    balanced_reuse<1>();balanced_reuse<2>();balanced_reuse<3>();balanced_reuse<8>();
+    balanced_reuse<17>();balanced_reuse<64>();
+
     using P=OwnerCompletionPump<1>;using R=P::Result;
     P p,q;check(p.can_dispatch_here());auto a=p.reserve();check(a.has_value());check(!p.reserve());
     check(!q.complete(*a,9));check(!q.cancel(*a));check(p.cancel(*a));
