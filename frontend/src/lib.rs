@@ -191,7 +191,8 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
     // Preserve explicit target/attached actor gates above. Only ambiguous
     // mtd() names may try the full executable grammar first.
     let ordinary = if target && !explicit_target && !attached_actor_state {
-        parser::Parser::new(toks.clone()).parse_program().ok()
+        if isolated || native_c { parser::Parser::new(toks.clone()).parse_program().ok() }
+        else { parser::Parser::new(toks.clone()).with_browser_copy_contract().parse_program().ok() }
     } else { None };
     let program = if let Some(program) = ordinary {
         program
@@ -205,7 +206,8 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
         return Err(Diagnostic::new(toks[0].pos, "E_UNSUPPORTED",
             "namespace-scoped actor declarations and mtd methods are syntax-only, not browser-lowered"));
     } else {
-        parser::Parser::new(toks).parse_program()?
+        if isolated || native_c { parser::Parser::new(toks).parse_program()? }
+        else { parser::Parser::new(toks).with_browser_copy_contract().parse_program()? }
     };
     let typed = if isolated || native_c { check::check(&program)? } else { check::check_browser_flat_copy(&program)? };
     let bytes = if isolated { wasm::emit_isolated_core(&typed)? } else { wasm::emit(&typed) };

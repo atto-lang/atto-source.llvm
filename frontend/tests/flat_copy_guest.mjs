@@ -6,6 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {validRejection} from './copy_guest_receipt.mjs';
 const compiler=resolve(process.env.ATTOC??'target/debug/attoc');
 const flat='define class Box as\n pub let int n = 20;\nend\n';
+const deep=flat.replace('Box as','Box implements DeepCopyable<Box> as');
 const main=s=>'pub fnc main(): int { '+s+' }';
 const cases=[
  ['scalar-modes',main('let int a = 20; let int b = copy! a; let int c = copy!! a; a = 2; return a+b+c;'),42],
@@ -13,6 +14,12 @@ const cases=[
  ['precedence',main('return copy! 20 + copy!! 22;'),42],
  ['flat-shallow',flat+main('let Box a = new Box(); let Box b = copy! a; a.n = 11; b.n = 31; return a.n+b.n;'),42],
  ['flat-deep-no-consent',flat+main('let Box a = new Box(); let Box b = copy!! a; return b.n;'),'E_COPY_OPT_IN_REQUIRED'],
+ ['flat-deep-consent',deep+main('let Box a = new Box(); a.n = 41; let Box b = copy!! a; b.n = 1; return a.n+b.n;'),42],
+ ['flat-deep-third',deep+main('let Box a = new Box(); let Box b = copy!! a; let Box c = copy!! b; a.n = 10; b.n = 12; return a.n+b.n+c.n;'),42],
+ ['wrong-self-consent','define class Other as end\n'+deep.replace('DeepCopyable<Box>','DeepCopyable<Other>')+main('return 42;'),'E_COPY_OPT_IN_REQUIRED'],
+ ['lookalike-consent',deep.replace('DeepCopyable','Impostor')+main('return 42;'),'E_UNSUPPORTED'],
+ ['shadowed-core','define class DeepCopyable as end\n'+deep+main('return 42;'),'E_RESERVED'],
+ ['deep-consent-unproved-layout','define class Box implements DeepCopyable<Box> as pub let string s = "x"; end\n'+main('let Box a = new Box(); let Box b = copy!! a; return 42;'),'E_COPY_UNPROVEN'],
  ['flat-third',flat+main('let Box a = new Box(); let Box b = copy! a; let Box c = copy! b; a.n = 10; b.n = 12; return a.n+b.n+c.n;'),42],
  ['moved-source',flat+main('let Box a = new Box(); let Box b = a; let Box c = copy! a; return b.n+c.n;'),'E_MOVED'],
  ['temporary-class-call',flat+'\nfnc read(Box x): int { return x.n; }\n'+main('let Box a = new Box(); return read(copy! a);'),'E_COPY_UNPROVEN'],
