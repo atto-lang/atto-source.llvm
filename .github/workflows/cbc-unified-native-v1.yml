@@ -43,4 +43,11 @@ jobs:
           done
           cmp "$RUNNER_TEMP/rank-0.tsv" "$RUNNER_TEMP/rank-3.tsv"
           cmp "$RUNNER_TEMP/rank-0.tsv" "$RUNNER_TEMP/rank-san.tsv"
+          for mode in 0 3 san; do
+            ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/cbc-native-$mode" --reuse-trace > "$RUNNER_TEMP/reuse-$mode.tsv"
+            test "$(wc -l < "$RUNNER_TEMP/reuse-$mode.tsv")" -eq 294849
+            printf '%s  %s\n' b276af1c2ad7acbe7531b72abd23283640f6858cf96c5cc65bb516ee978e6f68 "$RUNNER_TEMP/reuse-$mode.tsv" | sha256sum -c -
+          done
+          cmp "$RUNNER_TEMP/reuse-0.tsv" "$RUNNER_TEMP/reuse-3.tsv"
+          cmp "$RUNNER_TEMP/reuse-0.tsv" "$RUNNER_TEMP/reuse-san.tsv"
           git diff --exit-code HEAD --
