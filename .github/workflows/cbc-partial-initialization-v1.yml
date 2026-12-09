@@ -1,0 +1,43 @@
+name: CBC native partial initialization (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/MultiPoolConstructedArrayV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp'
+      - 'verification/partial-initialization-v1.cpp'
+      - 'formal/CbcPartialInitializationV1.smt2'
+      - '.github/workflows/cbc-partial-initialization-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head native prefix rollback and accounting checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 3; do
+            g++ -std=c++20 -Wall -Wextra -Werror -O"$opt" -pthread -Isrc/main/cpp/oreslang/runtime verification/partial-initialization-v1.cpp -o "$RUNNER_TEMP/partial-$opt"
+            "$RUNNER_TEMP/partial-$opt" | grep -Fx 'CBC_PARTIAL_INIT_PASS cases=3520 constructor_faults=1152 caller_faults=128 admitted=256 rejected=2112 controls=2'
+          done
+          clang++ -std=c++20 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime verification/partial-initialization-v1.cpp -o "$RUNNER_TEMP/partial-san"
+          ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/partial-san" | grep -Fx 'CBC_PARTIAL_INIT_PASS cases=3520 constructor_faults=1152 caller_faults=128 admitted=256 rejected=2112 controls=2'
+          git diff --exit-code HEAD --
+      - name: Replay abstract completed-prefix induction
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcPartialInitializationV1.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          git diff --exit-code HEAD --
