@@ -65,7 +65,7 @@ int main(){
     std::rotate(wide.begin(),wide.begin()+1,wide.end());
   }
   assert(wide_checks==448);
-  std::cout<<"PROJECTION_WIDE_ATOMIC_PASS cases="<<wide_checks<<" width=16 source_fields=64\\n";
+  std::cout<<"PROJECTION_WIDE_ATOMIC_PASS cases="<<wide_checks<<" width=16 source_fields=64\n";
   for(auto n:mutations)assert(n>0);
   std::cout<<"projection comparisons="<<checks<<" mutations=";
   for(auto n:mutations)std::cout<<n<<",";
