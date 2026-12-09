@@ -13,6 +13,7 @@ on:
       - 'tests/fixtures/checked-i32-multiply-rewrite-validator.smt2'
       - 'tests/fixtures/checked-i32-rewrite-context-ledger.smt2'
       - 'tests/fixtures/checked-i32-scalar-strength-reduction.smt2'
+      - 'tests/fixtures/checked-i32-strength-reduction-intervals.smt2'
       - 'src/main/cpp/**'
       - 'CMakeLists.txt'
       - '.github/workflows/shared-checked-i32-matrix.yml'
@@ -73,6 +74,10 @@ jobs:
           test "$(git hash-object tests/fixtures/checked-i32-scalar-strength-reduction.smt2)" = 545d214bbb1137d03b45792901889ad7e9019d33
           timeout 60s z3 tests/fixtures/checked-i32-scalar-strength-reduction.smt2 > "$RUNNER_TEMP/checked-i32-scalar-strength-reduction.smt2.log"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/checked-i32-scalar-strength-reduction.smt2.log"
+          test "$(git hash-object tests/fixtures/checked-i32-strength-reduction-intervals.smt2)" = dd9f4fd54942437426de3c5de5a5d5edde2e8a01
+          timeout 60s z3 tests/fixtures/checked-i32-strength-reduction-intervals.smt2 > "$RUNNER_TEMP/shift-interval.log" 2> "$RUNNER_TEMP/shift-interval.err"
+          test ! -s "$RUNNER_TEMP/shift-interval.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/shift-interval.log"
       - name: Check independent fixture oracle and rejection paths
         run: node --test tests/checked_i32_shared_matrix.test.mjs
       - name: Install LLVM
