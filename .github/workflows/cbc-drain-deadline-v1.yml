@@ -7,6 +7,7 @@ on:
       - 'verification/deadline-v1.cpp'
       - 'verification/accounting-v1.cpp'
       - 'formal/CbcInFlightAccountingV1.smt2'
+      - 'formal/CbcMultiOwnerAccountingV1.smt2'
       - 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp'
       - 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp'
       - 'formal/CbcDrainDeadlineV1.smt2'
@@ -68,3 +69,6 @@ jobs:
           printf 'unsat\nunsat\nunsat\nunsat\nsat\n' > "$RUNNER_TEMP/expected-accounting"
           z3 formal/CbcInFlightAccountingV1.smt2 > "$RUNNER_TEMP/actual-accounting"
           diff -u "$RUNNER_TEMP/expected-accounting" "$RUNNER_TEMP/actual-accounting"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/expected-multi-owner"
+          z3 formal/CbcMultiOwnerAccountingV1.smt2 > "$RUNNER_TEMP/actual-multi-owner"
+          diff -u "$RUNNER_TEMP/expected-multi-owner" "$RUNNER_TEMP/actual-multi-owner"
