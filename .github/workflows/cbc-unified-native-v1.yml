@@ -28,4 +28,12 @@ jobs:
           done
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all "$t" -o "$RUNNER_TEMP/cbc-native-san"
           ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/cbc-native-san" | grep -Fx 'CBC_NATIVE_UNIFIED_PASS cases=5112 positive=120 negative=4992 controls=10'
+          # Each execution emits decisions, not merely expected totals.
+          for mode in 0 3 san; do
+            ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/cbc-native-$mode" --trace > "$RUNNER_TEMP/cbc-native-$mode.tsv"
+            test "$(wc -l < "$RUNNER_TEMP/cbc-native-$mode.tsv")" -eq 5112
+            printf '%s  %s\n' 5455f815286f1fb33ef4daf1281502160423df8bcd3f2418b6db3a0e36d32520 "$RUNNER_TEMP/cbc-native-$mode.tsv" | sha256sum -c -
+          done
+          cmp "$RUNNER_TEMP/cbc-native-0.tsv" "$RUNNER_TEMP/cbc-native-3.tsv"
+          cmp "$RUNNER_TEMP/cbc-native-0.tsv" "$RUNNER_TEMP/cbc-native-san.tsv"
           git diff --exit-code HEAD --
