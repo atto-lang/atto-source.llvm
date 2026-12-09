@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/generate_ready_lane_trace.mjs'
+      - 'formal/generate_ready_lane_targeted.mjs'
       - 'verification/ready_lane_trace.cpp'
       - 'verification/lane_lock.cpp'
       - '.github/workflows/ready-lane-trace.yml'
@@ -28,7 +29,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object --no-filters formal/generate_ready_lane_trace.mjs)" = 879ffa7a4d98fdecc20d998732c535f0adfe87a1
-          test "$(git hash-object --no-filters verification/ready_lane_trace.cpp)" = c94b8060cfdcf72a4ba722c4a4ad53ee2c3c8020
+          test "$(git hash-object --no-filters verification/ready_lane_trace.cpp)" = 97d1470fff95c0459cc5dc949d4b7de4830fe12d
           test "$(git hash-object --no-filters verification/lane_lock.cpp)" = c713632320f95613b2fb0e50f24b25a8d7bd4f8a
           test "$(git hash-object --no-filters verification/migration_budget.hpp)" = 4188443a3582a5e8e31e3cd90c3d9012e135e9d2
           test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp)" = 48b58c1468ee34d5b4cf19e0c0fbada5a1bdc46a
@@ -39,4 +40,9 @@ jobs:
           timeout 30 "$RUNNER_TEMP/replay" < "$RUNNER_TEMP/trace.txt" | grep -Fx 'READY_LANE_TRACE_PASS rows=50000'
           g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all verification/ready_lane_trace.cpp -o "$RUNNER_TEMP/replay-san"
           timeout 30 "$RUNNER_TEMP/replay-san" < "$RUNNER_TEMP/trace.txt" | grep -Fx 'READY_LANE_TRACE_PASS rows=50000'
+          test "$(git hash-object --no-filters formal/generate_ready_lane_targeted.mjs)" = 28f7f6f3aff3b9a9335b4339f73cf0cf6ed71b9d
+          node formal/generate_ready_lane_targeted.mjs > "$RUNNER_TEMP/targeted.txt"
+          test "$(wc -l < "$RUNNER_TEMP/targeted.txt")" -eq 58000
+          timeout 30 "$RUNNER_TEMP/replay" 58000 < "$RUNNER_TEMP/targeted.txt" | grep -Fx 'READY_LANE_TRACE_PASS rows=58000'
+          timeout 30 "$RUNNER_TEMP/replay-san" 58000 < "$RUNNER_TEMP/targeted.txt" | grep -Fx 'READY_LANE_TRACE_PASS rows=58000'
           test -z "$(git status --porcelain --untracked-files=all)"
