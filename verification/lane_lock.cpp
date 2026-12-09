@@ -15,7 +15,16 @@ public:
 private:
     enum Phase { idle, ready, running };
     struct Actor { std::mutex lock; uint64_t gen=0; Phase phase=idle; unsigned lane=0; MigrationBudget migration; };
-    struct Lane { std::mutex lock; std::array<Ticket,2> entries{}; unsigned size=0; };
+    // Experimental host layout, not a portable claim about hardware cache size.
+#ifndef ATTO_HOST_LANE_ALIGNMENT
+#define ATTO_HOST_LANE_ALIGNMENT 64
+#endif
+    static_assert(ATTO_HOST_LANE_ALIGNMENT==64 || ATTO_HOST_LANE_ALIGNMENT==128);
+    struct alignas(ATTO_HOST_LANE_ALIGNMENT) Lane {
+        std::mutex lock; std::array<Ticket,2> entries{}; unsigned size=0;
+    };
+    static_assert(alignof(Lane)>=ATTO_HOST_LANE_ALIGNMENT);
+    static_assert(sizeof(Lane)%ATTO_HOST_LANE_ALIGNMENT==0);
     std::array<Actor,8> actors{};
     std::array<Lane,4> lanes{};
     static unsigned domain(unsigned lane) { return lane/2; }
