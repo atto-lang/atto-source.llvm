@@ -41,7 +41,8 @@ class ActorReceiptParserTest(unittest.TestCase):
     def setUp(self):
         self.good = (
             "SOURCE_ACTOR_SPAWN_STOP_VERIFIED constructor_on_worker=1 "
-            "released=1 ready=1 accepted=4 processed=4 abandoned=0 last=52"
+            "released=1 ready=1 accepted=4 processed=4 abandoned=0 last=52 "
+            "successful=4 failed=0 failure_code=0"
         )
 
     def test_exact_native_receipt(self):
@@ -54,6 +55,9 @@ class ActorReceiptParserTest(unittest.TestCase):
                 "processed": 4,
                 "abandoned": 0,
                 "last": 52,
+                "successful": 4,
+                "failed": 0,
+                "failure_code": 0,
             },
             parse(self.good),
         )
@@ -92,6 +96,27 @@ class ActorReceiptParserTest(unittest.TestCase):
         for value in ("4junk", "4.0", "+4", "", "４", "٤"):
             with self.subTest(value=value), self.assertRaises(AssertionError):
                 parse(self.good.replace("processed=4", "processed=" + value))
+
+    def test_failed_receive_fields_are_required_and_unique(self):
+        for field, value in (("successful", "4"), ("failed", "0"), ("failure_code", "0")):
+            with self.subTest(field=field):
+                with self.assertRaises(AssertionError):
+                    parse(self.good.replace(f" {field}={value}", ""))
+                with self.assertRaises(AssertionError):
+                    parse(self.good + f" {field}={value}")
+
+    def test_failed_receive_fields_are_unsigned_ascii_decimal(self):
+        for field, value in (("successful", "4"), ("failed", "0"), ("failure_code", "0")):
+            for invalid in ("-1", "+1", "1junk", "４", ""):
+                with self.subTest(field=field, invalid=invalid), self.assertRaises(AssertionError):
+                    parse(self.good.replace(f"{field}={value}", f"{field}={invalid}"))
+
+    def test_typed_failure_receipt_is_supported(self):
+        receipt = parse(self.good.replace(
+            "successful=4 failed=0 failure_code=0",
+            "successful=3 failed=1 failure_code=2"))
+        self.assertEqual((3, 1, 2),
+                         (receipt["successful"], receipt["failed"], receipt["failure_code"]))
 
     def test_wrong_marker_is_denied(self):
         with self.assertRaises(AssertionError):
