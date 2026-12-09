@@ -311,7 +311,11 @@ public:
             if (found->second.domain != current_domain_)
                 return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
             const auto& owner = found->second.owner;
-            if (!owner || owner->owner_id() != owner_handle)
+            if (!owner) return InvertedOwnerLeaseAbiStatusV1::UnknownOwner;
+            const auto visible_owner_id = owner->owner_id();
+            // The registry entry still exists, but direct close revoked admission.
+            if (visible_owner_id == 0) return InvertedOwnerLeaseAbiStatusV1::AccessDenied;
+            if (visible_owner_id != owner_handle)
                 return InvertedOwnerLeaseAbiStatusV1::UnknownOwner;
             if (owner->generation() != expected_generation)
                 return InvertedOwnerLeaseAbiStatusV1::StaleGeneration;

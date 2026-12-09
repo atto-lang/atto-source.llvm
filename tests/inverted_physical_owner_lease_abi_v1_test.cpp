@@ -210,6 +210,7 @@ int main() {
         const auto result = concurrent.acquire(h, 0, "id", 0, g, &token,
             &cell, nullptr, &w, &e, &actual);
         closer.join();
+        require(target->owner_id() == 0, "closed owner exposed public identity");
         require(result == Status::Ok || result == Status::AccessDenied,
             "unexpected close/acquire result");
         if (result == Status::Ok) {
@@ -224,6 +225,8 @@ int main() {
             &cell, nullptr, &w, &e, &actual) == Status::AccessDenied,
             "closed owner admitted new lease");
         require(concurrent.active_lease_count() == 0, "close race leaked lease");
+        require(target->quiescent() && target->active_lease_count() == 0,
+                "closed owner retained lease debt");
     }
 
     // Distinct trusted domains on the same scheduler thread, with execution
