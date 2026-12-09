@@ -10,6 +10,8 @@ on:
       - 'verification/reactor-reservation-v1.cpp'
       - 'verification/blocked-wait-v1.cpp'
       - 'verification/hierarchy-v1.cpp'
+      - 'verification/hierarchy-backing-v1.cpp'
+      - 'src/main/cpp/oreslang/runtime/CbcHierarchicalAllocationV1.hpp'
       - 'src/main/cpp/oreslang/runtime/CbcHierarchicalLedgerV1.hpp'
       - 'src/main/cpp/oreslang/runtime/CbcAsyncReservationV1.hpp'
       - 'formal/CbcInFlightAccountingV1.smt2'
@@ -132,5 +134,19 @@ jobs:
           for mode in 0 3 san tsan; do
             ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/hierarchy-$mode" > "$RUNNER_TEMP/hierarchy-$mode.log"
             grep -Fx 'CBC_HIERARCHY_PASS cases=64 duplicate_races=64' "$RUNNER_TEMP/hierarchy-$mode.log"
+          done
+          git diff --exit-code HEAD --
+      - name: Execute physical hierarchical backing transfer and rollback
+        run: |
+          set -euo pipefail
+          inc=src/main/cpp/oreslang/runtime
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -I"$inc" verification/hierarchy-backing-v1.cpp -o "$RUNNER_TEMP/hierarchy-backing-$opt"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/hierarchy-backing-v1.cpp -o "$RUNNER_TEMP/hierarchy-backing-san"
+          g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/hierarchy-backing-v1.cpp -o "$RUNNER_TEMP/hierarchy-backing-tsan"
+          for mode in 0 3 san tsan; do
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/hierarchy-backing-$mode" > "$RUNNER_TEMP/hierarchy-backing-$mode.log"
+            grep -Fx 'CBC_HIERARCHY_BACKING_PASS cases=32 releases=96 rollbacks=64' "$RUNNER_TEMP/hierarchy-backing-$mode.log"
           done
           git diff --exit-code HEAD --
