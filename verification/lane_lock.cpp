@@ -1,0 +1,99 @@
+// Host reference: actor lock first, then lane locks in ascending order.
+#include <array>
+#include <barrier>
+#include <cassert>
+#include <cstdint>
+#include <iostream>
+#include <mutex>
+#include <thread>
+
+class Queues {
+public:
+    struct Ticket { unsigned actor; uint64_t gen; bool operator==(const Ticket&) const = default; };
+private:
+    enum Phase { idle, ready, running };
+    struct Actor { std::mutex lock; uint64_t gen=0; Phase phase=idle; unsigned lane=0; };
+    struct Lane { std::mutex lock; std::array<Ticket,2> entries{}; unsigned size=0; };
+    std::array<Actor,8> actors{};
+    std::array<Lane,4> lanes{};
+    static unsigned domain(unsigned lane) { return lane/2; }
+    static bool live(const Actor& a, Ticket t, Phase p, unsigned lane) {
+        return t.gen!=0 && a.gen==t.gen && a.phase==p && a.lane==lane;
+    }
+    static void erase(Lane& q,unsigned pos) {
+        for(unsigned i=pos+1;i<q.size;++i) q.entries[i-1]=q.entries[i];
+        --q.size;
+    }
+public:
+    uint64_t enqueue(unsigned id,unsigned lane) {
+        if(id>=actors.size()||lane>=lanes.size()) return 0;
+        auto& a=actors[id]; auto& q=lanes[lane];
+        std::lock_guard actor_guard(a.lock); std::lock_guard lane_guard(q.lock);
+        if(a.phase!=idle||a.gen==UINT64_MAX||q.size==q.entries.size()) return 0;
+        ++a.gen; a.phase=ready; a.lane=lane; q.entries[q.size++]={id,a.gen}; return a.gen;
+    }
+    bool transfer(Ticket t,unsigned from,unsigned to) {
+        if(t.actor>=actors.size()||from>=lanes.size()||to>=lanes.size()||from==to||domain(from)!=domain(to)) return false;
+        auto& a=actors[t.actor]; std::lock_guard actor_guard(a.lock);
+        if(!live(a,t,ready,from)) return false;
+        std::lock_guard low(lanes[from<to?from:to].lock);
+        std::lock_guard high(lanes[from<to?to:from].lock);
+        auto& src=lanes[from]; auto& dst=lanes[to];
+        if(!src.size||src.entries[src.size-1]!=t||dst.size==dst.entries.size()) return false;
+        --src.size; dst.entries[dst.size++]=t; a.lane=to; return true;
+    }
+    bool claim(Ticket t,unsigned lane) {
+        if(t.actor>=actors.size()||lane>=lanes.size()) return false;
+        auto& a=actors[t.actor]; std::lock_guard actor_guard(a.lock);
+        if(!live(a,t,ready,lane)) return false;
+        auto& q=lanes[lane]; std::lock_guard lane_guard(q.lock);
+        if(!q.size||q.entries[0]!=t) return false;
+        erase(q,0); a.phase=running; return true;
+    }
+    bool cancel(Ticket t) {
+        if(t.actor>=actors.size()) return false;
+        auto& a=actors[t.actor]; std::lock_guard actor_guard(a.lock);
+        if(!live(a,t,ready,a.lane)) return false;
+        auto& q=lanes[a.lane]; std::lock_guard lane_guard(q.lock);
+        for(unsigned i=0;i<q.size;++i) if(q.entries[i]==t) { erase(q,i); a.phase=idle; return true; }
+        return false;
+    }
+    bool finish(Ticket t,unsigned lane) {
+        if(t.actor>=actors.size()||lane>=lanes.size()) return false;
+        auto& a=actors[t.actor]; std::lock_guard actor_guard(a.lock);
+        if(!live(a,t,running,lane)) return false;
+        a.phase=idle; return true;
+    }
+    // Debug snapshot only: lock every actor, then every lane, in index order.
+    bool invariant() {
+        std::array<std::unique_lock<std::mutex>,8> al;
+        std::array<std::unique_lock<std::mutex>,4> ll;
+        for(unsigned i=0;i<actors.size();++i) al[i]=std::unique_lock(actors[i].lock);
+        for(unsigned i=0;i<lanes.size();++i) ll[i]=std::unique_lock(lanes[i].lock);
+        std::array<unsigned,8> seen{};
+        for(unsigned l=0;l<lanes.size();++l) {
+            const auto& q=lanes[l]; if(q.size>q.entries.size()) return false;
+            for(unsigned i=0;i<q.size;++i) { auto t=q.entries[i]; if(t.actor>=actors.size()||!live(actors[t.actor],t,ready,l)||++seen[t.actor]!=1) return false; }
+        }
+        for(unsigned i=0;i<actors.size();++i) if(seen[i]!=(actors[i].phase==ready?1u:0u)) return false;
+        return true;
+    }
+};
+int main() {
+    using T=Queues::Ticket;
+    constexpr unsigned rounds=2000;
+    std::array<Queues,rounds> slots;
+    std::array<bool,rounds> left{},right{};
+    std::barrier gate(3);
+    std::thread a([&]{for(unsigned i=0;i<rounds;++i){gate.arrive_and_wait();left[i]=slots[i].transfer(T{0,1},0,1);gate.arrive_and_wait();}});
+    std::thread b([&]{for(unsigned i=0;i<rounds;++i){gate.arrive_and_wait();right[i]=slots[i].transfer(T{1,1},1,0);gate.arrive_and_wait();}});
+    for(unsigned i=0;i<rounds;++i){auto& q=slots[i];assert(q.enqueue(0,0)==1&&q.enqueue(1,1)==1);gate.arrive_and_wait();gate.arrive_and_wait();assert(left[i]!=right[i]&&q.invariant());assert(q.cancel(T{0,1})&&q.cancel(T{1,1})&&q.invariant());}
+    a.join();b.join();
+    std::array<Queues,rounds> races;
+    std::barrier gate2(3);
+    std::thread mover([&]{for(auto& q:races){gate2.arrive_and_wait();q.transfer(T{0,1},0,1);gate2.arrive_and_wait();}});
+    std::thread killer([&]{for(auto& q:races){gate2.arrive_and_wait();assert(q.cancel(T{0,1}));gate2.arrive_and_wait();}});
+    for(auto& q:races){assert(q.enqueue(0,0)==1);gate2.arrive_and_wait();assert(q.invariant());gate2.arrive_and_wait();assert(q.invariant()&&!q.claim(T{0,1},0)&&!q.claim(T{0,1},1));assert(q.enqueue(0,1)==2&&!q.cancel(T{0,1})&&q.claim(T{0,2},1)&&q.finish(T{0,2},1));}
+    mover.join();killer.join();
+    std::cout<<"LANE_LOCK_PASS opposite=2000 cancel=2000\n";
+}
