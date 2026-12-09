@@ -36,4 +36,11 @@ jobs:
           done
           cmp "$RUNNER_TEMP/cbc-native-0.tsv" "$RUNNER_TEMP/cbc-native-3.tsv"
           cmp "$RUNNER_TEMP/cbc-native-0.tsv" "$RUNNER_TEMP/cbc-native-san.tsv"
+          for mode in 0 3 san; do
+            ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/cbc-native-$mode" --rank-trace > "$RUNNER_TEMP/rank-$mode.tsv"
+            test "$(wc -l < "$RUNNER_TEMP/rank-$mode.tsv")" -eq 65536
+            printf '%s  %s\n' 94442d4b8dc6cd185104162818c1b0bb13e0fb438fdd421234656bfc2268ba7c "$RUNNER_TEMP/rank-$mode.tsv" | sha256sum -c -
+          done
+          cmp "$RUNNER_TEMP/rank-0.tsv" "$RUNNER_TEMP/rank-3.tsv"
+          cmp "$RUNNER_TEMP/rank-0.tsv" "$RUNNER_TEMP/rank-san.tsv"
           git diff --exit-code HEAD --
