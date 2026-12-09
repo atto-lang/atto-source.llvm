@@ -18,11 +18,14 @@ private:
     };
     std::array<Slot,8> slots{};
     Queues q;
+    // Coarse admission gate: serialize release + pending publication with
+    // every competing adapter admission. Reference baseline, not scalable.
+    std::mutex admission;
     struct RetryCursor { std::mutex lock; unsigned next=0; };
     std::array<RetryCursor,4> cursors{};
     const bool automatic;
     void capacity_released(unsigned lane) {
-        if(automatic) service_pending(lane,static_cast<unsigned>(slots.size()));
+        if(automatic) service_pending_locked(lane,static_cast<unsigned>(slots.size()));
     }
     static bool exact(const Slot& s,Ticket t) { return t.gen!=0&&s.gen==t.gen; }
     // Under the adapter actor lock, queue operations take their own locks.
@@ -34,12 +37,8 @@ private:
         assert(next==s.gen+1);
         s.gen=next;s.phase=ready;s.notified=false;return true;
     }
-public:
-    explicit WakeLanes(bool auto_retry=false):automatic(auto_retry) {}
-    // Bounded single-admission round robin. Call only without a slot lock.
-    // Direct admissions may win capacity; a successful probe advances past
-    // the admitted actor, and a full scan does not reset the cursor.
-    bool service_pending(unsigned lane,unsigned budget) {
+    // Requires admission gate, no slot lock. Advances even on rejection.
+    bool service_pending_locked(unsigned lane,unsigned budget) {
         if(lane>=cursors.size()||budget==0)return false;
         auto& c=cursors[lane];std::lock_guard cursor_guard(c.lock);
         for(unsigned i=0;i<budget&&i<slots.size();++i){
@@ -49,7 +48,14 @@ public:
         }
         return false;
     }
+public:
+    explicit WakeLanes(bool auto_retry=false):automatic(auto_retry) {}
+    bool service_pending(unsigned lane,unsigned budget) {
+        std::lock_guard admission_guard(admission);
+        return service_pending_locked(lane,budget);
+    }
     std::optional<Ticket> enqueue(unsigned id,unsigned lane) {
+        std::lock_guard admission_guard(admission);
         if(id>=slots.size())return std::nullopt;
         auto& s=slots[id];std::lock_guard guard(s.lock);
         if(s.phase!=idle)return std::nullopt;
@@ -58,6 +64,7 @@ public:
         return Ticket{id,g};
     }
     bool claim(Ticket t,unsigned lane) {
+        std::lock_guard admission_guard(admission);
         if(t.actor>=slots.size())return false;
         {
             auto& s=slots[t.actor];std::lock_guard guard(s.lock);
@@ -67,6 +74,7 @@ public:
         capacity_released(lane);return true;
     }
     bool transfer(Ticket t,unsigned from,unsigned to) {
+        std::lock_guard admission_guard(admission);
         if(t.actor>=slots.size())return false;
         {
             auto& s=slots[t.actor];std::lock_guard guard(s.lock);
@@ -76,12 +84,14 @@ public:
         capacity_released(from);return true;
     }
     bool arm(Ticket t) {
+        std::lock_guard admission_guard(admission);
         if(t.actor>=slots.size())return false;
         auto& s=slots[t.actor];std::lock_guard guard(s.lock);
         if(!exact(s,t)||s.phase!=running||s.cancelled||s.gen==UINT64_MAX)return false;
         s.phase=armed;return true;
     }
     bool wake(Ticket t) {
+        std::lock_guard admission_guard(admission);
         if(t.actor>=slots.size())return false;
         auto& s=slots[t.actor];std::lock_guard guard(s.lock);
         if(!exact(s,t)||s.cancelled||s.notified||(s.phase!=armed&&s.phase!=parked))return false;
@@ -91,6 +101,7 @@ public:
     }
     // Trusted carrier must have physically relinquished execution before calling.
     bool retire_to_wait(Ticket t,unsigned lane) {
+        std::lock_guard admission_guard(admission);
         if(t.actor>=slots.size())return false;
         auto& s=slots[t.actor];std::lock_guard guard(s.lock);
         if(!exact(s,t)||s.phase!=armed||s.lane!=lane||!q.finish(t,lane))return false;
@@ -100,11 +111,13 @@ public:
         return true;
     }
     bool retry(Ticket t) {
+        std::lock_guard admission_guard(admission);
         if(t.actor>=slots.size())return false;
         auto& s=slots[t.actor];std::lock_guard guard(s.lock);
         return exact(s,t)&&s.phase==pending&&publish(s,t.actor);
     }
     bool cancel(Ticket t) {
+        std::lock_guard admission_guard(admission);
         if(t.actor>=slots.size())return false;
         std::optional<unsigned> released;
         {
@@ -118,18 +131,20 @@ public:
         return true;
     }
     bool complete(Ticket t,unsigned lane) {
+        std::lock_guard admission_guard(admission);
         if(t.actor>=slots.size())return false;
         auto& s=slots[t.actor];std::lock_guard guard(s.lock);
         if(!exact(s,t)||(s.phase!=running&&s.phase!=armed)||s.lane!=lane||!q.finish(t,lane))return false;
         s.phase=idle;s.notified=false;return true;
     }
     std::optional<Ticket> ready_ticket(unsigned id) {
+        std::lock_guard admission_guard(admission);
         if(id>=slots.size())return std::nullopt;
         auto& s=slots[id];std::lock_guard guard(s.lock);
         if(s.phase!=ready)return std::nullopt;
         return Ticket{id,s.gen};
     }
-    bool invariant(){return q.invariant();} // underlying queue invariant only
+    bool invariant(){std::lock_guard admission_guard(admission);return q.invariant();} // underlying queue invariant only
 };
 
 #ifndef ATTO_WAKE_LANE_LIBRARY_ONLY
