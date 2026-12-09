@@ -2,6 +2,7 @@ name: SSA callable leaf reference (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_cyclic_phi_reference.py'
       - 'tests/ssa_transaction_reference/**'
       - 'tests/ssa_muldiv_reference.py'
       - 'tests/ssa_checked_reference.py'
@@ -69,3 +70,7 @@ jobs:
           grep -Fx '{"mode": "JVM-Xint", "cases": 19773, "first_reject": 8190, "late_reject": 909, "passed": 19773, "mutants": [810, 606]}' /tmp/transaction-ssa.log
           grep -Fx '{"mode": "JVM-Xcomp", "cases": 19773, "first_reject": 8190, "late_reject": 909, "passed": 19773, "mutants": [810, 606]}' /tmp/transaction-ssa.log
           grep -Fx '{"mode": "Wasm", "cases": 19773, "first_reject": 8190, "late_reject": 909, "passed": 19773, "mutants": [810, 606]}' /tmp/transaction-ssa.log
+          test "$(git hash-object --no-filters tests/ssa_cyclic_phi_reference.py)" = 0c4046ddb887566cecf794a81fc5c05e60e25fcc
+          python3 tests/ssa_cyclic_phi_reference.py llvm | tee /tmp/cyclic-phi.log
+          grep -Fx '{"mode": "LLVM-O0", "cases": 8704, "passed": 8704, "rejected": 2048, "mutants": [5824, 6552]}' /tmp/cyclic-phi.log
+          grep -Fx '{"mode": "LLVM-O2", "cases": 8704, "passed": 8704, "rejected": 2048, "mutants": [5824, 6552]}' /tmp/cyclic-phi.log
