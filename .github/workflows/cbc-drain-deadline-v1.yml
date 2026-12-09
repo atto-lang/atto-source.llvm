@@ -16,6 +16,7 @@ on:
       - 'src/main/cpp/oreslang/runtime/CbcAsyncReservationV1.hpp'
       - 'formal/CbcInFlightAccountingV1.smt2'
       - 'formal/CbcMultiOwnerAccountingV1.smt2'
+      - 'formal/CbcHierarchicalTransferV1.smt2'
       - 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp'
       - 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp'
       - 'formal/CbcDrainDeadlineV1.smt2'
@@ -80,6 +81,9 @@ jobs:
           printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/expected-multi-owner"
           z3 formal/CbcMultiOwnerAccountingV1.smt2 > "$RUNNER_TEMP/actual-multi-owner"
           diff -u "$RUNNER_TEMP/expected-multi-owner" "$RUNNER_TEMP/actual-multi-owner"
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected-hierarchical-transfer"
+          z3 formal/CbcHierarchicalTransferV1.smt2 > "$RUNNER_TEMP/actual-hierarchical-transfer"
+          diff -u "$RUNNER_TEMP/expected-hierarchical-transfer" "$RUNNER_TEMP/actual-hierarchical-transfer"
       - name: Execute native asynchronous reservation settlement
         run: |
           set -euo pipefail
