@@ -1,7 +1,7 @@
 name: Reserved ready queue reference
 on:
   pull_request:
-    paths: ['experiments/park-retire-gate-v1/ready_reservation.cpp', '.github/workflows/reserved-ready-queue-v1.yml']
+    paths: ['experiments/park-retire-gate-v1/ready_reservation.cpp', 'experiments/park-retire-gate-v1/ready_reservation_model.mjs', '.github/workflows/reserved-ready-queue-v1.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,4 +29,5 @@ jobs:
           done
           clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -pthread -O1 -g -fsanitize=address,undefined "$src" -o "$RUNNER_TEMP/ready-san"
           timeout 60 "$RUNNER_TEMP/ready-san"
+          node experiments/park-retire-gate-v1/ready_reservation_model.mjs
           test -z "$(git status --porcelain --untracked-files=all)"
