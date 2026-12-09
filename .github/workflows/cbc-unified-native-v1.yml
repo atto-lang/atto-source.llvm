@@ -1,0 +1,31 @@
+name: CBC unified native exit reference (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/cbc-unified-native-v1.cpp'
+      - '.github/workflows/cbc-unified-native-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head native host-reference replay
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          t=verification/cbc-unified-native-v1.cpp
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror "$t" -o "$RUNNER_TEMP/cbc-native-$opt"
+            "$RUNNER_TEMP/cbc-native-$opt" | grep -Fx 'CBC_NATIVE_UNIFIED_PASS cases=5112 positive=120 negative=4992 controls=10'
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all "$t" -o "$RUNNER_TEMP/cbc-native-san"
+          ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/cbc-native-san" | grep -Fx 'CBC_NATIVE_UNIFIED_PASS cases=5112 positive=120 negative=4992 controls=10'
+          git diff --exit-code HEAD --
