@@ -9,6 +9,8 @@ on:
       - 'verification/async-reservation-v1.cpp'
       - 'verification/reactor-reservation-v1.cpp'
       - 'verification/blocked-wait-v1.cpp'
+      - 'verification/hierarchy-v1.cpp'
+      - 'src/main/cpp/oreslang/runtime/CbcHierarchicalLedgerV1.hpp'
       - 'src/main/cpp/oreslang/runtime/CbcAsyncReservationV1.hpp'
       - 'formal/CbcInFlightAccountingV1.smt2'
       - 'formal/CbcMultiOwnerAccountingV1.smt2'
@@ -116,5 +118,19 @@ jobs:
           for mode in 0 3 san tsan; do
             ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/blocked-$mode" > "$RUNNER_TEMP/blocked-$mode.log"
             grep -Fx 'CBC_BLOCKED_WAIT_PASS cases=32 observed_syscalls=32 releases=96' "$RUNNER_TEMP/blocked-$mode.log"
+          done
+          git diff --exit-code HEAD --
+      - name: Execute hierarchical reservation and transfer checks
+        run: |
+          set -euo pipefail
+          inc=src/main/cpp/oreslang/runtime
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -I"$inc" verification/hierarchy-v1.cpp -o "$RUNNER_TEMP/hierarchy-$opt"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/hierarchy-v1.cpp -o "$RUNNER_TEMP/hierarchy-san"
+          g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/hierarchy-v1.cpp -o "$RUNNER_TEMP/hierarchy-tsan"
+          for mode in 0 3 san tsan; do
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/hierarchy-$mode" > "$RUNNER_TEMP/hierarchy-$mode.log"
+            grep -Fx 'CBC_HIERARCHY_PASS cases=64 duplicate_races=64' "$RUNNER_TEMP/hierarchy-$mode.log"
           done
           git diff --exit-code HEAD --
