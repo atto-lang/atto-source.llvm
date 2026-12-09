@@ -68,6 +68,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/types/InvertedPhysicalOwnerV1.hpp)" = 6dd759796f09840f221e6bb762b5502e4252ca0d
+          test "$(git hash-object --no-filters tests/inverted_physical_owner_v1_test.cpp)" = ec4341dc4fb3291ed9b555a7d7eaeed2fd2a0ff3
           "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
             -fsanitize=address,undefined -fno-omit-frame-pointer \
             -Isrc/main/cpp tests/inverted_physical_owner_v1_test.cpp \
@@ -197,7 +199,7 @@ jobs:
       - name: Execute owner-backed LLVM guests (hand-authored ABI fixture and verified-MIR emission)
         run: |
           set -euo pipefail
-          ctest --test-dir build --output-on-failure -R '^(inverted_physical_owner_llvm_guest_roundtrip_v1|inverted_owner_abi_mir_guest_roundtrip_v1|inverted_owner_abi_production_atto_source_guest_v1)
+          ctest --test-dir build --output-on-failure --no-tests=error -R '^(inverted_physical_owner_llvm_guest_roundtrip_v1|inverted_owner_abi_mir_guest_roundtrip_v1|inverted_owner_abi_production_atto_source_guest_v1)
 
   owner-lease-smt-proofs:
     runs-on: ubuntu-24.04
@@ -220,7 +222,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
           bash scripts/check_owner_lease_smt_v1.sh "$(command -v z3)"
-
 
 
   owner-lease-smt-proofs:

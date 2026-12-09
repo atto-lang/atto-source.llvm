@@ -30,6 +30,12 @@ class InvertedPhysicalOwnerV1 final {
   for(;;){if(id==std::numeric_limits<std::uint64_t>::max())throw std::overflow_error("owner identity exhausted");
    if(next_id_.compare_exchange_weak(id,id+1,std::memory_order_relaxed))return id;}}
  static void ensure_open(const State&s){if(s.closed)throw std::logic_error("inverted owner is closed");}
+ // Caller holds State::mutex. Keep the immutable State handle for retirement
+ // accounting, but reclaim payload backing only once admission is sealed and
+ // every read/write lease has retired. No live lease can observe this swap.
+ static void reclaim_closed_backing_locked(State& s) noexcept {
+  if(s.closed&&!s.writer&&!s.readers)std::vector<std::byte>{}.swap(s.bytes);
+ }
 public:
  class AccessLease final {
   std::shared_ptr<State> state_;std::uint64_t id_{0},gen_{0};
@@ -60,7 +66,7 @@ public:
   std::size_t offset()const noexcept{return offset_;}std::size_t width()const noexcept{return width_;}
   InvertedOwnerAccessKindV1 kind()const noexcept{return kind_;}bool active()const noexcept{return active_;}
   void release()noexcept{if(!active_||!state_)return;auto s=std::move(state_);
-   {std::lock_guard<std::mutex>l(s->mutex);if(kind_==InvertedOwnerAccessKindV1::Write)s->writer=false;else if(s->readers)--s->readers;}
+   {std::lock_guard<std::mutex>l(s->mutex);if(kind_==InvertedOwnerAccessKindV1::Write)s->writer=false;else if(s->readers)--s->readers;reclaim_closed_backing_locked(*s);}
    active_=false;id_=gen_=0;row_=col_=offset_=width_=0;}
  };
  InvertedPhysicalOwnerV1(hir::Layout schema,std::size_t cap,physical_v1::LayoutKind kind,std::uint32_t lanes=1,
@@ -75,7 +81,7 @@ public:
  std::size_t capacity()const{if(!state_)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);return state_->physical.rows();}
  std::size_t length()const{if(!state_)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);return state_->admission.length();}
  std::size_t byte_extent()const{if(!state_)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);return state_->bytes.size();}
- std::uint64_t owner_id()const noexcept{return state_?state_->id:0;}
+ std::uint64_t owner_id()const noexcept{if(!state_)return 0;std::lock_guard<std::mutex>l(state_->mutex);return state_->closed?0:state_->id;}
  std::uint64_t generation()const{if(!state_)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);return state_->generation;}
  std::size_t append_zeroed_row(){if(!state_)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state_->mutex);ensure_open(*state_);
   if(state_->writer||state_->readers)throw std::logic_error("leases block structural append");
@@ -119,8 +125,8 @@ public:
   return AccessLease(state_,row,col,static_cast<std::size_t>(cell.absolute_offset),width,kind);}
  bool quiescent()const noexcept{if(!state_)return true;std::lock_guard<std::mutex>l(state_->mutex);return state_->readers==0&&!state_->writer;}
  std::size_t active_lease_count()const noexcept{if(!state_)return 0;std::lock_guard<std::mutex>l(state_->mutex);return state_->readers+(state_->writer?1u:0u);}
- bool close_if_quiescent()noexcept{if(!state_)return true;std::lock_guard<std::mutex>l(state_->mutex);if(state_->readers!=0||state_->writer)return false;state_->closed=true;return true;}
- bool close_if_lease_count(std::size_t expected)noexcept{if(!state_)return expected==0;std::lock_guard<std::mutex>l(state_->mutex);if(state_->readers+(state_->writer?1u:0u)!=expected)return false;state_->closed=true;return true;}
- void close()noexcept{if(!state_)return;{std::lock_guard<std::mutex>l(state_->mutex);state_->closed=true;}}
+ bool close_if_quiescent()noexcept{if(!state_)return true;std::lock_guard<std::mutex>l(state_->mutex);if(state_->readers!=0||state_->writer)return false;state_->closed=true;reclaim_closed_backing_locked(*state_);return true;}
+ bool close_if_lease_count(std::size_t expected)noexcept{if(!state_)return expected==0;std::lock_guard<std::mutex>l(state_->mutex);if(state_->readers+(state_->writer?1u:0u)!=expected)return false;state_->closed=true;reclaim_closed_backing_locked(*state_);return true;}
+ void close()noexcept{if(!state_)return;std::lock_guard<std::mutex>l(state_->mutex);state_->closed=true;reclaim_closed_backing_locked(*state_);}
 };
 }
