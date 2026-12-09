@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp'
+      - 'src/main/cpp/oreslang/runtime/ManagedRef.hpp'
       - 'src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp'
       - 'src/main/cpp/oreslang/runtime/OwnedSlabByteRange.hpp'
       - 'tests/owned_actor_slab_region_pool_test.cpp'
@@ -29,8 +30,10 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp)" = 4a1e08c938d911c911ab1e2b6f9593d4ab06f780
-          test "$(git hash-object tests/owned_slab_preflight_geometry_test.cpp)" = 5d7fdc051c91b61e666e85ea54a35dab986411d7
+          test "$(git hash-object src/main/cpp/oreslang/runtime/ManagedRef.hpp)" = 09f876e0e5d1d54a788d56d2bde80f4f329e07e6
+          test "$(git hash-object tests/owned_slab_preflight_geometry_test.cpp)" = 86f7a25ff3dcc578dda9682ee3eeb72eccd40993
           test "$(git hash-object src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp)" = ace1e2f11df837ef708570397cdff0224eaa7c49
+          test "$(git hash-object src/main/cpp/oreslang/runtime/OwnedSlabByteRange.hpp)" = 59468bd1cb1fb428220c158e5cb437750dec15e8
           test "$(git hash-object tests/owned_actor_slab_region_pool_test.cpp)" = 98088f1ba19012d07cd2770551e2a064d9f1030c
           g++ -std=c++17 -Wall -Wextra -Werror -O2 -Isrc/main/cpp tests/owned_actor_slab_region_pool_test.cpp -o /tmp/owned-slab
           /tmp/owned-slab | tee /tmp/owned-slab.txt
@@ -39,10 +42,10 @@ jobs:
           clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -Isrc/main/cpp tests/owned_actor_slab_region_pool_test.cpp -o /tmp/owned-slab-san
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/owned-slab-san | tee /tmp/owned-slab-san.txt
           diff -u /tmp/owned-slab.txt /tmp/owned-slab-san.txt
-          g++ -std=c++17 -Wall -Wextra -Werror -O2 -Isrc/main/cpp tests/owned_slab_preflight_geometry_test.cpp -o /tmp/preflight
-          /tmp/preflight | grep -Fx 'PREFLIGHT_GEOMETRY_PASS profiles=3 comparisons=600507'
-          clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -Isrc/main/cpp tests/owned_slab_preflight_geometry_test.cpp -o /tmp/preflight-san
-          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/preflight-san | grep -Fx 'PREFLIGHT_GEOMETRY_PASS profiles=3 comparisons=600507'
+          g++ -std=c++17 -DNDEBUG -Wall -Wextra -Werror -O2 -Isrc/main/cpp tests/owned_slab_preflight_geometry_test.cpp -o /tmp/preflight
+          /tmp/preflight | grep -Fx 'PREFLIGHT_GEOMETRY_PASS profiles=3 comparisons=628155'
+          clang++ -std=c++17 -DNDEBUG -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -Isrc/main/cpp tests/owned_slab_preflight_geometry_test.cpp -o /tmp/preflight-san
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/preflight-san | grep -Fx 'PREFLIGHT_GEOMETRY_PASS profiles=3 comparisons=628155'
       - name: Check abstract pin-count retirement proof
         run: |
           set -euo pipefail
