@@ -15,7 +15,7 @@ template<std::size_t PageBytes>
 class BasicOwnedSlabRegionPool final {
     using Pool = BasicActorHeapRegionPool<PageBytes>;
     using Heap = BasicActorSlabHeap<PageBytes>;
-    using Handle = typename Heap::ScopedHandle;
+    using RawHandle = typename Heap::ScopedHandle;
     template<class T> using Result = typename Heap::template Result<T>;
 
     struct State {
@@ -43,18 +43,29 @@ class BasicOwnedSlabRegionPool final {
     std::size_t max_pins_;
 
 public:
-    using ScopedHandle = Handle;
     class Session;
+    class Pin;
+    // A typed receipt binds the allocation's requested extent, not its
+    // rounded slab capacity. A copy retains the same immutable bound.
+    class ScopedHandle final {
+        friend class Pin;
+        RawHandle raw_{};
+        std::size_t extent_ = 0;
+        ScopedHandle(RawHandle raw, std::size_t extent) noexcept : raw_(raw), extent_(extent) {}
+    public:
+        ScopedHandle() noexcept = default;
+        std::uint32_t word() const noexcept { return raw_.word(); }
+    };
     class Pin final {
         friend class Session;
         std::shared_ptr<State> state_;
         explicit Pin(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
-        Result<void*> address(const Handle& h, std::size_t index) const noexcept {
+        Result<void*> address(const ScopedHandle& h, std::size_t index) const noexcept {
             if (!state_ || !state_->heap) return {SlabStatus::Retired, nullptr};
-            if (index == std::numeric_limits<std::size_t>::max())
-                return {SlabStatus::InvalidSize, nullptr};
-            const auto ref = state_->heap->resolve_scoped_handle(h);
+            const auto ref = state_->heap->resolve_scoped_handle(h.raw_);
             if (!ref) return {ref.status, nullptr};
+            // index < extent also excludes SIZE_MAX, so index + 1 is safe.
+            if (index >= h.extent_) return {SlabStatus::InvalidSize, nullptr};
             return state_->heap->resolve(ref.value, index + 1);
         }
     public:
@@ -71,20 +82,22 @@ public:
         void reset() noexcept {
             if (state_) { state_->unpin(); state_.reset(); }
         }
-        Result<Handle> allocate(std::size_t bytes, std::size_t align = 8) noexcept {
+        Result<ScopedHandle> allocate(std::size_t bytes, std::size_t align = 8) noexcept {
             if (!state_ || state_->closing) return {SlabStatus::Retired, {}};
-            return state_->heap->allocate_scoped_handle(bytes, align);
+            const auto raw = state_->heap->allocate_scoped_handle(bytes, align);
+            if (!raw) return {raw.status, {}};
+            return {SlabStatus::Ok, ScopedHandle(raw.value, bytes)};
         }
-        SlabStatus free(const Handle& h) noexcept {
+        SlabStatus free(const ScopedHandle& h) noexcept {
             if (!state_ || state_->closing) return SlabStatus::Retired;
-            return state_->heap->free_scoped_handle(h);
+            return state_->heap->free_scoped_handle(h.raw_);
         }
-        Result<std::uint8_t> read(const Handle& h, std::size_t index) const noexcept {
+        Result<std::uint8_t> read(const ScopedHandle& h, std::size_t index) const noexcept {
             const auto p = address(h, index);
             if (!p) return {p.status, 0};
             return {SlabStatus::Ok, static_cast<const std::uint8_t*>(p.value)[index]};
         }
-        SlabStatus write(const Handle& h, std::size_t index, std::uint8_t value) noexcept {
+        SlabStatus write(const ScopedHandle& h, std::size_t index, std::uint8_t value) noexcept {
             const auto p = address(h, index);
             if (!p) return p.status;
             static_cast<std::uint8_t*>(p.value)[index] = value;
