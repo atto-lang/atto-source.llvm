@@ -6,6 +6,8 @@ on:
       - 'src/main/cpp/oreslang/main.cpp'
       - 'src/main/cpp/oreslang/backend/LlvmCompat.hpp'
       - 'tests/typed_overflow_recovery_v1.sh'
+      - 'tests/typed_overflow_dynamic_v1.sh'
+      - 'tests/typed_overflow_dynamic_host.c'
       - '.github/workflows/typed-overflow-source-v1.yml'
       - 'CMakeLists.txt'
   workflow_dispatch:
@@ -44,5 +46,6 @@ jobs:
         run: |
           set -euo pipefail
           bash tests/typed_overflow_recovery_v1.sh "$RUNNER_TEMP/build/oreslang-llvmc" "$RUNNER_TEMP/conformance/fixtures/typed-overflow-recovery/v1"
+          bash tests/typed_overflow_dynamic_v1.sh "$RUNNER_TEMP/build/oreslang-llvmc" tests/typed_overflow_dynamic_host.c
           test "$(git status --porcelain --untracked-files=all)" = ""
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
