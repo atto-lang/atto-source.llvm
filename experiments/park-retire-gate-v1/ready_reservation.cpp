@@ -31,7 +31,7 @@ class ReadyTable {
         uint64_t serial=0, frame=0;
         Identity identity{};
         Outcome outcome=Outcome::pending;
-        bool live=false, retired=false, queued=false;
+        bool live=false, armed=false, retired=false, queued=false;
     };
     const uint64_t table_;
     std::mutex mutex_;
@@ -66,11 +66,26 @@ public:
         }
         return {};
     }
+    // Arm before exposing a ticket to a provider. Seal fences new arms.
+    bool arm(Ticket t) {
+        std::lock_guard lock(mutex_);
+        auto* s=match(t);
+        if(!s || s->armed || sealed_) return false;
+        s->armed=true; return true;
+    }
+    // Only the unarmed owner may roll back. Never reset the serial.
+    bool rollback(Ticket t) {
+        std::lock_guard lock(mutex_);
+        auto* s=match(t);
+        if(!s || s->armed) return false;
+        auto serial=s->serial; *s=Slot{}; s->serial=serial;
+        return true;
+    }
     // Only the channel's authoritative admission owner may settle.
     bool complete(Ticket t, Outcome o) {
         std::lock_guard lock(mutex_);
         auto* s=match(t);
-        if(!s || s->outcome!=Outcome::pending ||
+        if(!s || !s->armed || s->outcome!=Outcome::pending ||
            (o!=Outcome::admitted && o!=Outcome::cancelled && o!=Outcome::failed)) return false;
         s->outcome=o; publish(t.slot,*s); return true;
     }
@@ -78,7 +93,7 @@ public:
     bool retire(Ticket t, uint64_t frame) {
         std::lock_guard lock(mutex_);
         auto* s=match(t);
-        if(!s || s->retired) return false;
+        if(!s || !s->armed || s->retired) return false;
         s->frame=frame; s->retired=true; publish(t.slot,*s); return true;
     }
     std::optional<Receipt> dispatch() {
@@ -105,6 +120,7 @@ static void boundaries() {
     ReadyTable<2,2> q(1), foreign(2);
     auto a=*q.reserve({1,1,1,1}); auto b=*q.reserve({1,2,1,1});
     auto f=*foreign.reserve(a.identity);
+    assert(q.arm(a)); assert(q.arm(b)); assert(foreign.arm(f));
     assert(!foreign.complete(a,Outcome::admitted)); assert(!q.retire(f,0));
     assert(!q.complete(a,static_cast<Outcome>(99)));
     assert(foreign.complete(f,Outcome::cancelled)); assert(foreign.retire(f,0));
@@ -115,15 +131,15 @@ static void boundaries() {
     assert(q.complete(b,Outcome::cancelled)); assert(q.retire(a,11));
     assert((q.accounting()==std::pair<size_t,size_t>{2,2}));
     assert(q.dispatch()->ticket==b); assert(q.dispatch()->ticket==a); assert(!q.dispatch());
-    auto c=*q.reserve(a.identity); assert(c.serial!=a.serial);
+    auto c=*q.reserve(a.identity); assert(c.serial!=a.serial); assert(q.arm(c));
     assert(!q.complete(a,Outcome::failed)); assert(!q.retire(a,0));
     assert(q.retire(c,33)); assert(q.complete(c,Outcome::failed));
-    assert(q.dispatch()->frame==33); auto d=*q.reserve(b.identity);
+    assert(q.dispatch()->frame==33); auto d=*q.reserve(b.identity); assert(q.arm(d));
     q.seal(); assert(!q.reserve({1,4,1,1}));
     assert(q.complete(d,Outcome::admitted)); assert(q.retire(d,44));
     assert(q.dispatch()->outcome==Outcome::admitted);
     assert((q.accounting()==std::pair<size_t,size_t>{0,0}));
-    ReadyTable<1,1> exhausted(3); auto t=*exhausted.reserve({1,1,1,1});
+    ReadyTable<1,1> exhausted(3); auto t=*exhausted.reserve({1,1,1,1}); assert(exhausted.arm(t));
     assert(exhausted.retire(t,0)); assert(exhausted.complete(t,Outcome::failed));
     assert(exhausted.dispatch()); assert(!exhausted.reserve({1,1,2,1}));
     std::cout<<"BOUNDARIES_PASS\n";
@@ -154,7 +170,7 @@ static void concurrent() {
         }
     });
     for(unsigned i=0;i<rounds;++i) {
-        for(unsigned k=0;k<2;++k) tickets[k]=*q.reserve({1,k+1,1,i+1});
+        for(unsigned k=0;k<2;++k) { tickets[k]=*q.reserve({1,k+1,1,i+1}); assert(q.arm(tickets[k])); }
         assert(!q.reserve({1,3,1,i+1}));
         sync.arrive_and_wait(); sync.arrive_and_wait();
         assert((q.accounting()==std::pair<size_t,size_t>{0,0}));
@@ -164,4 +180,30 @@ static void concurrent() {
     assert(published==2*rounds);
     std::cout<<"CONCURRENT_PASS rounds="<<rounds<<" dispatches="<<published<<" saturation_denials="<<rounds<<" stale_denials="<<2*(rounds-1)<<'\n';
 }
-int main(){boundaries();concurrent();}
+static void arm_rollback() {
+    ReadyTable<1,2> q(5);
+    auto a=*q.reserve({1,1,1,1});
+    assert(!q.complete(a,Outcome::admitted)); assert(!q.retire(a,0));
+    assert(q.rollback(a)); assert(!q.rollback(a));
+    auto b=*q.reserve(a.identity); assert(b.serial!=a.serial);
+    assert(!q.arm(a)); assert(!q.complete(a,Outcome::failed));
+    q.seal(); assert(!q.arm(b)); assert(q.rollback(b));
+    assert((q.accounting()==std::pair<size_t,size_t>{0,0}));
+    ReadyTable<1> race(6); std::barrier sync(3);
+    Ticket t{}; bool armed=false, rolled=false;
+    constexpr unsigned rounds=10000;
+    std::thread armer([&]{for(unsigned i=0;i<rounds;++i){sync.arrive_and_wait();armed=race.arm(t);sync.arrive_and_wait();}});
+    std::thread roller([&]{for(unsigned i=0;i<rounds;++i){sync.arrive_and_wait();rolled=race.rollback(t);sync.arrive_and_wait();}});
+    unsigned arm_wins=0, rollback_wins=0;
+    for(unsigned i=0;i<rounds;++i){
+        t=*race.reserve({1,1,1,i+1});
+        sync.arrive_and_wait();sync.arrive_and_wait();
+        assert(armed!=rolled);
+        if(armed){++arm_wins;assert(!race.rollback(t));assert(race.complete(t,Outcome::failed));assert(race.retire(t,i));assert(race.dispatch()->outcome==Outcome::failed);}
+        else {++rollback_wins;assert(!race.complete(t,Outcome::admitted));assert(!race.retire(t,0));}
+        assert((race.accounting()==std::pair<size_t,size_t>{0,0}));
+    }
+    armer.join();roller.join();
+    std::cout<<"ARM_ROLLBACK_PASS rounds="<<rounds<<" armed="<<arm_wins<<" rolled="<<rollback_wins<<'\n';
+}
+int main(){boundaries();concurrent();arm_rollback();}
