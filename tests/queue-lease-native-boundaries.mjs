@@ -24,7 +24,7 @@ for(const g of corpus.guests){
   assert.equal(g.cases,7);
   for(const byte of Buffer.from(g.name+'\0'+g.expected+'\0'+g.source+'\0'))digest=BigInt.asUintN(64,(digest^BigInt(byte))*0x100000001b3n);
 }
-assert.equal(digest.toString(16),'3c37cbdf0e03d7a6');
+assert.equal(digest.toString(16),'1f8cea124e320fac');
 function run(cmd,args,expected,label,timeout=30000){
   const p=spawnSync(cmd,args,{encoding:'utf8',timeout,maxBuffer:8*1024*1024});
   assert.ok(!p.error&&!p.signal,label+' infrastructure: '+(p.error??p.signal));

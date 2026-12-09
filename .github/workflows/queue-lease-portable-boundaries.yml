@@ -31,8 +31,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
-          test "$(git hash-object --no-filters contracts/queue-delivery-v1/boundary-guests.mjs)" = 63cf9e511822da01285d51a06a8f81741ee26aa2
-          test "$(git hash-object --no-filters tests/queue-lease-native-boundaries.mjs)" = 941d937651d6bdb7b7e9cf344c6cf13fb4d72524
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/boundary-guests.mjs)" = 5d77157e763d7bf6d90f0fcfb0247d176b1b4cfb
+          test "$(git hash-object --no-filters tests/queue-lease-native-boundaries.mjs)" = 4b6205a8217fdf41861f1ed03a830308ec1bd8cc
       - name: Build official compiler
         run: |
           set -euo pipefail
@@ -46,5 +46,5 @@ jobs:
           set -euo pipefail
           node --version
           node tests/queue-lease-native-boundaries.mjs llvm "$PWD/build/oreslang-llvmc" | tee "$RUNNER_TEMP/results"
-          grep -Fx 'QUEUE_LEASE_NATIVE_BOUNDARY_PASS mode=llvm cases=140 admitted=51 guests=20 wrong_oracle_controls=4 executions=48 digest=3c37cbdf0e03d7a6' "$RUNNER_TEMP/results"
+          grep -Fx 'QUEUE_LEASE_NATIVE_BOUNDARY_PASS mode=llvm cases=140 admitted=51 guests=20 wrong_oracle_controls=4 executions=48 digest=1f8cea124e320fac' "$RUNNER_TEMP/results"
           git diff --exit-code HEAD --
