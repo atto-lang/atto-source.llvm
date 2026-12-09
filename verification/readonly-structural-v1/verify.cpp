@@ -1,5 +1,7 @@
 #include "readonly_projection.hpp"
+#include <algorithm>
 #include <cassert>
+#include <string>
 #include <iostream>
 #include <limits>
 using namespace atto::projection_v1;
@@ -26,6 +28,44 @@ int main(){
   f[2].name=f[0].name;assert(!project(s,q,2).ok);f[2].name="extra";
   assert(!project(s,q,0).ok&&!project(s,q,17).ok&&!project(s,nullptr,1).ok);
   assert(!project(Source{f,65,true,true,false,true},q,2).ok);
+  // Full width, shuffled physical declaration order, and a failure at the
+  // final requirement. A rejected projection must expose no partial values.
+  std::array<std::string,64> names;
+  std::array<Field,64> wide;
+  std::array<Requirement,16> req;
+  for(std::size_t i=0;i<wide.size();++i){
+    names[i]="field_"+std::to_string(i);
+    wide[i]={names[i],Type::i64,true,false,static_cast<std::int64_t>(i+1)};
+  }
+  wide[63].type=Type::boolean;wide[63].value=1;
+  for(std::size_t i=0;i<req.size();++i){
+    const auto j=i*4+3;req[i]={names[j],wide[j].type};
+  }
+  std::size_t wide_checks=0;
+  auto empty=[](const Projection& p){
+    assert(!p.ok && p.size==0);
+    for(auto v:p.values)assert(v==0);
+  };
+  for(std::size_t rotation=0;rotation<wide.size();++rotation){
+    Source source{wide.data(),wide.size(),true,true,false,true};
+    const auto ok=project(source,req.data(),req.size());
+    assert(ok.ok&&ok.size==req.size());
+    for(std::size_t i=0;i<req.size();++i)
+      assert(ok.values[i]==(i==15?1:static_cast<std::int64_t>(i*4+4)));
+    ++wide_checks;
+    auto last=std::find_if(wide.begin(),wide.end(),[&](const Field& field){return field.name==req.back().name;});
+    assert(last!=wide.end());
+    const auto saved=*last;
+    last->public_member=false;empty(project(source,req.data(),req.size()));*last=saved;++wide_checks;
+    last->moved=true;empty(project(source,req.data(),req.size()));*last=saved;++wide_checks;
+    last->type=Type::i64;empty(project(source,req.data(),req.size()));*last=saved;++wide_checks;
+    last->value=2;empty(project(source,req.data(),req.size()));*last=saved;++wide_checks;
+    last->name="missing";empty(project(source,req.data(),req.size()));*last=saved;++wide_checks;
+    const auto qlast=req.back();req.back()=req.front();empty(project(source,req.data(),req.size()));req.back()=qlast;++wide_checks;
+    std::rotate(wide.begin(),wide.begin()+1,wide.end());
+  }
+  assert(wide_checks==448);
+  std::cout<<"PROJECTION_WIDE_ATOMIC_PASS cases="<<wide_checks<<" width=16 source_fields=64\\n";
   for(auto n:mutations)assert(n>0);
   std::cout<<"projection comparisons="<<checks<<" mutations=";
   for(auto n:mutations)std::cout<<n<<",";
