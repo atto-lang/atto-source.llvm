@@ -2,6 +2,7 @@ name: SSA callable leaf reference (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_compact_frame_reference.py'
       - 'tests/ssa_gpr_views.py'
       - 'tests/ssa_xmm_root_reference.py'
       - 'tests/ssa_mixed_transfer.py'
@@ -36,6 +37,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_compact_frame_reference.py)" = 9a4abfe3adcae02c5e71091dd9f8cc4d6d5fdfea
+          test "$(python3 tests/ssa_compact_frame_reference.py)" = '{"configurations": 16382, "example_compact": 592, "example_old": 1040, "max_cases": 258, "new_total": 988864, "old_total": 1245696, "overlap_mutants": 24566, "smaller": 13336}'
           test "$(git hash-object --no-filters tests/ssa_gpr_views.py)" = 52fd4f446055a99923754885b76b5e4bf2b44959
           test "$(python3 tests/ssa_gpr_views.py)" = '{"baseline": 1728, "detected": {"load8": 96, "move16": 336, "move32": 256, "move64": 256, "move8": 336, "store8": 96}, "equivalent": {"move16": 48, "move32": 128, "move64": 128, "move8": 48}, "functions": 576}'
           test "$(git hash-object --no-filters tests/ssa_xmm_root_reference.py)" = 783e747f5a0bcacb22494d48459d0348b5cd5409
