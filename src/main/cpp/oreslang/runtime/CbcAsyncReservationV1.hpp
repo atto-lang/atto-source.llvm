@@ -1,6 +1,8 @@
 #pragma once
 #include "MultiPoolReservationLedgerV1.hpp"
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <exception>
 namespace atto_cbc_v1 {
 // Trusted provider adapter candidate. Admit before submitting operations.
@@ -31,6 +33,8 @@ public:
     };
     enum class Completion { rejected, pending, retired };
     struct Status { bool closed; std::size_t active; };
+    using Clock = std::chrono::steady_clock;
+    enum class DrainWait { not_closed, drained, deadline_expired };
 private:
     struct Entry {
         std::optional<typename L::Receipt> receipt;
@@ -40,8 +44,13 @@ private:
     L& ledger_;
     const std::uint64_t id_=allocate_id();
     std::mutex gate_;
+    std::condition_variable changed_;
     std::array<Entry,Slots> entries_{};
     bool closed_=false;
+    bool drained_locked() const noexcept {
+        for (const auto& e:entries_) if (e.receipt) return false;
+        return true;
+    }
     Entry* lookup(const Handle& h) noexcept {
         if (!id_ || h.id_!=id_ || h.slot_>=Slots) return nullptr;
         auto& e=entries_[h.slot_];
@@ -86,6 +95,14 @@ public:
         for (auto& e:entries_) if (e.receipt) ++s.active;
         return s;
     }
+    // Observation only; never runs provider code or cancels pending operations.
+    // External lifetime synchronization includes all waiters.
+    [[nodiscard]] DrainWait wait_until_drained(Clock::time_point deadline) {
+        std::unique_lock lock(gate_);
+        if (!closed_) return DrainWait::not_closed;
+        return changed_.wait_until(lock,deadline,[this]{return drained_locked();})
+            ? DrainWait::drained : DrainWait::deadline_expired;
+    }
     [[nodiscard]] Completion confirm_relinquished(const Handle& h,std::uint64_t bit) {
         std::lock_guard lock(gate_);
         auto e=lookup(h);
@@ -94,6 +111,7 @@ public:
         if (e->pending) return Completion::pending;
         if (!ledger_.acknowledge_reclaim(*e->receipt)) std::terminate();
         e->receipt.reset(); e->cancelled=false; ++e->generation;
+        changed_.notify_all();
         return Completion::retired;
     }
 };
