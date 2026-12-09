@@ -138,7 +138,7 @@ public:
     std::uint32_t available() const noexcept { return pool_->available(); }
 
     Session open(std::uint32_t handle_capacity) {
-        if (!ok() || handle_capacity == 0) return {};
+        if (!ok() || !Heap::scoped_handle_capacity_fits(pool_->slot_bytes(), handle_capacity)) return {};
         auto state = std::make_shared<State>(pool_, max_pins_);
         state->lease = pool_->acquire_scoped();
         if (!state->lease) return {};
