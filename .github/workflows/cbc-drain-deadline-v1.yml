@@ -8,6 +8,7 @@ on:
       - 'verification/accounting-v1.cpp'
       - 'verification/async-reservation-v1.cpp'
       - 'verification/reactor-reservation-v1.cpp'
+      - 'verification/blocked-wait-v1.cpp'
       - 'src/main/cpp/oreslang/runtime/CbcAsyncReservationV1.hpp'
       - 'formal/CbcInFlightAccountingV1.smt2'
       - 'formal/CbcMultiOwnerAccountingV1.smt2'
@@ -101,5 +102,19 @@ jobs:
           for mode in 0 3 san tsan; do
             ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 15 "$RUNNER_TEMP/reactor-$mode" > "$RUNNER_TEMP/reactor-$mode.log"
             grep -Fx 'CBC_REACTOR_RESERVATION_PASS cases=32 data=8 cancelled=16 eof=8 idle_timeouts=32 releases=128' "$RUNNER_TEMP/reactor-$mode.log"
+          done
+          git diff --exit-code HEAD --
+      - name: Execute observed blocked kernel wait and incarnation fencing
+        run: |
+          set -euo pipefail
+          inc=src/main/cpp/oreslang/runtime
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -I"$inc" verification/blocked-wait-v1.cpp -o "$RUNNER_TEMP/blocked-$opt"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/blocked-wait-v1.cpp -o "$RUNNER_TEMP/blocked-san"
+          g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/blocked-wait-v1.cpp -o "$RUNNER_TEMP/blocked-tsan"
+          for mode in 0 3 san tsan; do
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/blocked-$mode" > "$RUNNER_TEMP/blocked-$mode.log"
+            grep -Fx 'CBC_BLOCKED_WAIT_PASS cases=32 observed_syscalls=32 releases=96' "$RUNNER_TEMP/blocked-$mode.log"
           done
           git diff --exit-code HEAD --
