@@ -1,0 +1,29 @@
+name: Generator class plan (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/generator-class-plan.c'
+      - '.github/workflows/generator-class-plan-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact class planner reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 3; do
+            gcc -std=c11 -Wall -Wextra -Werror -O"$opt" verification/generator-class-plan.c -o /tmp/class-plan
+            /tmp/class-plan | grep -Fx 'PASS masks=131072 heads=2359296 layouts=1114112 pairs=289 saved=13056'
+          done
+          clang -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined verification/generator-class-plan.c -o /tmp/class-plan-san
+          ASAN_OPTIONS=detect_leaks=1 /tmp/class-plan-san | grep -Fx 'PASS masks=131072 heads=2359296 layouts=1114112 pairs=289 saved=13056'
