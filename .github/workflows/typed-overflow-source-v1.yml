@@ -1,0 +1,48 @@
+name: Typed overflow recovery source native parity
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/backend/TypedOverflowRecoveryV1.hpp'
+      - 'src/main/cpp/oreslang/main.cpp'
+      - 'src/main/cpp/oreslang/backend/LlvmCompat.hpp'
+      - 'tests/typed_overflow_recovery_v1.sh'
+      - '.github/workflows/typed-overflow-source-v1.yml'
+      - 'CMakeLists.txt'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head and build actual LLVM compiler
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-18-dev clang-18 clang cmake ninja-build binutils
+          cmake -S . -B "$RUNNER_TEMP/build" -G Ninja -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config-18 --cmakedir)"
+          cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc --parallel 2
+          sha256sum "$RUNNER_TEMP/build/oreslang-llvmc"
+      - name: Fetch public immutable conformance corpus
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/conformance"
+          git -C "$RUNNER_TEMP/conformance" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 8d7cef4b0403330905539b1b9f64ebd8cef3388a
+          git -C "$RUNNER_TEMP/conformance" checkout --detach FETCH_HEAD
+      - name: Compile unchanged sources to verified IR and execute native objects
+        run: |
+          set -euo pipefail
+          bash tests/typed_overflow_recovery_v1.sh "$RUNNER_TEMP/build/oreslang-llvmc" "$RUNNER_TEMP/conformance/fixtures/typed-overflow-recovery/v1"
+          test "$(git status --porcelain --untracked-files=all)" = ""
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
