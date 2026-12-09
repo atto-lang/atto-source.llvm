@@ -30,7 +30,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object --no-filters verification/lane_multi_history.cpp)" = 096060a286d5ea07e95e86035e90c741b8076167
-          test "$(git hash-object --no-filters verification/lane_lock.cpp)" = c713632320f95613b2fb0e50f24b25a8d7bd4f8a
+          test "$(git hash-object --no-filters verification/lane_lock.cpp)" = c434edcc7c45632315f3862cdeb9eddff4039f86
           test "$(git hash-object --no-filters verification/migration_budget.hpp)" = 4188443a3582a5e8e31e3cd90c3d9012e135e9d2
           test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp)" = 48b58c1468ee34d5b4cf19e0c0fbada5a1bdc46a
           test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/CarrierProbePolicy.hpp)" = 56de507bb5ea417d4bf875beb76bb45d03cea50c

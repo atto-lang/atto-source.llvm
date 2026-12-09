@@ -7,9 +7,10 @@
 #include <algorithm>
 #include <utility>
 
-class WakeLanes {
+template<unsigned A> class BasicWakeLanes {
+    static_assert(A>0 && A<=4096);
 public:
-    using Ticket=Queues::Ticket;
+    using Ticket=typename BasicQueues<A>::Ticket;
 private:
     enum Phase { idle, ready, running, armed, parked, pending };
     struct Slot {
@@ -19,8 +20,8 @@ private:
         Phase phase=idle;
         bool notified=false, cancelled=false;
     };
-    std::array<Slot,8> slots{};
-    Queues q;
+    std::array<Slot,A> slots{};
+    BasicQueues<A> q;
     // Each lane owns its admission gate. Transfers hold both gates in
     // ascending order; release plus pending publication is one transaction.
     std::array<std::mutex,4> admissions{};
@@ -47,8 +48,7 @@ private:
     }
     // Each lane index is protected by its own admission gate.
     // One bit per actor; pending actors cannot migrate or change generation.
-    std::array<PendingIndex<8>,4> cursors{};
-    static_assert(std::tuple_size_v<decltype(slots)> == 8);
+    std::array<PendingIndex<A>,4> cursors{};
     void mark_pending(Slot& s,unsigned id) {
         assert(s.notified&&!s.cancelled&&(s.phase==armed||s.phase==parked));
         if(!cursors[s.lane].insert(id))std::terminate();
@@ -87,7 +87,7 @@ private:
         return publish(s,id,true);
     }
 public:
-    explicit WakeLanes(bool auto_retry=false):automatic(auto_retry) {}
+    explicit BasicWakeLanes(bool auto_retry=false):automatic(auto_retry) {}
     bool service_pending(unsigned lane,unsigned budget) {
         if(lane>=cursors.size())return false;
         std::lock_guard admission_guard(admissions[lane]);
@@ -196,7 +196,7 @@ public:
     bool invariant(){
         std::array<std::unique_lock<std::mutex>,4> gates;
         for(unsigned i=0;i<gates.size();++i)gates[i]=std::unique_lock(admissions[i]);
-        std::array<PendingIndex<8>,4> expected{};
+        std::array<PendingIndex<A>,4> expected{};
         for(unsigned id=0;id<slots.size();++id){
             auto& s=slots[id];std::lock_guard guard(s.lock);
             if(s.phase==pending){
@@ -210,6 +210,7 @@ public:
     }
 };
 
+using WakeLanes=BasicWakeLanes<8>;
 #ifndef ATTO_WAKE_LANE_LIBRARY_ONLY
 int main(){
     using T=WakeLanes::Ticket;

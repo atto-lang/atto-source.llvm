@@ -37,7 +37,7 @@ jobs:
           "$RUNNER_TEMP/budget" | grep -Fx 'MIGRATION_BUDGET_PASS checks=80001'
           g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all verification/migration_budget_test.cpp -o "$RUNNER_TEMP/budget-san"
           "$RUNNER_TEMP/budget-san" | grep -Fx 'MIGRATION_BUDGET_PASS checks=80001'
-          test "$(git hash-object --no-filters verification/lane_lock.cpp)" = c713632320f95613b2fb0e50f24b25a8d7bd4f8a
+          test "$(git hash-object --no-filters verification/lane_lock.cpp)" = c434edcc7c45632315f3862cdeb9eddff4039f86
           test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/CarrierProbePolicy.hpp)" = 56de507bb5ea417d4bf875beb76bb45d03cea50c
           test "$(git hash-object --no-filters tests/carrier_probe_policy_test.cpp)" = 64455eef54d00a46e371f8b92f55367afdd4b342
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc/main/cpp/oreslang/runtime tests/carrier_probe_policy_test.cpp -o "$RUNNER_TEMP/probe"

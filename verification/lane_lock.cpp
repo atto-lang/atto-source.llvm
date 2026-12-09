@@ -9,7 +9,8 @@
 #include <mutex>
 #include <thread>
 
-class Queues {
+template<unsigned A> class BasicQueues {
+    static_assert(A>0 && A<=4096);
 public:
     struct Ticket { unsigned actor; uint64_t gen; bool operator==(const Ticket&) const = default; };
 private:
@@ -25,7 +26,7 @@ private:
     };
     static_assert(alignof(Lane)>=ATTO_HOST_LANE_ALIGNMENT);
     static_assert(sizeof(Lane)%ATTO_HOST_LANE_ALIGNMENT==0);
-    std::array<Actor,8> actors{};
+    std::array<Actor,A> actors{};
     std::array<Lane,4> lanes{};
     static unsigned domain(unsigned lane) { return lane/2; }
     static bool live(const Actor& a, Ticket t, Phase p, unsigned lane) {
@@ -100,11 +101,11 @@ public:
     }
     // Debug snapshot only: lock every actor, then every lane, in index order.
     bool invariant() {
-        std::array<std::unique_lock<std::mutex>,8> al;
+        std::array<std::unique_lock<std::mutex>,A> al;
         std::array<std::unique_lock<std::mutex>,4> ll;
         for(unsigned i=0;i<actors.size();++i) al[i]=std::unique_lock(actors[i].lock);
         for(unsigned i=0;i<lanes.size();++i) ll[i]=std::unique_lock(lanes[i].lock);
-        std::array<unsigned,8> seen{};
+        std::array<unsigned,A> seen{};
         for(unsigned l=0;l<lanes.size();++l) {
             const auto& q=lanes[l]; if(q.size>q.entries.size()) return false;
             for(unsigned i=0;i<q.size;++i) { auto t=q.entries[i]; if(t.actor>=actors.size()||!live(actors[t.actor],t,ready,l)||++seen[t.actor]!=1) return false; }
@@ -113,6 +114,7 @@ public:
         return true;
     }
 };
+using Queues=BasicQueues<8>;
 #ifndef ATTO_LANE_QUEUE_LIBRARY_ONLY
 int main() {
     using T=Queues::Ticket;
