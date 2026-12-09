@@ -1,0 +1,43 @@
+#include "OwnerCompletionPump.hpp"
+#include <atomic>
+#include <cstdlib>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+using namespace oreslang::runtime;
+using namespace std::chrono_literals;
+static void check(bool b){if(!b)std::abort();}
+int main(){
+    using P=OwnerCompletionPump<1>;using R=P::Result;
+    P p,q;auto a=p.reserve();check(a.has_value());check(!p.reserve());
+    check(!q.complete(*a,9));check(!q.cancel(*a));check(p.cancel(*a));
+    auto b=p.reserve();check(b.has_value());check(!p.complete(*a,1));check(!p.cancel(*a));
+    check(p.complete(*b,42));check(!p.complete(*b,43));check(!p.cancel(*b));
+    std::thread foreign([&]{check(p.run_one(0ms,[](auto){check(false);})==R::foreign);});foreign.join();
+    check(p.run_one(0ms,[&](auto v){check(v==42);check(!p.reserve());check(p.run_one(0ms,[](auto){check(false);})==R::busy);})==R::ran);
+    auto c=p.reserve();check(c.has_value());check(p.complete(*c,5));
+    try{p.run_one(0ms,[](auto){throw std::runtime_error("callback");});check(false);}catch(const std::runtime_error&){}
+    auto d=p.reserve();check(d.has_value());p.seal();check(!p.reserve());
+    check(p.run_one(0ms,[](auto){check(false);})==R::timeout);
+    check(p.complete(*d,7));check(p.run_one(0ms,[](auto v){check(v==7);})==R::ran);
+    check(p.run_one(0ms,[](auto){check(false);})==R::drained);
+    P cancel;auto e=cancel.reserve();check(e.has_value());cancel.seal();
+    std::thread canceler([&]{check(cancel.cancel(*e));});
+    check(cancel.run_one(2s,[](auto){check(false);})==R::drained);canceler.join();
+    // Race cancellation against completion: exactly one wins each reservation.
+    for(unsigned i=0;i<256;++i){P race;auto t=race.reserve();check(t.has_value());std::atomic<unsigned> wins{0};
+        std::thread x([&]{if(race.complete(*t,11))++wins;});std::thread y([&]{if(race.cancel(*t))++wins;});x.join();y.join();check(wins==1);race.seal();
+        auto r=race.run_one(0ms,[](auto v){check(v==11);});check(r==R::ran||r==R::drained);check(race.run_one(0ms,[](auto){check(false);})==R::drained);
+    }
+    using Q=OwnerCompletionPump<8>;Q inbox;constexpr unsigned producers=4,each=5000;
+    std::vector<std::thread> threads;
+    for(unsigned i=0;i<producers;++i)threads.emplace_back([&,i]{for(unsigned n=1;n<=each;++n){
+        for(;;){auto t=inbox.reserve();if(t){check(inbox.complete(*t,(std::uint64_t(i)<<32)|n));break;}std::this_thread::yield();}
+    }});
+    unsigned seen[producers]{},total=0;
+    while(total<producers*each){auto r=inbox.run_one(2s,[&](auto v){auto i=v>>32;check(i<producers);check((v&0xffffffffu)==++seen[i]);++total;});check(r==Q::Result::ran);}
+    for(auto& t:threads){t.join();}
+    inbox.seal();check(inbox.run_one(0ms,[](auto){check(false);})==Q::Result::drained);
+    std::cout<<"OWNER_PUMP_PASS "<<total<<" completions; 256 cancel/complete races; stale/foreign/exception/drain checks\n";
+}
