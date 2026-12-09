@@ -5,6 +5,10 @@ on:
       - 'src/main/cpp/oreslang/runtime/CbcInFlightCleanupV1.hpp'
       - 'src/main/cpp/oreslang/runtime/CbcDropOrderV1.hpp'
       - 'verification/deadline-v1.cpp'
+      - 'verification/accounting-v1.cpp'
+      - 'formal/CbcInFlightAccountingV1.smt2'
+      - 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp'
       - 'formal/CbcDrainDeadlineV1.smt2'
       - '.github/workflows/cbc-drain-deadline-v1.yml'
 permissions:
@@ -37,6 +41,22 @@ jobs:
             printf '%s  %s\n' e5eea3f0ade8491c8071896facfe37bf9ffff27e39260fa6faa20e57257156e6 "$RUNNER_TEMP/deadline-$mode.tsv" | sha256sum -c -
           done
           git diff --exit-code HEAD --
+      - name: Execute exact-head multi-pool accounting integration
+        run: |
+          set -euo pipefail
+          inc=src/main/cpp/oreslang/runtime
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -I"$inc" verification/accounting-v1.cpp -o "$RUNNER_TEMP/accounting-$opt"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/accounting-v1.cpp -o "$RUNNER_TEMP/accounting-san"
+          g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/accounting-v1.cpp -o "$RUNNER_TEMP/accounting-tsan"
+          for mode in 0 3 san tsan; do
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 15 "$RUNNER_TEMP/accounting-$mode" > "$RUNNER_TEMP/accounting-$mode.tsv" 2> "$RUNNER_TEMP/accounting-$mode.log"
+            grep -Fx 'CBC_ACCOUNTING_PASS cases=32 physical_releases=128 controls=1' "$RUNNER_TEMP/accounting-$mode.log"
+            test "$(wc -l < "$RUNNER_TEMP/accounting-$mode.tsv")" -eq 32
+            printf '%s  %s\n' 4be1226d4267b313b82364f490cab167725d56611a2c3dc17bd1b15fa2b21a7b "$RUNNER_TEMP/accounting-$mode.tsv" | sha256sum -c -
+          done
+          git diff --exit-code HEAD --
       - name: Replay abstract drain outcome obligations
         run: |
           set -euo pipefail
@@ -45,3 +65,6 @@ jobs:
           printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
           z3 formal/CbcDrainDeadlineV1.smt2 > "$RUNNER_TEMP/actual"
           diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\n' > "$RUNNER_TEMP/expected-accounting"
+          z3 formal/CbcInFlightAccountingV1.smt2 > "$RUNNER_TEMP/actual-accounting"
+          diff -u "$RUNNER_TEMP/expected-accounting" "$RUNNER_TEMP/actual-accounting"
