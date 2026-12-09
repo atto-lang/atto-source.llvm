@@ -1,0 +1,45 @@
+name: Spin shared callback LLVM native guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'CMakeLists.txt'
+      - 'tests/fixtures/spin-callback-loan-v1/**'
+      - 'ci/test_spin_callback_native.sh'
+      - '.github/workflows/spin-callback-native.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  llvm-callback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and fixture bytes
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          dirty="$(git status --porcelain --untracked-files=all)"
+          test -z "$dirty"
+          git rev-parse HEAD HEAD^{tree}
+          bash -n ci/test_spin_callback_native.sh
+          bash ci/test_spin_callback_native.sh --inventory-only
+      - name: Install native compiler dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build
+          clang --version
+          llvm-config --version
+      - name: Build actual LLVM compiler
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/spin-callback -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build/spin-callback --parallel 2 --target oreslang-llvmc
+      - name: Compile and execute actual native guests
+        run: bash ci/test_spin_callback_native.sh build/spin-callback/oreslang-llvmc clang
