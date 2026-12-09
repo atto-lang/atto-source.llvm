@@ -2,6 +2,7 @@ name: SSA callable leaf reference (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_join_reuse_reference.py'
       - 'tests/ssa_spill_reuse_reference.py'
       - 'tests/ssa_compact_frame_reference.py'
       - 'tests/ssa_gpr_views.py'
@@ -38,6 +39,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_join_reuse_reference.py)" = 9bdbf48e144d7bdc56a5e98d2bb4b22a6a757b08
+          test "$(python3 tests/ssa_join_reuse_reference.py)" = '{"accepted": 144, "configurations": 4096, "cyclic_edges": 48, "identity_edges": 48, "native_calls": 576, "rejected": 3952, "wrong_edge_detected": 576}'
           test "$(git hash-object --no-filters tests/ssa_spill_reuse_reference.py)" = 90bb00ce749041978ea72968558cf80b7d06b431
           test "$(python3 tests/ssa_spill_reuse_reference.py)" = '{"invalid_aliases_rejected": 1320, "native_calls": 960, "new_bytes": 9280, "old_bytes": 12288, "programs": 480, "slot_reductions": 480, "smaller_frames": 188}'
           test "$(git hash-object --no-filters tests/ssa_compact_frame_reference.py)" = 9a4abfe3adcae02c5e71091dd9f8cc4d6d5fdfea
