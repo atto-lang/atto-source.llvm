@@ -1,0 +1,43 @@
+name: CBC native rank wire (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/cbc_rank_wire_v1.cpp'
+      - 'formal/CbcRankWireEndianV1.smt2'
+      - '.github/workflows/cbc-rank-wire-native-v1.yml'
+permissions:
+  contents: read
+jobs:
+  codec:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head native codec
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror verification/cbc_rank_wire_v1.cpp -o "$RUNNER_TEMP/wire-$opt"
+            "$RUNNER_TEMP/wire-$opt" > "$RUNNER_TEMP/wire-$opt.bin"
+          done
+          clang++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all verification/cbc_rank_wire_v1.cpp -o "$RUNNER_TEMP/wire-san"
+          ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/wire-san" > "$RUNNER_TEMP/wire-san.bin"
+          for mode in 0 3 san; do
+            test "$(wc -c < "$RUNNER_TEMP/wire-$mode.bin")" -eq 1369676
+            printf '%s  %s\n' 34115186a855e49e5ae656585ca257304f07e2e520e2856f486d17d96ce4601b "$RUNNER_TEMP/wire-$mode.bin" | sha256sum -c -
+          done
+          git diff --exit-code HEAD --
+      - name: Replay abstract endian and signed-rank obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcRankWireEndianV1.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
