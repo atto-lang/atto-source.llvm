@@ -1,0 +1,30 @@
+name: SSA callable leaf reference (not guest parity)
+on:
+  pull_request:
+    paths:
+      - 'tests/ssa-leaf-reference-v1.py'
+      - '.github/workflows/ssa-leaf-reference-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-source callable reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters tests/ssa-leaf-reference-v1.py)" = 675679b8b043582bc3bfd8fc53431b2bccdbd408
+          test "$(uname -m)" = x86_64
+          test "$(python3 tests/ssa-leaf-reference-v1.py)" = 'x86_functions=136 x86_calls=2176 arm_functions_assembled=136'
+          echo 'SSA_LEAF_REFERENCE_PASS standalone native reference only'
