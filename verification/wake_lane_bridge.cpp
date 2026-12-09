@@ -18,6 +18,12 @@ private:
     };
     std::array<Slot,8> slots{};
     Queues q;
+    struct RetryCursor { std::mutex lock; unsigned next=0; };
+    std::array<RetryCursor,4> cursors{};
+    const bool automatic;
+    void capacity_released(unsigned lane) {
+        if(automatic) service_pending(lane,static_cast<unsigned>(slots.size()));
+    }
     static bool exact(const Slot& s,Ticket t) { return t.gen!=0&&s.gen==t.gen; }
     // Under the adapter actor lock, queue operations take their own locks.
     // No path from the private queue back to an adapter lock.
@@ -29,6 +35,20 @@ private:
         s.gen=next;s.phase=ready;s.notified=false;return true;
     }
 public:
+    explicit WakeLanes(bool auto_retry=false):automatic(auto_retry) {}
+    // Bounded single-admission round robin. Call only without a slot lock.
+    // Direct admissions may win capacity; a successful probe advances past
+    // the admitted actor, and a full scan does not reset the cursor.
+    bool service_pending(unsigned lane,unsigned budget) {
+        if(lane>=cursors.size()||budget==0)return false;
+        auto& c=cursors[lane];std::lock_guard cursor_guard(c.lock);
+        for(unsigned i=0;i<budget&&i<slots.size();++i){
+            const unsigned id=c.next;c.next=(c.next+1)%slots.size();
+            auto& s=slots[id];std::lock_guard slot_guard(s.lock);
+            if(s.phase==pending&&s.lane==lane&&publish(s,id))return true;
+        }
+        return false;
+    }
     std::optional<Ticket> enqueue(unsigned id,unsigned lane) {
         if(id>=slots.size())return std::nullopt;
         auto& s=slots[id];std::lock_guard guard(s.lock);
@@ -39,15 +59,21 @@ public:
     }
     bool claim(Ticket t,unsigned lane) {
         if(t.actor>=slots.size())return false;
-        auto& s=slots[t.actor];std::lock_guard guard(s.lock);
-        if(!exact(s,t)||s.phase!=ready||s.lane!=lane||!q.claim(t,lane))return false;
-        s.phase=running;return true;
+        {
+            auto& s=slots[t.actor];std::lock_guard guard(s.lock);
+            if(!exact(s,t)||s.phase!=ready||s.lane!=lane||!q.claim(t,lane))return false;
+            s.phase=running;
+        }
+        capacity_released(lane);return true;
     }
     bool transfer(Ticket t,unsigned from,unsigned to) {
         if(t.actor>=slots.size())return false;
-        auto& s=slots[t.actor];std::lock_guard guard(s.lock);
-        if(!exact(s,t)||s.phase!=ready||s.lane!=from||!q.transfer(t,from,to))return false;
-        s.lane=to;return true;
+        {
+            auto& s=slots[t.actor];std::lock_guard guard(s.lock);
+            if(!exact(s,t)||s.phase!=ready||s.lane!=from||!q.transfer(t,from,to))return false;
+            s.lane=to;
+        }
+        capacity_released(from);return true;
     }
     bool arm(Ticket t) {
         if(t.actor>=slots.size())return false;
@@ -80,11 +106,16 @@ public:
     }
     bool cancel(Ticket t) {
         if(t.actor>=slots.size())return false;
-        auto& s=slots[t.actor];std::lock_guard guard(s.lock);
-        if(!exact(s,t)||s.phase==idle||s.cancelled)return false;
-        if(s.phase==running||s.phase==armed){s.cancelled=true;s.notified=false;return true;}
-        if(s.phase==ready&&!q.cancel(t))return false;
-        s.phase=idle;s.notified=false;s.cancelled=true;return true;
+        std::optional<unsigned> released;
+        {
+            auto& s=slots[t.actor];std::lock_guard guard(s.lock);
+            if(!exact(s,t)||s.phase==idle||s.cancelled)return false;
+            if(s.phase==running||s.phase==armed){s.cancelled=true;s.notified=false;return true;}
+            if(s.phase==ready){if(!q.cancel(t))return false;released=s.lane;}
+            s.phase=idle;s.notified=false;s.cancelled=true;
+        }
+        if(released)capacity_released(*released);
+        return true;
     }
     bool complete(Ticket t,unsigned lane) {
         if(t.actor>=slots.size())return false;
@@ -101,6 +132,7 @@ public:
     bool invariant(){return q.invariant();} // underlying queue invariant only
 };
 
+#ifndef ATTO_WAKE_LANE_LIBRARY_ONLY
 int main(){
     using T=WakeLanes::Ticket;
     WakeLanes q;
@@ -132,3 +164,4 @@ int main(){
     notify2.join();canceller.join();
     std::cout<<"WAKE_LANE_BRIDGE_PASS wake_retire=2000 cancel_wake=2000\n";
 }
+#endif
