@@ -9,6 +9,7 @@ on:
       - 'tests/fixtures/checked-i32-multiply-machine.smt2'
       - 'tests/fixtures/checked-i32-division-monotonicity.smt2'
       - 'tests/fixtures/checked-i32-reassociation-validation.smt2'
+      - 'tests/fixtures/checked-i32-rewrite-interval-validator.smt2'
       - 'src/main/cpp/**'
       - 'CMakeLists.txt'
       - '.github/workflows/shared-checked-i32-matrix.yml'
@@ -57,6 +58,9 @@ jobs:
           test "$(git hash-object tests/fixtures/checked-i32-reassociation-validation.smt2)" = c345cf4f939ea0291393682094c748ffbb59765a
           timeout 60s z3 tests/fixtures/checked-i32-reassociation-validation.smt2 > "$RUNNER_TEMP/checked-i32-reassociation-validation.smt2.log"
           printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/checked-i32-reassociation-validation.smt2.log"
+          test "$(git hash-object tests/fixtures/checked-i32-rewrite-interval-validator.smt2)" = 29f977f7384ec66ea0742ba3084852f436ef644d
+          timeout 60s z3 tests/fixtures/checked-i32-rewrite-interval-validator.smt2 > "$RUNNER_TEMP/checked-i32-rewrite-interval-validator.smt2.log"
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/checked-i32-rewrite-interval-validator.smt2.log"
       - name: Check independent fixture oracle and rejection paths
         run: node --test tests/checked_i32_shared_matrix.test.mjs
       - name: Install LLVM
