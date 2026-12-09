@@ -5,6 +5,7 @@
 
 #include <assert.h>
 #include <sched.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <time.h>
@@ -12,6 +13,47 @@
 /* Observe actual linker-resolved obligation ABI calls from production source.
  * Successful admission must block frame pop until the exact pin is settled. */
 static atomic_uint pin_acquires, pin_releases;
+/* Independent test-only history of actual successful PIN calls. Compare all
+ * identity fields, not object addresses, padding, or aggregate counts.
+ * The observer lock never covers a production retain/release call. */
+enum { MAX_OBSERVED_PINS = 128 };
+static pthread_mutex_t observed_pin_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    OresLogicalFrameObligationV1 identity;
+    int released;
+} observed_pins[MAX_OBSERVED_PINS];
+static unsigned observed_pin_count, observed_settled;
+static int same_pin(OresLogicalFrameObligationV1 a, OresLogicalFrameObligationV1 b) {
+    return a.ticket == b.ticket && a.kind == b.kind &&
+        a.frame.depth == b.frame.depth && a.frame.generation == b.frame.generation &&
+        a.frame.turn.owner == b.frame.turn.owner &&
+        a.frame.turn.incarnation == b.frame.turn.incarnation &&
+        a.frame.turn.domain == b.frame.turn.domain &&
+        a.frame.turn.slot == b.frame.turn.slot &&
+        a.frame.turn.generation == b.frame.turn.generation;
+}
+static void observe_pin_acquire(OresLogicalFrameObligationV1 ticket) {
+    assert(!pthread_mutex_lock(&observed_pin_lock));
+    assert(observed_pin_count < MAX_OBSERVED_PINS);
+    for (unsigned i = 0; i < observed_pin_count; ++i)
+        assert(!same_pin(observed_pins[i].identity, ticket));
+    observed_pins[observed_pin_count++].identity = ticket;
+    assert(!pthread_mutex_unlock(&observed_pin_lock));
+}
+static void observe_pin_release(OresLogicalFrameObligationV1 ticket) {
+    assert(!pthread_mutex_lock(&observed_pin_lock));
+    unsigned matches = 0;
+    for (unsigned i = 0; i < observed_pin_count; ++i) {
+        if (!same_pin(observed_pins[i].identity, ticket)) continue;
+        assert(!observed_pins[i].released);
+        observed_pins[i].released = 1;
+        ++matches;
+    }
+    assert(matches == 1);
+    ++observed_settled;
+    assert(!pthread_mutex_unlock(&observed_pin_lock));
+}
+
 static int take_failpoint(int stage);
 int __real_ores_logical_frames_v1_retain(OresNativeActorLogicalFramesV1*,
     OresLogicalFrameV1,OresLogicalFrameObligationKindV1,OresLogicalFrameObligationV1*);
@@ -24,6 +66,7 @@ int __wrap_ores_logical_frames_v1_retain(OresNativeActorLogicalFramesV1* s,
     if(ok && kind==ORES_LOGICAL_FRAME_PIN_V1) {
         assert(out->ticket);
         assert(!ores_logical_frames_v1_pop(s,f));
+        observe_pin_acquire(*out);
         atomic_fetch_add(&pin_acquires,1);
     }
     return ok;
@@ -33,6 +76,7 @@ int __wrap_ores_logical_frames_v1_release(OresNativeActorLogicalFramesV1* s,
     int ok=__real_ores_logical_frames_v1_release(s,ticket);
     if(ok && ticket.kind==ORES_LOGICAL_FRAME_PIN_V1) {
         assert(!__real_ores_logical_frames_v1_release(s,ticket));
+        observe_pin_release(ticket);
         atomic_fetch_add(&pin_releases,1);
     }
     return ok;
@@ -287,11 +331,48 @@ int main(void) {
         assert(!atomic_load(&rollback_bodies)&&!atomic_load(&rollback_resumes));
     }
     puts("COMPILED_TASK_ROLLBACK_PASS stages=6");
+    /* Retain the live group while repeatedly creating and retiring distinct
+     * compiler-generated workers. Every admitted message owes its own pin. */
+    unsigned cohort_pins=0;
+    for(unsigned round=0;round<8;++round){
+        OresSourceActorId cohort[3];
+        unsigned before_a=atomic_load(&pin_acquires),before_r=atomic_load(&pin_releases);
+        assert(clock_gettime(CLOCK_MONOTONIC,&now)==0);start=now.tv_sec;
+        for(unsigned i=0;i<3;++i){
+            cohort[i]=oreslang_source_actor_spawn_task_id(
+                oreslang_actor_Worker_init,oreslang_actor_Worker_task_body,
+                oreslang_actor_Worker_task_resume,1);
+            assert(oreslang_source_actor_try_send_id(cohort[i],1));
+            assert(oreslang_source_actor_try_send_id(cohort[i],2));
+        }
+        for(unsigned i=0;i<3;++i){
+            while(receipt(cohort[i]).processed_callbacks<2)poll();
+            OresSourceActorMessageReceipt done=receipt(cohort[i]);
+            assert(done.successful_messages==2 && !done.failed_messages && done.last_success_result==42);
+        }
+        for(unsigned i=0;i<3;++i){
+            unsigned j=(round+i)%3;
+            oreslang_source_actor_stop_id(cohort[j]);
+            assert(!oreslang_source_actor_message_receipt_id(cohort[j],&(OresSourceActorMessageReceipt){0}));
+        }
+        assert(atomic_load(&pin_acquires)==before_a+6);
+        assert(atomic_load(&pin_releases)==before_r+6);
+        cohort_pins+=6;
+    }
+    printf("COMPILED_TASK_COHORT_REUSE_PASS actors=24 pins=%u\n",cohort_pins);
+
     oreslang_source_actor_stop_id(fast);
     assert(!oreslang_source_actor_message_receipt_id(slow, &(OresSourceActorMessageReceipt){0}));
     unsigned acquired=atomic_load(&pin_acquires), released=atomic_load(&pin_releases);
     assert(acquired>=7 && acquired==released);
     printf("COMPILED_TASK_FRAME_PIN_PASS acquired=%u released=%u\n",acquired,released);
+    assert(!pthread_mutex_lock(&observed_pin_lock));
+    assert(observed_pin_count == acquired && observed_settled == released);
+    for (unsigned i = 0; i < observed_pin_count; ++i)
+        assert(observed_pins[i].released);
+    printf("COMPILED_TASK_AFFINE_PIN_PASS unique=%u settled=%u outstanding=0\n",
+           observed_pin_count, observed_settled);
+    assert(!pthread_mutex_unlock(&observed_pin_lock));
     puts("compiled actor TASK/WAKE verified");
     return 0;
 }

@@ -291,6 +291,8 @@ if(ORESLANG_GPU_ACTOR_HOST_ONLY)
     oreslang_gpu_actor_host_test(oreslang-gpu-host-v0-registry
         native_gpu_actor_v0_registry_migration
         tests/gpu_actor_host_turn_bridge_v0_test.cpp)
+    target_sources(oreslang-gpu-host-v0-registry PRIVATE
+        src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     oreslang_gpu_actor_host_test(oreslang-gpu-host-v1-quarantine
         native_gpu_actor_v1_quarantine
         tests/gpu_actor_provider_bridge_v1_test.cpp)
@@ -733,7 +735,7 @@ target_include_directories(oreslang-llvmc PRIVATE
     "${LLVM_INCLUDE_DIRS}"
 )
 add_definitions(${LLVM_DEFINITIONS})
-llvm_map_components_to_libnames(ORE_LLVM_LIBS core support)
+llvm_map_components_to_libnames(ORE_LLVM_LIBS core support transformutils)
 target_link_libraries(oreslang-llvmc PRIVATE ${ORE_LLVM_LIBS})
 option(ATTO_TEST_INTERFACE_CONSUMER "Enable fixed interface consumer test CLI" OFF)
 if(ATTO_TEST_INTERFACE_CONSUMER)
@@ -10425,6 +10427,25 @@ if(BUILD_TESTING AND UNIX)
 endif()
 
 
+# Research-derived checked-i64 rewrites: host oracle and actual compiled guest
+# are intentionally distinct CTest lanes. No compiler fallback.
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME atto_checked_rewrite_oracle_host_only
+        COMMAND "${Python3_EXECUTABLE}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/checked_rewrite_guest.py" --oracle-only)
+    set_tests_properties(atto_checked_rewrite_oracle_host_only
+        PROPERTIES TIMEOUT 15 LABELS "host-only;checked-i64;research")
+    add_test(NAME atto_checked_rewrite_native_guest
+        COMMAND "${Python3_EXECUTABLE}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/checked_rewrite_guest.py"
+          --compiler "$<TARGET_FILE:oreslang-llvmc>" --clang "${ATTO_SCALAR50_CLANG}")
+    set_tests_properties(atto_checked_rewrite_native_guest
+        PROPERTIES TIMEOUT 300 LABELS "native-guest;checked-i64;research"
+        RUN_SERIAL TRUE)
+endif()
+
+
 # Direct original-source checked-i64 parity. The LLVM native C wrapper is i32
 # and limits OS exit status; only the exported @__oreslang_guest_main() is i64.
 # Keep the original source bytes completely unchanged, compile emitted IR to
@@ -11149,6 +11170,22 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME atto-native-select-continuation-admission-test COMMAND atto-native-select-continuation-admission-test)
     set_tests_properties(atto-native-select-continuation-admission-test PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
+endif()
+
+# Native FIFO identity and sampled concurrent history host regressions.
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    foreach(case IN ITEMS ring_identity concurrent_history)
+        set(target "oreslang-native-fifo-${case}")
+        add_executable(${target} tests/native_channel_${case}_test.cpp)
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+        target_compile_features(${target} PRIVATE cxx_std_20)
+        target_link_libraries(${target} PRIVATE Threads::Threads)
+        target_compile_options(${target} PRIVATE
+            $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+        add_test(NAME native_fifo_${case}_host COMMAND ${target})
+        set_tests_properties(native_fifo_${case}_host PROPERTIES TIMEOUT 120 LABELS "host-only;fifo")
+    endforeach()
 endif()
 
 # Selectable channel lifetime and ordering host regressions.

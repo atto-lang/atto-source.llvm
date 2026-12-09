@@ -3,8 +3,17 @@ on:
   pull_request:
     paths:
       - 'tests/native_completion_linearizability_test.cpp'
+      - 'verification/CompletionIdentityHistoryReceipt.mjs'
       - 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp'
       - '.github/workflows/native-completion-linearizability.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/native_completion_linearizability_test.cpp'
+      - 'verification/CompletionIdentityHistoryReceipt.mjs'
+      - 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp'
+      - '.github/workflows/native-completion-linearizability.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -24,11 +33,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Execute actual concurrent histories and mutation controls
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           CXX: ${{ matrix.compiler }}
           FLAGS: ${{ matrix.flags }}
           ASAN_OPTIONS: detect_leaks=1
@@ -37,10 +46,15 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/native_completion_linearizability_test.cpp)" = ff065172cbfb994c7549eb832b6a7d7cb2941988
+          test "$(git hash-object tests/native_completion_linearizability_test.cpp)" = 65d39bf83d8781f926803b34a4d69dcf2bb4aa3b
           "$CXX" --version
           "$CXX" -std=c++20 $FLAGS -pthread -Wall -Wextra -Wpedantic -Werror -Isrc/main/cpp tests/native_completion_linearizability_test.cpp -o "$RUNNER_TEMP/history"
+          test "$(git hash-object verification/CompletionIdentityHistoryReceipt.mjs)" = 27d63a57e762f8adbe907d55b0c90a871aa843eb
+          export ATTO_COMPLETION_RECEIPTS="$RUNNER_TEMP/completion-history.ndjson"
+          rm -f -- "$ATTO_COMPLETION_RECEIPTS"
           timeout 120 "$RUNNER_TEMP/history" | tee "$RUNNER_TEMP/history.receipt"
+          node verification/CompletionIdentityHistoryReceipt.mjs --batch native "$ATTO_COMPLETION_RECEIPTS"
           grep -Ex 'NATIVE_COMPLETION_LINEARIZABILITY_PASS histories=3072 operations=9216 overlapping_pairs=[1-9][0-9]* mutation_controls=3 positive_controls=1' "$RUNNER_TEMP/history.receipt"
+          grep -Fx 'NATIVE_RELEASE_IDENTITY_PASS ordered_histories=90 additional_operations=270 identity_negative_controls=2 identity_positive_controls=1' "$RUNNER_TEMP/history.receipt"
           git diff --exit-code HEAD --
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

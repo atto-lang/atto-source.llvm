@@ -574,12 +574,12 @@ public:
         // '[' / ']' are plain tokens: only the GPU launch geometry and the
         // GPU kernel body envelope consume them; anywhere else the parser
         // rejects them before IR exactly like any other unexpected symbol.
-        // '^' is the caret return marker. '&' stays an unsupported token:
-        // there is no address-of, and the lexer rejects it before parsing.
+        // '^' is the caret return marker. Bare '&' is admitted only as
+        // typed infix integer AND; unary address-of remains unsupported.
         // Single pipe is a token for explicit unsupported actor union diagnostics.
         // This does not admit union lowering or scalar bitwise OR; longest-match
         // pipeline and Boolean operators have already been handled above.
-        if (std::string_view("(){}[],:;+-*/%=.<>@?!^|").find(ch) != std::string_view::npos) {
+        if (std::string_view("(){}[],:;+-*/%=.<>@?!^|&").find(ch) != std::string_view::npos) {
             ++at_;
             return {Kind::Symbol, source_.substr(start, 1), start};
         }
@@ -695,6 +695,7 @@ bool native_pure_scalar_tree(const Expression& expr, std::size_t depth = 1) {
             expr.kind == Expression::Kind::ShiftRight ||
             expr.kind == Expression::Kind::ShiftUnsignedRight ||
             expr.kind == Expression::Kind::Modulo ||
+            expr.kind == Expression::Kind::BitAnd ||
             expr.kind == Expression::Kind::BitXor ||
             expr.kind == Expression::Kind::Equal ||
             expr.kind == Expression::Kind::NotEqual ||
@@ -956,7 +957,7 @@ bool native_constructor_scalar_tree(const Expression& expr,
             expr.kind == Kind::Multiply || expr.kind == Kind::Remainder ||
             expr.kind == Kind::ShiftLeft || expr.kind == Kind::ShiftRight ||
             expr.kind == Kind::ShiftUnsignedRight ||
-            expr.kind == Kind::Modulo || expr.kind == Kind::BitXor ||
+            expr.kind == Kind::Modulo || expr.kind == Kind::BitAnd || expr.kind == Kind::BitXor ||
             expr.kind == Kind::Equal ||
             expr.kind == Kind::NotEqual || expr.kind == Kind::Less ||
             expr.kind == Kind::LessEqual || expr.kind == Kind::Greater ||
@@ -7262,7 +7263,9 @@ private:
             // The initial native finally slice admits only guarded returns
             // and a terminal return in the protected region. No potentially
             // throwing calls, nested effects or suspension can be skipped.
-            if (terminal_try_finally && token_.text != "if")
+            const bool protected_do_if = terminal_try_finally && token_.text == "do" &&
+                peek_next().text == "if";
+            if (terminal_try_finally && token_.text != "if" && !protected_do_if)
                 fail("native terminal try supports only return guards and final return");
             if (token_.text == "do") {
                 const std::string next(peek_next().text);
@@ -8037,11 +8040,10 @@ private:
             helper.parameters.push_back(std::move(param));
         }
         helper.name = "$atto_leading_scalar$" + std::to_string(leading_scalar_helpers_.size());
-        const std::unordered_set<std::string> no_bindings;
         std::size_t budget = 128;
         unsigned calls = 0;
-        std::function<std::unique_ptr<Expression>(unsigned, unsigned)> terminal;
-        terminal = [&](unsigned depth, unsigned precedence) -> std::unique_ptr<Expression> {
+        std::function<std::unique_ptr<Expression>(unsigned, unsigned, bool)> terminal;
+        terminal = [&](unsigned depth, unsigned precedence, bool argument) -> std::unique_ptr<Expression> {
             using K = Expression::Kind;
             if (depth > 16 || budget == 0)
                 fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal budget");
@@ -8049,8 +8051,30 @@ private:
             const auto offset = token_.offset;
             std::unique_ptr<Expression> left;
             if (accept("(")) {
-                left = terminal(depth + 1, 0);
+                left = terminal(depth + 1, 0, argument);
                 require(")");
+            } else if (argument && token_.kind == Kind::Symbol && token_.text == "-") {
+                advance();
+                if (token_.kind == Kind::Integer) {
+                    std::string digits(token_.text);
+                    if (!digits.empty() && digits.front() != '_' &&
+                        digits.back() != '_' && digits.find("__") == std::string::npos) {
+                        digits.erase(std::remove(digits.begin(), digits.end(), '_'), digits.end());
+                        digits.erase(0, digits.find_first_not_of('0'));
+                        if (digits == "9223372036854775808") {
+                            left = make_expression(K::Integer, offset);
+                            left->integer = std::numeric_limits<std::int64_t>::min();
+                            advance();
+                        }
+                    }
+                }
+                if (!left) {
+                    left = make_expression(K::Negate, offset);
+                    left->left = terminal(depth + 1, 3, true);
+                }
+            } else if (argument && token_.kind == Kind::Integer) {
+                left = make_expression(K::Integer, offset);
+                left->integer = integer_literal();
             } else {
                 if (identifier() != callable || ++calls > 16)
                     fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal call must target local callable");
@@ -8059,7 +8083,8 @@ private:
                 call->name = helper.name;
                 for (std::size_t i = 0; i < explicit_arity; ++i) {
                     if (i) require(",");
-                    call->arguments.push_back(leading_scalar_body(no_bindings, budget));
+                    // All nested arguments share the caller's depth, node and call limits.
+                    call->arguments.push_back(terminal(depth + 1, 0, true));
                 }
                 require(")");
                 for (const auto& name : capture_order) {
@@ -8083,11 +8108,11 @@ private:
                 advance();
                 auto op = make_expression(kind, op_offset);
                 op->left = std::move(left);
-                op->right = terminal(depth + 1, binding + 1);
+                op->right = terminal(depth + 1, binding + 1, argument);
                 left = std::move(op);
             }
         };
-        value.result = terminal(0, 0);
+        value.result = terminal(0, 0, false);
         require(";");
         leading_scalar_helpers_.push_back(std::move(helper));
     }
@@ -8332,8 +8357,21 @@ private:
         return left;
     }
 
-    std::unique_ptr<Expression> integer_xor() {
+    std::unique_ptr<Expression> integer_and() {
         auto left = equality();
+        while (token_.text == "&") {
+            const auto offset = token_.offset;
+            advance();
+            auto expr = make_expression(Expression::Kind::BitAnd, offset);
+            expr->left = std::move(left);
+            expr->right = equality();
+            left = std::move(expr);
+        }
+        return left;
+    }
+
+    std::unique_ptr<Expression> integer_xor() {
+        auto left = integer_and();
         // Adjacent ^^ is signed-i64 XOR. Equality binds more tightly,
         // as in the current Java grammar; named Xor remains Boolean.
         while (token_.text == "^^") {
@@ -8341,7 +8379,7 @@ private:
             advance();
             auto expr = make_expression(Expression::Kind::BitXor, offset);
             expr->left = std::move(left);
-            expr->right = equality();
+            expr->right = integer_and();
             left = std::move(expr);
         }
         return left;
@@ -9401,7 +9439,7 @@ private:
                 case K::Integer: case K::Boolean: case K::String:
                 case K::Negate: case K::Abs: case K::LogicalNot:
                 case K::Add: case K::Subtract: case K::Multiply:
-                case K::Remainder: case K::Modulo: case K::BitXor:
+                case K::Remainder: case K::Modulo: case K::BitAnd: case K::BitXor:
                 case K::Equal: case K::NotEqual: case K::Less:
                 case K::LessEqual: case K::Greater: case K::GreaterEqual:
                 case K::LogicalAnd: case K::LogicalOr: case K::LogicalXor:
@@ -10478,6 +10516,7 @@ private:
             case Expression::Kind::ShiftRight:
             case Expression::Kind::ShiftUnsignedRight:
             case Expression::Kind::Modulo:
+            case Expression::Kind::BitAnd:
             case Expression::Kind::BitXor:
             case Expression::Kind::Equal:
             case Expression::Kind::NotEqual:
@@ -10766,6 +10805,7 @@ private:
             case Expression::Kind::ShiftRight:
             case Expression::Kind::ShiftUnsignedRight:
             case Expression::Kind::Modulo:
+            case Expression::Kind::BitAnd:
             case Expression::Kind::BitXor: {
                 ScalarType left = validate_scalar_expression(
                     *expr.left, variables, functions, depth + 1);
