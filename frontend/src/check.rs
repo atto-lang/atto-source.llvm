@@ -682,6 +682,26 @@ pub fn check(p: &Program) -> R<TProgram> {
             return Err(Diagnostic::new(q.pos, "E_UNSUPPORTED", "omittable parameter presence ABI is not integrated"));
         }
     }
+    // Exclusive authority is currently keyed by name and arity. Never
+    // let an overloaded declaration inherit another declaration's proof.
+    // Presence families can change apparent arity, so deny the whole
+    // mixed family until authority is keyed by selected declaration ID.
+    let mut family_counts = BTreeMap::new();
+    let mut arity_counts = BTreeMap::new();
+    let mut presence_names = BTreeSet::new();
+    for f in &p.funcs {
+        *family_counts.entry(f.name.as_str()).or_insert(0usize) += 1;
+        *arity_counts.entry((f.name.as_str(), f.params.len())).or_insert(0usize) += 1;
+        if f.params.iter().any(|q| q.omittable) { presence_names.insert(f.name.as_str()); }
+    }
+    for f in &p.funcs {
+        if f.params.iter().any(|q| q.exclusive)
+            && (arity_counts[&(f.name.as_str(), f.params.len())] != 1
+                || (family_counts[f.name.as_str()] > 1 && presence_names.contains(f.name.as_str()))) {
+            return Err(Diagnostic::new(f.pos, "E_COPY_UNPROVEN",
+                "exclusive call authority requires an unambiguous declaration"));
+        }
+    }
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
