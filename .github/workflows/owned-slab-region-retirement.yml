@@ -1,0 +1,63 @@
+name: Owned actor slab region retirement (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp'
+      - 'src/main/cpp/oreslang/runtime/ManagedRef.hpp'
+      - 'src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp'
+      - 'tests/owned_actor_slab_region_pool_test.cpp'
+      - 'tests/owned_slab_preflight_geometry_test.cpp'
+      - 'tests/formal/owned-slab-preflight-v1.smt2'
+      - 'tests/formal/owned-slab-retirement-v1.smt2'
+      - 'tests/formal/owned-slab-requested-extent-v1.smt2'
+      - '.github/workflows/owned-slab-region-retirement.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute actual actor slab ownership tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/ActorSlabHeap.hpp)" = 4a1e08c938d911c911ab1e2b6f9593d4ab06f780
+          test "$(git hash-object src/main/cpp/oreslang/runtime/ManagedRef.hpp)" = 09f876e0e5d1d54a788d56d2bde80f4f329e07e6
+          test "$(git hash-object tests/owned_slab_preflight_geometry_test.cpp)" = 86f7a25ff3dcc578dda9682ee3eeb72eccd40993
+          test "$(git hash-object src/main/cpp/oreslang/runtime/OwnedActorSlabRegionPool.hpp)" = 508c873b43afc4dbd27d37e2373d470426836227
+          test "$(git hash-object tests/owned_actor_slab_region_pool_test.cpp)" = 98088f1ba19012d07cd2770551e2a064d9f1030c
+          g++ -std=c++17 -Wall -Wextra -Werror -O2 -Isrc/main/cpp tests/owned_actor_slab_region_pool_test.cpp -o /tmp/owned-slab
+          /tmp/owned-slab | tee /tmp/owned-slab.txt
+          grep -Fx 'OWNED_SLAB_RETIREMENT_PASS cycles=4096' /tmp/owned-slab.txt
+          grep -Fx 'OWNED_SLAB_PREFLIGHT_PASS invalid_requests=20480 capacity_boundary=2040' /tmp/owned-slab.txt
+          clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -Isrc/main/cpp tests/owned_actor_slab_region_pool_test.cpp -o /tmp/owned-slab-san
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/owned-slab-san | tee /tmp/owned-slab-san.txt
+          diff -u /tmp/owned-slab.txt /tmp/owned-slab-san.txt
+          g++ -std=c++17 -DNDEBUG -Wall -Wextra -Werror -O2 -Isrc/main/cpp tests/owned_slab_preflight_geometry_test.cpp -o /tmp/preflight
+          /tmp/preflight | grep -Fx 'PREFLIGHT_GEOMETRY_PASS profiles=3 comparisons=628155'
+          clang++ -std=c++17 -DNDEBUG -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -Isrc/main/cpp tests/owned_slab_preflight_geometry_test.cpp -o /tmp/preflight-san
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/preflight-san | grep -Fx 'PREFLIGHT_GEOMETRY_PASS profiles=3 comparisons=628155'
+      - name: Check abstract pin-count retirement proof
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/formal/owned-slab-retirement-v1.smt2)" = 50e34bb426eb6044487cc70aa21282105a5c9019
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 tests/formal/owned-slab-retirement-v1.smt2 > /tmp/owned-proof
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > /tmp/owned-expected
+          diff -u /tmp/owned-expected /tmp/owned-proof
+          test "$(git hash-object tests/formal/owned-slab-requested-extent-v1.smt2)" = 01567b7dd912dd2f978e4339fe270ed5e22f76d2
+          z3 tests/formal/owned-slab-requested-extent-v1.smt2 > /tmp/extent-proof
+          printf 'unsat\nunsat\nunsat\nsat\n' > /tmp/extent-expected
+          diff -u /tmp/extent-expected /tmp/extent-proof
+          test "$(git hash-object tests/formal/owned-slab-preflight-v1.smt2)" = 0a3c2c2104ff11512fdbd7f2beb03e24fe2a5430
+          z3 tests/formal/owned-slab-preflight-v1.smt2 > /tmp/preflight-proof
+          printf 'unsat\nunsat\nunsat\nsat\n' > /tmp/preflight-expected
+          diff -u /tmp/preflight-expected /tmp/preflight-proof
