@@ -1,0 +1,134 @@
+// Trusted host adapter: a wake is a notification, not execution authority.
+// Each actor owns one wait per execution generation. Caller must recheck the
+// event source after arm; retire only after physical execution has stopped.
+#define ATTO_LANE_QUEUE_LIBRARY_ONLY
+#include "lane_lock.cpp"
+
+class WakeLanes {
+public:
+    using Ticket=Queues::Ticket;
+private:
+    enum Phase { idle, ready, running, armed, parked, pending };
+    struct Slot {
+        std::mutex lock;
+        uint64_t gen=0;
+        unsigned lane=0;
+        Phase phase=idle;
+        bool notified=false, cancelled=false;
+    };
+    std::array<Slot,8> slots{};
+    Queues q;
+    static bool exact(const Slot& s,Ticket t) { return t.gen!=0&&s.gen==t.gen; }
+    // Under the adapter actor lock, queue operations take their own locks.
+    // No path from the private queue back to an adapter lock.
+    bool publish(Slot& s,unsigned id) {
+        assert(s.phase==pending&&!s.cancelled&&s.notified);
+        const auto next=q.enqueue(id,s.lane);
+        if(!next)return false; // capacity unavailable; retain notification
+        assert(next==s.gen+1);
+        s.gen=next;s.phase=ready;s.notified=false;return true;
+    }
+public:
+    std::optional<Ticket> enqueue(unsigned id,unsigned lane) {
+        if(id>=slots.size())return std::nullopt;
+        auto& s=slots[id];std::lock_guard guard(s.lock);
+        if(s.phase!=idle)return std::nullopt;
+        auto g=q.enqueue(id,lane);if(!g)return std::nullopt;
+        s.gen=g;s.lane=lane;s.phase=ready;s.notified=s.cancelled=false;
+        return Ticket{id,g};
+    }
+    bool claim(Ticket t,unsigned lane) {
+        if(t.actor>=slots.size())return false;
+        auto& s=slots[t.actor];std::lock_guard guard(s.lock);
+        if(!exact(s,t)||s.phase!=ready||s.lane!=lane||!q.claim(t,lane))return false;
+        s.phase=running;return true;
+    }
+    bool transfer(Ticket t,unsigned from,unsigned to) {
+        if(t.actor>=slots.size())return false;
+        auto& s=slots[t.actor];std::lock_guard guard(s.lock);
+        if(!exact(s,t)||s.phase!=ready||s.lane!=from||!q.transfer(t,from,to))return false;
+        s.lane=to;return true;
+    }
+    bool arm(Ticket t) {
+        if(t.actor>=slots.size())return false;
+        auto& s=slots[t.actor];std::lock_guard guard(s.lock);
+        if(!exact(s,t)||s.phase!=running||s.cancelled||s.gen==UINT64_MAX)return false;
+        s.phase=armed;return true;
+    }
+    bool wake(Ticket t) {
+        if(t.actor>=slots.size())return false;
+        auto& s=slots[t.actor];std::lock_guard guard(s.lock);
+        if(!exact(s,t)||s.cancelled||s.notified||(s.phase!=armed&&s.phase!=parked))return false;
+        s.notified=true;
+        if(s.phase==parked){s.phase=pending;publish(s,t.actor);}
+        return true;
+    }
+    // Trusted carrier must have physically relinquished execution before calling.
+    bool retire_to_wait(Ticket t,unsigned lane) {
+        if(t.actor>=slots.size())return false;
+        auto& s=slots[t.actor];std::lock_guard guard(s.lock);
+        if(!exact(s,t)||s.phase!=armed||s.lane!=lane||!q.finish(t,lane))return false;
+        if(s.cancelled){s.phase=idle;s.notified=false;return true;}
+        s.phase=s.notified?pending:parked;
+        if(s.phase==pending)publish(s,t.actor);
+        return true;
+    }
+    bool retry(Ticket t) {
+        if(t.actor>=slots.size())return false;
+        auto& s=slots[t.actor];std::lock_guard guard(s.lock);
+        return exact(s,t)&&s.phase==pending&&publish(s,t.actor);
+    }
+    bool cancel(Ticket t) {
+        if(t.actor>=slots.size())return false;
+        auto& s=slots[t.actor];std::lock_guard guard(s.lock);
+        if(!exact(s,t)||s.phase==idle||s.cancelled)return false;
+        if(s.phase==running||s.phase==armed){s.cancelled=true;s.notified=false;return true;}
+        if(s.phase==ready&&!q.cancel(t))return false;
+        s.phase=idle;s.notified=false;s.cancelled=true;return true;
+    }
+    bool complete(Ticket t,unsigned lane) {
+        if(t.actor>=slots.size())return false;
+        auto& s=slots[t.actor];std::lock_guard guard(s.lock);
+        if(!exact(s,t)||(s.phase!=running&&s.phase!=armed)||s.lane!=lane||!q.finish(t,lane))return false;
+        s.phase=idle;s.notified=false;return true;
+    }
+    std::optional<Ticket> ready_ticket(unsigned id) {
+        if(id>=slots.size())return std::nullopt;
+        auto& s=slots[id];std::lock_guard guard(s.lock);
+        if(s.phase!=ready)return std::nullopt;
+        return Ticket{id,s.gen};
+    }
+    bool invariant(){return q.invariant();} // underlying queue invariant only
+};
+
+int main(){
+    using T=WakeLanes::Ticket;
+    WakeLanes q;
+    auto t=*q.enqueue(0,0);assert(q.claim(t,0)&&q.arm(t));
+    auto a=*q.enqueue(1,0),b=*q.enqueue(2,0);
+    assert(q.wake(t)&&!q.wake(t)&&!q.ready_ticket(0));
+    assert(q.retire_to_wait(t,0)&&!q.ready_ticket(0)&&!q.retry(t));
+    assert(q.cancel(a)&&q.retry(t)&&!q.retry(t)&&!q.wake(t));
+    auto n=*q.ready_ticket(0);assert(n.gen==t.gen+1&&!q.cancel(t));
+    assert(!q.claim(n,0)&&q.transfer(n,0,1)&&q.claim(n,1)&&q.complete(n,1));
+    assert(q.cancel(b)&&q.invariant());
+    // Late wake, cancellation while blocked, and stale notification after reuse.
+    t=*q.enqueue(0,0);assert(q.claim(t,0)&&q.arm(t)&&q.retire_to_wait(t,0));
+    a=*q.enqueue(1,0);b=*q.enqueue(2,0);
+    assert(q.wake(t)&&!q.retry(t)&&q.cancel(t)&&!q.retry(t));
+    assert(q.cancel(a)&&q.cancel(b));n=*q.enqueue(0,0);
+    assert(n.gen==t.gen+1&&!q.wake(t)&&q.cancel(n));
+    constexpr unsigned rounds=2000;
+    std::array<T,rounds> tickets{};
+    std::barrier gate(3);
+    std::thread notifier([&]{for(unsigned i=0;i<rounds;++i){gate.arrive_and_wait();assert(q.wake(tickets[i]));gate.arrive_and_wait();}});
+    std::thread retire([&]{for(unsigned i=0;i<rounds;++i){gate.arrive_and_wait();assert(q.retire_to_wait(tickets[i],0));gate.arrive_and_wait();}});
+    for(unsigned i=0;i<rounds;++i){auto v=*q.enqueue(0,0);tickets[i]=v;assert(q.claim(v,0)&&q.arm(v));gate.arrive_and_wait();gate.arrive_and_wait();auto r=q.ready_ticket(0);assert(r&&r->gen==v.gen+1&&!q.wake(v)&&q.claim(*r,0)&&q.complete(*r,0)&&q.invariant());}
+    notifier.join();retire.join();
+    std::barrier gate2(3);
+    std::thread notify2([&]{for(unsigned i=0;i<rounds;++i){gate2.arrive_and_wait();q.wake(tickets[i]);gate2.arrive_and_wait();}});
+    std::thread canceller([&]{for(unsigned i=0;i<rounds;++i){gate2.arrive_and_wait();assert(q.cancel(tickets[i]));gate2.arrive_and_wait();}});
+    for(unsigned i=0;i<rounds;++i){auto v=*q.enqueue(0,0);tickets[i]=v;assert(q.claim(v,0)&&q.arm(v));gate2.arrive_and_wait();gate2.arrive_and_wait();assert(q.retire_to_wait(v,0)&&!q.ready_ticket(0)&&!q.retry(v)&&q.invariant());}
+    notify2.join();canceller.join();
+    std::cout<<"WAKE_LANE_BRIDGE_PASS wake_retire=2000 cancel_wake=2000\n";
+}
