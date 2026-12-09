@@ -3,6 +3,7 @@
 // event source after arm; retire only after physical execution has stopped.
 #define ATTO_LANE_QUEUE_LIBRARY_ONLY
 #include "lane_lock.cpp"
+#include <bit>
 
 class WakeLanes {
 public:
@@ -34,8 +35,23 @@ private:
         }
         return std::unique_lock<std::mutex>(admissions[d]);
     }
-    struct RetryCursor { std::mutex lock; unsigned next=0; };
-    std::array<RetryCursor,4> cursors{};
+    // Each lane index is protected by its domain gate, not a separate lock.
+    // One bit per actor; pending actors cannot migrate or change generation.
+    struct PendingIndex { unsigned mask=0, next=0; };
+    std::array<PendingIndex,4> cursors{};
+    static_assert(std::tuple_size_v<decltype(slots)> < sizeof(unsigned)*8);
+    static unsigned bit(unsigned id) { return 1u<<id; }
+    void mark_pending(Slot& s,unsigned id) {
+        assert(s.notified&&!s.cancelled&&(s.phase==armed||s.phase==parked));
+        auto& index=cursors[s.lane];
+        assert(!(index.mask&bit(id)));
+        index.mask|=bit(id);s.phase=pending;
+    }
+    void clear_pending(const Slot& s,unsigned id) {
+        auto& index=cursors[s.lane];
+        assert(s.phase==pending&&(index.mask&bit(id)));
+        index.mask&=~bit(id);
+    }
     const bool automatic;
     void capacity_released(unsigned lane) {
         if(automatic) service_pending_locked(lane,static_cast<unsigned>(slots.size()));
@@ -48,18 +64,22 @@ private:
         const auto next=q.enqueue(id,s.lane);
         if(!next)return false; // capacity unavailable; retain notification
         assert(next==s.gen+1);
+        clear_pending(s,id);
         s.gen=next;s.phase=ready;s.notified=false;return true;
     }
-    // Requires admission gate, no slot lock. Advances even on rejection.
+    // Requires admission gate, no slot lock. A positive budget permits one
+    // indexed pending candidate attempt. A full lane keeps its cursor and
+    // membership unchanged; no other pending candidate can use that capacity.
     bool service_pending_locked(unsigned lane,unsigned budget) {
         if(lane>=cursors.size()||budget==0)return false;
-        auto& c=cursors[lane];std::lock_guard cursor_guard(c.lock);
-        for(unsigned i=0;i<budget&&i<slots.size();++i){
-            const unsigned id=c.next;c.next=(c.next+1)%slots.size();
-            auto& s=slots[id];std::lock_guard slot_guard(s.lock);
-            if(s.phase==pending&&s.lane==lane&&publish(s,id))return true;
-        }
-        return false;
+        auto& c=cursors[lane];
+        if(!c.mask)return false;
+        const unsigned upper=c.mask&(~0u<<c.next);
+        const unsigned id=std::countr_zero(upper?upper:c.mask);
+        auto& s=slots[id];std::lock_guard slot_guard(s.lock);
+        assert(s.phase==pending&&s.lane==lane&&s.notified&&!s.cancelled);
+        if(!publish(s,id))return false;
+        c.next=(id+1)%slots.size();return true;
     }
 public:
     explicit WakeLanes(bool auto_retry=false):automatic(auto_retry) {}
@@ -115,7 +135,7 @@ public:
         auto& s=slots[t.actor];std::lock_guard guard(s.lock);
         if(!exact(s,t)||s.cancelled||s.notified||(s.phase!=armed&&s.phase!=parked))return false;
         s.notified=true;
-        if(s.phase==parked){s.phase=pending;publish(s,t.actor);}
+        if(s.phase==parked){mark_pending(s,t.actor);publish(s,t.actor);}
         return true;
     }
     // Trusted carrier must have physically relinquished execution before calling.
@@ -126,8 +146,8 @@ public:
         auto& s=slots[t.actor];std::lock_guard guard(s.lock);
         if(!exact(s,t)||s.phase!=armed||s.lane!=lane||!q.finish(t,lane))return false;
         if(s.cancelled){s.phase=idle;s.notified=false;return true;}
-        s.phase=s.notified?pending:parked;
-        if(s.phase==pending)publish(s,t.actor);
+        if(s.notified){mark_pending(s,t.actor);publish(s,t.actor);}
+        else s.phase=parked;
         return true;
     }
     bool retry(Ticket t) {
@@ -147,6 +167,7 @@ public:
             if(!exact(s,t)||s.phase==idle||s.cancelled)return false;
             if(s.phase==running||s.phase==armed){s.cancelled=true;s.notified=false;return true;}
             if(s.phase==ready){if(!q.cancel(t))return false;released=s.lane;}
+            if(s.phase==pending)clear_pending(s,t.actor);
             s.phase=idle;s.notified=false;s.cancelled=true;
         }
         if(released)capacity_released(*released);
@@ -167,7 +188,22 @@ public:
         if(s.phase!=ready)return std::nullopt;
         return Ticket{id,s.gen};
     }
-    bool invariant(){std::lock_guard a(admissions[0]);std::lock_guard b(admissions[1]);return q.invariant();} // underlying queue invariant only
+    // Debug snapshot: both domain gates exclude every adapter mutation.
+    // Check index membership in addition to the underlying queue invariant.
+    bool invariant(){
+        std::lock_guard a(admissions[0]);std::lock_guard b(admissions[1]);
+        std::array<unsigned,4> expected{};
+        for(unsigned id=0;id<slots.size();++id){
+            auto& s=slots[id];std::lock_guard guard(s.lock);
+            if(s.phase==pending){
+                if(s.lane>=cursors.size()||!s.notified||s.cancelled||!s.gen)return false;
+                expected[s.lane]|=bit(id);
+            }
+        }
+        for(unsigned lane=0;lane<cursors.size();++lane)
+            if(cursors[lane].mask!=expected[lane]||cursors[lane].next>=slots.size())return false;
+        return q.invariant();
+    }
 };
 
 #ifndef ATTO_WAKE_LANE_LIBRARY_ONLY
