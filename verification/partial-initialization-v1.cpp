@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <limits>
+#include <string_view>
 using namespace atto_multi_pool_v1;
 using L = Ledger<1, 3>;
 static void need(bool b) { if (!b) std::abort(); }
@@ -54,7 +55,9 @@ struct Object {
 };
 using Array = ConstructedArray<Object,3,Backing>;
 static_assert(!std::is_move_constructible_v<Array> && !std::is_copy_constructible_v<Array>);
-int main(){
+int main(int argc,char** argv){
+    const bool trace=argc==2 && std::string_view(argv[1])=="--trace";
+    need(argc==1 || trace);
     unsigned cases=0, constructor_faults=0, caller_faults=0, admitted=0, rejected=0;
     // Sixteen repetitions, all nonempty lengths and all failed prefix indices;
     // held peer debt, exact/insufficient capacity, allocator rejection,
@@ -93,6 +96,11 @@ int main(){
         need(c.allocations==static_cast<unsigned>(allocated||mode==2));
         need(c.attempts==(allocated?(fail<n?fail+1:n):0));
         need(c.completed==(allocated?fail:0));
+        if(trace){
+            std::printf("%u\t%zu\t%zu\t%u\t%zu\t%zu\t%zu\t%zu\t%zu\t%d\t%llu\t",rep,n,fail,mode,c.allocations,c.attempts,c.completed,c.destroyed,c.releases,threw,static_cast<unsigned long long>(ledger.used()[0]));
+            for(std::size_t i=0;i<c.destroyed;++i)std::putchar(static_cast<int>('0'+c.order[i]));
+            std::putchar('\n');
+        }
         if(third)need(ledger.acknowledge_reclaim(*third));
         if(second)need(ledger.acknowledge_reclaim(*second));
         need(ledger.acknowledge_reclaim(*peer)&&ledger.used()[0]==0);
@@ -104,5 +112,5 @@ int main(){
         Array a(ledger,b,n,[&](std::size_t i){return Object(c,i);});need(!a.valid()&&!a.at(0));
     }
     need(c.allocations==0&&c.attempts==0&&ledger.used()[0]==0);
-    std::printf("CBC_PARTIAL_INIT_PASS cases=%u constructor_faults=%u caller_faults=%u admitted=%u rejected=%u controls=2\n",cases,constructor_faults,caller_faults,admitted,rejected);
+    if(!trace)std::printf("CBC_PARTIAL_INIT_PASS cases=%u constructor_faults=%u caller_faults=%u admitted=%u rejected=%u controls=2\n",cases,constructor_faults,caller_faults,admitted,rejected);
 }
