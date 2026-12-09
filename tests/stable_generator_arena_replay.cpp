@@ -10,6 +10,7 @@
 #include <vector>
 #include <algorithm>
 #include <limits>
+#include <optional>
 using U=std::uint32_t;
 using V=std::uint64_t;
 static void check(bool b){if(!b) std::abort();}
@@ -32,6 +33,13 @@ class Arena {
     int resolve(Receipt r)const {if(r.arena!=identity||r.id<0||r.id>=cap||!r.gen)return -1;auto e=a[r.id];return e.req&&e.gen==r.gen?r.id:-1;}
 public:
     Arena(U lim,int c,V id):limit(lim),cap(c),empty(c),identity(id){check(lim>=8&&lim<=bytes.size()&&lim%8==0&&c>=0&&c<=64&&id);heads.fill(-1);for(int i=0;i<c;i++)vacant[i]=c-i-1;}
+    Arena(const Arena&)=delete;
+    Arena& operator=(const Arena&)=delete;
+    Arena(Arena&&)=delete;
+    Arena& operator=(Arena&&)=delete;
+#ifdef ATTO_STABLE_ARENA_TEST
+    void seed_generation_for_test(U value){check(gen==0&&tail==8&&live==0&&requested==0);gen=value;}
+#endif
     Receipt alloc(U c){if(c>16||gen==std::numeric_limits<U>::max())return {};U n=56+8*c;U eligible=mask&(~U(0)<<c);int i;
         if(eligible){i=heads[std::countr_zero(eligible)];remove(i);}else{if(!empty||n>limit-tail)return {};i=link(last,tail,n);tail+=n;}
         auto &e=a[i];U rem=e.n-n;if(rem>=56&&empty){e.n=n;int r=link(i,e.off+n,rem);int q=a[r].q;if(q>=0&&!a[q].req&&a[q].n+rem<=184){remove(q);merge(r,q);}insert(r);}
@@ -47,12 +55,14 @@ public:
         for(int k=0;k<17;k++){p=-1;if(heads[k]>=0)m|=U(1)<<k;for(int i=heads[k];i>=0;i=a[i].fq){check(i<cap&&!indexed[i]++);auto e=a[i];check(e.indexed&&!e.req&&cls(e.n)==k&&e.fp==p);p=i;}}
         check(m==mask&&empty>=0&&empty<=cap);for(int j=0;j<empty;j++){int i=vacant[j];check(i>=0&&i<cap&&!vac[i]++);}for(int i=0;i<cap;i++){auto e=a[i];check(physical[i]+vac[i]==1&&physical[i]==int(e.n!=0)&&indexed[i]==int(e.indexed));}}
 };
-int main(int argc,char**argv){check(argc==2);std::ifstream in(argv[1]);check(bool(in));Arena arena(8,0,1),foreign(64,1,2);Receipt f=foreign.alloc(0);check(f.gen!=0);std::vector<Receipt> receipts;std::string line;U count=0,profiles=0;
-    while(std::getline(in,line)){if(line.empty()||line[0]=='#')continue;std::istringstream s(line);std::string op,expected,actual;s>>op;if(op=="arena"){check(arena.usage()==std::array<U,4>{});U lim;int cap;s>>lim>>cap;check(bool(s));arena=Arena(lim,cap,3+profiles++);receipts.clear();continue;}U id=0,c=0;V v=0;auto get=[&](U j){return j<receipts.size()?receipts[j]:Receipt{};};
+#ifndef ATTO_STABLE_ARENA_TEST
+int main(int argc,char**argv){check(argc==2);std::ifstream in(argv[1]);check(bool(in));std::optional<Arena> holder;holder.emplace(8,0,1);Arena foreign(64,1,2);Receipt f=foreign.alloc(0);check(f.gen!=0);std::vector<Receipt> receipts;std::string line;U count=0,profiles=0;
+    while(std::getline(in,line)){Arena& arena=*holder;if(line.empty()||line[0]=='#')continue;std::istringstream s(line);std::string op,expected,actual;s>>op;if(op=="arena"){check(arena.usage()==std::array<U,4>{});U lim;int cap;s>>lim>>cap;check(bool(s));holder.emplace(lim,cap,3+profiles++);receipts.clear();continue;}U id=0,c=0;V v=0;auto get=[&](U j){return j<receipts.size()?receipts[j]:Receipt{};};
         if(op=="alloc"){s>>id>>c;check(id==receipts.size());auto r=arena.alloc(c);receipts.push_back(r);actual=r.gen?"1":"0";}
         else if(op=="close"){s>>id;actual=arena.close(get(id))?"1":"0";}
         else if(op=="write"){s>>id>>c>>v;actual=arena.write(get(id),c,v)?"1":"0";}
         else if(op=="read"){s>>id>>c;actual=arena.read(get(id),c,v)?std::to_string(v):"-";}
         else if(op=="trim")actual=std::to_string(arena.trim());else if(op=="foreign")actual=arena.close(f)?"1":"0";else check(false);
         std::array<U,4> usage{};s>>expected>>usage[0]>>usage[1]>>usage[2]>>usage[3];check(bool(s));if(actual!=expected||arena.usage()!=usage){std::cerr<<"mismatch operation "<<count<<": "<<line<<" actual="<<actual<<'\n';return 1;}arena.audit();count++;
-    }check(count==10421&&profiles==5&&arena.usage()==std::array<U,4>{});check(foreign.close(f)&&foreign.trim()==56);foreign.audit();std::cout<<"STABLE_ARENA_REPLAY_PASS profiles="<<profiles<<" operations="<<count<<'\n';}
+    }check(count==10421&&profiles==5&&holder->usage()==std::array<U,4>{});check(foreign.close(f)&&foreign.trim()==56);foreign.audit();std::cout<<"STABLE_ARENA_REPLAY_PASS profiles="<<profiles<<" operations="<<count<<'\n';}
+#endif
