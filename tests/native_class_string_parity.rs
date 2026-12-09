@@ -1259,7 +1259,7 @@ fn main() {
             "record-return-not-os-status" => Some("OS entrypoint requires"),
             "record-return-unknown-type" => Some("unknown record class"),
             "wrong-console-type" => Some("stdio requires string, int or bool"),
-            "variadic-console-type-mismatch" => Some("addition operand types"),
+            "variadic-console-type-mismatch" => Some("string concatenation requires string, got int"),
             "console-tagged-call-admission" => Some("stdio requires string, int or bool"),
             "console-array-ownership-escape" => Some("native Array<int> is non-Copy and cannot escape"),
             _ => None,
