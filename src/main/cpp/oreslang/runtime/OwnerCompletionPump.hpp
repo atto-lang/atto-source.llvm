@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 namespace oreslang::runtime {
@@ -50,7 +51,7 @@ private:
     std::array<Slot,N> slots_{};
     std::array<std::size_t,N> ready_{};
     std::array<std::size_t,N> free_{};
-    std::size_t free_count_=N;
+    std::size_t free_count_=0;
     std::size_t head_=0,tail_=0,count_=0,live_=0;
     bool sealed_=false,active_=false;
     static std::size_t advance(std::size_t i){return i+1==N?0:i+1;}
@@ -69,7 +70,15 @@ private:
         }
     };
 public:
-    OwnerCompletionPump(){for(std::size_t i=0;i<N;++i)free_[i]=N-1-i;}
+    OwnerCompletionPump():OwnerCompletionPump(0){}
+    // Seeded host-only constructor; generation cannot exceed this instance's limit.
+    explicit OwnerCompletionPump(std::uint64_t initial_generation){
+        if(initial_generation>GenerationLimit)throw std::invalid_argument("generation seed exceeds limit");
+        for(std::size_t i=0;i<N;++i){
+            slots_[i].generation=initial_generation;
+            if(initial_generation<GenerationLimit)free_[free_count_++]=N-1-i;
+        }
+    }
     // Reserve before initiating I/O. Exhausted generations permanently retire
     // their slot; no wrapping, no caller-supplied identity or generation.
     std::optional<Ticket> reserve(){
