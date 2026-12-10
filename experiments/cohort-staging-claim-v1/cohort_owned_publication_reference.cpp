@@ -16,7 +16,7 @@ using View = std::shared_ptr<const Roster>;
 struct Reservation {
     const std::uint64_t episode;
     const View roster;
-    enum State { fresh, staged, cleanup, published };
+    enum State { fresh, staged, cleanup, released, published };
     mutable std::mutex fence;
     mutable State state=fresh;
     bool issue() const {
@@ -27,7 +27,13 @@ struct Reservation {
     bool fence_cleanup() const {
         std::lock_guard lock(fence);
         if(state==published)return false;
-        state=cleanup; return true;
+        if(state!=released)state=cleanup;
+        return true;
+    }
+    bool confirm_release() const {
+        std::lock_guard lock(fence);
+        if(state!=cleanup)return false;
+        state=released; return true;
     }
     Reservation(std::uint64_t e, Roster r) : episode(e), roster(std::make_shared<const Roster>(r)) {
         if (!e || e > INT64_MAX || !r[0] || !r[1] || r[0] == r[1]) std::abort();
@@ -52,13 +58,24 @@ public:
         if(retained->state!=Reservation::staged)return {};
         retained->state=Reservation::cleanup;
         phase_=3;
-        return std::exchange(token_, {});
+        return retained;
     }
+private:
+    bool reconcile_locked(std::uint64_t episode) {
+        if((phase_!=2 && phase_!=3) || !token_ || token_->episode!=episode)return false;
+        auto retained=token_;
+        std::lock_guard fence(retained->fence);
+        if(retained->state!=Reservation::released)return false;
+        token_.reset(); phase_=4; return true;
+    }
+public:
     bool finish_discard() {
         std::lock_guard lock(lock_);
-        if (phase_!=3) return false;
-        phase_=4;
-        return true;
+        return phase_==3 && reconcile_locked(token_->episode);
+    }
+    bool reconcile_released(std::uint64_t episode) {
+        std::lock_guard lock(lock_);
+        return reconcile_locked(episode);
     }
     unsigned phase() { std::lock_guard lock(lock_); return phase_; }
 };
@@ -118,7 +135,7 @@ int main() {
                 else if(action==1) { expected=phases[i]==2; auto t=c.discard(e); actual=bool(t);
                     if(t)check(t==(i?tb:ta));
                     if(expected)phases[i]=3; }
-                else { expected=phases[i]==3; actual=c.finish_discard(); if(expected)phases[i]=4; }
+                else { expected=phases[i]==3; if(expected)check((i?tb:ta)->confirm_release()); actual=c.finish_discard(); if(expected)phases[i]=4; }
             } else if(op==6) actual=reg.commit(pa.get(),cb,a);
             else actual=reg.commit(pa.get(),ca,b);
             check(actual==expected); check(ca.phase()==unsigned(phases[0]) && cb.phase()==unsigned(phases[1])); if(actual)++accepted;else ++denied;
@@ -144,7 +161,7 @@ int main() {
         check(*left.snapshot()==(win1?*token->roster:Roster{0,0}));
         check(*right.snapshot()==(win2?*token->roster:Roster{0,0}));
         check(!left.commit(l.get(),claim,a) && !right.commit(r.get(),claim,a) && !claim.discard(a));
-        if(disposed)check(disposed==token && claim.finish_discard());
+        if(disposed)check(disposed==token && token->confirm_release() && claim.finish_discard());
         check(claim.phase()==4 && !claim.finish_discard());
         duplicate_denied=false;
         try { Claim duplicate(token); } catch (const std::logic_error&) { duplicate_denied=true; }
@@ -152,7 +169,7 @@ int main() {
         Registry stale; auto t=make_token(a,{5,6}), u=make_token(a,{7,8}); Claim first(t), second(u);
         auto p=stale.prepare(first,a,t), q=stale.prepare(second,a,u);
         check(stale.commit(p.get(),first,a)); check(!stale.commit(q.get(),second,a));
-        check(second.discard(a)==u && second.finish_discard());
+        check(second.discard(a)==u && u->confirm_release() && second.finish_discard());
     }
     for(unsigned round=0;round<256;++round) {
         Registry reg; auto token=make_token(a,{1,2}); Claim claim(token);
@@ -180,8 +197,27 @@ int main() {
         Registry reg; auto token=make_token(a,{1,2}); Claim claim(token);
         auto before=reg.snapshot(); auto p=reg.prepare(claim,a,token);
         if(round%2==0){check(reg.commit(p.get(),claim,a));check(!token->fence_cleanup());}
-        else {check(claim.discard(a)==token);check(token->fence_cleanup());check(!reg.commit(p.get(),claim,a));check(reg.snapshot()==before);check(claim.finish_discard());}
+        else {check(claim.discard(a)==token);check(token->fence_cleanup());check(!reg.commit(p.get(),claim,a));check(reg.snapshot()==before);check(token->confirm_release());check(claim.finish_discard());}
     }
+    for(unsigned round=0;round<256;++round) {
+        auto token=make_token(a,{1,2}); check(!token->confirm_release()); Claim claim(token);
+        check(!token->confirm_release());
+        if(round%2==0)check(claim.discard(a)==token);else check(token->fence_cleanup());
+        check(!claim.finish_discard() && !claim.reconcile_released(a));
+        auto foreign=make_token(a,{1,2}); check(foreign->fence_cleanup() && foreign->confirm_release());
+        check(!claim.reconcile_released(a));
+        check(token->confirm_release() && !claim.reconcile_released(b));
+        std::barrier start(2); bool first=false;
+        std::thread t([&]{start.arrive_and_wait();first=claim.reconcile_released(a);});
+        start.arrive_and_wait(); bool second=claim.reconcile_released(a); t.join();
+        check(first!=second && claim.phase()==4);
+        check(token->fence_cleanup() && !token->confirm_release());
+        bool denied=false; try { Claim retry(token); } catch(const std::logic_error&) { denied=true; }
+        check(denied);
+        auto live=make_token(a,{3,4}); Claim c(live); Registry reg; auto p=reg.prepare(c,a,live);
+        check(reg.commit(p.get(),c,a)); check(!live->fence_cleanup() && !live->confirm_release() && !c.reconcile_released(a));
+    }
+    std::cout << "PASS RELEASE_RECEIPT reconciliation_races=256 foreign_receipts=256 unconfirmed_rejections=256 published_rejections=256\n";
     std::cout << "PASS CLEANUP_FENCE publish_cleanup_races=256 issue_cleanup_races=256 forced_orderings=256\n";
     std::cout << "PASS OWNED_NATIVE_TRACES histories=32768 transitions=163840 accepted=" << accepted << " denied=" << denied << '\n';
     std::cout << "PASS NATIVE_SHARED_CLAIM races=256 stale_cleanup=256 duplicate_claim_denials=512\n";

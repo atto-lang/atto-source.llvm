@@ -72,7 +72,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           src=experiments/cohort-staging-claim-v1/cohort_owned_publication_reference.cpp
-          test "$(git hash-object "$src")" = 2e9768707bb03af78e4c0fe5f6e88bb537b6812b
+          test "$(git hash-object "$src")" = 1ece121274957fbd15ccb57c8cb968604cd90cb1
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
           for opt in O0 O3; do
@@ -81,11 +81,13 @@ jobs:
             grep -Fxq 'PASS OWNED_NATIVE_TRACES histories=32768 transitions=163840 accepted=53208 denied=110632' "$work/result"
             grep -Fxq 'PASS NATIVE_SHARED_CLAIM races=256 stale_cleanup=256 duplicate_claim_denials=512' "$work/result"
             grep -Fxq 'PASS CLEANUP_FENCE publish_cleanup_races=256 issue_cleanup_races=256 forced_orderings=256' "$work/result"
+            grep -Fxq 'PASS RELEASE_RECEIPT reconciliation_races=256 foreign_receipts=256 unconfirmed_rejections=256 published_rejections=256' "$work/result"
           done
           clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -pthread -O1 -g -fsanitize=address,undefined "$src" -o "$work/san"
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 "$work/san" | tee "$work/result"
           grep -Fxq 'PASS OWNED_NATIVE_TRACES histories=32768 transitions=163840 accepted=53208 denied=110632' "$work/result"
           grep -Fxq 'PASS NATIVE_SHARED_CLAIM races=256 stale_cleanup=256 duplicate_claim_denials=512' "$work/result"
           grep -Fxq 'PASS CLEANUP_FENCE publish_cleanup_races=256 issue_cleanup_races=256 forced_orderings=256' "$work/result"
+          grep -Fxq 'PASS RELEASE_RECEIPT reconciliation_races=256 foreign_receipts=256 unconfirmed_rejections=256 published_rejections=256' "$work/result"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           echo "NATIVE_OWNED_PUBLICATION_REFERENCE_ONLY=$EXPECTED_HEAD"
