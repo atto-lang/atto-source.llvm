@@ -72,6 +72,21 @@ def tool_path(value):
     return str(pathlib.Path(path).resolve(strict=True))
 
 
+def full_width_module(emitted):
+    """Append an oracle-only shim to the exact compiler-produced module."""
+    wrappers = re.findall(
+        rb"(?m)^define i32 @main\(\) \{\nentry:\n  %answer = call i64 @(atto_func_[0-9]+)\(\)\n"
+        rb"  %code = trunc i64 %answer to i32\n  ret i32 %code\n\}", emitted)
+    if len(wrappers) != 1:
+        raise RuntimeError("unrecognized scalar entry wrapper")
+    symbol = wrappers[0]
+    definition = rb"(?m)^define internal i64 @" + symbol + rb"\(\) \{"
+    if len(re.findall(definition, emitted)) != 1 or b"@__oreslang_guest_main" in emitted:
+        raise RuntimeError("unrecognized or colliding full-width entry")
+    return emitted + (b"\ndefine i64 @__oreslang_guest_main() {\nentry:\n"
+                      b"  %value = call i64 @" + symbol + b"()\n  ret i64 %value\n}\n")
+
+
 def native(cases, compiler, clang, objcopy, probe):
     observations = []
     with tempfile.TemporaryDirectory(prefix="atto-dynamic-mul-") as tmp:
@@ -92,6 +107,10 @@ def native(cases, compiler, clang, objcopy, probe):
                 raise RuntimeError("missing checked-overflow lowering")
             row = {"source_sha256": case["sha256"], "ir_sha256": sha_file(ir),
                    "expected": case["expected"], "modes": {}}
+            if case["expected"] is not None:
+                adapted = work / "oracle-linked.ll"
+                adapted.write_bytes(full_width_module(emitted))
+                row["oracle_linked_ir_sha256"] = sha_file(adapted)
             for opt in ("-O0", "-O2"):
                 obj = work / "guest.o"
                 exe = work / "guest"
@@ -103,7 +122,7 @@ def native(cases, compiler, clang, objcopy, probe):
                     verify_guest(observed, None)
                     row["modes"][opt] = {"exit": observed.returncode}
                 else:
-                    require_ok(run([clang, opt, "-Wno-override-module", "-x", "ir", "-c", str(ir), "-o", str(obj)]))
+                    require_ok(run([clang, opt, "-Wno-override-module", "-x", "ir", "-c", str(adapted), "-o", str(obj)]))
                     require_ok(run([objcopy, "--redefine-sym", "main=atto_exit_wrapper", str(obj)]))
                     require_ok(run([clang, opt, "-std=c11", "-Wall", "-Wextra", "-Werror", probe, str(obj), "-o", str(exe)]))
                     observed = run([str(exe), case["expected"]], timeout=5)
