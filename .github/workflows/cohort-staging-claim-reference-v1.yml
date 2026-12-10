@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'experiments/cohort-staging-claim-v1/cohort_staging_claim_reference.cpp'
+      - 'experiments/cohort-staging-claim-v1/cohort_publication_reference.cpp'
       - '.github/workflows/cohort-staging-claim-reference-v1.yml'
   workflow_dispatch:
 permissions:
@@ -41,3 +42,23 @@ jobs:
           grep -Fxq "$expected" "$work/result"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           echo "NATIVE_COHORT_STAGING_REFERENCE_ONLY=$EXPECTED_HEAD"
+      - name: Compile and execute concurrent native publication reference
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          src=experiments/cohort-staging-claim-v1/cohort_publication_reference.cpp
+          test "$(git hash-object "$src")" = d14d37199f9ea689b31cd4b749c03cb9a9261d2b
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          expected='PASS NATIVE_COHORT_PUBLICATION rounds=256 competing_commits=512 reader_snapshots=262144 denied_preparations=1536'
+          g++ -std=c++20 -Wall -Wextra -Werror -pedantic -O3 -pthread "$src" -o "$work/ref"
+          "$work/ref" | tee "$work/result"
+          grep -Fxq "$expected" "$work/result"
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -pthread "$src" -o "$work/sanitized"
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 "$work/sanitized" | tee "$work/result"
+          grep -Fxq "$expected" "$work/result"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo "NATIVE_COHORT_PUBLICATION_REFERENCE_ONLY=$EXPECTED_HEAD"
