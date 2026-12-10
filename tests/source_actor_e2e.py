@@ -75,6 +75,14 @@ def parse_actor_receipt(line):
     # claim readiness or execute DATA in that canceled startup incarnation.
     if fields["constructor_on_worker"] == 0:
         assert fields["ready"] == fields["processed"] == fields["last"] == 0, fields
+    assert all(0 <= value <= (1 << 64) - 1 for key, value in fields.items()
+               if key != "last"), fields
+    assert -(1 << 63) <= fields["last"] < (1 << 63), fields
+    assert fields["processed"] <= fields["accepted"], fields
+    assert fields["abandoned"] == fields["accepted"] - fields["processed"], fields
+    assert fields["successful"] <= fields["processed"], fields
+    assert fields["failed"] == fields["processed"] - fields["successful"], fields
+    assert fields["failure_code"] == 0 or fields["failed"] > 0, fields
     return fields
 
 
