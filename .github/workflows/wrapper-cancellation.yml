@@ -1,7 +1,7 @@
 name: Wrapper cancellation invariant proof
 on:
   pull_request:
-    paths: ['formal/WrapperCancellation.smt2', '.github/workflows/wrapper-cancellation.yml']
+    paths: ['formal/WrapperCancellation.smt2', 'formal/WrapperGeneration.smt2', '.github/workflows/wrapper-cancellation.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,4 +31,10 @@ jobs:
           cat "$RUNNER_TEMP/wrapper-cancel.out"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat | diff - "$RUNNER_TEMP/wrapper-cancel.out"
           test -z "$(git status --porcelain)"
-          echo 'WRAPPER_CANCEL_PASS abstract_unsat=7 witness_sat=5 actual_compiler=NOT_EXECUTED'
+          test "$(git hash-object formal/WrapperGeneration.smt2)" = 8effdcab723908463a335efda1ae4062b9f06e6f
+          timeout 60s z3 -smt2 formal/WrapperGeneration.smt2 > "$RUNNER_TEMP/wrapper-generation.out" 2> "$RUNNER_TEMP/wrapper-generation.err"
+          test ! -s "$RUNNER_TEMP/wrapper-generation.err"
+          cat "$RUNNER_TEMP/wrapper-generation.out"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/wrapper-generation.out"
+          test -z "$(git status --porcelain)"
+          echo 'WRAPPER_CANCEL_GENERATION_PASS abstract_unsat=17 witness_sat=9 actual_compiler=NOT_EXECUTED'
