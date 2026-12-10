@@ -49,3 +49,31 @@ jobs:
             done
           done
           echo 'QUEUE_DELIVERY_SCALAR_PASS cases=27 mutants=5 opt=O0,O2'
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay scalar lease guard model (MODEL_ONLY)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 2d2790c735c493afd2b03121d4dc706101fad500
+          model=contracts/queue-delivery-v1/lease-guard-partition-v1.smt2
+          test "$(git hash-object --no-filters "$model")" = 08de16f8455a9446615aa27b25c47725afe90a8c
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          for ((i=0; i<7; i++)); do printf 'unsat\n'; done > "$tmp/expected"
+          for ((i=0; i<5; i++)); do printf 'sat\n'; done >> "$tmp/expected"
+          z3 -smt2 "$model" > "$tmp/actual"
+          diff -u "$tmp/expected" "$tmp/actual"
+          echo 'MODEL_ONLY queue_lease_guard_partition checks=12 unsat=7 sat=5'
