@@ -2339,7 +2339,9 @@ public:
                 program.functions.push_back(function({}, exported));
                 continue;
             }
-            if (exported && token_.text != "class") fail("native public module wrapper is not supported in the i64 subset");
+            if (exported && token_.text != "class" &&
+                    (token_.text != "module" || !relative_import_unit_))
+                fail("native public module wrapper is not supported at the executable source root");
             if (accept("serial")) {
                 require("actor");
                 fail("native serial actor requires shared HTTP/message lane lowering");
@@ -2350,6 +2352,7 @@ public:
                 if (!defined_type_aliases_.empty() || !forwards_.empty())
                     fail("native module wrapper cannot import file-root forward aliases");
                 program.module = identifier();
+                program.public_module = exported;
                 if (accept("conforms")) {
                     do program.conforms.push_back(identifier()); while (accept(","));
                 }
@@ -9396,12 +9399,12 @@ private:
             auto expr = make_expression(Expression::Kind::String, offset);
             expr->name = string_literal(token_.text);
             advance();
-            return expr;
+            return member_postfix(std::move(expr), offset);
         }
         if (token_.kind == Kind::Template) {
             const std::string_view raw = token_.text;
             advance();
-            return template_literal(raw, offset);
+            return member_postfix(template_literal(raw, offset), offset);
         }
         if (token_.kind == Kind::Identifier &&
                 named_aggregate_locals_.count(std::string(token_.text)))
@@ -9671,7 +9674,7 @@ private:
                 fail("native tuple literal unsupported: fixed product layout and ownership lowering are not implemented");
             }
             require(")");
-            return inner;
+            return member_postfix(std::move(inner), offset);
         }
         if (token_.kind == Kind::Integer) {
             auto expr = make_expression(Expression::Kind::Integer, offset);
@@ -9971,8 +9974,12 @@ private:
                 fail("native sum constructor requires its exact positional payload arity");
             expr->kind = Expression::Kind::SumConstruct;
         }
-        // Class-owned array expressions are intentionally limited to one
-        // field selection followed by a native array method or .size.
+        return member_postfix(std::move(expr), offset);
+    }
+
+    std::unique_ptr<Expression> member_postfix(std::unique_ptr<Expression> expr,
+                                               std::size_t offset) {
+        // Semantic resolution checks each method against its typed receiver.
         while (accept(".")) {
             auto field = make_expression(Expression::Kind::Field, offset);
             field->left = std::move(expr);
@@ -10700,6 +10707,18 @@ private:
                             "String.contains_literal requires a String needle at byte " +
                             std::to_string(expr.offset));
                     return expr.resolved_type = ScalarType::Bool;
+                }
+                if (expr.name == "replace_literal") {
+                    if (!expr.left || expr.arguments.size() != 2)
+                        throw std::runtime_error(
+                            "String.replace_literal requires two String arguments at byte " +
+                            std::to_string(expr.offset));
+                    require_type(validate_scalar_expression(*expr.left, variables, functions, depth + 1),
+                        ScalarType::String, "String.replace_literal receiver");
+                    for (const auto& argument : expr.arguments)
+                        require_type(validate_scalar_expression(*argument, variables, functions, depth + 1),
+                            ScalarType::String, "String.replace_literal argument");
+                    return expr.resolved_type = ScalarType::String;
                 }
                 std::string receiver;
                 if (expr.left) receiver = native_place_key(*expr.left);

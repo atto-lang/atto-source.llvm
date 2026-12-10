@@ -3399,6 +3399,11 @@ if(BUILD_TESTING)
     # This is the scalar/import subset only, NOT Java TestKit/actor parity.
     if(UNIX)
         find_program(ORE_ATTO_BASH NAMES bash REQUIRED)
+        add_test(NAME native_defined_callable_and_public_module_aot
+            COMMAND "${CMAKE_COMMAND}" -E env "CLANG=${ORE_RT_AOT_CLANG}"
+                "${ORE_ATTO_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-defined-callable-native.sh"
+                "$<TARGET_FILE:oreslang-llvmc>")
+        set_tests_properties(native_defined_callable_and_public_module_aot PROPERTIES TIMEOUT 45)
         add_test(NAME native_atto_first_source_import_aot_parity
             COMMAND "${ORE_ATTO_BASH}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/atto_first_aot_import_parity.sh"

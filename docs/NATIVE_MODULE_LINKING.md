@@ -30,6 +30,18 @@ identities. Private class storage and synchronous scalar/class borrows inside a
 module retain the existing native ownership proof; cross-module scalar reborrows
 are checked after binding, with lexical argument evaluation order unchanged.
 
+Imported units may spell their wrapper `define pub module math as ... end`.
+Only public members are visible through `import module math`. A direct file
+function or class import cannot select a member from a public wrapper.
+The linked members use internal native symbols in ordinary hosted programs.
+Existing relative-import source that uses the legacy wrapper continues to work.
+
+Synchronous hosted String code can use `replace_literal(needle, replacement)`.
+The operation replaces disjoint byte spans in the original Unicode text, including
+embedded NUL, and keeps the result in the caller's String region. An empty needle
+or exhausted region makes the invocation fail. This path is available to ordinary
+compiled programs and their linked functions.
+
 Imports are canonical code-unit references, not textual include/replacement.
 Repeated/diamond dependencies and same-file hard links are deduplicated; direct
 self-imports, including symlink/hard-link aliases, fail. Declaration-only cycles

@@ -3,6 +3,9 @@
  * Actor/continuation transfer is intentionally not part of this ABI yet.
  */
 #define _POSIX_C_SOURCE 200809L
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE 1
 #endif
@@ -200,6 +203,69 @@ int64_t ores_string_equal(int64_t left, int64_t right) {
     if (atomic_load(&region.failed)) return 0;
     return a.size == b.size && (!a.size || memcmp(a.data, b.data, a.size) == 0);
 }
+
+/* needle is nonempty. The match and all subsequent offsets refer only to
+ * the original, immutable bytes, so replacements cannot match themselves. */
+static const char *next_match(const char *text, size_t length, String needle) {
+    if (needle.size > length) return NULL;
+#if defined(__linux__) || defined(__APPLE__)
+    return memmem(text, length, needle.data, needle.size);
+#else
+    const size_t last = length - needle.size;
+    size_t from = 0;
+    while (from <= last) {
+        const char *at = memchr(text + from, (unsigned char)needle.data[0], last - from + 1);
+        if (!at || memcmp(at, needle.data, needle.size) == 0) return at;
+        from = (size_t)(at - text) + 1;
+    }
+    return NULL;
+#endif
+}
+
+int64_t ores_string_replace_literal(int64_t source, int64_t needle_handle, int64_t replacement_handle) {
+    String text = lookup(source);
+    String needle = lookup(needle_handle);
+    String replacement = lookup(replacement_handle);
+    if (atomic_load(&region.failed)) return 0;
+    if (!needle.size) goto fail;
+
+    size_t matches = 0;
+    size_t from = 0;
+    const char *match;
+    if (needle.size > text.size) return source;
+    while ((match = next_match(text.data + from, text.size - from, needle))) {
+        ++matches;
+        from = (size_t)(match - text.data) + needle.size;
+    }
+    if (!matches) return source;
+
+    /* Disjoint source matches establish matches * needle.size <= text.size.
+     * Check final capacity before multiplying growth or allocating anything. */
+    size_t unchanged = text.size - matches * needle.size;
+    size_t budget = BYTE_LIMIT - region.bytes;
+    if (region.count == STRING_LIMIT || unchanged > budget ||
+            replacement.size > (budget - unchanged) / matches) goto fail;
+    size_t size = unchanged + matches * replacement.size;
+    char *bytes = malloc(size ? size : 1);
+    if (!bytes) goto fail;
+    size_t written = 0;
+    from = 0;
+    while ((match = next_match(text.data + from, text.size - from, needle))) {
+        const size_t at = (size_t)(match - text.data);
+        const size_t span = at - from;
+        if (span) memcpy(bytes + written, text.data + from, span);
+        written += span;
+        if (replacement.size) memcpy(bytes + written, replacement.data, replacement.size);
+        written += replacement.size;
+        from = at + needle.size;
+    }
+    if (from < text.size) memcpy(bytes + written, text.data + from, text.size - from);
+    return publish((String){bytes, size, bytes});
+fail:
+    atomic_store(&region.failed, 1);
+    return 0;
+}
+
 /* Immutable length-delimited substring predicate, including embedded NUL.
  * No malloc, pointer escape, mutation or implicit zero-terminator semantics.
  * Empty needle matches, mirroring ordinary String contains semantics.
@@ -208,18 +274,7 @@ int64_t ores_string_contains_literal(int64_t haystack, int64_t needle) {
     String text = lookup(haystack), pattern = lookup(needle);
     if (atomic_load(&region.failed)) return 0;
     if (pattern.size == 0) return 1;
-    if (pattern.size > text.size) return 0;
-    size_t start = 0;
-    const size_t last = text.size - pattern.size;
-    while (start <= last) {
-        const char *at = memchr(text.data + start,
-            (unsigned char)pattern.data[0], last - start + 1);
-        if (!at) return 0;
-        const size_t found = (size_t)(at - text.data);
-        if (memcmp(at, pattern.data, pattern.size) == 0) return 1;
-        start = found + 1;
-    }
-    return 0;
+    return next_match(text.data, text.size, pattern) != NULL;
 }
 /* Private, immediate-use read-only borrow. Neither pointer nor length
  * is exposed through any guest function signature. No peer thread may call

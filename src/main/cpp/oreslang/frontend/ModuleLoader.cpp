@@ -170,7 +170,10 @@ public:
             for (auto& fn : unit.program.functions) {
                 qualify_function(unit, fn);
                 fn.name = unit.prefix + fn.name;
-                fn.native_internal = index && !fn.exported;
+                // Keep public source members inside the linked unit. The
+                // separately selected stable scalar profile retains its ABI.
+                fn.native_internal = index && (!fn.exported ||
+                    (unit.program.public_module && !stable_local_scalar_modules));
                 linked.functions.push_back(std::move(fn));
             }
             for (auto& cls : unit.program.classes) {
@@ -470,6 +473,8 @@ private:
             if (imported.local_name == current.program.module)
                 fail(current, "native imported module binding conflicts with containing module");
             const auto& target = *units[selected];
+            if (target.program.public_module && (imported.selected_function || imported.selected_class))
+                fail(current, "public module members require a qualified module import");
             if (imported.selected_function) {
                 const auto found = target.functions.find(imported.selected_module);
                 bool exported = false;

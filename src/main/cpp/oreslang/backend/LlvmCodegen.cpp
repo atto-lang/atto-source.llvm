@@ -480,6 +480,17 @@ llvm::Value* lower(const Expression& expr,
                     llvm::FunctionType::get(i64, {i64, i64}, false));
                 return builder.CreateCall(runtime, {text, needle}, "string.contains.literal");
             }
+            if (expr.name == "replace_literal") {
+                if (!expr.left || expr.arguments.size() != 2)
+                    throw std::runtime_error("invalid checked String.replace_literal lowering");
+                auto* text = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
+                auto* needle = lower(*expr.arguments[0], builder, i64, storage, field_storage, functions, moves);
+                auto* replacement = lower(*expr.arguments[1], builder, i64, storage, field_storage, functions, moves);
+                auto runtime = builder.GetInsertBlock()->getModule()->getOrInsertFunction(
+                    "ores_string_replace_literal",
+                    llvm::FunctionType::get(i64, {i64, i64, i64}, false));
+                return builder.CreateCall(runtime, {text, needle, replacement}, "string.replace.literal");
+            }
             if (!expr.left)
                 throw std::runtime_error("native Array<int> call has no owned receiver");
             llvm::Value* handle = builder.CreateLoad(i64,

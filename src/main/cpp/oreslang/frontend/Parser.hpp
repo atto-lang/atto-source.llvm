@@ -763,6 +763,7 @@ struct Program {
     std::vector<ScalarGenerator> generators;
     std::string namespace_name;
     std::string module;
+    bool public_module = false;
     std::vector<ClassDecl> classes;
     std::vector<ActorDecl> actors;
     std::vector<Function> functions;
