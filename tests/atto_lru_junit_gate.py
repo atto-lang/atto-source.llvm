@@ -57,7 +57,7 @@ def verify(path: Path) -> None:
         require(not any(case.find(".//" + tag) is not None
                         for tag in ("failure", "error", "skipped")),
                 "failed/skipped native guest: " + str(case.attrib.get("name")))
-    print("ATTO_LLVM_LRU_GUEST_EXECUTION=PASS native_guests=4 source_guards=1")
+    print("ATTO_LLVM_LRU_JUNIT_REPORT_ADMISSION=PASS expected_native_guests=4 expected_source_guards=1")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
