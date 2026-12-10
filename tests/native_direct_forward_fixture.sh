@@ -17,10 +17,10 @@ extract_owner "$tmp/before.ll" > "$tmp/before.owner"
 extract_owner "$tmp/after.ll" > "$tmp/after.owner"
 grep -Eq 'call i64 @forward\(' "$tmp/before.owner"
 grep -Eq 'call i64 @inspect\(' "$tmp/after.owner"
-! grep -Eq 'call i64 @forward\(' "$tmp/after.owner"
+if grep -Eq 'call i64 @forward\(' "$tmp/after.owner"; then exit 1; fi
 grep -Eq '^define .*@forward\(' "$tmp/after.ll"
 # The owner must not become a tail caller and the pointer slot must survive.
-! grep -Eq '(musttail|tail) call i64 @inspect\(' "$tmp/after.owner"
+if grep -Eq '(musttail|tail) call i64 @inspect\(' "$tmp/after.owner"; then exit 1; fi
 grep -Eq 'alloca i64' "$tmp/after.owner"
 for mode in before after; do
   for opt in 0 2; do
@@ -32,6 +32,7 @@ for mode in before after; do
 done
 # A valid LLVM module with a non-tail forwarding shape must reject.
 sed 's/tail call i64 @inspect/call i64 @inspect/' "$tmp/before.ll" > "$tmp/negative.ll"
+if cmp -s "$tmp/before.ll" "$tmp/negative.ll"; then exit 1; fi
 if "$rewrite" "$tmp/negative.ll" "$tmp/rejected.ll"; then exit 1; fi
 test ! -e "$tmp/rejected.ll"
 echo 'LLVM_DIRECT_FORWARD_FIXTURE_PASS:4_native_executions_1_rejection'
