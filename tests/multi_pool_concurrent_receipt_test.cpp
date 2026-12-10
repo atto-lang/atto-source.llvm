@@ -38,7 +38,9 @@ int main() {
     // Force reuse of slot zero, retain old receipt, and reject wrong ledger.
     Ledger a({9,9}), b({9,9});
     auto old=a.reserve({3,4}); need(old.has_value());
-    need(!b.acknowledge_reclaim(*old));
+    auto other=b.reserve({2,3}); need(other.has_value());
+    need(!b.acknowledge_reclaim(*old)); need(b.used()==Ledger::Counts{2,3});
+    need(b.acknowledge_reclaim(*other));
     need(a.acknowledge_reclaim(*old));
     auto current=a.reserve({1,2}); need(current.has_value());
     need(!a.acknowledge_reclaim(*old)); need(a.used()==Ledger::Counts{1,2});
