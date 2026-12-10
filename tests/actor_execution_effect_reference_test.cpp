@@ -67,6 +67,8 @@ enum class Phase { running, fenced, retired };
 struct Scope { const void* runtime; const void* actor; std::int64_t generation; Domain domain; };
 bool admits(const Scope& bound, Lane entry, const Scope& actual, Domain carrier,
             Lane grant, Phase phase, bool debt) {
+    if (bound.domain != Domain::shared && bound.domain != Domain::isolated &&
+        bound.domain != Domain::untrusted) return false;
     if (!bound.runtime || !bound.actor || bound.generation <= 0 ||
         bound.runtime != actual.runtime || bound.actor != actual.actor ||
         bound.generation != actual.generation || bound.domain != actual.domain ||
@@ -123,7 +125,12 @@ int main() {
     check(!verify({{{Op::pure}}},0,static_cast<Lane>(99)));
     check(!admits({&runtime,&actor,0,Domain::shared},Lane::data,
         {&runtime,&actor,0,Domain::shared},Domain::shared,Lane::data,Phase::running,false));
+    const auto invalid_domain=static_cast<Domain>(99);
+    check(!admits({&runtime,&actor,1,invalid_domain},Lane::data,
+        {&runtime,&actor,1,invalid_domain},invalid_domain,Lane::data,Phase::running,false));
+    check(!admits({&runtime,&actor,1,Domain::shared},Lane::cleanup,
+        {&runtime,&actor,1,Domain::shared},Domain::shared,Lane::cleanup,static_cast<Phase>(99),true));
     check(graph==6165 && bindings==11664 && accepted==18);
     std::cout << "graph=" << graph << " bindings=" << bindings << " accepted=" << accepted
-              << " denied=" << bindings-accepted << " extra=5\n";
+              << " denied=" << bindings-accepted << " extra=7\n";
 }
