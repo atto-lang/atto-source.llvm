@@ -1,0 +1,54 @@
+name: Two-slot ledger formal refinement
+on:
+  pull_request:
+    paths: ['formal/two-slot-ledger.smt2','.github/workflows/two-slot-ledger.yml','src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and replay model
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/two-slot-ledger.smt2)" = "$(git rev-parse HEAD:formal/two-slot-ledger.smt2)"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          s=Path('formal/two-slot-ledger.smt2').read_text()
+          def solve(t):
+              p=subprocess.run(['z3','-in'],input=t,text=True,capture_output=True,check=True,timeout=30)
+              assert not p.stderr,p.stderr
+              out=p.stdout.split()
+              assert len(out)==12 and all(x in ('sat','unsat') for x in out),out
+              return out
+          assert solve(s)==['unsat']*8+['sat']*4
+          mutants=[
+              ('retired-reuse','(not l0) (< g0 lim)','(not l0) (<= g0 lim)',0),
+              ('omit-second-capacity','(<= (+ b0 b1 rb) cb)','true',1),
+              ('double-admission','fits (not free0) free1','fits free1',2),
+              ('skip-free-slot','selected fits free0','selected fits false',3),
+              ('cross-slot-refund','owner (= slot 1) l1','owner (= slot 0) l1',4),
+              ('foreign-receipt','(define-fun f0 () Bool (and (= op 2) owner','(define-fun f0 () Bool (and (= op 2) true',5),
+              ('block-cleanup','(= slot 0) l0 (= token g0)))','(= slot 0) l0 (< g1 lim) (= token g0)))',6),
+              ('lost-generation','(ite f0 (+ g0 1) g0)','g0',7)]
+          for name,old,new,i in mutants:
+              assert s.count(old)==1,name
+              assert solve(s.replace(old,new))[i]=='sat',name
+              print('TWO_SLOT_MUTANT_DETECTED',name)
+          print('TWO_SLOT_LEDGER_PASS unsat=8 sat=4 mutants=8')
+          PY
