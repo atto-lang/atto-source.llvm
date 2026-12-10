@@ -20,8 +20,11 @@ MODELS = {
 
 
 def run(args, timeout=60):
-    return subprocess.run(args, cwd=ROOT, check=True, capture_output=True,
-                          text=True, timeout=timeout).stdout.strip()
+    result = subprocess.run(args, cwd=ROOT, check=True, capture_output=True,
+                            text=True, timeout=timeout)
+    if result.stderr.strip():
+        raise RuntimeError(f"unexpected stderr from {args[0]}: {result.stderr.strip()}")
+    return result.stdout.strip()
 
 
 def solve(path):
