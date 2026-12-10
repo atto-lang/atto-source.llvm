@@ -24,6 +24,7 @@ jobs:
           git hash-object frontend/src/lexer.rs
           rustc --version
           cargo test --manifest-path frontend/Cargo.toml --locked line_ending_parity_tests
+          cargo test --manifest-path frontend/Cargo.toml --locked lexical_refinement_tests -- --nocapture
           cargo build --manifest-path frontend/Cargo.toml --locked --bin attoc
       - name: Execute exact shared corpus and verify compile rejection
         run: |
