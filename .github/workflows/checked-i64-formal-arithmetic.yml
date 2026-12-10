@@ -7,6 +7,7 @@ on:
       - 'tests/checked_i64_divrem.smt2'
       - 'tests/checked_i64_refinement.ll'
       - 'tests/check_i64_refinement.py'
+      - 'tests/check_i64_refinement_mutants.py'
       - '.github/workflows/checked-i64-formal-arithmetic.yml'
   workflow_dispatch:
 permissions:
@@ -63,9 +64,10 @@ jobs:
           test -z "$(git status --porcelain)"
           echo "SOURCE_HEAD_TREE $(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')"
           clang --version
-          for file in tests/checked_i64_refinement.ll tests/check_i64_refinement.py; do
+          for file in tests/checked_i64_refinement.ll tests/check_i64_refinement.py tests/check_i64_refinement_mutants.py; do
             test "$(git hash-object "$file")" = "$(git rev-parse "HEAD:$file")"
           done
           timeout 120s python3 tests/check_i64_refinement.py
+          timeout 120s python3 tests/check_i64_refinement_mutants.py
           test -z "$(git status --porcelain)"
           echo 'CHECKED_I64_LLVM_REFERENCE_PASS atto_generated_guest=NOT_EXECUTED'
