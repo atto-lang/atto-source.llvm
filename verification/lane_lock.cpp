@@ -9,7 +9,10 @@
 #include <mutex>
 #include <thread>
 
+template<unsigned A> class BasicWakeLanes;
+
 template<unsigned A> class BasicQueues {
+    friend class BasicWakeLanes<A>;
     static_assert(A>0 && A<=4096);
 public:
     struct Ticket { unsigned actor; uint64_t gen; bool operator==(const Ticket&) const = default; };
@@ -105,12 +108,22 @@ public:
         std::array<std::unique_lock<std::mutex>,4> ll;
         for(unsigned i=0;i<actors.size();++i) al[i]=std::unique_lock(actors[i].lock);
         for(unsigned i=0;i<lanes.size();++i) ll[i]=std::unique_lock(lanes[i].lock);
+        return invariant_quiescent();
+    }
+private:
+    // Caller must exclude ALL queue mutations. Private friend use only:
+    // the wake adapter holds every admission gate, and owns this queue.
+    bool invariant_quiescent() const {
         std::array<unsigned,A> seen{};
         for(unsigned l=0;l<lanes.size();++l) {
             const auto& q=lanes[l]; if(q.size>q.entries.size()) return false;
             for(unsigned i=0;i<q.size;++i) { auto t=q.entries[i]; if(t.actor>=actors.size()||!live(actors[t.actor],t,ready,l)||++seen[t.actor]!=1) return false; }
         }
-        for(unsigned i=0;i<actors.size();++i) if(seen[i]!=(actors[i].phase==ready?1u:0u)) return false;
+        for(unsigned i=0;i<actors.size();++i) {
+            const auto& a=actors[i];
+            if(seen[i]!=(a.phase==ready?1u:0u)||a.lane>=lanes.size()||
+               (a.phase!=idle&&!a.gen)||a.migration.used()>MigrationBudget::limit)return false;
+        }
         return true;
     }
 };

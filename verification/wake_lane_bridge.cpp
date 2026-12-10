@@ -9,6 +9,9 @@
 
 template<unsigned A> class BasicWakeLanes {
     static_assert(A>0 && A<=4096);
+#ifdef ATTO_WAKE_DIAGNOSTIC_TEST
+    friend struct WakeDiagnosticTest;
+#endif
 public:
     using Ticket=typename BasicQueues<A>::Ticket;
 private:
@@ -191,22 +194,38 @@ public:
         if(s.phase!=ready)return std::nullopt;
         return Ticket{id,s.gen};
     }
-    // Debug snapshot: all lane gates exclude every adapter mutation.
-    // Check index membership in addition to the underlying queue invariant.
+    // Coherent debug snapshot: all four admission gates exclude every write
+    // to the slots, indexes and private inner queue. Advisory snapshots only
+    // read slots. No nested actor/inner-lane lock acquisition is necessary.
     bool invariant(){
         std::array<std::unique_lock<std::mutex>,4> gates;
         for(unsigned i=0;i<gates.size();++i)gates[i]=std::unique_lock(admissions[i]);
+        if(!q.invariant_quiescent())return false;
         std::array<PendingIndex<A>,4> expected{};
         for(unsigned id=0;id<slots.size();++id){
-            auto& s=slots[id];std::lock_guard guard(s.lock);
-            if(s.phase==pending){
-                if(s.lane>=cursors.size()||!s.notified||s.cancelled||!s.gen)return false;
-                if(!expected[s.lane].insert(id))return false;
+            const auto& s=slots[id];const auto& owner=q.actors[id];
+            if(s.lane>=cursors.size()||s.gen!=owner.gen||s.lane!=owner.lane||
+               (s.phase!=idle&&!s.gen))return false;
+            const auto phase=s.phase==ready?BasicQueues<A>::ready:
+                (s.phase==running||s.phase==armed)?BasicQueues<A>::running:BasicQueues<A>::idle;
+            if(owner.phase!=phase)return false;
+            switch(s.phase){
+            case idle:case running:if(s.notified)return false;break;
+            case ready:if(s.notified||s.cancelled)return false;break;
+            case armed:if(s.gen==UINT64_MAX||(s.cancelled&&s.notified))return false;break;
+            case parked:if(s.gen==UINT64_MAX||s.notified||s.cancelled)return false;break;
+            case pending:
+                if(s.gen==UINT64_MAX||!s.notified||s.cancelled||!expected[s.lane].insert(id))return false;
+                break;
+            default:return false;
             }
         }
-        for(unsigned lane=0;lane<cursors.size();++lane)
+        for(unsigned lane=0;lane<cursors.size();++lane){
             if(!cursors[lane].membership_matches(expected[lane]))return false;
-        return q.invariant();
+            // Explicit/manual mode intentionally allows an unserviced vacancy.
+            if(automatic&&cursors[lane].candidate()&&q.lanes[lane].size!=q.lanes[lane].entries.size())return false;
+        }
+        return true;
     }
 };
 
