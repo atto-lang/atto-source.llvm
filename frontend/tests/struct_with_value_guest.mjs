@@ -233,6 +233,74 @@ const expansionSource = largeMutator + '\npub fnc main():int { let mut p = Point
 negatives.push(['mut-expansion-budget', expansionSource, /E_SOURCE_LIMIT: attached struct expansion node budget exceeded/]);
 positives.push(['mut-expansion-below-budget', largeMutator +
     '\npub fnc main():int { let mut p = Point(0, 0); p.bump(); p.bump(); stdio.println(p.sum()); return 0; }', '256\n']);
+// Equal-arity primitive overloads: each signature must retain its own
+// marker irrespective of declaration order and the contextual make alias.
+// All generated fixtures are actual source -> compiler -> guest targets.
+const pairTypes = ['int','bool'];
+const pairArgs = {int:'7', bool:'true'};
+const signatures = pairTypes.flatMap((a,i)=>pairTypes.map((b,j)=>({a,b,marker:11+10*i+j})));
+for (const reversed of [false,true]) {
+    const ordered = reversed ? [...signatures].reverse() : signatures;
+    const owner = 'define struct Pick { int marker; } with { ' +
+        ordered.map(({a,b,marker})=>`constructor(${a} x, ${b} y, int p, int q, int r, int s) { self.marker = ${{11:'p',12:'q',21:'r',22:'s'}[marker]}; }`).join(' ') +
+        ' mtd value(): int { return self.marker; } }';
+    for (const {a,b,marker} of signatures) {
+        for (const explicit of [false,true]) {
+            const id = 'exact-pair-'+(reversed?'reverse':'forward')+'-'+a+'-'+b+'-'+(explicit?'make':'bare');
+            const source = owner + '\npub fnc main(): int { let p = ' +
+                (explicit?'make ':'') + 'Pick('+pairArgs[a]+','+pairArgs[b]+',11,12,21,22); return p.value(); }';
+            positives.push([id,source,'',BigInt(marker)]);
+        }
+    }
+}
+const oneSignature = 'define struct Exact { int marker; } with { constructor(int x, bool b) { self.marker = x; } mtd value(): int { return self.marker; } }';
+for (const [a,b] of [['int','int'],['bool','int'],['bool','bool']]) {
+    for (const explicit of [false,true]) {
+        const source = oneSignature+'\npub fnc main(): int { let p = '+(explicit?'make ':'')+'Exact('+pairArgs[a]+','+pairArgs[b]+'); return p.value(); }';
+        negatives.push(['exact-pair-reject-'+a+'-'+b+'-'+(explicit?'make':'bare'),source,/E_TYPE/]);
+    }
+}
+// The spelling must not turn into an ordinary function or class fallback.
+negatives.push(['explicit-make-nested-call-not-admitted', decl+'\n'+main.replace('Point(10, 20)','Point(make Point(1, 2), 20)')]);
+negatives.push(['explicit-make-unknown-owner-even-with-local', decl+'\n'+main.replace('let p = Point(10, 20);','let Missing = 1; let p = make Missing(10, 20);'),/E_TYPE/]);
+// Experimental scalar delegation: literal/parameter arguments only, exact
+// sibling signatures, no self/effect/nested-value admission or extra body.
+const delegationOwner = (ctors) => 'define struct DelegateCell { int x; } with { '+ctors+' mtd read():int { return self.x; } }';
+const delegationMain = (args, explicit=false) => '\npub fnc main():int { let p = '+(explicit?'make ':'')+'DelegateCell('+args+'); return p.read(); }';
+const delegationFixtures=[
+ ['forward','constructor(){constructor(42);} constructor(int n){self.x=n;}','',false],
+ ['backward','constructor(int n){self.x=n;} constructor(){constructor(42);}','',true],
+ ['chain','constructor(){constructor(true,42);} constructor(bool b,int n){constructor(n);} constructor(int n){self.x=n;}','',true],
+ ['exact-type','constructor(){constructor(42);} constructor(bool b){self.x=0;} constructor(int n){self.x=n;}','',false],
+ ['swap','constructor(bool b,int a,int c){constructor(c,a);} constructor(int a,int c){self.x=a-c;}','true,1,43',true],
+ ['repeat','constructor(bool b,int a){constructor(a,a);} constructor(int a,int c){self.x=a+c;}','true,21',false],
+ ['unused-cycle','constructor(){constructor(42);} constructor(int n){self.x=n;} constructor(bool b){constructor(b);}','',false],
+];
+for(const [id,ctors,args,explicit] of delegationFixtures){
+ const source=delegationOwner(ctors)+delegationMain(args,explicit);
+ if(id==='unused-cycle')negatives.push(['delegation-'+id,source,/E_STRUCT_INIT/]);
+ else positives.push(['delegation-'+id,source,'',42n]);
+}
+for(const [id,ctors] of [
+ ['self-cycle','constructor(){constructor();}'],
+ ['indirect-cycle','constructor(){constructor(1);} constructor(int n){constructor();}'],
+ ['unresolved','constructor(){constructor(true);} constructor(int n){self.x=n;}'],
+ ['self-read','constructor(){constructor(self.x);} constructor(int n){self.x=n;}'],
+ ['computed-argument','constructor(){constructor(40+2);} constructor(int n){self.x=n;}'],
+ ['extra-body','constructor(){constructor(1);self.x=2;} constructor(int n){self.x=n;}'],
+ ['uninitialized-terminal','constructor(){constructor(1);} constructor(int n){}'],
+])negatives.push(['delegation-'+id,delegationOwner(ctors)+delegationMain(''),
+    id==='extra-body' ? /E_SYNTAX/ : /E_STRUCT_INIT/]);
+// Six primitive positions yield 64 distinct exact signatures.
+const rankSignature = i => Array.from({length:6},(_,j)=>(i & (1<<j) ? 'bool' : 'int')+' p'+j).join(',');
+const rankArguments = i => Array.from({length:6},(_,j)=>i & (1<<j) ? 'true' : '42').join(',');
+const rankFamily = Array.from({length:64},(_,i)=>'constructor('+rankSignature(i)+'){'+
+    (i===0?'self.x=p0;':'constructor('+rankArguments(i-1)+');')+'}').join(' ');
+positives.push(['delegation-rank-63',delegationOwner(rankFamily)+delegationMain(rankArguments(63),true),'',42n]);
+negatives.push(['delegation-family-65',delegationOwner(rankFamily+' constructor(){constructor('+rankArguments(63)+');}')+delegationMain(''),/E_SOURCE_LIMIT/]);
+positives.push(['delegation-direct-terminal',delegationOwner('constructor(){constructor(42);} constructor(int n){self.x=n;}')+delegationMain('42',true),'',42n]);
+negatives.push(['delegation-unused-uninitialized',delegationOwner('constructor(){constructor(42);} constructor(int n){self.x=n;} constructor(bool b){}')+delegationMain(''),/E_STRUCT_INIT/]);
+negatives.push(['delegation-unused-unresolved',delegationOwner('constructor(){constructor(42);} constructor(int n){self.x=n;} constructor(bool b){constructor(b,b);}')+delegationMain(''),/E_STRUCT_INIT/]);
 const fixtureIds = [...positives, ...negatives].map(([id]) => id);
 assert.equal(new Set(fixtureIds).size, fixtureIds.length, 'duplicate guest fixture ID');
 const attoc = process.env.ATTOC || './target/debug/attoc';
@@ -243,7 +311,7 @@ async function build(name, source) {
     return { result: spawnSync(attoc, [input, '-o', output], { encoding:'utf8', timeout:30_000 }), output };
 }
 try {
-    for (const [name, source, expected] of positives) {
+    for (const [name, source, expected, expectedExit = 0n] of positives) {
         const { result, output } = await build(name, source);
         assert.ifError(result.error);
         assert.equal(result.signal, null, name + ': compiler terminated');
@@ -261,7 +329,7 @@ try {
             print_bool: b => { stdout += b ? 'true' : 'false'; },
             print_newline: () => { stdout += '\n'; },
         }});
-        assert.equal(guest.exports.main(), 0n, name);
+        assert.equal(guest.exports.main(), expectedExit, name);
         assert.equal(guest.exports.panic_code.value, 0, name);
         assert.equal(stdout, expected, name);
         const again = await build(name + '-again', source);
