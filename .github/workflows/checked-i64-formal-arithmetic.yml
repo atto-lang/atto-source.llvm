@@ -6,6 +6,7 @@ on:
       - 'tests/checked_branch_i64.smt2'
       - 'tests/checked_i64_mul_magnitude.smt2'
       - 'tests/checked_i64_divrem.smt2'
+      - 'tests/checked_i64_div_rem.smt2'
       - 'tests/checked_i64_refinement.ll'
       - 'tests/check_i64_refinement.rs'
       - 'tests/check_i64_refinement_mutants.rs'
@@ -36,18 +37,20 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           echo "SOURCE_HEAD_TREE $(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')"
-          for model in tests/checked_branch_i64.smt2 tests/checked_i64_mul_magnitude.smt2 tests/checked_i64_divrem.smt2; do
+          for model in tests/checked_branch_i64.smt2 tests/checked_i64_mul_magnitude.smt2 tests/checked_i64_divrem.smt2 tests/checked_i64_div_rem.smt2; do
             test "$(git hash-object "$model")" = "$(git rev-parse "HEAD:$model")"
           done
           add="$(timeout 60s z3 -smt2 tests/checked_branch_i64.smt2)"
           mul="$(timeout 60s z3 -smt2 tests/checked_i64_mul_magnitude.smt2)"
           divrem="$(timeout 60s z3 -smt2 tests/checked_i64_divrem.smt2)"
-          printf '%s\n' "$add" "$mul" "$divrem"
+          divrem_math="$(timeout 60s z3 -smt2 tests/checked_i64_div_rem.smt2)"
+          printf '%s\n' "$add" "$mul" "$divrem" "$divrem_math"
           test "$add" = "$(printf '%s\n' unsat unsat unsat unsat sat sat sat sat)"
           test "$mul" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat)"
           test -z "$(git status --porcelain)"
           test "$divrem" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
-          echo 'CHECKED_I64_FORMAL_PASS abstract_unsat=15 defect_sat=12 native_guest=NOT_EXECUTED'
+          test "$divrem_math" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          echo 'CHECKED_I64_FORMAL_PASS abstract_unsat=21 defect_sat=16 native_guest=NOT_EXECUTED'
   instruction-refinement:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -81,10 +84,7 @@ jobs:
           for opt in 0 2 3; do
             run_reference tests/checked_i64_refinement.ll "$opt" "$work/ref-$opt"
             timeout 120s "$work/ref-$opt" | tee "$work/ref-$opt.out"
-            grep -E '^I64_REFINEMENT_PASS comparisons=30582 value=[1-9][0-9]* overflow=[1-9][0-9]* zero=[1-9][0-9]* invalid_dispatch=pass
-          test -z "$(git status --porcelain)"
-          echo 'CHECKED_I64_LLVM_REFERENCE_PASS atto_generated_guest=NOT_EXECUTED'
- "$work/ref-$opt.out"
+            grep -Fx 'I64_REFINEMENT_PASS comparisons=30582 value=23338 overflow=7090 zero=154 invalid_dispatch=pass' "$work/ref-$opt.out"
           done
           rustc --edition=2021 -D warnings -O tests/check_i64_refinement_mutants.rs -o "$work/emit-mutants"
           "$work/emit-mutants" tests/checked_i64_refinement.ll "$work/mutants"

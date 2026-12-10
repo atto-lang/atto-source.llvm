@@ -1,0 +1,32 @@
+name: Cross-pool native refinement
+on:
+  pull_request:
+    paths: ['tests/cross_pool_native.cpp','tests/run_cross_pool_native.rs','.github/workflows/cross-pool-native.yml','src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact candidate and six mutation controls
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          h=src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp
+          test "$(git hash-object --no-filters "$h")" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          test "$(git hash-object --no-filters tests/cross_pool_native.cpp)" = 21f816293a24914899ea19f5b4dfc682dae8880f
+          test "$(git hash-object --no-filters tests/run_cross_pool_native.rs)" = "$(git rev-parse HEAD:tests/run_cross_pool_native.rs)"
+          rustc --edition=2021 -D warnings -O tests/run_cross_pool_native.rs -o "$RUNNER_TEMP/cross-pool-runner"
+          ulimit -c 0
+          "$RUNNER_TEMP/cross-pool-runner" "$h" tests/cross_pool_native.cpp "$RUNNER_TEMP/cross-pool-work" | tee "$RUNNER_TEMP/cross.log"
+          grep -Fx 'CROSS_POOL_NATIVE_MATRIX_PASS modes=3 cases=192000 mutants=6' "$RUNNER_TEMP/cross.log"
+          git diff --exit-code HEAD --
