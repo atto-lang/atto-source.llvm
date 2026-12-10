@@ -53,3 +53,14 @@ jobs:
           clang -std=c17 -Wall -Wextra -Werror -pedantic -O1 -fsanitize=undefined,address actor_settlement_gate_test.c -o "$RUNNER_TEMP/settlement-clang"
           test "$("$RUNNER_TEMP/settlement-clang")" = 'sync=32 retire=16 mutation_witnesses=2'
           echo 'HISTORICAL_SETTLEMENT_PASS builds=2 cases=48 per_build=48'
+      - name: Check extended integer truth-value classes and each omitted predicate
+        run: |
+          set -euo pipefail
+          cd verification/historical-actor-settlement
+          test "$(git hash-object SourceActorSettlementV1.h)" = deeec7acedb150355e2aff7202b56aa1a1774cd2
+          test "$(git hash-object actor_settlement_gate_extended_test.c)" = 3d7098a554b91b7c97967b4e14aa7deeb057fb3e
+          gcc -std=c17 -Wall -Wextra -Werror -pedantic -O2 actor_settlement_gate_extended_test.c -o "$RUNNER_TEMP/settlement-extended-gcc"
+          clang -std=c17 -Wall -Wextra -Werror -pedantic -O1 -fsanitize=address,undefined actor_settlement_gate_extended_test.c -o "$RUNNER_TEMP/settlement-extended-clang"
+          for binary in "$RUNNER_TEMP/settlement-extended-gcc" "$RUNNER_TEMP/settlement-extended-clang"; do
+            test "$("$binary")" = 'SETTLEMENT_EXTENDED_PASS commit=3125 reclaim=625 omission_controls=9 witnesses=114'
+          done
