@@ -569,8 +569,11 @@ struct ActorDecl {
     // Contract metadata: native scalar actor transport is always int-only.
     // Explicit 'sends' remains rejected until transitive effects exist.
     bool declared_receives_i64 = false;
+    // A private void source receive whose mail.value is copied from the
+    // scheduler's i64 DATA payload. The transport envelope stays runtime-owned.
+    bool canonical_receive_i64 = false;
     std::vector<LocalBinding> fields; // bounded, actor-confined integer slots
-    Function on_message; // exactly one synchronous pub on_message(int): int
+    Function on_message; // one native scalar handler, with an internal i64 ABI
     std::size_t offset = 0;
     MaxActorThreads max_actor_threads = MaxActorThreads::LOW;
 };

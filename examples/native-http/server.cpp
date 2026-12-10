@@ -22,7 +22,7 @@
 #include <sys/socket.h>
 
 extern "C" void oreslang_actor_HttpWorker_init(OresActorI64Heap*, uint64_t, uint64_t);
-extern "C" int64_t oreslang_actor_HttpWorker_on_message(OresActorI64Heap*, uint64_t, uint64_t, int64_t);
+extern "C" int64_t oreslang_actor_HttpWorker_receive_i64(OresActorI64Heap*, uint64_t, uint64_t, int64_t);
 using namespace oreslang::runtime;
 namespace {
 volatile std::sig_atomic_t stopping = 0;
@@ -175,7 +175,7 @@ public:
         require(c.exchange.claim(token));
         c.started = now();
         if (!a.heap) {
-            a.heap = ores_actor_i64_heap_open(index + 1, a.ref.generation, 1);
+            a.heap = ores_actor_i64_heap_open(index + 1, a.ref.generation, 2);
             a.frames = ores_logical_frames_v1_open(index + 1, a.ref.generation, 1, 16, 64);
             require(a.heap && a.frames);
             auto turn = ores_actor_i64_heap_enter(a.heap, index + 1, a.ref.generation);
@@ -183,15 +183,16 @@ public:
             ores_actor_i64_heap_leave(a.heap, turn);
         }
         auto turn = ores_actor_i64_heap_enter(a.heap, index + 1, a.ref.generation);
-        std::int64_t status = 0;
+        std::int64_t completion = -1;
         require(oreslang_source_actor_frame_invoke_scalar(s.scheduler, a.ref, a.frames,
-                a.heap, turn, oreslang_actor_HttpWorker_on_message, c.status, &status));
-        require(status == c.status);
+                a.heap, turn, oreslang_actor_HttpWorker_receive_i64, c.status, &completion));
+        const auto status = ores_actor_i64_heap_field_read(a.heap, turn.domain, turn.epoch, 1);
+        require(completion == 0 && status == c.status);
         require(ores_actor_i64_heap_field_read(a.heap, turn.domain, turn.epoch, 0)
                 == static_cast<std::int64_t>(a.requests + 1));
         ores_actor_i64_heap_leave(a.heap, turn);
         ++a.requests;
-        c.output = response(c.status, c.close, true, index);
+        c.output = response(static_cast<int>(status), c.close, true, index);
         c.finished = now();
         require(c.exchange.complete(token));
         require(s.completions.try_push(payload)); // at most 1024 outstanding slots

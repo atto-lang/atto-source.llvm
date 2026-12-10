@@ -3649,9 +3649,6 @@ private:
         }
         require("as");
         const bool braced = accept("{");
-        if (token_.text == "receive") {
-            fail("native actor receive/private abstract slots unsupported: ActorMail<T>, explicit/implicit Self receiver, originating-slot authority and trusted mailbox virtual dispatch lowering required; no IR may be emitted; native ActorMail<T> receive and actor outputs require typed message and mailbox lowering; unsupported");
-        }
         if (token_.text == "state") {
             fail("native actor state { ... } requires sealed handle_state lowering; legacy scalar actor fields are not this contract");
         }
@@ -3678,24 +3675,56 @@ private:
         if (token_.text == "final") {
             fail("native final actor fields require typed field initialization and ownership lowering");
         }
-        // Canonical receive / private abstract hooks are trusted runtime ingress,
-        // never legacy on_message(int). Reject both Self spellings before
-        // attempting method lowering; never accidentally interpret a hook as
-        // an actor field or untrusted callable entrypoint.
-        if (token_.text == "receive" || token_.text == "external" ||
+        // Public, attached and virtual receives require a different admission
+        // proof from this inline private DATA entry point.
+        if (token_.text == "external" ||
                 (token_.text == "pub" && peek_next().text == "receive") ||
                 (token_.text == "private" && peek_next().text == "abstract") ||
                 token_.text == "abstract")
             fail("NATIVE_ACTOR_INGRESS_UNSUPPORTED: receive/private abstract hooks require compiler-owned mailbox dispatch; no IR emitted");
-        if (token_.text == "receive" || at_private_abstract_member())
+        if (at_private_abstract_member())
             fail("native actor receive/private abstract slots unsupported: ActorMail<T>, explicit/implicit Self receiver, originating-slot authority and trusted mailbox virtual dispatch lowering required; no IR may be emitted");
-        if (actor.fields.empty()) fail("actor requires at least one scalar field");
         Function method;
         method.offset = token_.offset;
-        method.exported = accept("pub");
-        if (token_.text == "receive") {
-            fail("native actor receive/private abstract slots unsupported: ActorMail<T>, explicit/implicit Self receiver, originating-slot authority and trusted mailbox virtual dispatch lowering required; no IR may be emitted; native ActorMail<T> receive and actor outputs require typed message and mailbox lowering; unsupported");
+        bool suspends_actor = false;
+        if (accept("receive")) {
+            require("(");
+            if (!accept("ActorMail"))
+                fail("NATIVE_ACTOR_INGRESS_UNSUPPORTED: native actor receive/private abstract slots unsupported except inline receive with one ActorMail<int> binding");
+            require("<");
+            if (!accept("int"))
+                fail("NATIVE_ACTOR_RECEIVES_TYPE_UNSUPPORTED: native actor mailbox is int-only");
+            require(">");
+            actor_mail_binding_ = identifier();
+            if (actor_mail_binding_ == "self" || names.count(actor_mail_binding_))
+                fail("native ActorMail binding shadows actor self or a field");
+            require(")");
+            require_return_separator();
+            require("void");
+            if (actor.fields.empty())
+                fail("native ActorMail<T> receive and actor outputs require typed message and mailbox lowering; the scalar receive requires at least one scalar field");
+            actor.canonical_receive_i64 = true;
+            method.name = "receive";
+            Parameter payload;
+            payload.name = "$actor_mail_payload";
+            method.parameters.push_back(std::move(payload));
+        } else {
+            if (actor.fields.empty()) fail("actor requires at least one scalar field");
+            method.exported = accept("pub");
+            suspends_actor = parse_legacy_actor_handler_header(method);
         }
+        require("{");
+        actor_handler_active_ = true;
+        struct HandlerScope {
+            bool& active;
+            std::string& mail;
+            ~HandlerScope() { active = false; mail.clear(); }
+        } handler_scope{actor_handler_active_, actor_mail_binding_};
+        return parse_actor_handler_body(
+            std::move(actor), std::move(method), names, suspends_actor, braced);
+    }
+
+    bool parse_legacy_actor_handler_header(Function& method) {
         if (!method.exported) fail("native actor requires pub on_message(int)");
         // Match the Java frontend's declaration spelling contract. The native
         // actor subset still lowers only on_message(int) and cannot admit
@@ -3736,9 +3765,12 @@ private:
         require(")");
         require_return_separator();
         require("int");
-        require("{");
-        actor_handler_active_ = true;
-        struct HandlerScope { bool& flag; ~HandlerScope() { flag = false; } } handler_scope{actor_handler_active_};
+        return suspends_actor;
+    }
+
+    ActorDecl parse_actor_handler_body(ActorDecl actor, Function method,
+                                      std::unordered_set<std::string>& names,
+                                      bool suspends_actor, bool braced) {
         if (suspends_actor) {
             // One capture-free child and an explicit await.
             // No actor 'self'/field, mutable borrow, method argument or guest
@@ -3806,7 +3838,8 @@ private:
         // deliberately synchronous and immutable. Handler temporaries are
         // allocated in the existing actor heap and dropped before returning;
         // borrow/take/await need separate lifetime-aware lowering.
-        while ((token_.text != "return" && token_.text != "^")) {
+        while (token_.text != "return" && token_.text != "^" &&
+               !(actor.canonical_receive_i64 && token_.text == "}")) {
             if (token_.kind == Kind::End || token_.text == "}") fail("actor handler requires return");
             if (token_.text == "await" ||
                 (token_.text == "let" && peek_next().text == "Task"))
@@ -3818,6 +3851,8 @@ private:
             if (token_.text == "let" && peek_next().text == "Task")
                 fail("native actor task blocks require actor-owned scheduler continuation lowering; foreign Task pool is forbidden");
             if (token_.text == "const") {
+                if (actor.canonical_receive_i64)
+                    fail("native scalar receive does not yet admit owned temporary bindings");
                 if (!method.actor_field_writes.empty())
                     fail("native actor owned temporaries must precede field writes");
                 if (!experimental_owned_int_)
@@ -3854,10 +3889,18 @@ private:
             require(";");
             method.actor_field_writes.push_back(std::move(write));
         }
-        require_return_marker();
-        if (token_.text == "await")
-            fail("ATTO_TASK_E_SUSPENDS_REQUIRED: await requires suspends fnc or suspends mtd");
-        method.result = expression();
+        if (actor.canonical_receive_i64) {
+            if (accept("return")) require(";");
+            // The bootstrap callback uses an i64 transport ABI. A void
+            // receive completes without a guest result.
+            method.result = make_expression(Expression::Kind::Integer, method.offset);
+        } else {
+            require_return_marker();
+            if (token_.text == "await")
+                fail("ATTO_TASK_E_SUSPENDS_REQUIRED: await requires suspends fnc or suspends mtd");
+            method.result = expression();
+            require(";");
+        }
         if (!method.locals.empty()) {
             // This slice has one drop epilogue. No taken/moved or borrowed
             // reference can escape the handler in its scalar return value.
@@ -3867,7 +3910,6 @@ private:
                 if (!native_constructor_scalar_tree(*write.expression))
                     fail("native actor owned temporary field write requires pure scalar expression");
         }
-        require(";");
         require("}");
         actor.on_message = std::move(method);
         if (braced) require("}");
@@ -9774,6 +9816,14 @@ private:
             token_.text == "ActorGroupJoinCapability")
             fail("native ActorGroup source lowering unsupported: "
                  "typed membership capabilities and lifecycle authority required");
+        if (!actor_mail_binding_.empty() && token_.text == actor_mail_binding_) {
+            advance();
+            if (!accept(".") || !accept("value"))
+                fail("NATIVE_ACTOR_MAIL_VALUE_REQUIRED: only a copy of ActorMail<int>.value can be used");
+            auto payload = make_expression(Expression::Kind::Variable, offset);
+            payload->name = "$actor_mail_payload";
+            return payload;
+        }
         if (actor_handler_active_ && token_.text == "self") {
             advance();
             require(".");
@@ -11284,7 +11334,8 @@ private:
             }
             validate_expression(*method.result, fields, functions);
             if (functions.count("oreslang_actor_" + actor.name + "_init") ||
-                    functions.count("oreslang_actor_" + actor.name + "_on_message"))
+                    functions.count("oreslang_actor_" + actor.name + "_on_message") ||
+                    functions.count("oreslang_actor_" + actor.name + "_receive_i64"))
                 throw std::runtime_error("conflicting generated actor symbol");
         }
         // Same-file contracts are compile-time structural checks. Requiring
@@ -12570,6 +12621,7 @@ private:
     bool external_class_receiver_mutable_ = false;
     // Inside a native actor on_message body: `self.field` names the actor field.
     bool actor_handler_active_ = false;
+    std::string actor_mail_binding_;
     bool native_iterator_projection_ = false;
     bool continuation_join_required_ = false;
     bool continuation_join_seen_ = false;

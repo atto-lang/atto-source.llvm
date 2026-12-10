@@ -4671,6 +4671,9 @@ if(BUILD_TESTING)
     oreslang_contract_test(native_actor_canonical_lifecycle_unsupported
         source-actor-lifecycle-canonical-unsupported.ores
         --diagnostic "native ActorMail<T> receive and actor outputs require typed message and mailbox lowering")
+    oreslang_contract_test(reject_native_scalar_actor_mail_escape
+        source-actor-mail-escape-reject.atto
+        --diagnostic "NATIVE_ACTOR_MAIL_VALUE_REQUIRED")
     # Optional instance method marker: fnc, mtd, and no marker all lower
     # to the same native supported on_message(int) handler.
     oreslang_contract_test(native_actor_explicit_method source-actor-method-keyword.ores

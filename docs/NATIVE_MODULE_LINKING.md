@@ -58,7 +58,7 @@ is unsupported.
 
 This does not yet compile Spin: exported class/method surfaces, String/Array
 operations, typed HTTP capabilities, async continuations and OTel imports remain.
-The native HTTP worker now imports and calls `http_status.ores`; its state stays
+The native HTTP worker imports and calls `http_status.atto`; its state stays
 in the actor heap, and public/private helper calls execute as native machine code
 inside the admitted mailbox turn. HTTP formatting/routing are still adapter work.
 

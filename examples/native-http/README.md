@@ -1,6 +1,6 @@
 # Native HTTP actor integration slice
 
-This executable links LLVM-compiled `worker.ores` and its imported `http_status.ores`
+This executable links LLVM-compiled `worker.atto` and its imported `http_status.atto`
 helper with the native C actor
 scheduler, actor-owned scalar heaps and a C++ HTTP/1.1 adapter. It requires no
 Java, JVM, JIT, source parser or compiler at request time. Both scheduler workers
@@ -37,6 +37,12 @@ It enters that actor's own heap, initializes/executes the compiler-generated
 handler, builds its response and publishes a completion into a bounded memory
 ring. A release/acquire phase transition fences every request/response access.
 Generation checks reject stale requests, completions and FD-slot reuse.
+
+The worker declares `receive(ActorMail<int> mail): void`. The compiler lowers
+only the copied `mail.value` through the checked scalar actor frame. The native
+adapter owns the HTTP exchange and reads the status from the guest's actor heap.
+String payloads, escaping mail values and suspending receives require separate
+lowering.
 
 Only one callback executes per actor. Different actors run in parallel on the
 carrier pool. Actor fields persist across requests. Both the reactor and actors

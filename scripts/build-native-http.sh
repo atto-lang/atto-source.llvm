@@ -10,7 +10,7 @@ clang="${CLANG:-clang}"
 cxx="${CXX:-clang++}"
 flags=(-O2 -g)
 if [[ "${SANITIZE:-0}" == 1 ]]; then flags=(-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined); fi
-"$compiler" "$root/examples/native-http/worker.ores" > "$output/worker.ll"
+"$compiler" "$root/examples/native-http/worker.atto" > "$output/worker.ll"
 "$clang" "${flags[@]}" -x ir -c "$output/worker.ll" -o "$output/worker.o"
 runtime=()
 for name in NativeActorScheduler ActorOwnedI64Heap NativeOresVM NativeActorFuture \
@@ -26,7 +26,7 @@ import hashlib, json, pathlib, subprocess, sys
 root, output = map(pathlib.Path, sys.argv[1:3])
 def git(*args): return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
 files = sorted((root/'src/main/cpp/oreslang/runtime').glob('*'))
-files += sorted((root/'examples/native-http').glob('*.ores'))
+files += sorted((root/'examples/native-http').glob('*.atto'))
 files += [root/'examples/native-http/server.cpp']
 sources = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()}
 receipt = {'source_commit': git('rev-parse', 'HEAD'), 'source_tree': git('rev-parse', 'HEAD^{tree}'),

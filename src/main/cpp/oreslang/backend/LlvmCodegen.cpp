@@ -1644,6 +1644,9 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
 
     for (const auto& actor : source.actors) {
         const auto& method = actor.on_message;
+        if (actor.canonical_receive_i64 &&
+                (wasm32_target || cortex_m_target || tenant_vm_guest))
+            throw std::runtime_error("native ActorMail<int> receive requires the hosted DATA mailbox");
         if (!method.actor_task_await_name.empty() || !method.source_tasks.empty()) {
             if (wasm32_target || cortex_m_target || tenant_vm_guest)
                 throw std::runtime_error(
@@ -2199,7 +2202,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             if (actor.on_message.actor_task_await_name.empty()) {
                 actorHandlers.emplace(actor.name, llvm::Function::Create(
                     llvm::FunctionType::get(i64, {native_ptr, i64, i64, i64}, false),
-                    llvm::Function::ExternalLinkage, prefix + "on_message", module));
+                    llvm::Function::ExternalLinkage,
+                    prefix + (actor.canonical_receive_i64 ? "receive_i64" : "on_message"), module));
             } else {
                 sourceSpawnTask = module.getOrInsertFunction("oreslang_source_actor_spawn_task_id",
                     llvm::FunctionType::get(i64, {native_ptr, native_ptr, native_ptr, i64}, false));
