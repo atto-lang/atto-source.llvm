@@ -1,7 +1,7 @@
 name: Concurrent physical reclamation
 on:
   pull_request:
-    paths: ['tests/concurrent_scope.cpp','tests/run_concurrent_scope.py','.github/workflows/concurrent-physical-reclaim.yml','src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp','src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
+    paths: ['formal/reclaim_model.py','tests/concurrent_scope.cpp','tests/run_concurrent_scope.py','.github/workflows/concurrent-physical-reclaim.yml','src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp','src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,4 +29,7 @@ jobs:
           done
           python3 tests/run_concurrent_scope.py "$h" tests/concurrent_scope.cpp | tee "$RUNNER_TEMP/reclaim.log"
           grep -Fx 'CONCURRENT_SCOPE_MATRIX_PASS modes=3 rounds=768 mutants=3' "$RUNNER_TEMP/reclaim.log"
+          test "$(git hash-object --no-filters formal/reclaim_model.py)" = "$(git rev-parse HEAD:formal/reclaim_model.py)"
+          python3 formal/reclaim_model.py | tee "$RUNNER_TEMP/model.log"
+          grep -Fx 'RECLAIM_MODEL_PASS configs=256 states=12571 transitions=22584 mutants=3' "$RUNNER_TEMP/model.log"
           git diff --exit-code HEAD --
