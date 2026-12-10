@@ -4,6 +4,7 @@ on:
     paths:
       - 'tests/stable_generator_arena_replay.cpp'
       - 'tests/stable_generator_arena_noalloc.cpp'
+      - 'tests/stable_generator_arena_session.cpp'
       - 'tests/fixtures/stable-generator-arena-v1.trace'
       - '.github/workflows/stable-generator-arena-native.yml'
 permissions:
@@ -45,4 +46,14 @@ jobs:
           clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "$noalloc" -o /tmp/stable-noalloc-sanitized
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/stable-noalloc-sanitized | tee /tmp/stable-noalloc-sanitized.txt
           grep -Fx 'STABLE_ARENA_NOALLOC_PASS steps=65536 admitted=30065 denied=5451 closed=30065 stale=30020 trimmed_bytes=675000 new_calls=0 generation_exhaustion=pass' /tmp/stable-noalloc-sanitized.txt
+          session=tests/stable_generator_arena_session.cpp
+          test "$(git hash-object "$session")" = 'b0cb5cd51ae8007cd39cea7222780b2c5a8c4aee'
+          for opt in O0 O3; do
+            g++ -std=c++20 -Wall -Wextra -Werror -pedantic "-$opt" -pthread "$session" -o "/tmp/session-$opt"
+            "/tmp/session-$opt" | tee "/tmp/session-$opt.txt"
+            grep -Fx 'STABLE_SESSION_PASS identities=4096 admission_races=512 settlement_races=512 exhaustion=pass same_address=pass' "/tmp/session-$opt.txt"
+          done
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer "$session" -o /tmp/session-san
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/session-san | tee /tmp/session-san.txt
+          grep -Fx 'STABLE_SESSION_PASS identities=4096 admission_races=512 settlement_races=512 exhaustion=pass same_address=pass' /tmp/session-san.txt
           test -z "$(git status --porcelain)"
