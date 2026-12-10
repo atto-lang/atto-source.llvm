@@ -1,6 +1,8 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -19,6 +21,9 @@ public:
     using Counts=std::array<std::uint64_t,Pools>;
     using Snapshot=std::array<Counts,Nodes>;
     using Parents=std::array<std::size_t,Nodes>;
+    using Clock=std::chrono::steady_clock;
+    enum class Drain { invalid_node, open, pending, drained };
+    struct Status { bool closed; std::size_t active; };
     class Handle {
         friend class TreeLedger;
         std::uint64_t id_,gen_; std::size_t slot_;
@@ -36,8 +41,18 @@ private:
     struct Entry { Counts charge{};std::size_t node=0;std::uint64_t gen=1;bool active=false; };
     const Parents parent_;const Snapshot cap_;const std::uint64_t id_=identity();
     Snapshot used_{};std::array<Entry,Slots> slots_{};std::mutex gate_;
+    Path closed_{};std::condition_variable changed_;
     Path path(std::size_t n) const noexcept {
         Path p{};for(;;){p[n]=true;if(n==0)return p;n=parent_[n];}
+    }
+    bool closed_path(const Path& p) const noexcept {
+        for(std::size_t n=0;n<Nodes;++n)if(p[n]&&closed_[n])return true;
+        return false;
+    }
+    std::size_t active_in(std::size_t node) const noexcept {
+        std::size_t count=0;
+        for(const auto& e:slots_)if(e.active&&path(e.node)[node])++count;
+        return count;
     }
     Entry* lookup(const Handle& h) noexcept {
         if(!id_||h.id_!=id_||h.slot_>=Slots)return nullptr;
@@ -62,9 +77,30 @@ public:
     TreeLedger(const TreeLedger&)=delete;TreeLedger& operator=(const TreeLedger&)=delete;
     ~TreeLedger() noexcept {for(const auto& e:slots_)if(e.active)std::terminate();}
     Snapshot used(){std::lock_guard lock(gate_);return used_;}
+    // Closure is irreversible and inherited. No new ownership can enter or
+    // move within a closed subtree. A transfer out to an open path is allowed;
+    // this drains the source subtree but does not reclaim physical backing.
+    bool close_subtree(std::size_t node){
+        std::lock_guard lock(gate_);
+        if(node>=Nodes||closed_path(path(node)))return false;
+        closed_[node]=true;return true;
+    }
+    std::optional<Status> status(std::size_t node){
+        std::lock_guard lock(gate_);if(node>=Nodes)return std::nullopt;
+        return Status{closed_path(path(node)),active_in(node)};
+    }
+    // Count live receipts, including zero-charge reservations. This is an
+    // observation only: no cancellation, reclamation or forced refund.
+    // All waiters and handles must be synchronized with ledger destruction.
+    Drain wait_until_drained(std::size_t node,Clock::time_point deadline){
+        std::unique_lock lock(gate_);if(node>=Nodes)return Drain::invalid_node;
+        if(!closed_path(path(node)))return Drain::open;
+        return changed_.wait_until(lock,deadline,[&]{return active_in(node)==0;})
+            ? Drain::drained : Drain::pending;
+    }
     std::optional<Handle> reserve(std::size_t node,const Counts& q){
         std::lock_guard lock(gate_);if(!id_||node>=Nodes)return std::nullopt;
-        const auto dest=path(node);if(!fits({},dest,q))return std::nullopt;
+        const auto dest=path(node);if(closed_path(dest)||!fits({},dest,q))return std::nullopt;
         for(std::size_t i=0;i<Slots;++i){auto& e=slots_[i];if(e.active||e.gen==limit)continue;
             apply({},dest,q);e.active=true;e.node=node;e.charge=q;return Handle(id_,e.gen,i);}
         return std::nullopt;
@@ -72,12 +108,12 @@ public:
     std::optional<Handle> transfer(const Handle& h,std::size_t node){
         std::lock_guard lock(gate_);auto e=lookup(h);
         if(!e||node>=Nodes||node==e->node||e->gen>=limit-1)return std::nullopt;
-        const auto old=path(e->node),dest=path(node);if(!fits(old,dest,e->charge))return std::nullopt;
-        apply(old,dest,e->charge);e->node=node;++e->gen;return Handle(id_,e->gen,h.slot_);
+        const auto old=path(e->node),dest=path(node);if(closed_path(dest)||!fits(old,dest,e->charge))return std::nullopt;
+        apply(old,dest,e->charge);e->node=node;++e->gen;changed_.notify_all();return Handle(id_,e->gen,h.slot_);
     }
     bool retire(const Handle& h){
         std::lock_guard lock(gate_);auto e=lookup(h);if(!e)return false;
-        apply(path(e->node),{},e->charge);e->active=false;e->charge={};++e->gen;return true;
+        apply(path(e->node),{},e->charge);e->active=false;e->charge={};++e->gen;changed_.notify_all();return true;
     }
 };
 }
