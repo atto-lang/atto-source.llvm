@@ -1,0 +1,60 @@
+name: Structural projection parser staging
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/frontend/Parser.cpp'
+      - 'src/main/cpp/oreslang/frontend/Parser.hpp'
+      - 'src/main/cpp/oreslang/types/StructuralFormalResolution.hpp'
+      - 'src/main/cpp/oreslang/types/OwnershipChecker.cpp'
+      - 'tests/structural_formal_resolution.cpp'
+      - 'tests/native_structural_shape_failclosed.rs'
+      - 'tests/native_interface_member_namespace.rs'
+      - 'tests/structural_projection_member_model.mjs'
+      - '.github/workflows/structural-projection-parser-staging.yml'
+permissions:
+  contents: read
+jobs:
+  parser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify candidate and run independent model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/main/cpp/oreslang/frontend/Parser.cpp)" = 679b95f6ee5babbcc8ea66288d10951a8e86dd7f
+          test "$(git hash-object tests/native_structural_shape_failclosed.rs)" = 2dc1898e25879be67ec465880f2cb5b8ff9007c9
+          test "$(git hash-object tests/structural_projection_member_model.mjs)" = 9d0d5251905401989ce2b201dbec0d7ee09514d4
+          node tests/structural_projection_member_model.mjs | tee /tmp/member-model.txt
+          grep -Fx '{"scope":"abstract member catalog; no parser refinement","bounds":{"names":3,"fieldLimit":2,"methodLimit":3,"arities":2},"states":99,"transitions":891,"admitted":261,"denied":630,"overloads":72,"publishDenied":57,"defects":{"ignore-field-before-method":true,"ignore-method-before-field":true,"deny-overloads":true,"no-budget":true}}' /tmp/member-model.txt
+      - name: Execute structural metadata resolution and ownership fence controls
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/cpp/oreslang/types/StructuralFormalResolution.hpp)" = f70d60765903d447c9adf1163c9285db28ab4365
+          test "$(git hash-object src/main/cpp/oreslang/types/OwnershipChecker.cpp)" = 13c0074628f570faaadbd67f7aefff622b384bf2
+          test "$(git hash-object tests/structural_formal_resolution.cpp)" = 067f95dd0bc97feb61bc87d510959034f25cc7c2
+          for cc in g++ clang++; do
+            "$cc" -std=c++20 -Wall -Wextra -Werror -pedantic -I src/main/cpp tests/structural_formal_resolution.cpp -o /tmp/structural-resolution
+            /tmp/structural-resolution | tee /tmp/structural-resolution.txt
+            grep -Fx 'STRUCTURAL_FORMAL_RESOLUTION_PASS checks=27' /tmp/structural-resolution.txt
+          done
+      - run: sudo apt-get update && sudo apt-get install -y llvm-dev clang
+      - name: Compile production compiler and execute actual admission gate
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-structural -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-structural --target oreslang-llvmc --parallel 2
+          rustc --edition=2021 -D warnings tests/native_structural_shape_failclosed.rs -o /tmp/structural-gate
+          /tmp/structural-gate build-structural/oreslang-llvmc | tee /tmp/structural-gate.txt
+          grep -Fx 'STRUCTURAL_STAGING_PASS method_overloads=1 fail_closed_fields=11' /tmp/structural-gate.txt
+          grep -Fx 'PASS: 3 scalar positives, 7 fail-closed shapes, 12 owned diagnostics' /tmp/structural-gate.txt
+
+          rustc --edition=2021 -D warnings tests/native_interface_member_namespace.rs -o /tmp/structural-namespace-gate
+          /tmp/structural-namespace-gate build-structural/oreslang-llvmc | tee /tmp/structural-namespace.txt
+          grep -Fx 'ATTO_NATIVE_INTERFACE_MEMBER_NAMESPACE_PASS' /tmp/structural-namespace.txt
