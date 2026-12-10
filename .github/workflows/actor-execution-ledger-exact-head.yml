@@ -135,13 +135,13 @@ jobs:
               src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c \
               -o "build/actor-ledger-gate/heap-$tool.o"
             for fixture in actor_owned_heap_lifecycle_test pinned_actor_heap_suspend_test; do
-              wrap_flags=()
-              if [[ "$fixture" = actor_owned_heap_lifecycle_test ]]; then
-                wrap_flags=(-Wl,--wrap=calloc -Wl,--wrap=free)
+              wrap=()
+              if [[ "$fixture" == actor_owned_heap_lifecycle_test ]]; then
+                wrap=(-Wl,--wrap=calloc -Wl,--wrap=free)
               fi
               "$cxx" -std=c++17 -O2 -UNDEBUG -Wall -Wextra -Wpedantic -Werror \
                 -pthread -Isrc/main/cpp "tests/$fixture.cpp" \
-                "build/actor-ledger-gate/heap-$tool.o" "${wrap_flags[@]}" \
+                "build/actor-ledger-gate/heap-$tool.o" "${wrap[@]}" \
                 -o "build/actor-ledger-gate/$fixture-$tool"
               "build/actor-ledger-gate/$fixture-$tool"
             done
@@ -159,14 +159,14 @@ jobs:
             src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c \
             -o build/actor-ledger-gate/heap-sanitized.o
           for fixture in actor_owned_heap_lifecycle_test pinned_actor_heap_suspend_test; do
-            wrap_flags=()
-            if [[ "$fixture" = actor_owned_heap_lifecycle_test ]]; then
-              wrap_flags=(-Wl,--wrap=calloc -Wl,--wrap=free)
+            wrap=()
+            if [[ "$fixture" == actor_owned_heap_lifecycle_test ]]; then
+              wrap=(-Wl,--wrap=calloc -Wl,--wrap=free)
             fi
             clang++ -std=c++17 -O1 -g -UNDEBUG -Wall -Wextra -Wpedantic -Werror \
               -pthread -fsanitize=address,undefined -fno-omit-frame-pointer \
               -Isrc/main/cpp "tests/$fixture.cpp" \
-              build/actor-ledger-gate/heap-sanitized.o "${wrap_flags[@]}" \
+              build/actor-ledger-gate/heap-sanitized.o "${wrap[@]}" \
               -o "build/actor-ledger-gate/$fixture-sanitized"
             "build/actor-ledger-gate/$fixture-sanitized"
           done
