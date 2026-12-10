@@ -8146,8 +8146,12 @@ if(BUILD_TESTING)
         target_include_directories(oreslang-native-rt-domain-tsan-test PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
         target_link_libraries(oreslang-native-rt-domain-tsan-test PRIVATE Threads::Threads)
+        # GCC warns that atomic_thread_fence is not instrumented by TSan.
+        # Keep -Werror for all other diagnostics; demote only this known
+        # TSan-specific warning for this sanitizer-only executable.
         target_compile_options(oreslang-native-rt-domain-tsan-test PRIVATE
             -Wall -Wextra -Wpedantic -Werror -UNDEBUG
+            $<$<C_COMPILER_ID:GNU>:-Wno-error=tsan>
             -fsanitize=thread -fno-omit-frame-pointer)
         target_link_options(oreslang-native-rt-domain-tsan-test PRIVATE
             -fsanitize=thread -fno-omit-frame-pointer)
