@@ -1,0 +1,44 @@
+name: Actor frame abstract model replay (not native refinement)
+on:
+  pull_request:
+    paths: ['formal/actor-*.smt2', '.github/workflows/actor-frame-abstract-models.yml']
+  push:
+    branches: [main]
+    paths: ['formal/actor-*.smt2', '.github/workflows/actor-frame-abstract-models.yml']
+permissions:
+  contents: read
+jobs:
+  abstract-models:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install Z3
+        run: sudo apt-get update -qq && sudo apt-get install -y z3
+      - name: Replay exact abstract model transcripts
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          z3 --version
+          test "$(git hash-object 'formal/actor-frame-partition.smt2')" = '1635ada3287802b072b583cdeb85f0e847588a50'
+          z3 'formal/actor-frame-partition.smt2' > "$RUNNER_TEMP/model.out"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/model.out"
+          test "$(git hash-object 'formal/actor-isolation-frame-vm-receipts.smt2')" = '308dad682dbdc77252c5cb35d5e50ac0cc33925a'
+          z3 'formal/actor-isolation-frame-vm-receipts.smt2' > "$RUNNER_TEMP/model.out"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/model.out"
+          test "$(git hash-object 'formal/actor-isolation-stop-accounting.smt2')" = '6de95d32e9aaa14e3ee0d5017e2c92c9714dc1c2'
+          z3 'formal/actor-isolation-stop-accounting.smt2' > "$RUNNER_TEMP/model.out"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/model.out"
+          test "$(git hash-object 'formal/actor-settlement-gates.smt2')" = 'a0fbfbcfd7e56f123a87aecccb2091b198ee7b1c'
+          z3 'formal/actor-settlement-gates.smt2' > "$RUNNER_TEMP/model.out"
+          printf '%s\n' unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/model.out"
+          test "$(git hash-object 'formal/actor-frame-index-injective.smt2')" = '7bc109789adc227bdbf2af36f84d0f7bf8cf0be6'
+          z3 'formal/actor-frame-index-injective.smt2' > "$RUNNER_TEMP/model.out"
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/model.out"
+          echo 'ACTOR_FRAME_ABSTRACT_MODELS_PASS unsat=19 sat=15'
