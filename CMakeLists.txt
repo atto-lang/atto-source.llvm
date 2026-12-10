@@ -6057,6 +6057,11 @@ if(BUILD_TESTING)
     target_include_directories(oreslang-effect-unwind-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
     target_compile_options(oreslang-effect-unwind-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     add_test(NAME native_typed_exception_unwind COMMAND oreslang-effect-unwind-test)
+    add_executable(atto-effect-unwind-guest-profile-test tests/effect_unwind_guest_profile_test.cpp)
+    target_include_directories(atto-effect-unwind-guest-profile-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-effect-unwind-guest-profile-test PRIVATE cxx_std_17)
+    target_compile_options(atto-effect-unwind-guest-profile-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_guest_exception_cleanup_profile COMMAND atto-effect-unwind-guest-profile-test)
     # Primitive-only native Assert ABI substrate; imported source execution
     # and compiler-emitted trap remain separately gated.
     add_executable(oreslang-native-assert-scalar-abi-test

@@ -71,6 +71,64 @@ template<unsigned Cap> static unsigned exercise() {
     }
     return cases;
 }
+// Safe synthetic status delivery and reentrant use of the same frame.
+struct Reentry {
+    oreslang::EffectUnwind<2>* frame;
+    unsigned calls = 0;
+    bool denied_push = false;
+    bool denied_guest = false;
+    bool denied_legacy = false;
+};
+static EffectStatus reenter(void* p) noexcept {
+    auto& r = *static_cast<Reentry*>(p);
+    ++r.calls;
+    r.denied_push = !r.frame->push(reenter,p);
+    r.denied_guest = eq(r.frame->finish_guest().primary.effective,{K::Fatal,0xFFFFFFFEu});
+    r.denied_legacy = eq(r.frame->finish().primary,{K::Fatal,0xFFFFFFFEu});
+    return {K::Raise,71};
+}
+static unsigned extra_controls() {
+    unsigned cases = 0;
+    for (unsigned raw = 0; raw < 256; ++raw)
+    for (unsigned initial = 0; initial < 6; ++initial) {
+        oreslang::EffectUnwind<1,1> frame;
+        unsigned count = 0, trace = 0;
+        Event e{event(raw,42),1,&count,&trace};
+        check(frame.push(callback,&e));
+        const auto got = frame.finish_guest(event(initial,100));
+        // Independent classification of the callback transport tag.
+        const auto normalized = raw == 0 ? K::Return : raw <= 3 ? K::Panic :
+            raw == 4 ? K::Cancel : K::Fatal;
+        const auto code = raw >= 6 ? 0xFFFFFFFDu : e.status.code;
+        const bool wins = rank(normalized) > initial;
+        check(eq(got.primary.effective,wins ? EffectStatus{normalized,code} : event(initial,100)));
+        check(eq(got.primary.origin,wins ? e.status : event(initial,100)));
+        const bool loser = initial != 0 && raw != 0;
+        check(got.secondary_count == static_cast<unsigned>(loser));
+        check(got.overflow_count == 0 && count == 1 && trace == 1);
+        if (loser) {
+            check(eq(got.secondary[0].origin,wins ? event(initial,100) : e.status));
+            check(eq(got.secondary[0].effective,wins ? event(initial,100) : EffectStatus{normalized,code}));
+        }
+        ++cases;
+    }
+    oreslang::EffectUnwind<2> frame;
+    unsigned count = 0, trace = 0;
+    Event e{{K::Panic,72},1,&count,&trace};
+    Reentry r{&frame};
+    check(frame.push(callback,&e));
+    check(frame.push(reenter,&r));
+    const auto got = frame.finish_guest({K::Throw,70});
+    check(r.calls == 1 && r.denied_push && r.denied_guest && r.denied_legacy);
+    check(count == 1 && trace == 1 && frame.remaining() == 0);
+    check(eq(got.primary.effective,{K::Panic,71}));
+    check(eq(got.primary.origin,{K::Raise,71}));
+    check(got.secondary_count == 2 && got.overflow_count == 0);
+    check(eq(got.secondary[0].origin,{K::Throw,70}));
+    check(eq(got.secondary[1].origin,{K::Panic,72}));
+    return cases + 1;
+}
+
 int main() {
     auto cases = exercise<0>() + exercise<1>() + exercise<2>() + exercise<4>();
     // Legacy finish remains distinct and shares the once-only frame guard.
@@ -89,5 +147,7 @@ int main() {
     }
     oreslang::EffectUnwind<0> malformed;
     check(malformed.finish_guest({K::Return,1}).primary.effective.kind == K::Fatal);
+    const auto extra = extra_controls();
+    std::cout << extra << " additional callback tag and reentry controls\n";
     std::cout << cases << " safe cleanup histories; 256 tags; legacy and malformed controls\n";
 }
