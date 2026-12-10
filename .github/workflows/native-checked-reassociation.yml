@@ -1,10 +1,10 @@
 name: LLVM native checked reassociation differential
 on:
   pull_request:
-    paths: ['src/**', 'CMakeLists.txt', 'tests/checked_i64_reassociation.mjs', '.github/workflows/native-checked-reassociation.yml']
+    paths: ['src/**', 'CMakeLists.txt', 'tests/checked_i64_reassociation.mjs', 'formal/CheckedI64AllGroupings.smt2', '.github/workflows/native-checked-reassociation.yml']
   push:
     branches: [main]
-    paths: ['src/**', 'CMakeLists.txt', 'tests/checked_i64_reassociation.mjs', '.github/workflows/native-checked-reassociation.yml']
+    paths: ['src/**', 'CMakeLists.txt', 'tests/checked_i64_reassociation.mjs', 'formal/CheckedI64AllGroupings.smt2', '.github/workflows/native-checked-reassociation.yml']
 permissions:
   contents: read
 jobs:
@@ -56,3 +56,20 @@ jobs:
           fi
           grep -F 'AssertionError' "$RUNNER_TEMP/mutant.log"
           git diff --exit-code HEAD --
+  grouping-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Prove all pairings preserve definedness and first-fault ordinal only under exact guard
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '${{ github.event.pull_request.head.sha || github.sha }}'
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/CheckedI64AllGroupings.smt2)" = bb02acf93aa33e7e5a3c76c2c4cd624c01de9990
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+          timeout 60s z3 formal/CheckedI64AllGroupings.smt2 | tee "$RUNNER_TEMP/grouping-proof.txt"
+          printf '%s\n' unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/grouping-proof.txt"
