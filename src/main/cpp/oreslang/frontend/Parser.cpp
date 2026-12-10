@@ -6950,6 +6950,54 @@ private:
         bool return_guards_started = false;
         bool terminal_try_finally = false;
         std::size_t branch_count = 0;
+        // Legacy guards are emitted after the statement list. When the next
+        // conditional needs structured CFG, move the preceding guards into
+        // that list in source order instead of allowing it to leapfrog them.
+        // Restrict this bridge to closed, non-owning scalar free functions.
+        auto promote_scalar_return_guards = [&]() {
+            if (!return_guards_started) return;
+            if (!owner.empty() || value.returns_void ||
+                    value.return_type != ScalarType::I64 || !value.return_class.empty() ||
+                    !value.return_sum.empty() || !value.pending_return_type_alias.empty() ||
+                    !value.generic_parameters.empty() || value.has_declared_effects ||
+                    value.async_source_i64 || terminal_try_finally || value.scalar_while ||
+                    value.bounded_actor_churn || !value.locals.empty() ||
+                    !value.statements.empty() || !value.actor_actions.empty() ||
+                    !value.actor_spawns.empty() || !value.actor_sends.empty() ||
+                    !value.actor_stops.empty() || !value.actor_field_writes.empty() ||
+                    !value.source_tasks.empty() || !value.future_pipelines.empty() ||
+                    !value.ready_future_name.empty() || !value.ready_await_actor.empty() ||
+                    !value.done_await_actor.empty() ||
+                    !std::all_of(value.parameters.begin(), value.parameters.end(),
+                        [](const Parameter& p) {
+                            return p.mode == Parameter::Mode::Value &&
+                                p.class_name.empty() && p.sum_type.empty() &&
+                                p.generic_type.empty() && p.pending_type_alias.empty() &&
+                                (p.scalar_type == ScalarType::I64 ||
+                                 p.scalar_type == ScalarType::Bool);
+                        }))
+                fail("native conditional statements cannot follow return guards in this context");
+            for (const auto& g : value.early_returns)
+                if (!g.condition || !g.result || g.return_on_false || g.lhs || g.rhs)
+                    fail("native mixed conditional requires ordinary true-arm return guards");
+            if (value.early_returns.size() > 128 - branch_count)
+                fail("native conditional CFG limit exceeded (128)");
+            for (auto& g : value.early_returns) {
+                Statement conditional;
+                conditional.kind = Statement::Kind::Conditional;
+                conditional.offset = g.offset;
+                conditional.condition = std::move(g.condition);
+                Statement terminal;
+                terminal.kind = Statement::Kind::Return;
+                terminal.offset = g.offset;
+                terminal.expression = std::move(g.result);
+                conditional.then_statements.push_back(std::move(terminal));
+                value.statements.push_back(std::move(conditional));
+                ++branch_count;
+            }
+            value.early_returns.clear();
+            return_guards_started = false;
+        };
         while ((token_.text != "return" && token_.text != "^")) {
             if (token_.text == "^?" || token_.text == "return?" ||
                     token_.text == "^?=" || token_.text == "return?=") {
@@ -7364,8 +7412,7 @@ private:
                     if (!full_conditional && token_.text == "else")
                         fail("native guarded return cannot take an else branch in this context");
                     if (full_conditional) {
-                        if (return_guards_started)
-                            fail("native structured statements cannot follow guarded returns");
+                        promote_scalar_return_guards();
                         if (++branch_count > 128) fail("native structured return branch limit exceeded (128)");
                         Statement conditional; conditional.kind = Statement::Kind::Conditional; conditional.offset = offset;
                         conditional.condition = std::move(guard.condition);
@@ -7388,8 +7435,7 @@ private:
                 } else {
                     if (terminal_try_finally)
                         fail("native terminal try supports only guarded return branches");
-                    if (return_guards_started)
-                        fail("native conditional statements cannot follow return guards");
+                    promote_scalar_return_guards();
                     // Match the existing finite structured-return/guard budget.
                     // The separate nested-arm depth and size limits remain unchanged.
                     if (++branch_count > 128)
