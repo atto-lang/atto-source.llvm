@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
-          test "$(git hash-object tests/atto_lru_junit_gate.py)" = 87af548fecff20146f27543cf7ddab2171988c2c
-          test "$(git hash-object tests/test_atto_lru_junit_gate.py)" = 75ed683326d1fd75fc6f13075c372fb4001f5dcf
+          test "$(git hash-object tests/atto_lru_junit_gate.py)" = 1ae66b37b8001d26b9a16fa4c0f15be0848dc687
+          test "$(git hash-object tests/test_atto_lru_junit_gate.py)" = e41ec629435f5dbd619d5b88c1a3605ac36dd421
           python3 -m unittest discover -s tests -p test_atto_lru_junit_gate.py -v
           test -z "$(git status --porcelain --untracked-files=all)"
