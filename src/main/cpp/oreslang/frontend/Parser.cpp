@@ -870,6 +870,10 @@ private:
                         fail("STRUCTURAL_FIELD_BUDGET: maximum 16 interface shape fields");
                     TypeOnlyDecl::Field field;
                     field.name = identifier();
+                    // Method overloads are distinct by arity, but their names
+                    // still occupy the interface's field/method namespace.
+                    if (member_names.count("method-name:" + field.name))
+                        fail("TYPE_ONLY_DUPLICATE_MEMBER: interface field/method name collision '" + field.name + "'");
                     if (!member_names.insert("field:" + field.name).second)
                         fail("TYPE_ONLY_DUPLICATE_MEMBER: duplicate interface field '" + field.name + "'");
                     require(":");
@@ -914,6 +918,7 @@ private:
                     std::to_string(method.parameter_types.size());
                 if (!member_names.insert("method:" + key).second)
                     fail("TYPE_ONLY_DUPLICATE_MEMBER: duplicate method slot '" + key + "'");
+                member_names.insert("method-name:" + method.name);
                 if (!accept(":")) {
                     // '=' and '>' are separate lexer tokens: require adjacency.
                     if (token_.text != "=" || peek_next().text != ">" ||
