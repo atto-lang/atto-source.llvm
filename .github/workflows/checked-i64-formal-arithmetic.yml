@@ -5,6 +5,7 @@ on:
       - 'tests/checked_branch_i64.smt2'
       - 'tests/checked_i64_mul_magnitude.smt2'
       - 'tests/checked_i64_divrem.smt2'
+      - 'tests/checked_i64_div_rem.smt2'
       - 'tests/checked_i64_refinement.ll'
       - 'tests/check_i64_refinement.py'
       - 'tests/check_i64_refinement_mutants.py'
@@ -35,18 +36,20 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           echo "SOURCE_HEAD_TREE $(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')"
-          for model in tests/checked_branch_i64.smt2 tests/checked_i64_mul_magnitude.smt2 tests/checked_i64_divrem.smt2; do
+          for model in tests/checked_branch_i64.smt2 tests/checked_i64_mul_magnitude.smt2 tests/checked_i64_divrem.smt2 tests/checked_i64_div_rem.smt2; do
             test "$(git hash-object "$model")" = "$(git rev-parse "HEAD:$model")"
           done
           add="$(timeout 60s z3 -smt2 tests/checked_branch_i64.smt2)"
           mul="$(timeout 60s z3 -smt2 tests/checked_i64_mul_magnitude.smt2)"
           divrem="$(timeout 60s z3 -smt2 tests/checked_i64_divrem.smt2)"
-          printf '%s\n' "$add" "$mul" "$divrem"
+          div_rem="$(timeout 60s z3 -smt2 tests/checked_i64_div_rem.smt2)"
+          printf '%s\n' "$add" "$mul" "$divrem" "$div_rem"
           test "$add" = "$(printf '%s\n' unsat unsat unsat unsat sat sat sat sat)"
           test "$mul" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat)"
           test -z "$(git status --porcelain)"
           test "$divrem" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
-          echo 'CHECKED_I64_FORMAL_PASS abstract_unsat=15 defect_sat=12 native_guest=NOT_EXECUTED'
+          test "$div_rem" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          echo 'CHECKED_I64_FORMAL_PASS abstract_unsat=21 defect_sat=16 native_guest=NOT_EXECUTED'
   instruction-refinement:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
