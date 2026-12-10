@@ -3125,6 +3125,12 @@ private:
             std::unordered_set<std::string> member_names;
             while (token_.kind != Kind::End &&
                     token_.text != (braces ? "}" : "end")) {
+                // Do not reinterpret data fields as methods or type-only
+                // aliases while the structural field ABI remains unverified.
+                if (decl.kind == TypeOnlyDecl::Kind::Interface &&
+                        token_.kind == Kind::Identifier && !reserved(token_.text) &&
+                        peek_next().text == ":")
+                    fail("native structural interface field requires verified shape metadata and ABI lowering");
                 if (decl.methods.size() >= 128)
                     fail("TYPE_ONLY_MEMBER_BUDGET: maximum 128 method signatures");
                 require("fnc");
@@ -5269,8 +5275,6 @@ private:
                 if (token_.text == "@")
                     fail("native @Default parameter annotation requires checked literal, Option and ownership ABI lowering");
                 Parameter parameter;
-                if (token_.text == "structural")
-                    fail("native structural parameter requires verified structural shape and ABI lowering");
                 bool name_first = false;
                 if (token_.kind == Kind::Identifier) {
                     const Token next = peek_next();
@@ -5299,6 +5303,11 @@ private:
                     parameter.mode = accept("mut") ? Parameter::Mode::BorrowMut
                                                     : Parameter::Mode::Borrow;
                 }
+                // Structural is contextual: an ordinary name-first parameter
+                // may be named structural, but a structural type at either
+                // spelling or after an ownership modifier must fail closed.
+                if (token_.kind == Kind::Identifier && token_.text == "structural")
+                    fail("native structural parameter requires verified structural shape and ABI lowering");
                 if (accept("int")) {
                     parameter.scalar_type = ScalarType::I64;
                 } else if (accept_boolean_type()) {
