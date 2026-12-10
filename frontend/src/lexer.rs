@@ -413,3 +413,51 @@ mod line_ending_parity_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod lexical_refinement_tests {
+    use super::*;
+    fn oracle(prefix: &str) -> Pos {
+        let normalized = prefix.replace("\r\n", "\n").replace('\r', "\n");
+        Pos {
+            line: normalized.chars().filter(|&c| c == '\n').count() as u32 + 1,
+            col: normalized.rsplit('\n').next().unwrap().chars().count() as u32 + 1,
+        }
+    }
+
+    #[test]
+    fn production_positions_refine_normalized_prefixes() {
+        let alphabet = ['x', ' ', '\r', '\n', 'π', '🚀'];
+        let mut cases = 0usize;
+        let mut boundaries = 0usize;
+        for len in 0..=6u32 {
+            for mut code in 0..alphabet.len().pow(len) {
+                let mut source = String::new();
+                let (mut line, mut col, mut prior) = (1u32, 1u32, false);
+                assert_eq!(Pos { line, col }, oracle(&source));
+                boundaries += 1;
+                for _ in 0..len {
+                    let c = alphabet[code % alphabet.len()];
+                    code /= alphabet.len();
+                    source.push(c);
+                    advance_source_position(c, &mut prior, &mut line, &mut col);
+                    assert_eq!(Pos { line, col }, oracle(&source), "{source:?}");
+                    boundaries += 1;
+                }
+                let prefix = format!("/*{source}*/ ");
+                let tokens = lex(&format!("{prefix}next")).unwrap();
+                assert_eq!(tokens[0].tok, Tok::Ident("next".into()));
+                assert_eq!(tokens[0].pos, oracle(&prefix));
+                assert_eq!(tokens[1].tok, Tok::Eof);
+                let raw = format!("/*{source}");
+                let error = lex(&format!("{raw}\u{202e}")).unwrap_err();
+                assert_eq!(error.code, "E_SOURCE_BIDI");
+                assert_eq!(error.pos, oracle(&raw));
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 55_987);
+        assert_eq!(boundaries, 380_713);
+        println!("LLVM_LEXICAL_REFINEMENT cases={cases} boundaries={boundaries}");
+    }
+}
