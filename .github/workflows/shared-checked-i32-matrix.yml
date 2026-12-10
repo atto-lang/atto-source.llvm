@@ -18,6 +18,7 @@ on:
       - 'tests/fixtures/checked-i32-rewrite-context-ledger.smt2'
       - 'tests/fixtures/checked-i32-scalar-strength-reduction.smt2'
       - 'tests/fixtures/checked-i32-strength-reduction-intervals.smt2'
+      - 'tests/fixtures/checked-i32-strength-reduction-exact-guard.smt2'
       - 'tests/fixtures/checked-i32-scale-thresholds.smt2'
       - 'tests/fixtures/checked-i32-llvm-scale-guard.smt2'
       - 'src/main/cpp/**'
@@ -92,6 +93,11 @@ jobs:
           timeout 60s z3 tests/fixtures/checked-i32-llvm-scale-guard.smt2 > "$RUNNER_TEMP/llvm-scale-guard.log" 2> "$RUNNER_TEMP/llvm-scale-guard.err"
           test ! -s "$RUNNER_TEMP/llvm-scale-guard.err"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/llvm-scale-guard.log"
+          test "$(git hash-object tests/fixtures/checked-i32-strength-reduction-exact-guard.smt2)" = 78f6556f15ac23bf7f1f64b62483b678bd3dacaf
+          timeout 60s z3 tests/fixtures/checked-i32-strength-reduction-exact-guard.smt2 > "$RUNNER_TEMP/exact-guard.log" 2> "$RUNNER_TEMP/exact-guard.err"
+          test ! -s "$RUNNER_TEMP/exact-guard.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/exact-guard.log"
+          echo 'ABSTRACT_I32_EXACT_GUARD_ONLY 34 outcomes; NOT_BACKEND_CERTIFIED'
       - name: Check independent fixture oracle and rejection paths
         run: node --test tests/checked_i32_shared_matrix.test.mjs
       - name: Install LLVM
