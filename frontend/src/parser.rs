@@ -1903,7 +1903,7 @@ impl Parser {
             }
             Some("return") => {
                 self.advance();
-                if self.is_word("match") {
+                if self.is_word("match") || self.is_word("switch") {
                     if self.in_generator {
                         return Err(Diagnostic::new(pos, "E_RETURN",
                             "generator cannot return a match value"));
@@ -2397,7 +2397,8 @@ impl Parser {
     }
 
     fn parse_return_match(&mut self, pos: Pos) -> R<Stmt> {
-        self.expect_word("match")?;
+        let switch = self.eat_word("switch");
+        if !switch { self.expect_word("match")?; }
         let result_type = if self.eat(&Tok::Lt) {
             let at = self.pos();
             let ty = self.parse_type()?;
@@ -2407,6 +2408,9 @@ impl Parser {
             }
             Some(ty)
         } else { None };
+        if switch && result_type.is_none() {
+            return Err(unsupported(pos, "return switch requires an explicit primitive result type"));
+        }
         let subject = self.parse_expr()?;
         self.expect_word("over")?;
         let mut arms = Vec::new();
@@ -2421,7 +2425,36 @@ impl Parser {
             self.grow(1)?;
             let apos = self.pos();
             let mut interval = None;
-            let pattern = if self.word_at(0).is_some_and(|n| self.named_pattern_enums.contains_key(n)) {
+            let pattern = if switch {
+                if self.eat_word("default") {
+                    Pattern::Wild
+                } else {
+                    self.expect_word("case")?;
+                    let negative = self.eat(&Tok::Minus);
+                    let pat = if negative {
+                        let at = self.pos();
+                        let value = match self.peek().clone() {
+                            Tok::Int(Some(v)) => -(v as i64),
+                            Tok::Int(None) => i64::MIN,
+                            _ => return Err(unsupported(at, "negative switch label requires an integer literal")),
+                        };
+                        self.advance();
+                        Pattern::Int(value)
+                    } else {
+                        // Do not admit a Pattern constant or a nominal variant
+                        // through the general pattern parser.
+                        if !matches!(self.peek(), Tok::Int(_))
+                            && !matches!(self.word_at(0), Some("true" | "false")) {
+                            return Err(unsupported(apos, "typed switch requires scalar literal cases or default"));
+                        }
+                        self.parse_pattern()?
+                    };
+                    if !matches!(pat, Pattern::Int(_) | Pattern::Bool(_)) {
+                        return Err(unsupported(apos, "typed switch requires scalar literal cases or default"));
+                    }
+                    pat
+                }
+            } else if self.word_at(0).is_some_and(|n| self.named_pattern_enums.contains_key(n)) {
                 if result_type.as_ref() != Some(&Type::Int) {
                     return Err(unsupported(apos, "named pattern requires typed int return match"));
                 }
