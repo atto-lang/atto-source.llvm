@@ -15,12 +15,11 @@ pub fnc claim_allowed(int lease_settled, int now, int watermark, int deadline, i
 pub fnc complete_allowed(int lease_settled, int now, int watermark, int deadline, int token, int epoch): int {
   if clock_ok(now, watermark) eq 0 { return 0; }
   if token < 1 { return 0; }
-  if now < deadline {
-    if token eq epoch {
-      if lease_settled eq 0 { return 1; }
-    }
-  }
-  return 0;
+  if deadline < now { return 0; }
+  if deadline eq now { return 0; }
+  if token neq epoch { return 0; }
+  if lease_settled neq 0 { return 0; }
+  return 1;
 }
 pub fnc renew_allowed(int lease_settled, int now, int watermark, int deadline, int token, int epoch, int proposed): int {
   if complete_allowed(lease_settled, now, watermark, deadline, token, epoch) eq 0 { return 0; }

@@ -34,7 +34,8 @@ jobs:
       - name: Compile and execute baseline and five weakened guests at O0 and O2
         run: |
           set -euo pipefail
-          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 912360048b91f52b02c8f1d82584fb8f69a6b513
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = b31fbd523c66d76f6e1383bfcb75dd5ace7151bc
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/generate.mjs)" = e3ca8a58915af7102a27f2c0f58be99abbac378b
           node contracts/queue-delivery-v1/generate.mjs "$RUNNER_TEMP/queue-guests"
           shopt -s nullglob
           inputs=("$RUNNER_TEMP/queue-guests/"*.atto)
@@ -68,7 +69,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 912360048b91f52b02c8f1d82584fb8f69a6b513
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = b31fbd523c66d76f6e1383bfcb75dd5ace7151bc
           model=contracts/queue-delivery-v1/lease-guard-partition-v1.smt2
           test "$(git hash-object --no-filters "$model")" = 08de16f8455a9446615aa27b25c47725afe90a8c
           sudo apt-get update
