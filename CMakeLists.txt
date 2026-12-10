@@ -11256,3 +11256,17 @@ if(BUILD_TESTING)
   add_test(NAME continuation_lifetime_and_release_rank_model_ndebug COMMAND continuation_lifetime_reference_ndebug both)
   set_tests_properties(continuation_lifetime_and_release_rank_model_ndebug PROPERTIES TIMEOUT 60 LABELS "host-only;formal")
 endif()
+
+
+# CBC reference and actual LLVM Function projection. Host-only, not guest proof.
+if(BUILD_TESTING AND TARGET oreslang-llvmc)
+    add_executable(atto-cbc-scalar-translation-v1-test tests/cbc_scalar_translation_v1_test.cpp)
+    target_include_directories(atto-cbc-scalar-translation-v1-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    add_test(NAME cbc_scalar_translation_v1_host_only COMMAND atto-cbc-scalar-translation-v1-test)
+    add_executable(atto-cbc-llvm-pure-i8-v1-test tests/cbc_llvm_pure_i8_v1_test.cpp)
+    target_include_directories(atto-cbc-llvm-pure-i8-v1-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_include_directories(atto-cbc-llvm-pure-i8-v1-test SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+    target_link_libraries(atto-cbc-llvm-pure-i8-v1-test PRIVATE ${ORE_LLVM_LIBS})
+    add_test(NAME cbc_llvm_pure_i8_v1_host_only COMMAND atto-cbc-llvm-pure-i8-v1-test)
+    set_tests_properties(cbc_scalar_translation_v1_host_only cbc_llvm_pure_i8_v1_host_only PROPERTIES TIMEOUT 30)
+endif()
