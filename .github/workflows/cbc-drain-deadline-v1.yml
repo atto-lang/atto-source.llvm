@@ -13,6 +13,7 @@ on:
       - 'verification/hierarchy-backing-v1.cpp'
       - 'verification/tree-ledger-v1.cpp'
       - 'verification/tree-parity-v1.cpp'
+      - 'verification/tree-linearization-v1.cpp'
       - 'formal/CbcTreeMachineBoundsV1.smt2'
       - 'formal/CbcWholeTreeTransferV1.smt2'
       - 'src/main/cpp/oreslang/runtime/CbcTreeLedgerV1.hpp'
@@ -193,4 +194,17 @@ jobs:
             grep -Fx 'CBC_TREE_PARITY_PASS histories=104976 operations=419904 accepted=133524 denied=286380' "$RUNNER_TEMP/tree-parity-$opt.log"
             printf '%s  %s\n' 15b567505ebbe820d9af35bdb71ec495b41fd3f7c45cf8ed00f1bb846fbca913 "$RUNNER_TEMP/tree-parity-$opt.tsv" | sha256sum -c -
           done
+          git diff --exit-code HEAD --
+      - name: Check concurrent tree ledger linearizability histories
+        run: |
+          set -euo pipefail
+          inc=src/main/cpp/oreslang/runtime
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -I"$inc" verification/tree-linearization-v1.cpp -o "$RUNNER_TEMP/tree-linear-$opt"
+            timeout 60 "$RUNNER_TEMP/tree-linear-$opt" | grep -Fx 'CBC_TREE_LINEAR_PASS cases=128 operations=384 controls=2'
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/tree-linearization-v1.cpp -o "$RUNNER_TEMP/tree-linear-san"
+          ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/tree-linear-san" | grep -Fx 'CBC_TREE_LINEAR_PASS cases=128 operations=384 controls=2'
+          g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/tree-linearization-v1.cpp -o "$RUNNER_TEMP/tree-linear-tsan"
+          TSAN_OPTIONS=halt_on_error=1 timeout 60 "$RUNNER_TEMP/tree-linear-tsan" | grep -Fx 'CBC_TREE_LINEAR_PASS cases=128 operations=384 controls=2'
           git diff --exit-code HEAD --
