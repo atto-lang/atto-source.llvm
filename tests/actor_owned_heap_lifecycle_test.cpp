@@ -53,7 +53,18 @@ extern "C" void __wrap_free(void* p) {
 #endif /* !ORES_HEAP_NO_LINK_WRAP */
 
 enum Misuse { WRONG_OWNER, WRONG_EPOCH, FORGED_SLOT, DROP_LOANED, WRITE_LOANED, STALE_SLOT_REUSED, FOREIGN_SLOT, DOUBLE_LOAN_RELEASE, REENTER, CALL_AFTER_RETIRE, CROSS_CARRIER_TOKEN, NESTED_DIFFERENT_HEAP };
-static void invalid_call(enum Misuse which) {
+static void invalid_call(enum Misuse which, int foreign_ready_fd) {
+    OresActorSlot foreign_slot = {0, 0, 0};
+    if (which == FOREIGN_SLOT) {
+        /* Prepare a real, readable slot on a separate heap, then leave its
+         * turn BEFORE entering the target heap. A nested-turn abort must
+         * not satisfy the foreign-domain negative test. */
+        OresActorI64Heap* foreign = ores_actor_i64_heap_open(30, 7, 2);
+        OresActorTurn other = ores_actor_i64_heap_enter(foreign, 30, 7);
+        foreign_slot = ores_actor_i64_heap_new(foreign, other, 5);
+        if (ores_actor_i64_heap_read(foreign, other, foreign_slot) != 5) exit(92);
+        ores_actor_i64_heap_leave(foreign, other);
+    }
     OresActorI64Heap* heap = ores_actor_i64_heap_open(29, 7, 2);
     OresActorTurn turn = ores_actor_i64_heap_enter(heap, 29, 7);
     OresActorSlot slot = ores_actor_i64_heap_new(heap, turn, 99);
@@ -82,10 +93,17 @@ static void invalid_call(enum Misuse which) {
         (void) ores_actor_i64_heap_new(heap, turn, 12);
         (void) ores_actor_i64_heap_read(heap, turn, slot);
     } else if (which == FOREIGN_SLOT) {
-        OresActorI64Heap* foreign = ores_actor_i64_heap_open(30, 7, 2);
-        OresActorTurn other = ores_actor_i64_heap_enter(foreign, 30, 7);
-        OresActorSlot other_slot = ores_actor_i64_heap_new(foreign, other, 5);
-        (void) ores_actor_i64_heap_read(heap, turn, other_slot);
+        /* Match numeric slot identity, differ only by heap domain. */
+        if (foreign_slot.domain == slot.domain || foreign_slot.index != slot.index
+            || foreign_slot.generation != slot.generation
+            || ores_actor_i64_heap_read(heap, turn, slot) != 99) exit(92);
+#if defined(__unix__) || defined(__APPLE__)
+        const char reached = 'R';
+        if (write(foreign_ready_fd, &reached, 1) != 1) exit(92);
+#else
+        (void)foreign_ready_fd;
+#endif
+        (void) ores_actor_i64_heap_read(heap, turn, foreign_slot);
     } else if (which == DOUBLE_LOAN_RELEASE) {
         OresActorLoan loan = ores_actor_i64_heap_borrow(heap, turn, slot);
         ores_actor_i64_heap_release(heap, loan);
@@ -112,17 +130,30 @@ static void invalid_call(enum Misuse which) {
 }
 #if defined(__unix__) || defined(__APPLE__)
 static int rejects(enum Misuse which) {
+    int ready_pipe[2] = {-1, -1};
+    if (which == FOREIGN_SLOT && pipe(ready_pipe) != 0) return 0;
     pid_t pid = fork();
-    if (pid < 0) return 0;
+    if (pid < 0) {
+        if (ready_pipe[0] >= 0) { close(ready_pipe[0]); close(ready_pipe[1]); }
+        return 0;
+    }
     if (pid == 0) {
+        if (ready_pipe[0] >= 0) close(ready_pipe[0]);
         struct rlimit limit = {0, 0};
         (void) setrlimit(RLIMIT_CORE, &limit);
-        invalid_call(which);
+        invalid_call(which, ready_pipe[1]);
         _exit(91);
     }
+    if (ready_pipe[1] >= 0) close(ready_pipe[1]);
     int status = 0;
-    if (waitpid(pid, &status, 0) != pid) return 0;
-    return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+    const bool waited = waitpid(pid, &status, 0) == pid;
+    bool reached = true;
+    if (ready_pipe[0] >= 0) {
+        char marker = 0;
+        reached = read(ready_pipe[0], &marker, 1) == 1 && marker == 'R';
+        close(ready_pipe[0]);
+    }
+    return waited && reached && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
 }
 #endif
 typedef struct {

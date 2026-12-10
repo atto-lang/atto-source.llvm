@@ -1,0 +1,28 @@
+name: Native FIFO wrapped ring identity
+on:
+  pull_request:
+    paths: ['tests/native_channel_ring_identity_test.cpp','src/main/cpp/oreslang/runtime/NativeSelectableI64Channel.hpp','.github/workflows/native-channel-ring-identity.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Exact-head GCC and Clang host parity
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object 'tests/native_channel_ring_identity_test.cpp' 'src/main/cpp/oreslang/runtime/NativeSelectableI64Channel.hpp'
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I'src/main/cpp' 'tests/native_channel_ring_identity_test.cpp' -o "$RUNNER_TEMP/ring-gcc"
+          "$RUNNER_TEMP/ring-gcc" | grep -Fx 'NATIVE_RING_IDENTITY_PASS histories=108 capacities=6'
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I'src/main/cpp' 'tests/native_channel_ring_identity_test.cpp' -o "$RUNNER_TEMP/ring-clang"
+          "$RUNNER_TEMP/ring-clang" | grep -Fx 'NATIVE_RING_IDENTITY_PASS histories=108 capacities=6'

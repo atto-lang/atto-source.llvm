@@ -173,6 +173,7 @@ private:
     std::size_t reserve_ = 0;
     std::size_t budget_ = 0;
     std::size_t granule_ = 0;
+    std::size_t commit_alignment_ = kPageBytes;
     std::size_t committed_ = 0;
     bool owns_mapping_ = false;
     bool retired_ = false;
@@ -359,8 +360,12 @@ private:
         base_ = base;
         reserve_ = reserve;
         budget_ = config.budget_bytes;
-        granule_ = config.commit_granule < kPageBytes ? kPageBytes
-                 : config.commit_granule / kPageBytes * kPageBytes;
+        if (owns_mapping_) {
+            if (budget_ > reserve_) budget_ = reserve_;
+            budget_ -= budget_ % commit_alignment_;
+        }
+        granule_ = config.commit_granule < commit_alignment_ ? commit_alignment_
+                 : config.commit_granule / commit_alignment_ * commit_alignment_;
         max_pages_ = static_cast<std::uint32_t>(reserve / kPageBytes);
         stats_.reserved_bytes = reserve;
         if (config.handle_capacity != 0 &&
@@ -411,7 +416,7 @@ private:
 public:
     // Reserve address space and commit on demand (POSIX). Fails closed: check ok().
     explicit BasicActorSlabHeap(const ActorSlabHeapConfig& config) {
-        const std::size_t reserve = config.reserve_bytes / kPageBytes * kPageBytes;
+        std::size_t reserve = config.reserve_bytes / kPageBytes * kPageBytes;
         if (reserve == 0 || config.budget_bytes == 0 || config.budget_bytes > reserve
                 || reserve > Ref::max_addressable_span
                 || reserve / kPageBytes > std::numeric_limits<std::uint32_t>::max() - 1) {
@@ -419,6 +424,19 @@ public:
             return;
         }
 #if ORES_SLAB_HEAP_HAS_MMAP
+        // mprotect rounds lengths to OS pages and requires aligned addresses.
+        // Logical 1/2 KiB slab pages do not change that physical granularity.
+        const long os_page = ::sysconf(_SC_PAGESIZE);
+        if (os_page <= 0) { retired_ = true; return; }
+        const auto alignment = static_cast<std::size_t>(os_page);
+        if (alignment % kPageBytes != 0 && kPageBytes % alignment != 0) {
+            retired_ = true; return;
+        }
+        commit_alignment_ = alignment > kPageBytes ? alignment : kPageBytes;
+        reserve -= reserve % commit_alignment_;
+        if (reserve == 0 || config.budget_bytes < commit_alignment_) {
+            retired_ = true; return;
+        }
         void* mapping = ::mmap(nullptr, reserve, PROT_NONE, MAP_PRIVATE | MAP_ANON
 #if defined(MAP_NORESERVE)
                                | MAP_NORESERVE
@@ -730,6 +748,7 @@ class BasicActorHeapRegionPool final {
 
 public:
     BasicActorHeapRegionPool(std::uint32_t slots, std::size_t slot_bytes) {
+        if (slot_bytes > std::numeric_limits<std::size_t>::max() - (PageBytes - 1)) return;
         slot_bytes_ = (slot_bytes + PageBytes - 1)
                     / PageBytes * PageBytes;
         if (slots == 0 || slot_bytes_ == 0

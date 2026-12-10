@@ -1,0 +1,38 @@
+name: Actual native carrier terminal lifecycle
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/**', 'tests/hungry_carrier*', '.github/workflows/hungry-carrier-terminal-lifecycle.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/runtime/**', 'tests/hungry_carrier*', '.github/workflows/hungry-carrier-terminal-lifecycle.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile production carrier and run terminal plus existing regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for cxx in g++ clang++; do
+            "$cxx" --version
+            common=(-std=c++20 -pthread -Wall -Wextra -Wpedantic -Werror -I src/main/cpp)
+            runtime=(src/main/cpp/oreslang/runtime/HungryCarrier.cpp src/main/cpp/oreslang/runtime/ParkingSignal.cpp)
+            "$cxx" "${common[@]}" -O2 "${runtime[@]}" tests/hungry_carrier_terminal_lifecycle_test.cpp -o "$RUNNER_TEMP/terminal"
+            timeout 60s "$RUNNER_TEMP/terminal" | tee "$RUNNER_TEMP/terminal.log"
+            grep -Fx 'HUNGRY_TERMINAL_LIFECYCLE_PASS rounds=32 scenarios=96' "$RUNNER_TEMP/terminal.log"
+            "$cxx" "${common[@]}" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "${runtime[@]}" tests/hungry_carrier_test.cpp -o "$RUNNER_TEMP/carrier"
+            ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 timeout 90s "$RUNNER_TEMP/carrier" | tee "$RUNNER_TEMP/carrier.log"
+            grep -Fx 'PASS hungry carrier end-to-end tests' "$RUNNER_TEMP/carrier.log"
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

@@ -1,0 +1,31 @@
+name: Native PubSub stale sweep
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeActorPubSub.hpp'
+      - 'tests/native_pubsub_stale_sweep_test.cpp'
+      - '.github/workflows/native-pubsub-stale-sweep.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head native host tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for source in tests/native_pubsub_stale_sweep_test.cpp tests/native_actor_pubsub_test.cpp; do
+            g++ -std=c++17 -pthread -Wall -Wextra -Wpedantic -Werror -O2 -I src/main/cpp "$source" -o "$RUNNER_TEMP/sweep"
+            "$RUNNER_TEMP/sweep"
+            g++ -std=c++17 -pthread -Wall -Wextra -Wpedantic -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer -I src/main/cpp "$source" -o "$RUNNER_TEMP/sweep-san"
+            ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/sweep-san"
+          done

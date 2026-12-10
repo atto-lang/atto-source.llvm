@@ -120,6 +120,14 @@ OresSourceActorId oreslang_source_actor_spawn_planned_task_id(
     OresSourceActorTaskResume resume, uint64_t fields,
     const OresSourceActorTaskStep* steps, uint64_t step_count);
 int oreslang_source_actor_ready_status_id(OresSourceActorId actor);
+/* Trusted outer host only; returns READY, TERMINATED_BEFORE_READY, or -1
+ * for invalid/stale ID, actor carrier, join-claimed, or observer limit.
+ * Never use as a guest Future or asynchronous actor operation. */
+int oreslang_source_actor_wait_ready_blocking_id(OresSourceActorId actor);
+#ifdef ORESLANG_SOURCE_ACTOR_TESTING
+unsigned oreslang_source_actor_test_blocking_ready_waiters(OresSourceActorId actor);
+int oreslang_source_actor_test_join_claimed(OresSourceActorId actor);
+#endif
 /* Returns 1 on admitted message, 0 for invalid/revoked/closed/full.
  * The compiler can use the fail-stop variant until Result lowering exists. */
 int oreslang_source_actor_try_send_id(

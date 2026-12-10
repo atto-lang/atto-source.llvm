@@ -1,10 +1,11 @@
-//! AOT lowering for a closed, scalar Atto subset: checked typed frontend -> LLVM IR.
-//! Unsupported guest constructs are explicit errors, never silently stubbed.
+// AOT lowering for a closed, scalar Atto subset: checked typed frontend -> LLVM IR.
+// Unsupported guest constructs are explicit errors, never silently stubbed.
 use std::fmt::Write as _;
 use std::io::{Read as IoRead, Write as IoWrite};
 use std::process::{Command, Stdio};
 
 mod target_native;
+mod portable_diagnostics_v1;
 /// Experimental compiler metadata identity, not resolver or cache authority.
 pub mod incremental_declaration_id;
 mod owned_unwind;
@@ -1222,12 +1223,28 @@ fn validate_native_artifact(path: &std::path::Path) -> Result<(), String> {
 
 fn cli() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Diagnostic-only compiler facts. Never reflect requested lock values as
+    // measured capabilities; a separate trusted receipt must bind the binary.
+    if args.iter().any(|a| a == "--venv-compiler-facts-v1") {
+        if args.len() != 1 { return Err("E_ARGS: --venv-compiler-facts-v1 must be used alone".into()); }
+        use std::io::Write as _;
+        let mut out = std::io::stdout().lock();
+        let result = writeln!(out, "atto-compiler-facts-v1\nbackend=llvm\nversion={}\ncompiler_host_arch={}\ncompiler_host_os={}\noutput_family=llvm-native-aot-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized",
+            env!("CARGO_PKG_VERSION"), std::env::consts::ARCH, std::env::consts::OS).and_then(|_| out.flush());
+        return result.map_err(|e| e.to_string());
+    }
+
     // Isolated library ABI: explicit IR only, never an executable main.
     if let [src, flag, out, mode] = args.as_slice() {
-        if flag == "-o" && mode == "--owned-unwind-v1" {
+        if flag == "-o" && (mode == "--owned-unwind-v1" || mode == "--growing-array-host-backed-v1") {
             if !src.ends_with(".atto") { return Err("E_SOURCE: input must have the .atto extension".into()); }
             let content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
-            let ir = owned_unwind::compile(&content)?;
+            let ir = if mode == "--growing-array-host-backed-v1" {
+                if content.len()>65536 || content.starts_with('\u{feff}') || content.contains('\0') {return Err("E_SEQUENCE_SOURCE".into());}
+                let tokens=atto_compiler::lexer::lex(&content).map_err(|d|d.to_string())?;
+                sequence_index_guest::lower_growing_host(&tokens).map_err(|d|d.to_string())?
+            } else {owned_unwind::compile(&content)?};
             let (staged, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
             file.write_all(ir.as_bytes()).map_err(|e|format!("E_OUTPUT: {e}"))?;
             file.flush().map_err(|e|format!("E_OUTPUT: {e}"))?;
@@ -1311,6 +1328,10 @@ fn cli() -> Result<(), String> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--diagnostic-format=jsonl") {
+        std::process::exit(portable_diagnostics_v1::run(&args));
+    }
     if let Err(e) = cli() {
         eprintln!("{e}");
         std::process::exit(1);

@@ -1,0 +1,40 @@
+name: Native logical frame retirement obligations
+on:
+  pull_request:
+    paths:
+      - src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.*
+      - tests/native_actor_frame_obligations_test.c
+      - .github/workflows/native-frame-obligations.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cc: gcc, opt: -O1, san: 'address,undefined'}
+          - {cc: gcc, opt: -O2, san: 'address,undefined'}
+          - {cc: clang, opt: -O1, san: 'address,undefined'}
+          - {cc: clang, opt: -O2, san: 'address,undefined'}
+          - {cc: gcc, opt: -O2, san: thread}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Execute production frame obligations and existing regressions
+        env:
+          CC: ${{ matrix.cc }}
+          OPT: ${{ matrix.opt }}
+          SAN: ${{ matrix.san }}
+        run: |
+          set -euo pipefail
+          for t in native_actor_frame_obligations_test native_actor_logical_frames_v1_test native_actor_a_b_quota_isolation_test; do
+            "$CC" -std=c11 "$OPT" -g -Wall -Wextra -Werror -pedantic -fno-sanitize-recover=all -fsanitize="$SAN" -fno-omit-frame-pointer -pthread -Isrc/main/cpp "tests/$t.c" src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.c -o "$RUNNER_TEMP/$t"
+            ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 TSAN_OPTIONS=halt_on_error=1 timeout 180s "$RUNNER_TEMP/$t" | tee "$RUNNER_TEMP/$t.log"
+          done
+          grep -Fx 'FRAME_OBLIGATIONS_PASS cases=320 handoffs=100' "$RUNNER_TEMP/native_actor_frame_obligations_test.log"
+          grep -Fx 'LOGICAL_FRAME_REFINEMENT traces=32768 transitions=163840' "$RUNNER_TEMP/native_actor_logical_frames_v1_test.log"
