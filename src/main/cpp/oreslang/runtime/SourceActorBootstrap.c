@@ -139,6 +139,7 @@ static void group_unlock(void);
  * This first scalar source profile does not suspend or migrate in a handler.
  */
 static _Thread_local SourceActor* frame_actor;
+static _Thread_local OresNativeActorLogicalFramesV1* frame_store;
 static _Thread_local OresLogicalTurnV1 frame_turn;
 static _Thread_local OresLogicalFrameV1 frame_handle;
 static _Thread_local int frame_active;
@@ -159,34 +160,72 @@ static int reject_compiled_frame(void) {
  * Ref32/ActorRef never carry the private frame store or physical turn token.
  */
 int oreslang_source_actor_frame_push(void) {
-    if (!frame_actor || frame_faulted || frame_active) return reject_compiled_frame();
-    if (!ores_logical_frames_v1_push(frame_actor->logical_frames,
-                                    frame_turn, &frame_handle))
+    if (!frame_store || frame_faulted || frame_active) return reject_compiled_frame();
+    if (!ores_logical_frames_v1_push(frame_store, frame_turn, &frame_handle))
         return reject_compiled_frame();
     frame_active = 1;
     return 1;
 }
 int oreslang_source_actor_frame_store_i64(int64_t value) {
-    if (!frame_actor || !frame_active || frame_faulted ||
-        !ores_logical_frames_v1_write(frame_actor->logical_frames,
-                                     frame_handle, 0, &value, sizeof(value)))
+    if (!frame_store || !frame_active || frame_faulted ||
+        !ores_logical_frames_v1_write(frame_store, frame_handle, 0, &value, sizeof(value)))
         return reject_compiled_frame();
     return 1;
 }
 int oreslang_source_actor_frame_load_i64(int64_t* out) {
-    if (!frame_actor || !frame_active || frame_faulted || !out ||
-        !ores_logical_frames_v1_read(frame_actor->logical_frames,
-                                    frame_handle, 0, out, sizeof(*out)))
+    if (!frame_store || !frame_active || frame_faulted || !out ||
+        !ores_logical_frames_v1_read(frame_store, frame_handle, 0, out, sizeof(*out)))
         return reject_compiled_frame();
     return 1;
 }
 int oreslang_source_actor_frame_pop(void) {
-    if (!frame_actor || !frame_active || frame_faulted ||
-        !ores_logical_frames_v1_pop(frame_actor->logical_frames, frame_handle))
+    if (!frame_store || !frame_active || frame_faulted ||
+        !ores_logical_frames_v1_pop(frame_store, frame_handle))
         return reject_compiled_frame();
     frame_active = 0;
     frame_handle = (OresLogicalFrameV1){0};
     return 1;
+}
+
+static int invoke_scalar_frame(
+        SourceActor* instance, OresNativeActorLogicalFramesV1* store,
+        uint64_t owner, uint64_t incarnation, OresActorI64Heap* heap,
+        OresActorTurn turn, OresSourceActorMessage receive, int64_t payload, int64_t* out) {
+    OresLogicalTurnV1 logical = {0};
+    if (frame_store || !store || !heap || !receive || !out ||
+        !ores_logical_frames_v1_begin(store, owner, incarnation, &logical)) return 0;
+    frame_actor = instance;
+    frame_store = store;
+    frame_turn = logical;
+    frame_handle = (OresLogicalFrameV1){0};
+    frame_active = 0;
+    frame_faulted = 0;
+
+    int64_t result = receive(heap, turn.domain, turn.epoch, payload);
+    int succeeded = !frame_faulted && !frame_active && ores_logical_frames_v1_end(store, logical);
+    if (succeeded) {
+        *out = result;
+    } else {
+        /* Cancel scrubs a dirty frame when a callback fails or misses pop. */
+        (void)ores_logical_frames_v1_cancel(store, logical);
+    }
+    frame_actor = NULL;
+    frame_store = NULL;
+    frame_turn = (OresLogicalTurnV1){0};
+    frame_handle = (OresLogicalFrameV1){0};
+    frame_active = 0;
+    frame_faulted = 0;
+    return succeeded;
+}
+
+int oreslang_source_actor_frame_invoke_scalar(
+        OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+        OresNativeActorLogicalFramesV1* frames, OresActorI64Heap* heap,
+        OresActorTurn turn, OresSourceActorMessage receive, int64_t payload, int64_t* out) {
+    uint64_t mail_sequence = 0;
+    if (!ores_native_actor_scheduler_current_data_mail_sequence(scheduler, actor, &mail_sequence)) return 0;
+    return invoke_scalar_frame(NULL, frames, actor.actor_slot + 1, actor.generation,
+                               heap, turn, receive, payload, out);
 }
 
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
@@ -963,40 +1002,15 @@ static void deliver(void* raw, size_t slot, uint64_t payload) {
     ensure(instance->on_message != NULL);
     OresActorTurn turn =
         ores_actor_i64_heap_enter(instance->heap, instance->id, 1);
-    OresLogicalTurnV1 logical = {0};
     int64_t result = 0;
-    int succeeded = 0;
 
     /* This scalar ABI serializes source receiver turns on the scheduler lane.
      * A successful native callback can return zero; zero is never our
      * failure sentinel. Admission and frame drop status decide success. */
-    if (!atomic_load_explicit(&instance->logical_frame_failed, memory_order_acquire)
-        && ores_logical_frames_v1_begin(instance->logical_frames, instance->id, 1, &logical)) {
-        frame_actor = instance;
-        frame_turn = logical;
-        frame_handle = (OresLogicalFrameV1){0};
-        frame_active = 0;
-        frame_faulted = 0;
-
-        result = instance->on_message(
-            instance->heap, turn.domain, turn.epoch, (int64_t)payload);
-
-        if (!frame_faulted && !frame_active
-            && ores_logical_frames_v1_end(instance->logical_frames, logical)) {
-            succeeded = 1;
-        } else {
-            /* Cancel owns scrubbing even when the generated receiver forgot
-             * to pop or a frame read/write failed. No output from this
-             * callback is treated as a successful guest result. */
-            atomic_store_explicit(&instance->logical_frame_failed, 1, memory_order_release);
-            (void)ores_logical_frames_v1_cancel(instance->logical_frames, logical);
-        }
-        frame_actor = NULL;
-        frame_turn = (OresLogicalTurnV1){0};
-        frame_handle = (OresLogicalFrameV1){0};
-        frame_active = 0;
-        frame_faulted = 0;
-    } else {
+    const int succeeded = !atomic_load_explicit(&instance->logical_frame_failed, memory_order_acquire)
+        && invoke_scalar_frame(instance, instance->logical_frames, instance->id, 1,
+                               instance->heap, turn, instance->on_message, (int64_t)payload, &result);
+    if (!succeeded) {
         atomic_store_explicit(&instance->logical_frame_failed, 1, memory_order_release);
     }
     ores_actor_i64_heap_leave(instance->heap, turn);

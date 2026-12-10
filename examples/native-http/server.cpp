@@ -2,6 +2,7 @@
 // All actor calls go through NativeActorScheduler's bounded in-memory mailbox.
 #include "oreslang/runtime/ActorOwnedI64Heap.h"
 #include "oreslang/runtime/NativeActorScheduler.h"
+#include "oreslang/runtime/SourceActorBootstrap.h"
 #include "oreslang/runtime/NativeHttpExchange.hpp"
 #include "oreslang/runtime/NativeSocketReadiness.hpp"
 #include "oreslang/runtime/BoundedMpscQueue.hpp"
@@ -113,6 +114,7 @@ struct Connection {
 struct Actor {
     OresNativeActorRef ref{};
     OresActorI64Heap* heap = nullptr;
+    OresNativeActorLogicalFramesV1* frames = nullptr;
     std::uint64_t requests = 0;
 };
 class Server {
@@ -157,6 +159,7 @@ public:
             require(ores_native_actor_scheduler_try_destroy(scheduler));
         }
         for (auto& a : actors) if (a.heap) {
+            require(ores_logical_frames_v1_close(a.frames));
             ores_actor_i64_heap_retire(a.heap);
             require(ores_actor_i64_heap_try_destroy(a.heap));
         }
@@ -172,14 +175,17 @@ public:
         require(c.exchange.claim(token));
         c.started = now();
         if (!a.heap) {
-            a.heap = ores_actor_i64_heap_open(index + 1, 1, 1);
-            require(a.heap != nullptr);
-            auto turn = ores_actor_i64_heap_enter(a.heap, index + 1, 1);
+            a.heap = ores_actor_i64_heap_open(index + 1, a.ref.generation, 1);
+            a.frames = ores_logical_frames_v1_open(index + 1, a.ref.generation, 1, 16, 64);
+            require(a.heap && a.frames);
+            auto turn = ores_actor_i64_heap_enter(a.heap, index + 1, a.ref.generation);
             oreslang_actor_HttpWorker_init(a.heap, turn.domain, turn.epoch);
             ores_actor_i64_heap_leave(a.heap, turn);
         }
-        auto turn = ores_actor_i64_heap_enter(a.heap, index + 1, 1);
-        auto status = oreslang_actor_HttpWorker_on_message(a.heap, turn.domain, turn.epoch, c.status);
+        auto turn = ores_actor_i64_heap_enter(a.heap, index + 1, a.ref.generation);
+        std::int64_t status = 0;
+        require(oreslang_source_actor_frame_invoke_scalar(s.scheduler, a.ref, a.frames,
+                a.heap, turn, oreslang_actor_HttpWorker_on_message, c.status, &status));
         require(status == c.status);
         require(ores_actor_i64_heap_field_read(a.heap, turn.domain, turn.epoch, 0)
                 == static_cast<std::int64_t>(a.requests + 1));
