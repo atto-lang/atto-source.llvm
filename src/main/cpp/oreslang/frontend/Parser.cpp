@@ -3626,15 +3626,11 @@ private:
             fail("callable signatures cannot be declared as nominal actor types");
         if (entry_builtin_name(actor.name))
             fail("builtin Entry is compiler-owned and cannot be declared as a nominal actor type");
-        // The native stage-0 actor ABI accepts exactly one signed int
-        // application mail type through on_message(int). Preserve this
-        // explicit header bit in the actor AST rather than treating it as
-        // authorization for generic ActorMail<T> or supervisor CONTROL.
+        std::optional<ScalarType> declared_payload;
         if (accept("receives")) {
-            if (token_.text != "int")
-                fail("NATIVE_ACTOR_RECEIVES_TYPE_UNSUPPORTED: native actor mailbox is int-only");
-            advance();
-            actor.declared_receives_i64 = true;
+            if (accept("int")) declared_payload = ScalarType::I64;
+            else if (accept("String")) declared_payload = ScalarType::String;
+            else fail("NATIVE_ACTOR_RECEIVES_TYPE_UNSUPPORTED: native DATA admits int or String");
             if (token_.text == "|")
                 fail("NATIVE_ACTOR_RECEIVES_UNION_UNSUPPORTED: native actor lacks sum-message lowering");
             if (token_.text == "receives")
@@ -3693,10 +3689,14 @@ private:
         if (accept("receive")) {
             require("(");
             if (!accept("ActorMail"))
-                fail("NATIVE_ACTOR_INGRESS_UNSUPPORTED: native actor receive/private abstract slots unsupported except inline receive with one ActorMail<int> binding");
+                fail("NATIVE_ACTOR_INGRESS_UNSUPPORTED: native actor receive requires one inline ActorMail binding");
             require("<");
-            if (!accept("int"))
-                fail("NATIVE_ACTOR_RECEIVES_TYPE_UNSUPPORTED: native actor mailbox is int-only");
+            ScalarType payload_type = ScalarType::I64;
+            if (accept("String")) payload_type = ScalarType::String;
+            else if (!accept("int"))
+                fail("NATIVE_ACTOR_RECEIVES_TYPE_UNSUPPORTED: native DATA admits int or String");
+            if (declared_payload && *declared_payload != payload_type)
+                fail("NATIVE_ACTOR_RECEIVES_TYPE_MISMATCH: receives and ActorMail must name the same type");
             require(">");
             actor_mail_binding_ = identifier();
             if (actor_mail_binding_ == "self" || names.count(actor_mail_binding_))
@@ -3704,14 +3704,17 @@ private:
             require(")");
             require_return_separator();
             require("void");
-            if (actor.fields.empty())
+            if (actor.fields.empty() && payload_type == ScalarType::I64)
                 fail("native ActorMail<T> receive and actor outputs require typed message and mailbox lowering; the scalar receive requires at least one scalar field");
-            actor.canonical_receive_i64 = true;
+            actor.ingress = payload_type == ScalarType::String ? ActorIngress::MailString : ActorIngress::MailI64;
             method.name = "receive";
             Parameter payload;
             payload.name = "$actor_mail_payload";
+            payload.scalar_type = payload_type;
             method.parameters.push_back(std::move(payload));
         } else {
+            if (declared_payload == ScalarType::String)
+                fail("NATIVE_ACTOR_RECEIVES_TYPE_MISMATCH: String ingress requires inline receive(ActorMail<String>)");
             if (actor.fields.empty()) fail("actor requires at least one scalar field");
             method.exported = accept("pub");
             suspends_actor = parse_legacy_actor_handler_header(method);
@@ -3842,7 +3845,7 @@ private:
         // allocated in the existing actor heap and dropped before returning;
         // borrow/take/await need separate lifetime-aware lowering.
         while (token_.text != "return" && token_.text != "^" &&
-               !(actor.canonical_receive_i64 && token_.text == "}")) {
+               !(actor.canonical_receive() && token_.text == "}")) {
             if (token_.kind == Kind::End || token_.text == "}") fail("actor handler requires return");
             if (token_.text == "await" ||
                 (token_.text == "let" && peek_next().text == "Task"))
@@ -3854,7 +3857,7 @@ private:
             if (token_.text == "let" && peek_next().text == "Task")
                 fail("native actor task blocks require actor-owned scheduler continuation lowering; foreign Task pool is forbidden");
             if (token_.text == "const") {
-                if (actor.canonical_receive_i64)
+                if (actor.canonical_receive())
                     fail("native scalar receive does not yet admit owned temporary bindings");
                 if (!method.actor_field_writes.empty())
                     fail("native actor owned temporaries must precede field writes");
@@ -3892,7 +3895,7 @@ private:
             require(";");
             method.actor_field_writes.push_back(std::move(write));
         }
-        if (actor.canonical_receive_i64) {
+        if (actor.canonical_receive()) {
             if (accept("return")) require(";");
             // The bootstrap callback uses an i64 transport ABI. A void
             // receive completes without a guest result.
@@ -9822,7 +9825,7 @@ private:
         if (!actor_mail_binding_.empty() && token_.text == actor_mail_binding_) {
             advance();
             if (!accept(".") || !accept("value"))
-                fail("NATIVE_ACTOR_MAIL_VALUE_REQUIRED: only a copy of ActorMail<int>.value can be used");
+                fail("NATIVE_ACTOR_MAIL_VALUE_REQUIRED: only ActorMail<T>.value can be used");
             auto payload = make_expression(Expression::Kind::Variable, offset);
             payload->name = "$actor_mail_payload";
             return payload;
@@ -10691,20 +10694,20 @@ private:
                 }
                 // String.contains_literal(String) is a scalar, pure,
                 // length-delimited native operation, never an array handle.
-                if (expr.name == "contains_literal") {
+                if (expr.name == "contains_literal" || expr.name == "starts_with") {
                     if (!expr.left || expr.arguments.size() != 1)
                         throw std::runtime_error(
-                            "String.contains_literal requires exactly one String argument at byte " +
+                            "String." + expr.name + " requires exactly one String argument at byte " +
                             std::to_string(expr.offset));
                     if (validate_scalar_expression(*expr.left, variables, functions, depth + 1)
                             != ScalarType::String)
                         throw std::runtime_error(
-                            "String.contains_literal requires a String receiver at byte " +
+                            "String." + expr.name + " requires a String receiver at byte " +
                             std::to_string(expr.offset));
                     if (validate_scalar_expression(*expr.arguments.front(), variables, functions, depth + 1)
                             != ScalarType::String)
                         throw std::runtime_error(
-                            "String.contains_literal requires a String needle at byte " +
+                            "String." + expr.name + " requires a String needle at byte " +
                             std::to_string(expr.offset));
                     return expr.resolved_type = ScalarType::Bool;
                 }
@@ -11419,6 +11422,8 @@ private:
                 const auto it = actor_types.find(spawn.actor_type);
                 if (it == actor_types.end())
                     throw std::runtime_error("unknown actor type '" + spawn.actor_type + "'");
+                if (it->second->ingress == ActorIngress::MailString)
+                    throw std::runtime_error("NATIVE_ACTOR_STRING_SOURCE_SEND_UNSUPPORTED: String receive requires the checked hosted DATA adapter");
                 if (references.count(spawn.name) || params.count(spawn.name))
                     throw std::runtime_error("duplicate actor reference '" + spawn.name + "'");
                 references.emplace(spawn.name, it->second);

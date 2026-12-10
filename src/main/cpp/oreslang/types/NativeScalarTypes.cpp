@@ -210,13 +210,13 @@ void validate_native_scalar_types(const Program& program) {
                 // The parser admits String.contains_literal(String) as a pure,
                 // checked scalar call that reuses the ArrayCall node; type it
                 // here as bool instead of treating the String as an array.
-                if (e.name == "contains_literal" && owner.kind != Kind::Array) {
-                    require(owner, scalar(ScalarType::String), e.offset,
-                            "String.contains_literal requires a String receiver");
+                if ((e.name == "contains_literal" || e.name == "starts_with") && owner.kind != Kind::Array) {
+                    const std::string operation = "String." + e.name;
+                    require(owner, scalar(ScalarType::String), e.offset, operation + " requires a String receiver");
                     if (e.arguments.size() != 1)
-                        fail(e.offset, "String.contains_literal requires exactly one String argument");
+                        fail(e.offset, operation + " requires exactly one String argument");
                     require(expression(*e.arguments[0], locals), scalar(ScalarType::String),
-                            e.arguments[0]->offset, "String.contains_literal requires a String needle");
+                            e.arguments[0]->offset, operation + " requires a String needle");
                     return scalar(true);
                 }
                 if (e.name == "replace_literal" && owner.kind != Kind::Array) {

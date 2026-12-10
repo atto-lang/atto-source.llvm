@@ -949,6 +949,30 @@ if(BUILD_TESTING)
     add_test(NAME native_source_actor_failure_supervisor_bridge
         COMMAND oreslang-native-source-actor-failure-test)
     set_tests_properties(native_source_actor_failure_supervisor_bridge PROPERTIES TIMEOUT 30)
+    add_executable(oreslang-native-actor-string-ingress-test
+        tests/native_actor_string_ingress_test.c
+        src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c
+        src/main/cpp/oreslang/runtime/NativeActorScheduler.c
+        src/main/cpp/oreslang/runtime/NativeOresVM.c
+        src/main/cpp/oreslang/runtime/NativeActorFuture.c
+        src/main/cpp/oreslang/runtime/SourceActorBootstrap.c
+        src/main/cpp/oreslang/runtime/SourceActorStringIngress.c
+        src/main/cpp/oreslang/runtime/NativeStringRegion.c
+        src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.c
+        src/main/cpp/oreslang/runtime/NativeExecutionContextStore.c
+        src/main/cpp/oreslang/runtime/NativeContinuationStore.c
+        src/main/cpp/oreslang/runtime/NativeAwaitTraceBridge.c
+        src/main/cpp/oreslang/runtime/NativeLogicalTrace.c)
+    target_include_directories(oreslang-native-actor-string-ingress-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    set_target_properties(oreslang-native-actor-string-ingress-test PROPERTIES
+        C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    target_compile_options(oreslang-native-actor-string-ingress-test PRIVATE
+        $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-native-actor-string-ingress-test PRIVATE Threads::Threads)
+    add_test(NAME native_actor_string_mail_checked_ingress
+        COMMAND oreslang-native-actor-string-ingress-test)
+    set_tests_properties(native_actor_string_mail_checked_ingress PROPERTIES TIMEOUT 30)
     # Static byte/bit/packet match plan host proof, NOT compiled .atto guest AOT.
     add_executable(oreslang-atto-byte-bit-pattern-plan-test
         tests/atto_byte_bit_pattern_plan_test.cpp)
@@ -4679,6 +4703,12 @@ if(BUILD_TESTING)
     oreslang_contract_test(reject_native_scalar_actor_mail_escape
         source-actor-mail-escape-reject.atto
         --diagnostic "NATIVE_ACTOR_MAIL_VALUE_REQUIRED")
+    oreslang_contract_test(reject_native_string_mail_legacy_send
+        source-actor-string-legacy-send-reject.atto
+        --diagnostic "NATIVE_ACTOR_STRING_SOURCE_SEND_UNSUPPORTED")
+    oreslang_contract_test(reject_native_string_mail_field_escape
+        source-actor-string-field-escape-reject.atto
+        --diagnostic "actor field requires int")
     # Optional instance method marker: fnc, mtd, and no marker all lower
     # to the same native supported on_message(int) handler.
     oreslang_contract_test(native_actor_explicit_method source-actor-method-keyword.ores

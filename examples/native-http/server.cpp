@@ -3,6 +3,7 @@
 #include "oreslang/runtime/ActorOwnedI64Heap.h"
 #include "oreslang/runtime/NativeActorScheduler.h"
 #include "oreslang/runtime/SourceActorBootstrap.h"
+#include "oreslang/runtime/SourceActorStringIngress.h"
 #include "oreslang/runtime/NativeHttpExchange.hpp"
 #include "oreslang/runtime/NativeSocketReadiness.hpp"
 #include "oreslang/runtime/BoundedMpscQueue.hpp"
@@ -22,7 +23,7 @@
 #include <sys/socket.h>
 
 extern "C" void oreslang_actor_HttpWorker_init(OresActorI64Heap*, uint64_t, uint64_t);
-extern "C" int64_t oreslang_actor_HttpWorker_receive_i64(OresActorI64Heap*, uint64_t, uint64_t, int64_t);
+extern "C" int64_t oreslang_actor_HttpWorker_receive_string(OresActorI64Heap*, uint64_t, uint64_t, int64_t);
 using namespace oreslang::runtime;
 namespace {
 volatile std::sig_atomic_t stopping = 0;
@@ -64,7 +65,7 @@ std::string_view trim(std::string_view s) {
 // Deliberately narrow HTTP/1.1: no body, chunking, upgrades or pipelining.
 // Invalid framing is rejected/closed by the transport, never interpreted as a
 // second request. Valid 404/405 requests STILL pass to a guest actor.
-bool parse(const std::string& bytes, int& status, bool& close) {
+bool parse(const std::string& bytes, std::size_t& request_size, bool& close) {
     auto end = bytes.find("\r\n\r\n");
     if (end == std::string::npos || end + 4 != bytes.size()) return false;
     auto line_end = bytes.find("\r\n");
@@ -72,10 +73,10 @@ bool parse(const std::string& bytes, int& status, bool& close) {
     auto space = line.find(' '), last = line.rfind(' ');
     if (space == std::string_view::npos || last == space || line.substr(last + 1) != "HTTP/1.1") return false;
     auto method = line.substr(0, space), path = line.substr(space + 1, last - space - 1);
-    if (method.empty() || path.empty() || path.front() != '/') return false;
+    if (method.empty() || path.empty() || path.front() != '/' ||
+            path.find(' ') != std::string_view::npos) return false;
     for (unsigned char c : line) if (c < 32 || c > 126) return false;
     for (unsigned char c : method) if (c < 'A' || c > 'Z') return false;
-    status = method != "GET" ? 405 : path == "/health" ? 200 : 404;
     bool host = false, content_length = false, connection = false;
     std::size_t at = line_end + 2, headers = 0;
     while (at < end) {
@@ -99,14 +100,16 @@ bool parse(const std::string& bytes, int& status, bool& close) {
         }
         at = next + 2;
     }
-    return host;
+    if (!host) return false;
+    request_size = last;
+    return true;
 }
 struct Connection {
     Fd fd;
     std::uint32_t incarnation = 0;
     bool used = false, pending = false, busy = false, close = false;
     std::string input, output;
-    std::size_t sent = 0, actor = 0;
+    std::size_t sent = 0, actor = 0, request_size = 0;
     int status = 200;
     std::uint64_t first_byte = 0, parsed = 0, started = 0, finished = 0, progress = 0;
     NativeHttpExchange exchange;
@@ -184,15 +187,21 @@ public:
         }
         auto turn = ores_actor_i64_heap_enter(a.heap, index + 1, a.ref.generation);
         std::int64_t completion = -1;
-        require(oreslang_source_actor_frame_invoke_scalar(s.scheduler, a.ref, a.frames,
-                a.heap, turn, oreslang_actor_HttpWorker_receive_i64, c.status, &completion));
-        const auto status = ores_actor_i64_heap_field_read(a.heap, turn.domain, turn.epoch, 1);
-        require(completion == 0 && status == c.status);
-        require(ores_actor_i64_heap_field_read(a.heap, turn.domain, turn.epoch, 0)
-                == static_cast<std::int64_t>(a.requests + 1));
+        const bool served = oreslang_source_actor_frame_invoke_string(s.scheduler, a.ref, a.frames,
+                a.heap, turn, oreslang_actor_HttpWorker_receive_string,
+                c.input.data(), c.request_size, &completion);
+        c.status = 500;
+        if (served) {
+            require(completion == 0);
+            const auto status = ores_actor_i64_heap_field_read(a.heap, turn.domain, turn.epoch, 1);
+            require(status >= 200 && status <= 599);
+            c.status = static_cast<int>(status);
+            ++a.requests;
+            require(ores_actor_i64_heap_field_read(a.heap, turn.domain, turn.epoch, 0)
+                    == static_cast<std::int64_t>(a.requests));
+        }
         ores_actor_i64_heap_leave(a.heap, turn);
-        ++a.requests;
-        c.output = response(static_cast<int>(status), c.close, true, index);
+        c.output = response(c.status, c.close, served, index);
         c.finished = now();
         require(c.exchange.complete(token));
         require(s.completions.try_push(payload)); // at most 1024 outstanding slots
@@ -265,7 +274,8 @@ public:
         c.input.append(buffer.data(), static_cast<std::size_t>(n));
         if (c.input.size() > 8192 || c.input.find("\r\n\r\n") != std::string::npos) {
             c.parsed = now();
-            if (c.input.size() > 8192 || !parse(c.input, c.status, c.close)) {
+            if (c.input.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
+                    !parse(c.input, c.request_size, c.close)) {
                 ++bad_frames; c.status = 400; c.close = true; c.output = response(400, true, false); interest(i, false, true); return;
             }
             c.actor = next_actor++ % actors.size();
@@ -331,8 +341,9 @@ public:
             }
         }
         listener.close();
-        // External lifecycle owner, never an actor carrier: fence callbacks,
-        // reclaim every published response, then retire heaps in the destructor.
+        // The closed listener admits no new work. Let accepted DATA turns
+        // finish with their live actor authority before retiring the lanes.
+        require(ores_native_actor_scheduler_drain(scheduler));
         ores_native_actor_scheduler_retire(scheduler);
         require(ores_native_actor_scheduler_drain(scheduler)); complete_ready();
         std::size_t used = 0; for (const auto& a : actors) if (a.requests) ++used;

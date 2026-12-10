@@ -9,8 +9,13 @@ define module http_status as
       return 405;
     }
   end
-  pub fnc response_status(int code): int {
+  fnc route_code(String request_line) -> int {
+    if request_line eq "GET /health" do return 200; fi
+    if request_line.starts_with("GET ") do return 404; fi
+    return 405;
+  }
+  pub fnc response_status(String request_line) -> int {
     let StatusPolicy policy = new StatusPolicy();
-    return policy.normalized(code);
+    return policy.normalized(route_code(request_line));
   }
 end

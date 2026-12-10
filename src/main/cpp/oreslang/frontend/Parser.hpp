@@ -564,14 +564,14 @@ inline bool valid_bounded_actor_churn(const Function& fn) {
 /** Frozen scheduler tier, distinct from ActorGroup-wide parallelism. */
 enum class MaxActorThreads : std::uint8_t { LOW = 1, MEDIUM = 2, HIGH = 3 };
 
+enum class ActorIngress { LegacyI64, MailI64, MailString };
+
 struct ActorDecl {
     std::string name;
-    // Contract metadata: native scalar actor transport is always int-only.
-    // Explicit 'sends' remains rejected until transitive effects exist.
-    bool declared_receives_i64 = false;
-    // A private void source receive whose mail.value is copied from the
-    // scheduler's i64 DATA payload. The transport envelope stays runtime-owned.
-    bool canonical_receive_i64 = false;
+    // The scalar ActorRef API remains int-only. String ingress is a distinct
+    // hosted DATA entry with an invocation-owned String region.
+    ActorIngress ingress = ActorIngress::LegacyI64;
+    bool canonical_receive() const { return ingress != ActorIngress::LegacyI64; }
     std::vector<LocalBinding> fields; // bounded, actor-confined integer slots
     Function on_message; // one native scalar handler, with an internal i64 ABI
     std::size_t offset = 0;
@@ -796,6 +796,7 @@ inline bool valid_bounded_actor_churn_program(const Program& source, const Funct
     const auto& handler = actor.on_message;
     return actor.name == fn.bounded_actor_churn->worker.actor_type &&
         !actor.fields.empty() && actor.fields.size() <= 4096 &&
+        actor.ingress != ActorIngress::MailString &&
         handler.locals.size() <= 4096 - actor.fields.size() &&
         !handler.async_source_i64 && !handler.bounded_actor_churn &&
         handler.actor_task_await_name.empty() && handler.source_tasks.empty() &&

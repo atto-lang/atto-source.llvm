@@ -163,6 +163,10 @@ static String lookup(int64_t handle) {
     }
     return r->strings[handle - 1];
 }
+int32_t ores_string_region_is_healthy(void) {
+    return region.active && !atomic_load(&region.failed);
+}
+
 int64_t ores_string_literal(const char *data, int64_t size) {
     if (size < 0 || (size && !data)) { atomic_store(&region.failed, 1); return 0; }
     return publish((String){data, (size_t)size, NULL});
@@ -202,6 +206,13 @@ int64_t ores_string_equal(int64_t left, int64_t right) {
     String a = lookup(left), b = lookup(right);
     if (atomic_load(&region.failed)) return 0;
     return a.size == b.size && (!a.size || memcmp(a.data, b.data, a.size) == 0);
+}
+
+int64_t ores_string_starts_with(int64_t text, int64_t prefix) {
+    String haystack = lookup(text), needle = lookup(prefix);
+    if (atomic_load(&region.failed)) return 0;
+    return needle.size <= haystack.size &&
+        (!needle.size || memcmp(haystack.data, needle.data, needle.size) == 0);
 }
 
 /* needle is nonempty. The match and all subsequent offsets refer only to

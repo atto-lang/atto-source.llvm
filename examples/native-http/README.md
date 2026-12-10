@@ -28,8 +28,8 @@ other builds/tests/load generators running.
 ## Ownership and scheduling
 
 The listener is loopback-only, with at most 1,024 connections and one active
-exchange per connection. The adapter parses bounded headers, freezes route
-selection, publishes an exchange generation/actor identity, then sends a
+exchange per connection. The adapter parses bounded headers, freezes the
+request line, publishes an exchange generation and actor identity, then sends a
 runtime-private token through `NativeActorScheduler`. Rejected mailbox admission
 rolls ownership back and retries later; it never invokes the handler directly.
 The scheduled callback authenticates its current actor before claiming the token.
@@ -38,11 +38,12 @@ handler, builds its response and publishes a completion into a bounded memory
 ring. A release/acquire phase transition fences every request/response access.
 Generation checks reject stale requests, completions and FD-slot reuse.
 
-The worker declares `receive(ActorMail<int> mail): void`. The compiler lowers
-only the copied `mail.value` through the checked scalar actor frame. The native
-adapter owns the HTTP exchange and reads the status from the guest's actor heap.
-String payloads, escaping mail values and suspending receives require separate
-lowering.
+The worker declares `receive(ActorMail<String> mail) -> void`. The adapter
+copies the validated method and target into a String region for the
+authenticated DATA turn. LLVM lowers `mail.value` through a typed logical
+frame. The imported Atto helper decides the route, and the guest writes the
+status to its actor heap. The String region and its handles retire at the
+end of the turn, before the adapter publishes the response.
 
 Only one callback executes per actor. Different actors run in parallel on the
 carrier pool. Actor fields persist across requests. Both the reactor and actors
@@ -68,13 +69,13 @@ not exposed by this slice; there is no blocking-worker fallback.
 ## Deliberate limits
 
 **This is not full Spin compilation or GraalVM feature/performance parity.**
-The native guest actor increments a persistent request count and passes the
-adapter-selected status through a statically imported public function and a
-private scalar class method before returning it. Parsing, fixed routing and response formatting
-are trusted C++ work. Only bodyless HTTP/1.1 requests are admitted; `/health`
-returns `ok\n`; other GET paths produce 404 and other methods produce 405.
-Request bodies, TLS, HTTP/2, general routing, async guest handlers, cancellation,
-imports, exceptions and the Oreslang OTel module are not implemented here.
+The native guest increments a persistent request count and selects a status
+through an imported public function and a scalar class method. The C++
+transport owns framing and response formatting. The served profile is
+bodyless HTTP/1.1. A GET for `/health` returns `ok\n`, other GET paths
+produce 404 and other methods produce 405. Spin's exchange capabilities,
+general router, request bodies, suspension and OTel still need native
+compiler integration.
 It does not execute the JVM benchmark's guest suspend/cooperate checkpoints.
 
 Each actor has a separately allocated, domain/epoch-checked native scalar heap.

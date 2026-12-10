@@ -37,7 +37,9 @@ async def exercise(port):
         raise AssertionError(('actors did not all receive requests', len(identities)))
     valid = [
         (b'GET /missing HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n', 404),
+        (b'GET /health?view=post HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n', 404),
         (b'POST /health HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n', 405),
+        (b'TARGET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n', 405),
     ]
     malformed = [
         b'GET /health HTTP/1.1\r\n\r\n',
@@ -71,7 +73,7 @@ async def exercise(port):
     if status != 200 or h.get('x-guest-aot') != '1' or body != b'ok\n':
         raise AssertionError((status, h, body))
     writer.close(); await writer.wait_closed()
-    return 2003, len(malformed)
+    return 2001 + len(valid), len(malformed)
 
 def main():
     parser = argparse.ArgumentParser()

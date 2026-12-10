@@ -26,6 +26,14 @@ int oreslang_source_actor_frame_invoke_scalar(
     OresNativeActorLogicalFramesV1* frames, OresActorI64Heap* heap,
     OresActorTurn heap_turn, OresSourceActorMessage receive,
     int64_t payload, int64_t* out);
+
+/* String region adapter only. The handle is valid on this carrier until
+ * the synchronous callback returns. A scalar entry cannot claim it. */
+int oreslang_source_actor_frame_invoke_string_handle(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+    OresNativeActorLogicalFramesV1* frames, OresActorI64Heap* heap,
+    OresActorTurn heap_turn, OresSourceActorMessage receive,
+    int64_t region_handle, int64_t* out);
 /* Generated callbacks for the capture-free, actor-owned Task<int> profile.
  * A producer reports checked arithmetic failure with 0 and no result. */
 typedef int (*OresSourceActorTaskBody)(int64_t* result);

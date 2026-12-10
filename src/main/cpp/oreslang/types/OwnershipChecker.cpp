@@ -492,8 +492,9 @@ void check_value(const Expression& expr, Locals& locals, const Functions& functi
             return;
         }
         case Expression::Kind::ArrayCall: {
-            if (expr.name == "contains_literal" || expr.name == "replace_literal") {
-                const std::size_t arity = expr.name == "contains_literal" ? 1 : 2;
+            if (expr.name == "contains_literal" || expr.name == "starts_with" ||
+                    expr.name == "replace_literal") {
+                const std::size_t arity = expr.name == "replace_literal" ? 2 : 1;
                 if (!expr.left || expr.arguments.size() != arity)
                     reject(expr, "wrong String literal operation arity");
                 check_value(*expr.left, locals, functions);
@@ -586,10 +587,8 @@ void check_pure_guard(const Expression& expr, Locals& locals, const Functions& f
             check_pure_guard(*expr.when_false, locals, functions);
             return;
         case Expression::Kind::ArrayCall:
-            // Only this read-only String literal operation is pure enough
-            // for guarded return conditions; ordinary member/array calls
-            // continue to fail closed.
-            if (expr.name == "contains_literal" && expr.left &&
+            // Read-only String predicates are admissible in guarded returns.
+            if ((expr.name == "contains_literal" || expr.name == "starts_with") && expr.left &&
                     expr.arguments.size() == 1) {
                 check_pure_guard(*expr.left, locals, functions);
                 check_pure_guard(*expr.arguments.front(), locals, functions);
@@ -1556,7 +1555,8 @@ void validate_i64_ownership(Program& program) {
                 return;
             }
             if (expr.kind == Expression::Kind::ArrayCall) {
-                if (expr.name == "contains_literal" || expr.name == "replace_literal")
+                if (expr.name == "contains_literal" || expr.name == "starts_with" ||
+                        expr.name == "replace_literal")
                     add_effects(*expr.left, operations);
                 else
                     operations.push_back({OpKind::Read, native_place_key(*expr.left)});

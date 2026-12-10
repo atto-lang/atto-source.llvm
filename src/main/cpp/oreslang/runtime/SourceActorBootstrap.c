@@ -144,6 +144,8 @@ static _Thread_local OresLogicalTurnV1 frame_turn;
 static _Thread_local OresLogicalFrameV1 frame_handle;
 static _Thread_local int frame_active;
 static _Thread_local int frame_faulted;
+static _Thread_local int64_t frame_string_handle;
+static _Thread_local int frame_string_loaded;
 
 static int reject_compiled_frame(void) {
     frame_faulted = 1;
@@ -166,16 +168,36 @@ int oreslang_source_actor_frame_push(void) {
     frame_active = 1;
     return 1;
 }
-int oreslang_source_actor_frame_store_i64(int64_t value) {
+static int store_frame_payload(int64_t value) {
     if (!frame_store || !frame_active || frame_faulted ||
         !ores_logical_frames_v1_write(frame_store, frame_handle, 0, &value, sizeof(value)))
         return reject_compiled_frame();
     return 1;
 }
-int oreslang_source_actor_frame_load_i64(int64_t* out) {
+static int load_frame_payload(int64_t* out) {
     if (!frame_store || !frame_active || frame_faulted || !out ||
         !ores_logical_frames_v1_read(frame_store, frame_handle, 0, out, sizeof(*out)))
         return reject_compiled_frame();
+    return 1;
+}
+int oreslang_source_actor_frame_store_i64(int64_t value) {
+    if (frame_string_handle) return reject_compiled_frame();
+    return store_frame_payload(value);
+}
+int oreslang_source_actor_frame_load_i64(int64_t* out) {
+    if (frame_string_handle) return reject_compiled_frame();
+    return load_frame_payload(out);
+}
+int oreslang_source_actor_frame_store_string(int64_t value) {
+    if (!frame_string_handle || value != frame_string_handle) return reject_compiled_frame();
+    return store_frame_payload(value);
+}
+int oreslang_source_actor_frame_load_string(int64_t* out) {
+    int64_t handle = 0;
+    if (!frame_string_handle || !out || !load_frame_payload(&handle) ||
+        handle != frame_string_handle) return reject_compiled_frame();
+    frame_string_loaded = 1;
+    *out = handle;
     return 1;
 }
 int oreslang_source_actor_frame_pop(void) {
@@ -187,10 +209,11 @@ int oreslang_source_actor_frame_pop(void) {
     return 1;
 }
 
-static int invoke_scalar_frame(
+static int invoke_frame(
         SourceActor* instance, OresNativeActorLogicalFramesV1* store,
         uint64_t owner, uint64_t incarnation, OresActorI64Heap* heap,
-        OresActorTurn turn, OresSourceActorMessage receive, int64_t payload, int64_t* out) {
+        OresActorTurn turn, OresSourceActorMessage receive, int64_t payload,
+        int is_string, int64_t* out) {
     OresLogicalTurnV1 logical = {0};
     if (frame_store || !store || !heap || !receive || !out ||
         !ores_logical_frames_v1_begin(store, owner, incarnation, &logical)) return 0;
@@ -200,9 +223,12 @@ static int invoke_scalar_frame(
     frame_handle = (OresLogicalFrameV1){0};
     frame_active = 0;
     frame_faulted = 0;
+    frame_string_handle = is_string ? payload : 0;
+    frame_string_loaded = 0;
 
     int64_t result = receive(heap, turn.domain, turn.epoch, payload);
-    int succeeded = !frame_faulted && !frame_active && ores_logical_frames_v1_end(store, logical);
+    int succeeded = !frame_faulted && !frame_active && (!is_string || frame_string_loaded) &&
+                    ores_logical_frames_v1_end(store, logical);
     if (succeeded) {
         *out = result;
     } else {
@@ -215,7 +241,16 @@ static int invoke_scalar_frame(
     frame_handle = (OresLogicalFrameV1){0};
     frame_active = 0;
     frame_faulted = 0;
+    frame_string_handle = 0;
+    frame_string_loaded = 0;
     return succeeded;
+}
+
+static int invoke_scalar_frame(
+        SourceActor* instance, OresNativeActorLogicalFramesV1* store,
+        uint64_t owner, uint64_t incarnation, OresActorI64Heap* heap,
+        OresActorTurn turn, OresSourceActorMessage receive, int64_t payload, int64_t* out) {
+    return invoke_frame(instance, store, owner, incarnation, heap, turn, receive, payload, 0, out);
 }
 
 int oreslang_source_actor_frame_invoke_scalar(
@@ -226,6 +261,18 @@ int oreslang_source_actor_frame_invoke_scalar(
     if (!ores_native_actor_scheduler_current_data_mail_sequence(scheduler, actor, &mail_sequence)) return 0;
     return invoke_scalar_frame(NULL, frames, actor.actor_slot + 1, actor.generation,
                                heap, turn, receive, payload, out);
+}
+
+int oreslang_source_actor_frame_invoke_string_handle(
+        OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+        OresNativeActorLogicalFramesV1* frames, OresActorI64Heap* heap,
+        OresActorTurn turn, OresSourceActorMessage receive, int64_t handle, int64_t* out) {
+    uint64_t mail_sequence = 0;
+    if (handle <= 0 ||
+        !ores_native_actor_scheduler_current_data_mail_sequence(scheduler, actor, &mail_sequence) ||
+        !ores_actor_i64_heap_matches_turn(heap, turn, actor.actor_slot + 1, actor.generation)) return 0;
+    return invoke_frame(NULL, frames, actor.actor_slot + 1, actor.generation, heap,
+                        turn, receive, handle, 1, out);
 }
 
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
