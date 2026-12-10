@@ -45,9 +45,11 @@ const overloadMain = `pub fnc main(): int {
     stdio.println(q.pick(p.sum()));
     return 0;
 }`;
-const branching = decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.x = 0 - x; } fi self.y = self.x + y;');
-const nestedBranching = decl.replace('self.x = x; self.y = y;', 'if x > 0 { if y > 0 { self.x = x; } else { self.x = y; } fi } else { self.x = 0; } fi self.y = self.x + y;');
-const skippedTrap = decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.x = 9223372036854775807 + (y + 1); } fi self.y = y;');
+const branching = decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.x = 0 - x; } self.y = self.x + y;');
+const nestedBranching = decl.replace('self.x = x; self.y = y;', 'if x > 0 { if y > 0 { self.x = x; } else { self.x = y; } } else { self.x = 0; } self.y = self.x + y;');
+const skippedTrap = decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.x = 9223372036854775807 + (y + 1); } self.y = y;');
+const keywordBranching = decl.replace('self.x = x; self.y = y;', 'if x > 0 then self.x = x; else self.x = 0 - x; fi self.y = self.x + y;');
+const mixedDelimiter = decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.x = 0 - x; } fi self.y = self.x + y;');
 const mutating = decl.replace('    mtd int • sum()', `    mut mtd shift(int n): void { self.x = self.x + n; self.y = self.y + n; }
     mut mtd swap(int old_x, int old_y): void { self.x = old_y; self.y = old_x; return; }
     mtd int • sum()`);
@@ -138,6 +140,7 @@ const positives = [
     ['mutable-val-authority', mutating + '\n' + mutationMain.replace('let mut p =', 'val p ='), '40\n30\n34\n'],
 
     ['constructor-branch-true', branching + '\n' + main, '40\n300\nfalse\n'],
+    ['constructor-keyword-branch-true', keywordBranching + '\n' + main, '40\n300\nfalse\n'],
     ['constructor-branch-false', branching + '\n' + main.replace('10, 20', '-10, 20'), '40\n300\nfalse\n'],
     ['constructor-nested-branch', nestedBranching + '\n' + main.replace('10, 20', '10, -2'), '-6\n8\nfalse\n'],
     ['constructor-untaken-trap', skippedTrap + '\n' + main.replace('10, 20', '10, 0'), '10\n0\nfalse\n'],
@@ -157,6 +160,7 @@ const positives = [
     ['origin', decl + '\n' + main.replace('10, 20', '0, 0'), '0\n0\ntrue\n'],
 ];
 const negatives = [
+    ['mixed-brace-fi-delimiter', mixedDelimiter + '\n' + main, /E_SYNTAX/],
     ['nested-mutual-cycle', direct(decl).replace('int x;', 'Rectangle x;') + '\n' + rectangle + '\n' + nestedMain, /E_STRUCT_LAYOUT_CYCLE/],
     ['nested-slot-budget', nestedOwners + '\n' + Array.from({length:4}, (_,i)=>'define struct Wide'+i+' { '+Array.from({length:3},(_,j)=>(i===0?'Rectangle':'Wide'+(i-1))+' f'+j+';').join(' ')+' } with { constructor() {} }').join('\n') + '\n' + nestedMain, /E_SOURCE_LIMIT/],
     ['nested-parameter-snapshot-budget', nestedOwners + '\n' + 'define struct TooWide { int x; } with { constructor('+Array.from({length:9},(_,i)=>'Rectangle a'+i).join(', ')+') { self.x = 1; } }' + '\n' + nestedMain],
