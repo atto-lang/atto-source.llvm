@@ -34,9 +34,12 @@ jobs:
       - name: Compile and execute baseline and five weakened guests at O0 and O2
         run: |
           set -euo pipefail
-          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 2d2790c735c493afd2b03121d4dc706101fad500
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 912360048b91f52b02c8f1d82584fb8f69a6b513
           node contracts/queue-delivery-v1/generate.mjs "$RUNNER_TEMP/queue-guests"
-          for input in "$RUNNER_TEMP/queue-guests/"*.atto; do
+          shopt -s nullglob
+          inputs=("$RUNNER_TEMP/queue-guests/"*.atto)
+          test "${#inputs[@]}" -eq 6
+          for input in "${inputs[@]}"; do
             expected=1
             [[ "$(basename "$input")" != baseline.atto ]] || expected=42
             build/oreslang-llvmc "$input" > "$RUNNER_TEMP/queue.ll"
@@ -45,6 +48,7 @@ jobs:
               clang "-$opt" -Werror -Wno-override-module -x ir "$RUNNER_TEMP/queue.ll" -o "$RUNNER_TEMP/queue"
               code=0
               timeout 10 "$RUNNER_TEMP/queue" || code=$?
+              printf 'GUEST_RESULT %s %s actual=%s expected=%s\n' "$(basename "$input")" "$opt" "$code" "$expected"
               test "$code" -eq "$expected"
             done
           done
@@ -64,7 +68,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 2d2790c735c493afd2b03121d4dc706101fad500
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 912360048b91f52b02c8f1d82584fb8f69a6b513
           model=contracts/queue-delivery-v1/lease-guard-partition-v1.smt2
           test "$(git hash-object --no-filters "$model")" = 08de16f8455a9446615aa27b25c47725afe90a8c
           sudo apt-get update
