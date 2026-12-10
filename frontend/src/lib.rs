@@ -23,6 +23,7 @@ pub mod parser;
 mod contextual_ir;
 mod contextual_specialization;
 mod struct_value_guest;
+pub mod constructor_delegation_rank;
 mod native_scalar_c;
 mod physical_layout;
 mod physical_placement;
