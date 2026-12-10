@@ -1,0 +1,42 @@
+name: Exceptional SSA bounded proof and mutation controls
+on:
+  pull_request:
+    paths: ['verification/replay_smt_mutations.rs', 'verification/exceptional-ssa/**', '.github/workflows/exceptional-ssa-proof.yml']
+  push:
+    branches: [main]
+    paths: ['verification/replay_smt_mutations.rs', 'verification/exceptional-ssa/**', '.github/workflows/exceptional-ssa-proof.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay canonical proof and four actual formula mutations
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/exceptional-ssa/exceptional_ssa.smt2)" = dc46c18f7de14e9ca670a749dd01e0b3aca950c9
+          test "$(git hash-object verification/exceptional-ssa/expected.txt)" = ed32e24a4c5f7a6b9d7eaf8cde4b120c10e3ce9d
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          rustc --edition=2021 -D warnings -O verification/replay_smt_mutations.rs -o "$RUNNER_TEMP/replay-smt-mutations"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - 'verification/exceptional-ssa/expected.txt'
+          "$RUNNER_TEMP/replay-smt-mutations" 'verification/exceptional-ssa/exceptional_ssa.smt2' 6 4 \
+            'ignore-fault' '(and running (not fault))' 'running' '0' \
+            'ignore-running' '(and running (not fault))' '(not fault)' '0' \
+            'always-normal-value' '(ite normal v2 fallback)' 'v2' '3' \
+            'earlier-ssa-value' '(ite normal v2 fallback)' '(ite normal v0 fallback)' '5'
+          echo 'EXCEPTIONAL_SSA_MODEL_PASS 6 UNSAT 4 SAT 4 MUTANTS ABSTRACT_ONLY'
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
