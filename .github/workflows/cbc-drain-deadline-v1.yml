@@ -11,6 +11,9 @@ on:
       - 'verification/blocked-wait-v1.cpp'
       - 'verification/hierarchy-v1.cpp'
       - 'verification/hierarchy-backing-v1.cpp'
+      - 'verification/tree-ledger-v1.cpp'
+      - 'src/main/cpp/oreslang/runtime/CbcTreeLedgerV1.hpp'
+      - 'formal/CbcTreePathAccountingV1.smt2'
       - 'src/main/cpp/oreslang/runtime/CbcHierarchicalAllocationV1.hpp'
       - 'src/main/cpp/oreslang/runtime/CbcHierarchicalLedgerV1.hpp'
       - 'src/main/cpp/oreslang/runtime/CbcAsyncReservationV1.hpp'
@@ -84,6 +87,9 @@ jobs:
           printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected-hierarchical-transfer"
           z3 formal/CbcHierarchicalTransferV1.smt2 > "$RUNNER_TEMP/actual-hierarchical-transfer"
           diff -u "$RUNNER_TEMP/expected-hierarchical-transfer" "$RUNNER_TEMP/actual-hierarchical-transfer"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected-tree-path"
+          z3 formal/CbcTreePathAccountingV1.smt2 > "$RUNNER_TEMP/actual-tree-path"
+          diff -u "$RUNNER_TEMP/expected-tree-path" "$RUNNER_TEMP/actual-tree-path"
       - name: Execute native asynchronous reservation settlement
         run: |
           set -euo pipefail
@@ -152,5 +158,19 @@ jobs:
           for mode in 0 3 san tsan; do
             ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/hierarchy-backing-$mode" > "$RUNNER_TEMP/hierarchy-backing-$mode.log"
             grep -Fx 'CBC_HIERARCHY_BACKING_PASS cases=32 releases=96 rollbacks=64' "$RUNNER_TEMP/hierarchy-backing-$mode.log"
+          done
+          git diff --exit-code HEAD --
+      - name: Execute recursive supervisor tree ledger checks
+        run: |
+          set -euo pipefail
+          inc=src/main/cpp/oreslang/runtime
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -I"$inc" verification/tree-ledger-v1.cpp -o "$RUNNER_TEMP/tree-$opt"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/tree-ledger-v1.cpp -o "$RUNNER_TEMP/tree-san"
+          g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/tree-ledger-v1.cpp -o "$RUNNER_TEMP/tree-tsan"
+          for mode in 0 3 san tsan; do
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/tree-$mode" > "$RUNNER_TEMP/tree-$mode.log"
+            grep -Fx 'CBC_TREE_LEDGER_PASS cases=32 races=32 invalid_topology=1' "$RUNNER_TEMP/tree-$mode.log"
           done
           git diff --exit-code HEAD --
