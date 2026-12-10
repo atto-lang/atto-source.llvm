@@ -34,7 +34,7 @@ jobs:
       - name: Compile and execute baseline and five weakened guests at O0 and O2
         run: |
           set -euo pipefail
-          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 8d63e4b1ae89b06794a78b554007e4f198fece9c
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
           node contracts/queue-delivery-v1/generate.mjs "$RUNNER_TEMP/queue-guests"
           for input in "$RUNNER_TEMP/queue-guests/"*.atto; do
             expected=1
