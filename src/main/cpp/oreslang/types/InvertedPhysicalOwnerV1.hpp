@@ -108,7 +108,8 @@ public:
   if(state_->generation==std::numeric_limits<std::uint64_t>::max())
    throw std::overflow_error("generation exhausted");
   const auto row=state_->row_count;
-  if(row>=state_->physical.rows())throw std::out_of_range("inverted collection capacity exceeded");++state_->row_count;
+  if(row>=state_->physical.rows())throw std::out_of_range("inverted collection capacity exceeded");
+  ++state_->row_count;
   ++state_->generation;
   row_out=row;
   generation_out=state_->generation;
