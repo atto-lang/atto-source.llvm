@@ -24,8 +24,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/frontend/Parser.cpp)" = ec6996568337d242326489bbd46329d745b9987b
-          test "$(git hash-object tests/native_structural_shape_failclosed.rs)" = b68b664be7613b02eadfd0164842c67ffdc21fb4
+          test "$(git hash-object src/main/cpp/oreslang/frontend/Parser.cpp)" = 679b95f6ee5babbcc8ea66288d10951a8e86dd7f
+          test "$(git hash-object tests/native_structural_shape_failclosed.rs)" = 2dc1898e25879be67ec465880f2cb5b8ff9007c9
           test "$(git hash-object tests/structural_projection_member_model.mjs)" = 9d0d5251905401989ce2b201dbec0d7ee09514d4
           node tests/structural_projection_member_model.mjs | tee /tmp/member-model.txt
           grep -Fx '{"scope":"abstract member catalog; no parser refinement","bounds":{"names":3,"fieldLimit":2,"methodLimit":3,"arities":2},"states":99,"transitions":891,"admitted":261,"denied":630,"overloads":72,"publishDenied":57,"defects":{"ignore-field-before-method":true,"ignore-method-before-field":true,"deny-overloads":true,"no-budget":true}}' /tmp/member-model.txt
@@ -37,5 +37,5 @@ jobs:
           cmake --build build-structural --target oreslang-llvmc --parallel 2
           rustc --edition=2021 -D warnings tests/native_structural_shape_failclosed.rs -o /tmp/structural-gate
           /tmp/structural-gate build-structural/oreslang-llvmc | tee /tmp/structural-gate.txt
-          grep -Fx 'STRUCTURAL_STAGING_PASS method_overloads=1 fail_closed_fields=9' /tmp/structural-gate.txt
-          grep -Fx 'PASS: 1 scalar positive, 7 fail-closed shapes, 6 owned diagnostics' /tmp/structural-gate.txt
+          grep -Fx 'STRUCTURAL_STAGING_PASS method_overloads=1 fail_closed_fields=11' /tmp/structural-gate.txt
+          grep -Fx 'PASS: 3 scalar positives, 7 fail-closed shapes, 12 owned diagnostics' /tmp/structural-gate.txt
