@@ -62,7 +62,7 @@ fn main() {
         ("field and distinct method", "x: int; fnc y(): int;", Some("STRUCTURAL_DECLARATION_LOWERING_PENDING")),
         ("separate fields", "x: int; y: bool;", Some("STRUCTURAL_DECLARATION_LOWERING_PENDING")),
     ] {
-        check(&compiler, &root.0, name, declarations, accepted);
+        check(&compiler, &root.0, name, declarations, expected);
     }
     println!("ATTO_NATIVE_INTERFACE_MEMBER_NAMESPACE_PASS");
 }
