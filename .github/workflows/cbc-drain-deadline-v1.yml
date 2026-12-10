@@ -16,6 +16,7 @@ on:
       - 'verification/tree-linearization-v1.cpp'
       - 'formal/CbcTreeMachineBoundsV1.smt2'
       - 'formal/CbcWholeTreeTransferV1.smt2'
+      - 'verification/replay-whole-tree-v1.py'
       - 'src/main/cpp/oreslang/runtime/CbcTreeLedgerV1.hpp'
       - 'formal/CbcTreePathAccountingV1.smt2'
       - 'src/main/cpp/oreslang/runtime/CbcHierarchicalAllocationV1.hpp'
@@ -97,9 +98,7 @@ jobs:
           printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected-tree-machine"
           z3 formal/CbcTreeMachineBoundsV1.smt2 > "$RUNNER_TEMP/actual-tree-machine"
           diff -u "$RUNNER_TEMP/expected-tree-machine" "$RUNNER_TEMP/actual-tree-machine"
-          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected-whole-tree"
-          z3 formal/CbcWholeTreeTransferV1.smt2 > "$RUNNER_TEMP/actual-whole-tree"
-          diff -u "$RUNNER_TEMP/expected-whole-tree" "$RUNNER_TEMP/actual-whole-tree"
+          python3 verification/replay-whole-tree-v1.py
       - name: Execute native asynchronous reservation settlement
         run: |
           set -euo pipefail
