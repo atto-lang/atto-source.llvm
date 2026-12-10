@@ -1,10 +1,10 @@
 name: Actor frame abstract model replay (not native refinement)
 on:
   pull_request:
-    paths: ['formal/actor-*.smt2', '.github/workflows/actor-frame-abstract-models.yml']
+    paths: ['formal/actor-*.smt2', 'verification/historical-actor-settlement/**', '.github/workflows/actor-frame-abstract-models.yml']
   push:
     branches: [main]
-    paths: ['formal/actor-*.smt2', '.github/workflows/actor-frame-abstract-models.yml']
+    paths: ['formal/actor-*.smt2', 'verification/historical-actor-settlement/**', '.github/workflows/actor-frame-abstract-models.yml']
 permissions:
   contents: read
 jobs:
@@ -42,3 +42,14 @@ jobs:
           z3 'formal/actor-frame-index-injective.smt2' > "$RUNNER_TEMP/model.out"
           printf '%s\n' unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/model.out"
           echo 'ACTOR_FRAME_ABSTRACT_MODELS_PASS unsat=19 sat=15'
+      - name: Execute isolated historical C settlement predicates (not production runtime)
+        run: |
+          set -euo pipefail
+          cd verification/historical-actor-settlement
+          test "$(git hash-object SourceActorSettlementV1.h)" = deeec7acedb150355e2aff7202b56aa1a1774cd2
+          test "$(git hash-object actor_settlement_gate_test.c)" = e8564631439910cfd93a8c76f1fad39478d0e75b
+          gcc -std=c17 -Wall -Wextra -Werror -pedantic -O2 actor_settlement_gate_test.c -o "$RUNNER_TEMP/settlement-gcc"
+          test "$("$RUNNER_TEMP/settlement-gcc")" = 'sync=32 retire=16 mutation_witnesses=2'
+          clang -std=c17 -Wall -Wextra -Werror -pedantic -O1 -fsanitize=undefined,address actor_settlement_gate_test.c -o "$RUNNER_TEMP/settlement-clang"
+          test "$("$RUNNER_TEMP/settlement-clang")" = 'sync=32 retire=16 mutation_witnesses=2'
+          echo 'HISTORICAL_SETTLEMENT_PASS builds=2 cases=48 per_build=48'
