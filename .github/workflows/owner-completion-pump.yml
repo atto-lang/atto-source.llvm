@@ -24,7 +24,7 @@ jobs:
           set -eu
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/main/cpp/oreslang/runtime/OwnerCompletionPump.hpp)" = 90c14531f3384cf4448f2b30846ae12ccd4ed9fb
+          test "$(git hash-object src/main/cpp/oreslang/runtime/OwnerCompletionPump.hpp)" = 0581db729e230cbd1cfea52e5b5433a7b863b571
           test "$(git hash-object tests/owner_completion_retirement_test.cpp)" = b75d529c91d0bdf29caf469f56f797e7b52b710b
           for opt in -O0 -O2; do
             g++ -std=c++17 "$opt" -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp/oreslang/runtime tests/owner_completion_pump_test.cpp -o /tmp/atto-pump-gcc
