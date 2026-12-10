@@ -64,3 +64,10 @@ jobs:
           for binary in "$RUNNER_TEMP/settlement-extended-gcc" "$RUNNER_TEMP/settlement-extended-clang"; do
             test "$("$binary")" = 'SETTLEMENT_EXTENDED_PASS commit=3125 reclaim=625 omission_controls=9 witnesses=114'
           done
+      - name: Prove machine-word frame-index arithmetic
+        run: |
+          set -euo pipefail
+          test "$(git hash-object 'formal/actor-frame-index-bv64.smt2')" = '08074060eb4ffb636b226c4a4158b4b352e5f795'
+          z3 'formal/actor-frame-index-bv64.smt2' > "$RUNNER_TEMP/frame-bv64.out"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/frame-bv64.out"
+          echo 'ACTOR_FRAME_BV64_PASS unsat=4 sat=3'
