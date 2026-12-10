@@ -31,15 +31,15 @@ pub fnc mismatch(int actual, int expected): int {
   return (actual - expected) * (actual - expected);
 }
 pub fnc claim_cases(): int {
-  return mismatch(claim_allowed(0, 0, 0, 0, 1), 1) +
+  return mismatch(claim_allowed(0, 0, 0, 0, 1), 0 + 1) +
     mismatch(claim_allowed(0, 5, 5, 5, 1), 1) +
     mismatch(claim_allowed(0, 4, 4, 5, 1), 0) +
     mismatch(claim_allowed(0, 4, 5, 4, 1), 0) +
     mismatch(claim_allowed(1, 5, 5, 5, 1), 0) +
     mismatch(claim_allowed(2, 5, 5, 5, 1), 0) +
-    mismatch(claim_allowed(0, -1, 0, 0, 1), 0) +
+    mismatch(claim_allowed(0, 0 - 1, 0, 0, 1), 0) +
     mismatch(claim_allowed(0, 5, 5, 5, 0), 0) +
-    mismatch(claim_allowed(0, 5, 5, 5, -1), 0);
+    mismatch(claim_allowed(0, 5, 5, 5, 0 - 1), 0);
 }
 pub fnc complete_cases(): int {
   return mismatch(complete_allowed(0, 5, 5, 6, 1, 1), 1) +
@@ -50,7 +50,7 @@ pub fnc complete_cases(): int {
     mismatch(complete_allowed(0, 5, 5, 8, 3, 2), 0) +
     mismatch(complete_allowed(0, 5, 5, 8, 0, 0), 0) +
     mismatch(complete_allowed(1, 5, 5, 8, 2, 2), 0) +
-    mismatch(complete_allowed(0, -1, 0, 8, 2, 2), 0);
+    mismatch(complete_allowed(0, 0 - 1, 0, 8, 2, 2), 0);
 }
 pub fnc renew_cases(): int {
   return mismatch(renew_allowed(0, 5, 5, 6, 1, 1, 7), 1) +
