@@ -1,0 +1,31 @@
+name: Owned supervisor anchor native reference (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/supervisor-handoff-owned-v1.cpp'
+      - '.github/workflows/supervisor-handoff-owned-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and execute owned lifetime tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          t=verification/supervisor-handoff-owned-v1.cpp
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -pthread -Wall -Wextra -Werror "$t" -o "$RUNNER_TEMP/anchor-$opt"
+            timeout 60 "$RUNNER_TEMP/anchor-$opt" | grep -Fx 'PASS 1000 anchor lifetime cases; 2000 four-contender ownership races; HOST_ONLY'
+          done
+          clang++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all "$t" -o "$RUNNER_TEMP/anchor-san"
+          ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/anchor-san" | grep -Fx 'PASS 1000 anchor lifetime cases; 2000 four-contender ownership races; HOST_ONLY'
+          git diff --exit-code HEAD --
