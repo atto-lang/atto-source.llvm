@@ -80,14 +80,15 @@ def native(cases, compiler, clang, objcopy, probe):
             source = work / f"{i}.atto"
             ir = work / f"{i}.ll"
             source.write_bytes(case["source"].encode())
-            result = run([compiler, str(source)])
+            ir.unlink(missing_ok=True)
+            result = run([compiler, str(source), "-o", str(ir), "--emit-llvm"])
             require_ok(result)
-            if result.stderr:
-                raise RuntimeError("unexpected compiler stderr")
-            if not 16 <= len(result.stdout) <= 131072:
-                raise RuntimeError("invalid IR size")
-            ir.write_bytes(result.stdout)
-            if case["expected"] is None and (b"llvm.trap" not in result.stdout or b"with.overflow" not in result.stdout):
+            if result.stdout or result.stderr:
+                raise RuntimeError("unexpected compiler output")
+            if not ir.is_file() or ir.is_symlink() or not 16 <= ir.stat().st_size <= 131072:
+                raise RuntimeError("missing or invalid IR artifact")
+            emitted = ir.read_bytes()
+            if case["expected"] is None and (b"llvm.trap" not in emitted or b"with.overflow" not in emitted):
                 raise RuntimeError("missing checked-overflow lowering")
             row = {"source_sha256": case["sha256"], "ir_sha256": sha_file(ir),
                    "expected": case["expected"], "modes": {}}
