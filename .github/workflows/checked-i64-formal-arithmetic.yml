@@ -1,0 +1,76 @@
+name: Checked signed i64 formal arithmetic
+on:
+  pull_request:
+    paths:
+      - 'tests/checked_branch_i64.smt2'
+      - 'tests/checked_i64_mul_magnitude.smt2'
+      - 'tests/checked_i64_divrem.smt2'
+      - 'tests/checked_i64_div_rem.smt2'
+      - 'tests/checked_i64_refinement.ll'
+      - 'tests/check_i64_refinement.py'
+      - 'tests/check_i64_refinement_mutants.py'
+      - '.github/workflows/checked-i64-formal-arithmetic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  solver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install solver
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+      - name: Replay full-domain arithmetic and reject unexpected solver results
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          echo "SOURCE_HEAD_TREE $(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')"
+          for model in tests/checked_branch_i64.smt2 tests/checked_i64_mul_magnitude.smt2 tests/checked_i64_divrem.smt2 tests/checked_i64_div_rem.smt2; do
+            test "$(git hash-object "$model")" = "$(git rev-parse "HEAD:$model")"
+          done
+          add="$(timeout 60s z3 -smt2 tests/checked_branch_i64.smt2)"
+          mul="$(timeout 60s z3 -smt2 tests/checked_i64_mul_magnitude.smt2)"
+          divrem="$(timeout 60s z3 -smt2 tests/checked_i64_divrem.smt2)"
+          div_rem="$(timeout 60s z3 -smt2 tests/checked_i64_div_rem.smt2)"
+          printf '%s\n' "$add" "$mul" "$divrem" "$div_rem"
+          test "$add" = "$(printf '%s\n' unsat unsat unsat unsat sat sat sat sat)"
+          test "$mul" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat)"
+          test -z "$(git status --porcelain)"
+          test "$divrem" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          test "$div_rem" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          echo 'CHECKED_I64_FORMAL_PASS abstract_unsat=21 defect_sat=16 native_guest=NOT_EXECUTED'
+  instruction-refinement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Execute standalone LLVM arithmetic at three optimization levels
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          echo "SOURCE_HEAD_TREE $(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')"
+          clang --version
+          for file in tests/checked_i64_refinement.ll tests/check_i64_refinement.py tests/check_i64_refinement_mutants.py; do
+            test "$(git hash-object "$file")" = "$(git rev-parse "HEAD:$file")"
+          done
+          timeout 120s python3 tests/check_i64_refinement.py
+          timeout 120s python3 tests/check_i64_refinement_mutants.py
+          test -z "$(git status --porcelain)"
+          echo 'CHECKED_I64_LLVM_REFERENCE_PASS atto_generated_guest=NOT_EXECUTED'
