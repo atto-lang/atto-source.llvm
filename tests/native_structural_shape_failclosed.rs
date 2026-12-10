@@ -102,6 +102,28 @@ fn main() {
         "real scalar control must emit LLVM ModuleID: status={:?}, stderr={}",
         scalar.status, String::from_utf8_lossy(&scalar.stderr));
 
+    // Field names and method names share a namespace, but distinct method
+    // arities retain overload identity. Both source orders must reject.
+    let overloads = compile(&compiler, &tmp.0,
+        "define interface Probe as fnc x():int; fnc x(int a):int; end\npub fnc main():int{return 42;}\n");
+    assert!(overloads.status.success() && overloads.stdout.starts_with(b"; ModuleID"),
+        "different method arities must remain legal: {}", String::from_utf8_lossy(&overloads.stderr));
+    let name_collisions = [
+        ("field then method", "x:int; fnc x():int;"),
+        ("method then field", "fnc x():int; x:int;"),
+        ("overloads then field", "fnc x():int; fnc x(int a):int; x:int;"),
+        ("duplicate field", "x:int; x:int;"),
+        ("duplicate method slot", "fnc x():int; fnc x():bool;"),
+    ];
+    for (label, members) in name_collisions {
+        let src = format!("define interface Probe as {members} end\npub fnc main():int{{return 42;}}\n");
+        let rejected = compile(&compiler, &tmp.0, &src);
+        assert_eq!(rejected.status.code(), Some(1), "{label}: expected compiler rejection");
+        assert!(rejected.stdout.is_empty(), "{label}: emitted IR on rejection");
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("TYPE_ONLY_DUPLICATE_MEMBER"),
+            "{label}: wrong diagnostic: {}", String::from_utf8_lossy(&rejected.stderr));
+    }
+
     let structural = compile(&compiler, &tmp.0, structural_positive());
     assert!(structural.status.success() &&
             structural.stdout.starts_with(b"; ModuleID"),
