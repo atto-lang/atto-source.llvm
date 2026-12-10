@@ -1,0 +1,493 @@
+#include "oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp"
+
+#include <atomic>
+#include <thread>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+using oreslang::dop::mir::InvertedPhysicalOwnerV1;
+using oreslang::dop::mir::InvertedPhysicalOwnerRuntimeV1;
+using oreslang::dop::mir::InvertedOwnerLeaseAbiStatusV1;
+using oreslang::dop::physical_v1::LayoutKind;
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+oreslang::InvertedStructDecl declaration() {
+    oreslang::InvertedStructDecl d;
+    d.name = "AbiCell";
+    d.fields = {
+        {"id", oreslang::InvertedScalarKind::I64, true, 0},
+        {"enabled", oreslang::InvertedScalarKind::Bool, true, 0},
+        {"weight", oreslang::InvertedScalarKind::F64, true, 0}
+    };
+    return d;
+}
+}
+
+int main() {
+    using Status = InvertedOwnerLeaseAbiStatusV1;
+    // Domain-zero is a trusted-host compatibility scope, not an exemption
+    // from scope-bound lease cleanup.
+    {
+        InvertedPhysicalOwnerRuntimeV1 host_runtime;
+        InvertedPhysicalOwnerRuntimeV1::ExecutionScope host_scope(host_runtime, 0);
+        auto host_owner = std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+        host_owner->append_zeroed_row();
+        const auto host_handle = host_runtime.register_owner(host_owner);
+        const auto host_generation = host_owner->generation();
+        std::uint64_t host_token = 0, host_width = 0, host_extent = 0, host_actual = 0;
+        const void* host_cell = nullptr;
+        require(host_runtime.acquire(host_handle, 0, "id", 0, host_generation,
+            &host_token, &host_cell, nullptr, &host_width, &host_extent, &host_actual)
+            == Status::Ok, "domain-zero host compatibility acquire failed");
+        require(!host_runtime.current_scope_has_no_leases(),
+            "domain-zero scope ignored its active ABI lease");
+        require(host_runtime.release(host_token) == Status::Ok,
+            "domain-zero host compatibility release failed");
+        require(host_runtime.current_scope_has_no_leases(),
+            "domain-zero scope stayed non-quiescent after release");
+        require(host_runtime.unregister_owner(host_handle),
+            "domain-zero host compatibility unregister failed");
+    }
+    InvertedPhysicalOwnerRuntimeV1 runtime;
+    auto owner = std::make_shared<InvertedPhysicalOwnerV1>(
+        oreslang::dop::hir::Layout::from_decl(declaration()),
+        4, LayoutKind::aos);
+    require(owner->append_zeroed_row() == 0, "row append failed");
+    const auto handle = runtime.register_owner(owner);
+    const auto generation = owner->generation();
+
+    // The runtime returns only the selected cell, with its width and the
+    // complete allocation extent. It never exposes an allocation-base API.
+    std::uint64_t write_token = 0, width = 0, extent = 0, actual_generation = 0;
+    void* writable_cell = nullptr;
+    const auto write_status = runtime.acquire(
+        handle, 0, "id", 1, generation, &write_token, nullptr, &writable_cell,
+        &width, &extent, &actual_generation);
+    require(write_status == Status::Ok, "write lease acquisition failed");
+    require(write_token != 0 && writable_cell != nullptr && width == 8 &&
+            extent == owner->byte_extent() && actual_generation == generation,
+            "write lease metadata mismatch");
+    const std::int64_t expected = 0x102030405060708LL;
+    std::memcpy(writable_cell, &expected, sizeof(expected));
+
+    // An active writer excludes all readers and structural mutation.
+    std::uint64_t blocked_token = 0, ignored_width = 0, ignored_extent = 0, ignored_gen = 0;
+    const void* readonly_cell = nullptr;
+    require(runtime.acquire(handle, 0, "id", 0, generation, &blocked_token,
+            &readonly_cell, nullptr, &ignored_width, &ignored_extent, &ignored_gen)
+            == Status::AccessDenied,
+            "read was admitted while a writer held the cell");
+    try { (void)owner->append_zeroed_row(); }
+    catch (const std::logic_error&) { /* expected */ }
+    require(owner->length() == 1, "append changed length during active lease");
+    Status foreign_release = Status::InternalError;
+    std::thread foreign([&] { foreign_release = runtime.release(write_token); });
+    foreign.join();
+    require(foreign_release == Status::AccessDenied, "foreign thread released active lease");
+    require(runtime.active_lease_count() == 1, "foreign release changed lease registry");
+    require(runtime.release(write_token) == Status::Ok, "write lease release failed");
+    require(runtime.release(write_token) == Status::UnknownLease,
+            "double release did not fail closed");
+
+    // Read lease exposes a const cell pointer and preserves write/read bytes.
+    std::uint64_t read_token = 0;
+    require(runtime.acquire(handle, 0, "id", 0, generation, &read_token,
+            &readonly_cell, nullptr, &width, &extent, &actual_generation) == Status::Ok,
+            "read lease acquisition failed");
+    std::int64_t observed = 0;
+    std::memcpy(&observed, readonly_cell, sizeof(observed));
+    require(observed == expected, "runtime ABI read-back mismatch");
+    require(runtime.acquire(handle, 0, "id", 1, generation, &blocked_token,
+            nullptr, &writable_cell, &ignored_width, &ignored_extent, &ignored_gen)
+            == Status::AccessDenied,
+            "write was admitted while a reader held the cell");
+
+    // Multiple shared readers may coexist and observe the same owner bytes.
+    std::uint64_t second_read_token = 0;
+    const void* second_read_cell = nullptr;
+    require(runtime.acquire(handle, 0, "id", 0, generation, &second_read_token,
+            &second_read_cell, nullptr, &ignored_width, &ignored_extent, &ignored_gen)
+            == Status::Ok,
+            "second compatible read lease was refused");
+    std::int64_t second_readback = 0;
+    std::memcpy(&second_readback, second_read_cell, sizeof(second_readback));
+    require(second_readback == expected, "concurrent read lease observed different bytes");
+    require(runtime.release(second_read_token) == Status::Ok,
+            "second read lease release failed");
+    require(runtime.release(read_token) == Status::Ok, "read lease release failed");
+
+    // A real structural mutation advances generation. The old generation
+    // must now be rejected even though the row itself remains in bounds.
+    require(owner->append_zeroed_row() == 1, "second row append failed");
+    const auto next_generation = owner->generation();
+    require(next_generation == generation + 1, "owner generation did not advance");
+
+    // Stale generations, invalid fields and out-of-bounds rows reject before a pointer is returned.
+    std::uint64_t rejected_token = 0;
+    require(runtime.acquire(handle, 0, "id", 0, generation,
+            &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
+            == Status::StaleGeneration && rejected_token == 0 && readonly_cell == nullptr,
+            "pre-mutation generation did not fail closed");
+    require(runtime.acquire(handle, 0, "missing", 0, next_generation,
+            &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
+            == Status::AccessDenied && rejected_token == 0 && readonly_cell == nullptr,
+            "unknown field did not fail closed");
+
+    // A bounded C ABI field name must be NUL-terminated within the limit.
+    // A full-width nonterminated buffer is rejected and every output is zeroed.
+    char overlong_field[64];
+    std::memset(overlong_field, 'x', sizeof(overlong_field));
+    rejected_token = 99;
+    readonly_cell = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(1));
+    width = extent = actual_generation = 99;
+    require(runtime.acquire(handle, 0, overlong_field, 0, next_generation,
+            &rejected_token, &readonly_cell, nullptr, &width, &extent,
+            &actual_generation) == Status::InvalidArgument,
+            "unterminated field buffer was not rejected");
+    require(rejected_token == 0 && readonly_cell == nullptr &&
+            width == 0 && extent == 0 && actual_generation == 0,
+            "invalid field buffer published ABI outputs");
+    require(runtime.acquire(handle, 2, "id", 0, next_generation,
+            &rejected_token, &readonly_cell, nullptr, &width, &extent, &actual_generation)
+            == Status::AccessDenied && rejected_token == 0 && readonly_cell == nullptr,
+            "out-of-bounds row did not fail closed");
+    require(runtime.acquire(handle, 0, "id", 0, generation,
+            nullptr, &readonly_cell, nullptr, &width, &extent, &actual_generation)
+            == Status::InvalidArgument,
+            "null output was not rejected");
+
+    // Unregister prevents new acquisition. The active lease's AccessLease
+    // still owns the backing State, so bytes remain valid after owner teardown.
+    require(runtime.acquire(handle, 0, "id", 1, next_generation, &write_token, nullptr,
+            &writable_cell, &width, &extent, &actual_generation) == Status::Ok,
+            "final pin lease acquisition failed");
+    require(runtime.unregister_owner(handle), "owner unregister failed");
+    require(!runtime.unregister_owner(handle), "duplicate unregister succeeded");
+    bool direct_issue_rejected = false;
+    try { (void)owner->issue(0, "id", oreslang::dop::mir::InvertedOwnerAccessKindV1::Read); }
+    catch (const std::logic_error&) { direct_issue_rejected = true; }
+    require(direct_issue_rejected, "unregistered owner still issued direct leases");
+    owner.reset(); // destructor closes/drops owner; active lease still pins State
+    const std::int64_t pinned_value = 987654321;
+    std::memcpy(writable_cell, &pinned_value, sizeof(pinned_value));
+    std::int64_t pinned_readback = 0;
+    std::memcpy(&pinned_readback, writable_cell, sizeof(pinned_readback));
+    require(pinned_readback == pinned_value, "active lease did not pin backing bytes");
+    require(runtime.acquire(handle, 0, "id", 0, next_generation, &rejected_token,
+            &readonly_cell, nullptr, &width, &extent, &actual_generation)
+            == Status::UnknownOwner,
+            "unregistered owner accepted a new lease");
+    require(runtime.release(write_token) == Status::Ok, "final lease release failed");
+    require(runtime.release(write_token) == Status::UnknownLease,
+            "final lease double release succeeded");
+    require(runtime.active_lease_count() == 0, "lease registry leaked an active token");
+
+    // Race explicit close against acquisition while the owner object remains alive.
+    for (int iteration = 0; iteration < 128; ++iteration) {
+        InvertedPhysicalOwnerRuntimeV1 concurrent;
+        auto target = std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+        target->append_zeroed_row();
+        const auto h = concurrent.register_owner(target);
+        const auto g = target->generation();
+        std::atomic<bool> start{false};
+        std::thread closer([&] {
+            while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+            target->close();
+        });
+        start.store(true, std::memory_order_release);
+        std::uint64_t token = 0, w = 0, e = 0, actual = 0;
+        const void* cell = nullptr;
+        const auto result = concurrent.acquire(h, 0, "id", 0, g, &token,
+            &cell, nullptr, &w, &e, &actual);
+        closer.join();
+        require(target->owner_id() == 0, "closed owner exposed public identity");
+        require(result == Status::Ok || result == Status::AccessDenied,
+            "unexpected close/acquire result");
+        if (result == Status::Ok) {
+            std::int64_t value = -1;
+            std::memcpy(&value, cell, sizeof(value));
+            require(value == 0, "close invalidated pinned cell");
+            require(concurrent.release(token) == Status::Ok, "close race release failed");
+        } else {
+            require(token == 0 && cell == nullptr, "closed owner published cell");
+        }
+        require(concurrent.acquire(h, 0, "id", 0, g, &token,
+            &cell, nullptr, &w, &e, &actual) == Status::AccessDenied,
+            "closed owner admitted new lease");
+        require(concurrent.active_lease_count() == 0, "close race leaked lease");
+        require(target->quiescent() && target->active_lease_count() == 0,
+                "closed owner retained lease debt");
+    }
+
+    // Distinct trusted domains on the same scheduler thread, with execution
+    // scope accounting preventing retirement while a turn is still active.
+    {
+        InvertedPhysicalOwnerRuntimeV1 isolated;
+        const auto a = isolated.activate_new_domain();
+        const auto b = isolated.activate_new_domain();
+        auto target = std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+        target->append_zeroed_row();
+        std::optional<InvertedPhysicalOwnerV1::AccessLease> direct_owner_lease;
+        const auto h = [&] {
+            InvertedPhysicalOwnerRuntimeV1::ExecutionScope actor_a(isolated, a);
+            const auto registered = isolated.register_owner(target);
+            const auto g = target->generation();
+            std::uint64_t token = 0, w = 0, e = 0, actual = 0;
+            const void* cell = nullptr;
+            require(isolated.acquire(registered, 0, "id", 0, g, &token, &cell,
+                nullptr, &w, &e, &actual) == Status::Ok, "own domain acquisition failed");
+            require(!isolated.current_scope_has_no_leases(),
+                "scope reported quiescent while an ABI lease remained active");
+            {
+                InvertedPhysicalOwnerRuntimeV1::ExecutionScope nested_same_domain(isolated, a);
+                require(isolated.release(token) == Status::AccessDenied,
+                    "nested execution scope released outer scope lease");
+            }
+            {
+                InvertedPhysicalOwnerRuntimeV1::ExecutionScope actor_b(isolated, b);
+                std::uint64_t denied = 99;
+                const void* denied_cell = cell;
+                require(isolated.acquire(registered, 0, "id", 0, g, &denied,
+                    &denied_cell, nullptr, &w, &e, &actual) == Status::AccessDenied,
+                    "foreign domain acquired owner");
+                require(denied == 0 && denied_cell == nullptr, "foreign domain exposed cell");
+                require(isolated.release(token) == Status::AccessDenied,
+                    "foreign domain released lease");
+                require(!isolated.unregister_owner(registered), "foreign domain unregistered owner");
+                require(isolated.active_lease_count() == 1, "foreign domain changed lease count");
+            }
+            require(isolated.begin_domain_retirement(a), "retirement failed");
+            require(!isolated.finish_domain_retirement(a),
+                "retirement completed while execution scope was still active");
+            std::uint64_t denied = 0;
+            const void* denied_cell = nullptr;
+            require(isolated.acquire(registered, 0, "id", 0, g, &denied,
+                &denied_cell, nullptr, &w, &e, &actual) == Status::AccessDenied,
+                "retiring domain acquired");
+            require(isolated.release(token) == Status::Ok, "retiring domain could not release lease");
+            require(isolated.current_scope_has_no_leases(),
+                "scope remained non-quiescent after its ABI lease was released");
+            direct_owner_lease.emplace(target->issue(0, "id",
+                oreslang::dop::mir::InvertedOwnerAccessKindV1::Read));
+            require(!isolated.unregister_owner(registered),
+                "unregister ignored direct owner lease outside registry");
+            require(!isolated.finish_domain_retirement(a),
+                "retirement ignored active execution scope after lease release");
+            return registered;
+        }();
+        require(!isolated.finish_domain_retirement(a),
+            "retirement ignored a direct owner lease outside the registry");
+        direct_owner_lease.reset();
+        require(isolated.finish_domain_retirement(a), "quiescent retirement failed");
+        bool retired_owner_rejected = false;
+        try { (void)target->issue(0, "id", oreslang::dop::mir::InvertedOwnerAccessKindV1::Read); }
+        catch (const std::logic_error&) { retired_owner_rejected = true; }
+        require(retired_owner_rejected, "retired domain owner still issued direct leases");
+        bool retired_append_rejected = false;
+        try { (void)target->append_zeroed_row(); }
+        catch (const std::logic_error&) { retired_append_rejected = true; }
+        require(retired_append_rejected, "retired domain owner still accepted mutation");
+        bool retired_scope_rejected = false;
+        try { InvertedPhysicalOwnerRuntimeV1::ExecutionScope retired(isolated, a); }
+        catch (const std::logic_error&) { retired_scope_rejected = true; }
+        require(retired_scope_rejected, "retired domain execution scope was recreated");
+        require(isolated.active_lease_count() == 0, "retired domain leaked leases");
+        (void)h;
+    }
+
+    // Retirement may close a quiescent owner before encountering a later
+    // pinned owner. A false result means pending, not rollback or reactivation.
+    {
+        InvertedPhysicalOwnerRuntimeV1 retiring;
+        const auto domain = retiring.activate_new_domain();
+        auto first = std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+        auto second = std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+        require(first->owner_id() < second->owner_id(), "expected monotonic owner identities");
+        first->append_zeroed_row();
+        second->append_zeroed_row();
+        std::optional<InvertedPhysicalOwnerV1::AccessLease> pin;
+        {
+            InvertedPhysicalOwnerRuntimeV1::ExecutionScope scope(retiring, domain);
+            retiring.register_owner(first);
+            retiring.register_owner(second);
+            pin.emplace(second->issue(0, "id",
+                oreslang::dop::mir::InvertedOwnerAccessKindV1::Read));
+            require(retiring.begin_domain_retirement(domain), "multi-owner retirement failed");
+        }
+        require(!retiring.finish_domain_retirement(domain), "retired with pinned second owner");
+        bool first_closed = false;
+        try { (void)first->generation(); }
+        catch (const std::logic_error&) { first_closed = true; }
+        require(first_closed, "quiescent first owner was not reclaimed");
+        require(second->generation() > 0, "pinned second owner closed prematurely");
+        bool scope_denied = false;
+        try { InvertedPhysicalOwnerRuntimeV1::ExecutionScope scope(retiring, domain); }
+        catch (const std::logic_error&) { scope_denied = true; }
+        require(scope_denied, "pending retirement allowed reactivation");
+        require(!retiring.finish_domain_retirement(domain), "retry bypassed direct lease pin");
+        pin.reset();
+        require(retiring.finish_domain_retirement(domain), "retirement retry failed after release");
+        bool second_closed = false;
+        try { (void)second->generation(); }
+        catch (const std::logic_error&) { second_closed = true; }
+        require(second_closed, "second owner not reclaimed on retry");
+        require(!retiring.finish_domain_retirement(domain), "retired domain completed twice");
+    }
+
+    // Race direct trusted-host lease issuance against unregister. The
+    // outcome must be atomic: either issue wins and unregister refuses, or
+    // unregister closes the owner and issue refuses.
+    for (int iteration = 0; iteration < 128; ++iteration) {
+        InvertedPhysicalOwnerRuntimeV1 racing;
+        const auto domain = racing.activate_new_domain();
+        InvertedPhysicalOwnerRuntimeV1::ExecutionScope scope(racing, domain);
+        auto target = std::make_shared<InvertedPhysicalOwnerV1>(
+            oreslang::dop::hir::Layout::from_decl(declaration()), 1, LayoutKind::aos);
+        target->append_zeroed_row();
+        const auto handle = racing.register_owner(target);
+        std::atomic<bool> start{false};
+        std::atomic<bool> acquired{false};
+        std::atomic<bool> unexpected_error{false};
+        std::atomic<bool> release_direct{false};
+        std::thread issuer([&] {
+            while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+            std::unique_ptr<InvertedPhysicalOwnerV1::AccessLease> direct;
+            try {
+                direct = std::make_unique<InvertedPhysicalOwnerV1::AccessLease>(
+                    target->issue(0, "id", oreslang::dop::mir::InvertedOwnerAccessKindV1::Read));
+                acquired.store(true, std::memory_order_release);
+            } catch (const std::logic_error&) {
+                acquired.store(false, std::memory_order_release);
+            } catch (...) {
+                unexpected_error.store(true, std::memory_order_release);
+            }
+            while (!release_direct.load(std::memory_order_acquire)) std::this_thread::yield();
+            direct.reset();
+        });
+        start.store(true, std::memory_order_release);
+        const bool unregistered = racing.unregister_owner(handle);
+        release_direct.store(true, std::memory_order_release);
+        issuer.join();
+        require(!unexpected_error.load(std::memory_order_acquire),
+            "unexpected direct issue/unregister race exception");
+        require(acquired.load(std::memory_order_acquire) != unregistered,
+            "direct issue and unregister did not have one atomic winner");
+        if (!unregistered)
+            require(racing.unregister_owner(handle),
+                "unregister did not succeed after direct lease release");
+        require(!racing.unregister_owner(handle),
+            "duplicate unregister succeeded after issue/unregister race");
+    }
+
+    // Exercise the exported C ABI wrappers against their process registry.
+    auto& global_runtime = oreslang::dop::mir::inverted_physical_owner_runtime_v1();
+    InvertedPhysicalOwnerRuntimeV1::ExecutionScope guest_domain(global_runtime, global_runtime.activate_new_domain());
+    // Source-level push must append through the owner ABI, not a shadow
+    // stack buffer. Stale generation, active lease and capacity denial must
+    // be failure-atomic for both output values and owner geometry.
+    auto append_owner = std::make_shared<InvertedPhysicalOwnerV1>(
+        oreslang::dop::hir::Layout::from_decl(declaration()), 2, LayoutKind::aos);
+    const auto append_handle = global_runtime.register_owner(append_owner);
+    const auto initial_generation = append_owner->generation();
+    std::uint64_t appended_row = 99, appended_generation = 99;
+    require(atto_inverted_owner_append_row_v1(append_handle, initial_generation,
+            &appended_row, &appended_generation) == static_cast<std::int32_t>(Status::Ok),
+            "owner ABI append row zero failed");
+    require(appended_row == 0 && appended_generation == initial_generation + 1 &&
+            append_owner->length() == 1, "owner ABI append did not atomically advance geometry");
+    appended_row = 99;
+    appended_generation = 99;
+    require(atto_inverted_owner_append_row_v1(append_handle, initial_generation,
+            &appended_row, &appended_generation) == static_cast<std::int32_t>(Status::StaleGeneration),
+            "stale owner ABI append was admitted");
+    require(appended_row == 0 && appended_generation == 0 && append_owner->length() == 1,
+            "stale append exposed outputs or changed owner");
+    const auto second_generation = append_owner->generation();
+    require(atto_inverted_owner_append_row_v1(append_handle, second_generation,
+            &appended_row, &appended_generation) == static_cast<std::int32_t>(Status::Ok) &&
+            appended_row == 1 && appended_generation == second_generation + 1,
+            "owner ABI append row one failed");
+    std::uint64_t append_token = 0, append_width = 0, append_extent = 0, append_actual = 0;
+    void* append_cell = nullptr;
+    require(atto_inverted_owner_acquire_write_v1(append_handle, 0, "id",
+            appended_generation, &append_token, &append_cell, &append_width,
+            &append_extent, &append_actual) == static_cast<std::int32_t>(Status::Ok),
+            "owner ABI append regression could not acquire row");
+    const auto expected_while_leased = append_owner->generation();
+    appended_row = 99;
+    appended_generation = 99;
+    require(atto_inverted_owner_append_row_v1(append_handle, expected_while_leased,
+            &appended_row, &appended_generation) == static_cast<std::int32_t>(Status::AccessDenied),
+            "structural append succeeded while a write lease was active");
+    require(appended_row == 0 && appended_generation == 0 && append_owner->length() == 2,
+            "lease-conflicted append was not failure atomic");
+    require(atto_inverted_owner_release_v1(append_token) == static_cast<std::int32_t>(Status::Ok),
+            "owner ABI append regression lease release failed");
+    const auto expected_at_capacity = append_owner->generation();
+    appended_row = 99;
+    appended_generation = 99;
+    require(atto_inverted_owner_append_row_v1(append_handle, expected_at_capacity,
+            &appended_row, &appended_generation) == static_cast<std::int32_t>(Status::AccessDenied),
+            "owner ABI append exceeded capacity");
+    require(appended_row == 0 && appended_generation == 0 && append_owner->length() == 2,
+            "capacity-denied append was not failure atomic");
+    require(global_runtime.unregister_owner(append_handle),
+            "owner ABI append regression cleanup failed");
+    auto c_owner = std::make_shared<InvertedPhysicalOwnerV1>(
+        oreslang::dop::hir::Layout::from_decl(declaration()),
+        1, LayoutKind::aos);
+    c_owner->append_zeroed_row();
+    const auto c_handle = oreslang::dop::mir::inverted_physical_owner_runtime_v1()
+        .register_owner(c_owner);
+    std::uint64_t c_token = 0, c_width = 0, c_extent = 0, c_generation = 0;
+    void* c_cell = nullptr;
+    require(atto_inverted_owner_acquire_write_v1(
+        c_handle, 0, "id", c_owner->generation(), &c_token, &c_cell,
+        &c_width, &c_extent, &c_generation) == static_cast<std::int32_t>(Status::Ok),
+        "C ABI acquire failed");
+    {
+        InvertedPhysicalOwnerRuntimeV1::ExecutionScope unbound(global_runtime, 0);
+        std::uint64_t denied = 99, w = 99, e = 99, g = 99;
+        const void* cell = c_cell;
+        require(atto_inverted_owner_acquire_read_v1(c_handle, 0, "id",
+            c_owner->generation(), &denied, &cell, &w, &e, &g)
+            == static_cast<std::int32_t>(Status::AccessDenied),
+            "unbound guest acquired lease");
+        require(denied == 0 && cell == nullptr && w == 0 && e == 0 && g == 0,
+            "unbound guest denial exposed metadata");
+        require(atto_inverted_owner_release_v1(c_token)
+            == static_cast<std::int32_t>(Status::AccessDenied),
+            "unbound guest released lease");
+    }
+    const std::int64_t c_value = 77;
+    std::memcpy(c_cell, &c_value, sizeof(c_value));
+    require(atto_inverted_owner_release_v1(c_token) == static_cast<std::int32_t>(Status::Ok),
+            "C ABI release failed");
+    std::uint64_t c_read_token = 0;
+    const void* c_read_cell = nullptr;
+    require(atto_inverted_owner_acquire_read_v1(
+        c_handle, 0, "id", c_owner->generation(), &c_read_token, &c_read_cell,
+        &c_width, &c_extent, &c_generation) == static_cast<std::int32_t>(Status::Ok),
+        "C ABI read acquire failed");
+    std::int64_t c_readback = 0;
+    std::memcpy(&c_readback, c_read_cell, sizeof(c_readback));
+    require(c_readback == c_value, "C ABI read-back mismatch");
+    require(atto_inverted_owner_release_v1(c_read_token) == static_cast<std::int32_t>(Status::Ok),
+            "C ABI read release failed");
+    require(oreslang::dop::mir::inverted_physical_owner_runtime_v1()
+        .unregister_owner(c_handle), "C ABI owner cleanup failed");
+    return 0;
+}

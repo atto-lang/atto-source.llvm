@@ -3,21 +3,38 @@ on:
   pull_request:
     paths:
       - 'src/main/cpp/oreslang/types/InvertedPhysicalOwnerV1.hpp'
+      - 'src/main/cpp/oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedPhysicalLayoutV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedTypedPlan.hpp'
       - 'tests/inverted_physical_owner_v1_test.cpp'
       - 'src/main/cpp/oreslang/types/InvertedOwnerScalarLlvmV1.hpp'
       - 'tests/inverted_owner_scalar_llvm_v1*'
+      - 'tests/inverted_physical_owner_lease_abi_v1_test.cpp'
+      - 'tests/owner_lease_lifecycle_model_v1.cpp'
+      - 'tests/formal/owner_lease_invariants_v1.smt2'
+      - 'scripts/check_owner_lease_smt_v1.sh'
+      - 'src/main/cpp/oreslang/types/InvertedOwnerAbiLlvmI64.hpp'
+      - 'src/main/cpp/oreslang/main.cpp'
+      - 'tests/native_inverted_owner_abi_source_guest_pr1876_v1.sh'
+      - 'tests/fixtures/inverted-owner-abi/**'
+      - 'tests/inverted_owner_abi_llvm_emitter_test.cpp'
+      - 'tests/native_inverted_owner_abi_llvm_mir_guest_v1.sh'
+      - 'tests/inverted_physical_owner_llvm_guest_v1.cpp'
+      - 'tests/inverted_physical_owner_llvm_guest_v1.ll'
+      - 'tests/native_inverted_physical_owner_llvm_guest_v1.sh'
+      - 'CMakeLists.txt'
       - '.github/workflows/inverted-physical-owner-v1.yml'
   push:
     branches: [main]
     paths:
       - 'src/main/cpp/oreslang/types/InvertedPhysicalOwnerV1.hpp'
+      - 'src/main/cpp/oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedPhysicalLayoutV1.hpp'
       - 'src/main/cpp/oreslang/types/InvertedTypedPlan.hpp'
       - 'tests/inverted_physical_owner_v1_test.cpp'
       - 'src/main/cpp/oreslang/types/InvertedOwnerScalarLlvmV1.hpp'
       - 'tests/inverted_owner_scalar_llvm_v1*'
+      - 'tests/inverted_physical_owner_lease_abi_v1_test.cpp'
       - '.github/workflows/inverted-physical-owner-v1.yml'
 permissions:
   contents: read
@@ -51,14 +68,15 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
-          test "$(git hash-object src/main/cpp/oreslang/types/InvertedPhysicalOwnerV1.hpp)" = b442ce200aa0a408cf15934c86b7ec50c969478a
-          test "$(git hash-object tests/inverted_physical_owner_v1_test.cpp)" = 406d95fe17186fbdec773ce693ee338c40e64d4d
-          "$CXX" -std=c++17 "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG -pthread \
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/types/InvertedPhysicalOwnerV1.hpp)" = 7b14073449049246ca2335a7a81594c322fa4372
+          test "$(git hash-object --no-filters tests/inverted_physical_owner_v1_test.cpp)" = dc928f8a5352ce9760dc8d6e4674e6dd7129afbe
+          "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
             -fsanitize=address,undefined -fno-omit-frame-pointer \
             -Isrc/main/cpp tests/inverted_physical_owner_v1_test.cpp \
             -o "$RUNNER_TEMP/inverted-physical-owner-v1-test"
           timeout 30s "$RUNNER_TEMP/inverted-physical-owner-v1-test"
           echo "INVERTED_PHYSICAL_OWNER_V1_PASS compiler=$CXX optimization=$OPT"
+
       - name: Execute LLVM scalar leaves on actual owner bytes
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -68,8 +86,143 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           clang -Wno-override-module "$OPT" -c tests/inverted_owner_scalar_llvm_v1.ll -o "$RUNNER_TEMP/owner-leaves.o"
-          "$CXX" -std=c++17 "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+          "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
             -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp \
             tests/inverted_owner_scalar_llvm_v1_test.cpp "$RUNNER_TEMP/owner-leaves.o" -o "$RUNNER_TEMP/owner-llvm"
           timeout 30s "$RUNNER_TEMP/owner-llvm"
           echo "OWNER_LLVM_LEAF_PASS (host bridge, not .atto guest)"
+
+  runtime-lease-abi:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        optimization: [-O0, -O2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install native compiler
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential clang
+      - name: Compile exact runtime lease ABI contract with ASan and UBSan
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/types/InvertedPhysicalOwnerLeaseAbiV1.hpp)" = e4a55cfe0bf91087aee79d5a2058bb2984f03e4a
+          test "$(git hash-object --no-filters tests/inverted_physical_owner_lease_abi_v1_test.cpp)" = bb43294ab7c45b74f86d726f0644fc4794989237
+          "$CXX" -std=c++17 -pthread "$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Isrc/main/cpp tests/inverted_physical_owner_lease_abi_v1_test.cpp \
+            -o "$RUNNER_TEMP/inverted-physical-owner-lease-abi-v1-test"
+          timeout 30s "$RUNNER_TEMP/inverted-physical-owner-lease-abi-v1-test"
+          echo "INVERTED_PHYSICAL_OWNER_LEASE_ABI_V1_PASS compiler=$CXX optimization=$OPT scope=runtime-host-abi-not-llvm-guest"
+
+  runtime-lease-thread-sanitizer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute concurrent owner regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          g++ -std=c++17 -pthread -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=thread -Isrc/main/cpp tests/inverted_physical_owner_lease_abi_v1_test.cpp -o "$RUNNER_TEMP/owner-tsan"
+          timeout 60s "$RUNNER_TEMP/owner-tsan"
+          echo OWNER_RUNTIME_TSAN_PASS
+
+  owner-lease-lifecycle-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute bounded lifecycle model and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror \
+            tests/owner_lease_lifecycle_model_v1.cpp \
+            -o "$RUNNER_TEMP/owner-lease-model"
+          timeout 10s "$RUNNER_TEMP/owner-lease-model"
+          g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -UNDEBUG \
+            -Isrc/main/cpp tests/inverted_owner_abi_llvm_emitter_test.cpp \
+            -o "$RUNNER_TEMP/owner-abi-llvm-emitter-test"
+          timeout 10s "$RUNNER_TEMP/owner-abi-llvm-emitter-test"
+          echo "OWNER_ABI_LLVM_EMITTER_PASS"
+
+  owner-backed-llvm-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install native LLVM build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential cmake clang llvm-dev
+      - name: Configure exact source head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+      - name: Build owner-backed LLVM guest harness
+        run: |
+          set -euo pipefail
+          cmake --build build --target oreslang-llvmc oreslang-inverted-physical-owner-llvm-guest-v1-test oreslang-inverted-owner-abi-llvm-emitter-test --parallel 2
+      - name: Execute owner-backed LLVM guests (hand-authored ABI fixture and verified-MIR emission)
+        run: |
+          set -euo pipefail
+          for case in inverted_physical_owner_llvm_guest_roundtrip_v1 inverted_owner_abi_mir_guest_roundtrip_v1 inverted_owner_abi_production_atto_source_guest_v1; do
+            ctest --test-dir build --output-on-failure --no-tests=error -R "^${case}$"
+          done
+
+  owner-lease-smt-proofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install Z3
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+      - name: Verify exact source head and solve lifecycle safety obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          bash scripts/check_owner_lease_smt_v1.sh "$(command -v z3)"

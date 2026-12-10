@@ -1,0 +1,13 @@
+// Production Atto source fixture for owner-backed ABI v1.
+// Supported subset: Push -> field Set -> field Get -> terminal return.
+define inverted struct Pair as
+    let left: int;
+    right: int;
+end
+
+fnc main(): int {
+    let rows = InvertedArray<Pair>.with_capacity(4);
+    rows.push(11, 12);
+    rows.set(0, left, 42);
+    return rows.get(0, left);
+}

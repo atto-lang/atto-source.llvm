@@ -10950,6 +10950,20 @@ if(BUILD_TESTING)
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
 endif()
 
+# Owner-ABI MIR lowering rejects unsupported operations and emits no shadow arrays.
+if(BUILD_TESTING)
+    add_executable(oreslang-inverted-owner-abi-llvm-emitter-test
+        tests/inverted_owner_abi_llvm_emitter_test.cpp)
+    target_include_directories(oreslang-inverted-owner-abi-llvm-emitter-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-inverted-owner-abi-llvm-emitter-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-inverted-owner-abi-llvm-emitter-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    add_test(NAME inverted_owner_abi_llvm_emitter_v1
+        COMMAND oreslang-inverted-owner-abi-llvm-emitter-test)
+    set_tests_properties(inverted_owner_abi_llvm_emitter_v1 PROPERTIES TIMEOUT 15)
+endif()
+
 # Owned backing bytes and generation-bound leases for inverted physical layouts.
 # Native owner primitive only; generated LLVM pointer integration remains separate.
 if(BUILD_TESTING)
@@ -10985,6 +10999,43 @@ if(BUILD_TESTING)
                 "${ORE_INVERTED_PHYSICAL_CLANG}")
         set_tests_properties(inverted_production_source_mir_native PROPERTIES TIMEOUT 60)
     endif()
+endif()
+
+# Execute generated LLVM IR against the runtime's real owner-backed allocation.
+# Unlike the earlier scalar emitter, the guest obtains its cell pointer only
+# through the scoped owner lease C ABI and the host reads the same owner back.
+if(BUILD_TESTING AND ORE_INVERTED_PHYSICAL_CLANG AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Threads REQUIRED)
+    add_executable(oreslang-inverted-physical-owner-llvm-guest-v1-test
+        tests/inverted_physical_owner_llvm_guest_v1.cpp)
+    target_include_directories(oreslang-inverted-physical-owner-llvm-guest-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-inverted-physical-owner-llvm-guest-v1-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-inverted-physical-owner-llvm-guest-v1-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-inverted-physical-owner-llvm-guest-v1-test PRIVATE
+        Threads::Threads ${CMAKE_DL_LIBS})
+    target_link_options(oreslang-inverted-physical-owner-llvm-guest-v1-test PRIVATE
+        -Wl,--export-dynamic)
+    add_test(NAME inverted_physical_owner_llvm_guest_roundtrip_v1
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_physical_owner_llvm_guest_v1.sh"
+            "$<TARGET_FILE:oreslang-inverted-physical-owner-llvm-guest-v1-test>"
+            "${ORE_INVERTED_PHYSICAL_CLANG}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/inverted_physical_owner_llvm_guest_v1.ll")
+    set_tests_properties(inverted_physical_owner_llvm_guest_roundtrip_v1 PROPERTIES TIMEOUT 60)
+    add_test(NAME inverted_owner_abi_mir_guest_roundtrip_v1
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_owner_abi_llvm_mir_guest_v1.sh"
+            "$<TARGET_FILE:oreslang-inverted-owner-abi-llvm-emitter-test>"
+            "$<TARGET_FILE:oreslang-inverted-physical-owner-llvm-guest-v1-test>"
+            "${ORE_INVERTED_PHYSICAL_CLANG}")
+    set_tests_properties(inverted_owner_abi_mir_guest_roundtrip_v1 PROPERTIES TIMEOUT 60)
+    add_test(NAME inverted_owner_abi_production_atto_source_guest_v1
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_owner_abi_source_guest_pr1876_v1.sh"
+            "$<TARGET_FILE:oreslang-llvmc>"
+            "${ORE_INVERTED_PHYSICAL_CLANG}"
+            "$<TARGET_FILE:oreslang-inverted-physical-owner-llvm-guest-v1-test>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/inverted-owner-abi/append-write-read.atto")
+    set_tests_properties(inverted_owner_abi_production_atto_source_guest_v1 PROPERTIES TIMEOUT 90)
 endif()
 
 
