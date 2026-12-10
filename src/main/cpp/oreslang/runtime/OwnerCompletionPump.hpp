@@ -50,7 +50,7 @@ private:
     std::array<Slot,N> slots_{};
     std::array<std::size_t,N> ready_{};
     std::array<std::size_t,N> free_{};
-    std::size_t free_count_=N;
+    std::size_t free_count_=N,free_head_=0,free_tail_=0;
     std::size_t head_=0,tail_=0,count_=0,live_=0;
     bool sealed_=false,active_=false;
     static std::size_t advance(std::size_t i){return i+1==N?0:i+1;}
@@ -59,7 +59,7 @@ private:
     }
     void release(std::size_t i){
         auto& s=slots_[i];s.phase=Phase::free;s.value=0;--live_;
-        if(s.generation<GenerationLimit)free_[free_count_++]=i;
+        if(s.generation<GenerationLimit){free_[free_tail_]=i;free_tail_=advance(free_tail_);++free_count_;}
     }
     struct Exit {
         OwnerCompletionPump& pump; std::size_t slot;
@@ -69,13 +69,13 @@ private:
         }
     };
 public:
-    OwnerCompletionPump(){for(std::size_t i=0;i<N;++i)free_[i]=N-1-i;}
+    OwnerCompletionPump(){for(std::size_t i=0;i<N;++i)free_[i]=i;}
     // Reserve before initiating I/O. Exhausted generations permanently retire
     // their slot; no wrapping, no caller-supplied identity or generation.
     std::optional<Ticket> reserve(){
         std::lock_guard<std::mutex> hold(mutex_);
         if(sealed_||free_count_==0)return {};
-        const auto i=free_[--free_count_];auto& s=slots_[i];
+        const auto i=free_[free_head_];free_head_=advance(free_head_);--free_count_;auto& s=slots_[i];
         ++s.generation;s.phase=Phase::reserved;++live_;
         return Ticket(identity_,i,s.generation);
     }
