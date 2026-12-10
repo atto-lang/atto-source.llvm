@@ -43,6 +43,14 @@ fn main() {
     assert!(positive.status.success() && positive.stdout.starts_with(b"; ModuleID"),
         "real scalar control must emit LLVM ModuleID: status={:?}, stderr={}",
         positive.status, String::from_utf8_lossy(&positive.stderr));
+    for (name, src) in [
+        ("type-first contextual name", "fnc identity(int structural):int{return structural;} pub fnc main():int{return identity(42);}\n"),
+        ("name-first contextual name", "fnc identity(structural:int):int{return structural;} pub fnc main():int{return identity(42);}\n"),
+    ] {
+        let result = compile(&compiler, &tmp.0, src);
+        assert!(result.status.success() && result.stdout.starts_with(b"; ModuleID") && result.stderr.is_empty(),
+            "{name}: contextual identifier failed: {}", String::from_utf8_lossy(&result.stderr));
+    }
     let probes = [
         ("interface parameter", "define interface HasId\n id:int;\nend\nfnc take(structural HasId v):int{return v.id;}\n"),
         ("inline record parameter", "fnc take(structural { id:int } v):int{return v.id;}\n"),
@@ -54,8 +62,8 @@ fn main() {
     ];
     for (name, src) in probes {
         let output = compile(&compiler, &tmp.0, src);
-        assert!(!output.status.success(), "{name}: unsupported structural program compiled");
-        assert!(output.stdout.iter().all(u8::is_ascii_whitespace), "{name}: emitted LLVM IR on rejection");
+        assert_eq!(output.status.code(), Some(1), "{name}: expected controlled compiler denial");
+        assert!(output.stdout.is_empty(), "{name}: emitted output on rejection");
         assert!(!output.stderr.is_empty(), "{name}: missing diagnostic");
     }
     // Distinguish a compiler-owned unsupported-structural diagnostic from
@@ -66,6 +74,12 @@ fn main() {
         ("routine callable", "structural routine main(): int { return 1; }\n", "native structural callable requires"),
         ("parameter", "fnc check(structural Shape s): int { return 1; }\n", "native structural parameter requires"),
         ("routine parameter", "routine check(structural Shape s): int { return 1; }\n", "native structural parameter requires"),
+        ("name-first parameter", "fnc check(s: structural Shape):int{return 1;}\n", "native structural parameter requires"),
+        ("name-first routine", "routine check(s: structural Shape):int{return 1;}\n", "native structural parameter requires"),
+        ("borrow parameter", "fnc check(borrow structural Shape s):int{return 1;}\n", "native structural parameter requires"),
+        ("mutable borrow parameter", "fnc check(borrow mut structural Shape s):int{return 1;}\n", "native structural parameter requires"),
+        ("name-first borrow parameter", "fnc check(s: borrow structural Shape):int{return 1;}\n", "native structural parameter requires"),
+        ("attached bang borrow parameter", "fnc check(s: borrow! mut structural Shape):int{return 1;}\n", "native structural parameter requires"),
         ("procedural match", "pub fnc main(): int { do match 1 over on structural { id:int } v -> { return 1; } on _ -> { return 0; } end return 1; }\n", "native structural match expression requires"),
         ("value match", "pub fnc main(): int { return match 1 over on structural { id:int } v -> { return 1; } on _ -> { return 0; } end; }\n", "native structural match expression requires"),
     ];
@@ -93,6 +107,10 @@ fn main() {
             "TYPE_ONLY_DUPLICATE_MEMBER"),
         ("method then field", "define interface Shape as\n fnc id():int;\n id:int;\nend\npub fnc main():int{return 42;}\n".into(),
             "TYPE_ONLY_DUPLICATE_MEMBER"),
+        ("overloads then field", "define interface Shape as\n fnc id():int;\n fnc id(int x):int;\n id:int;\nend\npub fnc main():int{return 42;}\n".into(),
+            "TYPE_ONLY_DUPLICATE_MEMBER"),
+        ("duplicate method slot", "define interface Shape as\n fnc id():int;\n fnc id():bool;\nend\npub fnc main():int{return 42;}\n".into(),
+            "TYPE_ONLY_DUPLICATE_MEMBER"),
         ("distinct mixed members", "define interface Shape as\n id:int;\n fnc get():int;\nend\npub fnc main():int{return 42;}\n".into(),
             "STRUCTURAL_DECLARATION_LOWERING_PENDING"),
         ("void field", "define interface Shape as\n id:void;\nend\npub fnc main():int{return 42;}\n".into(),
@@ -113,5 +131,5 @@ fn main() {
             "{name}: wrong diagnostic: {}", String::from_utf8_lossy(&output.stderr));
     }
     println!("STRUCTURAL_STAGING_PASS method_overloads=1 fail_closed_fields={}", shape_cases.len());
-    println!("PASS: 1 scalar positive, {} fail-closed shapes, {} owned diagnostics", probes.len(), specific.len());
+    println!("PASS: 3 scalar positives, {} fail-closed shapes, {} owned diagnostics", probes.len(), specific.len());
 }
