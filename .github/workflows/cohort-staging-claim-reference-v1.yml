@@ -4,6 +4,7 @@ on:
     paths:
       - 'experiments/cohort-staging-claim-v1/cohort_staging_claim_reference.cpp'
       - 'experiments/cohort-staging-claim-v1/cohort_publication_reference.cpp'
+      - 'experiments/cohort-staging-claim-v1/cohort_owned_publication_reference.cpp'
       - '.github/workflows/cohort-staging-claim-reference-v1.yml'
   workflow_dispatch:
 permissions:
@@ -62,3 +63,27 @@ jobs:
           grep -Fxq "$expected" "$work/result"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           echo "NATIVE_COHORT_PUBLICATION_REFERENCE_ONLY=$EXPECTED_HEAD"
+
+      - name: Execute ownership-bound publication reference
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          src=experiments/cohort-staging-claim-v1/cohort_owned_publication_reference.cpp
+          test "$(git hash-object "$src")" = f88ec63dcb89816ba3fd5fd4a921ee3b54fb5c49
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          for opt in O0 O3; do
+            g++ -std=c++20 -Wall -Wextra -Werror -pedantic -pthread "-$opt" "$src" -o "$work/ref"
+            "$work/ref" | tee "$work/result"
+            grep -Fxq 'PASS OWNED_NATIVE_TRACES histories=32768 transitions=163840 accepted=53208 denied=110632' "$work/result"
+            grep -Fxq 'PASS NATIVE_SHARED_CLAIM races=256 stale_cleanup=256 duplicate_claim_denials=512' "$work/result"
+          done
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -pthread -O1 -g -fsanitize=address,undefined "$src" -o "$work/san"
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 "$work/san" | tee "$work/result"
+          grep -Fxq 'PASS OWNED_NATIVE_TRACES histories=32768 transitions=163840 accepted=53208 denied=110632' "$work/result"
+          grep -Fxq 'PASS NATIVE_SHARED_CLAIM races=256 stale_cleanup=256 duplicate_claim_denials=512' "$work/result"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo "NATIVE_OWNED_PUBLICATION_REFERENCE_ONLY=$EXPECTED_HEAD"
