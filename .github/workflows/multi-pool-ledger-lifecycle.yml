@@ -1,0 +1,60 @@
+name: Multi-pool ledger lifecycle
+on:
+  pull_request:
+    paths: ['tests/multi_pool_ledger_lifecycle_test.cpp','src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp','.github/workflows/multi-pool-ledger-lifecycle.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head lifecycle races
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          h=src/main/cpp/oreslang/runtime
+          t=tests/multi_pool_ledger_lifecycle_test.cpp
+          for p in "$h/MultiPoolReservationLedgerV1.hpp" "$t"; do
+            test "$(git hash-object --no-filters "$p")" = "$(git rev-parse "HEAD:$p")"
+          done
+          for opt in 0 2; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -I"$h" "$t" -o "$RUNNER_TEMP/lifecycle-$opt"
+            timeout 30 "$RUNNER_TEMP/lifecycle-$opt" | tee "$RUNNER_TEMP/lifecycle-$opt.log"
+            grep -Ex 'LEDGER_LIFECYCLE_PASS rounds=512 admitted_before_seal=[0-9]+' "$RUNNER_TEMP/lifecycle-$opt.log"
+          done
+          g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -I"$h" "$t" -o "$RUNNER_TEMP/lifecycle-san"
+          timeout 30 "$RUNNER_TEMP/lifecycle-san" | tee "$RUNNER_TEMP/lifecycle-san.log"
+          grep -Ex 'LEDGER_LIFECYCLE_PASS rounds=512 admitted_before_seal=[0-9]+' "$RUNNER_TEMP/lifecycle-san.log"
+          ulimit -c 0
+          python3 - "$h" "$t" <<'PY'
+          from pathlib import Path
+          import sys, tempfile, subprocess, signal
+          h = Path(sys.argv[1]) / 'MultiPoolReservationLedgerV1.hpp'
+          s = h.read_text()
+          t = Path(sys.argv[2]).read_text()
+          mutants = [
+              ('ignore-seal', 'if (sealed_) return std::nullopt;', '(void)sealed_;'),
+              ('zero-usage-drain', 'sealed_ && active_ == 0', 'sealed_ && used_ == Counts{}'),
+              ('miss-refund-count', '--active_;', '(void)active_;'),
+          ]
+          for name, old, new in mutants:
+              assert s.count(old) == 1, name
+              with tempfile.TemporaryDirectory() as d:
+                  p = Path(d)
+                  (p / h.name).write_text(s.replace(old, new))
+                  (p / 'test.cpp').write_text(t)
+                  subprocess.run(['g++','-std=c++20','-O2','-Wall','-Wextra','-Werror','-pthread','test.cpp','-o','test'], cwd=d, check=True, timeout=30)
+                  r = subprocess.run([str(p / 'test')], cwd=d, capture_output=True, timeout=15)
+                  assert r.returncode == -signal.SIGABRT, (name,r.returncode)
+                  print('LEDGER_LIFECYCLE_MUTANT_DETECTED', name)
+          PY
+          git diff --exit-code HEAD --
