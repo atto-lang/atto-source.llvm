@@ -33,7 +33,7 @@ fn main(){
         for act in 0..11u8 { for token in 0..5u8 { for ticket in 0..5u8 {
             let n=step(s,act,token,ticket);
             let [ng,np,nx,ny,nu,nv]=n;
-            transitions+=1; changed+=usize::from(n!=s);
+            transitions+=1; if n!=s {changed+=1;}
             assert!((1..=MAX).contains(&ng)&&np<=3&&nx<=2&&ny<=2&&nu<=MAX&&nv<=MAX);
             assert!(!(nx==2&&ny!=0 || ny==2&&nx!=0));
             assert!(!(np>=2&&(nx!=0||ny!=0)));

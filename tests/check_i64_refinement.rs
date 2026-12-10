@@ -41,6 +41,6 @@ fn main() {
     for (a,b) in pairs { for op in 0..6 { check(op,a,b,&mut counts); } }
     check(6,0,0,&mut counts);
     assert_eq!(counts.iter().sum::<usize>(),30582);
-    assert!(counts.iter().all(|&n|n>0));
+    assert_eq!(counts,[23338,7090,154],"deterministic corpus coverage changed");
     println!("I64_REFINEMENT_PASS comparisons=30582 value={} overflow={} zero={} invalid_dispatch=pass",counts[0],counts[1],counts[2]);
 }
