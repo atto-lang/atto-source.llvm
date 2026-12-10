@@ -1,0 +1,32 @@
+name: Readonly structural projection reference
+on:
+  pull_request:
+    paths:
+      - 'verification/readonly-structural-v1/**'
+      - '.github/workflows/readonly-structural-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Execute reference only (not compiler qualification)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          cd verification/readonly-structural-v1
+          g++ -std=c++17 -Wall -Wextra -Werror -O2 verify.cpp -o /tmp/projection-gcc
+          /tmp/projection-gcc | tee "$RUNNER_TEMP/projection-gcc.txt"
+          grep -Fx 'PROJECTION_WIDE_ATOMIC_PASS cases=448 width=16 source_fields=64' "$RUNNER_TEMP/projection-gcc.txt"
+          clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -g verify.cpp -o /tmp/projection-clang
+          /tmp/projection-clang | tee "$RUNNER_TEMP/projection-clang.txt"
+          grep -Fx 'PROJECTION_WIDE_ATOMIC_PASS cases=448 width=16 source_fields=64' "$RUNNER_TEMP/projection-clang.txt"
+          python3 loan_model.py
+          bash nested/run.sh
