@@ -81,11 +81,7 @@ public:
             std::size_t max_subscriptions_per_actor,
             std::size_t max_total_bytes,
             std::size_t max_total_queue_slots)
-        : slot_ledger_(max_subscriptions_per_actor, max_total_queue_slots),
-          max_total_bytes_(max_total_bytes) {
-        if (max_total_bytes_ == 0)
-            throw std::invalid_argument("invalid native pub-sub shared limits");
-    }
+        : slot_ledger_(max_subscriptions_per_actor, max_total_queue_slots, max_total_bytes) {}
 
     void bind_registry(const NativeActorMembershipRegistry& registry) {
         registry_binding_.bind(registry.registry_incarnation());
@@ -104,36 +100,13 @@ public:
             throw std::logic_error("invalid or settled native pub-sub slot receipt");
     }
 
-    bool try_reserve_bytes(std::size_t bytes) {
-        std::lock_guard<std::mutex> guard(mutex_);
-        if (queued_payload_bytes_ > max_total_bytes_
-                || bytes > max_total_bytes_ - queued_payload_bytes_)
-            return false;
-        queued_payload_bytes_ += bytes;
-        return true;
-    }
-
-    bool try_replace_bytes(std::size_t remove_bytes, std::size_t add_bytes) {
-        std::lock_guard<std::mutex> guard(mutex_);
-        if (remove_bytes > queued_payload_bytes_)
-            throw std::logic_error("native pub-sub shared byte ledger underflow");
-        const std::size_t base = queued_payload_bytes_ - remove_bytes;
-        if (base > max_total_bytes_ || add_bytes > max_total_bytes_ - base)
-            return false;
-        queued_payload_bytes_ = base + add_bytes;
-        return true;
-    }
-
-    void release_bytes(std::size_t bytes) {
-        std::lock_guard<std::mutex> guard(mutex_);
-        if (bytes > queued_payload_bytes_)
-            throw std::logic_error("native pub-sub shared byte ledger underflow");
-        queued_payload_bytes_ -= bytes;
+    using ByteChange = detail::NativePubSubSlotLedger::ByteChange;
+    bool try_replace_bytes(const SlotOwner& owner, ByteChange* changes, std::size_t count) {
+        return slot_ledger_.try_replace_bytes(owner, changes, count);
     }
 
     std::size_t queued_payload_bytes() const {
-        std::lock_guard<std::mutex> guard(mutex_);
-        return queued_payload_bytes_;
+        return slot_ledger_.usage().bytes;
     }
 
     std::size_t allocated_queue_slots() const {
@@ -143,9 +116,7 @@ public:
 private:
     detail::NativePubSubRegistryBinding registry_binding_;
     detail::NativePubSubSlotLedger slot_ledger_;
-    const std::size_t max_total_bytes_;
-    mutable std::mutex mutex_;
-    std::size_t queued_payload_bytes_ = 0;
+
 };
 
 /**
@@ -218,7 +189,6 @@ public:
     ~NativeActorPubSubAdmission() noexcept {
         for (const auto& topic : topics_) {
             for (const auto& subscriber : topic.second.subscribers) {
-                resources_->release_bytes(subscriber.second.payload_bytes);
                 resources_->release_subscription(slot_owner_, subscriber.second.slot_receipt);
             }
         }
@@ -424,9 +394,11 @@ public:
              */
             const Slot& slot = queue.front();
             T value = *slot.value;
-            const std::size_t bytes = slot.bytes;
+            NativeActorPubSubResourceLedger::ByteChange change{
+                queue.slot_receipt, queue.payload_bytes, queue.payload_bytes-slot.bytes};
+            if (!resources_->try_replace_bytes(slot_owner_, &change, 1))
+                throw std::logic_error("native pub-sub read accounting mismatch");
             queue.pop();
-            resources_->release_bytes(bytes);
             return value;
         });
     }
@@ -460,9 +432,11 @@ public:
             const Slot& slot = queue.front();
             if (!std::forward<Sink>(sink)(*slot.value))
                 return ReadIntoStatus::InsufficientCapacity;
-            const std::size_t bytes = slot.bytes;
+            NativeActorPubSubResourceLedger::ByteChange change{
+                queue.slot_receipt, queue.payload_bytes, queue.payload_bytes-slot.bytes};
+            if (!resources_->try_replace_bytes(slot_owner_, &change, 1))
+                throw std::logic_error("native pub-sub read accounting mismatch");
             queue.pop();
-            resources_->release_bytes(bytes);
             return ReadIntoStatus::Consumed;
         });
     }
@@ -509,7 +483,6 @@ public:
                 continue;
             }
             for (const auto& subscriber : it->second.subscribers) {
-                resources_->release_bytes(subscriber.second.payload_bytes);
                 resources_->release_subscription(slot_owner_, subscriber.second.slot_receipt);
             }
             it = topics_.erase(it);
@@ -537,7 +510,6 @@ public:
                 if (view.group_incarnation(it->first.group_id) !=
                         std::optional<std::uint64_t>{it->first.incarnation}) {
                     for (const auto& sub : topic.subscribers) {
-                        resources_->release_bytes(sub.second.payload_bytes);
                         resources_->release_subscription(slot_owner_, sub.second.slot_receipt);
                     }
                     result.subscriptions += before;
@@ -762,7 +734,6 @@ private:
             const ActorKey& actor) {
         auto subscriber = topic.subscribers.find(actor);
         if (subscriber == topic.subscribers.end()) return false;
-        resources_->release_bytes(subscriber->second.payload_bytes);
         resources_->release_subscription(slot_owner_, subscriber->second.slot_receipt);
         topic.subscribers.erase(subscriber);
         return true;
@@ -780,7 +751,6 @@ private:
                 ++it;
                 continue;
             }
-            resources_->release_bytes(it->second.payload_bytes);
             resources_->release_subscription(slot_owner_, it->second.slot_receipt);
             it = topic.subscribers.erase(it);
         }
@@ -811,15 +781,15 @@ private:
                 }
             }
 
-            if (payload_bytes != 0
-                    && receipt.subscribers
-                        > std::numeric_limits<std::size_t>::max() / payload_bytes) {
-                receipt.backpressured = true;
-                return receipt;
+            // Allocate the entire batch before any ledger or queue mutation.
+            std::vector<NativeActorPubSubResourceLedger::ByteChange> changes;
+            changes.reserve(topic.subscribers.size());
+            for (const auto& subscriber : topic.subscribers) {
+                const Queue& queue = subscriber.second;
+                changes.push_back({queue.slot_receipt, queue.payload_bytes,
+                    queue.payload_bytes + payload_bytes});
             }
-            const std::size_t graph_bytes =
-                payload_bytes * receipt.subscribers;
-            if (!resources_->try_reserve_bytes(graph_bytes)) {
+            if (!resources_->try_replace_bytes(slot_owner_, changes.data(), changes.size())) {
                 receipt.backpressured = true;
                 return receipt;
             }
@@ -840,22 +810,13 @@ private:
              * publication. Compute the complete post-replacement graph budget
              * before modifying any queue.
              */
-            std::size_t remove_bytes = 0;
-            std::size_t add_bytes = 0;
+            std::vector<NativeActorPubSubResourceLedger::ByteChange> changes;
+            changes.reserve(topic.subscribers.size());
             for (const auto& subscriber : topic.subscribers) {
                 const Queue& queue = subscriber.second;
-                const std::size_t old =
-                    queue.empty() ? 0 : queue.front().bytes;
-                if (remove_bytes
-                        > std::numeric_limits<std::size_t>::max() - old
-                        || add_bytes
-                        > std::numeric_limits<std::size_t>::max() - payload_bytes)
-                    throw std::overflow_error(
-                        "LATEST publication byte accounting overflow");
-                remove_bytes += old;
-                add_bytes += payload_bytes;
+                changes.push_back({queue.slot_receipt, queue.payload_bytes, payload_bytes});
             }
-            if (!resources_->try_replace_bytes(remove_bytes, add_bytes))
+            if (!resources_->try_replace_bytes(slot_owner_, changes.data(), changes.size()))
                 throw std::logic_error(
                     "LATEST publication exceeds shared graph byte quota");
 
@@ -877,8 +838,13 @@ private:
                     || would_exceed(
                         queue.payload_bytes,
                         payload_bytes,
-                        max_bytes_per_subscription_)
-                    || !resources_->try_reserve_bytes(payload_bytes)) {
+                        max_bytes_per_subscription_)) {
+                ++receipt.dropped;
+                continue;
+            }
+            NativeActorPubSubResourceLedger::ByteChange change{
+                queue.slot_receipt, queue.payload_bytes, queue.payload_bytes + payload_bytes};
+            if (!resources_->try_replace_bytes(slot_owner_, &change, 1)) {
                 ++receipt.dropped;
                 continue;
             }

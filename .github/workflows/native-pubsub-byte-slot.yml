@@ -1,0 +1,35 @@
+name: Native PubSub atomic byte and slot accounting
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativePubSubSlotLedger.hpp'
+      - 'src/main/cpp/oreslang/runtime/NativeActorPubSub.hpp'
+      - 'tests/native_pubsub_byte_slot_test.cpp'
+      - 'tests/native_pubsub_policy_budget_test.cpp'
+      - '.github/workflows/native-pubsub-byte-slot.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head helper and native integration suite
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters -- tests/native_pubsub_policy_budget_test.cpp)" = d078be6f3a0d5d6767c16fa64a777c7b6613efd9
+          for source in tests/native_pubsub_policy_budget_test.cpp tests/native_pubsub_byte_slot_test.cpp tests/native_pubsub_slot_ledger_test.cpp tests/native_pubsub_slot_allocation_test.cpp tests/native_pubsub_registry_binding_integration.cpp tests/native_pubsub_stale_sweep_test.cpp tests/native_actor_pubsub_test.cpp; do
+            g++ -std=c++17 -pthread -Wall -Wextra -Wpedantic -Werror -O2 -I src/main/cpp -I src/main/cpp/oreslang/runtime "$source" -o "$RUNNER_TEMP/check"
+            timeout 60s "$RUNNER_TEMP/check"
+            g++ -std=c++17 -pthread -Wall -Wextra -Wpedantic -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -I src/main/cpp -I src/main/cpp/oreslang/runtime "$source" -o "$RUNNER_TEMP/check-san"
+            ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 timeout 60s "$RUNNER_TEMP/check-san"
+          done
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
