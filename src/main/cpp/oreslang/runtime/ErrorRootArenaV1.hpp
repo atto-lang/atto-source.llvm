@@ -8,8 +8,8 @@
 #include <span>
 
 namespace atto::error_root_v1 {
-inline std::atomic<std::uint64_t> next_arena{1};
 inline std::uint64_t issue_arena() noexcept {
+    static std::atomic<std::uint64_t> next_arena{1};
     auto n = next_arena.load(std::memory_order_relaxed);
     while (n != std::numeric_limits<std::uint64_t>::max()) {
         if (next_arena.compare_exchange_weak(n, n + 1, std::memory_order_relaxed)) return n;
