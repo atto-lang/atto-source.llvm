@@ -3123,13 +3123,35 @@ private:
             const bool braces = accept("{");
             if (!braces) require("as");
             std::unordered_set<std::string> member_names;
+            std::unordered_set<std::string> field_names;
+            std::unordered_set<std::string> method_names;
             while (token_.kind != Kind::End &&
                     token_.text != (braces ? "}" : "end")) {
+                // Reconcile the donor field declaration grammar without
+                // exposing a runtime structural ABI before lowering is ready.
+                if (decl.kind == TypeOnlyDecl::Kind::Interface &&
+                        token_.kind == Kind::Identifier &&
+                        peek_next().text == ":") {
+                    if (decl.fields.size() >= 16)
+                        fail("STRUCTURAL_FIELD_BUDGET: maximum 16 interface shape fields");
+                    TypeOnlyDecl::Field field;
+                    field.name = identifier();
+                    if (method_names.count(field.name) || !field_names.insert(field.name).second)
+                        fail("TYPE_ONLY_DUPLICATE_MEMBER: duplicate or colliding interface field '" + field.name + "'");
+                    require(":");
+                    field.type_name = type_only_scalar(false);
+                    require(";");
+                    decl.fields.push_back(std::move(field));
+                    continue;
+                }
                 if (decl.methods.size() >= 128)
                     fail("TYPE_ONLY_MEMBER_BUDGET: maximum 128 method signatures");
                 require("fnc");
                 TypeOnlyDecl::Method method;
                 method.name = identifier();
+                if (field_names.count(method.name))
+                    fail("TYPE_ONLY_DUPLICATE_MEMBER: interface field/method name collision '" + method.name + "'");
+                method_names.insert(method.name);
                 require("(");
                 std::unordered_set<std::string> formal_names;
                 if (!accept(")")) {
@@ -3172,6 +3194,11 @@ private:
                 decl.methods.push_back(std::move(method));
             }
             require(braces ? "}" : "end");
+            // Keep field-only and mixed interface declarations fail-closed
+            // until the ownership and native projection lowering are integrated.
+            // Do not publish partial metadata into the Program catalog.
+            if (!decl.fields.empty())
+                fail("STRUCTURAL_DECLARATION_LOWERING_PENDING: native readonly projection lowering not yet integrated");
         }
         if (program.type_only_declarations.size() >= 1024)
             fail("TYPE_ONLY_DECL_BUDGET: maximum 1024 type-only declarations");
