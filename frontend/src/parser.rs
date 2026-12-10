@@ -2310,6 +2310,34 @@ impl Parser {
         }
     }
 
+    // Restricted typed result paths, matching the Rust frontend profile.
+    fn bind_typed_match_arm(body: &mut [Stmt], ty: Type, site: usize, next: &mut usize) -> bool {
+        let Some((last, prefix)) = body.split_last_mut() else { return false; };
+        if !prefix.iter().all(|stmt| matches!(stmt,
+            Stmt::Bind { kind: BindKind::Val | BindKind::Const, .. })) {
+            return false;
+        }
+        match last {
+            Stmt::Return(Some(value), at) => {
+                let pos = *at;
+                let name = format!("\0braced_match_result_{site}_{}", *next);
+                *next += 1;
+                let init = value.clone();
+                *last = Stmt::Block(vec![
+                    Stmt::Bind { kind: BindKind::Val, name: name.clone(), ty: Some(ty), init, pos },
+                    Stmt::Return(Some(Expr { kind: ExprKind::Var(name), pos }), pos),
+                ]);
+                true
+            }
+            Stmt::Block(inner) => Self::bind_typed_match_arm(inner, ty, site, next),
+            Stmt::If { arms, otherwise: Some(other), .. } =>
+                !arms.is_empty()
+                    && arms.iter_mut().all(|(_, b)| Self::bind_typed_match_arm(b, ty, site, next))
+                    && Self::bind_typed_match_arm(other, ty, site, next),
+            _ => false,
+        }
+    }
+
     fn parse_return_match(&mut self, pos: Pos) -> R<Stmt> {
         self.expect_word("match")?;
         let result_type = if self.eat(&Tok::Lt) {
@@ -2361,11 +2389,14 @@ impl Parser {
             self.expect(Tok::Arrow, "'->' in a return match arm")?;
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
-                if result_type.is_some() {
-                    return Err(unsupported(apos, "braced typed match requires checked result-flow lowering"));
-                }
-                let body = self.parse_block()?;
-                if !Self::return_match_arm_has_result(&body) {
+                let mut body = self.parse_block()?;
+                if let Some(ty) = result_type {
+                    let mut next = 0;
+                    if !Self::bind_typed_match_arm(&mut body, ty, self.i, &mut next) {
+                        return Err(Diagnostic::new(apos, "E_RETURN",
+                            "braced typed match arm must produce a value on every admitted normal path"));
+                    }
+                } else if !Self::return_match_arm_has_result(&body) {
                     return Err(Diagnostic::new(apos, "E_RETURN",
                         "braced return match arm must produce a value on every normal path"));
                 }
