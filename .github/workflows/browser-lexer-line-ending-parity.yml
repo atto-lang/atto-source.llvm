@@ -25,25 +25,8 @@ jobs:
           rustc --version
           cargo test --manifest-path frontend/Cargo.toml --locked line_ending_parity_tests
           cargo build --manifest-path frontend/Cargo.toml --locked --bin attoc
-      - name: Execute emitted Wasm guests for all three line endings
+      - name: Execute exact shared corpus and verify compile rejection
         run: |
           set -euo pipefail
-          node --input-type=module <<'NODE'
-          import assert from 'node:assert/strict';
-          import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
-          import {tmpdir} from 'node:os';
-          import {join,resolve} from 'node:path';
-          import {execFileSync} from 'node:child_process';
-          const scratch=mkdtempSync(join(tmpdir(),'atto-line-endings-'));
-          const compiler=resolve('frontend/target/debug/attoc');
-          try {
-            for(const [name,eol] of [['LF','\n'],['CR','\r'],['CRLF','\r\n']]){
-              const source=join(scratch,name+'.atto'),output=join(scratch,name+'.wasm');
-              writeFileSync(source,'// fake /*'+eol+'pub fnc main(): int { return 42; }');
-              execFileSync(compiler,[source,'-o',output],{stdio:'inherit'});
-              const {instance}=await WebAssembly.instantiate(readFileSync(output),{});
-              assert.equal(instance.exports.main(),42n);
-              console.log('PASS actual browser-frontend Wasm guest '+name);
-            }
-          } finally { rmSync(scratch,{recursive:true,force:true}); }
-          NODE
+          test "$(git hash-object frontend/tests/fixtures/line-ending-guest-v1.json)" = 8502f060767c510d3552545a8110489fc63c76dc
+          node frontend/tests/line-ending-guest-v1.mjs frontend/target/debug/attoc
