@@ -3125,11 +3125,33 @@ private:
             std::unordered_set<std::string> member_names;
             while (token_.kind != Kind::End &&
                     token_.text != (braces ? "}" : "end")) {
+                // Interface fields and methods occupy one name namespace.
+                // Preserve method overloads by (name, arity), but reject a
+                // same-name field regardless of declaration order.
+                if (decl.kind == TypeOnlyDecl::Kind::Interface &&
+                        token_.kind == Kind::Identifier &&
+                        peek_next().text == ":") {
+                    if (decl.fields.size() >= 16)
+                        fail("STRUCTURAL_FIELD_BUDGET: maximum 16 interface shape fields");
+                    TypeOnlyDecl::Field field;
+                    field.name = identifier();
+                    if (member_names.count("method-name:" + field.name))
+                        fail("TYPE_ONLY_DUPLICATE_MEMBER: interface field/method name collision '" + field.name + "'");
+                    if (!member_names.insert("field:" + field.name).second)
+                        fail("TYPE_ONLY_DUPLICATE_MEMBER: duplicate interface field '" + field.name + "'");
+                    require(":");
+                    field.type_name = type_only_scalar(false);
+                    require(";");
+                    decl.fields.push_back(std::move(field));
+                    continue;
+                }
                 if (decl.methods.size() >= 128)
                     fail("TYPE_ONLY_MEMBER_BUDGET: maximum 128 method signatures");
                 require("fnc");
                 TypeOnlyDecl::Method method;
                 method.name = identifier();
+                if (member_names.count("field:" + method.name))
+                    fail("TYPE_ONLY_DUPLICATE_MEMBER: interface field/method name collision '" + method.name + "'");
                 require("(");
                 std::unordered_set<std::string> formal_names;
                 if (!accept(")")) {
@@ -3157,8 +3179,9 @@ private:
                 // Method overload identity is name + arity, not return type.
                 const std::string key = method.name + "/" +
                     std::to_string(method.parameter_types.size());
-                if (!member_names.insert(key).second)
+                if (!member_names.insert("method:" + key).second)
                     fail("TYPE_ONLY_DUPLICATE_MEMBER: duplicate method slot '" + key + "'");
+                member_names.insert("method-name:" + method.name);
                 if (!accept(":")) {
                     // '=' and '>' are separate lexer tokens: require adjacency.
                     if (token_.text != "=" || peek_next().text != ">" ||
