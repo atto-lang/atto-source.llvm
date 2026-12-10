@@ -1,0 +1,33 @@
+name: Incremental core retention formal proof
+on:
+  pull_request:
+    paths: ['formal/CoreIrRetention.smt2', 'src/incremental_core.rs', '.github/workflows/core-ir-retention.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Replay exact model
+        env:
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/CoreIrRetention.smt2)" = 45479238280cef1b0e2d8e47517d80c0f7cffea0
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/CoreIrRetention.smt2 > "$RUNNER_TEMP/core-retention.out" 2> "$RUNNER_TEMP/core-retention.err"
+          test ! -s "$RUNNER_TEMP/core-retention.err"
+          cat "$RUNNER_TEMP/core-retention.out"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/core-retention.out"
+          echo 'CORE_IR_RETENTION_PASS abstract_unsat=5 witness_sat=3 compiler=NOT_EXECUTED'
