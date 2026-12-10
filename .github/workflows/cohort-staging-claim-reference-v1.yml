@@ -1,0 +1,43 @@
+name: Native cohort staging claim parity reference
+on:
+  pull_request:
+    paths:
+      - 'experiments/cohort-staging-claim-v1/cohort_staging_claim_reference.cpp'
+      - '.github/workflows/cohort-staging-claim-reference-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Compile exact source and verify native transition trace
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          src=experiments/cohort-staging-claim-v1/cohort_staging_claim_reference.cpp
+          test "$(git hash-object "$src")" = 9e626ab4607cfdb0ae181487b1950e466f051a7f
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          g++ --version
+          clang++ --version
+          expected='PASS COHORT_STAGING_TRACES histories=32768 transitions=163840 accepted=23417 denied=140423'
+          for opt in O0 O3; do
+            g++ -std=c++20 -Wall -Wextra -Werror -pedantic "-$opt" -pthread "$src" -o "$work/ref"
+            "$work/ref" | tee "$work/result"
+            grep -Fxq "$expected" "$work/result"
+          done
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -pthread "$src" -o "$work/sanitized"
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 "$work/sanitized" | tee "$work/result"
+          grep -Fxq "$expected" "$work/result"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo "NATIVE_COHORT_STAGING_REFERENCE_ONLY=$EXPECTED_HEAD"
