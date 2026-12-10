@@ -110,7 +110,7 @@ jobs:
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/async-reservation-v1.cpp -o "$RUNNER_TEMP/async-san"
           g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/async-reservation-v1.cpp -o "$RUNNER_TEMP/async-tsan"
           for mode in 0 3 san tsan; do
-            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 15 "$RUNNER_TEMP/async-$mode" > "$RUNNER_TEMP/async-$mode.log"
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 15 "$RUNNER_TEMP/async-$mode" > "$RUNNER_TEMP/async-$mode.tsv" 2> "$RUNNER_TEMP/async-$mode.log" || { cat "$RUNNER_TEMP/async-$mode.log"; exit 1; }
             grep -Fx 'CBC_ASYNC_RESERVATION_PASS cases=32 reads=32 duplicate_races=32' "$RUNNER_TEMP/async-$mode.tsv"
           done
           git diff --exit-code HEAD --
@@ -124,7 +124,7 @@ jobs:
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/reactor-reservation-v1.cpp -o "$RUNNER_TEMP/reactor-san"
           g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/reactor-reservation-v1.cpp -o "$RUNNER_TEMP/reactor-tsan"
           for mode in 0 3 san tsan; do
-            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 15 "$RUNNER_TEMP/reactor-$mode" > "$RUNNER_TEMP/reactor-$mode.log"
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 15 "$RUNNER_TEMP/reactor-$mode" > "$RUNNER_TEMP/reactor-$mode.tsv" 2> "$RUNNER_TEMP/reactor-$mode.log" || { cat "$RUNNER_TEMP/reactor-$mode.log"; exit 1; }
             grep -Fx 'CBC_REACTOR_RESERVATION_PASS cases=32 data=8 cancelled=16 eof=8 idle_timeouts=32 releases=128' "$RUNNER_TEMP/reactor-$mode.tsv"
           done
           git diff --exit-code HEAD --
@@ -138,7 +138,7 @@ jobs:
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/blocked-wait-v1.cpp -o "$RUNNER_TEMP/blocked-san"
           g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/blocked-wait-v1.cpp -o "$RUNNER_TEMP/blocked-tsan"
           for mode in 0 3 san tsan; do
-            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/blocked-$mode" > "$RUNNER_TEMP/blocked-$mode.log"
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/blocked-$mode" > "$RUNNER_TEMP/blocked-$mode.tsv" 2> "$RUNNER_TEMP/blocked-$mode.log" || { cat "$RUNNER_TEMP/blocked-$mode.log"; exit 1; }
             grep -Fx 'CBC_BLOCKED_WAIT_PASS cases=32 observed_syscalls=32 releases=96' "$RUNNER_TEMP/blocked-$mode.tsv"
           done
           git diff --exit-code HEAD --
@@ -152,7 +152,7 @@ jobs:
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/hierarchy-v1.cpp -o "$RUNNER_TEMP/hierarchy-san"
           g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/hierarchy-v1.cpp -o "$RUNNER_TEMP/hierarchy-tsan"
           for mode in 0 3 san tsan; do
-            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/hierarchy-$mode" > "$RUNNER_TEMP/hierarchy-$mode.log"
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/hierarchy-$mode" > "$RUNNER_TEMP/hierarchy-$mode.tsv" 2> "$RUNNER_TEMP/hierarchy-$mode.log" || { cat "$RUNNER_TEMP/hierarchy-$mode.log"; exit 1; }
             grep -Fx 'CBC_HIERARCHY_PASS cases=64 duplicate_races=64' "$RUNNER_TEMP/hierarchy-$mode.tsv"
           done
           git diff --exit-code HEAD --
@@ -166,7 +166,7 @@ jobs:
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/hierarchy-backing-v1.cpp -o "$RUNNER_TEMP/hierarchy-backing-san"
           g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/hierarchy-backing-v1.cpp -o "$RUNNER_TEMP/hierarchy-backing-tsan"
           for mode in 0 3 san tsan; do
-            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/hierarchy-backing-$mode" > "$RUNNER_TEMP/hierarchy-backing-$mode.log"
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/hierarchy-backing-$mode" > "$RUNNER_TEMP/hierarchy-backing-$mode.tsv" 2> "$RUNNER_TEMP/hierarchy-backing-$mode.log" || { cat "$RUNNER_TEMP/hierarchy-backing-$mode.log"; exit 1; }
             grep -Fx 'CBC_HIERARCHY_BACKING_PASS cases=32 releases=96 rollbacks=64' "$RUNNER_TEMP/hierarchy-backing-$mode.tsv"
           done
           git diff --exit-code HEAD --
@@ -180,7 +180,7 @@ jobs:
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/tree-ledger-v1.cpp -o "$RUNNER_TEMP/tree-san"
           g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/tree-ledger-v1.cpp -o "$RUNNER_TEMP/tree-tsan"
           for mode in 0 3 san tsan; do
-            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/tree-$mode" > "$RUNNER_TEMP/tree-$mode.log"
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/tree-$mode" > "$RUNNER_TEMP/tree-$mode.tsv" 2> "$RUNNER_TEMP/tree-$mode.log" || { cat "$RUNNER_TEMP/tree-$mode.log"; exit 1; }
             grep -Fx 'CBC_TREE_LEDGER_PASS cases=32 races=32 invalid_topology=1' "$RUNNER_TEMP/tree-$mode.tsv"
           done
           git diff --exit-code HEAD --
