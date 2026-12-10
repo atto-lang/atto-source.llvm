@@ -1,0 +1,30 @@
+name: LLVM scalar identity wrapper elimination
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/**'
+      - 'verification/scalar-identity-wrapper-v1.py'
+      - '.github/workflows/scalar-identity-wrapper-v1.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y llvm-dev clang
+      - name: Verify exact candidate and execute native differential
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cmake -S . -B build-wrapper -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-wrapper --target oreslang-llvmc --parallel 2
+          python3 verification/scalar-identity-wrapper-v1.py build-wrapper/oreslang-llvmc | tee "$RUNNER_TEMP/wrapper.log"
+          grep -Fx 'SCALAR_IDENTITY_WRAPPER_NATIVE_PASS guests=12 denials=1' "$RUNNER_TEMP/wrapper.log"
