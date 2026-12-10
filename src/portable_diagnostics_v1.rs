@@ -21,7 +21,7 @@ pub fn run(args:&[String])->i32 {
     if !identifier(stem)||!std::fs::symlink_metadata(path).is_ok_and(|m|m.is_file()){return io();}
     let mut source=String::new();
     if std::fs::File::open(path).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err()
-        ||source.len()>atto_compiler::SOURCE_CAP{return io();}
+        ||source.len()>atto_compiler::SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){return io();}
     let Ok(tokens)=lexer::lex(&source) else{return unsupported();};
     let t:Vec<&Tok>=tokens.iter().map(|t|&t.tok).collect();
     if !matches!(t.as_slice(),[Tok::Ident(a),Tok::Ident(b),Tok::Ident(c),Tok::LParen,Tok::RParen,Tok::Colon,Tok::Ident(d),Tok::LBrace,Tok::Ident(e),Tok::Ident(_)|Tok::Int(Some(_)),Tok::Semi,Tok::RBrace,Tok::Eof] if a=="pub"&&b=="fnc"&&c=="main"&&d=="int"&&e=="return"){return unsupported();}
