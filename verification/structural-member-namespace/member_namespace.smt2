@@ -19,11 +19,14 @@
 (define-fun W1 () (Array (_ BitVec 8) (_ BitVec 6)) (store W n a))
 ; 1. Empty namespace satisfies all three invariants.
 (push)
-(define-fun N () (Array (_ BitVec 8) Bool) ((as const (Array (_ BitVec 8) Bool)) false))
-(define-fun T () (Array (_ BitVec 14) Bool) ((as const (Array (_ BitVec 14) Bool)) false))
-(assert (or (and (select N q) (select N q))
-            (and (select T (key q b)) (not (select N q)))
-            (and (select N q) (not (select T (key q (select W q)))))))
+; Pointwise reads of the empty namespace are false for every symbolic index.
+; This is extensionally the same initial array valuation, without the
+; const-array extension rejected by Z3 4.8.12 under QF_AUFBV.
+(define-fun empty-name ((x (_ BitVec 8))) Bool false)
+(define-fun empty-slot ((x (_ BitVec 14))) Bool false)
+(assert (or (and (empty-name q) (empty-name q))
+            (and (empty-slot (key q b)) (not (empty-name q)))
+            (and (empty-name q) (not (empty-slot (key q (select W q)))))))
 (check-sat)
 (pop)
 ; 2. Field insertion preserves exclusion of field and method names.
