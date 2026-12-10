@@ -159,11 +159,25 @@ pub struct Receive {
     pub body: Vec<Stmt>,
 }
 
+/// Checked actor outbound application DATA effect.
+/// The absence of a clause is distinct from an explicit empty effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorSendEffect {
+    /// `sends never`: no application DATA sends, including via helpers.
+    Never,
+    /// `sends T`: application DATA may only carry payload T.
+    Payload(Type),
+}
+
 /// `define actor Name as ... end` or `actor Name ... end` (Java Parser).
 #[derive(Clone, Debug)]
 pub struct ActorDecl {
     pub name: String,
     pub pos: Pos,
+    /// Explicit inbound DATA message contract; retained for all downstream AST checks.
+    pub receives: Option<Type>,
+    /// Explicit outbound application-message type upper bound, not a recipient count.
+    pub sends: Option<ActorSendEffect>,
     pub fields: Vec<Field>,
     pub receive: Option<Receive>,
     pub methods: Vec<Method>,
@@ -182,6 +196,8 @@ pub struct Func {
 
 #[derive(Clone, Debug)]
 pub struct Param {
+    /// Independent name-position omission marker; never an Option type tag.
+    pub omittable: bool,
     pub name: String,
     pub ty: Type,
     pub mutable: bool,
@@ -271,6 +287,12 @@ pub enum Pattern {
     /// `_`, or `else` in the legacy form
     Wild,
     Int(i64),
+    /// Bounded constant integer membership, not an array-valued pattern.
+    InInts(Vec<i64>),
+    /// Statically checked scalar type alternatives.
+    StaticTypes(Vec<Type>),
+    /// Compile-time-only scalar disjunction, erased during checking.
+    ConstSet { ints: Vec<i64>, bools: Vec<bool>, types: Vec<Type> },
     Bool(bool),
     /// lower-case name: binds the subject
     Bind(String),
@@ -278,6 +300,8 @@ pub enum Pattern {
     Variant(String, String),
     /// Tagged built-in ADT variant, optionally binding the payload.
     Adt(String, Option<String>),
+    /// Parser-owned approval arm; never accepted as an authored pattern.
+    Approval { binding: String, selectors: Option<(Vec<i64>, Vec<bool>)> },
 }
 
 #[derive(Clone, Debug)]
@@ -347,6 +371,14 @@ pub enum ExprKind {
     Trap(Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// Pure, non-suspending inline task in the current LLVM scalar profile.
+    /// The return value belongs to this expression, not its containing function.
+    /// Unproven suspension, cleanup and ownership profiles fail closed.
+    InlineTask {
+        declared: Option<Type>,
+        prelude: Vec<Stmt>,
+        result: Option<Box<Expr>>,
+    },
     /// Postfix `?`: unwrap Ok/Some or propagate Err/None from the caller.
     Propagate(Box<Expr>),
     /// `name(args)` or the qualified builtins `stdio.print` / `stdio.println`.

@@ -76,6 +76,47 @@ public:
 
     std::uint64_t runtime_id() const noexcept { return runtime_id_; }
 
+    // Trusted host-only transaction view. Lock order: membership before
+    // dependent delivery locks. Callback must not call the registry again,
+    // invoke guest code, or retain this view beyond the callback.
+    class LockedView final {
+    public:
+        LockedView(const LockedView&) = delete;
+        LockedView& operator=(const LockedView&) = delete;
+        std::optional<std::uint64_t> group_incarnation(std::uint64_t group_id) const {
+            const auto it = owner_.groups_.find(group_id);
+            if (it == owner_.groups_.end()) return std::nullopt;
+            return it->second.incarnation;
+        }
+        bool group_exists(std::uint64_t group_id) const {
+            return group_incarnation(group_id).has_value();
+        }
+        std::optional<std::uint64_t> membership_epoch(
+                std::uint64_t group_id, std::uint64_t actor_id,
+                std::uint64_t generation) const {
+            const auto a = owner_.actors_.find(actor_id);
+            if (a == owner_.actors_.end() || a->second.generation != generation)
+                return std::nullopt;
+            const auto m = a->second.groups.find(group_id);
+            if (m == a->second.groups.end()) return std::nullopt;
+            return m->second;
+        }
+        bool contains(std::uint64_t group_id, std::uint64_t actor_id,
+                      std::uint64_t generation) const {
+            return membership_epoch(group_id, actor_id, generation).has_value();
+        }
+    private:
+        friend class NativeActorMembershipRegistry;
+        explicit LockedView(const NativeActorMembershipRegistry& owner) : owner_(owner) {}
+        const NativeActorMembershipRegistry& owner_;
+    };
+
+    template<class Fn>
+    auto with_locked_view(Fn&& fn) const {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return std::forward<Fn>(fn)(LockedView(*this));
+    }
+
     // Trusted runtime registration. An actor ID may not be reused while the
     // prior incarnation is live, even if all its group memberships are gone.
     bool register_actor(std::uint64_t actor_id, std::uint64_t generation) {
@@ -129,9 +170,13 @@ public:
         if (group.members.size() >= group.max_members)
             throw std::logic_error("cooperation group capacity exceeded");
         const ActorKey key{actor_id, generation};
+        // A distinct membership epoch is minted on each successful fresh
+        // join; rotation and idempotent joins never renew existing edges.
+        // Exhaustion fails closed before either membership index changes.
+        const auto membership_epoch = next_epoch_locked();
         group.members.insert(key);
         try {
-            actor->second.groups.insert(capability.group_id_);
+            actor->second.groups.emplace(capability.group_id_, membership_epoch);
         } catch (...) {
             group.members.erase(key); // strong exception safety across indexes
             throw;
@@ -175,8 +220,8 @@ public:
         auto it = actors_.find(actor_id);
         if (it == actors_.end() || it->second.generation != generation)
             return false;
-        for (auto group_id : it->second.groups) {
-            auto group = groups_.find(group_id);
+        for (const auto& membership : it->second.groups) {
+            auto group = groups_.find(membership.first);
             if (group != groups_.end())
                 group->second.members.erase(ActorKey{actor_id, generation});
         }
@@ -292,7 +337,7 @@ private:
     using ActorKey = std::pair<std::uint64_t, std::uint64_t>;
     struct ActorRecord {
         std::uint64_t generation;
-        std::set<std::uint64_t> groups;
+        std::map<std::uint64_t, std::uint64_t> groups; // group ID -> membership epoch
     };
     struct GroupRecord {
         std::uint64_t epoch;

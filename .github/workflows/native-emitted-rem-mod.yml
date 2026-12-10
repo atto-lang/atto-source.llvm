@@ -1,0 +1,31 @@
+name: Native emitted remainder modulo translation validation
+on:
+  pull_request:
+    paths:
+      - 'tests/formal/**'
+      - 'tests/fixtures/formal-dynamic-rem-mod.atto'
+      - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
+      - '.github/workflows/native-emitted-rem-mod.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build python3-venv
+      - name: Build and prove exact compiler output
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD 'HEAD^{tree}'
+          cmake -G Ninja -S . -B "$RUNNER_TEMP/rem-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/rem-build" --target oreslang-llvmc oreslang-no-gc-ir-audit-build -j2
+          bash tests/formal/run_native_rem_mod.sh "$RUNNER_TEMP/rem-build/oreslang-llvmc" "$RUNNER_TEMP/rem-build/oreslang-no-gc-ir-audit"

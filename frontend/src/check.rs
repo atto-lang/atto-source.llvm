@@ -14,9 +14,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::*;
+use crate::actor_send_effect_graph::{audit_effect, EffectNode};
 use crate::diag::{Diagnostic, Pos};
 
 mod generator_lower;
+
+/// Shared identity check for ordinary and early specialized guest admission.
+pub fn reserved_top_level_function_name(name: &str) -> bool {
+    matches!(name, "And" | "Or" | "Xor" | "stdio" | "Ok" | "Err" | "Some" | "None")
+}
 
 pub const MAX_LOCALS: usize = 1024;
 /// Fixed-size i64 continuation slots; all guest generator frames use one size.
@@ -114,6 +120,8 @@ pub enum TExpr {
     /// operand type is the type of `l`
     Bin(BinOp, Box<TE>, Box<TE>),
     Ternary(Box<TE>, Box<TE>, Box<TE>),
+    /// Explicit typed IR boundary for caller-inline task execution. Never spawn.
+    InlineTask { body: Vec<TStmt>, value: Option<Box<TE>> },
     Call(u32, Vec<TE>),
     Builtin(Builtin, Box<TE>, Box<TE>),
     /// `stdio.print` / `stdio.println` of an int or bool value
@@ -329,11 +337,14 @@ struct ActorInfo {
 /// Program-wide declaration tables shared by every body check.
 struct Globals<'a> {
     sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)>,
+    overloads: BTreeMap<(String, usize), Vec<(u32, Vec<Type>, Type)>>,
+    presence_families: BTreeMap<String, Vec<(u32, Vec<crate::call_presence_v2::Formal>, Type)>>,
     names: BTreeMap<String, Vec<usize>>,
     classes: Vec<ClassInfo>,
     enums: &'a [EnumDecl],
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
+    native_readonly_candidate: bool,
 }
 
 /// Where the code being checked lives.
@@ -375,6 +386,11 @@ struct FnCx<'a> {
     loops: u32,
     /// First slot declared inside each enclosing loop body.
     loop_floors: Vec<u32>,
+    /// Immutable integer parameter proved positive by the immediately preceding terminal guard.
+    return_divisor: Option<u32>,
+    /// Only a statically untaken ternary arm may contain unproved signed division.
+    /// Both arms still undergo ordinary type, name and ownership checking.
+    dead_division_arm: bool,
     /// Class-typed locals whose value has been moved out.
     moved: BTreeSet<u32>,
     imports: &'a mut Vec<Import>,
@@ -639,6 +655,17 @@ fn generator_arg(f: &Func, target: &Func, args: &[Expr]) -> Option<TGenArg> {
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
+    check_impl(p, false)
+}
+
+/// Candidate typed tree only. The native backend must subsequently prove
+/// the closed readonly stack-object profile before emitting any artifact.
+/// Never select this candidate checker for ordinary browser or native code.
+pub fn check_native_readonly_candidate(p: &Program) -> R<TProgram> {
+    check_impl(p, true)
+}
+
+fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -743,10 +770,11 @@ pub fn check(p: &Program) -> R<TProgram> {
     let res = |t: Type| resolve(t, tn, &class_names, &p.enums, &actor_names);
 
     // ---- top-level signatures keep indices 0..funcs.len()
-    let mut sigs = BTreeMap::new();
+    let mut sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)> = BTreeMap::new();
+    let mut overloads: BTreeMap<(String, usize), Vec<(u32, Vec<Type>, Type)>> = BTreeMap::new();
     let mut names: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, f) in p.funcs.iter().enumerate() {
-        if matches!(f.name.as_str(), "And" | "Or" | "Xor" | "stdio" | "Ok" | "Err" | "Some" | "None") {
+        if reserved_top_level_function_name(&f.name) {
             return Err(Diagnostic::new(
                 f.pos,
                 "E_DUPLICATE",
@@ -754,20 +782,54 @@ pub fn check(p: &Program) -> R<TProgram> {
             ));
         }
         let key = (f.name.clone(), f.params.len());
-        if sigs.contains_key(&key) {
-            return Err(Diagnostic::new(
-                f.pos,
-                "E_DUPLICATE",
-                format!(
-                    "function '{}' already has arity {}; overload identity is name + arity",
-                    f.name,
-                    f.params.len()
-                ),
-            ));
-        }
         let params = f.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?;
-        sigs.insert(key, (i as u32, params, res(f.ret)?));
-        names.entry(f.name.clone()).or_default().push(f.params.len());
+        let ret = res(f.ret)?;
+        if let Some(first) = sigs.get(&key) {
+            // This bounded profile only admits exact, concrete Copy-like
+            // caller types. Never select a generator or nominal owner by guess.
+            let admitted = |t: Type| matches!(t, Type::Int | Type::Bool | Type::Float
+                | Type::Str | Type::OptionInt | Type::OptionResultIntStr);
+            let family = overloads.entry(key.clone()).or_insert_with(|| vec![first.clone()]);
+            if f.name == "main" || f.is_generator || family.iter().any(|s| p.funcs[s.0 as usize].is_generator)
+                || !params.iter().copied().all(admitted)
+                || family.iter().any(|s| !s.1.iter().copied().all(admitted) || s.1 == params) {
+                return Err(Diagnostic::new(f.pos, "E_DUPLICATE",
+                    format!("function '{}' has duplicate or unsupported typed overload", f.name)));
+            }
+            family.push((i as u32, params, ret));
+        } else {
+            sigs.insert(key, (i as u32, params, ret));
+            names.entry(f.name.clone()).or_default().push(f.params.len());
+        }
+    }
+
+    // The full family is kept for any name with an omittable formal.
+    // Do not let the legacy name/arity table bypass provenance lowering.
+    if p.classes.iter().any(|c| c.ctor.as_ref().is_some_and(|k| k.params.iter().any(|q| q.omittable)) || c.methods.iter().any(|m| m.params.iter().any(|q| q.omittable)))
+        || p.actors.iter().any(|a| a.methods.iter().any(|m| m.params.iter().any(|q| q.omittable))) {
+        return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED", "omittable method and constructor ABI is not implemented"));
+    }
+    let mut presence_families: BTreeMap<String, Vec<(u32, Vec<crate::call_presence_v2::Formal>, Type)>> = BTreeMap::new();
+    for f in &p.funcs {
+        if f.params.iter().any(|q| q.omittable) {
+            if f.name == "main" || f.is_generator || f.params.len() + f.params.iter().filter(|q| q.omittable).count() > crate::parser::MAX_PARAMS {
+                return Err(Diagnostic::new(f.pos, "E_UNSUPPORTED", "entrypoints, generators and over-budget hidden parameter frames cannot have omittable parameters in this slice"));
+            }
+            presence_families.entry(f.name.clone()).or_default();
+        }
+    }
+    for (i, f) in p.funcs.iter().enumerate() {
+        if let Some(family) = presence_families.get_mut(&f.name) {
+            if f.is_generator || f.params.iter().any(|q| !matches!(q.ty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::OptionInt | Type::OptionResultIntStr)) || f.params.iter().any(|q| q.omittable &&
+                (q.mutable || !matches!(q.ty, Type::OptionInt | Type::OptionResultIntStr))) {
+                return Err(Diagnostic::new(f.pos, "E_UNSUPPORTED", "unsupported omittable overload family"));
+            }
+            let formals = f.params.iter().map(|q| Ok(crate::call_presence_v2::Formal {
+                ty: res(q.ty)?, omittable: q.omittable,
+                none_default: false, omission_default: false,
+            })).collect::<R<Vec<_>>>()?;
+            family.push((i as u32, formals, res(f.ret)?));
+        }
     }
 
     // ---- member function indices follow the top-level functions
@@ -893,6 +955,26 @@ pub fn check(p: &Program) -> R<TProgram> {
             }
             None => Type::Void,
         };
+        // Defense in depth: annotation/lowering passes must not be able to
+        // erase or alter an inbound contract after the parser checked it.
+        // A missing handler is never a valid receives T implementation.
+        if let Some(header) = a.receives {
+            let declared = res(header)?;
+            if a.receive.is_none() || declared != payload {
+                return Err(Diagnostic::new(a.pos, "E_ACTOR_RECEIVES",
+                    "actor receives contract disagrees with its concrete ActorMail<T> handler"));
+            }
+        }
+        if let Some(declared) = a.sends {
+            // Defense in depth: a forged/lowered AST must not introduce
+            // Payload(void), even though the parser rejects "sends void".
+            if let ActorSendEffect::Payload(payload_type) = declared {
+                if res(payload_type)? == Type::Void {
+                    return Err(Diagnostic::new(a.pos, "E_ACTOR_SEND_CONTRACT",
+                        "an actor's outbound DATA payload may not be void"));
+                }
+            }
+        }
         actors.push(ActorInfo {
             name: a.name.clone(),
             fields,
@@ -905,11 +987,14 @@ pub fn check(p: &Program) -> R<TProgram> {
 
     let g = Globals {
         sigs,
+        overloads,
+        presence_families,
         names,
         classes,
         enums: &p.enums,
         actors,
         type_names: tn,
+        native_readonly_candidate,
     };
 
     let main = match g.sigs.get(&("main".to_string(), 0)) {
@@ -945,7 +1030,8 @@ pub fn check(p: &Program) -> R<TProgram> {
     // ---- top-level functions
     let mut generators = Vec::new();
     for (i, f) in p.funcs.iter().enumerate() {
-        let (_, params, ret) = g.sigs[&(f.name.clone(), f.params.len())].clone();
+        let params = f.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?;
+        let ret = res(f.ret)?;
         if f.is_generator {
             if let Some(mut plan) = generator_lower::lower(f)? {
                 plan.function = i as u32;
@@ -984,12 +1070,15 @@ pub fn check(p: &Program) -> R<TProgram> {
             });
             continue;
         }
-        let named: Vec<(&str, Type, bool)> = f
+        let mut named: Vec<(&str, Type, bool)> = f
             .params
             .iter()
             .zip(&params)
             .map(|(q, t)| (q.name.as_str(), *t, q.mutable))
             .collect();
+        let hidden_names = f.params.iter().enumerate().filter(|(_, q)| q.omittable)
+            .map(|(i, _)| format!("\0omitted:{i}")).collect::<Vec<_>>();
+        named.extend(hidden_names.iter().map(|n| (n.as_str(), Type::Bool, false)));
         let body = body_check(
             &g,
             Owner::TopLevel,
@@ -1004,7 +1093,7 @@ pub fn check(p: &Program) -> R<TProgram> {
         )?;
         funcs[i] = Some(TFunc {
             name: f.name.clone(),
-            params,
+            params: named.iter().map(|n| n.1).collect(),
             ret,
             locals: body.1,
             body: body.0,
@@ -1153,6 +1242,7 @@ pub fn check(p: &Program) -> R<TProgram> {
         for (m, mi) in a.methods.iter().zip(&info.methods) {
             for (q, t) in m.params.iter().zip(&mi.params).map(|(q, t)| (q, *t)).chain(std::iter::once((
                 &Param {
+                    omittable: false,
                     name: String::new(),
                     ty: mi.ret,
                     mutable: false,
@@ -1189,13 +1279,68 @@ pub fn check(p: &Program) -> R<TProgram> {
     imports.sort();
     imports.dedup();
     let funcs: Vec<TFunc> = funcs.into_iter().map(|f| f.expect("every function index is defined")).collect();
+    // Typed IR audit, not lexical inspection: traverse every reachable call
+    // edge from each actor's handler and methods. CONTROL messages do not
+    // inhabit the application Send node. No recipient cardinality is implied.
+    // The same byte-pinned, independently unit-tested DATA graph closure is
+    // used in both frontends. Caller metadata is type-checked before this point.
+    let send_graph: Vec<EffectNode<Type>> = funcs.iter().map(|f| {
+        let sends = std::cell::RefCell::new(Vec::<Type>::new());
+        let calls = std::cell::RefCell::new(Vec::<u32>::new());
+        let _ = any_in_stmts(&f.body, &|node| {
+            match &node.e {
+                TExpr::Send { value, .. } => sends.borrow_mut().push(value.ty),
+                TExpr::Call(index, _) => calls.borrow_mut().push(*index),
+                _ => {}
+            }
+            false
+        });
+        EffectNode { sends: sends.into_inner(), calls: calls.into_inner() }
+    }).collect();
+    for (actor_index, actor) in p.actors.iter().enumerate() {
+        let Some(clause) = actor.sends else { continue };
+        // None is an *explicit* Never, not an omitted declaration.
+        let allowed: Option<Type> = match clause {
+            ActorSendEffect::Never => None,
+            ActorSendEffect::Payload(message_type) => Some(res(message_type)?),
+        };
+        let info = &g.actors[actor_index];
+        let mut roots = Vec::<u32>::new();
+        if let Some(entry) = info.receive_idx { roots.push(entry); }
+        roots.extend(info.methods.iter().map(|m| m.idx));
+        // Field expressions and their reachable helpers belong to this same
+        // outbound effect. A post-lowering initializer must not bypass it.
+        let mut initializers = Vec::<EffectNode<Type>>::new();
+        for (_, init) in &tactors[actor_index].inits {
+            let sends = std::cell::RefCell::new(Vec::<Type>::new());
+            let calls = std::cell::RefCell::new(Vec::<u32>::new());
+            let _ = any_in(init, &|node| {
+                match &node.e {
+                    TExpr::Send { value, .. } => sends.borrow_mut().push(value.ty),
+                    TExpr::Call(index, _) => calls.borrow_mut().push(*index),
+                    _ => {}
+                }
+                false
+            });
+            initializers.push(EffectNode {
+                sends: sends.into_inner(), calls: calls.into_inner(),
+            });
+        }
+        audit_effect(allowed, &send_graph, &roots, &initializers)
+            .map_err(|e| Diagnostic::new(actor.pos, "E_ACTOR_SEND_CONTRACT",
+                format!("actor '{}' has an invalid transitive DATA send effect: {e:?}",
+                    actor.name)))?;
+    }
     let strings = funcs
         .iter()
         .any(|f| f.params.contains(&Type::Str) || f.ret == Type::Str || f.locals.contains(&Type::Str) || any_in_stmts(&f.body, &uses_str))
         || tactors.iter().any(|a| a.inits.iter().any(|(_, e)| any_in(e, &uses_str)));
     let concat = funcs.iter().any(|f| any_in_stmts(&f.body, &uses_concat));
-    let adt_alloc = funcs.iter().any(|f| any_in_stmts(&f.body,
-        &|e| matches!(e.e, TExpr::AdtNew { .. } | TExpr::Trap { .. })));
+    // Even uncalled match-only functions emit tag and payload loads.
+    // The module's memory must not depend on a call constructing an ADT.
+    let adt_memory_access = funcs.iter().any(|f| any_in_stmts(&f.body,
+        &|e| matches!(e.e, TExpr::AdtNew { .. } | TExpr::AdtIs { .. }
+            | TExpr::AdtPayload(_) | TExpr::AdtPropagate { .. } | TExpr::Trap { .. })));
     let guest_eh = funcs.iter().any(|f| guest_eh_in_stmts(&f.body)
         || any_in_stmts(&f.body, &|e| matches!(e.e, TExpr::Trap { .. })));
     Ok(TProgram {
@@ -1203,7 +1348,7 @@ pub fn check(p: &Program) -> R<TProgram> {
         main,
         imports,
         data,
-        heap: !p.classes.is_empty() || concat || adt_alloc || !generators.is_empty(),
+        heap: !p.classes.is_empty() || concat || adt_memory_access || !generators.is_empty(),
         generators,
         globals,
         actors: tactors,
@@ -1346,6 +1491,8 @@ fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) => any_in(a, f),
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => any_in(a, f) || any_in(b, f),
         TExpr::Ternary(c, a, b) => any_in(c, f) || any_in(a, f) || any_in(b, f),
+        TExpr::InlineTask { body, value } => any_in_stmts(body, f)
+            || value.as_ref().is_some_and(|v| any_in(v, f)),
         TExpr::Str(_, a, b) => any_in(a, f) || b.as_ref().is_some_and(|b| any_in(b, f)),
         TExpr::Call(_, args) => args.iter().any(|a| any_in(a, f)),
         TExpr::AdtNew { payload, .. } => payload.as_ref().is_some_and(|p| any_in(p, f)),
@@ -1403,6 +1550,8 @@ impl<'a> FnCx<'a> {
             nparams: 0,
             loops: 0,
             loop_floors: Vec::new(),
+            return_divisor: None,
+            dead_division_arm: false,
             moved: BTreeSet::new(),
             imports,
             data,
@@ -1466,6 +1615,43 @@ impl<'a> FnCx<'a> {
         Ok(slot)
     }
 
+    // No actor reference, object owner or non-scalar temporary may enter the
+    // first pure-inline profile, including through a parent lexical capture.
+    // The existing checker proves types and loans before this admission gate.
+    // Independently inspect typed operands: a scalar result alone does not
+    // prove that evaluation is free of ownership, allocation or host effects.
+    fn pure_inline_scalar_value(value: &TE) -> bool {
+        if !matches!(value.ty, Type::Int | Type::Bool | Type::Void) {
+            return false;
+        }
+        match &value.e {
+            TExpr::I64(_) | TExpr::Bool(_) | TExpr::Local(_) => true,
+            TExpr::Neg(v) | TExpr::Not(v) => Self::pure_inline_scalar_value(v),
+            TExpr::Bin(_, a, b) =>
+                Self::pure_inline_scalar_value(a) && Self::pure_inline_scalar_value(b),
+            TExpr::Ternary(c, a, b) => c.ty == Type::Bool
+                && Self::pure_inline_scalar_value(c)
+                && Self::pure_inline_scalar_value(a)
+                && Self::pure_inline_scalar_value(b),
+            TExpr::InlineTask { body, value } => Self::pure_inline_scalar_body(body)
+                && value.as_ref().is_none_or(|v| Self::pure_inline_scalar_value(v)),
+            _ => false,
+        }
+    }
+
+    fn pure_inline_scalar_body(body: &[TStmt]) -> bool {
+        body.iter().all(|s| match s {
+            TStmt::Set(_, value) | TStmt::Expr(value) =>
+                Self::pure_inline_scalar_value(value),
+            TStmt::Block(nested) => Self::pure_inline_scalar_body(nested),
+            TStmt::If(arms, otherwise) => arms.iter().all(|(cond, branch)|
+                cond.ty == Type::Bool && Self::pure_inline_scalar_value(cond)
+                    && Self::pure_inline_scalar_body(branch))
+                && otherwise.as_ref().is_none_or(|x| Self::pure_inline_scalar_body(x)),
+            _ => false,
+        })
+    }
+
     fn scoped(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
         self.scopes.push(Vec::new());
         let r = self.stmts(body);
@@ -1482,8 +1668,42 @@ impl<'a> FnCx<'a> {
         r
     }
 
+    // This is deliberately not general flow-sensitive range analysis. Only a
+    // typed single-arm terminal guard on an immutable parameter can provide
+    // a fact, and only to the immediately following direct return statement.
+    fn positive_parameter_after(&self, prior: Option<&TStmt>, next: &Stmt) -> Option<u32> {
+        if self.owner != Owner::TopLevel || self.scopes.len() != 2 || self.loops != 0
+            || self.ret != Type::Int || !matches!(next, Stmt::Return(Some(_), _))
+        {
+            return None;
+        }
+        let TStmt::If(arms, None) = prior? else { return None; };
+        let [(condition, body)] = arms.as_slice() else { return None; };
+        if !matches!(body.as_slice(), [TStmt::Return(Some(_))]) {
+            return None;
+        }
+        let TExpr::Bin(BinOp::Le, left, right) = &condition.e else { return None; };
+        let TExpr::Local(slot) = &left.e else { return None; };
+        if left.ty != Type::Int || right.ty != Type::Int
+            || !matches!(&right.e, TExpr::I64(0)) || *slot >= self.nparams
+        {
+            return None;
+        }
+        self.scopes.first()?.iter().any(|local| {
+            local.slot == *slot && local.ty == Type::Int && !local.mutable && local.mail.is_none()
+        }).then_some(*slot)
+    }
+
     fn stmts(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
-        body.iter().map(|s| self.stmt(s)).collect()
+        let mut checked = Vec::with_capacity(body.len());
+        for stmt in body {
+            let fact = self.positive_parameter_after(checked.last(), stmt);
+            let previous = std::mem::replace(&mut self.return_divisor, fact);
+            let result = self.stmt(stmt);
+            self.return_divisor = previous;
+            checked.push(result?);
+        }
+        Ok(checked)
     }
 
     fn cond(&mut self, e: &Expr, what: &str) -> R<TE> {
@@ -1715,6 +1935,21 @@ impl<'a> FnCx<'a> {
     fn match_stmt(&mut self, subject: &Expr, arms: &[MatchArm], pos: Pos) -> R<TStmt> {
         let subj = self.value(subject)?;
         let sty = subj.ty;
+        // Expand only the parser-owned approval arm before ordinary match
+        // checking. The subject is already checked once, and the existing
+        // match lowering evaluates it once into a temp. Ordinary Return
+        // checking handles type compatibility, ownership and cleanup.
+        let lowered;
+        let arms = if let Some(MatchArm {
+            pattern: Pattern::Approval { binding, selectors }, ..
+        }) = arms.first() {
+            let mut a = arms.to_vec();
+            let (pattern, guard) = Self::conditional_approval(sty, binding, selectors.as_ref(), pos)?;
+            a[0].pattern = pattern;
+            a[0].guard = guard;
+            lowered = a;
+            lowered.as_slice()
+        } else { arms };
         if matches!(sty, Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr) {
             return self.match_adt(subj, arms, pos);
         }
@@ -1738,6 +1973,7 @@ impl<'a> FnCx<'a> {
         let mut seen: BTreeSet<i64> = BTreeSet::new();
         let mut covered = false;
         let mut out = Vec::new();
+        let mut match_setup = vec![TStmt::Set(tmp, subj)];
         let mut after: BTreeSet<u32> = BTreeSet::new();
         for (i, arm) in arms.iter().enumerate() {
             if covered {
@@ -1748,7 +1984,8 @@ impl<'a> FnCx<'a> {
                 ));
             }
             // (pattern test, literal key for reachability, binding name)
-            let (test, key, bind): (Option<TE>, Option<i64>, Option<&str>) = match &arm.pattern {
+            let (test, keys, bind): (Option<TE>, Option<Vec<i64>>, Option<&str>) = match &arm.pattern {
+                Pattern::Approval { .. } => return Err(Diagnostic::new(arm.pos, "E_MATCH", "conditional approval outside checked gate")),
                 Pattern::Wild => (None, None, None),
                 Pattern::Bind(n) => (None, None, Some(n.as_str())),
                 Pattern::Int(v) => {
@@ -1764,9 +2001,63 @@ impl<'a> FnCx<'a> {
                             e: TExpr::Bin(BinOp::Eq, Box::new(get()), Box::new(lit)),
                             ty: Type::Bool,
                         }),
-                        Some(*v),
+                        Some(vec![*v]),
                         None,
                     )
+                }
+                Pattern::ConstSet { ints, bools, types } => {
+                    if types.contains(&sty) {
+                        (None, None, None)
+                    } else {
+                        let literals: Vec<TE> = match sty {
+                            Type::Int => ints.iter().map(|v| TE { e: TExpr::I64(*v), ty: sty }).collect(),
+                            Type::Bool => bools.iter().map(|v| TE { e: TExpr::Bool(*v), ty: sty }).collect(),
+                            _ => Vec::new(),
+                        };
+                        if literals.is_empty() {
+                            return Err(Diagnostic::new(arm.pos, "E_MATCH", "stored pattern set has no alternative for subject"));
+                        }
+                        let keys = if sty == Type::Int { ints.clone() } else { bools.iter().map(|b| i64::from(*b)).collect() };
+                        let mut test = TE { e: TExpr::Bool(false), ty: Type::Bool };
+                        for lit in literals.into_iter().rev() {
+                            let eq = TE { e: TExpr::Bin(BinOp::Eq, Box::new(get()), Box::new(lit)), ty: Type::Bool };
+                            test = TE { e: TExpr::Ternary(Box::new(eq),
+                                Box::new(TE { e: TExpr::Bool(true), ty: Type::Bool }), Box::new(test)), ty: Type::Bool };
+                        }
+                        (Some(test), Some(keys), None)
+                    }
+                }
+                Pattern::StaticTypes(types) => {
+                    if !types.contains(&sty) {
+                        return Err(Diagnostic::new(arm.pos, "E_MATCH",
+                            "unreachable type arm: subject has no listed static scalar type"));
+                    }
+                    (None, None, None)
+                }
+                Pattern::InInts(values) => {
+                    if sty != Type::Int {
+                        return Err(type_err(arm.pos, "int membership requires an int subject"));
+                    }
+                    if values.is_empty() || values.len() > 64 {
+                        return Err(Diagnostic::new(arm.pos, "E_MATCH", "invalid membership list size"));
+                    }
+                    // Reuse the once-evaluated scrutinee and existing lazy
+                    // conditional IR; emit one body, no temporary guest array.
+                    let mut test = TE { e: TExpr::Bool(false), ty: Type::Bool };
+                    for v in values.iter().rev() {
+                        let eq = TE {
+                            e: TExpr::Bin(BinOp::Eq, Box::new(get()),
+                                Box::new(TE { e: TExpr::I64(*v), ty: Type::Int })),
+                            ty: Type::Bool,
+                        };
+                        test = TE {
+                            e: TExpr::Ternary(Box::new(eq),
+                                Box::new(TE { e: TExpr::Bool(true), ty: Type::Bool }),
+                                Box::new(test)),
+                            ty: Type::Bool,
+                        };
+                    }
+                    (Some(test), Some(values.clone()), None)
                 }
                 Pattern::Bool(b) => {
                     if sty != Type::Bool {
@@ -1781,7 +2072,7 @@ impl<'a> FnCx<'a> {
                             e: TExpr::Bin(BinOp::Eq, Box::new(get()), Box::new(lit)),
                             ty: Type::Bool,
                         }),
-                        Some(*b as i64),
+                        Some(vec![*b as i64]),
                         None,
                     )
                 }
@@ -1808,13 +2099,13 @@ impl<'a> FnCx<'a> {
                             e: TExpr::Bin(BinOp::Eq, Box::new(get()), Box::new(ev)),
                             ty: Type::Bool,
                         }),
-                        Some(ord),
+                        Some(vec![ord]),
                         None,
                     )
                 }
             };
-            if let Some(k) = key {
-                if seen.contains(&k) {
+            if let Some(keys) = &keys {
+                if keys.iter().all(|k| seen.contains(k)) {
                     return Err(Diagnostic::new(
                         arm.pos,
                         "E_MATCH",
@@ -1830,7 +2121,13 @@ impl<'a> FnCx<'a> {
                 let mut body = Vec::new();
                 if let Some(n) = bind {
                     let slot = self.declare(n, sty, false, arm.pos)?;
-                    body.push(TStmt::Set(slot, get()));
+                    let assignment = TStmt::Set(slot, get());
+                    if arm.guard.is_some() {
+                        // Guard reads the scalar binding before entering its arm.
+                        match_setup.push(assignment);
+                    } else {
+                        body.push(assignment);
+                    }
                 }
                 let guard = match &arm.guard {
                     Some(g) => Some(self.cond(g, "match guard")?),
@@ -1868,9 +2165,9 @@ impl<'a> FnCx<'a> {
             self.scopes.pop();
             let (cond, body) = r?;
             if arm.guard.is_none() {
-                match key {
-                    Some(k) => {
-                        seen.insert(k);
+                match keys {
+                    Some(keys) => {
+                        seen.extend(keys);
                         if seen.len() == variants {
                             covered = true;
                         }
@@ -1891,12 +2188,64 @@ impl<'a> FnCx<'a> {
             ));
         }
         self.moved = after;
-        Ok(TStmt::Block(vec![
-            TStmt::Set(tmp, subj),
-            TStmt::If(out, Some(vec![TStmt::Unreachable])),
-        ]))
+        match_setup.push(TStmt::If(out, Some(vec![TStmt::Unreachable])));
+        Ok(TStmt::Block(match_setup))
     }
 
+
+    /// Resolve approval using the static carrier type, not payload
+    /// truthiness or integer/boolean coercion. Use the ordinary match
+    /// predicate and payload binding path, so inactive payloads are unread.
+    fn conditional_approval(sty: Type, binding: &str,
+        selectors: Option<&(Vec<i64>, Vec<bool>)>, pos: Pos) -> R<(Pattern, Option<Expr>)> {
+        let var = || Expr { kind: ExprKind::Var(binding.to_owned()), pos };
+        let int = |n: i64| {
+            let magnitude = if n == i64::MIN { None } else { Some(n.unsigned_abs()) };
+            let literal = Expr { kind: ExprKind::Int(magnitude), pos };
+            if n < 0 {
+                Expr { kind: ExprKind::Unary(UnOp::Neg, Box::new(literal)), pos }
+            } else { literal }
+        };
+        let boolean = |b| Expr { kind: ExprKind::Bool(b), pos };
+        let compare = |op, rhs| Expr {
+            kind: ExprKind::Binary(op, Box::new(var()), Box::new(rhs)), pos
+        };
+        let scalar = |guard| Ok((Pattern::Bind(binding.to_owned()), Some(guard)));
+        if let Some((ints, bools)) = selectors {
+            let literals: Vec<Expr> = match sty {
+                Type::Int if !ints.is_empty() && bools.is_empty() =>
+                    ints.iter().map(|n| int(*n)).collect(),
+                Type::Bool if !bools.is_empty() && ints.is_empty() =>
+                    bools.iter().map(|b| boolean(*b)).collect(),
+                _ => return Err(type_err(pos,
+                    "conditional return selectors must match the exact static scalar operand type")),
+            };
+            // A balanced reduction is unnecessary at the bounded 64-item
+            // selector limit; every comparison reads the same typed local.
+            // Build the guard as a balanced tree to keep checker depth small.
+            let mut layer: Vec<Expr> = literals.into_iter().map(|v| compare(BinOp::Eq, v)).collect();
+            while layer.len() > 1 {
+                let mut next = Vec::new();
+                let mut items = layer.into_iter();
+                while let Some(a) = items.next() {
+                    next.push(if let Some(b) = items.next() {
+                        Expr { kind: ExprKind::Binary(BinOp::Or, Box::new(a), Box::new(b)), pos }
+                    } else { a });
+                }
+                layer = next;
+            }
+            return scalar(layer.pop().expect("nonempty checked selector set"));
+        }
+        match sty {
+            Type::Bool => scalar(var()),
+            Type::Int => scalar(compare(BinOp::Ne, int(0))),
+            Type::OptionInt | Type::OptionResultIntStr =>
+                Ok((Pattern::Adt("Some".into(), Some(binding.into())), None)),
+            Type::ResultIntStr =>
+                Ok((Pattern::Adt("Ok".into(), Some(binding.into())), None)),
+            _ => Err(type_err(pos, "conditional return requires bool, int or an admitted Option/Result carrier")),
+        }
+    }
 
     /// Check a concrete tagged ADT match. Only v1 profiles are admitted:
     /// Option<int> and Result<int,string>. Each variant has a unique tag;
@@ -1907,7 +2256,24 @@ impl<'a> FnCx<'a> {
         let get = || TE { e: TExpr::Local(tmp), ty: sty };
         let mut seen: BTreeSet<i64> = BTreeSet::new();
         let mut covered = false;
-        let mut out = Vec::new();
+        // A value-returning exhaustive match is a definite function exit.
+        // Non-returning statement matches must retain normal continuation.
+        let mut all_exiting = true;
+        // A previous arm's successful body must suppress every later arm.
+        // Keep dispatch linear in the number of cases; do not hoist payload
+        // reads for later candidates ahead of first-match selection.
+        let selected = self.temp(Type::Bool, pos)?;
+        let not_selected = || TE {
+            e: TExpr::Not(Box::new(TE {
+                e: TExpr::Local(selected),
+                ty: Type::Bool,
+            })),
+            ty: Type::Bool,
+        };
+        let mut out = vec![
+            TStmt::Set(tmp, subj),
+            TStmt::Set(selected, TE { e: TExpr::Bool(false), ty: Type::Bool }),
+        ];
         let mut after: BTreeSet<u32> = BTreeSet::new();
         for (i, arm) in arms.iter().enumerate() {
             if covered {
@@ -1928,9 +2294,13 @@ impl<'a> FnCx<'a> {
                         _ => return Err(type_err(arm.pos,
                             format!("variant '{name}' is not part of {}", self.tn(sty)))),
                     };
-                    if bind.is_some() != needed.is_some() {
+                    // A tagged variant can be tested without extracting its
+                    // payload: Ok() / Err() / Some() and their (_) spellings.
+                    // Only *binding* a non-existent payload is an arity error.
+                    // No implicit 'value' or 'error' local is manufactured.
+                    if needed.is_none() && bind.is_some() {
                         return Err(Diagnostic::new(arm.pos, "E_ARITY",
-                            format!("pattern '{name}' has incorrect payload arity")));
+                            format!("pattern '{name}' has no payload to bind")));
                     }
                     (Some(tag), bind.as_deref(), needed)
                 }
@@ -1947,7 +2317,7 @@ impl<'a> FnCx<'a> {
             });
             self.scopes.push(Vec::new());
             let r = (|| -> R<(TE, Vec<TStmt>)> {
-                let mut body = Vec::new();
+                let mut candidate_body = Vec::new();
                 if let Some(name) = payload_name {
                     let ty = payload_ty.expect("the pattern binds a value");
                     let slot = self.declare(name, ty, false, arm.pos)?;
@@ -1956,32 +2326,48 @@ impl<'a> FnCx<'a> {
                     } else {
                         TE { e: TExpr::AdtPayload(Box::new(get())), ty }
                     };
-                    body.push(TStmt::Set(slot, value));
+                    // Binding takes place only when this candidate is reached
+                    // and its variant was confirmed by the outer If. Guarded
+                    // values must be available *before* the guard is called.
+                    candidate_body.push(TStmt::Set(slot, value));
                 }
                 let guard = match &arm.guard {
                     Some(g) => Some(self.cond(g, "match guard")?),
                     None => None,
                 };
                 let at_arm = self.moved.clone();
-                body.extend(self.stmts(&arm.body)?);
-                if !returns(&body) {
+                let checked_body = self.stmts(&arm.body)?;
+                let exits = returns(&checked_body);
+                all_exiting &= exits;
+                if !exits {
                     after.extend(self.moved.iter().copied());
                 }
                 self.moved = at_arm;
-                let truth = TE { e: TExpr::Bool(true), ty: Type::Bool };
-                let cond = match (test, guard) {
-                    (None, None) => truth,
-                    (Some(t), None) => t,
-                    (None, Some(g)) => g,
-                    (Some(t), Some(g)) => TE {
+                let mut chosen_body = vec![TStmt::Set(selected, TE {
+                    e: TExpr::Bool(true),
+                    ty: Type::Bool,
+                })];
+                chosen_body.extend(checked_body);
+                if let Some(g) = guard {
+                    // A failed guard leaves 'selected' false so the next arm
+                    // is tried. A successful guard selects before entering a
+                    // possibly non-returning body.
+                    candidate_body.push(TStmt::If(vec![(g, chosen_body)], None));
+                } else {
+                    candidate_body.extend(chosen_body);
+                }
+                let cond = match test {
+                    None => not_selected(),
+                    Some(tag_test) => TE {
                         e: TExpr::Ternary(
-                            Box::new(t), Box::new(g),
+                            Box::new(not_selected()),
+                            Box::new(tag_test),
                             Box::new(TE { e: TExpr::Bool(false), ty: Type::Bool }),
                         ),
                         ty: Type::Bool,
                     },
                 };
-                Ok((cond, body))
+                Ok((cond, candidate_body))
             })();
             self.scopes.pop();
             let (cond, body) = r?;
@@ -1994,17 +2380,27 @@ impl<'a> FnCx<'a> {
                     None => covered = true,
                 }
             }
-            out.push((cond, body));
+            out.push(TStmt::If(vec![(cond, body)], None));
         }
         if !covered {
             return Err(Diagnostic::new(pos, "E_MATCH",
                 format!("non-exhaustive match for {}; cover both variants or use on _", self.tn(sty))));
         }
         self.moved = after;
-        Ok(TStmt::Block(vec![
-            TStmt::Set(tmp, subj),
-            TStmt::If(out, Some(vec![TStmt::Unreachable])),
-        ]))
+        // The static exhaustiveness proof guarantees selection.  When
+        // every chosen arm definitely exits, reaching the end is impossible,
+        // and the unconditional trap also preserves the function-level
+        // definite-return proof.  Otherwise, successful statement arms must
+        // continue after the match; trap only if no arm was selected.
+        if all_exiting {
+            out.push(TStmt::Unreachable);
+        } else {
+            out.push(TStmt::If(
+                vec![(not_selected(), vec![TStmt::Unreachable])],
+                None,
+            ));
+        }
+        Ok(TStmt::Block(out))
     }
 
     fn field_assign(&mut self, target: &Expr, field: &str, value: &Expr, pos: Pos) -> R<TStmt> {
@@ -2368,11 +2764,33 @@ impl<'a> FnCx<'a> {
                 }
                 if a.ty == Type::Int && b.ty == Type::Int {
                     if *op == BinOp::Div {
-                        return Err(Diagnostic::new(
-                            pos,
-                            "E_UNSUPPORTED",
-                            "'/' on two ints is not admitted: whether int / int yields float or int is undecided (spec S-25); write a float operand, e.g. 7.0 / 2",
-                        ));
+                        // Signed quotient truncates toward zero. Admit only
+                        // divisions proved incapable of a division-specific
+                        // ordinary error until typed error edges are available.
+                        let literal = |v: &TE| match &v.e {
+                            TExpr::I64(n) => Some(*n),
+                            TExpr::Neg(inner) => match &inner.e {
+                                TExpr::I64(n) => n.checked_neg(),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let safe = match literal(&b) {
+                            Some(0) => false,
+                            None => matches!(&b.e, TExpr::Local(slot) if Some(*slot) == self.return_divisor),
+                            Some(-1) => literal(&a).is_some_and(|n| n != i64::MIN),
+                            Some(_) => true,
+                        };
+                        if !safe {
+                            if !self.dead_division_arm {
+                                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                                    "checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering"));
+                            }
+                            // Operands have already been checked. Do not emit a
+                            // potentially trapping divide even in the statically
+                            // unreachable arm. Its value cannot be observed.
+                            return Ok(TE { e: TExpr::I64(0), ty: Type::Int });
+                        }
                     }
                 } else {
                     // Java binary numeric promotion: an int operand widens to float.
@@ -2398,8 +2816,7 @@ impl<'a> FnCx<'a> {
                 }
             }
             let ty = match op {
-                BinOp::Add | BinOp::Sub | BinOp::Mul => Type::Int,
-                BinOp::Div => unreachable!("int / int rejected above"),
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => Type::Int,
                 BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => Type::Bool,
                 BinOp::Eq | BinOp::Ne => {
                     if a.ty != b.ty {
@@ -2451,12 +2868,20 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn ternary_arm(&mut self, expr: &Expr, untaken: bool) -> R<TE> {
+        let previous = self.dead_division_arm;
+        self.dead_division_arm = previous || untaken;
+        let result = self.value(expr);
+        self.dead_division_arm = previous;
+        result
+    }
+
     #[inline(never)]
     fn ternary(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos) -> R<TE> {
         Ok({
             let c = self.cond(c, "ternary")?;
-            let a = self.value(a)?;
-            let b = self.value(b)?;
+            let a = self.ternary_arm(a, matches!(&c.e, TExpr::Bool(false)))?;
+            let b = self.ternary_arm(b, matches!(&c.e, TExpr::Bool(true)))?;
             if a.ty != b.ty {
                 return Err(type_err(
                     pos,
@@ -2569,6 +2994,40 @@ impl<'a> FnCx<'a> {
             | ExprKind::Propagate(..) => unreachable!("handled by expr"),
             ExprKind::Call(name, _) if matches!(name.as_str(), "Ok" | "Err" | "Some" | "None") =>
                 return Err(type_err(pos, format!("'{name}' requires a contextual Result/Option type"))),
+            ExprKind::InlineTask { declared, prelude, result } => {
+                // A lexical scope within the caller; no child TaskId/Future is made.
+                // The parser has already restricted this v1 admission to pure
+                // scalar statements without suspensions, cleanup or early exits.
+                self.scopes.push(Vec::new());
+                let checked = (|| -> R<TE> {
+                    let body = self.stmts(prelude)?;
+                    if !Self::pure_inline_scalar_body(&body) {
+                        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                            "inline task body cannot capture or move non-scalar owners"));
+                    }
+                    let value = match result {
+                        Some(expr) => Some(Box::new(self.value(expr)?)),
+                        None => None,
+                    };
+                    let actual = value.as_ref().map_or(Type::Void, |v| v.ty);
+                    if !matches!(actual, Type::Int | Type::Bool | Type::Void)
+                        || value.as_ref().is_some_and(|v| !Self::pure_inline_scalar_value(v)) {
+                        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                            "inline task currently admits only int, bool or void results"));
+                    }
+                    if let Some(ty) = declared {
+                        let expected = self.resolve(*ty, pos)?;
+                        if actual != expected {
+                            return Err(Diagnostic::new(pos, "E_TASK_RETURN_TYPE",
+                                format!("sync task declared {} but returns {}",
+                                    self.tn(expected), self.tn(actual))));
+                        }
+                    }
+                    Ok(TE { e: TExpr::InlineTask { body, value }, ty: actual })
+                })();
+                self.scopes.pop();
+                checked?
+            },
             ExprKind::Call(name, args) => self.call(name, args, pos)?,
             ExprKind::SelfRef => {
                 return Err(match self.owner {
@@ -2676,7 +3135,14 @@ impl<'a> FnCx<'a> {
     fn args(&mut self, callee: &str, args: &[Expr], params: &[Type]) -> R<Vec<TE>> {
         let mut out = Vec::new();
         for (i, (a, want)) in args.iter().zip(params).enumerate() {
-            let v = self.consume_expected(a, *want)?;
+            let v = if self.g.native_readonly_candidate && matches!(*want, Type::Class(_)) {
+                if !matches!(&a.kind, ExprKind::Var(_)) {
+                    return Err(Diagnostic::new(a.pos, "E_BORROW", "native readonly candidate needs a named local class argument"));
+                }
+                self.value(a)?
+            } else {
+                self.consume_expected(a, *want)?
+            };
             if v.ty != *want {
                 return Err(type_err(
                     a.pos,
@@ -3020,7 +3486,63 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    /// Read only syntactically stable argument types before selecting a
+    /// target. No speculative consumption, effect execution or AST rewriting.
+    /// More complex expressions need an explicitly typed local in this slice.
+    fn overload_item(&self, arg: &Expr) -> R<crate::call_presence_v2::Item> {
+        use crate::call_presence_v2::Item;
+        let ty = match &arg.kind {
+            ExprKind::Int(_) => Type::Int,
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::Float(_) => Type::Float,
+            ExprKind::Str(_) => Type::Str,
+            ExprKind::Var(name) if name == "None" => return Ok(Item::UntypedNone),
+            ExprKind::Var(name) => self.lookup(name)
+                .filter(|l| l.mail.is_none())
+                .map(|l| l.ty)
+                .ok_or_else(|| Diagnostic::new(arg.pos, "E_UNBOUND",
+                    format!("unknown or unsupported overload argument '{name}'")))?,
+            ExprKind::Call(name, args) if name == "Some" && args.len() == 1 => {
+                match self.overload_item(&args[0])? {
+                    Item::Typed(Type::Int) => Type::OptionInt,
+                    Item::Typed(Type::ResultIntStr) => Type::OptionResultIntStr,
+                    _ => return Err(type_err(arg.pos, "unsupported Some payload for typed overload")),
+                }
+            }
+            _ => return Err(Diagnostic::new(arg.pos, "E_UNSUPPORTED",
+                "typed overload argument needs a literal, typed binding, or supported Some payload")),
+        };
+        Ok(Item::Typed(ty))
+    }
+
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if matches!(name, "\0copy_shallow_scalar" | "\0copy_deep_scalar") {
+            if args.len() != 1 {
+                return Err(type_err(pos, "copy requires exactly one operand"));
+            }
+            // Value check (not consume): copying a scalar never transfers
+            // ownership. Reject heap types, references and other unproven values.
+            let value = self.value(&args[0])?;
+            if !matches!(value.ty, Type::Int | Type::Bool) {
+                return Err(Diagnostic::new(pos, "E_COPY_UNPROVEN",
+                    "only int and bool copy operands are admitted by this profile"));
+            }
+            return Ok(value);
+        }
+        if name == "\0is_omitted" {
+            if self.owner != Owner::TopLevel || args.len() != 1 {
+                return Err(Diagnostic::new(pos, "E_OMISSION_PROVENANCE", "is omitted requires an omittable formal"));
+            }
+            if let ExprKind::Var(n) = &args[0].kind {
+                if let Some(local) = self.lookup(n) {
+                    let hidden = format!("\0omitted:{}", local.slot);
+                    if let Some(bit) = self.lookup(&hidden) {
+                        return Ok(TE { e: TExpr::Local(bit.slot), ty: Type::Bool });
+                    }
+                }
+            }
+            return Err(Diagnostic::new(pos, "E_OMISSION_PROVENANCE", "is omitted requires an original omittable formal binding"));
+        }
         if matches!(self.owner, Owner::FieldInit { .. }) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
         }
@@ -3124,7 +3646,68 @@ impl<'a> FnCx<'a> {
                 return Err(isolation(pos, me, "file/module callable", name));
             }
         }
-        let (idx, params, ret) = match self.g.sigs.get(&(name.to_string(), args.len())) {
+        if let Some(family) = self.g.presence_families.get(name) {
+            use crate::call_presence_v2::{self, Item, Origin, Error};
+            let items = args.iter().map(|a| {
+                if matches!(&a.kind, ExprKind::Var(n) if (n == "omit" || n == "_") && self.lookup(n).is_none()) {
+                    Ok(Item::Hole)
+                } else {
+                    self.overload_item(a)
+                }
+            }).collect::<R<Vec<_>>>()?;
+            let candidates = family.iter().map(|s| s.1.clone()).collect::<Vec<_>>();
+            let plan = call_presence_v2::select(&candidates, &items).map_err(|err| {
+                Diagnostic::new(pos, match err {
+                    Error::Ambiguous => "E_AMBIGUOUS",
+                    Error::NoMatch => "E_ARITY",
+                    _ => "E_DUPLICATE",
+                }, format!("omittable overload selection for '{name}' failed: {err:?}"))
+            })?;
+            let (idx, formals, ret) = family[plan.candidate].clone();
+            let mut typed = Vec::new();
+            let mut provenance = Vec::new();
+            for (formal, slot) in formals.iter().zip(&plan.slots) {
+                let supplied = match slot.origin {
+                    Origin::Supplied(i) => {
+                        let value = self.consume_expected(&args[i], formal.ty)?;
+                        if value.ty != formal.ty { return Err(type_err(pos, "selected argument type differs")); }
+                        typed.push(value);
+                        true
+                    }
+                    Origin::ExplicitHole(_) | Origin::Absent => {
+                        let none = Expr { kind: ExprKind::Var("None".into()), pos };
+                        typed.push(self.consume_expected(&none, formal.ty)?);
+                        false
+                    }
+                };
+                if formal.omittable {
+                    provenance.push(TE { e: TExpr::Bool(!supplied), ty: Type::Bool });
+                }
+            }
+            typed.extend(provenance);
+            return Ok(TE { e: TExpr::Call(idx, typed), ty: ret });
+        }
+        let key = (name.to_string(), args.len());
+        if let Some(family) = self.g.overloads.get(&key) {
+            use crate::call_presence_v2::{self, Formal, Error};
+            let items = args.iter().map(|a| self.overload_item(a)).collect::<R<Vec<_>>>()?;
+            let candidates = family.iter().map(|s| s.1.iter().map(|&ty| Formal {
+                ty, omittable: false, none_default: false, omission_default: false,
+            }).collect::<Vec<_>>()).collect::<Vec<_>>();
+            let plan = call_presence_v2::select(&candidates, &items).map_err(|err| {
+                Diagnostic::new(pos, match err {
+                    Error::Ambiguous => "E_AMBIGUOUS",
+                    Error::NoMatch => "E_TYPE",
+                    _ => "E_DUPLICATE",
+                }, format!("typed overload selection for '{name}' failed: {err:?}"))
+            })?;
+            let (idx, params, ret) = family[plan.candidate].clone();
+            // The ordinary ownership/type checker still verifies every operand
+            // against the selected signature, in source order, exactly once.
+            let targs = self.args(name, args, &params)?;
+            return Ok(TE { e: TExpr::Call(idx, targs), ty: ret });
+        }
+        let (idx, params, ret) = match self.g.sigs.get(&key) {
             Some(s) => s.clone(),
             None => {
                 return Err(match self.g.names.get(name) {

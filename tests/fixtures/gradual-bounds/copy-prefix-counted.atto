@@ -1,0 +1,22 @@
+fnc copy_prefix(int count): int {
+    let mut Array<int> source = new Array<int>();
+    let mut Array<int> destination = new Array<int>();
+    source.add(19);
+    source.add(23);
+    destination.add(0);
+    destination.add(0);
+    if (count < 0) {
+        return 99;
+    } else {
+        if (count > 2) {
+            return 99;
+        } else {
+            for (let int i = 0; i < count; i = i + 1) {
+                destination.set(i, source.get(i));
+            }
+            return destination.get(0) + destination.get(1);
+        }
+    }
+}
+
+pub fnc main(): int { return copy_prefix(2); }
