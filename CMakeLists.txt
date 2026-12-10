@@ -6479,7 +6479,7 @@ if(BUILD_TESTING)
     # Unsafe ownership sources must fail with compiler diagnostics and no IR.
     oreslang_contract_test(native_ownership_bang_use_after_move_reject
         ownership-bang-v1/take-after-use-spaced-reject.atto
-        --diagnostic "use of explicitly moved int")
+        --diagnostic "E_MOVED: use of explicitly moved int")
     oreslang_contract_test(native_ownership_bang_escaping_borrow_reject
         ownership-bang-v1/borrow-escape-reject.atto
         --diagnostic "borrowed reference may only be passed")
@@ -7007,7 +7007,7 @@ if(BUILD_TESTING)
             --diagnostic "ownership violation")
 
     oreslang_contract_test(class_reject_shared_mutation class-shared-mutation-reject.ores --diagnostic "ownership violation")
-    oreslang_contract_test(class_reject_overlapping_borrows class-double-borrow-reject.ores --diagnostic "conflicting active native borrow")
+    oreslang_contract_test(class_reject_overlapping_borrows class-double-borrow-reject.ores --diagnostic "E_BORROW: conflicting active native borrow")
     oreslang_contract_test(class_reject_unknown_field class-unknown-field-reject.ores --diagnostic "unknown class field")
     oreslang_contract_test(class_reject_noncopy_value class-noncopy-return-reject.ores --diagnostic "ownership violation")
     oreslang_contract_test(class_reject_suspend_boundary class-async-borrow-reject.ores --diagnostic "native await requires HasFuture ActorRef or explicit get_ready()/get_done()")

@@ -27,7 +27,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           inc=src/main/cpp/oreslang/runtime
           src=verification/multi_pool_scoped_allocation.cpp
-          test "$(git hash-object "$inc/MultiPoolReservationLedgerV1.hpp")" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          test "$(git hash-object "$inc/MultiPoolReservationLedgerV1.hpp")" = 8e7f1e5ee4861956be209873ec30148e33d7581a
           test "$(git hash-object "$inc/MultiPoolScopedAllocationV1.hpp")" = ef24c41f1b1bae1f0f8bae1050bd70ff4cd3257e
           test "$(git hash-object "$src")" = e8cd1c1bf8e7b42bd695f2e0a4d361a2bced6bc4
           test "$(git hash-object formal/ScopedAllocationCharge.smt2)" = d76a08d1676eebf0b3791b3dc87d137df9b2a0d8

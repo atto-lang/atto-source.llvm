@@ -1,7 +1,7 @@
 name: Multi-pool ledger lifecycle
 on:
   pull_request:
-    paths: ['tests/multi_pool_ledger_lifecycle_test.cpp','src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp','.github/workflows/multi-pool-ledger-lifecycle.yml']
+    paths: ['tests/multi_pool_ledger_lifecycle_test.cpp','tests/run_multi_pool_ledger_lifecycle.rs','src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp','.github/workflows/multi-pool-ledger-lifecycle.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,26 +35,8 @@ jobs:
           timeout 30 "$RUNNER_TEMP/lifecycle-san" | tee "$RUNNER_TEMP/lifecycle-san.log"
           grep -Ex 'LEDGER_LIFECYCLE_PASS rounds=512 admitted_before_seal=[0-9]+' "$RUNNER_TEMP/lifecycle-san.log"
           ulimit -c 0
-          python3 - "$h" "$t" <<'PY'
-          from pathlib import Path
-          import sys, tempfile, subprocess, signal
-          h = Path(sys.argv[1]) / 'MultiPoolReservationLedgerV1.hpp'
-          s = h.read_text()
-          t = Path(sys.argv[2]).read_text()
-          mutants = [
-              ('ignore-seal', 'if (sealed_) return std::nullopt;', '(void)sealed_;'),
-              ('zero-usage-drain', 'sealed_ && active_ == 0', 'sealed_ && used_ == Counts{}'),
-              ('miss-refund-count', '--active_;', '(void)active_;'),
-          ]
-          for name, old, new in mutants:
-              assert s.count(old) == 1, name
-              with tempfile.TemporaryDirectory() as d:
-                  p = Path(d)
-                  (p / h.name).write_text(s.replace(old, new))
-                  (p / 'test.cpp').write_text(t)
-                  subprocess.run(['g++','-std=c++20','-O2','-Wall','-Wextra','-Werror','-pthread','test.cpp','-o','test'], cwd=d, check=True, timeout=30)
-                  r = subprocess.run([str(p / 'test')], cwd=d, capture_output=True, timeout=15)
-                  assert r.returncode == -signal.SIGABRT, (name,r.returncode)
-                  print('LEDGER_LIFECYCLE_MUTANT_DETECTED', name)
-          PY
+          test "$(git hash-object tests/run_multi_pool_ledger_lifecycle.rs)" = 1d0b38df7b552a77d8747538bb79d828d2d9cf9d
+          rustc --edition=2021 -D warnings tests/run_multi_pool_ledger_lifecycle.rs -o "$RUNNER_TEMP/lifecycle-mutants"
+          "$RUNNER_TEMP/lifecycle-mutants" "$h/MultiPoolReservationLedgerV1.hpp" "$t" | tee "$RUNNER_TEMP/mutants.log"
+          grep -Fx 'LEDGER_LIFECYCLE_MUTATION_PASS mutants=3' "$RUNNER_TEMP/mutants.log"
           git diff --exit-code HEAD --

@@ -22,7 +22,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           inc=src/main/cpp/oreslang/runtime
           src=verification/scoped_allocation_race.cpp
-          test "$(git hash-object "$inc/MultiPoolReservationLedgerV1.hpp")" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          test "$(git hash-object "$inc/MultiPoolReservationLedgerV1.hpp")" = 8e7f1e5ee4861956be209873ec30148e33d7581a
           test "$(git hash-object "$inc/MultiPoolScopedAllocationV1.hpp")" = ef24c41f1b1bae1f0f8bae1050bd70ff4cd3257e
           test "$(git hash-object "$src")" = 67e66ed20af85f4e05469c244e2731bc5e2c745f
           sudo apt-get update -qq
