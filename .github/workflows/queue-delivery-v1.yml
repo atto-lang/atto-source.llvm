@@ -1,0 +1,26 @@
+name: Queue delivery v1 canonical contract parity
+on:
+  pull_request:
+    paths:
+      - contracts/queue-delivery-v1/lease-guards.atto
+      - .github/workflows/queue-delivery-v1.yml
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify canonical source bytes
+        env:
+          EXPECTED: 3618b3090f30a25c727d47538b811ed82bd87175
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = "$EXPECTED"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo QUEUE_DELIVERY_V1_CANONICAL_CONTRACT_PASS
