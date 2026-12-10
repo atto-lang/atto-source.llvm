@@ -100,6 +100,14 @@ public:
         {std::lock_guard<std::mutex> hold(mutex_);sealed_=true;}
         cv_.notify_one();
     }
+    // Owner-only advisory guard for a composed dispatch path. Only the owner
+    // can start a callback, so the result remains valid on its current stack
+    // until it enters another pump operation. Not an external execution lease.
+    bool can_dispatch_here(){
+        if(local_identity().get()!=owner_.get())return false;
+        std::lock_guard<std::mutex> hold(mutex_);
+        return !active_;
+    }
     template<class F> Result run_one(std::chrono::milliseconds timeout,F&& f){
         if(local_identity().get()!=owner_.get())return Result::foreign;
         std::unique_lock<std::mutex> hold(mutex_);

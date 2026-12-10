@@ -10,14 +10,16 @@ using namespace std::chrono_literals;
 static void check(bool b){if(!b)std::abort();}
 int main(){
     using P=OwnerCompletionPump<1>;using R=P::Result;
-    P p,q;auto a=p.reserve();check(a.has_value());check(!p.reserve());
+    P p,q;check(p.can_dispatch_here());auto a=p.reserve();check(a.has_value());check(!p.reserve());
     check(!q.complete(*a,9));check(!q.cancel(*a));check(p.cancel(*a));
     auto b=p.reserve();check(b.has_value());check(!p.complete(*a,1));check(!p.cancel(*a));
     check(p.complete(*b,42));check(!p.complete(*b,43));check(!p.cancel(*b));
-    std::thread foreign([&]{check(p.run_one(0ms,[](auto){check(false);})==R::foreign);});foreign.join();
-    check(p.run_one(0ms,[&](auto v){check(v==42);check(!p.reserve());check(p.run_one(0ms,[](auto){check(false);})==R::busy);})==R::ran);
+    std::thread foreign([&]{check(!p.can_dispatch_here());check(p.run_one(0ms,[](auto){check(false);})==R::foreign);});foreign.join();
+    check(p.run_one(0ms,[&](auto v){check(v==42);check(!p.can_dispatch_here());check(!p.reserve());check(p.run_one(0ms,[](auto){check(false);})==R::busy);})==R::ran);
+    check(p.can_dispatch_here());
     auto c=p.reserve();check(c.has_value());check(p.complete(*c,5));
     try{p.run_one(0ms,[](auto){throw std::runtime_error("callback");});check(false);}catch(const std::runtime_error&){}
+    check(p.can_dispatch_here());
     auto d=p.reserve();check(d.has_value());p.seal();check(!p.reserve());
     check(p.run_one(0ms,[](auto){check(false);})==R::timeout);
     check(p.complete(*d,7));check(p.run_one(0ms,[](auto v){check(v==7);})==R::ran);
