@@ -39,5 +39,24 @@ int main(){
     while(total<producers*each){auto r=inbox.run_one(2s,[&](auto v){auto i=v>>32;check(i<producers);check((v&0xffffffffu)==++seen[i]);++total;});check(r==Q::Result::ran);}
     for(auto& t:threads){t.join();}
     inbox.seal();check(inbox.run_one(0ms,[](auto){check(false);})==Q::Result::drained);
-    std::cout<<"OWNER_PUMP_PASS "<<total<<" completions; 256 cancel/complete races; stale/foreign/exception/drain checks\n";
+    // Exhaust all slots at a small generation limit through cancel, completion,
+    // and exceptional unwind. None may return to the free stack a third time.
+    using E=OwnerCompletionPump<8,2>;E exhausted;
+    std::vector<E::Ticket> first,second;
+    for(unsigned i=0;i<8;++i){auto t=exhausted.reserve();check(t.has_value());first.push_back(*t);}
+    check(!exhausted.reserve());
+    for(const auto& t:first)check(exhausted.cancel(t));
+    for(unsigned i=0;i<8;++i){auto t=exhausted.reserve();check(t.has_value());second.push_back(*t);}
+    check(!exhausted.reserve());
+    for(const auto& t:first){check(!exhausted.cancel(t));check(!exhausted.complete(t,99));}
+    for(unsigned i=0;i<8;++i){if(i%2==0)check(exhausted.cancel(second[i]));else check(exhausted.complete(second[i],i));}
+    check(!exhausted.reserve());
+    for(unsigned i=1;i<8;i+=2){
+        if(i==3){try{exhausted.run_one(0ms,[&](auto v){check(v==i);throw std::runtime_error("exhaust");});check(false);}catch(const std::runtime_error&){}}
+        else check(exhausted.run_one(0ms,[&](auto v){check(v==i);})==E::Result::ran);
+        check(!exhausted.reserve());
+    }
+    for(const auto& t:second){check(!exhausted.cancel(t));check(!exhausted.complete(t,99));}
+    exhausted.seal();check(exhausted.run_one(0ms,[](auto){check(false);})==E::Result::drained);
+    std::cout<<"OWNER_PUMP_PASS "<<total<<" completions; 256 cancel/complete races; stale/foreign/exception/drain and 16 exhausted reservations checked\n";
 }
