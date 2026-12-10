@@ -190,6 +190,27 @@ inline bool native_trap_contains_remainder(const Expression& e) {
 }
 
 
+// Syntax-only admission for nested, effect-free scalar reads. The ordinary
+// scalar and ownership passes must still resolve each lexical leaf.
+inline bool native_trap_readonly_integer(const Expression& e, std::size_t depth = 0) {
+    if (depth > 64) return false;
+    switch (e.kind) {
+        case Expression::Kind::Integer: return true;
+        case Expression::Kind::Variable: return !e.native_box_read;
+        case Expression::Kind::Negate:
+            return e.left && native_trap_readonly_integer(*e.left, depth + 1);
+        case Expression::Kind::Add:
+        case Expression::Kind::Subtract:
+        case Expression::Kind::Multiply:
+        case Expression::Kind::Remainder:
+        case Expression::Kind::Modulo:
+            return e.left && e.right &&
+                native_trap_readonly_integer(*e.left, depth + 1) &&
+                native_trap_readonly_integer(*e.right, depth + 1);
+        default: return false;
+    }
+}
+
 struct Parameter {
     enum class Mode { Value, Borrow, BorrowMut };
     std::string name;

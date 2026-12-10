@@ -32,6 +32,7 @@ struct LocalOwnership {
     bool record_view = false; // readonly materialized value, not an incoming loan
     bool mutable_owner = false; // lexical let mut or exclusive borrowed parameter
     bool assignable = false; // lexical slot replacement, not referent mutation
+    bool readonly_i64_value_parameter = false; // checked lexical parameter provenance
     std::size_t shared_loans = 0;
     bool exclusive_loan = false;
     // A subset of the aggregate loan counts identifies direct scalar slots
@@ -79,6 +80,27 @@ LocalOwnership& local(const Expression& expr, Locals& locals) {
 
 void check_value(const Expression& expr, Locals& locals, const Functions& functions);
 void check_pure_guard(const Expression& expr, Locals& locals, const Functions& functions);
+
+// A trapped expression may read only immutable, by-value, unloaned scalar
+// storage. Ordinary type checking separately proves signed i64 identity.
+// In particular, never mistake a region handle or borrowed place for i64.
+void check_trap_readonly_leaves(const Expression& expr, Locals& locals) {
+    if (!native_trap_readonly_integer(expr))
+        reject(expr, "E_TRAP_READONLY_PROFILE: unsupported arithmetic expression");
+    if (expr.kind == Expression::Kind::Variable) {
+        auto& source = local(expr, locals);
+        if (source.mode != Mode::Value || source.moved || source.heap_owned ||
+                source.native_box_i64 || source.int_array || source.record_view ||
+                !source.class_name.empty() ||
+                (source.mutable_owner && !source.readonly_i64_value_parameter) || source.assignable ||
+                source.shared_loans || source.exclusive_loan ||
+                !source.direct_shared_loans.empty() || !source.direct_exclusive_loans.empty())
+            reject(expr, "E_TRAP_READONLY_PROFILE: requires immutable unloaned by-value scalar");
+        return;
+    }
+    if (expr.left) check_trap_readonly_leaves(*expr.left, locals);
+    if (expr.right) check_trap_readonly_leaves(*expr.right, locals);
+}
 
 LocalOwnership& checked_field(const std::string& receiver, const std::string& field,
                                std::size_t offset, Locals& locals) {
@@ -511,6 +533,11 @@ void check_value(const Expression& expr, Locals& locals, const Functions& functi
             return;
         }
         case Expression::Kind::SumConstruct:
+            if (expr.trap_origin && expr.arguments.size() == 1 &&
+                    expr.arguments.front() &&
+                    !native_trap_pure_integer(*expr.arguments.front()))
+                check_trap_readonly_leaves(*expr.arguments.front(), locals);
+            [[fallthrough]];
         case Expression::Kind::SumAccess:
         case Expression::Kind::RecordConstruct:
             if (expr.left) check_value(*expr.left, locals, functions);
@@ -810,6 +837,9 @@ void validate_i64_ownership(Program& program) {
             // their identifiers remain read-only. Borrowed parameters retain
             // caller loans. Const locals do not gain referent mutability.
             entry.mutable_owner = param.mode == Mode::Value;
+            entry.readonly_i64_value_parameter = param.mode == Mode::Value &&
+                param.class_name.empty() && param.sum_type.empty() &&
+                param.scalar_type == ScalarType::I64;
             // Parameter bindings are val slots even for exclusive loans.
             // Referent capability does not grant identifier reassignment.
             entry.class_name = param.class_name;

@@ -192,10 +192,24 @@ llvm::Value* checked_signed_arithmetic(llvm::IRBuilder<>& builder,
 // overflow and zero-divisor edges short-circuit later operands; ordinary lowering is unchanged.
 llvm::Value* lower_trapped_i64(const Expression& e, llvm::IRBuilder<>& builder,
                               llvm::Type* i64, llvm::BasicBlock* failure,
-                              llvm::BasicBlock* zero_divisor) {
+                              llvm::BasicBlock* zero_divisor,
+                              const std::unordered_map<std::string, llvm::Value*>& storage,
+                              const RegionMoveLowering* moves) {
     using K = Expression::Kind;
     if (e.kind == K::Integer)
         return llvm::ConstantInt::getSigned(i64, e.integer);
+    if (e.kind == K::Variable) {
+        if (!moves || !moves->hosted_trap_arithmetic || moves->checked_failure ||
+                e.native_box_read || e.resolved_type != ScalarType::I64 ||
+                !e.resolved_class.empty() || !e.sum_type.empty() ||
+                (moves->native_box_names && moves->native_box_names->count(e.name)) ||
+                (moves->live_flags && moves->live_flags->count(e.name)) ||
+                (moves->array_names && moves->array_names->count(e.name)) ||
+                (moves->iterator_item_tags && moves->iterator_item_tags->count(e.name)))
+            throw std::runtime_error("E_TRAP_READONLY_PROFILE: unproved scalar storage");
+        return builder.CreateLoad(i64,
+            require_native_entry(storage, e.name, "trap scalar storage"), e.name + ".trap.read");
+    }
     const bool negate = e.kind == K::Negate;
     const bool remainder = e.kind == K::Remainder || e.kind == K::Modulo;
     if (!negate && !remainder && e.kind != K::Add && e.kind != K::Subtract && e.kind != K::Multiply)
@@ -203,8 +217,8 @@ llvm::Value* lower_trapped_i64(const Expression& e, llvm::IRBuilder<>& builder,
     if (!e.left || (!negate && !e.right))
         throw std::runtime_error("incomplete native trap arithmetic");
     auto* lhs = negate ? llvm::ConstantInt::get(i64, 0)
-                       : lower_trapped_i64(*e.left, builder, i64, failure, zero_divisor);
-    auto* rhs = lower_trapped_i64(negate ? *e.left : *e.right, builder, i64, failure, zero_divisor);
+                       : lower_trapped_i64(*e.left, builder, i64, failure, zero_divisor, storage, moves);
+    auto* rhs = lower_trapped_i64(negate ? *e.left : *e.right, builder, i64, failure, zero_divisor, storage, moves);
     if (remainder) {
         auto* proceed = llvm::BasicBlock::Create(builder.getContext(), "trap.rem.ok",
             builder.GetInsertBlock()->getParent());
@@ -264,11 +278,12 @@ llvm::Value* lower(const Expression& expr,
                     type.kind != NativeSumType::Kind::Result ||
                     type.value_type != ScalarType::I64 || expr.name != "Ok" ||
                     expr.arguments.size() != 1 || !expr.arguments.front() ||
-                    !native_trap_pure_integer(*expr.arguments.front()) ||
+                    !native_trap_readonly_integer(*expr.arguments.front()) ||
                     expr.sum_type != "Result<int,Error>")))
                 throw std::runtime_error("unproved native trap AST reached LLVM codegen");
             if (expr.trap_origin && !moves->hosted_trap_arithmetic &&
-                    native_trap_contains_remainder(*expr.arguments.front()))
+                    (native_trap_contains_remainder(*expr.arguments.front()) ||
+                     !native_trap_pure_integer(*expr.arguments.front())))
                 throw std::runtime_error("E_TRAP_REMAINDER_PROFILE_UNSUPPORTED: closed remainder recovery requires hosted non-actor native profile");
             if (expr.trap_origin && moves->hosted_trap_arithmetic &&
                     expr.arguments.front()->kind != Expression::Kind::Integer) {
@@ -282,7 +297,7 @@ llvm::Value* lower(const Expression& expr,
                     "trap.division.zero.err", function);
                 auto* join = llvm::BasicBlock::Create(builder.getContext(),
                     "trap.arithmetic.result", function);
-                auto* payload = lower_trapped_i64(*expr.arguments.front(), builder, i64, failed, zero_divisor);
+                auto* payload = lower_trapped_i64(*expr.arguments.front(), builder, i64, failed, zero_divisor, storage, moves);
                 auto* success = builder.GetInsertBlock();
                 builder.CreateBr(join);
                 builder.SetInsertPoint(failed);
