@@ -21,6 +21,7 @@ RUNTIME_FILES = (
     "NativeOresVM.c",
     "NativeActorFuture.c",
     "SourceActorBootstrap.c",
+    "NativeActorLogicalFramesV1.c",
     "NativeExecutionContextStore.c",
     "NativeContinuationStore.c",
     "NativeAwaitTraceBridge.c",
@@ -37,7 +38,7 @@ NEGATIVE = (
 )
 FIELDS = {
     "constructor_on_worker", "released", "ready", "accepted",
-    "processed", "abandoned", "last",
+    "processed", "abandoned", "last", "successful", "failed", "failure_code",
 }
 
 def execute(argv, timeout=90):
@@ -48,12 +49,14 @@ def digest(data):
 
 def actor_receipt(line):
     parts = line.split()
-    assert parts[0] == "SOURCE_ACTOR_SPAWN_STOP_VERIFIED", line
+    assert parts and parts[0] == "SOURCE_ACTOR_SPAWN_STOP_VERIFIED", line
     items = {}
     for part in parts[1:]:
         key, sep, number = part.partition("=")
         assert sep and key in FIELDS and key not in items, part
-        assert re.fullmatch(r"-?[0-9]+", number), part
+        signed = key == "last" and number.startswith("-")
+        digits = number[1:] if signed else number
+        assert digits and digits.isascii() and digits.isdecimal(), part
         items[key] = int(number)
     assert set(items) == FIELDS, items
     assert items["released"] == 1, items
@@ -61,6 +64,14 @@ def actor_receipt(line):
     assert items["ready"] in (0, 1), items
     if items["constructor_on_worker"] == 0:
         assert items["ready"] == items["processed"] == items["last"] == 0, items
+    assert all(0 <= value <= (1 << 64) - 1 for key, value in items.items()
+               if key != "last"), items
+    assert -(1 << 63) <= items["last"] < (1 << 63), items
+    assert items["processed"] <= items["accepted"], items
+    assert items["abandoned"] == items["accepted"] - items["processed"], items
+    assert items["successful"] <= items["processed"], items
+    assert items["failed"] == items["processed"] - items["successful"], items
+    assert items["failure_code"] == 0 or items["failed"] > 0, items
     return items
 
 def last_for(name, actor_index, processed):
@@ -174,6 +185,7 @@ def main():
                 assert rec["accepted"] == expected_admitted[index], (name, index, rec)
                 assert 0 <= rec["processed"] <= rec["accepted"], (name, rec)
                 assert rec["abandoned"] == rec["accepted"] - rec["processed"], (name, rec)
+                assert rec["successful"] == rec["processed"] and rec["failed"] == 0 and rec["failure_code"] == 0, (name, rec)
                 assert rec["last"] == last_for(name, index, rec["processed"]), (name, rec)
             assert digest(source.read_bytes()) == before[name], name
             assert digest(compiler.read_bytes()) == compiler_before, (
