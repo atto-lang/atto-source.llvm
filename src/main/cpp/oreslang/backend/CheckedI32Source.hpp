@@ -57,7 +57,10 @@ class Compiler {
         b.SetInsertPoint(bad);b.CreateCall(native_trap(module));b.CreateUnreachable();
         b.SetInsertPoint(good);
         // No nsw/nuw poison flags: the explicit guard is the runtime contract.
-        return b.CreateShl(operand,llvm::ConstantInt::get(i32(),scale.shift),"scale.result");
+        auto* shifted=scale.shift==0?operand:b.CreateShl(operand,llvm::ConstantInt::get(i32(),scale.shift),"scale.result");
+        // Signed admission covers the final product, not an intermediate shift.
+        // Plain modular negation is intentional; do not add nsw/nuw.
+        return scale.negative?b.CreateNeg(shifted,"scale.negated"):shifted;
     }
     Scalar arithmetic(CheckedI32Op op,Scalar a,Scalar rhs) {
         Interval r;
@@ -70,7 +73,7 @@ class Compiler {
             }
         }
         if(optimize_scale&&static_profile&&active&&op==CheckedI32Op::Multiply) {
-            // Restrict to a local read and a positive literal. No compound
+            // Restrict to a local read and a signed power-of-two literal. No compound
             // expression is duplicated, discarded, or evaluated out of order.
             const Scalar* leaf=nullptr;
             const Scalar* literal=nullptr;

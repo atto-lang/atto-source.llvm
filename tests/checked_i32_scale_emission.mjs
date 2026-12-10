@@ -61,7 +61,7 @@ int main(int argc,char**argv){
             }
         }
     }
-    for(const expr of ['x * 0','x * 1','x * 3','x * -2','(x + 1) * 2']){
+    for(const expr of ['x * 0','x * 1','x * 3','x * -3','(x + 1) * 2']){
         const code=source(-10n,10n,expr);
         assert.equal(ir(code,normal),ir(code,optimized));retained++;
     }
@@ -69,4 +69,36 @@ int main(int argc,char**argv){
     assert.equal(ir(dead,normal),ir(dead,optimized));retained++;
     assert.deepEqual([modules,denials,retained],[120,120,6]);assert.ok(values>0);
     console.log(`LLVM_I32_SCALE_EMISSION_PASS modules=${modules} values=${values} static_denials=${denials} retained=${retained}`);
+    let negativeModules=0,negativeValues=0,negativeDenials=0;
+    for(let k=0n;k<=31n;k++){
+        const m=1n<<k,f=-m,lo=-(MAX/m),hi=(-MIN/m)>MAX?MAX:(-MIN/m);
+        for(const expr of ['x * '+f,f+' * x']){
+            const code=source(lo,hi,expr),a=ir(code,normal),b=ir(code,optimized);negativeModules+=2;
+            assert.match(a,/llvm\.smul\.with\.overflow\.i32/);
+            if(k>0n)assert.match(b,new RegExp('shl i32 [^,]+, '+k+'\\b'));
+            assert.match(b,/\bsub i32 0,/);assert.match(b,/scale\.trap/);
+            assert.doesNotMatch(b,/\b(?:shl|sub) (?:nsw|nuw)/);
+            for(const opt of ['-O0','-O2']){
+                const normalExe=native(a,'negative-normal',opt),optimizedExe=native(b,'negative-optimized',opt);
+                for(const x of new Set([MIN,MAX,lo-1n,lo,lo+1n,hi-1n,hi,hi+1n,-1n,0n,1n])){
+                    if(x<MIN||x>MAX)continue;
+                    const expected=(x>=lo&&x<=hi?x*f:0n)+'\n';
+                    assert.equal(ok(run(normalExe,[String(x)]),'negative normal guest'),expected);
+                    assert.equal(ok(run(optimizedExe,[String(x)]),'negative optimized guest'),expected);negativeValues++;
+                }
+            }
+            for(const [l,h] of [[lo-1n,hi],[lo,hi+1n]]){
+                if(l<MIN||h>MAX)continue;
+                writeFileSync(src,source(l,h,expr));
+                for(const flag of [normal,optimized]){
+                    const r=run(compiler,[flag,src]);
+                    assert.equal(r.signal,null);assert.equal(r.status,1);assert.equal(r.stdout,'');
+                    assert.match(r.stderr,/E_CHECKED_I32_UNPROVEN/);
+                }
+                negativeDenials++;
+            }
+        }
+    }
+    assert.deepEqual([negativeModules,negativeValues,negativeDenials],[128,1364,126]);
+    console.log('LLVM_I32_NEGATIVE_SCALE_EMISSION_PASS modules='+negativeModules+' values='+negativeValues+' static_denials='+negativeDenials);
 } finally {rmSync(dir,{recursive:true,force:true});}
