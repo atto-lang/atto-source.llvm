@@ -35,4 +35,39 @@ sed 's/tail call i64 @inspect/call i64 @inspect/' "$tmp/before.ll" > "$tmp/negat
 if cmp -s "$tmp/before.ll" "$tmp/negative.ll"; then exit 1; fi
 if "$rewrite" "$tmp/negative.ll" "$tmp/rejected.ll"; then exit 1; fi
 test ! -e "$tmp/rejected.ll"
-echo 'LLVM_DIRECT_FORWARD_FIXTURE_PASS:4_native_executions_1_rejection'
+# Source-free valid IR controls are separate from actual Atto guest evidence.
+cat > "$tmp/control.ll" <<'IR'
+define i64 @inspect(ptr %p) {
+  %v = load i64, ptr %p
+  ret i64 %v
+}
+define i64 @forward(ptr %p) {
+  %v = tail call i64 @inspect(ptr %p)
+  ret i64 %v
+}
+define i64 @local_owner(i64 %x) {
+  %p = alloca i64
+  store i64 %x, ptr %p
+  %v = call i64 @forward(ptr %p)
+  ret i64 %v
+}
+define i32 @main() {
+  %v = call i64 @local_owner(i64 42)
+  %r = trunc i64 %v to i32
+  ret i32 %r
+}
+IR
+"$rewrite" "$tmp/control.ll" "$tmp/control-after.ll"
+for mode in volatile atomic recursive extra; do
+    case "$mode" in
+      volatile) sed 's/load i64, ptr %p/load volatile i64, ptr %p/' "$tmp/control.ll" ;;
+      atomic) sed 's/load i64, ptr %p/load atomic i64, ptr %p monotonic, align 8/' "$tmp/control.ll" ;;
+      recursive) sed 's/load i64, ptr %p/call i64 @forward(ptr %p)/' "$tmp/control.ll" ;;
+      extra) sed 's/%v = load i64, ptr %p/%unused = add i64 1, 2\n  %v = load i64, ptr %p/' "$tmp/control.ll" ;;
+    esac > "$tmp/$mode.ll"
+    # Require a valid LLVM module independently of the adapter rejection.
+    "$clang" -x ir -c "$tmp/$mode.ll" -o "$tmp/$mode.o"
+    if "$rewrite" "$tmp/$mode.ll" "$tmp/$mode-out.ll"; then exit 1; fi
+    test ! -e "$tmp/$mode-out.ll"
+done
+echo 'LLVM_DIRECT_FORWARD_FIXTURE_PASS:4_native_executions_1_source_rejection_4_source_free_rejections'
