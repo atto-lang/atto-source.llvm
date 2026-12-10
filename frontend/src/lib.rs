@@ -386,3 +386,6 @@ mod directional_pipe_guest_gate_tests {
         assert!(compile(source).is_ok());
     }
 }
+
+/// Opt-in bounded local nominal enum Wasm dispatch kernel (distinct ABI).
+pub mod nominal_enum_local_dispatch_v1;
