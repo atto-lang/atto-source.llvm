@@ -24,6 +24,22 @@ static bool direct(LLVMValueRef c, LLVMValueRef f) {
         plain(c, 1, true);
 }
 
+// A fixture leaf must be a single non-atomic, non-volatile scalar load
+// directly from its incoming pointer, returned unchanged. A general terminal
+// could observe a frame, call back into the wrapper or perform cleanup.
+static bool simple_leaf(LLVMValueRef f) {
+    if (LLVMCountBasicBlocks(f) != 1 || LLVMHasPersonalityFn(f)) return false;
+    auto load = LLVMGetFirstInstruction(LLVMGetFirstBasicBlock(f));
+    if (!load || !LLVMIsALoadInst(load) || LLVMGetNumOperands(load) != 1 ||
+        LLVMGetOperand(load, 0) != LLVMGetParam(f, 0) ||
+        LLVMGetVolatile(load) || LLVMGetOrdering(load) != LLVMAtomicOrderingNotAtomic ||
+        LLVMGetTypeKind(LLVMTypeOf(load)) != LLVMIntegerTypeKind ||
+        LLVMGetIntTypeWidth(LLVMTypeOf(load)) != 64) return false;
+    auto ret = LLVMGetNextInstruction(load);
+    return ret && LLVMIsAReturnInst(ret) && LLVMGetNumOperands(ret) == 1 &&
+        LLVMGetOperand(ret, 0) == load && !LLVMGetNextInstruction(ret);
+}
+
 static bool rewrite(LLVMModuleRef m) {
     auto wrapper = LLVMGetNamedFunction(m, "forward");
     auto leaf = LLVMGetNamedFunction(m, "inspect");
@@ -36,7 +52,7 @@ static bool rewrite(LLVMModuleRef m) {
         LLVMGetTypeKind(LLVMTypeOf(LLVMGetParam(wrapper, 0))) != LLVMPointerTypeKind ||
         LLVMGetFunctionCallConv(wrapper) != LLVMGetFunctionCallConv(leaf) ||
         LLVMHasPersonalityFn(wrapper) || !plain(wrapper, 1, false) ||
-        !plain(leaf, 1, false)) return false;
+        !plain(leaf, 1, false) || !simple_leaf(leaf)) return false;
     auto body = LLVMGetFirstInstruction(LLVMGetFirstBasicBlock(wrapper));
     if (!direct(body, leaf) || !LLVMIsTailCall(body) ||
         LLVMGetOperand(body, 0) != LLVMGetParam(wrapper, 0)) return false;
