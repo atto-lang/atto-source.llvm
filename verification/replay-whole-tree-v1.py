@@ -47,10 +47,24 @@ for i,clause in enumerate(clauses[:5]):
     print(f"obligation {i+1}: {len(domain)} UNSAT (relaxed premises)",flush=True)
 
 def witness(low_intermediate):
-    fixed = "(assert (and active (not peerActive) (= src 3) (= dst 5) (= peer 0) (= gen 1) (= token 1) (= q0 1) (= q1 1) (= r0 0) (= r1 0) (= n 0) (= p 0)))\n"
-    return fixed + "\n".join(f"(assert (= (cap {n} {p}) {0 if low_intermediate and (n,p)==(4,0) else 10}))" for n,p in points)+"\n"
+    # Assign every free constant and the entire cap function directly,
+    # rather than asking the UF solver to infer a ground interpretation.
+    fixed = {"active":"true","peerActive":"false","src":"3","dst":"5",
+             "peer":"0","gen":"1","token":"1","q0":"1","q1":"1",
+             "r0":"0","r1":"0","n":"0","p":"0"}
+    a = prefix
+    for name,value in fixed.items():
+        kind = "Bool" if name in ("active","peerActive") else "Int"
+        old = f"(declare-const {name} {kind})"
+        assert a.count(old)==1
+        a = a.replace(old,f"(define-fun {name} () {kind} {value})")
+    old = "(declare-fun cap (Int Int) Int)"
+    assert a.count(old)==1
+    expr = "(ite (and (= a 4) (= d 0)) 0 10)" if low_intermediate else "10"
+    a = a.replace(old,f"(define-fun cap ((a Int) (d Int)) Int {expr})")
+    return a
 for i,clause in enumerate(clauses[5:],6):
-    solve(prefix+witness(i==6)+clause+"(check-sat)\n","sat")
+    solve(witness(i==6)+clause+"(check-sat)\n","sat")
     print(f"obligation {i}: SAT under full original premises",flush=True)
 assert count==49
 print("CBC_WHOLE_TREE_SPLIT_PASS unsat=49 sat=2")
