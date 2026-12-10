@@ -1,0 +1,32 @@
+name: Error root scope settlement native reference (exact head)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/ErrorRootArenaV1.hpp'
+      - 'tests/error_root_scope_exit_v1_test.cpp'
+      - '.github/workflows/error-root-scope-exit-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/ErrorRootArenaV1.hpp)" = 17af6afe03a5ada053ce88954ea2d6eb9895511b
+          test "$(git hash-object tests/error_root_scope_exit_v1_test.cpp)" = fb066d3450d2cce2a8908cc2259c4a95acd74a2e
+          clang++ --version
+          for opt in '-O0' '-O2' '-O1 -fsanitize=address,undefined -fno-omit-frame-pointer'; do
+            clang++ -std=c++20 -Wall -Wextra -Werror -pedantic $opt -Isrc/main/cpp/oreslang/runtime tests/error_root_scope_exit_v1_test.cpp -o "$RUNNER_TEMP/error-root-scope"
+            "$RUNNER_TEMP/error-root-scope" | tee "$RUNNER_TEMP/error-root-scope.log"
+            grep -Fx 'PASS 2072 cases, 45346 assertions, 180 admitted, 1892 rejected; REFERENCE_ONLY' "$RUNNER_TEMP/error-root-scope.log"
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
