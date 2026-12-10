@@ -1,0 +1,47 @@
+name: Standalone actor frame qualification
+on:
+  pull_request:
+    paths:
+      - src/main/cpp/oreslang/runtime/ActorFrameArena.hpp
+      - tests/actor_frame_arena_*.cpp
+      - tests/run_actor_frame_qualification.py
+      - formal/actor-frame-*.smt2
+      - .github/workflows/actor-frame-qualification.yml
+  push:
+    branches: [main]
+    paths:
+      - src/main/cpp/oreslang/runtime/ActorFrameArena.hpp
+      - tests/actor_frame_arena_*.cpp
+      - tests/run_actor_frame_qualification.py
+      - formal/actor-frame-*.smt2
+      - .github/workflows/actor-frame-qualification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  standalone-frame:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+      - name: Qualify exact standalone source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for p in src/main/cpp/oreslang/runtime/ActorFrameArena.hpp tests/actor_frame_arena_refinement.cpp tests/actor_frame_arena_state_model.cpp tests/run_actor_frame_qualification.py formal/actor-frame-range-refinement.smt2 formal/actor-frame-quota-induction.smt2; do
+            test "$(git hash-object --no-filters "$p")" = "$(git rev-parse "HEAD:$p")"
+          done
+          python3 -I tests/run_actor_frame_qualification.py | tee "$RUNNER_TEMP/actor-frame.log"
+          grep -Fx 'ACTOR_FRAME_QUALIFICATION_PASS native_builds=4 scenarios=1536 transitions=590490 smt=10' "$RUNNER_TEMP/actor-frame.log"
+          git diff --exit-code HEAD --
