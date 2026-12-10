@@ -4,6 +4,9 @@ on:
     paths:
       - 'src/main/cpp/oreslang/frontend/Parser.cpp'
       - 'src/main/cpp/oreslang/frontend/Parser.hpp'
+      - 'src/main/cpp/oreslang/types/StructuralFormalResolution.hpp'
+      - 'src/main/cpp/oreslang/types/OwnershipChecker.cpp'
+      - 'tests/structural_formal_resolution.cpp'
       - 'tests/native_structural_shape_failclosed.rs'
       - 'tests/structural_projection_member_model.mjs'
       - '.github/workflows/structural-projection-parser-staging.yml'
@@ -29,6 +32,17 @@ jobs:
           test "$(git hash-object tests/structural_projection_member_model.mjs)" = 9d0d5251905401989ce2b201dbec0d7ee09514d4
           node tests/structural_projection_member_model.mjs | tee /tmp/member-model.txt
           grep -Fx '{"scope":"abstract member catalog; no parser refinement","bounds":{"names":3,"fieldLimit":2,"methodLimit":3,"arities":2},"states":99,"transitions":891,"admitted":261,"denied":630,"overloads":72,"publishDenied":57,"defects":{"ignore-field-before-method":true,"ignore-method-before-field":true,"deny-overloads":true,"no-budget":true}}' /tmp/member-model.txt
+      - name: Execute structural metadata resolution and ownership fence controls
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/cpp/oreslang/types/StructuralFormalResolution.hpp)" = f70d60765903d447c9adf1163c9285db28ab4365
+          test "$(git hash-object src/main/cpp/oreslang/types/OwnershipChecker.cpp)" = 13c0074628f570faaadbd67f7aefff622b384bf2
+          test "$(git hash-object tests/structural_formal_resolution.cpp)" = 067f95dd0bc97feb61bc87d510959034f25cc7c2
+          for cc in g++ clang++; do
+            "$cc" -std=c++20 -Wall -Wextra -Werror -pedantic -I src/main/cpp tests/structural_formal_resolution.cpp -o /tmp/structural-resolution
+            /tmp/structural-resolution | tee /tmp/structural-resolution.txt
+            grep -Fx 'STRUCTURAL_FORMAL_RESOLUTION_PASS checks=27' /tmp/structural-resolution.txt
+          done
       - run: sudo apt-get update && sudo apt-get install -y llvm-dev clang
       - name: Compile production compiler and execute actual admission gate
         run: |
