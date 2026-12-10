@@ -16,7 +16,19 @@ using View = std::shared_ptr<const Roster>;
 struct Reservation {
     const std::uint64_t episode;
     const View roster;
-    mutable std::atomic<bool> claimed{false};
+    enum State { fresh, staged, cleanup, published };
+    mutable std::mutex fence;
+    mutable State state=fresh;
+    bool issue() const {
+        std::lock_guard lock(fence);
+        if(state!=fresh)return false;
+        state=staged; return true;
+    }
+    bool fence_cleanup() const {
+        std::lock_guard lock(fence);
+        if(state==published)return false;
+        state=cleanup; return true;
+    }
     Reservation(std::uint64_t e, Roster r) : episode(e), roster(std::make_shared<const Roster>(r)) {
         if (!e || e > INT64_MAX || !r[0] || !r[1] || r[0] == r[1]) std::abort();
     }
@@ -30,11 +42,15 @@ class Claim {
     unsigned phase_=2;
 public:
     explicit Claim(Token token) : token_(std::move(token)) {
-        if (!token_ || token_->claimed.exchange(true)) throw std::logic_error("reservation already claimed");
+        if (!token_ || !token_->issue()) throw std::logic_error("reservation already claimed");
     }
     Token discard(std::uint64_t episode) {
         std::lock_guard lock(lock_);
         if (phase_!=2 || !token_ || token_->episode != episode) return {};
+        auto retained=token_;
+        std::lock_guard fence(retained->fence);
+        if(retained->state!=Reservation::staged)return {};
+        retained->state=Reservation::cleanup;
         phase_=3;
         return std::exchange(token_, {});
     }
@@ -63,14 +79,19 @@ public:
         std::lock_guard lock(claim.lock_);
         auto before = snapshot();
         if (claim.phase_!=2 || !token || token != claim.token_ || token->episode != episode || *before != Roster{0,0}) return {};
+        std::lock_guard fence(token->fence);
+        if(token->state!=Reservation::staged)return {};
         return std::unique_ptr<Prepared>(new Prepared(this, &claim, token, before));
     }
     bool commit(const Prepared* p, Claim& claim, std::uint64_t episode) {
         if (!p || p->registry_ != this || p->claim_ != &claim || p->token_->episode != episode) return false;
         std::lock_guard lock(claim.lock_);
         if (claim.phase_!=2 || claim.token_ != p->token_) return false;
+        std::lock_guard fence(p->token_->fence);
+        if(p->token_->state!=Reservation::staged)return false;
         auto before = p->before_;
         if (!view_.compare_exchange_strong(before, p->token_->roster)) return false;
+        p->token_->state=Reservation::published;
         claim.token_.reset();
         claim.phase_=4;
         return true;
@@ -133,6 +154,35 @@ int main() {
         check(stale.commit(p.get(),first,a)); check(!stale.commit(q.get(),second,a));
         check(second.discard(a)==u && second.finish_discard());
     }
+    for(unsigned round=0;round<256;++round) {
+        Registry reg; auto token=make_token(a,{1,2}); Claim claim(token);
+        auto before=reg.snapshot(); auto prepared=reg.prepare(claim,a,token); check(bool(prepared));
+        std::barrier start(2); bool published=false;
+        std::thread t([&]{start.arrive_and_wait();published=reg.commit(prepared.get(),claim,a);});
+        start.arrive_and_wait(); bool fenced=token->fence_cleanup(); t.join();
+        check(published!=fenced && (reg.snapshot()!=before)==published);
+        check(!reg.commit(prepared.get(),claim,a) && !claim.discard(a));
+        check(token->fence_cleanup()!=published);
+        bool denied=false; try { Claim retry(token); } catch(const std::logic_error&) { denied=true; }
+        check(denied);
+    }
+    for(unsigned round=0;round<256;++round) {
+        auto token=make_token(a,{1,2}); std::unique_ptr<Claim> claim;
+        std::barrier start(2);
+        std::thread t([&]{start.arrive_and_wait();try { claim=std::make_unique<Claim>(token); } catch(const std::logic_error&) {}});
+        start.arrive_and_wait(); check(token->fence_cleanup()); t.join();
+        Registry reg;
+        if(claim)check(!reg.prepare(*claim,a,token) && !claim->discard(a));
+        bool denied=false; try { Claim retry(token); } catch(const std::logic_error&) { denied=true; }
+        check(denied);
+    }
+    for(unsigned round=0;round<256;++round) {
+        Registry reg; auto token=make_token(a,{1,2}); Claim claim(token);
+        auto before=reg.snapshot(); auto p=reg.prepare(claim,a,token);
+        if(round%2==0){check(reg.commit(p.get(),claim,a));check(!token->fence_cleanup());}
+        else {check(claim.discard(a)==token);check(token->fence_cleanup());check(!reg.commit(p.get(),claim,a));check(reg.snapshot()==before);check(claim.finish_discard());}
+    }
+    std::cout << "PASS CLEANUP_FENCE publish_cleanup_races=256 issue_cleanup_races=256 forced_orderings=256\n";
     std::cout << "PASS OWNED_NATIVE_TRACES histories=32768 transitions=163840 accepted=" << accepted << " denied=" << denied << '\n';
     std::cout << "PASS NATIVE_SHARED_CLAIM races=256 stale_cleanup=256 duplicate_claim_denials=512\n";
 }
