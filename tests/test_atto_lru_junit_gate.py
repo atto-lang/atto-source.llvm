@@ -31,8 +31,16 @@ class LruJunitReceiptTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             verify(self.output)
 
-    def test_exact_five_real_runs_admitted(self):
+    def test_exact_five_report_rows_admitted(self):
         self.check()
+
+    def test_receipt_label_does_not_claim_execution(self):
+        self.output.write_bytes(ET.tostring(self.root, encoding="utf-8"))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            verify(self.output)
+        self.assertIn("JUNIT_REPORT_ADMISSION=PASS", output.getvalue())
+        self.assertNotIn("GUEST_EXECUTION=PASS", output.getvalue())
 
     def test_missing_native_guest_denied(self):
         self.root.remove(list(self.root)[0])
