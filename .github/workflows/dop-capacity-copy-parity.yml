@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/DopLayout.hpp'
       - 'tests/dop_capacity_copy_parity_test.cpp'
+      - 'tests/dop_alignment_parity_test.cpp'
       - '.github/workflows/dop-capacity-copy-parity.yml'
   workflow_dispatch:
 permissions:
@@ -32,10 +33,14 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
-          for p in src/main/cpp/oreslang/runtime/DopLayout.hpp tests/dop_capacity_copy_parity_test.cpp; do
+          for p in src/main/cpp/oreslang/runtime/DopLayout.hpp tests/dop_capacity_copy_parity_test.cpp tests/dop_alignment_parity_test.cpp; do
             test "$(git rev-parse "HEAD:$p")" = "$(git hash-object --no-filters "$p")"
           done
           "$CXX" -std=c++17 "$OPT" -Wall -Wextra -Wpedantic -Werror \
             -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp \
             tests/dop_capacity_copy_parity_test.cpp -o "$RUNNER_TEMP/dop-capacity-copy-parity"
           timeout 60s "$RUNNER_TEMP/dop-capacity-copy-parity"
+          "$CXX" -std=c++17 "$OPT" -Wall -Wextra -Wpedantic -Werror \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp \
+            tests/dop_alignment_parity_test.cpp -o "$RUNNER_TEMP/dop-alignment-parity"
+          timeout 60s "$RUNNER_TEMP/dop-alignment-parity"
