@@ -549,6 +549,42 @@ public:
         return removed;
     }
 
+    struct SweepReceipt {
+        std::size_t topics = 0;
+        std::size_t subscriptions = 0;
+    };
+
+    // Host maintenance only. Hold registry view before bus lock, matching
+    // publication lock order. Exact live group/member epochs remain intact.
+    // This reclaims orphaned quotas when a delayed close/leave notification
+    // is lost; it does not grant any new publication authority.
+    SweepReceipt sweep_stale() {
+        return memberships_.with_locked_view([&](const auto& view) {
+            std::lock_guard<std::mutex> guard(mutex_);
+            SweepReceipt result;
+            for (auto it = topics_.begin(); it != topics_.end();) {
+                auto& topic = it->second;
+                const auto before = topic.subscribers.size();
+                if (view.group_incarnation(it->first.group_id) !=
+                        std::optional<std::uint64_t>{it->first.incarnation}) {
+                    for (const auto& sub : topic.subscribers) {
+                        resources_->release_bytes(sub.second.payload_bytes);
+                        resources_->release_subscription(sub.first.actor_id,
+                            sub.first.generation, sub.second.slots.size());
+                    }
+                    result.subscriptions += before;
+                    it = topics_.erase(it);
+                    ++result.topics;
+                } else {
+                    prune_stale_locked(it->first.group_id, topic, view);
+                    result.subscriptions += before - topic.subscribers.size();
+                    ++it;
+                }
+            }
+            return result;
+        });
+    }
+
     std::size_t subscriber_count(
             std::uint64_t group_id,
             const std::string& name) {
