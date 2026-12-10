@@ -1,0 +1,105 @@
+name: Native wake to ready lane bridge
+on:
+  pull_request:
+    paths:
+      - 'verification/wake_lane_bridge.cpp'
+      - 'verification/wake_lane_scale.cpp'
+      - 'verification/wake_lane_diagnostic.cpp'
+      - 'verification/pending_index.hpp'
+      - 'verification/pending_index_test.cpp'
+      - 'verification/wake_lane_retry.cpp'
+      - 'verification/wake_lane_priority.cpp'
+      - 'verification/wake_lane_domain.cpp'
+      - 'verification/wake_lane_index.cpp'
+      - 'verification/wake_lane_transaction.cpp'
+      - 'verification/lane_lock.cpp'
+      - 'verification/migration_budget.hpp'
+      - 'src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp'
+      - 'src/main/cpp/oreslang/runtime/CarrierProbePolicy.hpp'
+      - '.github/workflows/wake-lane-bridge.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Replay exact-head wake and queue integration
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          REPO_ID: ${{ github.repository_id }}
+        run: |
+          set -euo pipefail
+          test "$HEAD_REPO_ID" = "$REPO_ID"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters verification/wake_lane_bridge.cpp)" = e22c6e6d3b317cf1e09f080b6a57dc1c42a40e89
+          test "$(git hash-object --no-filters verification/pending_index.hpp)" = cbaf8e05469156fc5ed67dd7c830741cb0a6d11f
+          test "$(git hash-object --no-filters verification/lane_lock.cpp)" = 873d7034714606890f619a5c5d4e46140c8f9e42
+          test "$(git hash-object --no-filters verification/migration_budget.hpp)" = 4188443a3582a5e8e31e3cd90c3d9012e135e9d2
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp)" = 48b58c1468ee34d5b4cf19e0c0fbada5a1bdc46a
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/CarrierProbePolicy.hpp)" = 56de507bb5ea417d4bf875beb76bb45d03cea50c
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/wake_lane_bridge.cpp -o "$RUNNER_TEMP/bridge"
+          timeout 30 "$RUNNER_TEMP/bridge" | grep -Fx 'WAKE_LANE_BRIDGE_PASS wake_retire=2000 cancel_wake=2000'
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all verification/wake_lane_bridge.cpp -o "$RUNNER_TEMP/bridge-san"
+          timeout 30 "$RUNNER_TEMP/bridge-san" | grep -Fx 'WAKE_LANE_BRIDGE_PASS wake_retire=2000 cancel_wake=2000'
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=thread verification/wake_lane_bridge.cpp -o "$RUNNER_TEMP/bridge-tsan"
+          TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/bridge-tsan" | grep -Fx 'WAKE_LANE_BRIDGE_PASS wake_retire=2000 cancel_wake=2000'
+          test "$(git hash-object --no-filters verification/wake_lane_retry.cpp)" = 39b9a28a79ac53437bc06b8033352c039d00b166
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/wake_lane_retry.cpp -o "$RUNNER_TEMP/retry"
+          timeout 30 "$RUNNER_TEMP/retry" | grep -Fx 'WAKE_RETRY_PASS drained=2000 dual_release=2000 transfer=1'
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all verification/wake_lane_retry.cpp -o "$RUNNER_TEMP/retry-san"
+          timeout 30 "$RUNNER_TEMP/retry-san" | grep -Fx 'WAKE_RETRY_PASS drained=2000 dual_release=2000 transfer=1'
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=thread verification/wake_lane_retry.cpp -o "$RUNNER_TEMP/retry-tsan"
+          TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/retry-tsan" | grep -Fx 'WAKE_RETRY_PASS drained=2000 dual_release=2000 transfer=1'
+          test "$(git hash-object --no-filters verification/wake_lane_priority.cpp)" = 0b37619257acc3279548c059c34f5f7f803869b5
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/wake_lane_priority.cpp -o "$RUNNER_TEMP/priority"
+          timeout 30 "$RUNNER_TEMP/priority" | grep -Fx 'WAKE_PRIORITY_PASS rounds=2000 competing_calls=6000'
+          for san in address,undefined thread; do
+            g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize="$san" -no-pie verification/wake_lane_priority.cpp -o "$RUNNER_TEMP/priority-san"
+            TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/priority-san" | grep -Fx 'WAKE_PRIORITY_PASS rounds=2000 competing_calls=6000'
+          done
+          test "$(git hash-object --no-filters verification/wake_lane_domain.cpp)" = ab5b64db5bdc329bf11c5c61c9c8c2867b322fa6
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/wake_lane_domain.cpp -o "$RUNNER_TEMP/domain"
+          timeout 30 "$RUNNER_TEMP/domain" | grep -Fx 'WAKE_DOMAIN_PASS rounds=2000 domain_cycles=4000'
+          for san in address,undefined thread; do
+            g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize="$san" -no-pie verification/wake_lane_domain.cpp -o "$RUNNER_TEMP/domain-san"
+            TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/domain-san" | grep -Fx 'WAKE_DOMAIN_PASS rounds=2000 domain_cycles=4000'
+          done
+          test "$(git hash-object --no-filters verification/wake_lane_index.cpp)" = 39e63617e9c7ac17d8dfcea035d6509fcd8c9cc8
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/wake_lane_index.cpp -o "$RUNNER_TEMP/index"
+          timeout 30 "$RUNNER_TEMP/index" | grep -Fx 'WAKE_INDEX_PASS rounds=2000 readmissions=10000'
+          for san in address,undefined thread; do
+            g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize="$san" -no-pie verification/wake_lane_index.cpp -o "$RUNNER_TEMP/index-san"
+            TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/index-san" | grep -Fx 'WAKE_INDEX_PASS rounds=2000 readmissions=10000'
+          done
+          test "$(git hash-object --no-filters verification/wake_lane_transaction.cpp)" = 94a833dc102aa799ff4605be5d1c6d1b844be80f
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/wake_lane_transaction.cpp -o "$RUNNER_TEMP/transaction"
+          timeout 30 "$RUNNER_TEMP/transaction" | grep -Fx 'WAKE_TRANSACTION_PASS cancel_races=2000 lane_cycles=4000'
+          for san in address,undefined thread; do
+            g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize="$san" -no-pie verification/wake_lane_transaction.cpp -o "$RUNNER_TEMP/transaction-san"
+            TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/transaction-san" | grep -Fx 'WAKE_TRANSACTION_PASS cancel_races=2000 lane_cycles=4000'
+          done
+          test "$(git hash-object --no-filters verification/pending_index_test.cpp)" = 1095c944b805d0dbc116818efb4bf4ae719546ca
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror verification/pending_index_test.cpp -o "$RUNNER_TEMP/hierarchy"
+          timeout 30 "$RUNNER_TEMP/hierarchy" | grep -Fx 'PENDING_HIERARCHY_PASS sizes=10 random_ops=200000 dense_slots=6729'
+          g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie verification/pending_index_test.cpp -o "$RUNNER_TEMP/hierarchy-san"
+          timeout 30 "$RUNNER_TEMP/hierarchy-san" | grep -Fx 'PENDING_HIERARCHY_PASS sizes=10 random_ops=200000 dense_slots=6729'
+          test "$(git hash-object --no-filters verification/wake_lane_scale.cpp)" = a5e2eac72c69fb53052f12ca2f07746159393b75
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/wake_lane_scale.cpp -o "$RUNNER_TEMP/scale"
+          timeout 60 "$RUNNER_TEMP/scale" | grep -Fx 'WAKE_SCALE_PASS scenarios=20 readmissions=23160'
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie verification/wake_lane_scale.cpp -o "$RUNNER_TEMP/scale-san"
+          timeout 60 "$RUNNER_TEMP/scale-san" | grep -Fx 'WAKE_SCALE_PASS scenarios=20 readmissions=23160'
+          test "$(git hash-object --no-filters verification/wake_lane_diagnostic.cpp)" = d4e1534e65f912da400a9668d57311191cf2fa00
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/wake_lane_diagnostic.cpp -o "$RUNNER_TEMP/diagnostic"
+          timeout 45 "$RUNNER_TEMP/diagnostic" | grep -Fx 'WAKE_DIAGNOSTIC_PASS corruptions=7'
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie verification/wake_lane_diagnostic.cpp -o "$RUNNER_TEMP/diagnostic-san"
+          timeout 45 "$RUNNER_TEMP/diagnostic-san" | grep -Fx 'WAKE_DIAGNOSTIC_PASS corruptions=7'
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=thread -no-pie verification/wake_lane_scale.cpp -o "$RUNNER_TEMP/scale-tsan"
+          TSAN_OPTIONS=halt_on_error=1:detect_deadlocks=1 timeout 60 "$RUNNER_TEMP/scale-tsan" | grep -Fx 'WAKE_SCALE_PASS scenarios=20 readmissions=23160'
+          test -z "$(git status --porcelain --untracked-files=all)"

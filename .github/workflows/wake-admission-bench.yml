@@ -1,0 +1,48 @@
+name: Native wake admission granularity benchmark
+on:
+  pull_request:
+    paths:
+      - 'verification/wake_admission_bench.cpp'
+      - 'verification/wake_lane_bridge.cpp'
+      - 'verification/pending_index.hpp'
+      - 'verification/lane_lock.cpp'
+      - 'verification/migration_budget.hpp'
+      - 'src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp'
+      - 'src/main/cpp/oreslang/runtime/CarrierProbePolicy.hpp'
+      - '.github/workflows/wake-admission-bench.yml'
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head wake admission benchmark
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          REPO_ID: ${{ github.repository_id }}
+        run: |
+          set -euo pipefail
+          test "$HEAD_REPO_ID" = "$REPO_ID"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters verification/wake_admission_bench.cpp)" = a5d4169c477556cf47ae741cf2bbcc977989081d
+          test "$(git hash-object --no-filters verification/wake_lane_bridge.cpp)" = e22c6e6d3b317cf1e09f080b6a57dc1c42a40e89
+          test "$(git hash-object --no-filters verification/pending_index.hpp)" = cbaf8e05469156fc5ed67dd7c830741cb0a6d11f
+          test "$(git hash-object --no-filters verification/lane_lock.cpp)" = 873d7034714606890f619a5c5d4e46140c8f9e42
+          test "$(git hash-object --no-filters verification/migration_budget.hpp)" = 4188443a3582a5e8e31e3cd90c3d9012e135e9d2
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp)" = 48b58c1468ee34d5b4cf19e0c0fbada5a1bdc46a
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/CarrierProbePolicy.hpp)" = 56de507bb5ea417d4bf875beb76bb45d03cea50c
+          lscpu
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/wake_admission_bench.cpp -o "$RUNNER_TEMP/bench"
+          timeout 90 "$RUNNER_TEMP/bench" | tee "$RUNNER_TEMP/bench.log"
+          grep -Fx 'WAKE_ADMISSION_BENCH_PASS cases=75 cycles=3000000' "$RUNNER_TEMP/bench.log"
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie verification/wake_admission_bench.cpp -o "$RUNNER_TEMP/bench-san"
+          timeout 90 "$RUNNER_TEMP/bench-san" | tee "$RUNNER_TEMP/bench-san.log"
+          grep -Fx 'WAKE_ADMISSION_BENCH_PASS cases=75 cycles=3000000' "$RUNNER_TEMP/bench-san.log"
+          test -z "$(git status --porcelain --untracked-files=all)"

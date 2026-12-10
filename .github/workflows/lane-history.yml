@@ -1,0 +1,48 @@
+name: Native contended lane history reference
+on:
+  pull_request:
+    paths:
+      - 'verification/lane_history.cpp'
+      - 'verification/lane_lock.cpp'
+      - 'verification/migration_budget.hpp'
+      - 'src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp'
+      - 'src/main/cpp/oreslang/runtime/CarrierProbePolicy.hpp'
+      - '.github/workflows/lane-history.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute observed-history checker at exact source head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          REPO_ID: ${{ github.repository_id }}
+        run: |
+          set -euo pipefail
+          test "$HEAD_REPO_ID" = "$REPO_ID"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters verification/lane_history.cpp)" = 3a8acae3cf110153c660fcfad2bcb69541fb7521
+          test "$(git hash-object --no-filters verification/lane_lock.cpp)" = 873d7034714606890f619a5c5d4e46140c8f9e42
+          test "$(git hash-object --no-filters verification/migration_budget.hpp)" = 4188443a3582a5e8e31e3cd90c3d9012e135e9d2
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp)" = 48b58c1468ee34d5b4cf19e0c0fbada5a1bdc46a
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/CarrierProbePolicy.hpp)" = 56de507bb5ea417d4bf875beb76bb45d03cea50c
+          for a in 64 128; do
+            g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror -DATTO_HOST_LANE_ALIGNMENT="$a" verification/lane_history.cpp -o "$RUNNER_TEMP/history"
+            timeout 30 "$RUNNER_TEMP/history" | tee "$RUNNER_TEMP/history-$a.log"
+            grep -Ex 'LANE_HISTORY_PASS histories=6000 calls=18000 controls=2 elapsed_ms=[0-9]+' "$RUNNER_TEMP/history-$a.log"
+          done
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all verification/lane_history.cpp -o "$RUNNER_TEMP/history-san"
+          timeout 30 "$RUNNER_TEMP/history-san" | tee "$RUNNER_TEMP/history-san.log"
+          grep -Ex 'LANE_HISTORY_PASS histories=6000 calls=18000 controls=2 elapsed_ms=[0-9]+' "$RUNNER_TEMP/history-san.log"
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=thread verification/lane_history.cpp -o "$RUNNER_TEMP/history-tsan"
+          TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/history-tsan" | tee "$RUNNER_TEMP/history-tsan.log"
+          grep -Ex 'LANE_HISTORY_PASS histories=6000 calls=18000 controls=2 elapsed_ms=[0-9]+' "$RUNNER_TEMP/history-tsan.log"
+          test -z "$(git status --porcelain --untracked-files=all)"

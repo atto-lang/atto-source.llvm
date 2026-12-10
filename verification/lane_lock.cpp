@@ -9,14 +9,27 @@
 #include <mutex>
 #include <thread>
 
-class Queues {
+template<unsigned A> class BasicWakeLanes;
+
+template<unsigned A> class BasicQueues {
+    friend class BasicWakeLanes<A>;
+    static_assert(A>0 && A<=4096);
 public:
     struct Ticket { unsigned actor; uint64_t gen; bool operator==(const Ticket&) const = default; };
 private:
     enum Phase { idle, ready, running };
     struct Actor { std::mutex lock; uint64_t gen=0; Phase phase=idle; unsigned lane=0; MigrationBudget migration; };
-    struct Lane { std::mutex lock; std::array<Ticket,2> entries{}; unsigned size=0; };
-    std::array<Actor,8> actors{};
+    // Experimental host layout, not a portable claim about hardware cache size.
+#ifndef ATTO_HOST_LANE_ALIGNMENT
+#define ATTO_HOST_LANE_ALIGNMENT 64
+#endif
+    static_assert(ATTO_HOST_LANE_ALIGNMENT==64 || ATTO_HOST_LANE_ALIGNMENT==128);
+    struct alignas(ATTO_HOST_LANE_ALIGNMENT) Lane {
+        std::mutex lock; std::array<Ticket,2> entries{}; unsigned size=0;
+    };
+    static_assert(alignof(Lane)>=ATTO_HOST_LANE_ALIGNMENT);
+    static_assert(sizeof(Lane)%ATTO_HOST_LANE_ALIGNMENT==0);
+    std::array<Actor,A> actors{};
     std::array<Lane,4> lanes{};
     static unsigned domain(unsigned lane) { return lane/2; }
     static bool live(const Actor& a, Ticket t, Phase p, unsigned lane) {
@@ -91,19 +104,31 @@ public:
     }
     // Debug snapshot only: lock every actor, then every lane, in index order.
     bool invariant() {
-        std::array<std::unique_lock<std::mutex>,8> al;
+        std::array<std::unique_lock<std::mutex>,A> al;
         std::array<std::unique_lock<std::mutex>,4> ll;
         for(unsigned i=0;i<actors.size();++i) al[i]=std::unique_lock(actors[i].lock);
         for(unsigned i=0;i<lanes.size();++i) ll[i]=std::unique_lock(lanes[i].lock);
-        std::array<unsigned,8> seen{};
+        return invariant_quiescent();
+    }
+private:
+    // Caller must exclude ALL queue mutations. Private friend use only:
+    // the wake adapter holds every admission gate, and owns this queue.
+    bool invariant_quiescent() const {
+        std::array<unsigned,A> seen{};
         for(unsigned l=0;l<lanes.size();++l) {
             const auto& q=lanes[l]; if(q.size>q.entries.size()) return false;
             for(unsigned i=0;i<q.size;++i) { auto t=q.entries[i]; if(t.actor>=actors.size()||!live(actors[t.actor],t,ready,l)||++seen[t.actor]!=1) return false; }
         }
-        for(unsigned i=0;i<actors.size();++i) if(seen[i]!=(actors[i].phase==ready?1u:0u)) return false;
+        for(unsigned i=0;i<actors.size();++i) {
+            const auto& a=actors[i];
+            if(seen[i]!=(a.phase==ready?1u:0u)||a.lane>=lanes.size()||
+               (a.phase!=idle&&!a.gen)||a.migration.used()>MigrationBudget::limit)return false;
+        }
         return true;
     }
 };
+using Queues=BasicQueues<8>;
+#ifndef ATTO_LANE_QUEUE_LIBRARY_ONLY
 int main() {
     using T=Queues::Ticket;
     using namespace oreslang::numa;
@@ -144,3 +169,4 @@ int main() {
     mover.join();killer.join();
     std::cout<<"LANE_LOCK_PASS opposite=2000 cancel=2000\n";
 }
+#endif
