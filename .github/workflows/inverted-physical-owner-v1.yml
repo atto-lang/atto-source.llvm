@@ -201,7 +201,9 @@ jobs:
       - name: Execute owner-backed LLVM guests (hand-authored ABI fixture and verified-MIR emission)
         run: |
           set -euo pipefail
-          ctest --test-dir build --output-on-failure --no-tests=error -R '^(inverted_physical_owner_llvm_guest_roundtrip_v1|inverted_owner_abi_mir_guest_roundtrip_v1|inverted_owner_abi_production_atto_source_guest_v1)
+          for case in inverted_physical_owner_llvm_guest_roundtrip_v1 inverted_owner_abi_mir_guest_roundtrip_v1 inverted_owner_abi_production_atto_source_guest_v1; do
+            ctest --test-dir build --output-on-failure --no-tests=error -R "^${case}$"
+          done
 
   owner-lease-smt-proofs:
     runs-on: ubuntu-24.04
