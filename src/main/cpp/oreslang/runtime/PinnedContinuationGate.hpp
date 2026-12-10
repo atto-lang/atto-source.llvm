@@ -1,5 +1,7 @@
 #pragma once
 #include "oreslang/runtime/AsyncIoCompletionGate.hpp"
+#include "oreslang/runtime/ActorOwnedI64Heap.h"
+#include <cstdlib>
 #include <atomic>
 #include <cstdint>
 #include <array>
@@ -33,6 +35,22 @@ public:
                   "shared loan bound must not reach a control bit");
 
     explicit PinnedContinuationGate(AsyncIoTicket ticket) noexcept : ticket_(ticket) {}
+    // Bind the physical lifetime lease while the matching actor turn is
+    // admitted. The operation generation is not the heap incarnation.
+    PinnedContinuationGate(AsyncIoTicket ticket, OresActorI64Heap* heap, OresActorTurn turn)
+        : ticket_(ticket) {
+        if (!heap || !valid(ticket)) std::abort();
+        lifetime_lease_ = ores_actor_i64_heap_external_acquire_for_actor(heap, turn, ticket.actor_id);
+        lifetime_heap_ = heap;
+        // Keep metadata-only users link-independent of the C heap ABI.
+        release_pin_ = &ores_actor_i64_heap_external_release;
+        lifetime_pin_active_.store(true, std::memory_order_release);
+    }
+    // Owner must retain the frame and callbacks until retirement. Dropping
+    // a still-pinned frame is a fatal contract violation, not an implicit ACK.
+    ~PinnedContinuationGate() noexcept {
+        if (lifetime_heap_ != nullptr) std::abort();
+    }
     PinnedContinuationGate(const PinnedContinuationGate&) = delete;
     PinnedContinuationGate& operator=(const PinnedContinuationGate&) = delete;
 
@@ -115,11 +133,19 @@ public:
         std::uint32_t expected = 0;
         if (!loans_.compare_exchange_strong(expected, retirement_fence_bit,
                 std::memory_order_acq_rel, std::memory_order_acquire)) return false;
-        // This one-winner loan-word fence also claims retirement.
+        // This one-winner loan-word fence also claims retirement. Publish
+        // only after physical lease release returns; no later probe touches
+        // the heap pointer. Other callers must retain the frame itself.
+        if (lifetime_heap_ != nullptr) {
+            release_pin_(lifetime_heap_, &lifetime_lease_);
+            lifetime_heap_ = nullptr;
+            lifetime_pin_active_.store(false, std::memory_order_release);
+        }
         retired_.store(true, std::memory_order_release);
         return true;
     }
 
+    bool lifetime_pinned() const noexcept { return lifetime_pin_active_.load(std::memory_order_acquire); }
     AsyncIoTerminal terminal() const noexcept { return terminal_.load(std::memory_order_acquire); }
     bool retired() const noexcept { return retired_.load(std::memory_order_acquire); }
     std::uint32_t loan_state() const noexcept { return loans_.load(std::memory_order_acquire); }
@@ -132,6 +158,10 @@ private:
             && ticket.operation_id == ticket_.operation_id;
     }
     const AsyncIoTicket ticket_;
+    OresActorI64Heap* lifetime_heap_{nullptr};
+    OresActorExternalLease lifetime_lease_{0, 0, 0};
+    void (*release_pin_)(OresActorI64Heap*, OresActorExternalLease*){nullptr};
+    std::atomic<bool> lifetime_pin_active_{false};
     std::atomic<AsyncIoTerminal> terminal_{AsyncIoTerminal::pending};
     std::atomic<std::uint32_t> loans_{0};
     std::atomic<bool> broker_quiesced_{false};
@@ -170,6 +200,8 @@ public:
 
     explicit BorrowerPinnedContinuationGate(AsyncIoTicket ticket) noexcept
         : gate_(ticket), gate_id_(issue_gate_id()) {}
+    BorrowerPinnedContinuationGate(AsyncIoTicket ticket, OresActorI64Heap* heap, OresActorTurn turn)
+        : gate_(ticket, heap, turn), gate_id_(issue_gate_id()) {}
     BorrowerPinnedContinuationGate(const BorrowerPinnedContinuationGate&) = delete;
     BorrowerPinnedContinuationGate& operator=(const BorrowerPinnedContinuationGate&) = delete;
 
@@ -226,6 +258,7 @@ public:
         for (const auto& slot : slots_) if (slot.live) return false;
         return gate_.try_retire(ticket); // retains same-word retirement fence
     }
+    bool lifetime_pinned() const noexcept { return gate_.lifetime_pinned(); }
     bool retired() const noexcept { return gate_.retired(); }
     std::uint32_t loan_state() const noexcept { return gate_.loan_state(); }
     AsyncIoTerminal terminal() const noexcept { return gate_.terminal(); }

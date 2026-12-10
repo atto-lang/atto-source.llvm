@@ -13,6 +13,92 @@ static void check(bool success, const char* description) {
     if (!success) throw std::runtime_error(description);
 }
 int main() {
+    // Exercise the real C actor heap, not just the metadata constructor.
+    // Cancellation/failure are terminal outcomes, not physical quiescence.
+    for (const auto outcome : {AsyncIoTerminal::success,
+                              AsyncIoTerminal::cancelled,
+                              AsyncIoTerminal::failure}) {
+        auto* heap = ores_actor_i64_heap_open(91, 3, 1);
+        const auto turn = ores_actor_i64_heap_enter(heap, 91, 3);
+        const AsyncIoTicket token{91, 17, 5}; // operation generation != incarnation
+        PinnedContinuationGate gate(token, heap, turn);
+        check(gate.lifetime_pinned(), "real heap lease was not admitted");
+        check(gate.acquire(token, PinnedContinuationGate::Loan::shared), "real heap metadata loan");
+        ores_actor_i64_heap_leave(heap, turn);
+        ores_actor_i64_heap_retire(heap);
+        check(ores_actor_i64_heap_try_destroy(heap) == 0, "pending callback did not pin retired heap");
+        check(gate.settle(token, outcome), "real heap settlement failed");
+        check(!gate.try_retire(token) && !gate.retired() && gate.lifetime_pinned(),
+              "settlement alone released real heap");
+        check(ores_actor_i64_heap_try_destroy(heap) == 0, "settlement enabled premature heap destroy");
+        check(gate.broker_acknowledge(token) && gate.try_claim_resume(token), "real heap resume admission");
+        check(!gate.try_retire(token), "unfinished cleanup released real heap");
+        check(gate.finish_resume(token) && !gate.try_retire(token), "live loan released real heap");
+        check(ores_actor_i64_heap_try_destroy(heap) == 0, "live loan allowed physical destroy");
+        check(gate.release(token, PinnedContinuationGate::Loan::shared), "real heap loan release");
+        check(gate.try_retire(token) && gate.retired() && !gate.lifetime_pinned(),
+              "quiescent frame did not release real heap lease");
+        check(ores_actor_i64_heap_try_destroy(heap) == 1, "quiescent heap did not physically retire");
+        // The successful destroy invalidates heap. Repeated gate retirement
+        // must not dereference that pointer or release the consumed lease.
+        check(!gate.try_retire(token), "real heap lease released twice");
+    }
+    // Retirement must atomically occupy the same word used by loan
+    // acquisition. Once try_retire succeeds, no stale acquire can enter the
+    // frame even if it began before terminal settlement.
+    {
+        for (std::uint64_t round = 1; round <= 512; ++round) {
+            AsyncIoTicket token{77, round, round};
+            PinnedContinuationGate gate(token);
+            std::atomic<bool> stop{false};
+            std::thread acquirer([&] {
+                while (!stop.load(std::memory_order_acquire)) {
+                    if (gate.acquire(token, PinnedContinuationGate::Loan::shared)) {
+                        std::this_thread::yield();
+                        check(gate.release(token, PinnedContinuationGate::Loan::shared),
+                              "racing shared loan failed to release");
+                    }
+                }
+            });
+
+            check(gate.settle(token, AsyncIoTerminal::cancelled),
+                  "retirement-race settlement failed");
+            check(gate.broker_acknowledge(token)
+                    && gate.try_claim_resume(token)
+                    && gate.finish_resume(token),
+                  "retirement-race cleanup did not quiesce");
+            while (!gate.try_retire(token)) std::this_thread::yield();
+            check(gate.retired(), "retirement fence did not publish retired state");
+            check(gate.loan_state() == PinnedContinuationGate::retirement_fence_bit,
+                  "retired frame did not retain atomic loan-admission fence");
+            check(!gate.acquire(token, PinnedContinuationGate::Loan::shared),
+                  "loan entered after retirement fence");
+            stop.store(true, std::memory_order_release);
+            acquirer.join();
+        }
+    }
+
+    // The current borrower-scoped adapter can bind the same physical pin.
+    {
+        auto* heap = ores_actor_i64_heap_open(92, 3, 1);
+        const auto turn = ores_actor_i64_heap_enter(heap, 92, 3);
+        const AsyncIoTicket token{92, 17, 5};
+        BorrowerPinnedContinuationGate gate(token, heap, turn);
+        auto receipt = gate.acquire(token, 7, BorrowerPinnedContinuationGate::Loan::shared);
+        check(receipt.has_value() && gate.lifetime_pinned(), "borrower physical lease");
+        ores_actor_i64_heap_leave(heap, turn);
+        ores_actor_i64_heap_retire(heap);
+        check(gate.settle(token, AsyncIoTerminal::cancelled)
+              && gate.broker_acknowledge(token) && gate.try_claim_resume(token)
+              && gate.finish_resume(token), "borrower physical cleanup");
+        check(!gate.try_retire(token) && !ores_actor_i64_heap_try_destroy(heap),
+              "borrower live receipt allowed physical retirement");
+        check(!gate.release(token, 8, *receipt), "wrong borrower released physical receipt");
+        check(gate.release(token, 7, *receipt) && gate.try_retire(token),
+              "borrower physical retirement failed");
+        check(gate.retired() && !gate.lifetime_pinned()
+              && ores_actor_i64_heap_try_destroy(heap), "borrower physical lease leaked");
+    }
     // Exhaust on-wire u8 loan modes: only shared(0) and exclusive(1) may
     // acquire or release actor-owned frame loans. Unknown values must not
     // silently alias shared mode or release someone else's live loan.

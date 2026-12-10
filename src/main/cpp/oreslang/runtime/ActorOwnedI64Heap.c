@@ -12,6 +12,7 @@
  * a compiler/scheduler admission barrier before they may use this backend. */
 #define MAX_SLOTS 4096u
 #define MAX_LOANS 64u
+#define MAX_EXTERNAL_LEASES 64u
 
 typedef struct {
     int64_t value;
@@ -28,6 +29,11 @@ typedef struct {
     uint64_t generation;
 } ActorLoanEntry;
 
+typedef struct {
+    uint64_t generation;
+    unsigned char active;
+} ActorExternalLeaseEntry;
+
 struct OresActorI64Heap {
     atomic_flag mutex;
     uint64_t domain;
@@ -40,6 +46,8 @@ struct OresActorI64Heap {
     int retiring;
     uint32_t active_loans;
     ActorLoanEntry loan_entries[MAX_LOANS];
+    uint32_t active_external_leases;
+    ActorExternalLeaseEntry external_leases[MAX_EXTERNAL_LEASES];
     /* Optional, host-owned bounded forensic log. No hot-path allocation. */
     OresActorHeapAccessEvent* trace;
     uint32_t trace_capacity;
@@ -359,6 +367,84 @@ void ores_actor_i64_heap_release(OresActorI64Heap* heap, OresActorLoan loan) {
     }
     rejected();
 }
+static OresActorExternalLease external_acquire_checked(
+    OresActorI64Heap* heap, OresActorTurn turn,
+    uint64_t ticket_actor_id, int check_ticket_owner) {
+    lock_heap(heap);
+    require_turn(heap, turn);
+    if (check_ticket_owner && (ticket_actor_id == 0 || heap->owner != ticket_actor_id))
+        rejected();
+    if (heap->active_external_leases >= MAX_EXTERNAL_LEASES) rejected();
+
+    unsigned found = MAX_EXTERNAL_LEASES;
+    for (unsigned i = 0; i < MAX_EXTERNAL_LEASES; ++i) {
+        ActorExternalLeaseEntry* candidate = &heap->external_leases[i];
+        /*
+         * Generation exhaustion permanently retires only this bounded lease
+         * slot. Do not recycle its authority, but also do not let one retired
+         * slot deny admission while another slot remains safe to issue.
+         */
+        if (!candidate->active && candidate->generation != UINT64_MAX) {
+            found = i;
+            break;
+        }
+    }
+    if (found == MAX_EXTERNAL_LEASES) rejected();
+
+    ActorExternalLeaseEntry* entry = &heap->external_leases[found];
+    ++entry->generation;
+    entry->active = 1;
+    ++heap->active_external_leases;
+
+    OresActorExternalLease lease = {
+        heap->domain, (uint64_t) found, entry->generation
+    };
+    unlock_heap(heap);
+    return lease;
+}
+
+OresActorExternalLease ores_actor_i64_heap_external_acquire(
+    OresActorI64Heap* heap, OresActorTurn turn) {
+    return external_acquire_checked(heap, turn, 0, 0);
+}
+
+OresActorExternalLease ores_actor_i64_heap_external_acquire_for_actor(
+    OresActorI64Heap* heap, OresActorTurn turn, uint64_t ticket_actor_id) {
+    return external_acquire_checked(heap, turn, ticket_actor_id, 1);
+}
+
+void ores_actor_i64_heap_external_release(
+    OresActorI64Heap* heap, OresActorExternalLease* lease) {
+    if (!lease) rejected();
+
+    /* Same-token cleanup retry after successful release must not even inspect
+     * heap: CONTROL may already have reclaimed it. The scheduler must serialize
+     * ownership of this mutable token; copied tokens are stale-replay evidence,
+     * not independent lifetime owners. */
+    if (lease->domain == 0 && lease->index == 0 && lease->generation == 0) return;
+
+    lock_heap(heap);
+    if (lease->domain != heap->domain || lease->index >= MAX_EXTERNAL_LEASES
+        || lease->generation == 0) {
+        rejected();
+    }
+
+    ActorExternalLeaseEntry* entry = &heap->external_leases[lease->index];
+    if (lease->generation > entry->generation) rejected();
+
+    /* An older generation cannot affect a newer lease occupying this bounded
+     * slot. Consume the stale token so further cleanup retries become no-ops. */
+    if (lease->generation < entry->generation || !entry->active) {
+        memset(lease, 0, sizeof(*lease));
+        unlock_heap(heap);
+        return;
+    }
+    if (!heap->active_external_leases) rejected();
+    entry->active = 0;
+    --heap->active_external_leases;
+    memset(lease, 0, sizeof(*lease));
+    unlock_heap(heap);
+}
 void ores_actor_i64_heap_field_init(OresActorI64Heap* heap,
                                     uint64_t domain, uint64_t epoch,
                                     uint64_t index, int64_t initial) {
@@ -429,9 +515,11 @@ void ores_actor_i64_heap_retire(OresActorI64Heap* heap) {
     unlock_heap(heap);
 }
 int ores_actor_i64_heap_try_destroy(OresActorI64Heap* heap) {
-    lock_heap(heap);
+    if (!heap) rejected();
+    // Retirement probes must not park behind an in-flight heap operation.
+    if (atomic_flag_test_and_set_explicit(&heap->mutex, memory_order_acquire)) return 0;
     if (!heap->retiring) rejected();
-    if (heap->turn_active || heap->active_loans) {
+    if (heap->turn_active || heap->active_loans || heap->active_external_leases) {
         unlock_heap(heap);
         return 0;
     }
