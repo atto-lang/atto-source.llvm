@@ -1,0 +1,37 @@
+name: Native actor execution effect reference
+on:
+  pull_request:
+    paths:
+      - 'tests/actor_execution_effect_reference_test.cpp'
+      - '.github/workflows/native-actor-effect-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/actor_execution_effect_reference_test.cpp'
+      - '.github/workflows/native-actor-effect-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        flags: ['-O2', '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact native effect reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          FLAGS: ${{ matrix.flags }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters -- 'tests/actor_execution_effect_reference_test.cpp')" = "$(git rev-parse 'HEAD:tests/actor_execution_effect_reference_test.cpp')"
+          g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror $FLAGS 'tests/actor_execution_effect_reference_test.cpp' -o "$RUNNER_TEMP/effect-reference"
+          "$RUNNER_TEMP/effect-reference"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
