@@ -58,11 +58,26 @@ define i32 @main() {
 }
 IR
 "$rewrite" "$tmp/control.ll" "$tmp/control-after.ll"
-for mode in volatile atomic recursive extra; do
+# Require that the complete canonical owner instruction sequence is identical
+# after normalizing only the selected callee name. This catches extra edits.
+extract_owner "$tmp/control.ll" > "$tmp/control-before.owner"
+extract_owner "$tmp/control-after.ll" > "$tmp/control-after.owner"
+# LLVM printer can introduce an entry label and explicit alignment, so compare
+# canonical IR from Clang at O0 rather than textual formatting of the input.
+for mode in control control-after; do
+    "$clang" -S -emit-llvm -O0 -x ir "$tmp/$mode.ll" -o "$tmp/$mode-canonical.ll"
+    extract_owner "$tmp/$mode-canonical.ll" > "$tmp/$mode-canonical.owner"
+done
+sed "s/@inspect(/@forward(/" "$tmp/control-after-canonical.owner" > "$tmp/control-normalized.owner"
+diff -u "$tmp/control-canonical.owner" "$tmp/control-normalized.owner"
+for mode in volatile atomic recursive extra wrapper-extra wrong-pointer duplicate-site; do
     case "$mode" in
       volatile) sed 's/load i64, ptr %p/load volatile i64, ptr %p/' "$tmp/control.ll" ;;
       atomic) sed 's/load i64, ptr %p/load atomic i64, ptr %p monotonic, align 8/' "$tmp/control.ll" ;;
       recursive) sed 's/load i64, ptr %p/call i64 @forward(ptr %p)/' "$tmp/control.ll" ;;
+      wrapper-extra) sed '/tail call i64 @inspect/i\  %unused = add i64 1, 2' "$tmp/control.ll" ;;
+      wrong-pointer) sed 's/tail call i64 @inspect(ptr %p)/tail call i64 @inspect(ptr null)/' "$tmp/control.ll" ;;
+      duplicate-site) sed '/%v = call i64 @forward(ptr %p)/i\  %other = call i64 @forward(ptr %p)' "$tmp/control.ll" ;;
       extra) sed 's/%v = load i64, ptr %p/%unused = add i64 1, 2\n  %v = load i64, ptr %p/' "$tmp/control.ll" ;;
     esac > "$tmp/$mode.ll"
     # Require a valid LLVM module independently of the adapter rejection.
@@ -70,4 +85,4 @@ for mode in volatile atomic recursive extra; do
     if "$rewrite" "$tmp/$mode.ll" "$tmp/$mode-out.ll"; then exit 1; fi
     test ! -e "$tmp/$mode-out.ll"
 done
-echo 'LLVM_DIRECT_FORWARD_FIXTURE_PASS:4_native_executions_1_source_rejection_4_source_free_rejections'
+echo 'LLVM_DIRECT_FORWARD_FIXTURE_PASS:4_native_executions_1_source_rejection_7_source_free_rejections'
