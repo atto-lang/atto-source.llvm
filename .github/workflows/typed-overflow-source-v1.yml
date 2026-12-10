@@ -38,11 +38,11 @@ jobs:
         run: |
           set -euo pipefail
           git init "$RUNNER_TEMP/conformance"
-          git -C "$RUNNER_TEMP/conformance" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 8d7cef4b0403330905539b1b9f64ebd8cef3388a
+          git -C "$RUNNER_TEMP/conformance" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 9b092f4281961405e9e1a872f73b35101ca471c8
           git -C "$RUNNER_TEMP/conformance" checkout --detach FETCH_HEAD
       - name: Compile unchanged sources to verified IR and execute native objects
         run: |
           set -euo pipefail
-          bash tests/typed_overflow_recovery_v1.sh "$RUNNER_TEMP/build/oreslang-llvmc" "$RUNNER_TEMP/conformance/fixtures/typed-overflow-recovery/v1"
+          bash tests/typed_overflow_recovery_v1.sh "$RUNNER_TEMP/build/oreslang-llvmc" "$RUNNER_TEMP/conformance/fixtures/nested-typed-recovery/v3"
           test "$(git status --porcelain --untracked-files=all)" = ""
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

@@ -56,7 +56,7 @@ class Compiler {
     void need(std::string_view s){if(!eat(s))reject("unexpected token");}
     std::string name(){
         const auto s=peek();
-        if(s.empty()||!alpha(s.front())||s=="pub"||s=="fnc"||s=="int"||s=="return"||
+        if(s.empty()||!alpha(s.front())||s=="pub"||s=="fnc"||s=="int"||s=="return"||s=="throw"||
            s=="try"||s=="catch"||s=="finally"||s=="if"||s=="else"||s=="fi"||
            s=="is"||s=="type"||s=="ArithmeticOverflowError"||s=="Error"||
            s=="true"||s=="false"||s=="main")reject("invalid name");
@@ -184,8 +184,8 @@ class Compiler {
             if(params.count(binding))reject("catch shadow");
             need("{");need("if");need(binding);need("is");need("type");need("ArithmeticOverflowError");
             need("{");need("return");const bool neg=eat("-");fallback=literal(neg);need(";");need("}");
-            need("else");need("{");need("return");const bool other_neg=eat("-");(void)literal(other_neg);
-            need(";");need("}");need("fi");need("}");need("finally");need("{");need("}");
+            need("else");need("{");need("throw");need(binding);
+            need(";");need("}");eat("fi");need("}");need("finally");need("{");need("}");
         }
         need("}");
         finish(value,code(0));

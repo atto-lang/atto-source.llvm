@@ -3,16 +3,10 @@
 set -euo pipefail
 compiler=$(realpath "$1")
 fixtures=$(realpath "$2")
-test "$(git -C "$fixtures" rev-parse HEAD)" = 8d7cef4b0403330905539b1b9f64ebd8cef3388a
-test "$(git -C "$fixtures" rev-parse HEAD^{tree})" = ca52bf6128118ab440243ed6158dc7d4917ebaf7
+test "$(git -C "$fixtures" rev-parse HEAD)" = 9b092f4281961405e9e1a872f73b35101ca471c8
+test "$(git -C "$fixtures" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb20237f71034b8357
 cd "$fixtures"
-test "$(git hash-object normal.atto)" = a129b0dc76beb12d48fbe26cb8db7c6ffdbbd237
-test "$(git hash-object multiply-overflow.atto)" = 57fefe3a20db57c385066dd4ec632024f4b770bc
-test "$(git hash-object divide-overflow.atto)" = f7f34a3de4f076f4dcc50c44e08de4adf6268be7
-test "$(git hash-object first-error.atto)" = 27aa2a125cbec217fd2d4c34019a07bd167c5a93
-test "$(git hash-object divide-zero.atto)" = 8e9c908ef83bfdd5857eb1cbc71f69c8f9c1e77b
-test "$(git hash-object helper-local.atto)" = a63552265483f11a9c867a69eb1fc557f1dcb292
-test "$(git hash-object expected.tsv)" = 92e213ab4af0fabec1ff81240a430808fe4c3721
+test "$(git hash-object expected.tsv)" = 83ee26c95723a519f9d4a1a2e6c7cd779624da8d
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -66,17 +60,19 @@ while IFS=$'\t' read -r name category expected; do
         count=$((count+3))
     done
 done < "$fixtures/expected.tsv"
-test "$count" -eq 36
-handler='}catch(err){if err is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{} }'
+test "$count" -eq 60
+handler='}catch(err){if err is type ArithmeticOverflowError{return 73;}else{throw err;}}finally{} }'
 printf 'pub fnc main():int{try{return true;%s\n' "$handler" > bad-type.atto
 printf 'pub fnc main():int{try{return missing(1);%s\n' "$handler" > bad-callee.atto
 printf 'fnc f(int a):int{return f(a);}\npub fnc main():int{try{return f(1);%s\n' "$handler" > bad-recursion.atto
 printf 'pub fnc main():int{try{return 9223372036854775808;%s\n' "$handler" > bad-literal.atto
-printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if wrong is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{}}' > bad-binding.atto
-printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if e is type Error{return 73;}else{return 99;}fi}finally{}}' > bad-category.atto
-printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{return 0;}}' > bad-cleanup.atto
+printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if wrong is type ArithmeticOverflowError{return 73;}else{throw err;}}finally{}}' > bad-binding.atto
+printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if e is type Error{return 73;}else{throw err;}}finally{}}' > bad-category.atto
+printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw e;}}finally{return 0;}}' > bad-cleanup.atto
 printf 'pub fnc main(int a):int{try{return a+1;%s\n' "$handler" > bad-entry.atto
 printf 'pub fnc main():int{try{return 1+2;%s trailing\n' "$handler" > bad-trailing.atto
+printf '%s\n' 'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{}}' > bad-unmatched-return.atto
+printf '%s\n' 'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}' > bad-rethrow-binding.atto
 for source in bad-*.atto; do
     status=0
     timeout 30 "$compiler" --typed-overflow-recovery-v1 "$source" > denied.ll 2> denial || status=$?
@@ -85,4 +81,4 @@ for source in bad-*.atto; do
     grep -E '^E_TYPED_OVERFLOW_V1:' denial
     echo "LLVM_TYPED_RECOVERY_NEGATIVE_PASS $source"
 done
-echo "LLVM_SHARED_RECOVERY_NATIVE_PASS calls=$count invalid=9"
+echo "LLVM_SHARED_RECOVERY_NATIVE_PASS calls=$count invalid=11"
