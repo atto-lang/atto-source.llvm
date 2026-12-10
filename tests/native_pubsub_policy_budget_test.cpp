@@ -25,7 +25,8 @@ static void profile(Policy policy) {
     {
         Bus bus(registry, 1, 4, 3, 4, 2, 5, ledger);
         Other other(registry, 1, 4, 3, 4, 1, 5, ledger);
-        bus.define_topic(1, "events", policy, 2);
+        const std::size_t event_capacity = policy == Policy::Latest ? 1 : 2;
+        bus.define_topic(1, "events", policy, event_capacity);
         other.define_topic(1, "peer", Other::DeliveryPolicy::Reliable, 1);
         check(bus.subscribe(1, "events", 2, 1), "subscribe A");
         check(bus.subscribe(1, "events", 3, 1), "subscribe B");
@@ -33,7 +34,7 @@ static void profile(Policy policy) {
         check(other.publish(1, "peer", 1, 1, std::uint8_t{7}).accepted == 1, "peer charge");
         auto usage = [&](std::size_t bytes) {
             check(ledger->queued_payload_bytes() == bytes, "shared byte balance");
-            check(ledger->allocated_queue_slots() == 5, "slot balance");
+            check(ledger->allocated_queue_slots() == 2 * event_capacity + 1, "slot balance");
         };
         auto publish = [&](const std::string& v) {
             return bus.publish(1, "events", 1, 1, v);
