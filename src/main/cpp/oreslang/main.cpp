@@ -2,6 +2,7 @@
 #include "oreslang/backend/LlvmCodegen.hpp"
 #include "oreslang/backend/CheckedI32Source.hpp"
 #include "oreslang/frontend/AttoIndexDeclarationsV1.hpp"
+#include "oreslang/frontend/ScalarIdentityWrapperV1.hpp"
 #include "oreslang/backend/GradualArrayBoundsV1.hpp"
 #include "oreslang/backend/CountedReadyGuest.hpp"
 #include "oreslang/backend/DurableCounterV1Guest.hpp"
@@ -547,6 +548,26 @@ static void require_actor_region_v1_aot_graph(const oreslang::Program& program) 
 }
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1])=="--experimental-scalar-wrapper-elision-v1") {
+        if(argc!=3 || argv[2][0]=='-') { std::cerr<<"usage: --experimental-scalar-wrapper-elision-v1 SOURCE\n"; return 2; }
+        try {
+            constexpr std::size_t limit=65536;
+            const auto expected=capture_source_identity(argv[2],limit,"wrapper source exceeds limit");
+            const auto source=read_regular_source(argv[2],limit,"wrapper source exceeds limit",nullptr,&expected);
+            require_valid_source_utf8(source);
+            if(source.find("// ores:")!=std::string::npos) throw std::runtime_error("target directives unsupported");
+            auto program=oreslang::parse_program(source);
+            (void)oreslang::emit_verified_llvm_ir(program);
+            const auto count=oreslang::scalar_identity_wrapper_v1::elide(program,source);
+            const auto ir=oreslang::emit_verified_llvm_ir(program);
+            std::cout.exceptions(std::ios::badbit|std::ios::failbit);
+            std::cout<<ir; std::cout.flush();
+            std::cerr<<"SCALAR_WRAPPER_ELISION_V1 count="<<count<<"\n";
+            return 0;
+        } catch(const std::exception&) {
+            std::cerr<<"E_WRAPPER_PROFILE\n"; return 1;
+        }
+    }
     if(argc>1 && std::string_view(argv[1])=="--experimental-metadata-scalar-v1"){
         if(argc!=3 || argv[2][0]=='-'){std::cerr<<"E_METADATA_CLOSED\n";return 2;}
         try{
