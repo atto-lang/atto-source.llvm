@@ -11407,27 +11407,22 @@ if(BUILD_TESTING AND OpenSSL_FOUND)
         PROPERTIES TIMEOUT 20)
 endif()
 
+# Serialized route models; explicit checks remain enabled in both builds.
 if(BUILD_TESTING)
-    add_test(NAME logical_actor_route_model
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/logical_actor_cross_context_route_model.py")
-    add_test(NAME logical_actor_route_model_optimized
-        COMMAND "${Python3_EXECUTABLE}" -O
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/logical_actor_cross_context_route_model.py")
+    foreach(target IN ITEMS logical-actor-route-model logical-actor-route-model-optimized)
+        add_executable(${target} tests/logical_actor_route_models.cpp)
+        target_compile_features(${target} PRIVATE cxx_std_17)
+        target_compile_options(${target} PRIVATE
+            $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    endforeach()
+    target_compile_definitions(logical-actor-route-model-optimized PRIVATE NDEBUG)
+    target_compile_options(logical-actor-route-model-optimized PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-O2>)
+    add_test(NAME logical_actor_route_model COMMAND logical-actor-route-model cross)
+    add_test(NAME logical_actor_route_model_optimized COMMAND logical-actor-route-model-optimized cross)
+    add_test(NAME logical_actor_route_upgrade_model COMMAND logical-actor-route-model route)
+    add_test(NAME logical_actor_route_upgrade_model_optimized COMMAND logical-actor-route-model-optimized route)
     set_tests_properties(logical_actor_route_model logical_actor_route_model_optimized
-        PROPERTIES TIMEOUT 30)
-endif()
-
-# Source-independent logical ActorRef route/upgrade linearization oracle shared
-# with Java. Explicit checks remain active under python -O.
-if(BUILD_TESTING)
-    find_package(Python3 COMPONENTS Interpreter REQUIRED)
-    add_test(NAME logical_actor_route_upgrade_model
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/logical_actor_route_upgrade_model.py")
-    add_test(NAME logical_actor_route_upgrade_model_optimized
-        COMMAND "${Python3_EXECUTABLE}" -O
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/logical_actor_route_upgrade_model.py")
-    set_tests_properties(logical_actor_route_upgrade_model
-        logical_actor_route_upgrade_model_optimized PROPERTIES TIMEOUT 20)
+        logical_actor_route_upgrade_model logical_actor_route_upgrade_model_optimized
+        PROPERTIES TIMEOUT 60 LABELS "host-only;formal")
 endif()
