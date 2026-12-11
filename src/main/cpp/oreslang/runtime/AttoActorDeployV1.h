@@ -72,7 +72,9 @@ AttoDeployStatusV1 atto_actor_image_static_v1(
 
 /* dlopen(RTLD_NOW|RTLD_LOCAL) an independently compiled shared object and
  * resolve `oreslang_actor_<type>_{init,on_message}` and `atto_actor_<type>_abi_v1`
- * from THAT object. No guest code runs while loading. */
+ * from the loader lookup scope. Native constructors and dependency code may run
+ * during dlopen. Trusted immutable artifacts only; the path digest is not a
+ * signature or a binding to the exact mapped bytes. */
 AttoDeployStatusV1 atto_actor_image_load_v1(
     const char* path, const char* actor_type, AttoActorImageV1** out);
 
@@ -119,10 +121,12 @@ typedef struct AttoDeployRoutingReceiptV1 {
     size_t moved_to_stable;
 } AttoDeployRoutingReceiptV1;
 
-/* Atomic (per cohort) routing change: CAS on expected_epoch, then publish a
+/* Serialized controller routing change: CAS on expected_epoch, then publish a
  * new code route to every member whose bucket assignment changed. Members on
  * the candidate are exactly { m : bucket(salt, m.key) < candidate_bps }.
- * 0 = full traffic rollback, 10000 = full rollout. */
+ * 0 = full traffic rollback, 10000 = full rollout. Member publication is
+ * sequential; partial visibility and failed compensation are not atomic.
+ * Production use requires a stronger transaction and failure fencing. */
 AttoDeployStatusV1 atto_actor_cohort_set_traffic_v1(
     AttoActorCohortV1* cohort, uint32_t candidate_bps, uint64_t expected_epoch,
     AttoDeployRoutingReceiptV1* out);

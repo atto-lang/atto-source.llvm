@@ -31,7 +31,7 @@ swaps the compiled DATA receiver and nothing else:
 - **Deployment** (`AttoActorDeployV1.{h,c}`): load an independently compiled
   shared object (`dlopen` RTLD_LOCAL, SHA-256 provenance), stage with
   descriptor compatibility, keyed cohorts with basis-point weights and
-  routing-epoch CAS (all-or-nothing per cohort), health from receipts plus an
+  routing-epoch CAS (serialized controller; sequential member publication), health from receipts plus an
   optional host predicate, promote / abort, and retire only at zero leases.
 
 ## Supervisor / actor seam
@@ -60,7 +60,7 @@ ATTO_COMMON_SOURCE=<atto-common-source checkout> \
   scripts/test-atto-actor-hot-deploy-v1.sh
 ```
 
-48 actors in one process: schema-change refusal, 10% canary (exact bucket
+48 actors in one process: schema-change refusal, actual 1% and 10% canary (exact bucket
 set), stale-epoch rejection, supervisor restarts during canary and after
 rollback, full rollout + promote, unhealthy 25% canary detected and rolled
 back with acknowledged writes kept, image unload only after leases drain,
@@ -68,3 +68,7 @@ same PID and actor IDs throughout; plus the shared `deploy_route.atto`
 compiled by this backend against the shared vectors and the native runtime.
 -O0 and -O2, ASan + UBSan. On macOS use Apple clang as `CC`: Homebrew
 LLVM 21's ASan runtime deadlocks in its own initialization on macOS 26.
+
+## Qualification and open safety boundaries
+
+Hosted run 48879009430 failed strict Linux C compilation on missing `pid_t` declaration. The test now explicitly imports POSIX types and adds actual 100-bps actor execution. Fresh qualification required. The loader is trusted-only: `dlopen` can run constructors or dependency initializers before descriptor checks, path hashing and loading are not bound to the same immutable file, and the 64-bit ABI hashes are compatibility identifiers, not authentication. Cohort updates publish per-member sequentially; failed compensation can leave some routes changed, and independent turns can observe transient routes. Do not claim atomic cohort publication or production artifact admission until these boundaries are fixed and tested. Keep draft.

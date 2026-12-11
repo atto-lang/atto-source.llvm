@@ -13,6 +13,7 @@
  *   - portable bucket vectors (shared with other Atto backends).
  * Usage: test <v2.so> <v3.so> <v4.so> <bucket-vectors.txt>
  */
+#define _POSIX_C_SOURCE 200809L
 #include "oreslang/runtime/AttoActorDeployV1.h"
 #include "oreslang/runtime/SourceActorBootstrap.h"
 
@@ -21,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 extern void oreslang_actor_Counter_init(OresActorI64Heap*, uint64_t, uint64_t);
@@ -30,6 +32,7 @@ extern const AttoActorCodeAbiV1 atto_actor_Counter_abi_v1;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "ATTO_HOT_DEPLOY_FAIL line %d: %s\n", __LINE__, #x); abort(); } } while (0)
 #define N 48
 #define SALT UINT64_C(0xA770DE9107)
+static uint64_t affinity_key(int i) { return i == 0 ? UINT64_C(78) : (uint64_t)i * 7919u + 11u; }
 
 static OresSourceActorId ids[N];
 static int64_t expected_total[N];
@@ -102,7 +105,7 @@ static size_t expect_assignment(AttoActorCohortV1* c, uint32_t bps) {
     for (int i = 0; i < N; ++i) {
         AttoDeployMemberV1 m;
         CHECK(atto_actor_cohort_member_v1(c, (size_t)i, &m) == ATTO_DEPLOY_OK);
-        CHECK(m.bucket == atto_deploy_bucket_v1(SALT, (uint64_t)i * 7919u + 11u));
+        CHECK(m.bucket == atto_deploy_bucket_v1(SALT, affinity_key(i)));
         CHECK(m.on_candidate == (m.bucket < bps));
         on += (size_t)m.on_candidate;
     }
@@ -152,7 +155,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < N; ++i) {
         ids[i] = oreslang_source_actor_spawn_id(oreslang_actor_Counter_init, oreslang_actor_Counter_on_message, 1);
         CHECK(ids[i] && oreslang_source_actor_wait_ready_blocking_id(ids[i]) == ORES_SOURCE_ACTOR_STARTUP_READY);
-        CHECK(atto_actor_cohort_add_v1(cohort, ids[i], (uint64_t)i * 7919u + 11u) == ATTO_DEPLOY_OK);
+        CHECK(atto_actor_cohort_add_v1(cohort, ids[i], affinity_key(i)) == ATTO_DEPLOY_OK);
     }
     OresSourceActorId original[N];
     memcpy(original, ids, sizeof ids);
@@ -168,10 +171,18 @@ int main(int argc, char** argv) {
     CHECK(atto_actor_cohort_stage_v1(cohort, v2) == ATTO_DEPLOY_OK);
     AttoDeployRoutingReceiptV1 rr;
     uint64_t epoch = atto_actor_cohort_epoch_v1(cohort);
+    /* The 1% policy must execute actual candidate handlers, not merely count buckets. */
+    CHECK(atto_actor_cohort_set_traffic_v1(cohort, 100, epoch, &rr) == ATTO_DEPLOY_OK);
+    CHECK(rr.routing_epoch == epoch + 1);
+    const size_t one_percent = expect_assignment(cohort, 100);
+    CHECK(one_percent > 0 && one_percent < N && rr.on_candidate == one_percent);
+    epoch = rr.routing_epoch;
+    round_trip(cohort, 1, 0, 0);
+    printf("ATTO_DEPLOY_ONE_PERCENT_GUEST_PASS members=%d candidate=%zu bps=100\n", N, one_percent);
     CHECK(atto_actor_cohort_set_traffic_v1(cohort, 1000, epoch, &rr) == ATTO_DEPLOY_OK);
     CHECK(rr.routing_epoch == epoch + 1);
     const size_t canary = expect_assignment(cohort, 1000);
-    CHECK(canary > 0 && canary < N && rr.on_candidate == canary && rr.moved_to_candidate == canary);
+    CHECK(canary > 0 && canary < N && rr.on_candidate == canary && rr.moved_to_candidate == canary - one_percent);
     CHECK(atto_actor_cohort_set_traffic_v1(cohort, 2000, epoch, &rr) == ATTO_DEPLOY_STALE_EPOCH);
     epoch = rr.routing_epoch;
     round_trip(cohort, 1, 0, 0);
