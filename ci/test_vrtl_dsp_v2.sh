@@ -4,15 +4,21 @@ compiler="$1"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 run_guest() {
-  local name="$1" status=0
-  rm -f "$work/guest"
-  "$compiler" "$work/$name.atto" -o "$work/guest"
-  test -x "$work/guest"
-  timeout 10s "$work/guest" >"$work/stdout" 2>"$work/stderr" || status=$?
-  test "$status" = 42
-  test ! -s "$work/stdout"
-  test ! -s "$work/stderr"
-  echo "VRTL_LLVM_DSP_V2 name=$name result=42"
+  local name="$1" status opt
+  rm -f "$work/guest" "$work/guest.ll"
+  "$compiler" --target=host "$work/$name.atto" > "$work/guest.ll"
+  test -s "$work/guest.ll"
+  for opt in 0 2; do
+    rm -f "$work/guest"
+    "${CLANG:-clang}" "-O$opt" -x ir "$work/guest.ll" -o "$work/guest"
+    test -x "$work/guest"
+    status=0
+    timeout 10s "$work/guest" >"$work/stdout" 2>"$work/stderr" || status=$?
+    test "$status" = 42
+    test ! -s "$work/stdout"
+    test ! -s "$work/stderr"
+    echo "VRTL_LLVM_DSP_V2 name=$name opt=$opt result=42"
+  done
 }
 # Exercise explicit local mutation independently of the DSP fixture.
 cat > "$work/set-positive.atto" <<'ATTO'
@@ -36,11 +42,13 @@ for invalid in \
   'let int q = 1; set q = true;' \
   'let int q = 1; let int r = 2; set q = r = 3;'; do
   printf 'pub fnc main(): int { %s return 42; }\n' "$invalid" > "$work/set-negative.atto"
-  rm -f "$work/negative"
-  if "$compiler" "$work/set-negative.atto" -o "$work/negative"; then
+  rm -f "$work/negative" "$work/negative.ll" "$work/negative.err"
+  if "$compiler" --target=host "$work/set-negative.atto" > "$work/negative.ll" 2> "$work/negative.err"; then
     echo "Unexpected explicit assignment admission: $invalid" >&2
     exit 1
   fi
+  test ! -s "$work/negative.ll"
+  test -s "$work/negative.err"
   test ! -e "$work/negative"
 done
 echo 'VRTL_LLVM_EXPLICIT_SET negative_cases=4'
@@ -86,3 +94,11 @@ printf 'return 42; }\n' >> "$work/canonical-matrix.atto"
 test "$count" = 104
 run_guest canonical-matrix
 echo "VRTL_LLVM_DSP_CANONICAL independent_cases=$count"
+
+# Complete shared DSP inventory; guest success requires exact loop counts.
+test "$(git hash-object tests/fixtures/vrtl-dsp-complete-main.atto)" = "112a45fd94235f5bb98481e3259ed1320d777981"
+cat tests/fixtures/vrtl-dsp-canonical.atto > "$work/complete-counts.atto"
+printf '\n' >> "$work/complete-counts.atto"
+cat tests/fixtures/vrtl-dsp-complete-main.atto >> "$work/complete-counts.atto"
+run_guest complete-counts
+echo 'DSP_COMPLETE_COUNT_BOUNDARIES|classes=32769|counts=65536|cases=524288'
