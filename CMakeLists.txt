@@ -1484,6 +1484,8 @@ if(BUILD_TESTING)
         ${ORE_LLVM_LIBS})
     target_compile_options(atto-native-par-protocol-preflight-test PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    target_compile_definitions(atto-native-par-protocol-preflight-test PRIVATE
+        ATTO_PAR_FIXTURE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/actor-protocol-typestate-v1")
     add_test(NAME native_par_protocol_preflight_host_only
         COMMAND atto-native-par-protocol-preflight-test)
     set_tests_properties(native_par_protocol_preflight_host_only
