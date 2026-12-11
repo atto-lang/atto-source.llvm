@@ -698,6 +698,10 @@ if(BUILD_TESTING)
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_closed_nullary_callable.sh"
                 "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_CLOSED_NULLARY_CLANG}")
         set_tests_properties(native_closed_nullary_callable_guest PROPERTIES TIMEOUT 120)
+        add_test(NAME native_closed_typed_callable_guest
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_closed_typed_callable.sh"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_CLOSED_NULLARY_CLANG}")
+        set_tests_properties(native_closed_typed_callable_guest PROPERTIES TIMEOUT 120)
     else()
         message(STATUS "native_closed_nullary_callable_guest NOT_EXECUTED: clang unavailable")
     endif()
