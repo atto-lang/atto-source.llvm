@@ -192,6 +192,16 @@ if(ATTO_SOURCE_IDS_HOST_ONLY)
   endif()
   add_test(NAME static_guest_log_ring_host_only
     COMMAND atto_static_log_ring_v1_host_test)
+  add_executable(atto_crash_log_metadata_v1_host_test
+    tests/native_crash_log_metadata_v1_test.c
+    src/main/cpp/oreslang/runtime/NativeTelemetrySpan.c)
+  target_include_directories(atto_crash_log_metadata_v1_host_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+  set_target_properties(atto_crash_log_metadata_v1_host_test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  target_compile_options(atto_crash_log_metadata_v1_host_test PRIVATE
+    $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+  add_test(NAME atto_crash_log_metadata_v1_host_test COMMAND atto_crash_log_metadata_v1_host_test)
+  set_tests_properties(atto_crash_log_metadata_v1_host_test PROPERTIES TIMEOUT 20 LABELS "host-only;crash-diagnostics")
   add_executable(atto_static_log_model_v1_host_test
     tests/native_static_log_model_v1_test.c
     src/main/cpp/oreslang/runtime/NativeTelemetrySpan.c)
@@ -1759,6 +1769,16 @@ if(BUILD_TESTING)
     add_test(NAME native_literal_guest_log_ring_runtime
         COMMAND oreslang-native-static-log-ring-test)
     set_tests_properties(native_literal_guest_log_ring_runtime PROPERTIES TIMEOUT 20)
+    add_executable(oreslang-native-crash-log-metadata-test
+      tests/native_crash_log_metadata_v1_test.c
+      src/main/cpp/oreslang/runtime/NativeTelemetrySpan.c)
+    target_include_directories(oreslang-native-crash-log-metadata-test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    set_target_properties(oreslang-native-crash-log-metadata-test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    target_compile_options(oreslang-native-crash-log-metadata-test PRIVATE
+      $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME oreslang-native-crash-log-metadata-test COMMAND oreslang-native-crash-log-metadata-test)
+    set_tests_properties(oreslang-native-crash-log-metadata-test PROPERTIES TIMEOUT 20 LABELS "host-only;crash-diagnostics")
     add_executable(oreslang-native-static-log-model-test
         tests/native_static_log_model_v1_test.c
         src/main/cpp/oreslang/runtime/NativeTelemetrySpan.c)
@@ -2370,6 +2390,18 @@ if(BUILD_TESTING)
             --compiler "$<TARGET_FILE:oreslang-llvmc>"
             --clang "${ORE_SOURCE_I64_CLANG}")
     set_tests_properties(native_rust_scalar_guest_parity PROPERTIES TIMEOUT 120)
+
+    # Explicit current-profile boundary; replace with actual callable guest
+    # success gates when typed closure lowering is implemented.
+    add_test(NAME native_typed_callable_boundary_v1
+        COMMAND "${CMAKE_COMMAND}"
+            "-DCOMPILER=$<TARGET_FILE:oreslang-llvmc>"
+            "-DCLANG=${ORE_SOURCE_I64_CLANG}"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/native_typed_callable_boundary_v1"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_typed_callable_boundary_v1.cmake")
+    set_tests_properties(native_typed_callable_boundary_v1
+        PROPERTIES TIMEOUT 120 LABELS "compiler;callable;unsupported")
+
 
     # Executable source admission gate: function values are not nominal classes.
     add_test(NAME native_callable_nominal_boundary
@@ -4105,6 +4137,14 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/delimited_procedural_dispatch.py"
                 "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
         set_tests_properties(native_delimited_procedural_dispatch_runtime PROPERTIES TIMEOUT 120)
+        find_program(ATTO_COLON_SWITCH_BASH bash)
+        if(ATTO_COLON_SWITCH_BASH)
+            add_test(NAME native_scalar_colon_switch_runtime
+                COMMAND "${ATTO_COLON_SWITCH_BASH}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/scalar_colon_switch.sh"
+                    "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
+            set_tests_properties(native_scalar_colon_switch_runtime PROPERTIES TIMEOUT 120)
+        endif()
         oreslang_contract_test(native_dispatch_signed_min_literal_runtime
             dispatch-signed-min-pattern-run.ores --run 42 --clang "${ORE_CLANG}")
         oreslang_contract_test(native_value_match_arm_result_runtime
@@ -6479,7 +6519,7 @@ if(BUILD_TESTING)
     # Unsafe ownership sources must fail with compiler diagnostics and no IR.
     oreslang_contract_test(native_ownership_bang_use_after_move_reject
         ownership-bang-v1/take-after-use-spaced-reject.atto
-        --diagnostic "use of explicitly moved int")
+        --diagnostic "E_MOVED: use of explicitly moved int")
     oreslang_contract_test(native_ownership_bang_escaping_borrow_reject
         ownership-bang-v1/borrow-escape-reject.atto
         --diagnostic "borrowed reference may only be passed")
@@ -7007,7 +7047,7 @@ if(BUILD_TESTING)
             --diagnostic "ownership violation")
 
     oreslang_contract_test(class_reject_shared_mutation class-shared-mutation-reject.ores --diagnostic "ownership violation")
-    oreslang_contract_test(class_reject_overlapping_borrows class-double-borrow-reject.ores --diagnostic "conflicting active native borrow")
+    oreslang_contract_test(class_reject_overlapping_borrows class-double-borrow-reject.ores --diagnostic "E_BORROW: conflicting active native borrow")
     oreslang_contract_test(class_reject_unknown_field class-unknown-field-reject.ores --diagnostic "unknown class field")
     oreslang_contract_test(class_reject_noncopy_value class-noncopy-return-reject.ores --diagnostic "ownership violation")
     oreslang_contract_test(class_reject_suspend_boundary class-async-borrow-reject.ores --diagnostic "native await requires HasFuture ActorRef or explicit get_ready()/get_done()")
@@ -10912,6 +10952,130 @@ if(BUILD_TESTING)
     add_test(NAME native_inverted_class_typed_mir_admission
         COMMAND oreslang-native-inverted-class-mir-admission-test)
     set_tests_properties(native_inverted_class_typed_mir_admission PROPERTIES TIMEOUT 30)
+endif()
+
+# Bounded physical AoS/SoA/AoSoA geometry for typed inverted scalar schemas.
+# Host planner only: this does not admit guest execution or LLVM lowering.
+if(BUILD_TESTING)
+    add_executable(oreslang-inverted-physical-layout-v1-test
+        tests/inverted_physical_layout_v1_test.cpp)
+    target_include_directories(oreslang-inverted-physical-layout-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-inverted-physical-layout-v1-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-inverted-physical-layout-v1-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    add_test(NAME inverted_physical_layout_v1_differential
+        COMMAND oreslang-inverted-physical-layout-v1-test)
+    set_tests_properties(inverted_physical_layout_v1_differential PROPERTIES TIMEOUT 30)
+endif()
+
+# Production Parser.cpp -> parsed inverted schema -> physical layout -> LLVM
+# scalar access emitter. Schema parsing is real source admission; this remains
+# a focused access probe, not general owner/guest lowering.
+if(BUILD_TESTING)
+    add_executable(oreslang-inverted-physical-production-ast-emitter
+        tests/inverted_physical_production_ast_emit.cpp
+        src/main/cpp/oreslang/frontend/Parser.cpp
+        src/main/cpp/oreslang/frontend/MethodResolver.cpp
+        src/main/cpp/oreslang/types/NativeScalarTypes.cpp
+        src/main/cpp/oreslang/types/OwnershipChecker.cpp)
+    target_include_directories(oreslang-inverted-physical-production-ast-emitter PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp"
+        "${LLVM_INCLUDE_DIRS}")
+    target_link_libraries(oreslang-inverted-physical-production-ast-emitter PRIVATE
+        ${ORE_LLVM_LIBS})
+    target_compile_features(oreslang-inverted-physical-production-ast-emitter PRIVATE
+        cxx_std_17)
+    target_compile_options(oreslang-inverted-physical-production-ast-emitter PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+endif()
+
+# Owner-ABI MIR lowering rejects unsupported operations and emits no shadow arrays.
+if(BUILD_TESTING)
+    add_executable(oreslang-inverted-owner-abi-llvm-emitter-test
+        tests/inverted_owner_abi_llvm_emitter_test.cpp)
+    target_include_directories(oreslang-inverted-owner-abi-llvm-emitter-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-inverted-owner-abi-llvm-emitter-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-inverted-owner-abi-llvm-emitter-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    add_test(NAME inverted_owner_abi_llvm_emitter_v1
+        COMMAND oreslang-inverted-owner-abi-llvm-emitter-test)
+    set_tests_properties(inverted_owner_abi_llvm_emitter_v1 PROPERTIES TIMEOUT 15)
+endif()
+
+# Owned backing bytes and generation-bound leases for inverted physical layouts.
+# Native owner primitive only; generated LLVM pointer integration remains separate.
+if(BUILD_TESTING)
+    add_executable(oreslang-inverted-physical-owner-v1-test tests/inverted_physical_owner_v1_test.cpp)
+    target_include_directories(oreslang-inverted-physical-owner-v1-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-inverted-physical-owner-v1-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-inverted-physical-owner-v1-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    add_test(NAME inverted_physical_owner_v1_lifetime_and_leases COMMAND oreslang-inverted-physical-owner-v1-test)
+    set_tests_properties(inverted_physical_owner_v1_lifetime_and_leases PROPERTIES TIMEOUT 30)
+endif()
+
+# Specialized real LLVM scalar load/store codegen from checked typed layout.
+# The compiler driver below emits native Clang IR; this does not yet parse .atto.
+if(BUILD_TESTING)
+    add_executable(oreslang-inverted-physical-llvm-access-v1-emitter
+        tests/inverted_physical_llvm_access_v1_emit.cpp)
+    target_include_directories(oreslang-inverted-physical-llvm-access-v1-emitter PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-inverted-physical-llvm-access-v1-emitter PRIVATE cxx_std_17)
+    target_compile_options(oreslang-inverted-physical-llvm-access-v1-emitter PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    find_program(ORE_INVERTED_PHYSICAL_CLANG NAMES clang clang-23 clang-22 clang-21 clang-20 clang-19 clang-18)
+    if(ORE_INVERTED_PHYSICAL_CLANG)
+        add_test(NAME inverted_physical_llvm_load_store_v1_native
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_physical_llvm_access_v1.sh"
+                "$<TARGET_FILE:oreslang-inverted-physical-llvm-access-v1-emitter>"
+                "${ORE_INVERTED_PHYSICAL_CLANG}")
+        set_tests_properties(inverted_physical_llvm_load_store_v1_native PROPERTIES TIMEOUT 60)
+        add_test(NAME inverted_production_source_mir_native
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_production_source_mir.sh"
+                "$<TARGET_FILE:oreslang-inverted-physical-production-ast-emitter>"
+                "${ORE_INVERTED_PHYSICAL_CLANG}")
+        set_tests_properties(inverted_production_source_mir_native PROPERTIES TIMEOUT 60)
+    endif()
+endif()
+
+# Execute generated LLVM IR against the runtime's real owner-backed allocation.
+# Unlike the earlier scalar emitter, the guest obtains its cell pointer only
+# through the scoped owner lease C ABI and the host reads the same owner back.
+if(BUILD_TESTING AND ORE_INVERTED_PHYSICAL_CLANG AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Threads REQUIRED)
+    add_executable(oreslang-inverted-physical-owner-llvm-guest-v1-test
+        tests/inverted_physical_owner_llvm_guest_v1.cpp)
+    target_include_directories(oreslang-inverted-physical-owner-llvm-guest-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-inverted-physical-owner-llvm-guest-v1-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-inverted-physical-owner-llvm-guest-v1-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-inverted-physical-owner-llvm-guest-v1-test PRIVATE
+        Threads::Threads ${CMAKE_DL_LIBS})
+    target_link_options(oreslang-inverted-physical-owner-llvm-guest-v1-test PRIVATE
+        -Wl,--export-dynamic)
+    add_test(NAME inverted_physical_owner_llvm_guest_roundtrip_v1
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_physical_owner_llvm_guest_v1.sh"
+            "$<TARGET_FILE:oreslang-inverted-physical-owner-llvm-guest-v1-test>"
+            "${ORE_INVERTED_PHYSICAL_CLANG}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/inverted_physical_owner_llvm_guest_v1.ll")
+    set_tests_properties(inverted_physical_owner_llvm_guest_roundtrip_v1 PROPERTIES TIMEOUT 60)
+    add_test(NAME inverted_owner_abi_mir_guest_roundtrip_v1
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_owner_abi_llvm_mir_guest_v1.sh"
+            "$<TARGET_FILE:oreslang-inverted-owner-abi-llvm-emitter-test>"
+            "$<TARGET_FILE:oreslang-inverted-physical-owner-llvm-guest-v1-test>"
+            "${ORE_INVERTED_PHYSICAL_CLANG}")
+    set_tests_properties(inverted_owner_abi_mir_guest_roundtrip_v1 PROPERTIES TIMEOUT 60)
+    add_test(NAME inverted_owner_abi_production_atto_source_guest_v1
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_inverted_owner_abi_source_guest_pr1876_v1.sh"
+            "$<TARGET_FILE:oreslang-llvmc>"
+            "${ORE_INVERTED_PHYSICAL_CLANG}"
+            "$<TARGET_FILE:oreslang-inverted-physical-owner-llvm-guest-v1-test>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/inverted-owner-abi/append-write-read.atto")
+    set_tests_properties(inverted_owner_abi_production_atto_source_guest_v1 PROPERTIES TIMEOUT 90)
 endif()
 
 
