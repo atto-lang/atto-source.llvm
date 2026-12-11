@@ -1544,6 +1544,23 @@ impl Parser {
         }
         let start = self.pos();
         self.eat_word("pub");
+        // Negative markers are contextual in named callable headers only.
+        // Do not reserve ordinary identifiers or change the existing
+        // header-level positive suspension profile in this bounded pilot.
+        let negative = |w: Option<&str>| matches!(w, Some("nos" | "nosusp"));
+        let color = |w: Option<&str>| negative(w) || w == Some("suspends");
+        if negative(self.word_at(0)) &&
+            (matches!(self.word_at(1), Some("fnc" | "routine")) || color(self.word_at(1))) {
+            self.advance();
+            if color(self.word_at(0)) {
+                return Err(Diagnostic::new(self.pos(), "E_DUPLICATE_EFFECT",
+                    "conflicting or duplicate suspension color"));
+            }
+        } else if self.is_word("suspends") && color(self.word_at(1)) {
+            self.advance();
+            return Err(Diagnostic::new(self.pos(), "E_DUPLICATE_EFFECT",
+                "conflicting or duplicate suspension color"));
+        }
         // Header-level susp does not make unsupported await/resume code legal.
         let _susp = self.eat_word("suspends");
         if self.is_word("private") {
