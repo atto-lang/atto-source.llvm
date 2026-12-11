@@ -41,7 +41,23 @@ typedef struct {
     atomic_int logical_frame_failed;
     OresNativeActorRef ref;
     OresSourceActorInit constructor;
+    /* Written only under group.mutex (spawn, or code adoption on the actor's
+     * own lane); the actor lane is the only caller. */
     OresSourceActorMessage on_message;
+    uint64_t fields;
+    /* Hot code route v1 (same incarnation, same actor-owned heap).
+     * code_lease: lease on the image currently executing, NULL for the image
+     * statically linked into the host. published_generation and pending_* are
+     * guarded by group.mutex. A pending route is adopted only at the start of
+     * this actor's next DATA turn, so no turn ever runs two images and the old
+     * image's lease is dropped only by the actor itself, after it left it. */
+    AttoActorCodeLeaseV1* code_lease;
+    uint64_t published_generation;
+    OresSourceActorMessage pending_on_message;
+    AttoActorCodeLeaseV1* pending_lease;
+    uint64_t pending_generation;
+    atomic_int route_pending;
+    atomic_uint_fast64_t adopted_generation;
     OresSourceActorTaskBody task_body;
     OresSourceActorTaskResume task_resume;
     const OresSourceActorTaskStep* task_steps;
@@ -951,6 +967,26 @@ static int cleanup_child_wait(void* raw, size_t slot, OresNativeRetainedDataTick
     return 1;
 }
 
+/* Runs on the actor's own scheduler lane, before a DATA turn and outside any
+ * guest frame: the previous image has no frame of this actor left on stack.
+ * Mail admitted before publication is processed by the adopted image (same
+ * state schema and DATA protocol are required at publication). */
+static void adopt_pending_code(SourceActor* instance) {
+    if (!atomic_load_explicit(&instance->route_pending, memory_order_acquire)) return;
+    group_lock();
+    AttoActorCodeLeaseV1* previous = instance->code_lease;
+    instance->on_message = instance->pending_on_message;
+    instance->code_lease = instance->pending_lease;
+    const uint64_t generation = instance->pending_generation;
+    instance->pending_on_message = NULL;
+    instance->pending_lease = NULL;
+    instance->pending_generation = 0;
+    atomic_store_explicit(&instance->route_pending, 0, memory_order_release);
+    atomic_store_explicit(&instance->adopted_generation, generation, memory_order_release);
+    group_unlock();
+    if (previous) previous->release(previous);
+}
+
 static void deliver(void* raw, size_t slot, uint64_t payload) {
     ensure(raw == &group && slot != SOURCE_GROUP_ROOT_SLOT);
     SourceActor* instance = lookup(slot);
@@ -960,6 +996,7 @@ static void deliver(void* raw, size_t slot, uint64_t payload) {
         suspend_for_child(instance);
         return;
     }
+    adopt_pending_code(instance);
     ensure(instance->on_message != NULL);
     OresActorTurn turn =
         ores_actor_i64_heap_enter(instance->heap, instance->id, 1);
@@ -1135,6 +1172,14 @@ static SourceActor* spawn_actor(
     instance->id = next_actor_id++;
     instance->constructor = constructor;
     instance->on_message = on_message;
+    instance->fields = fields;
+    instance->code_lease = NULL;
+    instance->published_generation = SOURCE_ACTOR_BOOTSTRAP_CODE_GENERATION;
+    instance->pending_on_message = NULL;
+    instance->pending_lease = NULL;
+    instance->pending_generation = 0;
+    atomic_init(&instance->route_pending, 0);
+    atomic_init(&instance->adopted_generation, SOURCE_ACTOR_BOOTSTRAP_CODE_GENERATION);
     instance->task_body = task_body;
     instance->task_resume = task_resume;
     instance->task_steps = steps;
@@ -1222,6 +1267,73 @@ static OresSourceActorId checked_actor_id(SourceActor* actor) {
 OresSourceActorId oreslang_source_actor_spawn_id(OresSourceActorInit constructor,
         OresSourceActorMessage on_message, uint64_t fields) {
     return checked_actor_id(spawn_actor(constructor, on_message, NULL, NULL, fields, NULL, 0));
+}
+
+OresSourceActorId atto_source_actor_spawn_leased_v1(OresSourceActorInit constructor,
+        OresSourceActorMessage on_message, uint64_t fields, AttoActorCodeLeaseV1* lease) {
+    ensure(!lease || lease->release);
+    SourceActor* actor = spawn_actor(constructor, on_message, NULL, NULL, fields, NULL, 0);
+    /* No one else holds this ID yet, so the incarnation cannot be stopped or
+     * republished before the lease is attached; its init turn never adopts. */
+    group_lock();
+    ensure(actor && actor->magic == SOURCE_ACTOR_MAGIC && !actor->code_lease);
+    actor->code_lease = lease;
+    const OresSourceActorId identity = actor->id;
+    ensure(lookup_actor_id_locked(identity) == actor);
+    group_unlock();
+    return identity;
+}
+
+int atto_source_actor_publish_code_v1(
+        OresSourceActorId identity, OresSourceActorMessage on_message, uint64_t fields,
+        AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
+        uint64_t* out_generation) {
+    if (!on_message || !out_generation || (lease && !lease->release))
+        return ATTO_ACTOR_CODE_SHAPE_MISMATCH;
+    AttoActorCodeLeaseV1* superseded = NULL;
+    int status = ATTO_ACTOR_CODE_OK;
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    if (!actor
+        || atomic_load_explicit(&actor->stop_requested, memory_order_acquire)
+        || atomic_load_explicit(&actor->join_started, memory_order_acquire)) {
+        status = ATTO_ACTOR_CODE_BAD_ACTOR;
+    } else if (actor->task_body || !actor->on_message) {
+        /* A suspended Task continuation belongs to the image that created
+         * it; cross-image resume is not part of v1. */
+        status = ATTO_ACTOR_CODE_UNSUPPORTED;
+    } else if (fields != actor->fields) {
+        status = ATTO_ACTOR_CODE_SHAPE_MISMATCH;
+    } else if (expected_generation != actor->published_generation) {
+        status = ATTO_ACTOR_CODE_STALE_GENERATION;
+    } else if (actor->published_generation >= UINT64_MAX - 1) {
+        status = ATTO_ACTOR_CODE_EXHAUSTED;
+    } else {
+        const uint64_t next = actor->published_generation + 1;
+        superseded = actor->pending_lease;
+        actor->pending_on_message = on_message;
+        actor->pending_lease = lease;
+        actor->pending_generation = next;
+        actor->published_generation = next;
+        atomic_store_explicit(&actor->route_pending, 1, memory_order_release);
+        *out_generation = next;
+    }
+    group_unlock();
+    if (superseded) superseded->release(superseded);
+    return status;
+}
+
+int atto_source_actor_code_generation_v1(
+        OresSourceActorId identity, uint64_t* published, uint64_t* adopted) {
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    if (actor) {
+        if (published) *published = actor->published_generation;
+        if (adopted) *adopted = atomic_load_explicit(
+            &actor->adopted_generation, memory_order_acquire);
+    }
+    group_unlock();
+    return actor != NULL;
 }
 
 OresSourceActorId oreslang_source_actor_spawn_task_id(OresSourceActorInit constructor,
@@ -1751,6 +1863,12 @@ static void source_actor_join_claimed(
         (unsigned long long)failed,
         (unsigned long long)failure_code);
 #endif
+    /* Physical STOP is acknowledged: no turn can run either image any more.
+     * Lease release is a nonblocking counter decrement by contract. */
+    if (instance->pending_lease) instance->pending_lease->release(instance->pending_lease);
+    if (instance->code_lease) instance->code_lease->release(instance->code_lease);
+    instance->pending_lease = NULL;
+    instance->code_lease = NULL;
     group.actors[slot] = NULL;
     instance->magic = 0;
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING

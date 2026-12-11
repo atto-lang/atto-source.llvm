@@ -110,6 +110,60 @@ OresSourceActorId oreslang_source_actor_spawn_id(
     OresSourceActorInit initializer,
     OresSourceActorMessage on_message,
     uint64_t fields);
+/*
+ * Atto hot code route v1: same-incarnation handler replacement.
+ *
+ * Trusted host / deployment-controller ABI only; never a guest capability.
+ * The actor keeps its ID, mailbox, supervisor link and actor-owned heap; only
+ * the compiled DATA receiver changes. Publication records a PENDING route; the
+ * actor adopts it at the start of its next DATA turn, on its own lane, so:
+ *   - a turn never mixes images, and mail admitted before publication is
+ *     handled by whichever image is current when its turn starts;
+ *   - the previous image's lease is released by the actor only after it has
+ *     left that image (or at physical finalization).
+ * The caller must already have verified that the new receiver was compiled
+ * for the same actor state schema and DATA protocol (see AttoActorDeployV1.h);
+ * this layer re-checks only the heap field count.
+ *
+ * Generations are per incarnation, start at 1, never wrap or repeat. A route
+ * published but not yet adopted may be superseded by a newer publication; the
+ * superseded lease is released (outside group.mutex).
+ */
+typedef struct AttoActorCodeLeaseV1 {
+    /* Nonblocking, must not call back into the actor runtime. Invoked exactly
+     * once per lease handed to a successful publication. */
+    void (*release)(struct AttoActorCodeLeaseV1* self);
+} AttoActorCodeLeaseV1;
+
+enum {
+    ATTO_ACTOR_CODE_OK = 0,
+    ATTO_ACTOR_CODE_BAD_ACTOR = 1,     /* unknown, stale or stopping incarnation */
+    ATTO_ACTOR_CODE_STALE_GENERATION = 2,
+    ATTO_ACTOR_CODE_UNSUPPORTED = 3,   /* e.g. suspending Task<int> receiver profile */
+    ATTO_ACTOR_CODE_SHAPE_MISMATCH = 4,
+    ATTO_ACTOR_CODE_EXHAUSTED = 5
+};
+
+/* On ATTO_ACTOR_CODE_OK, one reference of `lease` (may be NULL for a
+ * statically linked image) transfers to the actor and *out_generation is the
+ * new published generation (== expected_generation + 1). On any other result
+ * the caller still owns `lease`. */
+int atto_source_actor_publish_code_v1(
+    OresSourceActorId actor, OresSourceActorMessage on_message, uint64_t fields,
+    AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
+    uint64_t* out_generation);
+/* spawn_id variant whose incarnation holds `lease` (may be NULL) on the image
+ * that provides `initializer`/`on_message` from birth, so a dynamically
+ * loaded image cannot be retired while this incarnation can still run it.
+ * The lease is released at the first code adoption or at finalization. */
+OresSourceActorId atto_source_actor_spawn_leased_v1(
+    OresSourceActorInit initializer, OresSourceActorMessage on_message,
+    uint64_t fields, AttoActorCodeLeaseV1* lease);
+/* published: latest published generation; adopted: generation the actor's
+ * turns currently run. Returns 1, or 0 for an unknown/stale ID. */
+int atto_source_actor_code_generation_v1(
+    OresSourceActorId actor, uint64_t* published, uint64_t* adopted);
+
 OresSourceActorId oreslang_source_actor_spawn_task_id(
     OresSourceActorInit initializer,
     OresSourceActorTaskBody body, OresSourceActorTaskResume resume,
