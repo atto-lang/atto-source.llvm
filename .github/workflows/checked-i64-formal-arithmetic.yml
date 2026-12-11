@@ -5,6 +5,9 @@ on:
       - 'tests/checked_branch_i64.smt2'
       - 'tests/checked_i64_mul_magnitude.smt2'
       - 'tests/checked_i64_divrem.smt2'
+      - 'tests/checked_i64_refinement.ll'
+      - 'tests/check_i64_refinement.py'
+      - 'tests/check_i64_refinement_mutants.py'
       - '.github/workflows/checked-i64-formal-arithmetic.yml'
   workflow_dispatch:
 permissions:
@@ -44,3 +47,27 @@ jobs:
           test -z "$(git status --porcelain)"
           test "$divrem" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
           echo 'CHECKED_I64_FORMAL_PASS abstract_unsat=15 defect_sat=12 native_guest=NOT_EXECUTED'
+  instruction-refinement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Execute standalone LLVM arithmetic at three optimization levels
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          echo "SOURCE_HEAD_TREE $(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')"
+          clang --version
+          for file in tests/checked_i64_refinement.ll tests/check_i64_refinement.py tests/check_i64_refinement_mutants.py; do
+            test "$(git hash-object "$file")" = "$(git rev-parse "HEAD:$file")"
+          done
+          timeout 120s python3 tests/check_i64_refinement.py
+          timeout 120s python3 tests/check_i64_refinement_mutants.py
+          test -z "$(git status --porcelain)"
+          echo 'CHECKED_I64_LLVM_REFERENCE_PASS atto_generated_guest=NOT_EXECUTED'
