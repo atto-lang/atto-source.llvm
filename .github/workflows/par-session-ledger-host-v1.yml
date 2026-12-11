@@ -21,6 +21,8 @@ jobs:
             flags: '-O2'
           - compiler: clang++
             flags: '-O1 -fsanitize=address,undefined -fno-omit-frame-pointer'
+          - compiler: g++
+            flags: '-O1 -g -fsanitize=thread'
     steps:
       - uses: actions/checkout@v4
         with:
