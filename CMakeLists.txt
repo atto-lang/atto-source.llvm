@@ -2371,6 +2371,18 @@ if(BUILD_TESTING)
             --clang "${ORE_SOURCE_I64_CLANG}")
     set_tests_properties(native_rust_scalar_guest_parity PROPERTIES TIMEOUT 120)
 
+    # Explicit current-profile boundary; replace with actual callable guest
+    # success gates when typed closure lowering is implemented.
+    add_test(NAME native_typed_callable_boundary_v1
+        COMMAND "${CMAKE_COMMAND}"
+            "-DCOMPILER=$<TARGET_FILE:oreslang-llvmc>"
+            "-DCLANG=${ORE_SOURCE_I64_CLANG}"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/native_typed_callable_boundary_v1"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_typed_callable_boundary_v1.cmake")
+    set_tests_properties(native_typed_callable_boundary_v1
+        PROPERTIES TIMEOUT 120 LABELS "compiler;callable;unsupported")
+
+
     # Executable source admission gate: function values are not nominal classes.
     add_test(NAME native_callable_nominal_boundary
         COMMAND "${ORES_RUST_TEST_HARNESS_BIN}"
