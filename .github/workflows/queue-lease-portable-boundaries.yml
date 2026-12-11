@@ -1,0 +1,59 @@
+name: Queue lease portable native boundary guests (COMPILED_GUEST)
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'compiler/**'
+      - 'runtime/**'
+      - 'contracts/queue-delivery-v1/**'
+      - 'tests/queue-lease-native-boundaries.mjs'
+      - 'tests/llvm-full-width-observer.mjs'
+      - 'tests/observer-test.mjs'
+      - '.github/workflows/queue-lease-portable-boundaries.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Require source-local head
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and portable corpus
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/boundary-guests.mjs)" = 5d77157e763d7bf6d90f0fcfb0247d176b1b4cfb
+          test "$(git hash-object --no-filters tests/queue-lease-native-boundaries.mjs)" = 46af9eaf1eb57e5189210972b7145a300417c5eb
+          test "$(git hash-object --no-filters tests/llvm-full-width-observer.mjs)" = bb0b5564e3cf4293ede2f2dee222afe342c6a071
+          test "$(git hash-object --no-filters tests/observer-test.mjs)" = d7f84b53abbd07bab300e19f1b3b5a180aaf9d05
+      - name: Execute observer self-test (synthetic IR only)
+        run: |
+          set -euo pipefail
+          node tests/observer-test.mjs | tee "$RUNNER_TEMP/observer"
+          grep -Fx 'OBSERVER_SELFTEST_PASS full_width=20 legacy_status_one_aliases=12 rejected_shapes=5' "$RUNNER_TEMP/observer"
+      - name: Build official compiler
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang llvm-dev
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build --parallel 2 --target oreslang-llvmc
+          sha256sum build/oreslang-llvmc
+      - name: Compile and execute portable boundary programs and controls
+        run: |
+          set -euo pipefail
+          node --version
+          node tests/queue-lease-native-boundaries.mjs llvm "$PWD/build/oreslang-llvmc" | tee "$RUNNER_TEMP/results"
+          grep -Fx 'QUEUE_LEASE_NATIVE_BOUNDARY_PASS mode=llvm cases=140 admitted=51 guests=20 wrong_oracle_controls=4 executions=48 digest=1f8cea124e320fac' "$RUNNER_TEMP/results"
+          git diff --exit-code HEAD --
