@@ -4,6 +4,7 @@ on:
     paths:
       - 'tests/checked_branch_i64.smt2'
       - 'tests/checked_i64_mul_magnitude.smt2'
+      - 'tests/checked_i64_divrem.smt2'
       - '.github/workflows/checked-i64-formal-arithmetic.yml'
   workflow_dispatch:
 permissions:
@@ -31,13 +32,15 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           echo "SOURCE_HEAD_TREE $(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')"
-          for model in tests/checked_branch_i64.smt2 tests/checked_i64_mul_magnitude.smt2; do
+          for model in tests/checked_branch_i64.smt2 tests/checked_i64_mul_magnitude.smt2 tests/checked_i64_divrem.smt2; do
             test "$(git hash-object "$model")" = "$(git rev-parse "HEAD:$model")"
           done
           add="$(timeout 60s z3 -smt2 tests/checked_branch_i64.smt2)"
           mul="$(timeout 60s z3 -smt2 tests/checked_i64_mul_magnitude.smt2)"
-          printf '%s\n' "$add" "$mul"
+          divrem="$(timeout 60s z3 -smt2 tests/checked_i64_divrem.smt2)"
+          printf '%s\n' "$add" "$mul" "$divrem"
           test "$add" = "$(printf '%s\n' unsat unsat unsat unsat sat sat sat sat)"
           test "$mul" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat)"
           test -z "$(git status --porcelain)"
-          echo 'CHECKED_I64_FORMAL_PASS abstract_unsat=9 defect_sat=8 native_guest=NOT_EXECUTED'
+          test "$divrem" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          echo 'CHECKED_I64_FORMAL_PASS abstract_unsat=15 defect_sat=12 native_guest=NOT_EXECUTED'
