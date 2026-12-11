@@ -8,15 +8,20 @@ that spawn, send and stop. The language subset is still narrow (see
 [What `.atto` can do](#what-atto-can-do-in-a-vm)). All evidence below is local:
 no GitHub Actions job has run this code. No backend is certified as a production boundary.
 
-**Security hold:** This native in-process topology is a trusted-code research
-experiment, not the default for hostile/untrusted tenants. The C guest ABI itself
-notes that the cage addressing rule is not enforced at its boundary. The native
-loader checks a caller-provided SHA-256 against the bytes it maps, but that
-does not prove source provenance, trustworthy compiler output or that native
-instructions are cage-confined. A malicious native library still has the host
-process's authority. Keep the process-isolated untrusted-tenant contract in force
-until a separately trusted admission/signing chain and executable confinement
-evidence are implemented and independently reviewed.
+**Security hold on this implementation:** This is an experimental native in-process
+runtime, **not yet approved to host hostile tenants**. The C guest ABI does not enforce
+the cage-addressing rule, and a caller-provided SHA-256 verifies byte identity, not
+authorized compiler provenance or confinement of arbitrary native instructions.
+Do not admit tenant-supplied native libraries. Keep the existing deployment-level
+hold for this LLVM path until independently reviewed trusted-origin, admission and
+executable-confinement evidence exists; a separately isolated deployment remains
+available as defense in depth.
+
+This hold is **not** a requirement of the cross-backend contract that every tenant
+have its own OS process. Conformance [tenant-isolation-v2](https://github.com/ores-truffle-oreslang/oreslang-platform-conformance/pull/352),
+merged 2026-11-04, permits multiple untrusted **validated-Wasm** VM-isolates in
+one process, accepts shared-process runtime/compiler bugs and excludes side channels.
+It does **not** certify this LLVM loader or replace backend-specific admission gates.
 
 ## What a VM is
 
@@ -228,6 +233,11 @@ Limits on what this means today:
 it could otherwise loop forever. A turn that works does not refill the budget; only time does. Between
 tries the actor waits `restart_backoff_ms`, by default 10 ms, doubling with each failure in the window,
 and its mail waits with it. These numbers are starting values, not measurements.
+A zero-length restart window is refused when opening a VM: otherwise every
+failure would expire immediately and the restart budget could be bypassed.
+A zero restart budget is permitted and means the first confined failure
+terminates the actor. Exponential backoff deadlines saturate rather than
+overflowing when configured delays and restart budgets are large.
 
 One more failure ends that actor. The failed call and each queued call get `ActorTerminated`, and queued
 sends count in `mail_abandoned`. Its memory and quota go back to the VM, and later calls get
@@ -306,10 +316,17 @@ code. This reasoning rests on documented platform behaviour, not on a CIL experi
 do not run in parallel. Epochs are per Engine, so a targeted kill is a per-Store flag read by its
 epoch callback.
 
-**Not yet reconciled.** `oreslang-source.net` #348, `oreslang-source.wasm` #276 and conformance #332
-describe process workers for untrusted actors, and `oreslang-platform-conformance`
-`contracts/tenant-isolation-v1.json` requires an OS process sandbox for hostile tenants. Both conflict
-with one process for up to 1000 tenants.
+**Cross-backend architecture decision (ratified, not backend proof).**
+[Conformance #352](https://github.com/ores-truffle-oreslang/oreslang-platform-conformance/pull/352)
+merged `tenant-isolation-v2`: an untrusted validated-Wasm guest may run in its own
+VM-isolate within a shared OS process. Process isolation is optional defense in
+depth, not a mandatory v2 prerequisite. Conformance v1 is superseded. Earlier
+process-worker sketches in `oreslang-source.net` #348, `oreslang-source.wasm` #276
+and conformance #332 are historical alternatives, not blockers to this topology.
+The v2 contract's source-free tests cannot establish this backend's safety;
+the compiler/provenance, malicious guest, independent-kill, and exact-head CI
+gates remain open. The separate hold above still applies to this experimental
+native loader.
 
 ## Audit findings
 
@@ -343,6 +360,16 @@ Correcting an earlier claim: "a noisy tenant cannot starve a quiet one" was true
 test, but finding 5 means CPU share was not fair until now.
 
 ## Evidence
+
+**Current draft-head gate (2026-11-16):** the CI job now checks the native runner
+architecture, the checked-out full source SHA and tree, compiler binary digest,
+toolchain versions and executed results from all four required suites. The
+source tree statically registers 43 core host cases (including zero-window
+restart-policy and tenant-ID boundary regressions), 21 lowered cases, and
+the source-contract/admission suites. These counts are **test inventory**, not
+a new runtime result: no hosted exact-head full-suite run was available
+when this gate was written. Historical evidence below is tied to the prior
+local checkpoints and must not be attributed to the new head.
 
 Run on 2026-11-03. **All of it is local**, on macOS 26 arm64 (Apple clang, wabt 1.0.42, wasm-ld 23) and
 Ubuntu 24.04 arm64 in a VM (clang 18, wabt 1.0.34). `.atto` went through `oreslang-llvmc` built against
@@ -458,3 +485,7 @@ targeted Wasmtime kill, actor restart, and the audit, which found what most need
 6. **Wire the Wasmtime and .NET spikes into their hosts.** They are spikes in their own repositories.
 7. **Very short turns on oversubscribed hosts.** Decide whether the cliff above matters before sharding the queue.
 8. **Hardening.** Sandbox the lowering tools. Timing-attack testing. PKU on x86. Multi-kind modules.
+
+## Integration candidate (2026-12-11)
+
+This candidate preserves the parent restart-policy safeguards, full-coverage configure gate and additional tenant recycling and restart regressions together with #782's upgrade implementation. The combined host inventory is 49 cases, not a test result. The lowered guest inventory is unchanged from the donor. Full guest qualification, exact-head platform execution, authenticated artifact admission and the existing hostile-native deployment hold remain required. No security boundary is certified by this reconciliation.

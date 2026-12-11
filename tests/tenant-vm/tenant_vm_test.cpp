@@ -452,6 +452,53 @@ void actor_churn_reuses_slots_and_scrubs_memory() {
     CHECK(snapshot.committed_bytes <= start_committed + (std::uint64_t{2} << 20)); // no growth from churn
 }
 
+// Native host-side proof of tenant memory-budget recycling, not compiled
+// AttoLang guest zero-GC or untrusted code isolation. Exercise one tenant
+// for >100 reincarnations while a second tenant stays alive.
+void tenant_recycling_restores_heap_quota_and_fences_aliases() {
+    HostLimits limits;
+    limits.max_vms = 2;
+    limits.max_admitted_heap_bytes = std::uint64_t{128} << 20;
+    TenantVmHost host(limits);
+    auto survivor = host.open(spec("healthy"));
+    REQUIRE_OK(survivor);
+    auto survivor_actor = host.spawn_actor(survivor.handle, KIND_MEMORY);
+    REQUIRE_OK(survivor_actor);
+    constexpr std::int64_t kSentinel = 0x5EC12E7;
+    CHECK_STATUS(host.call(survivor_actor.actor, words({MEM_WRITE_STATE, kSentinel, 0})).get().status, Status::Ok);
+    const auto retained_heap_charge = host.stats().admitted_heap_bytes;
+    CHECK(retained_heap_charge != 0);
+    std::uint64_t previous_generation = 0;
+    VmActor stale_actor;
+    bool have_stale = false;
+    for (int round = 0; round < 128; ++round) {
+        auto cycle = host.open(spec("churn"));
+        REQUIRE_OK(cycle);
+        CHECK(cycle.handle.generation() > previous_generation);
+        previous_generation = cycle.handle.generation();
+        auto current = host.spawn_actor(cycle.handle, KIND_MEMORY);
+        REQUIRE_OK(current);
+        CHECK_EQ(word(host.call(current.actor, words({MEM_READ_STATE, 0, 0})).get().payload), 0);
+        CHECK_STATUS(host.call(current.actor, words({MEM_WRITE_STATE, kSentinel + round, 0})).get().status, Status::Ok);
+        CHECK_EQ(word(host.call(current.actor, words({MEM_READ_STATE, 0, 0})).get().payload), kSentinel + round);
+        if (have_stale)
+            CHECK_STATUS(host.call(stale_actor, words({MEM_READ_STATE, 0, 0})).get().status, Status::StaleHandle);
+        stale_actor = current.actor;
+        have_stale = true;
+        CHECK_STATUS(host.kill(cycle.handle), Status::Ok);
+        host.wait_closed(cycle.handle); // physical unmap/retirement must precede quota return
+        CHECK_STATUS(host.call(current.actor, words({MEM_READ_STATE, 0, 0})).get().status, Status::StaleHandle);
+        CHECK_EQ(host.stats().live_vms, std::size_t{1});
+        CHECK_EQ(host.stats().admitted_heap_bytes, retained_heap_charge);
+        CHECK_EQ(word(host.call(survivor_actor.actor, words({MEM_READ_STATE, 0, 0})).get().payload), kSentinel);
+    }
+    CHECK_EQ(host.stats().live_vms, std::size_t{1});
+    CHECK_STATUS(host.kill(survivor.handle), Status::Ok);
+    host.wait_closed(survivor.handle);
+    CHECK_EQ(host.stats().admitted_heap_bytes, std::uint64_t{0});
+    CHECK_EQ(host.stats().live_vms, std::size_t{0});
+}
+
 void guests_can_spawn_within_their_vm() {
     TenantVmHost host;
     auto s = spec("spawning");
@@ -520,6 +567,17 @@ void authority_is_bound_to_host_and_generation() {
         bad.tenant_id = id;
         CHECK_STATUS(one.open(bad).status, Status::InvalidArgument);
     }
+    // v2 tenant IDs are ASCII, <=128 bytes; embedded NUL/non-ASCII must not be
+    // silently normalized or accepted as alternate host-root identities.
+    for (const std::string& id : {std::string(129, 'x'), std::string("x\0y", 3),
+                                  std::string(1, static_cast<char>(0x80))}) {
+        auto bad = spec(id);
+        CHECK_STATUS(one.open(bad).status, Status::InvalidArgument);
+    }
+    auto edge = one.open(spec(std::string(128, 'x')));
+    REQUIRE_OK(edge);
+    CHECK_STATUS(one.kill(edge.handle), Status::Ok);
+    one.wait_closed(edge.handle);
     auto no_module = spec("x");
     no_module.module = nullptr;
     CHECK_STATUS(one.open(no_module).status, Status::InvalidArgument);
@@ -1224,6 +1282,44 @@ void repeated_failures_end_only_that_actor() {
     CHECK_EQ(terminal.mail_abandoned, std::uint64_t{1});
 }
 
+// A zero-length window would discard each failure before the next one, so the
+// restart budget would never be exhausted. Reject it at VM admission. A zero
+// restart *budget*, however, is valid: the first failed turn ends only its actor.
+void zero_restart_window_is_rejected_and_zero_budget_is_bounded() {
+    TenantVmHost host;
+    VmSpec invalid = spec("zero-window");
+    invalid.limits.restart_window_ms = 0;
+    CHECK_STATUS(host.open(invalid).status, Status::InvalidArgument);
+    CHECK_EQ(host.stats().live_vms, std::size_t{0});
+
+    VmSpec no_restarts = spec("zero-budget");
+    no_restarts.limits.restart_budget = 0;
+    no_restarts.limits.restart_backoff_ms = 0;
+    auto vm = host.open(no_restarts);
+    REQUIRE_OK(vm);
+    auto failing = host.spawn_actor(vm.handle, KIND_RESTARTABLE);
+    auto sibling = host.spawn_actor(vm.handle, KIND_RESTARTABLE);
+    REQUIRE_OK(failing);
+    REQUIRE_OK(sibling);
+
+    const TurnResult failed = host.call(failing.actor, words({RESTART_ADD_THEN_TRAP, 1})).get();
+    CHECK_STATUS(failed.status, Status::ActorTerminated);
+    CHECK_REASON(failed.failure, FailReason::Trap);
+    CHECK_STATUS(host.call(failing.actor, words({RESTART_ADD, 1})).get().status, Status::ActorTerminated);
+    CHECK_EQ(word(host.call(sibling.actor, words({RESTART_ADD, 7})).get().payload), std::int64_t{7});
+    const VmSnapshot snapshot = host.snapshot(vm.handle);
+    CHECK(snapshot.phase == Phase::Running);
+    CHECK_EQ(snapshot.live_actors, std::size_t{1});
+    CHECK_EQ(snapshot.actor_restarts, std::uint64_t{0});
+    CHECK_EQ(snapshot.actors_terminated, std::uint64_t{1});
+
+    CHECK_STATUS(host.begin_shutdown(vm.handle), Status::Ok);
+    const VmTerminal terminal = host.wait_closed(vm.handle);
+    CHECK(terminal.phase == Phase::Stopped);
+    CHECK_EQ(terminal.actor_restarts, std::uint64_t{0});
+    CHECK_EQ(terminal.actors_terminated, std::uint64_t{1});
+}
+
 // The budget counts failures in a window, so old failures stop counting.
 void the_restart_budget_refills_with_time() {
     TenantVmHost host;
@@ -1760,6 +1856,7 @@ const Case cases[] = {
     {"memory_is_bounded_per_vm", memory_is_bounded_per_vm},
     {"cpu_budget_is_enforced", cpu_budget_is_enforced},
     {"actor_churn_reuses_slots_and_scrubs_memory", actor_churn_reuses_slots_and_scrubs_memory},
+    {"tenant_recycling_restores_heap_quota_and_fences_aliases", tenant_recycling_restores_heap_quota_and_fences_aliases},
     {"guests_can_spawn_within_their_vm", guests_can_spawn_within_their_vm},
     {"shutdown_drains_then_retires", shutdown_drains_then_retires},
     {"authority_is_bound_to_host_and_generation", authority_is_bound_to_host_and_generation},
@@ -1783,6 +1880,7 @@ const Case cases[] = {
     {"a_confined_fault_restarts_only_that_actor", a_confined_fault_restarts_only_that_actor},
     {"a_deadline_stops_one_turn_not_its_siblings", a_deadline_stops_one_turn_not_its_siblings},
     {"repeated_failures_end_only_that_actor", repeated_failures_end_only_that_actor},
+    {"zero_restart_window_is_rejected_and_zero_budget_is_bounded", zero_restart_window_is_rejected_and_zero_budget_is_bounded},
     {"the_restart_budget_refills_with_time", the_restart_budget_refills_with_time},
     {"a_restart_waits_before_the_next_turn", a_restart_waits_before_the_next_turn},
     {"an_unconfined_fault_still_fails_the_vm", an_unconfined_fault_still_fails_the_vm},
