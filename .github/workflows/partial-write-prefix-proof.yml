@@ -1,0 +1,34 @@
+name: Partial-write prefix accounting proof
+on:
+  pull_request:
+    paths:
+      - 'formal/PartialWritePrefixAccounting.smt2'
+      - '.github/workflows/partial-write-prefix-proof.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute pinned SMT model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/PartialWritePrefixAccounting.smt2)" = 958732d317b23daba92abeca18ee4ea766fd5a38
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 30s z3 -smt2 formal/PartialWritePrefixAccounting.smt2 > "$RUNNER_TEMP/prefix.out" 2> "$RUNNER_TEMP/prefix.err"
+          test ! -s "$RUNNER_TEMP/prefix.err"
+          cat "$RUNNER_TEMP/prefix.out"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/prefix.out"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

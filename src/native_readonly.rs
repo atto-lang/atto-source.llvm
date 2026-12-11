@@ -12,7 +12,7 @@ pub fn admit_source(p: &Program) -> Result<(), String> {
     if p.classes.is_empty() || p.classes.len() > 32 || p.funcs.len() > 64
         || !p.actors.is_empty() || p.actor_interface.is_some() || !p.enums.is_empty()
         || p.funcs.iter().any(|f| f.is_generator || f.ret != Type::Int
-            || f.params.iter().any(|a| a.mutable))
+            || f.params.iter().any(|a| a.mutable || a.omittable))
         || p.classes.iter().any(|c| c.ctor.is_some() || !c.methods.is_empty()
             || c.fields.is_empty() || c.fields.len() > 32
             || c.fields.iter().any(|f| f.ty != Type::Int)) {
@@ -34,6 +34,8 @@ struct Emit<'a> {
     out: String,
     next: usize,
     function_count: usize,
+    ranks: &'a [usize],
+    rank: usize,
 }
 impl Emit<'_> {
     fn temp(&mut self, instruction: String) -> String {
@@ -90,6 +92,8 @@ impl Emit<'_> {
                     } else { self.expr(arg, depth+1)? };
                     pieces.push(format!("{} {value}", llty(*expected)?));
                 }
+                let callee_rank = *self.ranks.get(target).ok_or_else(|| deny("missing direct call rank"))?;
+                self.rank = self.rank.max(callee_rank.checked_add(1).ok_or_else(|| deny("call rank overflow"))?);
                 Ok(self.temp(format!("call i64 @atto_ro_f{target}({})", pieces.join(", "))))
             }
             _ => Err(deny("unsupported or effectful expression")),
@@ -143,10 +147,16 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
     for (name, intrinsic) in [("add","sadd"),("sub","ssub"),("mul","smul")] {
         writeln!(out, "declare {{ i64, i1 }} @llvm.{intrinsic}.with.overflow.i64(i64, i64)\ndefine internal i64 @atto_ro_{name}(i64 %a, i64 %b) {{\nentry:\n  %r = call {{ i64, i1 }} @llvm.{intrinsic}.with.overflow.i64(i64 %a, i64 %b)\n  %bad = extractvalue {{ i64, i1 }} %r, 1\n  br i1 %bad, label %trap, label %ok\ntrap:\n  call void @llvm.trap()\n  unreachable\nok:\n  %v = extractvalue {{ i64, i1 }} %r, 0\n  ret i64 %v\n}}").unwrap();
     }
+    // Resource receipt is accumulated only while lowering admitted typed nodes.
+    // Stack payload excludes native spills, alignment padding, ABI and helper frames.
+    let mut ranks = Vec::with_capacity(count);
+    let mut root_objects = 0usize;
+    let mut root_payload_bytes = 0usize;
     for (index, f) in p.funcs[..count].iter().enumerate() {
-        if f.ret != Type::Int || f.params.len() > 8 || (index != main && !f.locals.is_empty())
-            || (index == main && (!f.params.is_empty() || f.locals.len() > 16
-                || f.locals.iter().any(|t| !matches!(t, Type::Class(_))))) {
+        if f.ret != Type::Int || f.params.len() > 8 || f.locals.len() > 16
+            || (index != main && f.locals.iter().any(|t| *t != Type::Int))
+            || (index == main && (!f.params.is_empty()
+                || f.locals.iter().any(|t| !matches!(t, Type::Class(_) | Type::Int)))) {
             return Err(deny("function frame"));
         }
         let params = f.params.iter().enumerate().map(|(i,t)|
@@ -154,11 +164,28 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
         let mut e = Emit { p, widths: &widths, f, index,
             values: (0..f.params.len()).map(|i| Some(format!("%arg{i}"))).collect(),
             out: format!("define internal i64 @atto_ro_f{index}({}) {{\nentry:\n", params.join(", ")),
-            next: 0, function_count: count };
+            next: 0, function_count: count, ranks: &ranks, rank: 1 };
         e.values.resize(f.params.len()+f.locals.len(), None);
         let (last, prefix) = f.body.split_last().ok_or_else(|| deny("empty body"))?;
         for stmt in prefix {
-            if index != main { return Err(deny("helper must have only scalar return")); }
+            // A scalar local is single-definition SSA. Do not turn a formal
+            // write or a second definition into a silent rebinding. Initializer
+            // runs in source order, with all existing expression/loan gates.
+            if let TStmt::Set(slot, value) = stmt {
+                if value.ty == Type::Int {
+                    let slot = *slot as usize;
+                    let local = slot.checked_sub(f.params.len())
+                        .ok_or_else(|| deny("formal reassignment"))?;
+                    if f.locals.get(local) != Some(&Type::Int)
+                        || e.values.get(slot).and_then(|v| v.as_ref()).is_some() {
+                        return Err(deny("scalar SSA definition"));
+                    }
+                    let scalar = e.expr(value, 0)?;
+                    e.values[slot] = Some(scalar);
+                    continue;
+                }
+            }
+            if index != main { return Err(deny("helper may only define scalar SSA locals")); }
             let TStmt::Set(slot, TE { e: TExpr::Call(target,args), ty: Type::Class(class) }) = stmt
                 else { return Err(deny("only root-local allocation bindings")); };
             let slot = *slot as usize;
@@ -169,6 +196,9 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
                 return Err(deny("root binding provenance"));
             }
             let values = initializers.get(class).ok_or_else(|| deny("class layout"))?;
+            root_objects = root_objects.checked_add(1).ok_or_else(|| deny("object count overflow"))?;
+            let payload = values.len().checked_mul(8).ok_or_else(|| deny("object payload overflow"))?;
+            root_payload_bytes = root_payload_bytes.checked_add(payload).ok_or_else(|| deny("root payload overflow"))?;
             let ptr = e.temp(format!("alloca [{} x i64], align 8", values.len()));
             for (offset, value) in values.iter().enumerate() {
                 let field = e.temp(format!("getelementptr i8, ptr {ptr}, i64 {}", offset*8));
@@ -180,7 +210,13 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
         let result = e.expr(value,0)?;
         writeln!(e.out, "  ret i64 {result}\n}}").unwrap();
         out.push_str(&e.out);
+        let rank = e.rank;
+        ranks.push(rank);
     }
     writeln!(out, "define i32 @main() {{\nentry:\n  %answer = call i64 @atto_ro_f{main}()\n  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}").unwrap();
+    // Informational IR receipt, not a standalone authorization token or a
+    // certificate of optimized machine stack size. No heap operation is emitted
+    // by this closed profile; the source-typed factory is replaced by root alloca.
+    writeln!(out, "; ATTO_READONLY_RESOURCE_V1 root_objects={root_objects} root_payload_bytes={root_payload_bytes} guest_call_depth={} heap_ops=0", ranks[main]).unwrap();
     Ok(out)
 }

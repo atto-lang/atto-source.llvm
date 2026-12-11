@@ -1,0 +1,66 @@
+#include "oreslang/runtime/AttoAuthenticatedScalarState.h"
+#include <stdio.h>
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); abort(); } } while (0)
+int main(void) {
+    OresNativeExecutionContextStore* store=ores_native_execution_context_store_open(8);
+    CHECK(store);
+    atto_authenticated_scalar_state s=ATTO_AUTH_SCALAR_INIT(1,17,0,3);
+    OresNativeExecutionContext a={.id={1,1},.allocation={ORES_ALLOCATION_DOMAIN_ACTOR,17,0,3}};
+    OresNativeExecutionContext b=a; b.id.execution=2;
+    OresNativeExecutionContext foreign=a; foreign.id.execution=3; foreign.allocation.owner=1;
+    OresNativeExecutionContext restart=a; restart.id.execution=4; restart.allocation.generation=4;
+    OresNativeExecutionHandle ha,hb,hf,hr;
+    CHECK(ores_native_execution_context_store_insert(store,&a,&ha));
+    CHECK(ores_native_execution_context_store_insert(store,&b,&hb));
+    CHECK(ores_native_execution_context_store_insert(store,&foreign,&hf));
+    CHECK(ores_native_execution_context_store_insert(store,&restart,&hr));
+    ores_state_task_identity ia,ib;
+    CHECK(atto_scalar_bind(&s,store,ha,a.id,&ia));
+    CHECK(atto_scalar_bind(&s,store,hb,b.id,&ib));
+    CHECK(atto_scalar_request(&s,store,hf,foreign.id,ORES_STD_READ).code==ORES_STD_SYNC_INVALID);
+    CHECK(atto_scalar_request(&s,store,hr,restart.id,ORES_STD_READ).code==ORES_STD_SYNC_INVALID);
+    CHECK(atto_scalar_request(&s,store,ha,b.id,ORES_STD_READ).code==ORES_STD_SYNC_INVALID);
+    ores_std_sync_result x=atto_scalar_request(&s,store,ha,a.id,ORES_STD_READ);
+    ores_std_sync_result y=atto_scalar_request(&s,store,hb,b.id,ORES_STD_READ);
+    CHECK(x.code==ORES_STD_SYNC_GRANTED && y.code==ORES_STD_SYNC_GRANTED);
+    atto_scalar_value v={.integer=91};
+    CHECK(atto_scalar_access(&s,store,ha,a.id,x.ticket,ATTO_SCALAR_COUNT,ATTO_SCALAR_READ_INT,&v)==ORES_STD_SYNC_INVALID);
+    CHECK(v.integer==91);
+    CHECK(ores_state_region_start(&s.region,ia,x.ticket)==ORES_STD_SYNC_GRANTED);
+    CHECK(ores_state_region_start(&s.region,ib,y.ticket)==ORES_STD_SYNC_GRANTED);
+    CHECK(atto_scalar_access(&s,store,hb,b.id,x.ticket,ATTO_SCALAR_COUNT,ATTO_SCALAR_READ_INT,&v)==ORES_STD_SYNC_INVALID);
+    CHECK(atto_scalar_access(&s,store,ha,a.id,x.ticket,ATTO_SCALAR_COUNT,ATTO_SCALAR_WRITE_INT,&v)==ORES_STD_SYNC_INVALID);
+    CHECK(atto_scalar_access(&s,store,ha,a.id,x.ticket,ATTO_SCALAR_SEED,ATTO_SCALAR_READ_INT,&v)==ORES_STD_SYNC_GRANTED && v.integer==7);
+    CHECK(ores_state_region_end(&s.region,ia,x.ticket)==ORES_STD_SYNC_GRANTED);
+    CHECK(ores_state_region_release(&s.region,ia,x.ticket).code==ORES_STD_SYNC_GRANTED);
+    CHECK(ores_state_region_end(&s.region,ib,y.ticket)==ORES_STD_SYNC_GRANTED);
+    CHECK(ores_state_region_release(&s.region,ib,y.ticket).code==ORES_STD_SYNC_GRANTED);
+    ores_std_sync_result w=atto_scalar_request(&s,store,ha,a.id,ORES_STD_WRITE);
+    CHECK(w.code==ORES_STD_SYNC_GRANTED);
+    CHECK(ores_state_region_start(&s.region,ia,w.ticket)==ORES_STD_SYNC_GRANTED);
+    v.integer=42;
+    CHECK(atto_scalar_access(&s,store,ha,a.id,x.ticket,ATTO_SCALAR_COUNT,ATTO_SCALAR_WRITE_INT,&v)==ORES_STD_SYNC_STALE);
+    CHECK(atto_scalar_access(&s,store,ha,a.id,w.ticket,ATTO_SCALAR_SEED,ATTO_SCALAR_WRITE_INT,&v)==ORES_STD_SYNC_INVALID);
+    v.boolean=false;
+    CHECK(atto_scalar_access(&s,store,ha,a.id,w.ticket,ATTO_SCALAR_READY,ATTO_SCALAR_WRITE_BOOL,&v)==ORES_STD_SYNC_INVALID);
+    CHECK(atto_scalar_access(&s,store,ha,a.id,w.ticket,ATTO_SCALAR_READY,ATTO_SCALAR_READ_BOOL,&v)==ORES_STD_SYNC_GRANTED && v.boolean);
+    v.integer=42;
+    CHECK(atto_scalar_access(&s,store,ha,a.id,w.ticket,ATTO_SCALAR_COUNT,ATTO_SCALAR_WRITE_INT,&v)==ORES_STD_SYNC_GRANTED);
+    v.integer=0;
+    CHECK(atto_scalar_access(&s,store,ha,a.id,w.ticket,ATTO_SCALAR_COUNT,ATTO_SCALAR_READ_INT,&v)==ORES_STD_SYNC_GRANTED && v.integer==42);
+    CHECK(ores_state_region_seal(&s.region).code==ORES_STD_SYNC_GRANTED);
+    v.integer=99;
+    CHECK(atto_scalar_access(&s,store,ha,a.id,w.ticket,ATTO_SCALAR_COUNT,ATTO_SCALAR_WRITE_INT,&v)==ORES_STD_SYNC_CLOSED);
+    CHECK(s.count==42 && s.seed==7 && s.ready);
+    CHECK(ores_state_region_quiescent(&s.region)==ORES_STD_SYNC_EXECUTING);
+    CHECK(ores_state_region_end(&s.region,ia,w.ticket)==ORES_STD_SYNC_GRANTED);
+    CHECK(ores_state_region_release(&s.region,ia,w.ticket).code==ORES_STD_SYNC_GRANTED);
+    CHECK(ores_state_region_quiescent(&s.region)==ORES_STD_SYNC_GRANTED);
+    CHECK(ores_native_execution_context_store_release(store,ha));
+    CHECK(!atto_scalar_bind(&s,store,ha,a.id,&ia));
+    CHECK(ores_native_execution_context_store_release(store,hb));
+    CHECK(ores_native_execution_context_store_release(store,hf));
+    CHECK(ores_native_execution_context_store_release(store,hr));
+    CHECK(ores_native_execution_context_store_close(store));
+    puts("AUTHENTICATED_SCALAR_STATE=PASS");
+}

@@ -1,0 +1,33 @@
+name: Bounded WAL read arithmetic proof
+on:
+  pull_request:
+    paths:
+      - formal/WalReadBounds.smt2
+      - .github/workflows/wal-read-bounds.yml
+  push:
+    branches: [main]
+    paths:
+      - formal/WalReadBounds.smt2
+      - .github/workflows/wal-read-bounds.yml
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact source and solver result
+        run: |
+          set -eux
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          test "$(git hash-object formal/WalReadBounds.smt2)" = beed1fa92479fd9ce5a03004cf8021ee47ec8a77
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          z3 formal/WalReadBounds.smt2 | tee "$RUNNER_TEMP/wal-proof"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/wal-proof"

@@ -1,0 +1,26 @@
+name: Left-Right native control ordering host litmus
+on:
+  pull_request:
+    paths:
+      - 'experiments/left_right_ordering_litmus.cpp'
+      - '.github/workflows/left-right-ordering-litmus.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        optimization: [0, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run control-variable litmus
+        env:
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
+        run: |
+          "$CXX" -std=c++20 -O"$OPT" -pthread -Wall -Wextra -Werror experiments/left_right_ordering_litmus.cpp -o /tmp/ordering
+          timeout 60s /tmp/ordering

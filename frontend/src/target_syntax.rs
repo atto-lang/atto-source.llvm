@@ -293,9 +293,17 @@ impl Cursor<'_> {
         Ok(program.actors.into_iter().next().expect("checked one actor"))
     }
     fn function(&mut self) -> R<(usize, usize)> {
+        let angle_type = self.take(&Tok::Lt);
+        if angle_type {
+            self.type_name()?;
+            self.expect(&Tok::Gt, "expected '>' after prefix return type")?;
+        }
         self.ident()?;
         self.params()?;
-        if self.take(&Tok::Colon) || self.take(&Tok::Arrow) { self.type_name()?; }
+        if self.take(&Tok::Colon) || self.take(&Tok::Arrow) {
+            if angle_type { return Err(self.err("E_RETURN_ANNOTATION", "return type declared twice")); }
+            self.type_name()?;
+        }
         let start = self.i;
         self.body()?;
         Ok((start, self.i))

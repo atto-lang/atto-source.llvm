@@ -1,0 +1,38 @@
+name: Native scalar heap allocation and loan proof
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.*','src/main/cpp/oreslang/runtime/NativeActorDomainId.h','tests/actor_i64_heap_zero_alloc.c','tests/actor_i64_heap_concurrent_retirement.c','tests/actor_heap_tsan_control.c','tests/actor_heap_access_trace_test.c','tests/actor_heap_trace_failure.c','tests/actor_heap_upgrade_test.c','tests/fixtures/actor_heap_upgrade_golden_v1.txt','ci/test_actor_heap_zero_alloc.sh','verification/formal/actor-heap-loan-quiescence-v1.smt2','verification/formal/actor-heap-supervisor-fence-v1.smt2','verification/formal/actor-heap-trace-admission-v1.smt2','.github/workflows/actor-heap-zero-alloc.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and runtime/test blobs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD^{tree}
+          git hash-object src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c
+          git hash-object src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.h
+          git hash-object tests/actor_i64_heap_zero_alloc.c
+          git hash-object tests/actor_i64_heap_concurrent_retirement.c
+          git hash-object tests/actor_heap_tsan_control.c
+          git hash-object tests/actor_heap_access_trace_test.c
+          git hash-object tests/actor_heap_trace_failure.c
+          git hash-object tests/actor_heap_upgrade_test.c
+          git hash-object tests/fixtures/actor_heap_upgrade_golden_v1.txt
+          git hash-object src/main/cpp/oreslang/runtime/NativeActorDomainId.h
+          git hash-object ci/test_actor_heap_zero_alloc.sh
+          git hash-object verification/formal/actor-heap-loan-quiescence-v1.smt2
+          git hash-object verification/formal/actor-heap-supervisor-fence-v1.smt2
+          git hash-object verification/formal/actor-heap-trace-admission-v1.smt2
+          test -z "$(git status --porcelain)"
+      - run: sudo apt-get update -qq && sudo apt-get install -y z3
+      - run: bash ci/test_actor_heap_zero_alloc.sh

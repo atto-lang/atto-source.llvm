@@ -156,3 +156,42 @@ fn suspension_aliases_share_the_existing_bounded_scalar_profile() {
         assert!(compile(&identifier).is_err(), "{spelling}");
     }
 }
+
+#[test]
+fn canonical_bool_actor_negative_fixtures_do_not_emit_wasm() {
+    for (source, expected) in [
+        (include_str!("fixtures/typed-actor-bool-v1/02-receives-handler-mismatch.atto"), "E_ACTOR_RECEIVES"),
+        (include_str!("fixtures/typed-actor-bool-v1/03-sends-void-invalid.atto"), "E_ACTOR_SEND_CONTRACT"),
+        (include_str!("fixtures/typed-actor-bool-v1/04-duplicate-sends-clause.atto"), "E_ACTOR_CONTRACT"),
+    ] {
+        let error = compile(source).expect_err("canonical negative must not emit Wasm");
+        assert_eq!(error.code, expected);
+    }
+}
+
+#[test]
+fn nominal_actor_inbox_does_not_fall_back_to_scalar_mail() {
+    // Same closed local nominal receiver shape as the JS compiler profile.
+    // This frontend is still scalar-only; neither known tags nor a host
+    // codec qualify nominal transport. No artifact may be emitted.
+    let source = "define enum Work as Ready = 1 Run: int = 2 end\n\
+define actor Worker receives Work sends never as\n\
+receive(ActorMail<Work> mail): void {\n\
+match mail.value over\n\
+on Work.Ready -> { stdio.println(-7); }\n\
+on Work.Run(number) -> { stdio.println(number); }\n\
+end return; } end\n\
+pub fnc main(): int { val worker = spawn Worker(); return 0; }";
+    for candidate in [
+        source.to_owned(),
+        source.replace("receives Work", "receives int"),
+        source.replace("ActorMail<Work>", "ActorMail<int>"),
+        source.replace("Run: int = 2", "Run: int = 1"),
+        source.replace("on Work.Run(number)", "on Other.Run(number)"),
+        source.replace("on Work.Run(number) -> { stdio.println(number); }", ""),
+    ] {
+        assert!(compile(&candidate).is_err(), "unlowered nominal mailbox emitted Wasm");
+    }
+    let positive = "define actor Worker receives int sends never as receive(ActorMail<int> mail): void { return; } end\npub fnc main(): int { val worker = spawn Worker(); worker.send(42); return 0; }";
+    assert!(compile(positive).unwrap().starts_with(b"\0asm"), "scalar positive control");
+}

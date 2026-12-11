@@ -1,0 +1,36 @@
+name: Checked i32 multiplication interval reference
+on:
+  pull_request:
+    paths: ['tests/formal/checked_i32_interval_multiplication.smt2', '.github/workflows/checked-i32-interval-multiplication.yml']
+  push:
+    branches: [main]
+    paths: ['tests/formal/checked_i32_interval_multiplication.smt2', '.github/workflows/checked-i32-interval-multiplication.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Exact nonlinear arithmetic transcript
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          model=tests/formal/checked_i32_interval_multiplication.smt2
+          test "$(git hash-object "$model")" = 231019e9b2fd01301f99f8b6e83c41cb56146836
+          test "$(git rev-parse "HEAD:$model")" = 231019e9b2fd01301f99f8b6e83c41cb56146836
+          z3 --version
+          timeout 60s z3 -smt2 "$model" | tee "$RUNNER_TEMP/mul-proof"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/mul-proof"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

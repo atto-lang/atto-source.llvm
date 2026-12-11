@@ -20,8 +20,11 @@ pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
 pub mod parser;
+mod contextual_ir;
 mod contextual_specialization;
 mod struct_value_guest;
+pub mod constructor_delegation_rank;
+mod array_slot_guest;
 mod native_scalar_c;
 mod physical_layout;
 mod physical_placement;
@@ -51,6 +54,16 @@ pub fn compile_struct_native_c(source: &str) -> Result<String, Diagnostic> {
     String::from_utf8(compile_target(source, true, false)?).map_err(|_| native_scalar_c::unsupported())
 }
 
+/// Explicit closed contextual scalar profile -> checked native C/Clang.
+/// No class instances, resource captures, imports, or recursive calls.
+pub fn compile_contextual_native_c(source: &str) -> Result<String, Diagnostic> {
+    if source.len() > SOURCE_CAP { return Err(native_scalar_c::unsupported()); }
+    let toks = lexer::lex(source)?;
+    if !contextual_specialization::present(&toks) { return Err(native_scalar_c::unsupported()); }
+    let typed = contextual_specialization::checked_program(toks)?;
+    native_scalar_c::emit(&typed)
+}
+
 /// Explicit closed source-defined physical placement -> native C/Clang lane.
 pub fn compile_physical_placement_c(source:&str)->Result<String,Diagnostic>{
     physical_placement::compile(source)
@@ -68,7 +81,14 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
     if contextual_specialization::present(&toks) && (native_c || isolated) {
         return Err(Diagnostic::new(toks[0].pos, "E_CONTEXT_PROFILE", "contextual specialization is only implemented in the browser Wasm frontend profile"));
     }
-    let toks = contextual_specialization::lower(toks)?;
+    if contextual_specialization::present(&toks) {
+        let typed = contextual_specialization::checked_program(toks)?;
+        let bytes = wasm::emit(&typed);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
+    }
     if let Some(pos) = directed_pipe::unlowered_pos(&toks) {
         return Err(Diagnostic::new(pos, "E_UNSUPPORTED_CONTINUOUS_PIPE",
             "typed pipe/rpipe DATA graph is planned but no guest transport or PipeHandle exists"));
@@ -172,8 +192,11 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
     }
     // Preserve explicit target/attached actor gates above. Only ambiguous
     // mtd() names may try the full executable grammar first.
+    let fixed_array = array_slot_guest::selected(&toks);
     let ordinary = if target && !explicit_target && !attached_actor_state {
-        parser::Parser::new(toks.clone()).parse_program().ok()
+        let mut parser = parser::Parser::new(toks.clone());
+        if fixed_array { parser.enable_fixed_array_slots(); }
+        parser.parse_program().ok()
     } else { None };
     let program = if let Some(program) = ordinary {
         program
@@ -187,8 +210,14 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
         return Err(Diagnostic::new(toks[0].pos, "E_UNSUPPORTED",
             "namespace-scoped actor declarations and mtd methods are syntax-only, not browser-lowered"));
     } else {
-        parser::Parser::new(toks).parse_program()?
+        let mut parser = parser::Parser::new(toks);
+        if fixed_array { parser.enable_fixed_array_slots(); }
+        parser.parse_program()?
     };
+    let program = if fixed_array {
+        if isolated { return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED", "fixed Array requires the ordinary browser guest heap")); }
+        array_slot_guest::lower(program)?
+    } else { program };
     let typed = check::check(&program)?;
     let bytes = if isolated { wasm::emit_isolated_core(&typed)? } else { wasm::emit(&typed) };
     if bytes.len() > wasm::MAX_OUTPUT {
@@ -357,3 +386,6 @@ mod directional_pipe_guest_gate_tests {
         assert!(compile(source).is_ok());
     }
 }
+
+/// Opt-in bounded local nominal enum Wasm dispatch kernel (distinct ABI).
+pub mod nominal_enum_local_dispatch_v1;

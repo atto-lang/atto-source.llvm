@@ -47,12 +47,12 @@ struct Expression {
     enum class Kind {
         Integer, Boolean, String, Console, Variable,
         Negate, Abs, LogicalNot,
-        Add, Subtract, Multiply, Remainder, Modulo, BitXor,
+        Add, Subtract, Multiply, Remainder, Modulo, BitAnd, BitXor,
         Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual,
         LogicalAnd, LogicalOr, LogicalXor,
         Conditional, Cast, ClosedRecur,
         Call, ArrayCall, RecordConstruct, SumConstruct, SumAccess, Copy, DeepCopy, Take, Share, Borrow, BorrowMut, Field,
-        ShiftLeft, ShiftRight, ShiftUnsignedRight
+        ShiftLeft, ShiftRight, ShiftUnsignedRight, Divide
     };
     Kind kind;
     std::size_t offset = 0;
@@ -67,6 +67,8 @@ struct Expression {
     std::string name;
     // Preserve source receiver through native endpoint admission, before lowering.
     std::string console_receiver;
+    // Checked scalar types of the remaining variadic operands, in lexical order.
+    mutable std::vector<ScalarType> console_argument_types;
     std::unique_ptr<Expression> left;
     std::unique_ptr<Expression> right;
     // Conditional is the native scalar form of Oreslang's lazy `? :`.
@@ -279,11 +281,18 @@ struct ActorSpawnBinding {
     std::string actor_type;
     SourceType declared_type;
     std::size_t offset = 0;
+    bool after_actor_effect = false;
 };
 
 struct SourceTaskI64Binding {
+    struct Step {
+        enum class Kind { Sleep, Cooperate };
+        Kind kind;
+        std::uint64_t delay_ns;
+    };
     std::string name;
     std::unique_ptr<Expression> result;
+    std::vector<Step> steps;
     std::size_t offset = 0;
     bool awaited = false;
 };
@@ -374,7 +383,7 @@ struct ActorSend {
 // Preserve the sequence of source-visible actor effects. Separating sends
 // from stops changes program behavior and can hide use-after-stop errors.
 struct ActorAction {
-    enum class Kind { Send, Stop };
+    enum class Kind { Send, Stop, Spawn };
     Kind kind;
     std::size_t index = 0;
 };
@@ -443,10 +452,20 @@ struct ScalarWhileLoop {
     std::int64_t upper_bound = 0;
 };
 
+// Hosted trusted-main only: fresh actor, checked READY, physical stop/join,
+ // then increment a bounded scalar counter. The actor ID is never a guest slot.
+struct BoundedActorChurnLoop {
+    std::string counter;
+    std::int64_t initial = 0;
+    std::int64_t upper_bound = 0;
+    ActorSpawnBinding worker;
+};
+
 struct Function {
     std::string name;
     std::vector<GenericParameter> generic_parameters;
     std::unique_ptr<ScalarWhileLoop> scalar_while;
+    std::unique_ptr<BoundedActorChurnLoop> bounded_actor_churn;
     std::vector<Parameter> parameters;
     std::vector<LocalBinding> locals;
     std::vector<Statement> statements;
@@ -478,7 +497,7 @@ struct Function {
     std::string ready_future_actor;
     std::vector<ActorSend> actor_sends;
     std::vector<std::string> actor_stops;
-    std::vector<ActorAction> actor_actions; // source order of send/stop
+    std::vector<ActorAction> actor_actions; // source order of send/stop/late spawn
     std::vector<ActorFieldWrite> actor_field_writes;
     bool returns_void = false;
     ScalarType return_type = ScalarType::I64;
@@ -501,6 +520,48 @@ struct Function {
     bool has_declared_effects = false;
     std::string return_sum;
 };
+
+// Rechecked by both parser admission and LLVM codegen, including forged ASTs.
+inline bool valid_bounded_actor_churn(const Function& fn) {
+    if (!fn.bounded_actor_churn) return false;
+    const auto& loop = *fn.bounded_actor_churn;
+    if (fn.name != "main" || !fn.exported || fn.foreign_import ||
+            fn.native_internal || fn.async_source_i64 || fn.returns_void ||
+            fn.return_type != ScalarType::I64 || !fn.return_class.empty() ||
+            !fn.return_sum.empty() || !fn.pending_return_type_alias.empty() ||
+            !fn.method_owner.empty() || !fn.c_export_u32_symbol.empty() ||
+            !fn.parameters.empty() || !fn.generic_parameters.empty() ||
+            fn.has_declared_effects || fn.scalar_while || fn.locals.size() != 1 ||
+            !fn.statements.empty() || !fn.early_returns.empty() ||
+            !fn.actor_spawns.empty() || !fn.actor_actions.empty() ||
+            !fn.actor_sends.empty() || !fn.actor_stops.empty() ||
+            !fn.actor_field_writes.empty() || !fn.source_tasks.empty() ||
+            !fn.actor_task_await_name.empty() || !fn.future_pipelines.empty() ||
+            !fn.ready_await_actor.empty() || !fn.done_await_actor.empty() ||
+            !fn.ready_future_name.empty() || !fn.ready_future_actor.empty() ||
+            fn.ready_await_form != NativeAwaitForm::None ||
+            fn.caught_throw_value || !fn.caught_throw_defers.empty() ||
+            !fn.catch_binding.empty() || loop.initial < 0 ||
+            loop.upper_bound < loop.initial || loop.upper_bound > 1024)
+        return false;
+    const auto& local = fn.locals.front();
+    return !loop.counter.empty() && local.name == loop.counter &&
+        (local.assignable || local.owner_mutable) && !local.heap_owned &&
+        !local.native_box_i64 && !local.int_array && !local.record_view &&
+        !local.new_class && !local.move_class && local.move_source.empty() &&
+        local.class_name.empty() && local.sum_type.empty() &&
+        local.pending_type_alias.empty() && local.task_await_name.empty() &&
+        local.future_await_name.empty() && local.constructor_arguments.empty() &&
+        local.scalar_type == ScalarType::I64 && local.initializer &&
+        local.initializer->kind == Expression::Kind::Integer &&
+        local.initializer->integer == loop.initial && fn.result &&
+        fn.result->kind == Expression::Kind::Variable &&
+        fn.result->name == loop.counter && !loop.worker.name.empty() &&
+        loop.worker.name != loop.counter && !loop.worker.actor_type.empty() &&
+        !loop.worker.after_actor_effect &&
+        loop.worker.declared_type.kind == SourceType::Kind::ActorRef &&
+        loop.worker.declared_type.argument == loop.worker.actor_type;
+}
 
 /** Frozen scheduler tier, distinct from ActorGroup-wide parallelism. */
 enum class MaxActorThreads : std::uint8_t { LOW = 1, MEDIUM = 2, HIGH = 3 };
@@ -644,13 +705,24 @@ struct InvertedStructDecl {
 // One strictly local and bounded source-to-MIR slice. These are parsed
 // production source operations, NOT LLVM IR or a compiler authorization;
 // an independent typed HIR/MIR verifier must admit the complete stream.
+// Exact typed scalar payload carried from production parsing into typed MIR.
+// F64 is represented by its IEEE-754 binary64 bit pattern; no host float
+// conversion is permitted in the frontend or in schema admission.
+struct InvertedScalarLiteral {
+    InvertedScalarKind type = InvertedScalarKind::I64;
+    std::uint64_t bits = 0;
+};
 struct InvertedSourceOperation {
     enum class Kind { Push, WriteField, EraseSwap, ReturnRead };
     Kind kind = Kind::Push;
     std::size_t index = 0;
     std::string field;
+    // Legacy two-i64 bridge fields retained until its guest emitter is retired.
     std::array<std::int64_t, 2> values{};
     std::int64_t value = 0;
+    // Authoritative typed representation for heterogeneous source operations.
+    std::vector<InvertedScalarLiteral> typed_values;
+    std::optional<InvertedScalarLiteral> typed_value;
 };
 struct InvertedSourceMain {
     std::string schema_name;
@@ -659,7 +731,34 @@ struct InvertedSourceMain {
     std::vector<InvertedSourceOperation> operations;
 };
 
+// Closed scalar task scope. Both activations store only owned i64 values.
+struct NativeContinuationProgram {
+    enum class Operation { Read, Write, Join, Sleep, Readable, Cooperate,
+                           Store, Branch, Jump, Backedge, IteratorNext, IteratorClose, Yield,
+                           CriticalEnter, CriticalLeave, CriticalReturn,
+                           BeginRead, BeginWrite, AwaitChannel };
+    struct Step {
+        Operation operation;
+        std::string binding;
+        std::unique_ptr<Expression> value;
+        std::uint64_t delay_ns = 0;
+        std::size_t target = 0; // branch destination or frame-local channel receipt
+    };
+    struct Activation {
+        std::vector<Step> steps;
+        std::unique_ptr<Expression> result;
+    };
+    std::uint32_t capacity = 0;
+    bool data_channel = false;
+    bool async_iterator = false;
+    bool critical_gate = false;
+    bool channel_futures = false;
+    Activation root;
+    Activation child;
+};
+
 struct Program {
+    std::optional<NativeContinuationProgram> native_continuation;
     // Host compilation authority, injected by the trusted CLI/loader only.
     // Source code cannot forge this bit; parsed programs default denied.
     bool foreign_i64_granted = false;
@@ -687,6 +786,31 @@ struct Program {
     std::vector<InvertedStructDecl> inverted_structs;
     std::optional<InvertedSourceMain> inverted_main;
 };
+
+// Reject unqualified imports, other source profiles and forged handler layouts.
+inline bool valid_bounded_actor_churn_program(const Program& source, const Function& fn) {
+    if (!valid_bounded_actor_churn(fn) || source.functions.size() != 1 ||
+            source.actors.size() != 1 || !source.imports.empty() ||
+            !source.namespace_imports.empty() || !source.exports.empty() ||
+            !source.module.empty() || !source.namespace_name.empty() ||
+            !source.classes.empty() || !source.generators.empty() ||
+            !source.cooperative_loops.empty() || !source.sum_types.empty() ||
+            !source.contracts.empty() || !source.conforms.empty() ||
+            !source.type_only_declarations.empty() ||
+            !source.type_constraint_descriptors.empty() ||
+            source.native_continuation || source.pointer_int_plan ||
+            source.inverted_main || !source.inverted_structs.empty())
+        return false;
+    const auto& actor = source.actors.front();
+    const auto& handler = actor.on_message;
+    return actor.name == fn.bounded_actor_churn->worker.actor_type &&
+        !actor.fields.empty() && actor.fields.size() <= 4096 &&
+        handler.locals.size() <= 4096 - actor.fields.size() &&
+        !handler.async_source_i64 && !handler.bounded_actor_churn &&
+        handler.actor_task_await_name.empty() && handler.source_tasks.empty() &&
+        handler.future_pipelines.empty() && handler.ready_await_actor.empty() &&
+        handler.done_await_actor.empty();
+}
 
 // Parse a constrained native subset: i64 expressions, call-scoped borrows and
 // bounded multi-field i64 classes and trusted, synchronous actor send/stop.

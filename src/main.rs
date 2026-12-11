@@ -1,12 +1,22 @@
-//! AOT lowering for a closed, scalar Atto subset: checked typed frontend -> LLVM IR.
-//! Unsupported guest constructs are explicit errors, never silently stubbed.
+// AOT lowering for a closed, scalar Atto subset: checked typed frontend -> LLVM IR.
+// Unsupported guest constructs are explicit errors, never silently stubbed.
 use std::fmt::Write as _;
 use std::io::{Read as IoRead, Write as IoWrite};
 use std::process::{Command, Stdio};
 
 mod target_native;
+mod portable_diagnostics_v1;
+/// Experimental compiler metadata identity, not resolver or cache authority.
+pub mod incremental_declaration_id;
+mod owned_unwind;
 mod effect_check;
 mod native_readonly;
+mod sequence_index_guest;
+// Explicit host-side experimental API; no default CLI activation.
+pub mod incremental_core;
+// Experimental host-only native object cache; not enabled by the CLI.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod incremental_objects;
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
@@ -22,6 +32,42 @@ fn scalar_type(t: Type) -> Result<&'static str, String> {
     }
 }
 
+// Recognize only the checked local == literal ? true : ... : false chain.
+// No call, mutation, guard or different local can be hidden in this rewrite.
+// Absolute residues are injective in an admitted signed span <= 127;
+// see atto-source.rs #869, scalar-switch-absolute-mask.smt2.
+fn bounded_literal_mask(mut expr: &TE) -> Option<(u32, i64, i64, [u64; 2])> {
+    let mut slot = None;
+    let mut count = 0usize;
+    let mut lo = i64::MAX;
+    let mut hi = i64::MIN;
+    let mut words = [0u64; 2];
+    loop {
+        if expr.ty != Type::Bool { return None; }
+        match &expr.e {
+            TExpr::Bool(false) => break,
+            TExpr::Ternary(cond, yes, no) => {
+                if count == 64 || cond.ty != Type::Bool || yes.ty != Type::Bool ||
+                    !matches!(&yes.e, TExpr::Bool(true)) { return None; }
+                let TExpr::Bin(BinOp::Eq, lhs, rhs) = &cond.e else { return None; };
+                if lhs.ty != Type::Int || rhs.ty != Type::Int { return None; }
+                let (TExpr::Local(id), TExpr::I64(value)) = (&lhs.e, &rhs.e) else { return None; };
+                if slot.is_some_and(|prior| prior != *id) { return None; }
+                slot = Some(*id);
+                count += 1;
+                lo = lo.min(*value);
+                hi = hi.max(*value);
+                let residue = (*value as u64 & 127) as usize;
+                words[residue >> 6] |= 1u64 << (residue & 63);
+                expr = no;
+            }
+            _ => return None,
+        }
+    }
+    if count < 8 || (hi as u64).wrapping_sub(lo as u64) >= 128 { return None; }
+    Some((slot?, lo, hi, words))
+}
+
 struct FunctionEmitter<'a> {
     program: &'a TProgram,
     func: &'a TFunc,
@@ -32,6 +78,10 @@ struct FunctionEmitter<'a> {
     slots: Vec<Type>,
     // Only copied scalar parameters whose slots are never written use incoming SSA.
     direct_params: Vec<bool>,
+    stable_symbols: Option<&'a [String]>,
+    direct_callees: std::collections::BTreeSet<String>,
+    // Innermost scalar loop's (break, continue) targets.
+    loop_targets: Vec<(String, String)>,
 }
 
 impl<'a> FunctionEmitter<'a> {
@@ -50,7 +100,8 @@ impl<'a> FunctionEmitter<'a> {
         Self::scan_parameter_writes(&func.body, &mut direct_params);
         Ok(Self {
             program, func, out: String::new(), counter: 0,
-            terminated: false, block_name: String::new(), slots, direct_params,
+            terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None, direct_callees: Default::default(),
+            loop_targets: Vec::new(),
         })
     }
 
@@ -65,6 +116,11 @@ impl<'a> FunctionEmitter<'a> {
                     }
                 }
                 TStmt::Block(nested) => Self::scan_parameter_writes(nested, direct),
+                TStmt::Loop { body, update, .. } => {
+                    Self::scan_parameter_writes(body, direct);
+                    Self::scan_parameter_writes(update, direct);
+                }
+                TStmt::Break | TStmt::Continue => {}
                 TStmt::If(arms, fallback) => {
                     for (_, nested) in arms {
                         Self::scan_parameter_writes(nested, direct);
@@ -76,6 +132,13 @@ impl<'a> FunctionEmitter<'a> {
                 TStmt::GlobalSet(_, _) | TStmt::Expr(_) | TStmt::Return(_) => {}
                 _ => direct.fill(false),
             }
+        }
+    }
+
+    fn symbol(&self, index: usize) -> Result<String, String> {
+        match self.stable_symbols {
+            Some(symbols) => symbols.get(index).cloned().ok_or("E_INCREMENTAL_OBJECT: missing checked symbol".into()),
+            None => Ok(format!("atto_func_{index}")),
         }
     }
 
@@ -241,12 +304,14 @@ impl<'a> FunctionEmitter<'a> {
                     pieces.push(format!("{ty} {v}"));
                 }
                 let rty = scalar_type(fun.ret)?;
+                let symbol = self.symbol(*index as usize)?;
+                if self.stable_symbols.is_some() { self.direct_callees.insert(symbol.clone()); }
                 if rty == "void" {
-                    self.instr(format!("call void @atto_func_{}({})", index, pieces.join(", ")));
+                    self.instr(format!("call void @{symbol}({})", pieces.join(", ")));
                     Ok(String::new())
                 } else {
                     let tmp = self.id("v");
-                    self.instr(format!("%{tmp} = call {rty} @atto_func_{}({})", index, pieces.join(", ")));
+                    self.instr(format!("%{tmp} = call {rty} @{symbol}({})", pieces.join(", ")));
                     Ok(format!("%{tmp}"))
                 }
             }
@@ -337,6 +402,34 @@ impl<'a> FunctionEmitter<'a> {
                 Ok(result)
             }
             TExpr::Ternary(cond, yes, no) => {
+                if let Some((slot, lo, hi, words)) = bounded_literal_mask(expr) {
+                    if self.slots.get(slot as usize) == Some(&Type::Int) {
+                        let x = self.expr(&TE { e: TExpr::Local(slot), ty: Type::Int })?;
+                        let lower = self.id("mask_lower");
+                        let upper = self.id("mask_upper");
+                        let range = self.id("mask_range");
+                        let select_bit = self.id("mask_select_bit");
+                        let select_low = self.id("mask_select_low");
+                        let word = self.id("mask_word");
+                        let shift = self.id("mask_shift");
+                        let shifted = self.id("mask_shifted");
+                        let bit = self.id("mask_bit");
+                        let hit = self.id("mask_hit");
+                        let result = self.id("mask_result");
+                        self.instr(format!("%{lower} = icmp sge i64 {x}, {lo}"));
+                        self.instr(format!("%{upper} = icmp sle i64 {x}, {hi}"));
+                        self.instr(format!("%{range} = and i1 %{lower}, %{upper}"));
+                        self.instr(format!("%{select_bit} = and i64 {x}, 64"));
+                        self.instr(format!("%{select_low} = icmp eq i64 %{select_bit}, 0"));
+                        self.instr(format!("%{word} = select i1 %{select_low}, i64 {}, i64 {}", words[0] as i64, words[1] as i64));
+                        self.instr(format!("%{shift} = and i64 {x}, 63"));
+                        self.instr(format!("%{shifted} = lshr i64 %{word}, %{shift}"));
+                        self.instr(format!("%{bit} = and i64 %{shifted}, 1"));
+                        self.instr(format!("%{hit} = icmp eq i64 %{bit}, 1"));
+                        self.instr(format!("%{result} = and i1 %{range}, %{hit}"));
+                        return Ok(format!("%{result}"));
+                    }
+                }
                 let cv = self.expr(cond)?;
                 let yes_label = self.id("tern_yes");
                 let no_label = self.id("tern_no");
@@ -422,6 +515,65 @@ impl<'a> FunctionEmitter<'a> {
                 self.terminated = true;
             }
             TStmt::Block(block) => self.block(block)?,
+            TStmt::Loop { cond, body, update } => {
+                // This scalar CFG is not an actor suspension or scheduling
+                // proof. Preserve the existing fail-closed actor boundary.
+                if !self.program.actors.is_empty() {
+                    return Err("E_UNSUPPORTED_NATIVE_STMT: actor loop requires scheduling lowering".into());
+                }
+                // The checked frontend currently produces only a simple
+                // assignment in the C-style for update. Never let arbitrary
+                // control transfers or cleanup execute as an update.
+                if update.iter().any(|s| !matches!(s, TStmt::Set(_, _))) {
+                    return Err("E_UNSUPPORTED_NATIVE_STMT: non-scalar loop update".into());
+                }
+                let header = self.id("loop_cond");
+                let entry = self.id("loop_body");
+                let step = self.id("loop_update");
+                let done = self.id("loop_exit");
+                self.branch(&header);
+                self.label(&header);
+                if let Some(test) = cond {
+                    if test.ty != Type::Bool {
+                        return Err("E_INTERNAL: non-boolean checked loop condition".into());
+                    }
+                    let cv = self.expr(test)?;
+                    self.instr(format!("br i1 {cv}, label %{entry}, label %{done}"));
+                    self.terminated = true;
+                } else {
+                    self.branch(&entry);
+                }
+                self.label(&entry);
+                self.loop_targets.push((done.clone(), step.clone()));
+                let result = self.block(body);
+                self.loop_targets.pop();
+                result?;
+                if !self.terminated {
+                    self.branch(&step);
+                }
+                self.label(&step);
+                self.block(update)?;
+                if !self.terminated {
+                    self.branch(&header);
+                }
+                // An unconditional loop with no break has an unreachable
+                // exit. The existing function terminator policy remains.
+                self.label(&done);
+            }
+            TStmt::Break | TStmt::Continue => {
+                let (done, step) = self.loop_targets.last()
+                    .ok_or("E_INTERNAL: loop transfer outside scalar loop")?;
+                let target = if matches!(statement, TStmt::Break) { done } else { step }.clone();
+                self.branch(&target);
+            }
+            // Exhaustive checked match/switch has a defensive impossible
+            // fallback. Preserve it as a trap plus a terminator, not naked
+            // LLVM unreachable (which would make an unexpected edge UB).
+            TStmt::Unreachable => {
+                self.instr("call void @llvm.trap()");
+                self.instr("unreachable");
+                self.terminated = true;
+            }
             TStmt::If(arms, fallback) => {
                 let end_label = self.id("if_end");
                 for (test, body) in arms {
@@ -450,13 +602,19 @@ impl<'a> FunctionEmitter<'a> {
         Ok(())
     }
 
-    fn emit(mut self, index: usize) -> Result<String, String> {
+    fn emit(self, index: usize) -> Result<String, String> {
+        self.emit_with_callees(index).map(|(body, _)| body)
+    }
+
+    fn emit_with_callees(mut self, index: usize) -> Result<(String, std::collections::BTreeSet<String>), String> {
         let return_ty = scalar_type(self.func.ret)?;
         let mut args = Vec::new();
         for (i, t) in self.func.params.iter().enumerate() {
             args.push(format!("{} %arg{i}", scalar_type(*t)?));
         }
-        let _ = writeln!(self.out, "define internal {return_ty} @atto_func_{index}({}) {{", args.join(", "));
+        let symbol = self.symbol(index)?;
+        let linkage = if self.stable_symbols.is_some() { "hidden" } else { "internal" };
+        let _ = writeln!(self.out, "define {linkage} {return_ty} @{symbol}({}) {{", args.join(", "));
         self.label("entry");
         let all_slots = self.slots.clone();
         for (idx, ty) in all_slots.into_iter().enumerate() {
@@ -481,7 +639,7 @@ impl<'a> FunctionEmitter<'a> {
             self.terminated = true;
         }
         let _ = writeln!(self.out, "}}");
-        Ok(self.out)
+        Ok((self.out, self.direct_callees))
     }
 }
 
@@ -705,6 +863,17 @@ fn compile_ir_with_effect_profile(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
 ) -> Result<String, String> {
+    compile_ir_impl(source, profile, effect_profile, None)
+}
+
+fn compile_ir_impl(
+    source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>,
+    mut partitions: Option<&mut Vec<String>>,
+) -> Result<String, String> {
+    if partitions.is_some() && (profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
+        return Err("E_INCREMENTAL_OBJECT: closed core profile required".into());
+    }
     if source.len() > atto_compiler::SOURCE_CAP {
         return Err("E_SOURCE_LIMIT: native Atto input exceeds 64 KiB".into());
     }
@@ -732,6 +901,14 @@ fn compile_ir_with_effect_profile(
     }
     if profile == LibraryProfile::FreestandingCore {
         admit_freestanding_tokens(&toks)?;
+    }
+    // The closed hosted sequence profile must never bypass strict effect or
+    // freestanding/partition gates. Other source retains the normal path.
+    if profile == LibraryProfile::Hosted && effect_profile.is_none() && partitions.is_none()
+        && source.lines().next() != Some("// atto-ownership: borrow-default-v1") {
+        if let Some(ir) = sequence_index_guest::try_lower(&toks).map_err(|e| e.to_string())? {
+            return Ok(ir);
+        }
     }
     let (toks, linked_http) = link_registered_http_import(toks, profile)?;
     // The explicit source profile selects a separate closed native proof.
@@ -829,8 +1006,47 @@ fn compile_ir_with_effect_profile(
              declare void @atto_actor_finish()\n\n"
         );
     }
+    let core_prelude = if partitions.is_some() { out.clone() } else { String::new() };
+    let mut declarations = std::collections::BTreeMap::new();
+    let mut symbols = Vec::new();
+    if partitions.is_some() {
+        if typed.funcs.len() > 128 {
+            return Err("E_INCREMENTAL_OBJECT: function count exceeds 128".into());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for func in &typed.funcs {
+            // Exact UTF-8 bytes, not a lossy sanitization or hash. The typed
+            // closed module must supply a unique bounded function name.
+            if func.name.is_empty() || func.name.len() > 128 || !seen.insert(func.name.as_str()) {
+                return Err("E_INCREMENTAL_OBJECT: duplicate or oversized checked function name".into());
+            }
+            let mut symbol = String::from("atto_decl_");
+            for byte in func.name.bytes() { let _ = write!(symbol, "{byte:02x}"); }
+            let args = func.params.iter().map(|t| scalar_type(*t)).collect::<Result<Vec<_>,_>>()?;
+            declarations.insert(symbol.clone(),format!("declare hidden {} @{symbol}({})\n",
+                scalar_type(func.ret)?, args.join(", ")));
+            symbols.push(symbol);
+        }
+    }
     for (idx, func) in typed.funcs.iter().enumerate() {
-        out.push_str(&FunctionEmitter::new(&typed, func)?.emit(idx)?);
+        let mut emitter = FunctionEmitter::new(&typed, func)?;
+        if partitions.is_some() { emitter.stable_symbols = Some(&symbols); }
+        let (body, direct_callees) = emitter.emit_with_callees(idx)?;
+        if let Some(parts) = partitions.as_deref_mut() {
+            let mut part = core_prelude.clone();
+            // The checked call-emission path records every emitted direct
+            // function reference, including calls inside arguments/branches.
+            // A self-call uses the definition; unrelated declarations cannot
+            // affect exact partition bytes. No textual IR scanning.
+            for callee in &direct_callees {
+                if callee != &symbols[idx] {
+                    part.push_str(declarations.get(callee)
+                        .ok_or("E_INCREMENTAL_OBJECT: missing direct callee ABI")?);
+                }
+            }
+            parts.push(part + &body);
+        }
+        out.push_str(&body);
         out.push('\n');
     }
     if native_actor_mode {
@@ -883,10 +1099,21 @@ fn compile_ir_with_effect_profile(
     }
     let finish = if native_actor_mode { "  call void @atto_actor_finish()\n" }
         else { "" };
+    let wrapper_start = out.len();
+    let entry_symbol = if partitions.is_some() {
+        symbols.get(typed.main as usize).cloned().ok_or("E_INCREMENTAL_OBJECT: missing entry symbol")?
+    } else { format!("atto_func_{}",typed.main) };
     let _ = writeln!(out,
-        "define i32 @main() {{\nentry:\n  %answer = call i64 @atto_func_{}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
-        typed.main, finish
+        "define i32 @main() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
+        finish
     );
+    if let Some(parts) = partitions {
+        let mut wrapper = core_prelude;
+        wrapper.push_str(declarations.get(&entry_symbol)
+            .ok_or("E_INCREMENTAL_OBJECT: missing entry ABI")?);
+        wrapper.push_str(&out[wrapper_start..]);
+        parts.push(wrapper);
+    }
     Ok(out)
 }
 
@@ -996,6 +1223,34 @@ fn validate_native_artifact(path: &std::path::Path) -> Result<(), String> {
 
 fn cli() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Diagnostic-only compiler facts. Never reflect requested lock values as
+    // measured capabilities; a separate trusted receipt must bind the binary.
+    if args.iter().any(|a| a == "--venv-compiler-facts-v1") {
+        if args.len() != 1 { return Err("E_ARGS: --venv-compiler-facts-v1 must be used alone".into()); }
+        use std::io::Write as _;
+        let mut out = std::io::stdout().lock();
+        let result = writeln!(out, "atto-compiler-facts-v1\nbackend=llvm\nversion={}\ncompiler_host_arch={}\ncompiler_host_os={}\noutput_family=llvm-native-aot-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized",
+            env!("CARGO_PKG_VERSION"), std::env::consts::ARCH, std::env::consts::OS).and_then(|_| out.flush());
+        return result.map_err(|e| e.to_string());
+    }
+
+    // Isolated library ABI: explicit IR only, never an executable main.
+    if let [src, flag, out, mode] = args.as_slice() {
+        if flag == "-o" && (mode == "--owned-unwind-v1" || mode == "--growing-array-host-backed-v1") {
+            if !src.ends_with(".atto") { return Err("E_SOURCE: input must have the .atto extension".into()); }
+            let content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
+            let ir = if mode == "--growing-array-host-backed-v1" {
+                if content.len()>65536 || content.starts_with('\u{feff}') || content.contains('\0') {return Err("E_SEQUENCE_SOURCE".into());}
+                let tokens=atto_compiler::lexer::lex(&content).map_err(|d|d.to_string())?;
+                sequence_index_guest::lower_growing_host(&tokens).map_err(|d|d.to_string())?
+            } else {owned_unwind::compile(&content)?};
+            let (staged, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
+            file.write_all(ir.as_bytes()).map_err(|e|format!("E_OUTPUT: {e}"))?;
+            file.flush().map_err(|e|format!("E_OUTPUT: {e}"))?;
+            drop(file);return staged.publish();
+        }
+    }
     let (src, out, options) = match args.as_slice() {
         [src, flag, out, options @ ..] if flag == "-o" =>
             (src, out, options),
@@ -1073,6 +1328,10 @@ fn cli() -> Result<(), String> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--diagnostic-format=jsonl") {
+        std::process::exit(portable_diagnostics_v1::run(&args));
+    }
     if let Err(e) = cli() {
         eprintln!("{e}");
         std::process::exit(1);
@@ -1344,6 +1603,20 @@ mod native_readonly_tests {
     }
 
     #[test]
+    fn native_readonly_receipt_tracks_typed_objects_and_direct_calls() {
+        let ir = compile_ir(SOURCE).expect("readonly source");
+        assert!(ir.contains("; ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=16 guest_call_depth=3 heap_ops=0"));
+        let leaf = SOURCE.replace("return forward(p) + get(p);", "return get(p) + get(p);");
+        let ir = compile_ir(&leaf).expect("shallower reachable call graph");
+        assert!(ir.contains("; ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=16 guest_call_depth=2 heap_ops=0"));
+        let wider = SOURCE.replace("pub let int value = 21;", "pub let int value = 21; pub let int extra = 0;");
+        let ir = compile_ir(&wider).expect("wider readonly object");
+        assert!(ir.contains("; ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=24 guest_call_depth=3 heap_ops=0"));
+        let denied = SOURCE.replace("return p.value;", "return p.unknown;");
+        assert!(compile_ir(&denied).is_err());
+    }
+
+    #[test]
     fn native_readonly_fails_closed_on_escaping_or_unproved_shapes() {
         for s in [
             SOURCE.replace("return get(p);", "return forward(p);"),
@@ -1354,6 +1627,35 @@ mod native_readonly_tests {
             SOURCE.replace("int padding = 99", "int padding = 98 + 1"),
         ] {
             assert!(compile_ir(&s).is_err(), "{s}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod native_mixed_scalar_ssa_tests {
+    use super::*;
+    const MIXED: &str = "// atto-ownership: borrow-default-v1\ndefine class Parcel as pub let int padding = 99; pub let int value = 20; end\nfnc sum(Parcel a, int n, Parcel b): int { val int left = a.value + n; val int right = b.value; return left + right; }\nfnc forward(Parcel p, int n): int { val int result = sum(p, n, p); return result; }\npub fnc main(): int { let p = new Parcel(); val int n = 2; return forward(p, n); }";
+
+    #[test]
+    fn readonly_mixed_parameters_and_locals_are_direct_ssa() {
+        let ir = compile_ir(MIXED).expect("mixed reference scalar profile");
+        assert!(ir.contains("define internal i64 @atto_ro_f0(ptr %arg0, i64 %arg1, ptr %arg2)"));
+        assert!(ir.contains("call i64 @atto_ro_f0(ptr %arg0, i64 %arg1, ptr %arg0)"));
+        assert_eq!(ir.matches("alloca ").count(), 1);
+        assert!(!ir.contains("alloca ptr") && !ir.contains("store ptr") && !ir.contains("load ptr"));
+        assert!(!ir.contains("noalias"));
+    }
+
+    #[test]
+    fn readonly_mixed_parameters_deny_rebinding_and_unproved_shapes() {
+        for bad in [
+            MIXED.replace("val int left", "let int left").replace("val int right", "left = 1; val int right"),
+            MIXED.replace("val int result = sum(p, n, p);", "let q = p; val int result = sum(q, n, p);"),
+            MIXED.replace("sum(p, n, p)", "sum(p, n, new Parcel())"),
+            MIXED.replace("Parcel a, int n", "Parcel a, int mut n"),
+            MIXED.replace("val int left = a.value + n;", "stdio.print(1); val int left = a.value + n;"),
+        ] {
+            assert!(compile_ir(&bad).is_err(), "{bad}");
         }
     }
 }

@@ -256,6 +256,224 @@ mod tests {
         }
     }
 
+    // A test-only rank adapter over the actual infer() output. No change to
+    // existing effect admission: a no-alloc row alone does not prove stack depth.
+    fn reference_call_ranks(rows: &[Summary]) -> Vec<usize> {
+        let n = rows.len();
+        let mut pending: Vec<usize> = rows.iter().map(|row| row.calls.len()).collect();
+        let mut parents = vec![Vec::<usize>::new(); n];
+        let mut ranks = vec![0usize; n];
+        let mut longest = vec![0usize; n];
+        let mut queue = VecDeque::new();
+        for (i, row) in rows.iter().enumerate() {
+            for &callee in &row.calls {
+                assert!(callee < n);
+                parents[callee].push(i);
+            }
+            if pending[i] == 0 && row.effects.is_empty() {
+                ranks[i] = 1;
+                queue.push_back(i);
+            }
+        }
+        while let Some(child) = queue.pop_front() {
+            for &parent in &parents[child] {
+                pending[parent] -= 1;
+                longest[parent] = longest[parent].max(ranks[child]);
+                if pending[parent] == 0 && rows[parent].effects.is_empty() {
+                    ranks[parent] = longest[parent] + 1;
+                    queue.push_back(parent);
+                }
+            }
+        }
+        ranks
+    }
+
+    #[test]
+    fn typed_call_graph_rank_refines_independent_three_node_oracle() {
+        // This deliberately restricted test uses only allocation-free scalar
+        // bodies and synthetic allocation effects. Empty inferred effect rows
+        // are not a production resource certificate.
+        fn oracle(edges: u16, safe: u8, i: usize, path: u8) -> usize {
+            if safe & (1 << i) == 0 || path & (1 << i) != 0 {
+                return 0;
+            }
+            let mut longest = 0;
+            for j in 0..3 {
+                if edges & (1 << (i * 3 + j)) != 0 {
+                    let child = oracle(edges, safe, j, path | (1 << i));
+                    if child == 0 {
+                        return 0;
+                    }
+                    longest = longest.max(child);
+                }
+            }
+            longest + 1
+        }
+
+        let (mut checks, mut certified) = (0usize, 0usize);
+        for edges in 0u16..512 {
+            for safe in 0u8..8 {
+                let bodies = (0..3).map(|i| {
+                    let mut body = Vec::new();
+                    if safe & (1 << i) == 0 {
+                        body.push(TStmt::Expr(e(TExpr::Alloc(8))));
+                    }
+                    for j in 0..3 {
+                        if edges & (1 << (i * 3 + j)) != 0 {
+                            body.push(TStmt::Expr(e(TExpr::Call(j as u32, vec![]))));
+                        }
+                    }
+                    body.push(TStmt::Return(Some(e(TExpr::I64(42)))));
+                    body
+                }).collect();
+                let rows = infer(&program(bodies)).expect("closed synthetic typed IR");
+                let ranks = reference_call_ranks(&rows);
+                for i in 0..3 {
+                    let want = oracle(edges, safe, i, 0);
+                    assert_eq!(ranks[i], want, "edges={edges} safe={safe} root={i}");
+                    checks += 1;
+                    if want > 0 {
+                        certified += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!((checks, certified), (12_288, 879));
+        println!("TYPED_CALL_RANK_REFINEMENT checks={checks} certified={certified}");
+    }
+
+    #[test]
+    fn typed_call_rank_at_maximum_function_budget() {
+        let p = program((0..4096).map(|i| {
+            if i < 4094 {
+                vec![TStmt::Return(Some(e(TExpr::Call(i + 1, vec![]))))]
+            } else if i == 4094 {
+                vec![TStmt::Return(Some(e(TExpr::I64(42))))]
+            } else {
+                vec![TStmt::Return(Some(e(TExpr::Call(4095, vec![]))))]
+            }
+        }).collect());
+        let rows = infer(&p).expect("closed maximum-sized typed graph");
+        let ranks = reference_call_ranks(&rows);
+        for i in 0..4095 {
+            assert_eq!(ranks[i], 4095 - i);
+        }
+        // The disconnected cycle is not a bounded call graph; it must not
+        // contaminate a separate acyclic component.
+        assert_eq!(ranks[4095], 0);
+    }
+
+    #[test]
+    fn effect_closure_matches_independent_reachability() {
+        // Deliberately include cycles: effect closure is not termination
+        // or stack-boundedness certification. Compare actual typed IR inference
+        // with a separate reachable-node oracle, not another union worklist.
+        let mut graphs = 0usize;
+        let mut checks = 0usize;
+        for edges in 0u16..512 {
+            let mut reach = [0u8; 3];
+            for root in 0..3 {
+                let mut todo = vec![root];
+                while let Some(node) = todo.pop() {
+                    if reach[root] & (1 << node) != 0 { continue; }
+                    reach[root] |= 1 << node;
+                    for child in 0..3 {
+                        if edges & (1 << (node * 3 + child)) != 0 { todo.push(child); }
+                    }
+                }
+            }
+            for mask in 0u16..512 {
+                let bodies = (0..3).map(|node| {
+                    let mut body = Vec::new();
+                    if mask & (1 << node) != 0 {
+                        body.push(TStmt::Expr(e(TExpr::Alloc(8))));
+                    }
+                    if mask & (1 << (node + 3)) != 0 {
+                        body.push(TStmt::Expr(e(TExpr::Print {
+                            value: Box::new(e(TExpr::I64(1))), newline: true
+                        })));
+                    }
+                    if mask & (1 << (node + 6)) != 0 {
+                        body.push(TStmt::Expr(e(TExpr::Bin(
+                            BinOp::Add, Box::new(e(TExpr::I64(1))), Box::new(e(TExpr::I64(2)))
+                        ))));
+                    }
+                    for child in 0..3 {
+                        if edges & (1 << (node * 3 + child)) != 0 {
+                            body.push(TStmt::Expr(e(TExpr::Call(child as u32, vec![]))));
+                        }
+                    }
+                    body.push(TStmt::Return(Some(e(TExpr::I64(42)))));
+                    body
+                }).collect();
+                let rows = infer(&program(bodies)).expect("closed graph");
+                for root in 0..3 {
+                    let expected: BTreeSet<_> = ["alloc", "io", "panic"].into_iter()
+                        .enumerate().filter_map(|(i, effect)|
+                            ((u16::from(reach[root]) & ((mask >> (3 * i)) & 7)) != 0)
+                                .then_some(effect)).collect();
+                    assert_eq!(rows[root].effects, expected, "edges={edges} mask={mask} root={root}");
+                    checks += 1;
+                }
+                graphs += 1;
+            }
+        }
+        assert_eq!((graphs, checks), (262144, 786432));
+        println!("EFFECT_CLOSURE_REFINEMENT graphs={graphs} root_checks={checks}");
+    }
+
+    #[test]
+    fn effect_closure_at_function_budget_and_disconnected_entry() {
+        // Reverse propagation must traverse the entire maximum-sized chain.
+        // An unrelated entry must not inherit effects from disconnected nodes.
+        let mut p = program((0..4096).map(|i| {
+            if i < 4094 {
+                vec![TStmt::Return(Some(e(TExpr::Call(i + 1, vec![]))))]
+            } else if i == 4094 {
+                vec![TStmt::Expr(e(TExpr::Alloc(8))),
+                     TStmt::Return(Some(e(TExpr::I64(42))))]
+            } else {
+                vec![TStmt::Return(Some(e(TExpr::I64(42))))]
+            }
+        }).collect());
+        let rows = infer(&p).expect("maximum function budget admitted");
+        assert_eq!(rows.len(), 4096);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row.effects.contains("alloc"), i < 4095);
+            let expected: BTreeSet<usize> = if i < 4094 {
+                [i + 1].into_iter().collect()
+            } else { BTreeSet::new() };
+            assert_eq!(row.calls, expected);
+        }
+        assert!(admit(&p, Profile::NoAlloc).unwrap_err().contains("E_HARD_RT_ALLOCATION"));
+        p.main = 4095;
+        assert!(admit(&p, Profile::NoAlloc).is_ok());
+        p.main = 4096;
+        assert_eq!(admit(&p, Profile::NoAlloc).unwrap_err(),
+                   "E_EFFECT_UNKNOWN: missing typed main entry");
+        p.main = 0;
+        p.funcs.push(p.funcs[4095].clone());
+        assert_eq!(infer(&p).unwrap_err(), "E_EFFECT_UNKNOWN: invalid function budget");
+    }
+
+    #[test]
+    fn effect_closure_at_distinct_edge_budget() {
+        // 256 × 256 distinct directed edges, including self edges.
+        let mut p = program((0..256).map(|_| {
+            (0..256).map(|target| TStmt::Expr(e(TExpr::Call(target, vec![]))))
+                .chain(std::iter::once(TStmt::Return(Some(e(TExpr::I64(42))))))
+                .collect()
+        }).chain(std::iter::once(vec![TStmt::Return(Some(e(TExpr::I64(42))))])).collect());
+        let rows = infer(&p).expect("maximum distinct edge budget admitted");
+        assert_eq!(rows.iter().map(|row| row.calls.len()).sum::<usize>(), 65_536);
+        // Repeated calls to an existing target don't create new graph edges.
+        p.funcs[0].body.insert(0, TStmt::Expr(e(TExpr::Call(0, vec![]))));
+        assert!(infer(&p).is_ok());
+        // A new distinct edge must fail closed, even if the target is pure.
+        p.funcs[0].body.insert(0, TStmt::Expr(e(TExpr::Call(256, vec![]))));
+        assert_eq!(infer(&p).unwrap_err(), "E_EFFECT_UNKNOWN: call graph budget exceeded");
+    }
+
     #[test]
     fn closed_scalar_is_pure_and_no_alloc() {
         let p = program(vec![vec![TStmt::Return(Some(e(TExpr::I64(42))))]]);
