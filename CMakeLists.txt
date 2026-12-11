@@ -6061,6 +6061,18 @@ if(BUILD_TESTING)
         COMMAND oreslang-native-actor-reentrancy-test)
     set_tests_properties(native_actor_hot_upgrade_reentrant_close_and_race
         PROPERTIES TIMEOUT 20)
+    # Enumerate all physical lease drain orders, including abort/retry and STOP.
+    add_executable(oreslang-native-actor-multi-lease-test
+        tests/native_actor_hot_upgrade_multi_lease_test.cpp)
+    target_include_directories(oreslang-native-actor-multi-lease-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-actor-multi-lease-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>)
+    target_link_libraries(oreslang-native-actor-multi-lease-test PRIVATE Threads::Threads)
+    add_test(NAME native_actor_hot_upgrade_multi_lease_retirement
+        COMMAND oreslang-native-actor-multi-lease-test)
+    set_tests_properties(native_actor_hot_upgrade_multi_lease_retirement
+        PROPERTIES TIMEOUT 60)
     # Bounded independent supervisor CONTROL transport (runtime substrate only).
     add_executable(oreslang-supervisor-hierarchy-test tests/supervisor_hierarchy_test.cpp)
     target_include_directories(oreslang-supervisor-hierarchy-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
