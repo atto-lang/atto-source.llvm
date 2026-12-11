@@ -4,6 +4,7 @@ on:
     paths:
       - 'verification/supervisor-handoff-owned-v1.cpp'
       - '.github/workflows/supervisor-handoff-owned-v1.yml'
+      - 'formal/owned_supervisor_anchor.smt2'
 permissions:
   contents: read
 jobs:
@@ -22,6 +23,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           t=verification/supervisor-handoff-owned-v1.cpp
+          test "$(git hash-object --no-filters "$t")" = db9cd2a560191f9510e7813050214f9447726b0d
+          test "$(git hash-object --no-filters formal/owned_supervisor_anchor.smt2)" = 778d26374213e3f9f3520335fc5a2b74b1b1c425
           for opt in 0 3; do
             g++ -std=c++20 -O"$opt" -pthread -Wall -Wextra -Werror "$t" -o "$RUNNER_TEMP/anchor-$opt"
             timeout 60 "$RUNNER_TEMP/anchor-$opt" | grep -Fx 'PASS 1000 anchor lifetime cases; 2000 four-contender ownership races; HOST_ONLY'
@@ -30,4 +33,8 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/anchor-san" | grep -Fx 'PASS 1000 anchor lifetime cases; 2000 four-contender ownership races; HOST_ONLY'
           g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=thread "$t" -o "$RUNNER_TEMP/anchor-tsan"
           TSAN_OPTIONS=halt_on_error=1 timeout 60 "$RUNNER_TEMP/anchor-tsan" | grep -Fx 'PASS 1000 anchor lifetime cases; 2000 four-contender ownership races; HOST_ONLY'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 60s z3 -smt2 formal/owned_supervisor_anchor.smt2 > "$RUNNER_TEMP/anchor-proof.out"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/anchor-proof.out"
           git diff --exit-code HEAD --
