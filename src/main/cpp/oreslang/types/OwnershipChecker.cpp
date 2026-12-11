@@ -346,6 +346,8 @@ void check_value(const Expression& expr, Locals& locals, const Functions& functi
             return;
         case Expression::Kind::Console:
             check_value(*expr.left, locals, functions);
+            for (const auto& arg : expr.arguments)
+                check_value(*arg, locals, functions);
             return;
         case Expression::Kind::Variable: {
             LocalOwnership& source = local(expr, locals);
