@@ -34,6 +34,23 @@ int main() {
         if (in.bad() || source.empty()) throw std::runtime_error("unreadable canonical fixture: " + path);
         return source;
     };
+    std::ifstream vectors(std::string(ATTO_PAR_FIXTURE_ROOT) + "/file-session-unary-graph-v1.tsv", std::ios::binary);
+    if (!vectors) throw std::runtime_error("missing shared graph vector");
+    const std::string expected((std::istreambuf_iterator<char>(vectors)), std::istreambuf_iterator<char>());
+    const auto graph = oreslang::inspect_par_unary_graph_rows(fixture("file-session-static-valid"));
+    std::string actual;
+    for (const auto& row : graph) actual += row + "\n";
+    if (graph.size() != 12 || actual != expected)
+        throw std::runtime_error("native compiler declaration graph differs from shared vector");
+    if (graph != oreslang::inspect_par_unary_graph_rows(fixture("file-session-legacy-equivalent")))
+        throw std::runtime_error("legacy declaration graph mismatch");
+    try {
+        (void)oreslang::inspect_par_unary_graph_rows(change(fixture("file-session-static-valid"),
+            "replies OpenResult", "streams OpenResult"));
+        throw std::runtime_error("stream incorrectly admitted to unary graph");
+    } catch (const std::exception& e) {
+        if (std::string_view(e.what()).find("E_PROTOCOL_REPLY_MISMATCH") == std::string_view::npos) throw;
+    }
     expect(fixture("file-session-static-valid"), "E_PROTOCOL_RUNTIME_UNSUPPORTED");
     expect(fixture("file-session-legacy-equivalent"), "E_PROTOCOL_RUNTIME_UNSUPPORTED");
     expect(fixture("file-session-header-mismatch"), "E_PROTOCOL_HEADER_MISMATCH");
