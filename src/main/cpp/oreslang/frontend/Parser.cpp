@@ -6698,6 +6698,8 @@ private:
 
             const bool delimited = accept("|");
             auto subject = expression();
+            const std::string scalar_subject_name = subject->kind == Expression::Kind::Variable
+                ? subject->name : std::string{};
             if (delimited) require("|");
             if (!native_pure_scalar_tree(*subject))
                 fail("native procedural dispatch subject must be a replay-safe scalar expression");
@@ -6745,6 +6747,38 @@ private:
             bool has_fallback = false;
             std::unordered_set<std::string> seen;
             std::string structural_field;
+            // Initial colon profile: delimited scalar switch with one explicit
+            // return per arm. Reuse ordinary checked Return and Conditional AST.
+            // Keep existing arrow suites and the match path unchanged.
+            int switch_arm_style = 0;
+            auto switch_body = [&](bool predicate) -> std::vector<Statement> {
+                const bool colon = accept(":");
+                const int style = colon ? 2 : 1;
+                if (switch_arm_style && switch_arm_style != style)
+                    fail("native scalar switch cannot mix colon and arrow suites");
+                switch_arm_style = style;
+                if (!colon) {
+                    if (predicate) fail("native scalar predicate case requires a colon suite");
+                    require("->"); require("{");
+                    auto body = branch_arm(false, false); require("}");
+                    return body;
+                }
+                if (!delimited) fail("native colon switch requires a delimited scalar subject");
+                Statement statement;
+                statement.offset = token_.offset;
+                if (!accept_return_marker())
+                    fail("native colon switch currently requires one explicit return per case");
+                if (!value.return_class.empty())
+                    fail("structured class return requires ownership-aware exit lowering");
+                statement.kind = Statement::Kind::Return;
+                if (!value.returns_void) statement.expression = expression();
+                require(";");
+                if (token_.text != "case" && token_.text != "default" && token_.text != "end")
+                    fail("native colon switch currently requires one explicit return per case");
+                std::vector<Statement> body;
+                body.push_back(std::move(statement));
+                return body;
+            };
 
             while (token_.text != "end") {
                 if (arms.size() + (has_fallback ? 1u : 0u) >= 32)
@@ -6811,11 +6845,31 @@ private:
                     if (has_fallback)
                         fail("native do switch case cannot appear after default");
                     std::unique_ptr<Expression> condition;
+                    bool predicate = false;
                     do {
                         auto constant = expression();
                         const std::string key = native_dispatch_constant_key(*constant);
-                        if (key.empty())
-                            fail("native do switch case must be a scalar compile-time constant");
+                        if (key.empty()) {
+                            using K = Expression::Kind;
+                            const auto kind = constant->kind;
+                            const bool relational = kind == K::Less || kind == K::LessEqual
+                                || kind == K::Greater || kind == K::GreaterEqual;
+                            // Only a single direct named subject compared with a
+                            // signed integer literal. Replace the source read by
+                            // the existing once-initialized snapshot; never infer
+                            // predicate mode from an arbitrary boolean expression.
+                            if (!delimited || condition || scalar_subject_name.empty()
+                                || !relational || !constant->left || !constant->right
+                                || constant->left->kind != K::Variable
+                                || constant->left->name != scalar_subject_name
+                                || native_dispatch_constant_key(*constant->right).rfind("int:", 0) != 0
+                                || token_.text != ":")
+                                fail("native do switch case must be a scalar compile-time constant or direct colon subject comparison");
+                            constant->left = clone_native_expression(*subject);
+                            condition = std::move(constant);
+                            predicate = true;
+                            break;
+                        }
                         if (!seen.insert(key).second)
                             fail("duplicate native do switch case");
                         condition = native_dispatch_or(
@@ -6823,18 +6877,16 @@ private:
                             native_dispatch_equal(*subject, *constant),
                             constant->offset);
                     } while (accept(","));
-                    require("->"); require("{");
                     Arm arm;
                     arm.condition = std::move(condition);
-                    arm.body = branch_arm(false, false); require("}");
+                    arm.body = switch_body(predicate);
                     arms.push_back(std::move(arm));
                     continue;
                 }
                 if (accept("default")) {
                     if (has_fallback)
                         fail("native do switch can contain only one default arm");
-                    require("->"); require("{");
-                    fallback = branch_arm(false, false); require("}");
+                    fallback = switch_body(false);
                     has_fallback = true;
                     continue;
                 }
