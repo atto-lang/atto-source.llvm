@@ -23,6 +23,15 @@ int main(){
     check(!exhausted.reserve()&&!exhausted.complete(*x,9)&&!exhausted.cancel(*y));
     exhausted.seal();check(exhausted.run_one(0ms,[](auto){check(false);})==Q::Result::drained);
     Q none(max);check(!none.reserve());none.seal();check(none.run_one(0ms,[](auto){check(false);})==Q::Result::drained);
+    // Seeded FIFO must preserve balanced reuse all the way to retirement.
+    using S=OwnerCompletionPump<3,3>;S seeded(1);
+    for(unsigned i=0;i<3;++i){auto t=seeded.reserve();check(t.has_value());check(seeded.cancel(*t));}
+    std::array<std::optional<S::Ticket>,3> last{};
+    for(auto& t:last){t=seeded.reserve();check(t.has_value());}
+    check(!seeded.reserve());
+    for(const auto& t:last)check(seeded.cancel(*t));
+    check(!seeded.reserve());seeded.seal();
+    check(seeded.run_one(0ms,[](auto){check(false);})==S::Result::drained);
     using B=OwnerCompletionPump<64>;B pump;
     std::array<std::optional<B::Ticket>,64> old{},tickets{};
     for(unsigned round=0;round<1024;++round){
