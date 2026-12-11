@@ -11385,18 +11385,28 @@ if(BUILD_TESTING)
     set_tests_properties(actor_hot_upgrade_model PROPERTIES TIMEOUT 25 LABELS "host-only;formal")
 endif()
 
-# Source-actor persistent-state wire oracle shared with Java evaluator v1.
-# This remains a source-independent model, not guest actor execution.
+# Independent scalar checkpoint wire oracle; no guest qualification.
 if(BUILD_TESTING)
-    find_package(Python3 COMPONENTS Interpreter REQUIRED)
-    add_test(NAME source_actor_checkpoint_v1_wire_oracle
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_actor_checkpoint_v1_wire.py")
-    add_test(NAME source_actor_checkpoint_v1_wire_oracle_optimized
-        COMMAND "${Python3_EXECUTABLE}" -O
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_actor_checkpoint_v1_wire.py")
+    find_package(OpenSSL QUIET COMPONENTS Crypto)
+    if(OpenSSL_FOUND)
+        foreach(target IN ITEMS scalar-wire-oracle scalar-wire-oracle-optimized)
+            add_executable(${target} tests/scalar_wire_oracle.cpp)
+            target_compile_features(${target} PRIVATE cxx_std_17)
+            target_link_libraries(${target} PRIVATE OpenSSL::Crypto)
+            target_compile_options(${target} PRIVATE
+                $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+        endforeach()
+        target_compile_definitions(scalar-wire-oracle-optimized PRIVATE NDEBUG)
+        target_compile_options(scalar-wire-oracle-optimized PRIVATE
+            $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-O2>)
+        add_test(NAME source_actor_checkpoint_v1_wire_oracle COMMAND scalar-wire-oracle)
+        add_test(NAME source_actor_checkpoint_v1_wire_oracle_optimized COMMAND scalar-wire-oracle-optimized)
+    else()
+        add_test(NAME source_actor_checkpoint_v1_wire_oracle COMMAND ${CMAKE_COMMAND} -E false)
+        add_test(NAME source_actor_checkpoint_v1_wire_oracle_optimized COMMAND ${CMAKE_COMMAND} -E false)
+    endif()
     set_tests_properties(source_actor_checkpoint_v1_wire_oracle
-        source_actor_checkpoint_v1_wire_oracle_optimized PROPERTIES TIMEOUT 20)
+        source_actor_checkpoint_v1_wire_oracle_optimized PROPERTIES TIMEOUT 30 LABELS "host-only;formal")
 endif()
 
 # Native parity for Java evaluator's ORESAS01 scalar actor-state payload.
