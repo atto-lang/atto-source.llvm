@@ -11367,10 +11367,12 @@ endif()
 
 # Source-independent upgrade state machine regression (host-only).
 if(BUILD_TESTING)
-    add_test(NAME actor_hot_upgrade_model
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/actor_hot_upgrade_transaction_model.py")
-    set_tests_properties(actor_hot_upgrade_model PROPERTIES TIMEOUT 25)
+    add_executable(actor-hot-upgrade-model tests/actor_hot_upgrade_transaction_model.cpp)
+    target_compile_features(actor-hot-upgrade-model PRIVATE cxx_std_17)
+    target_compile_options(actor-hot-upgrade-model PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME actor_hot_upgrade_model COMMAND actor-hot-upgrade-model)
+    set_tests_properties(actor_hot_upgrade_model PROPERTIES TIMEOUT 25 LABELS "host-only;formal")
 endif()
 
 # Source-actor persistent-state wire oracle shared with Java evaluator v1.
