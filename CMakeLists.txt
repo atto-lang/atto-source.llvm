@@ -11309,18 +11309,28 @@ if(BUILD_TESTING AND UNIX)
         PROPERTIES TIMEOUT 20)
 endif()
 
-# Independent, source-free canonical checkpoint wire oracle with normal and
-# optimized Python semantics. This is NOT guest compiler state migration.
+# Independent checkpoint envelope oracle, host-only; no guest qualification.
 if(BUILD_TESTING)
-    find_package(Python3 COMPONENTS Interpreter REQUIRED)
-    add_test(NAME actor_checkpoint_v1_wire_oracle
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/actor_checkpoint_v1_wire.py")
-    add_test(NAME actor_checkpoint_v1_wire_oracle_optimized
-        COMMAND "${Python3_EXECUTABLE}" -O
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/actor_checkpoint_v1_wire.py")
-    set_tests_properties(actor_checkpoint_v1_wire_oracle
-        actor_checkpoint_v1_wire_oracle_optimized PROPERTIES TIMEOUT 20)
+    find_package(OpenSSL QUIET COMPONENTS Crypto)
+    if(OpenSSL_FOUND)
+        foreach(target IN ITEMS checkpoint-wire-oracle checkpoint-wire-oracle-optimized)
+            add_executable(${target} tests/checkpoint_wire_oracle.cpp)
+            target_compile_features(${target} PRIVATE cxx_std_17)
+            target_link_libraries(${target} PRIVATE OpenSSL::Crypto)
+            target_compile_options(${target} PRIVATE
+                $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+        endforeach()
+        target_compile_definitions(checkpoint-wire-oracle-optimized PRIVATE NDEBUG)
+        target_compile_options(checkpoint-wire-oracle-optimized PRIVATE
+            $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-O2>)
+        add_test(NAME actor_checkpoint_v1_wire_oracle COMMAND checkpoint-wire-oracle)
+        add_test(NAME actor_checkpoint_v1_wire_oracle_optimized COMMAND checkpoint-wire-oracle-optimized)
+    else()
+        add_test(NAME actor_checkpoint_v1_wire_oracle COMMAND ${CMAKE_COMMAND} -E false)
+        add_test(NAME actor_checkpoint_v1_wire_oracle_optimized COMMAND ${CMAKE_COMMAND} -E false)
+    endif()
+    set_tests_properties(actor_checkpoint_v1_wire_oracle actor_checkpoint_v1_wire_oracle_optimized
+        PROPERTIES TIMEOUT 30 LABELS "host-only;formal")
 endif()
 
 # Standalone checkpoint v1 host parity against the Java/Python golden.
