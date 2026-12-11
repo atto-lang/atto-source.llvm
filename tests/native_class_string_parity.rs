@@ -1171,7 +1171,7 @@ fn main() {
         ),
         (
             "variadic-console-type-mismatch",
-            r#"pub fnc main():int{stdio.println("a", 2);return 0;}"#.to_owned(),
+            r#"pub fnc main():int{val int n=2;stdio.println("a", n);return 0;}"#.to_owned(),
             foo.to_owned(),
         ),
         (
