@@ -15,6 +15,7 @@
 #include "oreslang/frontend/NamedRecursiveScalarSource.hpp"
 #include "oreslang/frontend/StaticFfiI64Aot.hpp"
 #include "oreslang/types/InvertedProductionSourceMir.hpp"
+#include "oreslang/types/InvertedOwnerAbiLlvmI64.hpp"
 #include "oreslang/frontend/SourceInput.hpp"
 #include "oreslang/frontend/ActorSourceSetAdmission.hpp"
 #include "oreslang/frontend/ActorDeclaredHeaderAdmission.hpp"
@@ -955,6 +956,7 @@ int main(int argc, char** argv) {
     bool actor_region_v1_guest = false; // opt-in compiler-backed native class proof
     bool actor_region_v2_guest = false; // two-owner guarded-return cleanup
     bool wasm32_target = false;
+    bool owner_backed_inverted_abi = false;
     bool cortex_m_target = false;
     std::string hosted_linux_triple;
     bool tenant_vm_guest = false;
@@ -1212,6 +1214,12 @@ int main(int argc, char** argv) {
         } else if (arg == "--experimental-owned-int") {
             if (experimental_owned_int) { std::cerr << "duplicate owned-int option\n"; return 2; }
             experimental_owned_int = true;
+        } else if (arg == "--owner-backed-inverted-abi") {
+            if (owner_backed_inverted_abi) {
+                std::cerr << "duplicate owner-backed inverted ABI option\n";
+                return 2;
+            }
+            owner_backed_inverted_abi = true;
         } else if (arg.rfind("--source-log-ids=", 0) == 0) {
             if (source_log_manifest_seen) {
                 std::cerr << "duplicate source-log-ids option\n";
@@ -1615,6 +1623,8 @@ int main(int argc, char** argv) {
         }
 
 
+        if (owner_backed_inverted_abi && !ast.inverted_main)
+            throw std::runtime_error("--owner-backed-inverted-abi requires an admitted inverted main");
         if (ast.inverted_main) {
             if (!hosted_linux_triple.empty())
                 throw std::runtime_error("inverted i64 slice cross target is not qualified");
@@ -1631,12 +1641,17 @@ int main(int argc, char** argv) {
                     allocator_provider_seen)
                 throw std::runtime_error(
                     "production inverted i64 slice requires plain host or wasm32 compilation without extra owner, RT or profile flags");
+            if (owner_backed_inverted_abi && wasm32_target)
+                throw std::runtime_error("owner-backed inverted ABI v1 is host-native only");
             const auto verified = oreslang::dop::mir::verify_production_inverted_i64(ast);
-            const auto llvm_ir = wasm32_target
-                ? oreslang::dop::mir::emit_wasm32_i64_pair_ir(
+            const auto llvm_ir = owner_backed_inverted_abi
+                ? oreslang::dop::mir::emit_owner_abi_i64_pair_ir(
                     verified.mir, verified.operands)
-                : oreslang::dop::mir::emit_native_i64_pair_ir(
-                    verified.mir, verified.operands);
+                : wasm32_target
+                    ? oreslang::dop::mir::emit_wasm32_i64_pair_ir(
+                        verified.mir, verified.operands)
+                    : oreslang::dop::mir::emit_native_i64_pair_ir(
+                        verified.mir, verified.operands);
             std::cout << llvm_ir;
             std::cout.flush();
             if (coreLog) coreLog->dump(stderr);

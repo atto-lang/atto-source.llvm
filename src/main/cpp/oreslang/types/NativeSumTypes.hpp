@@ -382,8 +382,20 @@ inline void resolve_native_sums(Program& program) {
         // Reject a tagged operand at this boundary before the synthetic local
         // initializer can misdiagnose it as an implicit sum erasure. Leave
         // Array/class ownership admission and ordinary scalar checks unchanged.
-        if (e.kind == E::Console && !left.sum.empty())
-            throw std::runtime_error("stdio requires string, int or bool");
+        if (e.kind == E::Console) {
+            if (!left.sum.empty())
+                throw std::runtime_error("stdio requires string, int or bool");
+            if (!e.arguments.empty() || e.name == "log") {
+                if (!left.cls.empty() || left.array)
+                    throw std::runtime_error("stdio requires string, int or bool");
+                for (auto& arg : e.arguments) {
+                    const auto hint = expression(*arg, env, {});
+                    if (!hint.sum.empty() || !hint.cls.empty() || hint.array)
+                        throw std::runtime_error("stdio requires string, int or bool");
+                }
+                return {ScalarType::I64};
+            }
+        }
         if ((e.kind == E::Add || e.kind == E::Subtract || e.kind == E::Multiply || e.kind == E::Divide ||
                 e.kind == E::Negate) && (!left.sum.empty() || !right.sum.empty()))
             throw std::runtime_error("native tagged Option/Result is not an integer arithmetic operand");
