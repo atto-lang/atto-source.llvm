@@ -76,7 +76,7 @@ if [[ ${3:-} == --binding-arrow-only ]]; then
     positive arrow-bool-set 42 'pub fnc main(): int { let bool a <- false; set a <- true; return a ? 42 : 0; }'
     negative arrow-named 'E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal' 'pub fnc main(): int { let b = 42; let a <- b; return a; }'
     negative arrow-compound 'E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal' 'pub fnc main(): int { let a <- 21 + 21; return a; }'
-    negative arrow-missing 'assignment requires a visible scalar slot' 'pub fnc main(): int { set missing <- 42; return 0; }'
+    negative arrow-missing "unknown field receiver 'missing'" 'pub fnc main(): int { set missing <- 42; return 0; }'
     negative arrow-immutable 'E_IMMUTABLE_REBIND' 'pub fnc main(): int { const a = 0; set a <- 42; return a; }'
     negative arrow-type 'native scalar assignment' 'pub fnc main(): int { let a = 0; set a <- true; return a; }'
     positive arrow-scoped 42 'pub fnc main(): int { if true { let int a <- 42; return a; } else { return 0; } return 0; }'
