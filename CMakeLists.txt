@@ -4105,6 +4105,14 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/delimited_procedural_dispatch.py"
                 "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
         set_tests_properties(native_delimited_procedural_dispatch_runtime PROPERTIES TIMEOUT 120)
+        find_program(ATTO_COLON_SWITCH_BASH bash)
+        if(ATTO_COLON_SWITCH_BASH)
+            add_test(NAME native_scalar_colon_switch_runtime
+                COMMAND "${ATTO_COLON_SWITCH_BASH}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/scalar_colon_switch.sh"
+                    "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
+            set_tests_properties(native_scalar_colon_switch_runtime PROPERTIES TIMEOUT 120)
+        endif()
         oreslang_contract_test(native_dispatch_signed_min_literal_runtime
             dispatch-signed-min-pattern-run.ores --run 42 --clang "${ORE_CLANG}")
         oreslang_contract_test(native_value_match_arm_result_runtime
