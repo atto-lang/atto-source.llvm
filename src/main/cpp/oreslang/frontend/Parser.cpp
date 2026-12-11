@@ -1993,12 +1993,12 @@ public:
                 add_state(state);
                 terminals.insert(state);
             } else {
-                const bool explicit_state = take_word("define");
+                // Protocol-local states are members, not file declarations.
                 need_word("state");
                 const auto state = name();
                 add_state(state);
                 need_word("as");
-                if (explicit_state && take_word("terminal")) {
+                if (take_word("terminal")) {
                     (void)take_symbol(";");
                     if (!take_word("end"))
                         fail("E_PROTOCOL_STATE: terminal marker must be sole item");
