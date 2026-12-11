@@ -1,0 +1,42 @@
+; Conditional abstraction of CheckedI32Source.hpp lazy() and join().
+; One arbitrary environment coordinate; predicates may depend on all coordinates.
+; Assumes sound operand path membership; does not prove LLVM CFG or codegen.
+(set-logic QF_LIA)
+(declare-const x Int)
+(declare-const lhs Bool)
+(declare-const rhs Bool)
+(declare-const conjunction Bool)
+(declare-const ly Bool) (declare-const ln Bool)
+(declare-const ry Bool) (declare-const rn Bool)
+(declare-const lyl Int) (declare-const lyh Int)
+(declare-const lnl Int) (declare-const lnh Int)
+(declare-const ryl Int) (declare-const ryh Int)
+(declare-const rnl Int) (declare-const rnh Int)
+(define-fun member ((live Bool) (lo Int) (hi Int)) Bool (and live (<= lo x) (<= x hi)))
+(define-fun mn ((a Int) (b Int)) Int (ite (<= a b) a b))
+(define-fun mx ((a Int) (b Int)) Int (ite (>= a b) a b))
+(define-fun joined ((a Bool) (al Int) (ah Int) (b Bool) (bl Int) (bh Int)) Bool
+  (member (or a b) (ite a (ite b (mn al bl) al) bl) (ite a (ite b (mx ah bh) ah) bh)))
+(define-fun Lyes () Bool (member ly lyl lyh))
+(define-fun Lno () Bool (member ln lnl lnh))
+(define-fun Ryes () Bool (member ry ryl ryh))
+(define-fun Rno () Bool (member rn rnl rnh))
+(define-fun evaluate_rhs () Bool (ite conjunction lhs (not lhs)))
+(define-fun result () Bool (ite conjunction (and lhs rhs) (or lhs rhs)))
+(define-fun result_yes () Bool (ite conjunction Ryes (joined ly lyl lyh ry ryl ryh)))
+(define-fun result_no () Bool (ite conjunction (joined ln lnl lnh rn rnl rnh) Rno))
+(assert (ite lhs Lyes Lno))
+(assert (=> evaluate_rhs (ite rhs Ryes Rno)))
+; Both compound predicates preserve membership on both possible outcomes.
+(push) (assert conjunction) (assert result) (assert (not result_yes)) (check-sat) (pop)
+(push) (assert conjunction) (assert (not result)) (assert (not result_no)) (check-sat) (pop)
+(push) (assert (not conjunction)) (assert result) (assert (not result_yes)) (check-sat) (pop)
+(push) (assert (not conjunction)) (assert (not result)) (assert (not result_no)) (check-sat) (pop)
+; A bypass edge is sound even when both RHS paths are absent.
+(push) (assert conjunction) (assert (not lhs)) (assert (not ry)) (assert (not rn)) (assert (not result_no)) (check-sat) (pop)
+(push) (assert (not conjunction)) (assert lhs) (assert (not ry)) (assert (not rn)) (assert (not result_yes)) (check-sat) (pop)
+; Mutation controls: discard bypass arm, use wrong RHS branch, lose null-path identity.
+(push) (assert conjunction) (assert (not lhs)) (assert (not rn)) (assert (not Rno)) (check-sat) (pop)
+(push) (assert (not conjunction)) (assert lhs) (assert (not ry)) (assert (not Ryes)) (check-sat) (pop)
+(push) (assert conjunction) (assert lhs) (assert rhs) (assert (not rn)) (assert (not Rno)) (check-sat) (pop)
+(push) (assert conjunction) (assert (not lhs)) (assert (not rn)) (assert (not (and Lno Rno))) (check-sat) (pop)

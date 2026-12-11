@@ -1,0 +1,46 @@
+name: Native phase-locked release arithmetic (host-only)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativePhaseLockedRelease.h'
+      - 'tests/native_phase_locked_release_test.c'
+      - '.github/workflows/native-phase-locked-release.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativePhaseLockedRelease.h'
+      - 'tests/native_phase_locked_release_test.c'
+      - '.github/workflows/native-phase-locked-release.yml'
+permissions:
+  contents: read
+jobs:
+  native-arithmetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+        opt: [0, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact-head arithmetic probe
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CC: ${{ matrix.cc }}
+          OPT: ${{ matrix.opt }}
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain)"
+          "$CC" --version
+          "$CC" -std=c11 -O"$OPT" -g -Wall -Wextra -Wpedantic -Werror \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie \
+            -I src/main/cpp/oreslang/runtime tests/native_phase_locked_release_test.c \
+            -o "$RUNNER_TEMP/phase-locked-release"
+          "$RUNNER_TEMP/phase-locked-release"
