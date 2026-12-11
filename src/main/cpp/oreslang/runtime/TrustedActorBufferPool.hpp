@@ -166,6 +166,17 @@ public:
         slot->data[offset] = value;
     }
 
+    // Snapshot a bounded owned allocation under one pool lock. The caller
+    // is an authenticated host actor; no borrowed pointer escapes.
+    std::vector<std::uint8_t> snapshot_bounded(const Handle& h, TrustedBufferActor actor,
+                                               std::size_t limit) const {
+        validate_actor(actor);
+        std::lock_guard<std::mutex> guard(state_->mutex);
+        const auto slot = checked(h, actor);
+        if (slot->data.size() > limit) throw std::length_error("snapshot bound");
+        return slot->data;
+    }
+
     // This is a metadata-only ownership move: no payload copying or allocating.
     // Mailbox reservation/recipient validation must precede this commit.
     Handle take(const Handle& h, TrustedBufferActor from, TrustedBufferActor to) {

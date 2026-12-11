@@ -22,7 +22,7 @@ jobs:
           set -euo pipefail
           export PYTHONDONTWRITEBYTECODE=1
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git rev-parse HEAD:tests/borrow-admission-executable-v1.mjs)" = d3dff47c7238574d7f6822aed25405337b75cf19
+          test "$(git rev-parse HEAD:tests/borrow-admission-executable-v1.mjs)" = dbcb74497e35cc77e1a5841404eb0a6a311edeb6
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           sudo apt-get update -qq
