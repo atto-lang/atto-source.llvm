@@ -17,6 +17,7 @@ pub mod incremental_core;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod incremental_objects;
 mod qualified_provider;
+mod qualified_consumer;
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
@@ -82,6 +83,8 @@ struct FunctionEmitter<'a> {
     direct_callees: std::collections::BTreeSet<String>,
     // Innermost scalar loop's (break, continue) targets.
     loop_targets: Vec<(String, String)>,
+    // Only the validated closed portable provider uses status/out returns.
+    portable_provider: bool,
 }
 
 impl<'a> FunctionEmitter<'a> {
@@ -101,7 +104,7 @@ impl<'a> FunctionEmitter<'a> {
         Ok(Self {
             program, func, out: String::new(), counter: 0,
             terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None, direct_callees: Default::default(),
-            loop_targets: Vec::new(),
+            loop_targets: Vec::new(), portable_provider: false,
         })
     }
 
@@ -173,8 +176,8 @@ impl<'a> FunctionEmitter<'a> {
         self.instr(format!("br i1 %{overflow}, label %{trap}, label %{okay}"));
         self.terminated = true;
         self.label(&trap);
-        self.instr("call void @llvm.trap()");
-        self.instr("unreachable");
+        if self.portable_provider { self.instr("ret i32 1"); }
+        else { self.instr("call void @llvm.trap()"); self.instr("unreachable"); }
         self.terminated = true;
         self.label(&okay);
         self.instr(format!("%{result} = extractvalue {{ i64, i1 }} %{pair}, 0"));
@@ -263,8 +266,11 @@ impl<'a> FunctionEmitter<'a> {
                         self.instr(format!("br i1 %{bad}, label %{trap}, label %{okay}"));
                         self.terminated = true;
                         self.label(&trap);
-                        self.instr("call void @llvm.trap()");
-                        self.instr("unreachable");
+                        if self.portable_provider {
+                            let status = self.id("division_status");
+                            self.instr(format!("%{status} = select i1 %{zero}, i32 2, i32 1"));
+                            self.instr(format!("ret i32 %{status}"));
+                        } else { self.instr("call void @llvm.trap()"); self.instr("unreachable"); }
                         self.terminated = true;
                         self.label(&okay);
                         self.instr(format!("%{result} = sdiv i64 {a}, {b}"));
@@ -504,7 +510,10 @@ impl<'a> FunctionEmitter<'a> {
                     return Err("E_INTERNAL: return void value".into());
                 }
                 let x = self.expr(expr)?;
-                self.instr(format!("ret {ty} {x}"));
+                if self.portable_provider {
+                    self.instr(format!("store i64 {x}, ptr %portable_out, align 8"));
+                    self.instr("ret i32 0");
+                } else { self.instr(format!("ret {ty} {x}")); }
                 self.terminated = true;
             }
             TStmt::Return(None) => {
@@ -607,13 +616,19 @@ impl<'a> FunctionEmitter<'a> {
     }
 
     fn emit_with_callees(mut self, index: usize) -> Result<(String, std::collections::BTreeSet<String>), String> {
-        let return_ty = scalar_type(self.func.ret)?;
+        let return_ty = if self.portable_provider { "i32" } else { scalar_type(self.func.ret)? };
         let mut args = Vec::new();
         for (i, t) in self.func.params.iter().enumerate() {
             args.push(format!("{} %arg{i}", scalar_type(*t)?));
         }
         let symbol = self.symbol(index)?;
-        let linkage = if self.stable_symbols.is_some() { "hidden" } else { "internal" };
+        let linkage = if self.portable_provider {
+            if !args.is_empty() || self.func.ret != Type::Int || !self.func.locals.is_empty() {
+                return Err("E_PORTABLE_PROVIDER: unexpected ABI".into());
+            }
+            args.extend(["i64 %unused0","i64 %unused1","i64 %unused2","i64 %unused3","ptr %portable_out"].map(str::to_owned));
+            ""
+        } else if self.stable_symbols.is_some() { "hidden" } else { "internal" };
         let _ = writeln!(self.out, "define {linkage} {return_ty} @{symbol}({}) {{", args.join(", "));
         self.label("entry");
         let all_slots = self.slots.clone();
@@ -1251,8 +1266,28 @@ fn cli() -> Result<(), String> {
         return result.map_err(|e| e.to_string());
     }
 
+    // Explicit closed consumer bindings supplied by trusted orchestration.
+    if args.first().is_some_and(|v| v == "--emit-qualified-consumer-ir-v1") {
+        if let [_, src, flag, out, bindings @ ..] = args.as_slice() {
+            if flag != "-o" || !src.ends_with(".atto") {
+                return Err("E_QUALIFIED_CONSUMER: expected source.atto -o output.ll bindings".into());
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(src).map_err(|e|e.to_string())?
+                .take(4097).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+            let source = std::str::from_utf8(&bytes).map_err(|_|"E_QUALIFIED_CONSUMER: invalid UTF-8")?;
+            let ir = qualified_consumer::compile(source, bindings)?;
+            let (stage, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
+            file.write_all(ir.as_bytes()).map_err(|e|e.to_string())?;
+            file.flush().map_err(|e|e.to_string())?;
+            drop(file);
+            return stage.publish();
+        }
+        return Err("E_QUALIFIED_CONSUMER: expected explicit binding arguments".into());
+    }
+
     // Restricted trusted-host provider export. Explicit IR only, no executable main.
-    if args.first().is_some_and(|v| v == "--emit-qualified-provider-ir-v1") {
+    if args.first().is_some_and(|v| v == "--emit-qualified-provider-ir-v1" || v == "--emit-portable-provider-ir-v1") {
         if let [_, package, version, namespace, symbol, src, flag, out] = args.as_slice() {
             if flag != "-o" || !src.ends_with(".atto") {
                 return Err("E_QUALIFIED_PROVIDER: expected source.atto -o output.ll".into());
@@ -1261,7 +1296,9 @@ fn cli() -> Result<(), String> {
             std::fs::File::open(src).map_err(|e|e.to_string())?
                 .take(4097).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
             let source = std::str::from_utf8(&bytes).map_err(|_|"E_QUALIFIED_PROVIDER: invalid UTF-8")?;
-            let ir = qualified_provider::compile(source, package, version, namespace, symbol)?;
+            let ir = if args[0] == "--emit-portable-provider-ir-v1" {
+                qualified_provider::compile_portable(source, package, version, namespace, symbol)?
+            } else { qualified_provider::compile(source, package, version, namespace, symbol)? };
             let (stage, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
             file.write_all(ir.as_bytes()).map_err(|e|e.to_string())?;
             file.flush().map_err(|e|e.to_string())?;
