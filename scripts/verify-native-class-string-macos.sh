@@ -20,6 +20,7 @@ input_paths=(
   src/main/cpp/oreslang
   tests/native_class_string_parity.rs
   tests/native_source_input_admission.cpp
+  tests/llvm_intrinsic_compat_api_test.cpp
   tests/fixtures/native-class-string
   scripts/compile-aot.sh
   scripts/audit_no_gc_ir.rs
@@ -60,7 +61,7 @@ cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
   -DLLVM_DIR="$prefix/lib/cmake/llvm" -DORE_CLANG="$prefix/bin/clang"
 # Build the auditor that compile-aot.sh requires; never bypass the audit.
 # Forward-port the narrow harness repair in overlapping LLVM #953.
-cmake --build "$build" --target oreslang-llvmc oreslang-native-class-string-parity-build oreslang-native-source-input-admission-test oreslang-no-gc-ir-audit-build oreslang-no-gc-ir-audit-tests-build --parallel 2
+cmake --build "$build" --target oreslang-llvmc atto-llvm-intrinsic-compat-test oreslang-native-class-string-parity-build oreslang-native-source-input-admission-test oreslang-no-gc-ir-audit-build oreslang-no-gc-ir-audit-tests-build --parallel 2
 export ORES_NO_GC_IR_AUDIT="$build/oreslang-no-gc-ir-audit"
 test -x "$ORES_NO_GC_IR_AUDIT"
 ctest --test-dir "$build" -R "^native_no_gc_ir_audit_unit$" --output-on-failure --no-tests=error
@@ -68,7 +69,7 @@ ctest --test-dir "$build" -R "^native_no_gc_ir_audit_unit$" --output-on-failure 
 # exact-commit matrix, not only in isolated developer-side CTest runs.
 # A release pass on LLVM 19 cannot stand in for ASan/UBSan qualification.
 ctest --test-dir "$build" \
-  -R "^native_(class_string_parity_(release|sanitizer)|source_input_admission)$" \
+  -R "^native_(class_string_parity_(release|sanitizer)|source_input_admission|llvm_intrinsic_api_compat)$" \
   --output-on-failure --no-tests=error
 work="$(mktemp -d "${TMPDIR:-/tmp}/oreslang-native-text.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT

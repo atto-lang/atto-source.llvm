@@ -1,0 +1,39 @@
+name: Native venv report reference
+on:
+  push:
+    paths: ['verification/venv_backend_report_v1.cpp', '.github/workflows/native-venv-report-v1.yml']
+  pull_request:
+    paths: ['verification/venv_backend_report_v1.cpp', '.github/workflows/native-venv-report-v1.yml']
+permissions:
+  contents: read
+jobs:
+  wire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify native probe and fetch immutable public fixture corpus
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          git rev-parse "HEAD^{tree}"
+          test "$(git hash-object verification/venv_backend_report_v1.cpp)" = 6ad8698ec35c62786c05e74dfb80fea8354635d9
+          mkdir "$RUNNER_TEMP/venv-fixtures"
+          cd "$RUNNER_TEMP/venv-fixtures"
+          git init -q
+          env -u GH_TOKEN -u GITHUB_TOKEN GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c http.extraHeader= fetch --depth=1 --no-tags https://github.com/atto-lang/atto-platform-conformance.git fa1a0e50d611bfe47e628d2be07d0d9aaaf4b587
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = fa1a0e50d611bfe47e628d2be07d0d9aaaf4b587
+          test "$(git rev-parse 'HEAD^{tree}')" = 80b4b5644bb6be319a77911411e0fff69d7c78d1
+      - name: Execute native reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          for compiler in g++ clang++; do
+            "$compiler" -std=c++17 -O2 -Wall -Wextra -Werror verification/venv_backend_report_v1.cpp -o "$RUNNER_TEMP/venv-probe"
+            "$RUNNER_TEMP/venv-probe" "$RUNNER_TEMP/venv-fixtures/fixtures/venv_backend_report_v1"
+          done

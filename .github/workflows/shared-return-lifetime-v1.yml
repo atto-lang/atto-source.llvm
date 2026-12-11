@@ -1,0 +1,35 @@
+name: Shared-return lifetime host parity
+on:
+  pull_request:
+    paths:
+      - 'native/include/atto/*lifetime*v1.hpp'
+      - 'verification/shared_return_lifetime_v1_test.cpp'
+      - 'verification/check-shared-return-parity.sh'
+      - '.github/workflows/shared-return-lifetime-v1.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'native/include/atto/*lifetime*v1.hpp'
+      - 'verification/shared_return_lifetime_v1_test.cpp'
+      - 'verification/check-shared-return-parity.sh'
+      - '.github/workflows/shared-return-lifetime-v1.yml'
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute independent finite lifetime oracle under GCC and Clang
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          bash verification/check-shared-return-parity.sh
+          git diff --exit-code HEAD --

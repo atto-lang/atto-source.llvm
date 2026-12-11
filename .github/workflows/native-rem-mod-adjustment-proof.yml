@@ -1,0 +1,37 @@
+name: Native remainder modulo mathematical proof
+on:
+  pull_request:
+    paths:
+      - 'tests/formal/native-rem-mod-adjustment.smt2'
+      - '.github/workflows/native-rem-mod-adjustment-proof.yml'
+      - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mathematical-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+      - name: Replay mathematical model (not emitted IR)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD HEAD^{tree}
+          proof=tests/formal/native-rem-mod-adjustment.smt2
+          test "$(git hash-object "$proof")" = "$(git rev-parse "HEAD:$proof")"
+          z3 --version
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/rem-mod.expected"
+          timeout 30s z3 -smt2 "$proof" | tee "$RUNNER_TEMP/rem-mod.actual"
+          diff -u "$RUNNER_TEMP/rem-mod.expected" "$RUNNER_TEMP/rem-mod.actual"
+          echo 'MATHEMATICAL_REM_MOD_MODEL 7/7 (not compiler-emitted IR)'

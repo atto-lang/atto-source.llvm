@@ -27,6 +27,49 @@ static void* concurrent(void* ptr) {
     return NULL;
 }
 
+typedef struct {
+    OresNativeActorLogicalFramesV1* stack;
+    OresLogicalFrameV1 frame;
+    atomic_int stage;
+} Handoff;
+
+static void* claim_after_handoff(void* opaque) {
+    Handoff* handoff = opaque;
+    uint32_t value = 0;
+    CHECK(!ores_logical_frames_v1_claim_parked(handoff->stack, handoff->frame.turn));
+    CHECK(!ores_logical_frames_v1_read(handoff->stack, handoff->frame, 0, &value, sizeof value));
+    atomic_store(&handoff->stage, 1);
+    while (atomic_load(&handoff->stage) == 1) sched_yield();
+    CHECK(ores_logical_frames_v1_claim_parked(handoff->stack, handoff->frame.turn));
+    CHECK(!ores_logical_frames_v1_claim_parked(handoff->stack, handoff->frame.turn));
+    CHECK(ores_logical_frames_v1_read(handoff->stack, handoff->frame, 0, &value, sizeof value));
+    CHECK(value == 42);
+    CHECK(ores_logical_frames_v1_pop(handoff->stack, handoff->frame));
+    CHECK(ores_logical_frames_v1_end(handoff->stack, handoff->frame.turn));
+    return NULL;
+}
+
+static void test_physical_handoff(void) {
+    OresNativeActorLogicalFramesV1* s = ores_logical_frames_v1_open(7, 1, 1, 1, 16);
+    Handoff handoff = {.stack = s};
+    OresLogicalTurnV1 turn, next;
+    uint32_t value = 42;
+    CHECK(ores_logical_frames_v1_begin(s, 7, 1, &turn));
+    CHECK(ores_logical_frames_v1_push(s, turn, &handoff.frame));
+    CHECK(ores_logical_frames_v1_write(s, handoff.frame, 0, &value, sizeof value));
+    pthread_t other;
+    CHECK(pthread_create(&other, NULL, claim_after_handoff, &handoff) == 0);
+    while (!atomic_load(&handoff.stage)) sched_yield();
+    CHECK(ores_logical_frames_v1_park(s, turn));
+    CHECK(!ores_logical_frames_v1_read(s, handoff.frame, 0, &value, sizeof value));
+    CHECK(!ores_logical_frames_v1_begin(s, 7, 1, &next));
+    CHECK(!ores_logical_frames_v1_close(s));
+    atomic_store(&handoff.stage, 2);
+    CHECK(pthread_join(other, NULL) == 0);
+    CHECK(!ores_logical_frames_v1_claim_parked(s, turn));
+    CHECK(ores_logical_frames_v1_close(s));
+}
+
 static void bounded_frame_refinement(void) {
     unsigned transitions=0;
     for (unsigned trace=0; trace<32768; ++trace) {
@@ -95,6 +138,7 @@ static void bounded_frame_refinement(void) {
 
 int main(void) {
     bounded_frame_refinement();
+    test_physical_handoff();
     CHECK(!ores_logical_frames_v1_open(0, 1, 2, 2, 16));
     CHECK(!ores_logical_frames_v1_open(1, 1, 65, 2, 16));
     OresNativeActorLogicalFramesV1* a = ores_logical_frames_v1_open(7, 1, 2, 2, 16);

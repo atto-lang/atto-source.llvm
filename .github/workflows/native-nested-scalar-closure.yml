@@ -1,0 +1,36 @@
+name: Native nested scalar closure regression
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/**'
+      - 'tests/native_leading_scalar_lambda.sh'
+      - 'tests/native_nested_scalar_traps.sh'
+      - 'CMakeLists.txt'
+      - '.github/workflows/native-nested-scalar-closure.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build and execute native checked closure profiles
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-18-dev clang-18 ninja-build
+          cmake -S . -B build -G Ninja -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oreslang-llvmc -j2
+          bash tests/native_leading_scalar_lambda.sh build/oreslang-llvmc clang-18 | tee "$RUNNER_TEMP/values"
+          grep -Fx 'NATIVE_LEADING_SCALAR_PASS guests=30 rejected=12' "$RUNNER_TEMP/values"
+          bash tests/native_nested_scalar_traps.sh build/oreslang-llvmc clang-18 | tee "$RUNNER_TEMP/traps"
+          grep -Fx 'LLVM_NESTED_TRAP_PASS traps=10 values=12' "$RUNNER_TEMP/traps"
+          git diff --exit-code HEAD --

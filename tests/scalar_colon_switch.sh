@@ -75,8 +75,11 @@ if [[ ${3:-} == --binding-arrow-only ]]; then
     negative arrow-missing 'E_IMMUTABLE_REBIND' 'pub fnc main(): int { set missing <- 42; return 0; }'
     negative arrow-immutable 'E_IMMUTABLE_REBIND' 'pub fnc main(): int { const a = 0; set a <- 42; return a; }'
     negative arrow-type 'native scalar assignment' 'pub fnc main(): int { let a = 0; set a <- true; return a; }'
-    test "$ok" -eq 10
-    test "$reject" -eq 5
+    positive arrow-scoped 42 'pub fnc main(): int { if true { let int a <- 42; return a; } else { return 0; } return 0; }'
+    positive arrow-scoped-set 42 'pub fnc main(): int { if true { let int a <- 0; set a <- 42; return a; } else { return 0; } return 0; }'
+    negative arrow-scoped-compound 'E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal' 'pub fnc main(): int { if true { let int a <- 21 + 21; return a; } else { return 0; } return 0; }'
+    test "$ok" -eq 14
+    test "$reject" -eq 6
     echo "NATIVE_LITERAL_BINDING_ARROW positive_guest_runs=$ok diagnostic_rejections=$reject"
     exit 0
 fi

@@ -128,6 +128,24 @@ for opt in 0 2; do
 done
 echo "ATTO_LOGICAL_SHORT_CIRCUIT_RUNTIME_O0_O2_PASS"
 
+# Shared synthetic 32-case settlement policy: execute optimized and
+# unoptimized generated native code against the identical guest oracle.
+settlement_ir="$tmp/scoped-settlement.ll"
+timeout 40s "$compiler" --target=host "$fixtures/scoped-settlement-truth-table.atto" >"$settlement_ir"
+test -s "$settlement_ir"
+for opt in 0 2; do
+  binary="$tmp/settlement-O$opt"
+  timeout 40s "$clang" "-O$opt" -x ir "$settlement_ir" -o "$binary"
+  status=0
+  timeout 20s "$binary" >"$tmp/settlement-O$opt.stdout" 2>"$tmp/settlement-O$opt.stderr" || status=$?
+  if [[ "$status" -ne 42 || -s "$tmp/settlement-O$opt.stdout" || -s "$tmp/settlement-O$opt.stderr" ]]; then
+    echo "scoped settlement guest failed at O$opt: status=$status" >&2
+    exit 1
+  fi
+done
+echo "ATTO_SCOPED_SETTLEMENT_NATIVE_O0_O2_PASS cases=32"
+
+
 # Observable side-effects provide a stronger ordering proof than pure
 # boolean truth tables: the two skipped rhs() calls must emit nothing,
 # followed by exactly one left and one right emission from ^^.

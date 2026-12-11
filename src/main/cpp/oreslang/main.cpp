@@ -1,4 +1,9 @@
+#include "oreslang/frontend/ClosedMetadataScalarV1.hpp"
 #include "oreslang/backend/LlvmCodegen.hpp"
+#include "oreslang/backend/CheckedI32Source.hpp"
+#include "oreslang/backend/TypedOverflowRecoveryV1.hpp"
+#include "oreslang/frontend/AttoIndexDeclarationsV1.hpp"
+#include "oreslang/backend/GradualArrayBoundsV1.hpp"
 #include "oreslang/backend/CountedReadyGuest.hpp"
 #include "oreslang/backend/DurableCounterV1Guest.hpp"
 #include "oreslang/backend/DurableScalarV1Guest.hpp"
@@ -10,6 +15,7 @@
 #include "oreslang/frontend/NamedRecursiveScalarSource.hpp"
 #include "oreslang/frontend/StaticFfiI64Aot.hpp"
 #include "oreslang/types/InvertedProductionSourceMir.hpp"
+#include "oreslang/types/InvertedOwnerAbiLlvmI64.hpp"
 #include "oreslang/frontend/SourceInput.hpp"
 #include "oreslang/frontend/ActorSourceSetAdmission.hpp"
 #include "oreslang/frontend/ActorDeclaredHeaderAdmission.hpp"
@@ -220,7 +226,7 @@ static void require_sealed_scalar_aot_graph(const oreslang::Program& program,
                                              bool allow_class_fields = false) {
     using namespace oreslang;
     namespace detail = oreslang::realtime_detail;
-    if (!program.actors.empty() ||
+    if (program.native_continuation || !program.actors.empty() ||
         (!allow_class_fields && !program.classes.empty()) ||
         !program.generators.empty() || !program.cooperative_loops.empty() ||
         !program.imports.empty() || !program.contracts.empty() ||
@@ -543,6 +549,102 @@ static void require_actor_region_v1_aot_graph(const oreslang::Program& program) 
 }
 
 int main(int argc, char** argv) {
+    if(argc>1 && std::string_view(argv[1])=="--experimental-metadata-scalar-v1"){
+        if(argc!=3 || argv[2][0]=='-'){std::cerr<<"E_METADATA_CLOSED\n";return 2;}
+        try{
+            const auto expected=capture_source_identity(argv[2],4096,"metadata source exceeds limit");
+            const auto source=read_regular_source(argv[2],4096,"metadata source exceeds limit",nullptr,&expected);
+            require_valid_source_utf8(source);
+            const auto ordinary=atto::metadata_scalar_v1::lower(source,false);
+            const auto program=oreslang::parse_program(ordinary);
+            const auto ir=oreslang::emit_verified_llvm_ir(program);
+            std::cout.exceptions(std::ios::badbit|std::ios::failbit);
+            std::cout<<ir;std::cout.flush();return 0;
+        }catch(const std::exception&){std::cerr<<"E_METADATA_CLOSED\n";return 1;}
+    }
+
+    // Explicit isolated profile. No target flags, imports, effect receipts or
+    // ordinary source grammar changes. Publish IR only after full verification.
+    if (argc > 1 && (std::string_view(argv[1]) == "--experimental-checked-i32-v1" ||
+                     std::string_view(argv[1]) == "--experimental-static-checked-i32-v1")) {
+        if (argc != 3 || argv[2][0] == '-') {
+            std::cerr << "usage: oreslang-llvmc --experimental-checked-i32-v1 SOURCE\n";
+            return 2;
+        }
+        try {
+            constexpr std::size_t limit = 65536;
+            const auto expected = capture_source_identity(argv[2], limit, "i32 source too large");
+            const auto source = read_regular_source(argv[2], limit, "i32 source too large", nullptr, &expected);
+            require_valid_source_utf8(source);
+            const auto ir = oreslang::checked_i32_source::compile(source,
+                std::string_view(argv[1]) == "--experimental-static-checked-i32-v1");
+            std::cout.exceptions(std::ios::badbit | std::ios::failbit);
+            std::cout << ir; std::cout.flush(); return 0;
+        } catch (const std::exception& error) {
+            if (std::string_view(error.what()) == "E_CHECKED_I32_UNPROVEN")
+                std::cerr << "E_CHECKED_I32_UNPROVEN: arithmetic not proven safe\n";
+            else std::cerr << "E_CHECKED_I32_SOURCE: rejected source or unsupported profile\n";
+            return 1;
+        }
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "--verify-bounds-v1") {
+        if (argc != 5 || argv[3][0] == '-' ||
+                (std::string_view(argv[2]) != "report" && std::string_view(argv[2]) != "require")) {
+            std::cerr << "usage: oreslang-llvmc --verify-bounds-v1 report|require SOURCE CALLABLE\n";
+            return 2;
+        }
+        try {
+            constexpr std::size_t limit = 64u * 1024u;
+            const auto expected = capture_source_identity(argv[3], limit, "bounds source too large");
+            const auto source = read_regular_source(argv[3], limit, "bounds source too large", nullptr, &expected);
+            require_valid_source_utf8(source);
+            if (source.find("// ores:") != std::string::npos)
+                throw std::runtime_error("E_VERIFY_BOUNDS_UNSUPPORTED: target directives require separate admission");
+            const auto program = oreslang::parse_program(source);
+            const auto ir = oreslang::emit_verified_llvm_ir(program);
+            const bool require = std::string_view(argv[2]) == "require";
+            const auto report = oreslang::gradual_array_bounds_v1::verify(program, source, argv[4], require);
+            std::cout.exceptions(std::ios::badbit | std::ios::failbit);
+            if (require) std::cout << ir;
+            else std::cout << report << '\n';
+            std::cout.flush();
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "oreslang-llvmc: " << error.what() << '\n';
+            return 1;
+        }
+    }
+    // Dedicated opt-in host-side projection. No ordinary compilation path,
+    // output artifact, CLI capability, or runtime is changed by this mode.
+    if (argc > 1 && (std::string_view(argv[1]) == "--index-facts-v1" || std::string_view(argv[1]) == "--index-cfg-v1")) {
+        if (argc != 4 || argv[2][0] == '-' ||
+                !oreslang::index_facts_v1::logical_unit(argv[3])) {
+            std::cerr << "usage: oreslang-llvmc --index-facts-v1 SOURCE LOGICAL.atto\n";
+            return 2;
+        }
+        try {
+            constexpr std::size_t limit = 8u * 1024u * 1024u;
+            const auto expected = capture_source_identity(argv[2], limit, "index source too large");
+            const auto source = read_regular_source(argv[2], limit, "index source too large",
+                                                    nullptr, &expected);
+            require_valid_source_utf8(source);
+            if (source.find("// ores:") != std::string::npos)
+                throw std::runtime_error("index pilot rejects target capability directives");
+            const auto program = oreslang::parse_program(source);
+            // Construct privately; unsupported declarations cannot publish
+            // even a header. Verify the ordinary native IR before release.
+            const bool cfg = std::string_view(argv[1]) == "--index-cfg-v1";
+            const auto facts = cfg ? oreslang::emit_verified_scalar_cfg_v1(program,source,argv[3]) : oreslang::index_facts_v1::declarations(program, source, argv[3]);
+            if (!cfg) (void)oreslang::emit_verified_llvm_ir(program);
+            std::cout.exceptions(std::ios::badbit | std::ios::failbit);
+            std::cout << facts; if (cfg) std::cout << "\n";
+            std::cout.flush();
+            return 0;
+        } catch (const std::exception&) {
+            std::cerr << "LLVM index pilot: source rejected or unsupported profile\n";
+            return 1;
+        }
+    }
 #ifdef ATTO_TEST_INTERFACE_CONSUMER
     // Test-only fixed metadata. Production builds have no such CLI mode.
     if ((argc==3 && std::string_view(argv[1])=="--selftest-interface-consumer") ||
@@ -620,6 +722,22 @@ int main(int argc, char** argv) {
         }catch(const std::exception& e){
             print_safe_diagnostic(std::cerr,e.what(),512);
             std::cerr<<'\n';
+            return 2;
+        }
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "--typed-overflow-recovery-v1") {
+        try {
+            if (argc != 3 || std::filesystem::path(argv[2]).extension() != ".atto")
+                throw std::invalid_argument("usage: --typed-overflow-recovery-v1 source.atto");
+            const auto source = read_regular_source(argv[2], 16384, "typed recovery source exceeds limit");
+            require_valid_source_utf8(source);
+            const auto ir = oreslang::typed_overflow_v1::compile(source);
+            std::cout << ir;
+            std::cout.flush();
+            return std::cout ? 0 : 1;
+        } catch (const std::exception& e) {
+            print_safe_diagnostic(std::cerr,e.what(),512);
+            std::cerr << '\n';
             return 2;
         }
     }
@@ -838,6 +956,7 @@ int main(int argc, char** argv) {
     bool actor_region_v1_guest = false; // opt-in compiler-backed native class proof
     bool actor_region_v2_guest = false; // two-owner guarded-return cleanup
     bool wasm32_target = false;
+    bool owner_backed_inverted_abi = false;
     bool cortex_m_target = false;
     std::string hosted_linux_triple;
     bool tenant_vm_guest = false;
@@ -1095,6 +1214,12 @@ int main(int argc, char** argv) {
         } else if (arg == "--experimental-owned-int") {
             if (experimental_owned_int) { std::cerr << "duplicate owned-int option\n"; return 2; }
             experimental_owned_int = true;
+        } else if (arg == "--owner-backed-inverted-abi") {
+            if (owner_backed_inverted_abi) {
+                std::cerr << "duplicate owner-backed inverted ABI option\n";
+                return 2;
+            }
+            owner_backed_inverted_abi = true;
         } else if (arg.rfind("--source-log-ids=", 0) == 0) {
             if (source_log_manifest_seen) {
                 std::cerr << "duplicate source-log-ids option\n";
@@ -1498,6 +1623,8 @@ int main(int argc, char** argv) {
         }
 
 
+        if (owner_backed_inverted_abi && !ast.inverted_main)
+            throw std::runtime_error("--owner-backed-inverted-abi requires an admitted inverted main");
         if (ast.inverted_main) {
             if (!hosted_linux_triple.empty())
                 throw std::runtime_error("inverted i64 slice cross target is not qualified");
@@ -1514,12 +1641,17 @@ int main(int argc, char** argv) {
                     allocator_provider_seen)
                 throw std::runtime_error(
                     "production inverted i64 slice requires plain host or wasm32 compilation without extra owner, RT or profile flags");
+            if (owner_backed_inverted_abi && wasm32_target)
+                throw std::runtime_error("owner-backed inverted ABI v1 is host-native only");
             const auto verified = oreslang::dop::mir::verify_production_inverted_i64(ast);
-            const auto llvm_ir = wasm32_target
-                ? oreslang::dop::mir::emit_wasm32_i64_pair_ir(
+            const auto llvm_ir = owner_backed_inverted_abi
+                ? oreslang::dop::mir::emit_owner_abi_i64_pair_ir(
                     verified.mir, verified.operands)
-                : oreslang::dop::mir::emit_native_i64_pair_ir(
-                    verified.mir, verified.operands);
+                : wasm32_target
+                    ? oreslang::dop::mir::emit_wasm32_i64_pair_ir(
+                        verified.mir, verified.operands)
+                    : oreslang::dop::mir::emit_native_i64_pair_ir(
+                        verified.mir, verified.operands);
             std::cout << llvm_ir;
             std::cout.flush();
             if (coreLog) coreLog->dump(stderr);
@@ -1568,6 +1700,11 @@ int main(int argc, char** argv) {
         if (sealed_scalar_aot) require_sealed_scalar_aot_graph(ast);
         if (sealed_class_fields_aot) require_sealed_scalar_aot_graph(ast, true);
         if (actor_region_v1_aot) require_actor_region_v1_aot_graph(ast);
+
+        if (ast.native_continuation &&
+                (tree_shake || native_hard_rt_profile || rt_check_only || rt_report_seen ||
+                 constraint_descriptors_only))
+            throw std::runtime_error("native channel continuation ABI requires ordinary hosted AOT");
 
         if (frontend_check_only) {
             // Source decoding, import admission and supported-subset parsing
