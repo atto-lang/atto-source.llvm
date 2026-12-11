@@ -1,0 +1,41 @@
+name: Checked wrapper call observability
+on:
+  pull_request:
+    paths:
+      - 'tests/checked_wrapper_observability.mjs'
+      - '.github/workflows/checked-wrapper-observability.yml'
+      - 'src/main/cpp/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Build exact-head LLVM compiler
+        env:
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
+          test -z "$(git status --porcelain)"
+          echo "SOURCE_HEAD_TREE $(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build nodejs
+          cmake -G Ninja -S . -B "$RUNNER_TEMP/wrapper-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/wrapper-build" --target oreslang-llvmc --parallel 2
+      - name: Execute actual Atto wrapper and direct-call guests
+        env:
+          ORESLANG_LLVMC: ${{ runner.temp }}/wrapper-build/oreslang-llvmc
+          CLANG: clang
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          test "$(git hash-object tests/checked_wrapper_observability.mjs)" = "$(git rev-parse HEAD:tests/checked_wrapper_observability.mjs)"
+          node tests/checked_wrapper_observability.mjs
+          test -z "$(git status --porcelain)"

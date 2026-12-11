@@ -1,10 +1,10 @@
 name: Exceptional SSA bounded proof and mutation controls
 on:
   pull_request:
-    paths: ['verification/exceptional-ssa/**', '.github/workflows/exceptional-ssa-proof.yml']
+    paths: ['verification/replay_smt_mutations.rs', 'verification/exceptional-ssa/**', '.github/workflows/exceptional-ssa-proof.yml']
   push:
     branches: [main]
-    paths: ['verification/exceptional-ssa/**', '.github/workflows/exceptional-ssa-proof.yml']
+    paths: ['verification/replay_smt_mutations.rs', 'verification/exceptional-ssa/**', '.github/workflows/exceptional-ssa-proof.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,34 +30,13 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version
-          python3 -I - <<'PY'
-          from pathlib import Path
-          import subprocess
-          model = Path("verification/exceptional-ssa/exceptional_ssa.smt2").read_text()
-          expected = Path("verification/exceptional-ssa/expected.txt").read_text().splitlines()
-          if expected != ["unsat"] * 6 + ["sat"] * 4:
-              raise RuntimeError("unexpected canonical transcript")
-          def solve(source):
-              run = subprocess.run(["z3", "-in", "-smt2"], input=source, text=True, capture_output=True, timeout=60, check=True)
-              out = run.stdout.splitlines()
-              if run.stderr or len(out) != 10 or any(x not in ("sat", "unsat") for x in out):
-                  raise RuntimeError("invalid transcript: " + repr((out, run.stderr)))
-              return out
-          if solve(model) != expected:
-              raise RuntimeError("baseline mismatch")
-          mutants = [
-              ("ignore-fault", "(and running (not fault))", "running", 0),
-              ("ignore-running", "(and running (not fault))", "(not fault)", 0),
-              ("always-normal-value", "(ite normal v2 fallback)", "v2", 3),
-              ("earlier-ssa-value", "(ite normal v2 fallback)", "(ite normal v0 fallback)", 5),
-          ]
-          for name, old, new, index in mutants:
-              if model.count(old) != 1 or expected[index] != "unsat":
-                  raise RuntimeError("invalid mutation: " + name)
-              if solve(model.replace(old, new, 1))[index] != "sat":
-                  raise RuntimeError("undetected mutation: " + name)
-              print("EXCEPTIONAL_SSA_MUTANT_DETECTED", name)
-          print("EXCEPTIONAL_SSA_MODEL_PASS 6 UNSAT 4 SAT 4 MUTANTS ABSTRACT_ONLY")
-          PY
+          rustc --edition=2021 -D warnings -O verification/replay_smt_mutations.rs -o "$RUNNER_TEMP/replay-smt-mutations"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - 'verification/exceptional-ssa/expected.txt'
+          "$RUNNER_TEMP/replay-smt-mutations" 'verification/exceptional-ssa/exceptional_ssa.smt2' 6 4 \
+            'ignore-fault' '(and running (not fault))' 'running' '0' \
+            'ignore-running' '(and running (not fault))' '(not fault)' '0' \
+            'always-normal-value' '(ite normal v2 fallback)' 'v2' '3' \
+            'earlier-ssa-value' '(ite normal v2 fallback)' '(ite normal v0 fallback)' '5'
+          echo 'EXCEPTIONAL_SSA_MODEL_PASS 6 UNSAT 4 SAT 4 MUTANTS ABSTRACT_ONLY'
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

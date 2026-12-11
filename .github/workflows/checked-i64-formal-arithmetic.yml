@@ -1,0 +1,100 @@
+name: Checked signed i64 formal arithmetic
+on:
+  pull_request:
+    paths:
+      - 'tests/checked_branch_const_reference.mjs'
+      - 'tests/checked_branch_i64.smt2'
+      - 'tests/checked_i64_mul_magnitude.smt2'
+      - 'tests/checked_i64_divrem.smt2'
+      - 'tests/checked_i64_div_rem.smt2'
+      - 'tests/checked_i64_refinement.ll'
+      - 'tests/check_i64_refinement.rs'
+      - 'tests/check_i64_refinement_mutants.rs'
+      - '.github/workflows/checked-i64-formal-arithmetic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  solver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install solver
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+      - name: Replay full-domain arithmetic and reject unexpected solver results
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          echo "SOURCE_HEAD_TREE $(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')"
+          for model in tests/checked_branch_i64.smt2 tests/checked_i64_mul_magnitude.smt2 tests/checked_i64_divrem.smt2 tests/checked_i64_div_rem.smt2; do
+            test "$(git hash-object "$model")" = "$(git rev-parse "HEAD:$model")"
+          done
+          add="$(timeout 60s z3 -smt2 tests/checked_branch_i64.smt2)"
+          mul="$(timeout 60s z3 -smt2 tests/checked_i64_mul_magnitude.smt2)"
+          divrem="$(timeout 60s z3 -smt2 tests/checked_i64_divrem.smt2)"
+          divrem_math="$(timeout 60s z3 -smt2 tests/checked_i64_div_rem.smt2)"
+          printf '%s\n' "$add" "$mul" "$divrem" "$divrem_math"
+          test "$add" = "$(printf '%s\n' unsat unsat unsat unsat sat sat sat sat)"
+          test "$mul" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat)"
+          test -z "$(git status --porcelain)"
+          test "$divrem" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          test "$divrem_math" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          echo 'CHECKED_I64_FORMAL_PASS abstract_unsat=21 defect_sat=16 native_guest=NOT_EXECUTED'
+  instruction-refinement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Execute standalone LLVM arithmetic at three optimization levels
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          echo "SOURCE_HEAD_TREE $(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')"
+          clang --version
+          for file in tests/checked_branch_const_reference.mjs tests/checked_i64_refinement.ll tests/check_i64_refinement.rs tests/check_i64_refinement_mutants.rs; do
+            test "$(git hash-object "$file")" = "$(git rev-parse "HEAD:$file")"
+          done
+          rustc --version
+          node --version
+          node tests/checked_branch_const_reference.mjs
+          work="$RUNNER_TEMP/i64-refinement"
+          mkdir -p "$work"
+          run_reference() {
+            local input="$1" opt="$2" output="$3"
+            clang -Wno-override-module -O"$opt" -c "$input" -o "$output.o" || return 20
+            rustc --edition=2021 -D warnings -O tests/check_i64_refinement.rs -C "link-arg=$output.o" -o "$output" || return 21
+          }
+          for opt in 0 2 3; do
+            run_reference tests/checked_i64_refinement.ll "$opt" "$work/ref-$opt"
+            timeout 120s "$work/ref-$opt" | tee "$work/ref-$opt.out"
+            grep -Fx 'I64_REFINEMENT_PASS comparisons=30582 value=23338 overflow=7090 zero=154 invalid_dispatch=pass' "$work/ref-$opt.out"
+          done
+          rustc --edition=2021 -D warnings -O tests/check_i64_refinement_mutants.rs -o "$work/emit-mutants"
+          "$work/emit-mutants" tests/checked_i64_refinement.ll "$work/mutants"
+          for name in ignore-overflow remainder-min-rejected zero-misclassified error-output-clobber wrong-operation; do
+            run_reference "$work/mutants/$name.ll" 0 "$work/$name"
+            rc=0
+            timeout 60s "$work/$name" >"$work/$name.out" 2>"$work/$name.err" || rc=$?
+            test "$rc" -eq 1
+            grep -E '^REFINEMENT_MISMATCH op=' "$work/$name.err"
+          done
+          echo 'MUTATION_CONTROLS_PASS 5/5'
+          test -z "$(git status --porcelain)"
+          echo 'CHECKED_I64_LLVM_REFERENCE_PASS atto_generated_guest=NOT_EXECUTED'

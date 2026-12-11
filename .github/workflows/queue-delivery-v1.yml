@@ -1,0 +1,105 @@
+name: Queue delivery shared scalar guard
+on:
+  pull_request:
+    paths: ['contracts/queue-delivery-v1/**', '.github/workflows/queue-delivery-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify canonical source bytes
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo QUEUE_DELIVERY_V1_CANONICAL_CONTRACT_PASS
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Bind source and fixture to exact commit
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo QUEUE_DELIVERY_V1_CANONICAL_CONTRACT_PASS
+          sha256sum contracts/queue-delivery-v1/lease-guards.atto
+      - name: Build production LLVM compiler
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang llvm-dev nodejs
+          cmake -S . -B "$RUNNER_TEMP/queue-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/queue-build" --parallel 2 --target oreslang-llvmc
+          sha256sum "$RUNNER_TEMP/queue-build/oreslang-llvmc"
+      - name: Compile and execute baseline and five weakened guests at O0 and O2
+        run: |
+          set -euo pipefail
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/generate.mjs)" = "$(git rev-parse HEAD:contracts/queue-delivery-v1/generate.mjs)"
+          node contracts/queue-delivery-v1/generate.mjs "$RUNNER_TEMP/queue-guests"
+          shopt -s nullglob
+          inputs=("$RUNNER_TEMP/queue-guests/"*.atto)
+          test "${#inputs[@]}" -eq 6
+          for input in "${inputs[@]}"; do
+            expected=1
+            [[ "$(basename "$input")" != baseline.atto ]] || expected=42
+            "$RUNNER_TEMP/queue-build/oreslang-llvmc" "$input" > "$RUNNER_TEMP/queue.ll"
+            test -s "$RUNNER_TEMP/queue.ll"
+            for opt in O0 O2; do
+              clang "-$opt" -Werror -Wno-override-module -x ir "$RUNNER_TEMP/queue.ll" -o "$RUNNER_TEMP/queue"
+              code=0
+              timeout 10 "$RUNNER_TEMP/queue" || code=$?
+              printf 'GUEST_RESULT %s %s actual=%s expected=%s\n' "$(basename "$input")" "$opt" "$code" "$expected"
+              test "$code" -eq "$expected"
+            done
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo 'QUEUE_DELIVERY_SCALAR_PASS cases=27 mutants=5 opt=O0,O2'
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay scalar lease guard model (MODEL_ONLY)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
+          model=contracts/queue-delivery-v1/lease-guard-partition-v1.smt2
+          test "$(git hash-object --no-filters "$model")" = 08de16f8455a9446615aa27b25c47725afe90a8c
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          for ((i=0; i<7; i++)); do printf 'unsat\n'; done > "$tmp/expected"
+          for ((i=0; i<5; i++)); do printf 'sat\n'; done >> "$tmp/expected"
+          timeout 60s z3 -smt2 "$model" > "$tmp/actual" 2> "$tmp/stderr"
+          test ! -s "$tmp/stderr"
+          diff -u "$tmp/expected" "$tmp/actual"
+          echo 'MODEL_ONLY queue_lease_guard_partition checks=12 unsat=7 sat=5'

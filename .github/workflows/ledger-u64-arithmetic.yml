@@ -1,0 +1,37 @@
+name: Ledger uint64 arithmetic proof
+on:
+  pull_request:
+    paths: ['verification/replay_smt_mutations.rs', 'formal/ledger-u64-arithmetic.smt2','.github/workflows/ledger-u64-arithmetic.yml','src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head and fixed-width arithmetic
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/ledger-u64-arithmetic.smt2)" = 138c86541d92168e44c61f8d389ed60d27a37f9c
+          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          rustc --edition=2021 -D warnings -O verification/replay_smt_mutations.rs -o "$RUNNER_TEMP/replay-smt-mutations"
+          "$RUNNER_TEMP/replay-smt-mutations" 'formal/ledger-u64-arithmetic.smt2' 9 4 \
+            'missing-capacity' '(bvule amount (bvsub cap used))' 'true' '1' \
+            'refund-wrong-charge' '(bvsub used charge) used)))' '(bvsub used request) used)))' '2' \
+            'missing-refund-zero' '(ite refund z charge)' 'charge' '3' \
+            'retired-reuse' '(not live) (bvult gen max)' '(not live)' '4' \
+            'charge-on-absent' '(ite present request z)' 'request' '7' \
+            'reject-mutates' '(ite refund (bvadd gen one) gen)' '(bvadd gen one)' '8'
+          echo 'LEDGER_BV64_PASS unsat=9 sat=4 mutants=6'
