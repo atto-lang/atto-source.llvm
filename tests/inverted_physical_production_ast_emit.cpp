@@ -11,8 +11,11 @@
 
 #include <cstdint>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -43,6 +46,23 @@ void verify_owner_permit_gates(const oreslang::dop::hir::Layout& schema,
     stale.snapshot(0);
     require(!permit.valid_for(physical),
             "permit remained valid after owner operation stream advanced");
+
+    // A permit must fail closed after its issuing LinearPlan is destroyed.
+    // It must not retain or dereference a dangling LinearPlan pointer.
+    std::optional<InvertedPhysicalAccessPermitV1> orphaned_permit;
+    {
+        auto short_lived = std::make_unique<LinearPlan>(schema, physical.rows());
+        short_lived->push(schema.columns());
+        orphaned_permit.emplace(InvertedPhysicalAccessPermitV1::issue(
+            *short_lived, "id", 0, InvertedAccessKindV1::Write));
+        require(orphaned_permit->valid_for(physical),
+                "live short-lived owner permit was not valid");
+    }
+    require(!orphaned_permit->valid_for(physical),
+            "permit remained valid after issuing LinearPlan destruction");
+    must_reject([&] {
+        (void)orphaned_permit->consume_for(physical);
+    }, "destroyed LinearPlan permit was consumed");
 
     LinearPlan mutably_borrowed(schema, physical.rows());
     mutably_borrowed.push(schema.columns());
@@ -321,8 +341,13 @@ end
         for (std::size_t index = 0; index < logical_length; ++index) owner.push(3);
         auto permit = InvertedPhysicalAccessPermitV1::issue(
             owner, field, row, InvertedAccessKindV1::Write);
-        std::cout << oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
-            plan, permit, bits);
+        const auto emitted_ir = oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
+            plan, std::move(permit), bits);
+        must_reject([&] {
+            (void)oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
+                plan, std::move(permit), bits);
+        }, "access permit was replayed after its first emission");
+        std::cout << emitted_ir;
         return std::cout.good() ? 0 : 74;
     } catch (const std::exception& error) {
         std::cerr << "INVERTED_LLVM_ACCESS_REJECTED: " << error.what() << "\n";
