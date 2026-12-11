@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/ProtocolSessionLedgerV1.hpp'
       - 'tests/protocol_session_ledger_v1_test.cpp'
+      - 'tests/protocol_session_ledger_v1_race.cpp'
       - '.github/workflows/par-session-ledger-host-v1.yml'
   workflow_dispatch:
 permissions:
@@ -40,5 +41,8 @@ jobs:
           "$CXX" -std=c++17 $FLAGS -Wall -Wextra -Wpedantic -Werror -pthread \
             -I src/main/cpp/oreslang/runtime tests/protocol_session_ledger_v1_test.cpp -o /tmp/par-ledger
           /tmp/par-ledger
+          "$CXX" -std=c++17 $FLAGS -Wall -Wextra -Wpedantic -Werror -pthread \
+            -I src/main/cpp/oreslang/runtime tests/protocol_session_ledger_v1_race.cpp -o /tmp/par-ledger-race
+          /tmp/par-ledger-race
           echo 'ATTO_PROTOCOL_LEDGER_HOST_ONLY=PASS'
           echo 'ATTO_PROTOCOL_GUEST_EXECUTION=NOT_EXECUTED'
