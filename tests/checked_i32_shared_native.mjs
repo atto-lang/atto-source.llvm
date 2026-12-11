@@ -35,9 +35,11 @@ int main(int argc,char **argv) {
 }
 `);
 let values=0, traps=0, staticDenials=0;
+const failures=[];
 try {
  for(const [kind,cases] of [['positive',m.positive],['negative',m.negative]]) {
   for(const c of cases) {
+   try {
    assert.match(c.id,/^[a-z0-9-]+$/);
    const src=join(dir,c.id+'.atto'),ir=join(dir,c.id+'.ll');
    writeFileSync(src,c.source);
@@ -71,8 +73,15 @@ try {
       assert.equal(observed.stdout,'');traps++;
     }
    }
+   } catch(e) {
+     const failure={id:c.id,kind,message:String(e.message)};
+     failures.push(failure);
+     console.error('CHECKED_I32_FIXTURE_FAILURE '+JSON.stringify(failure));
+   }
   }
  }
+ console.log(JSON.stringify({status:'NATIVE_I32_INVENTORY',values,traps,staticDenials,failures:failures.length,fixture:hash}));
+ assert.equal(failures.length,0,'shared corpus has failed fixtures');
  assert.equal(values,180);
  assert.equal(staticDenials+traps/2,8);
  console.log(JSON.stringify({status:'NATIVE_I32_SUBSET_EXECUTED',values,traps,staticDenials,fixture:hash}));
