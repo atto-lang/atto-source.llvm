@@ -698,6 +698,7 @@ fn main() {
     );
     // The pinned Java parser still requires an initializer for final class fields.
     let native_only = [
+        ("canonical-code-image-lease-v1", include_str!("fixtures/native-class-string/code-lease-v1.atto"), "ATTO_CODE_LEASE_V1=42\n"),
         // The pinned Java reference predates declare-type source syntax.
         ("ordered-transparent-alias-and-extension", "declare type Count = int;define mtd double on Count():int{return self+self;}fnc touch():void{return;}pub fnc main():int{touch();let value:Count=21;value=value.double();return value==42?0:1;}", ""),
         // Java currently treats variant calls in field defaults as unproven
@@ -717,8 +718,8 @@ fn main() {
     ];
     for (case_index, (name, source, expected)) in positives.iter().chain(native_only.iter()).chain(panics.iter()).enumerate() {
         let expects_panic = case_index >= positives.len() + native_only.len();
-        // Canonical ADT regressions execute as actual .atto guest files.
-        let guest_name = if name.starts_with("adt-conditional-") {
+        // Canonical ADT and lease regressions execute as actual .atto guest files.
+        let guest_name = if name.starts_with("adt-conditional-") || *name == "canonical-code-image-lease-v1" {
             "main.atto"
         } else { "main.ores" };
         fs::write(scratch.0.join(guest_name), source).unwrap();
