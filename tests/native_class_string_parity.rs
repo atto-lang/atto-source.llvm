@@ -376,6 +376,21 @@ fn main() {
         ("variadic-console-mixed-string-local-int",
             r#"pub fnc main():int{val int n=2;stdio.println("a", n);return 0;}"#,
             "a2\n"),
+        ("variadic-console-dynamic-mixed-spacing",
+            r#"pub routine main():int{
+                val int n=42;val bool flag=true;val string empty="";
+                stdio.print("A", n, flag);
+                stdio.println("A", n, flag);
+                stdio.log("a", empty, n, flag);
+                stdio.log(n);
+                return 0;
+            }"#,
+            "A42trueA42true\na  42 true\n42\n"),
+        ("variadic-console-mixed-evaluation-order",
+            r#"fnc mark_i(int n):int{stdio.print(n);return n;}
+                fnc mark_s(string s):string{stdio.print(s);return s;}
+                pub routine main():int{stdio.log(mark_s("a"), mark_i(2), mark_s("b"));return 0;}"#,
+            "a2ba 2 b\n"),
         ("variadic-console-mixed-scalar-spacing",
             r#"pub routine main():int{
                 stdio.print("Hello", "World", 42, true);

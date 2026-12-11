@@ -986,6 +986,8 @@ std::unique_ptr<Expression> clone_native_expression(const Expression& source) {
     result->cast_target = source.cast_target;
     result->resolved_class = source.resolved_class;
     result->name = source.name;
+    result->console_receiver = source.console_receiver;
+    result->console_argument_types = source.console_argument_types;
     result->argument_names = source.argument_names;
     result->type_arguments = source.type_arguments;
     result->type_arguments_present = source.type_arguments_present;
@@ -9664,15 +9666,11 @@ private:
                 expr->name = "print";
                 return expr;
             }
-            if (spaced) fail("E_STDOUT_LITERAL: native log requires scalar literals in this profile");
-            // Preserve existing dynamic string concatenation and evaluation order.
+            // Dynamic display is not arithmetic/string addition. Retain the
+            // original operand order for independent scalar and ownership checks.
             expr->left = std::move(values.front());
-            for (std::size_t i = 1; i < values.size(); ++i) {
-                auto joined = make_expression(Expression::Kind::Add, offset);
-                joined->left = std::move(expr->left);
-                joined->right = std::move(values[i]);
-                expr->left = std::move(joined);
-            }
+            for (std::size_t i = 1; i < values.size(); ++i)
+                expr->arguments.push_back(std::move(values[i]));
             return expr;
         }
         if (accept("(")) {
@@ -10420,6 +10418,8 @@ private:
                     (parameters.count(expr.console_receiver) || functions.count(expr.console_receiver)))
                     throw std::runtime_error("E_STDOUT_SHADOW: native stdout requires an unshadowed endpoint");
                 validate_expression(*expr.left, parameters, functions, depth + 1);
+                for (const auto& arg : expr.arguments)
+                    validate_expression(*arg, parameters, functions, depth + 1);
                 return;
             case Expression::Kind::Variable:
                 if (parameters.count(expr.name) == 0) {
@@ -10642,6 +10642,15 @@ private:
                 if (argument != ScalarType::I64 && argument != ScalarType::Bool)
                     require_type(argument, ScalarType::String, "stdio");
                 expr.resolved_type = argument;
+                expr.console_argument_types.clear();
+                if (expr.arguments.size() > 31)
+                    throw std::runtime_error("native stdio argument count exceeds 32");
+                for (const auto& arg : expr.arguments) {
+                    const auto type = validate_scalar_expression(*arg, variables, functions, depth + 1);
+                    if (type != ScalarType::I64 && type != ScalarType::Bool)
+                        require_type(type, ScalarType::String, "stdio");
+                    expr.console_argument_types.push_back(type);
+                }
                 return ScalarType::I64;
             }
             case Expression::Kind::Variable: {

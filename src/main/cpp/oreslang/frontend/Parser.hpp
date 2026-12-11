@@ -67,6 +67,8 @@ struct Expression {
     std::string name;
     // Preserve source receiver through native endpoint admission, before lowering.
     std::string console_receiver;
+    // Checked scalar types of the remaining variadic operands, in lexical order.
+    mutable std::vector<ScalarType> console_argument_types;
     std::unique_ptr<Expression> left;
     std::unique_ptr<Expression> right;
     // Conditional is the native scalar form of Oreslang's lazy `? :`.
