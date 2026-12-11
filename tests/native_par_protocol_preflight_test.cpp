@@ -27,24 +27,23 @@ int main() {
     receives OpenResult, ReadResult, CloseResult
 as
     initial Unopened
-    define state Unopened as
+    state Unopened as
         on OpenFile -> Opened replies OpenResult
     end
-    define state Opened as
+    state Opened as
         on ReadFile -> Opened replies ReadResult
         on CloseFile -> Closed replies CloseResult
     end
-    define state Closed as
+    state Closed as
         terminal
     end
 end
 )ATTO";
     expect(good, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
     auto legacy = change(good, "    sends OpenFile, ReadFile, CloseFile\n    receives OpenResult, ReadResult, CloseResult\n", "");
-    legacy = change(legacy, "define state Unopened", "state Unopened");
-    legacy = change(legacy, "define state Opened", "state Opened");
-    legacy = change(legacy, "define state Closed as\n        terminal\n    end", "terminal state Closed");
+    legacy = change(legacy, "state Closed as\n        terminal\n    end", "terminal state Closed");
     expect(legacy, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+    expect(change(good, "state Unopened as", "define state Unopened as"), "E_PROTOCOL_SYNTAX");
     expect(change(good, "sends OpenFile, ReadFile, CloseFile", "sends OpenFile, CloseFile"), "E_PROTOCOL_HEADER_MISMATCH");
     expect(change(good, "sends OpenFile, ReadFile", "sends OpenFile, OpenFile, ReadFile"), "E_PROTOCOL_DUPLICATE");
     expect(change(good, "on OpenFile -> Opened", "on OpenFile -> Foreign"), "E_PROTOCOL_STATE");
@@ -54,5 +53,5 @@ end
     expect(change(good, "sends OpenFile, ReadFile", "sends OpenFile,, ReadFile"), "E_PROTOCOL_SYNTAX");
     expect(change(good, "initial Unopened", "initial \"Unopened\""), "E_PROTOCOL_SYNTAX");
     (void)oreslang::parse_program("pub fnc main(): int { return 42; }");
-    std::cout << "PASS native declaration-only protocol preflight (10 protocol cases + scalar control); NOT guest protocol execution\n";
+    std::cout << "PASS native declaration-only protocol preflight (11 protocol cases + scalar control); NOT guest protocol execution\n";
 }
