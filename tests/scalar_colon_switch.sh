@@ -60,7 +60,11 @@ negative() {
         echo "unexpected compiler success: $name" >&2; exit 1
     fi
     test ! -s "$tmp/$name.ll"
-    grep -F -- "$diagnostic" "$tmp/$name.err"
+    if ! grep -F -- "$diagnostic" "$tmp/$name.err"; then
+        printf 'wrong diagnostic for %s; expected %s\n' "$name" "$diagnostic" >&2
+        cat "$tmp/$name.err" >&2
+        exit 1
+    fi
     reject=$((reject+1))
 }
 # Keep binding-arrow receipts separate from the unrelated switch profile.
@@ -72,7 +76,7 @@ if [[ ${3:-} == --binding-arrow-only ]]; then
     positive arrow-bool-set 42 'pub fnc main(): int { let bool a <- false; set a <- true; return a ? 42 : 0; }'
     negative arrow-named 'E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal' 'pub fnc main(): int { let b = 42; let a <- b; return a; }'
     negative arrow-compound 'E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal' 'pub fnc main(): int { let a <- 21 + 21; return a; }'
-    negative arrow-missing 'E_IMMUTABLE_REBIND' 'pub fnc main(): int { set missing <- 42; return 0; }'
+    negative arrow-missing 'assignment requires a visible scalar slot' 'pub fnc main(): int { set missing <- 42; return 0; }'
     negative arrow-immutable 'E_IMMUTABLE_REBIND' 'pub fnc main(): int { const a = 0; set a <- 42; return a; }'
     negative arrow-type 'native scalar assignment' 'pub fnc main(): int { let a = 0; set a <- true; return a; }'
     positive arrow-scoped 42 'pub fnc main(): int { if true { let int a <- 42; return a; } else { return 0; } return 0; }'
