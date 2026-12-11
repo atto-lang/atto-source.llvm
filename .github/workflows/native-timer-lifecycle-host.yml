@@ -7,6 +7,7 @@ on:
       - 'src/main/cpp/oreslang/runtime/NativeTimerWheelImpl.inc'
       - 'tests/native_timer_wheel_noalloc_test.c'
       - 'tests/native_timer_wheel_lifecycle_test.c'
+      - 'tests/native_timer_wheel_storage_test.c'
       - '.github/workflows/native-timer-lifecycle-host.yml'
   push:
     branches: ['test/native-timer-lifecycle-parity-20261130']
@@ -31,8 +32,8 @@ jobs:
           set -euo pipefail
           git rev-parse HEAD 'HEAD^{tree}'
           test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheel.c)" = 63868d8dd42e2410a2b9eed73e9cad1ab5f77392
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheel.h)" = 47b79d6633563ac969e8c99f20c5c99527054f0e
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheelImpl.inc)" = ce5b38352e76e63f66e31ad5519439af57c4a586
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheel.h)" = 150fd48fc92bec2af9a8dcb0bf5ff6e4f65ba035
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheelImpl.inc)" = 96bc0f92de2a48b51caa40d3e360517d16a1486c
           test "$(git hash-object tests/native_timer_wheel_noalloc_test.c)" = d8d745c399c9f6eaa345561cd7bb8d5af80d9816
           test "$(git hash-object tests/native_timer_wheel_lifecycle_test.c)" = d2bb6b939df1da7268afbf83f679f385d0511262
           case "$CONFIG" in
@@ -44,3 +45,6 @@ jobs:
           "$RUNNER_TEMP/lifecycle"
           "$cc" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -pedantic -fno-builtin -Isrc/main/cpp tests/native_timer_wheel_noalloc_test.c src/main/cpp/oreslang/runtime/NativeTimerWheel.c -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=aligned_alloc -Wl,--wrap=free -o "$RUNNER_TEMP/noalloc"
           "$RUNNER_TEMP/noalloc"
+          test "$(git hash-object tests/native_timer_wheel_storage_test.c)" = f690f7a202ee9f45409a2ef1be2a1862e84cbf12
+          "$cc" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -pedantic -fno-builtin -Isrc/main/cpp tests/native_timer_wheel_storage_test.c src/main/cpp/oreslang/runtime/NativeTimerWheel.c -Wl,--wrap=calloc -Wl,--wrap=free -o "$RUNNER_TEMP/storage"
+          "$RUNNER_TEMP/storage"
