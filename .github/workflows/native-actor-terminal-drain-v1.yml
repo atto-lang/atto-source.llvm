@@ -1,0 +1,33 @@
+name: Native actor terminal drain gate
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/ActorTerminalDrainGate.hpp'
+      - 'tests/actor_terminal_drain_gate_test.cpp'
+      - '.github/workflows/native-actor-terminal-drain-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  terminal-drain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact native gate and sanitizer checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/cpp/oreslang/runtime/ActorTerminalDrainGate.hpp)" = 463e66de65cc28fa1a36f9d604450f0a5945d4b2
+          test "$(git hash-object tests/actor_terminal_drain_gate_test.cpp)" = 8133e14762b3ba7a0cb141bc622b176757256c20
+          clang++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -O2 -I src/main/cpp tests/actor_terminal_drain_gate_test.cpp -o "$RUNNER_TEMP/drain"
+          "$RUNNER_TEMP/drain" | tee "$RUNNER_TEMP/drain.txt"
+          grep -Fxq 'PASS NATIVE_TERMINAL_DRAIN histories=279936 transitions=1959552 checks=7838208' "$RUNNER_TEMP/drain.txt"
+          clang++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer -I src/main/cpp tests/actor_terminal_drain_gate_test.cpp -o "$RUNNER_TEMP/drain-san"
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/drain-san"
