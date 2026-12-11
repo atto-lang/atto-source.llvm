@@ -1,5 +1,7 @@
 #pragma once
 
+#include "CheckedProtocolIdentity.hpp"
+
 #include <cstdint>
 #include <exception>
 #include <future>
@@ -181,13 +183,13 @@ public:
             throw std::logic_error("foreign or retired reply endpoint");
         }
         while (core->free != invalid_index_ &&
-               core->generations[core->free] == std::numeric_limits<std::uint32_t>::max()) {
+               !advance_protocol_identity(core->generations[core->free])) {
             core->free = core->next[core->free];  // Retire exhausted slot, not wrap.
         }
         if (core->free == invalid_index_) throw std::runtime_error("reply capacity exhausted");
         const auto index = core->free;
         core->free = core->next[index];
-        const auto generation = ++core->generations[index];
+        const auto generation = core->generations[index];
         core->slots[index] = {caller, callee, pending};
         ++core->active;
         return Call<T>{Ticket<T>(core, caller, callee, pending, index, generation),
