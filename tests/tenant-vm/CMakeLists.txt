@@ -39,6 +39,11 @@ if(TENANT_VM_TSAN)
 endif()
 add_test(NAME tenant_vm_test COMMAND tenant_vm_test)
 set_tests_properties(tenant_vm_test PROPERTIES TIMEOUT 300)
+add_executable(tenant_vm_restart_backoff_test restart_backoff_test.cpp)
+add_test(NAME tenant_vm_restart_backoff_test COMMAND tenant_vm_restart_backoff_test)
+set_tests_properties(tenant_vm_restart_backoff_test PROPERTIES TIMEOUT 30)
+add_test(NAME tenant_vm_restart_zero_window COMMAND tenant_vm_test zero_restart_window_is_rejected_and_zero_budget_is_bounded)
+set_tests_properties(tenant_vm_restart_zero_window PROPERTIES TIMEOUT 30)
 
 # Security substrate only: checks live turn identity predicates and actor-private
 # Offset32 bounds. This is NOT an admitted guest ABI-v5 filesystem test.
