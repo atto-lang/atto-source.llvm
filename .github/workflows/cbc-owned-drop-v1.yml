@@ -1,0 +1,46 @@
+name: CBC owned cleanup continuation (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/Cbc*Drop*.hpp'
+      - 'verification/owned-drop-v1.cpp'
+      - 'formal/CbcOwnedDropV1.smt2'
+      - '.github/workflows/cbc-owned-drop-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head owning scope and fallback cleanup
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -Isrc/main/cpp/oreslang/runtime verification/owned-drop-v1.cpp -o "$RUNNER_TEMP/owned-$opt"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime verification/owned-drop-v1.cpp -o "$RUNNER_TEMP/owned-san"
+          for mode in 0 3 san; do
+            ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/owned-$mode" > "$RUNNER_TEMP/owned-$mode.tsv" 2> "$RUNNER_TEMP/owned-$mode.log"
+            grep -Fx 'CBC_OWNED_DROP_PASS cases=32768 admitted=6408 callbacks=3288 explicit=2172 fallback=1116 controls=1' "$RUNNER_TEMP/owned-$mode.log"
+            test "$(wc -l < "$RUNNER_TEMP/owned-$mode.tsv")" -eq 32768
+            printf '%s  %s\n' 1aa88874ad5f13e884e26dda34971c82153f1cc90d00a91dd5db17a7a9b7ad94 "$RUNNER_TEMP/owned-$mode.tsv" | sha256sum -c -
+          done
+          cmp "$RUNNER_TEMP/owned-0.tsv" "$RUNNER_TEMP/owned-3.tsv"
+          cmp "$RUNNER_TEMP/owned-0.tsv" "$RUNNER_TEMP/owned-san.tsv"
+          git diff --exit-code HEAD --
+      - name: Replay abstract transfer and fallback conservation
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcOwnedDropV1.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
