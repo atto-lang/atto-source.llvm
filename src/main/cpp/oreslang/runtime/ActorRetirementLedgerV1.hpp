@@ -13,7 +13,7 @@
 namespace atto::host {
 class ActorRetirementLedgerV1 final {
     struct Identity {};
-    enum class Stage { Free, Handler, Io, IoCancelRequested, Callback };
+    enum class Stage { Free, Handler, Allocating, Io, IoCancelRequested, Callback };
     struct Slot { std::uint64_t serial=0; Stage stage=Stage::Free; std::size_t bytes=0; };
     friend class ActorIoExecutionV1;
 public:
@@ -86,7 +86,7 @@ public:
         Stats s{0,0,0,closing_,retired_};
         for(const auto& slot:slots_) {
             if(slot.stage==Stage::Handler)++s.handlers;
-            else if(slot.stage==Stage::Io||slot.stage==Stage::IoCancelRequested)++s.io;
+            else if(slot.stage==Stage::Allocating||slot.stage==Stage::Io||slot.stage==Stage::IoCancelRequested)++s.io;
             else if(slot.stage==Stage::Callback)++s.callbacks;
         }
         return s;
@@ -102,12 +102,29 @@ private:
         if(bytes>byte_limit_-used_bytes_) throw std::logic_error("byte full");
         if(serial_==std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("exhausted");
     }
-    // Allocation and admission share exclusion. Allocation failure leaves credit unchanged.
+    // Reserve an unpublished identity and charge its bytes before unlocking.
+    // Failed allocation refunds the exact reservation; the serial is never reused.
     std::pair<std::vector<std::uint8_t>,Ticket> allocate_io(const Ticket& handler,std::size_t bytes) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        check_io_admission(handler,bytes);
-        std::vector<std::uint8_t> buffer(bytes);
-        return {std::move(buffer),add(Stage::Io,bytes)};
+        auto ticket=[&]{
+            std::lock_guard<std::mutex> lock(mutex_);
+            check_io_admission(handler,bytes);
+            return add(Stage::Allocating,bytes);
+        }();
+        std::vector<std::uint8_t> buffer;
+        try { buffer.resize(bytes); }
+        catch (...) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto& slot=require(ticket,Stage::Allocating);
+            used_bytes_-=slot.bytes;
+            slot.bytes=0;slot.stage=Stage::Free;
+            free_[available_++]=ticket.index_;
+            throw;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            require(ticket,Stage::Allocating).stage=Stage::Io;
+        }
+        return {std::move(buffer),std::move(ticket)};
     }
     Ticket add(Stage stage,std::size_t bytes=0) {
         if(retired_) throw std::logic_error("retired");
