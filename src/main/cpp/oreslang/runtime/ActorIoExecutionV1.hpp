@@ -19,7 +19,11 @@ public:
         std::exception_ptr error;
     };
     ActorIoExecutionV1(Ledger& ledger,const Ledger::Ticket& handler,std::vector<std::uint8_t> buffer)
-        : ledger_(ledger), buffer_(std::move(buffer)), ticket_(ledger_.launch_io(handler)) {}
+        : ledger_(ledger), buffer_(std::move(buffer)), ticket_(ledger_.launch_io(handler,buffer_.size())) {}
+    struct AllocateBuffer {};
+    // Explicit tag avoids changing existing brace-initialized vector calls.
+    ActorIoExecutionV1(Ledger& ledger,const Ledger::Ticket& handler,AllocateBuffer,std::size_t bytes)
+        : ActorIoExecutionV1(ledger,ledger.allocate_io(handler,bytes)) {}
     ActorIoExecutionV1(const ActorIoExecutionV1&)=delete;
     ActorIoExecutionV1& operator=(const ActorIoExecutionV1&)=delete;
     // Only intent; does not interrupt the worker or discharge its credit.
@@ -40,6 +44,8 @@ public:
         return result;
     }
 private:
+    ActorIoExecutionV1(Ledger& ledger,std::pair<std::vector<std::uint8_t>,Ledger::Ticket> admitted)
+        : ledger_(ledger),buffer_(std::move(admitted.first)),ticket_(std::move(admitted.second)) {}
     // The caller must keep the ledger and execution alive until run returns.
     Ledger& ledger_;
     std::vector<std::uint8_t> buffer_;

@@ -14,7 +14,8 @@ namespace atto::host {
 class ActorRetirementLedgerV1 final {
     struct Identity {};
     enum class Stage { Free, Handler, Io, IoCancelRequested, Callback };
-    struct Slot { std::uint64_t serial=0; Stage stage=Stage::Free; };
+    struct Slot { std::uint64_t serial=0; Stage stage=Stage::Free; std::size_t bytes=0; };
+    friend class ActorIoExecutionV1;
 public:
     class Ticket {
         friend class ActorRetirementLedgerV1;
@@ -33,8 +34,9 @@ public:
         std::size_t handlers, io, callbacks;
         bool closing, retired;
     };
-    explicit ActorRetirementLedgerV1(std::size_t limit)
-        : slots_(checked(limit)), free_(limit), available_(limit), owner_(std::make_shared<Identity>()) {
+    struct IoBudget { std::size_t capacity, used, free; };
+    explicit ActorRetirementLedgerV1(std::size_t limit, std::size_t byte_limit=std::numeric_limits<std::size_t>::max())
+        : slots_(checked(limit)), free_(limit), available_(limit), owner_(std::make_shared<Identity>()), byte_limit_(byte_limit) {
         for(std::size_t i=0;i<limit;++i) free_[i]=limit-1-i;
     }
     Ticket begin_handler() {
@@ -42,10 +44,14 @@ public:
         if(closing_) throw std::logic_error("closing");
         return add(Stage::Handler);
     }
-    Ticket launch_io(const Ticket& handler) {
+    Ticket launch_io(const Ticket& handler,std::size_t bytes=0) {
         std::lock_guard<std::mutex> lock(mutex_);
-        require(handler,Stage::Handler);
-        return add(Stage::Io);
+        check_io_admission(handler,bytes);
+        return add(Stage::Io,bytes);
+    }
+    IoBudget io_budget() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return {byte_limit_,used_bytes_,byte_limit_-used_bytes_};
     }
     // Intent only: retain the obligation until physical completion.
     bool request_cancel(const Ticket& t) {
@@ -64,13 +70,15 @@ public:
     }
     void finish_handler(const Ticket& t) {
         std::lock_guard<std::mutex> lock(mutex_);
-        require(t,Stage::Handler).stage=Stage::Free;
+        auto& slot=require(t,Stage::Handler);
+        used_bytes_-=slot.bytes;
+        slot.bytes=0;slot.stage=Stage::Free;
         free_[available_++]=t.index_;
     }
     void close() { std::lock_guard<std::mutex> lock(mutex_); closing_=true; }
     bool try_retire() {
         std::lock_guard<std::mutex> lock(mutex_);
-        if(!closing_||available_!=slots_.size()) return false;
+        if(!closing_||available_!=slots_.size()||used_bytes_!=0) return false;
         retired_=true; return true;
     }
     Stats stats() const {
@@ -88,12 +96,26 @@ private:
         if(n<1||n>4096) throw std::invalid_argument("bounds");
         return n;
     }
-    Ticket add(Stage stage) {
+    void check_io_admission(const Ticket& handler,std::size_t bytes) {
+        require(handler,Stage::Handler);
+        if(!available_) throw std::logic_error("full");
+        if(bytes>byte_limit_-used_bytes_) throw std::logic_error("byte full");
+        if(serial_==std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("exhausted");
+    }
+    // Allocation and admission share exclusion. Allocation failure leaves credit unchanged.
+    std::pair<std::vector<std::uint8_t>,Ticket> allocate_io(const Ticket& handler,std::size_t bytes) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        check_io_admission(handler,bytes);
+        std::vector<std::uint8_t> buffer(bytes);
+        return {std::move(buffer),add(Stage::Io,bytes)};
+    }
+    Ticket add(Stage stage,std::size_t bytes=0) {
         if(retired_) throw std::logic_error("retired");
         if(!available_) throw std::logic_error("full");
         if(serial_==std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("exhausted");
         const auto index=free_[--available_];
-        slots_[index]={++serial_,stage};
+        slots_[index]={++serial_,stage,bytes};
+        used_bytes_+=bytes;
         return Ticket(owner_,index,serial_);
     }
     Slot& lookup(const Ticket& t) {
@@ -117,6 +139,8 @@ private:
     std::vector<std::size_t> free_;
     std::size_t available_;
     const std::shared_ptr<const Identity> owner_;
+    const std::size_t byte_limit_;
+    std::size_t used_bytes_=0;
     std::uint64_t serial_=0;
     bool closing_=false,retired_=false;
 };
