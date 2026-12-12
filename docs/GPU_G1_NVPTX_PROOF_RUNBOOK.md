@@ -16,16 +16,11 @@ Configure with -DATTO_GPU_G1_REQUIRE_NVPTX=ON so missing llc is a configuration 
 
 Use an isolated, reviewed NVIDIA GPU machine with CUDA Driver API development files, a real GPU driver and an NVPTX-capable llc. **Do not execute untrusted PR code automatically on a privileged self-hosted runner.** Obtain the expected PR head SHA from independent GitHub metadata, not by substituting the checkout's own HEAD.
 
-After checking out that exact head in a clean source worktree, configure and run:
+After checking out that exact head in a clean source worktree, with the LLVM and CUDA development dependencies installed, run the manual entrypoint:
 
-    cmake -S . -B /tmp/atto-gpu-g1-build -DBUILD_TESTING=ON \
-      -DATTO_GPU_G1_REQUIRE_NVPTX=ON \
-      -DATTO_GPU_G1_REQUIRE_PHYSICAL=ON \
-      -DATTO_GPU_G1_EXACT_HEAD_SHA=<independently-verified-40-hex-PR-head>
-    cmake --build /tmp/atto-gpu-g1-build \
-      --target oreslang-gpu-g1-typed-saxpy-ir-test oreslang-gpu-g1-cuda-physical-probe
-    ctest --test-dir /tmp/atto-gpu-g1-build \
-      -R '^native_gpu_g1_' --output-on-failure
+    bash scripts/verify-atto-cuda-g1-physical.sh <independently-verified-40-hex-commit>
+
+It builds the real `oreslang-llvmc`, the CUDA SDK adapter compile target and the physical probe, selects only the required physical CTest, rejects an empty test selection, and preserves the verbose receipt and build artifacts outside the worktree. This is a reviewed, manually invoked NVIDIA-host lane, not an automatic PR workflow. The probe loads PTX through the CUDA driver (which can JIT it); this cannot certify strict offline CUBIN AOT or complete Atto host-launch semantics. Never promote a missing/skipped test or untrusted/self-reported receipt.
 
 The physical gate rejects wrong head, dirty tracked worktree, missing PTX, absent device, low capability, driver errors, incorrect SAXPY results or overwritten output guard elements. It checks six logical lengths: 1, 255, 256, 257, 1025 and 65537. Its blocking cuCtxSynchronize() is TEST ONLY; production Atto Future completion must suspend tasks without blocking carrier threads or reclaiming in-flight buffers.
 
