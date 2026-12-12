@@ -8,13 +8,16 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 namespace oreslang::runtime {
 // Standalone host reference. Construct on owner, retain until callers exit.
-// Fixed storage and O(1) free-slot indexing; not lock-free or hard realtime.
-template<std::size_t N> class OwnerCompletionPump {
+// Fixed storage, O(1) reservation/release after construction; mutex may block.
+// GenerationLimit permits bounded exhaustion tests; production default is u64 max.
+template<std::size_t N, std::uint64_t GenerationLimit=std::numeric_limits<std::uint64_t>::max()> class OwnerCompletionPump {
     static_assert(N>0 && N<=65536, "bounded capacity");
+    static_assert(GenerationLimit>0, "nonzero generation limit");
     struct Identity {};
     static std::shared_ptr<const Identity>& local_identity() {
         static thread_local std::shared_ptr<const Identity> id;
@@ -46,8 +49,9 @@ private:
     std::mutex mutex_;
     std::condition_variable cv_;
     std::array<Slot,N> slots_{};
-    std::array<std::size_t,N> ready_{},free_{};
-    std::size_t free_count_=0;
+    std::array<std::size_t,N> ready_{};
+    std::array<std::size_t,N> free_{};
+    std::size_t free_count_=N,free_head_=0,free_tail_=0;
     std::size_t head_=0,tail_=0,count_=0,live_=0;
     bool sealed_=false,active_=false;
     static std::size_t advance(std::size_t i){return i+1==N?0:i+1;}
@@ -55,8 +59,8 @@ private:
         return t.pump_.get()==identity_.get() && t.slot_<N && slots_[t.slot_].generation==t.generation_;
     }
     void release(std::size_t i){
-        slots_[i].phase=Phase::free;slots_[i].value=0;--live_;
-        if(slots_[i].generation!=std::numeric_limits<std::uint64_t>::max())free_[free_count_++]=i;
+        auto& s=slots_[i];s.phase=Phase::free;s.value=0;--live_;
+        if(s.generation<GenerationLimit){free_[free_tail_]=i;free_tail_=advance(free_tail_);++free_count_;}
     }
     struct Exit {
         OwnerCompletionPump& pump; std::size_t slot;
@@ -67,11 +71,13 @@ private:
     };
 public:
     OwnerCompletionPump():OwnerCompletionPump(0){}
-    // Seeded host-only constructor for deterministic exhaustion qualification.
+    // Seeded host-only constructor. Keep FIFO reuse even near exhaustion.
     explicit OwnerCompletionPump(std::uint64_t initial_generation){
+        if(initial_generation>GenerationLimit)throw std::invalid_argument("generation seed exceeds limit");
+        if(initial_generation==GenerationLimit)free_count_=0;
         for(std::size_t i=0;i<N;++i){
             slots_[i].generation=initial_generation;
-            if(initial_generation!=std::numeric_limits<std::uint64_t>::max())free_[free_count_++]=N-1-i;
+            free_[i]=i;
         }
     }
     // Reserve before initiating I/O. Exhausted generations permanently retire
@@ -79,7 +85,7 @@ public:
     std::optional<Ticket> reserve(){
         std::lock_guard<std::mutex> hold(mutex_);
         if(sealed_||free_count_==0)return {};
-        const auto i=free_[--free_count_];auto& s=slots_[i];
+        const auto i=free_[free_head_];free_head_=advance(free_head_);--free_count_;auto& s=slots_[i];
         ++s.generation;s.phase=Phase::reserved;++live_;
         return Ticket(identity_,i,s.generation);
     }
@@ -103,6 +109,14 @@ public:
     void seal(){
         {std::lock_guard<std::mutex> hold(mutex_);sealed_=true;}
         cv_.notify_one();
+    }
+    // Owner-only advisory guard for a composed dispatch path. Only the owner
+    // can start a callback, so the result remains valid on its current stack
+    // until it enters another pump operation. Not an external execution lease.
+    bool can_dispatch_here(){
+        if(local_identity().get()!=owner_.get())return false;
+        std::lock_guard<std::mutex> hold(mutex_);
+        return !active_;
     }
     template<class F> Result run_one(std::chrono::milliseconds timeout,F&& f){
         if(local_identity().get()!=owner_.get())return Result::foreign;
