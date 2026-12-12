@@ -14,9 +14,10 @@ namespace atto_cbc_v1 {
 // Fixed topology, arbitrary depth bounded by Nodes. Parent indices must precede
 // children. Charges include local and descendant debt. No dynamic metadata.
 // Caller must synchronize backing ownership and relinquish it before retirement.
-template<std::size_t Pools,std::size_t Nodes,std::size_t Slots>
+template<std::size_t Pools,std::size_t Nodes,std::size_t Slots,
+         std::uint64_t GenerationLimit=std::numeric_limits<std::uint64_t>::max()>
 class TreeLedger final {
-    static_assert(Pools && Nodes && Slots);
+    static_assert(Pools && Nodes && Slots && GenerationLimit>=2);
 public:
     using Counts=std::array<std::uint64_t,Pools>;
     using Snapshot=std::array<Counts,Nodes>;
@@ -30,11 +31,11 @@ public:
         Handle(std::uint64_t id,std::uint64_t gen,std::size_t slot):id_(id),gen_(gen),slot_(slot){}
     };
 private:
-    static constexpr auto limit=std::numeric_limits<std::uint64_t>::max();
+    static constexpr auto identity_limit=std::numeric_limits<std::uint64_t>::max();
     inline static std::atomic<std::uint64_t> next_id_{1};
     static std::uint64_t identity() noexcept {
         auto n=next_id_.load(std::memory_order_relaxed);
-        while(n!=limit) if(next_id_.compare_exchange_weak(n,n+1,std::memory_order_relaxed)) return n;
+        while(n!=identity_limit) if(next_id_.compare_exchange_weak(n,n+1,std::memory_order_relaxed)) return n;
         return 0;
     }
     using Path=std::array<bool,Nodes>;
@@ -101,13 +102,13 @@ public:
     std::optional<Handle> reserve(std::size_t node,const Counts& q){
         std::lock_guard lock(gate_);if(!id_||node>=Nodes)return std::nullopt;
         const auto dest=path(node);if(closed_path(dest)||!fits({},dest,q))return std::nullopt;
-        for(std::size_t i=0;i<Slots;++i){auto& e=slots_[i];if(e.active||e.gen==limit)continue;
+        for(std::size_t i=0;i<Slots;++i){auto& e=slots_[i];if(e.active||e.gen==GenerationLimit)continue;
             apply({},dest,q);e.active=true;e.node=node;e.charge=q;return Handle(id_,e.gen,i);}
         return std::nullopt;
     }
     std::optional<Handle> transfer(const Handle& h,std::size_t node){
         std::lock_guard lock(gate_);auto e=lookup(h);
-        if(!e||node>=Nodes||node==e->node||e->gen>=limit-1)return std::nullopt;
+        if(!e||node>=Nodes||node==e->node||e->gen>=GenerationLimit-1)return std::nullopt;
         const auto old=path(e->node),dest=path(node);if(closed_path(dest)||!fits(old,dest,e->charge))return std::nullopt;
         apply(old,dest,e->charge);e->node=node;++e->gen;changed_.notify_all();return Handle(id_,e->gen,h.slot_);
     }
