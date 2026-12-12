@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/ActorRetirementLedgerV1.hpp'
       - 'tests/actor_retirement_ledger_v1_test.cpp'
+      - 'tests/actor_retirement_cancel_v1_test.cpp'
       - '.github/workflows/actor-retirement-ledger-v1.yml'
   workflow_dispatch:
 permissions:
@@ -30,3 +31,5 @@ jobs:
           set -euo pipefail
           "$CXX" -std=c++17 -O1 -g -pthread -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime tests/actor_retirement_ledger_v1_test.cpp -o "$RUNNER_TEMP/ledger"
           "$RUNNER_TEMP/ledger"
+          "$CXX" -std=c++17 -O1 -g -pthread -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime tests/actor_retirement_cancel_v1_test.cpp -o "$RUNNER_TEMP/cancel"
+          "$RUNNER_TEMP/cancel"
