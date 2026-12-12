@@ -1429,6 +1429,20 @@ int atto_source_actor_code_generation_v1(
     return actor != NULL;
 }
 
+#ifdef ORESLANG_SOURCE_ACTOR_TESTING
+int oreslang_source_actor_test_fail_frame_admission(OresSourceActorId identity) {
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    const int armed = actor && !atomic_load_explicit(
+        &actor->stop_requested, memory_order_acquire);
+    if (armed) {
+        atomic_store_explicit(&actor->logical_frame_failed, 1, memory_order_release);
+    }
+    group_unlock();
+    return armed;
+}
+#endif
+
 OresSourceActorId oreslang_source_actor_spawn_task_id(OresSourceActorInit constructor,
         OresSourceActorTaskBody body, OresSourceActorTaskResume resume, uint64_t fields) {
     ensure(body && resume);

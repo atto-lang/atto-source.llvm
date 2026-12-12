@@ -66,6 +66,11 @@ rollback, full rollout + promote, unhealthy 25% canary detected and rolled
 back with acknowledged writes kept, image unload only after leases drain,
 same PID and actor IDs throughout; plus the shared `deploy_route.atto`
 compiled by this backend against the shared vectors and the native runtime.
+The canary case injects a frame-admission fault after the loaded actor has
+executed its compiled handler. The root receives exactly one PANIC after
+physical finalization, a stable sibling continues serving, and the host
+restarts the retired child on the candidate image. The source-actor test
+covers the runtime root supervisor; nested Director policy is a separate gate.
 -O0 and -O2, ASan + UBSan. On macOS use Apple clang as `CC`: Homebrew
 LLVM 21's ASan runtime deadlocks in its own initialization on macOS 26.
 

@@ -85,6 +85,8 @@ uint64_t oreslang_source_actor_test_terminal_notices(void);
 uint64_t oreslang_source_actor_test_panic_notices(void);
 uint64_t oreslang_source_actor_test_stopped_notices(void);
 uint64_t oreslang_source_actor_test_last_panic_code(void);
+/* Deny logical frame admission for the exact actor's next DATA turn. */
+int oreslang_source_actor_test_fail_frame_admission(OresSourceActorId actor);
 uint64_t oreslang_source_actor_test_timer_arms(OresSourceActorId actor);
 #endif
 

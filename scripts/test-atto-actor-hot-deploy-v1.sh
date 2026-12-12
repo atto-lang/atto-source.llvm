@@ -54,13 +54,14 @@ for opt in 0 2; do
   if nm -g "$work/counter-v2-O$opt.$so_ext" | grep -Eq ' [TDBS] _?(ores_actor_i64_heap_|oreslang_source_actor_|atto_source_actor_)'; then
     echo "image unexpectedly defines runtime symbols" >&2; exit 1
   fi
-  "$cc" -O"$opt" -g "${san[@]}" -std=c11 -pthread -I "$root/src/main/cpp" \
+  "$cc" -O"$opt" -g "${san[@]}" -std=c11 -pthread -DORESLANG_SOURCE_ACTOR_TESTING -I "$root/src/main/cpp" \
     "$work/counter-v1-O$opt.o" "$root/tests/atto_actor_hot_deploy_v1_test.c" "${runtime_c[@]}" \
     ${host_flags[@]+"${host_flags[@]}"} -o "$work/hot-deploy-O$opt"
   ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     "$work/hot-deploy-O$opt" "$work/counter-v2-O$opt.$so_ext" "$work/counter-v3-unhealthy-O$opt.$so_ext" \
     "$work/counter-v4-schema-O$opt.$so_ext" "$fx/bucket-vectors-v1.txt" | tee "$work/out-O$opt"
   for marker in ATTO_DEPLOY_BUCKET_VECTORS_PASS ATTO_DEPLOY_SCHEMA_GATE_PASS ATTO_DEPLOY_CANARY_PASS \
+                ATTO_DEPLOY_CANARY_PANIC_PASS \
                 ATTO_DEPLOY_PROMOTE_PASS ATTO_DEPLOY_SUPERVISOR_RESTART_PASS ATTO_DEPLOY_ROLLBACK_PASS \
                 ATTO_ACTOR_HOT_DEPLOY_V1_PASS; do
     grep -q "^$marker " "$work/out-O$opt"

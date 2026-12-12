@@ -8,6 +8,8 @@
  *   - stable actor IDs, same PID, state continuity across v1 -> v2 -> v1;
  *   - mail admitted before publication runs on the image current at its turn;
  *   - stale routing epoch rejected; schema change refused at staging;
+ *   - a canary DATA frame fault self-seals one child; its root supervisor
+ *     receives one PANIC after join, and restart follows keyed routing;
  *   - unhealthy candidate detected, traffic rolled back, acknowledged write kept;
  *   - image retirement is BUSY while any actor still leases it, then unloads;
  *   - portable bucket vectors (shared with other Atto backends).
@@ -76,13 +78,9 @@ static void round_trip(AttoActorCohortV1* cohort, int doubling_on_candidate, int
     }
 }
 
-/* Supervisor restart of member i: the failed incarnation is stopped and
- * joined first (terminal notice consumed by the runtime root supervisor),
- * then the cohort respawns it from the image routed for its key. */
-static AttoDeployRestartV1 supervisor_restart(AttoActorCohortV1* cohort, int i) {
+/* The host requests restart after the old incarnation physically retires. */
+static AttoDeployRestartV1 restart_retired_member(AttoActorCohortV1* cohort, int i) {
     AttoDeployRestartV1 r;
-    CHECK(atto_actor_cohort_restart_member_v1(cohort, ids[i], &r) == ATTO_DEPLOY_BUSY); /* still live */
-    oreslang_source_actor_stop_id(ids[i]);
     CHECK(!oreslang_source_actor_try_send_id(ids[i], 1));
     CHECK(atto_actor_cohort_restart_member_v1(cohort, ids[i], &r) == ATTO_DEPLOY_OK);
     CHECK(r.failed == ids[i] && r.replacement > ids[i]);
@@ -93,6 +91,13 @@ static AttoDeployRestartV1 supervisor_restart(AttoActorCohortV1* cohort, int i) 
     expected_total[i] = 0;          /* restart = new incarnation, fresh heap */
     restarted[i] = 1;
     return r;
+}
+
+static AttoDeployRestartV1 supervisor_restart(AttoActorCohortV1* cohort, int i) {
+    AttoDeployRestartV1 ignored;
+    CHECK(atto_actor_cohort_restart_member_v1(cohort, ids[i], &ignored) == ATTO_DEPLOY_BUSY);
+    oreslang_source_actor_stop_id(ids[i]);
+    return restart_retired_member(cohort, i);
 }
 
 static int nonnegative(OresSourceActorId actor, const OresSourceActorMessageReceipt* r, void* ctx) {
@@ -203,13 +208,45 @@ int main(int argc, char** argv) {
     }
     CHECK(cand_i >= 0 && stable_i >= 0);
     const uint64_t v2_leases_before = atto_actor_image_leases_v1(v2);
-    const AttoDeployRestartV1 rc = supervisor_restart(cohort, cand_i);
+    /* Inject failure at the runtime frame boundary of the canary's next
+     * DATA turn. The candidate has already run its compiled handler. */
+    const OresSourceActorId failing = ids[cand_i], sibling = ids[stable_i];
+    const OresSourceActorMessageReceipt before = receipt(failing);
+    CHECK(oreslang_source_actor_test_panic_notices() == 0);
+    CHECK(oreslang_source_actor_test_fail_frame_admission(failing));
+    CHECK(oreslang_source_actor_try_send_id(failing, 1));
+    for (int i = 0; i < 10000 && !receipt(failing).stop_requested; ++i) pause_ms();
+    const OresSourceActorMessageReceipt failed = receipt(failing);
+    CHECK(failed.stop_requested && failed.processed_callbacks == before.processed_callbacks + 1);
+    CHECK(failed.failed_messages == 1 && failed.failure_code == ORES_SOURCE_ACTOR_FAILURE_FRAME);
+    CHECK(failed.successful_messages == before.successful_messages);
+    CHECK(failed.last_success_result == before.last_success_result);
+    CHECK(atto_actor_cohort_health_v1(cohort, nonnegative, NULL, &health) == ATTO_DEPLOY_OK);
+    CHECK(health.candidate_unhealthy == 1 && health.stable_unhealthy == 0);
+
+    AttoDeployRestartV1 early;
+    CHECK(atto_actor_cohort_restart_member_v1(cohort, failing, &early) == ATTO_DEPLOY_BUSY);
+    CHECK(atto_actor_image_leases_v1(v2) == v2_leases_before);
+    CHECK(oreslang_source_actor_try_send_id(sibling, 1));
+    wait_processed(sibling, ++sent[stable_i]);
+    CHECK(receipt(sibling).last_success_result == ++expected_total[stable_i]);
+    CHECK(oreslang_source_actor_test_panic_notices() == 0);
+    oreslang_source_actor_join_done_id(failing);
+    for (int i = 0; i < 10000 && !oreslang_source_actor_test_panic_notices(); ++i) pause_ms();
+    CHECK(oreslang_source_actor_test_panic_notices() == 1);
+    CHECK(oreslang_source_actor_test_last_panic_code() == ORES_SOURCE_ACTOR_FAILURE_FRAME);
+    CHECK(atto_actor_image_leases_v1(v2) == v2_leases_before - 1);
+    CHECK(!oreslang_source_actor_test_fail_frame_admission(failing));
+
+    const AttoDeployRestartV1 rc = restart_retired_member(cohort, cand_i);
     const AttoDeployRestartV1 rs = supervisor_restart(cohort, stable_i);
     CHECK(rc.on_candidate && rc.image_id == atto_actor_image_id_v1(v2));
     CHECK(!rs.on_candidate && rs.image_id == atto_actor_image_id_v1(v1));
     CHECK(atto_actor_image_leases_v1(v2) == v2_leases_before); /* old lease released, new one held */
     round_trip(cohort, 1, 0, 0);    /* restarted candidate doubles from 0, restarted stable adds 1 */
     CHECK(receipt(ids[cand_i]).last_success_result == 2 && receipt(ids[stable_i]).last_success_result == 1);
+    CHECK(oreslang_source_actor_test_panic_notices() == 1);
+    printf("ATTO_DEPLOY_CANARY_PANIC_PASS notices=1 sibling_served=1 stale_restart_rejected=1\n");
     printf("ATTO_DEPLOY_SUPERVISOR_RESTART_PASS candidate_member=%d->v2 stable_member=%d->v1 epoch=%" PRIu64 "\n",
            cand_i, stable_i, epoch);
 
