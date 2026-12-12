@@ -190,20 +190,47 @@ llvm::Value* checked_signed_arithmetic(llvm::IRBuilder<>& builder,
 }
 
 // Closed trap expressions have no calls, owners or suspension. The shared
-// overflow edge short-circuits later operands; ordinary lowering is unchanged.
-llvm::Value* lower_trapped_overflow(const Expression& e, llvm::IRBuilder<>& builder,
-                                    llvm::Type* i64, llvm::BasicBlock* failure) {
+// overflow and zero-divisor edges short-circuit later operands; ordinary lowering is unchanged.
+llvm::Value* lower_trapped_i64(const Expression& e, llvm::IRBuilder<>& builder,
+                              llvm::Type* i64, llvm::BasicBlock* failure,
+                              llvm::BasicBlock* zero_divisor,
+                              const std::function<llvm::Value*(const Expression&)>& scalar_read) {
     using K = Expression::Kind;
     if (e.kind == K::Integer)
         return llvm::ConstantInt::getSigned(i64, e.integer);
+    if (e.kind == K::Variable) return scalar_read(e);
     const bool negate = e.kind == K::Negate;
-    if (!negate && e.kind != K::Add && e.kind != K::Subtract && e.kind != K::Multiply)
+    const bool remainder = e.kind == K::Remainder || e.kind == K::Modulo;
+    if (!negate && !remainder && e.kind != K::Add && e.kind != K::Subtract && e.kind != K::Multiply)
         throw std::runtime_error("unproved arithmetic operand in native trap");
     if (!e.left || (!negate && !e.right))
         throw std::runtime_error("incomplete native trap arithmetic");
     auto* lhs = negate ? llvm::ConstantInt::get(i64, 0)
-                       : lower_trapped_overflow(*e.left, builder, i64, failure);
-    auto* rhs = lower_trapped_overflow(negate ? *e.left : *e.right, builder, i64, failure);
+                       : lower_trapped_i64(*e.left, builder, i64, failure, zero_divisor, scalar_read);
+    auto* rhs = lower_trapped_i64(negate ? *e.left : *e.right, builder, i64, failure, zero_divisor, scalar_read);
+    if (remainder) {
+        auto* proceed = llvm::BasicBlock::Create(builder.getContext(), "trap.rem.ok",
+            builder.GetInsertBlock()->getParent());
+        builder.CreateCondBr(builder.CreateICmpEQ(rhs, llvm::ConstantInt::get(i64, 0)),
+            zero_divisor, proceed);
+        builder.SetInsertPoint(proceed);
+        // MIN % -1 is zero, not LLVM poison. Replace -1 with 1 before srem.
+        auto* safe = builder.CreateSelect(
+            builder.CreateOr(
+                builder.CreateICmpEQ(rhs, llvm::ConstantInt::getSigned(i64, -1)),
+                builder.CreateICmpEQ(rhs, llvm::ConstantInt::get(i64, 0))),
+            llvm::ConstantInt::get(i64, 1), rhs);
+        auto* rem = builder.CreateSRem(lhs, safe, "trap.rem");
+        if (e.kind == K::Remainder) return rem;
+        // Euclidean modulo is nonnegative even for a negative/MIN divisor.
+        // Neither wrapping intermediate is marked nsw/nuw.
+        auto* adjusted = builder.CreateSelect(
+            builder.CreateICmpSGT(rhs, llvm::ConstantInt::get(i64, 0)),
+            builder.CreateAdd(rem, rhs), builder.CreateSub(rem, rhs));
+        return builder.CreateSelect(
+            builder.CreateICmpSLT(rem, llvm::ConstantInt::get(i64, 0)),
+            adjusted, rem, "trap.mod");
+    }
     const auto op = negate || e.kind == K::Subtract ? llvm::Intrinsic::ssub_with_overflow
         : e.kind == K::Multiply ? llvm::Intrinsic::smul_with_overflow
         : llvm::Intrinsic::sadd_with_overflow;
@@ -240,31 +267,61 @@ llvm::Value* lower(const Expression& expr,
                     type.kind != NativeSumType::Kind::Result ||
                     type.value_type != ScalarType::I64 || expr.name != "Ok" ||
                     expr.arguments.size() != 1 || !expr.arguments.front() ||
-                    !native_trap_pure_integer(*expr.arguments.front()) ||
+                    !native_trap_recoverable_integer(*expr.arguments.front()) ||
                     expr.sum_type != "Result<int,Error>")))
                 throw std::runtime_error("unproved native trap AST reached LLVM codegen");
+            if (expr.trap_origin && !moves->hosted_trap_arithmetic &&
+                    native_trap_contains_remainder(*expr.arguments.front()))
+                throw std::runtime_error("E_TRAP_REMAINDER_PROFILE_UNSUPPORTED: remainder recovery requires hosted non-actor native profile");
             if (expr.trap_origin && moves->hosted_trap_arithmetic &&
                     expr.arguments.front()->kind != Expression::Kind::Integer) {
                 // Stable arithmetic Error ABI ID; still opaque to source.
-                constexpr auto overflow_id = static_cast<std::uint32_t>(types::NativeNumericError::ArithmeticOverflow);
+                constexpr auto arithmetic_overflow_id = static_cast<std::uint32_t>(types::NativeNumericError::ArithmeticOverflow);
+                constexpr auto division_by_zero_id = static_cast<std::uint32_t>(types::NativeNumericError::DivisionByZero);
                 auto* function = builder.GetInsertBlock()->getParent();
-                auto* failed = llvm::BasicBlock::Create(builder.getContext(), "trap.arithmetic.err", function);
-                auto* join = llvm::BasicBlock::Create(builder.getContext(), "trap.arithmetic.result", function);
-                auto* payload = lower_trapped_overflow(*expr.arguments.front(), builder, i64, failed);
+                auto* failed = llvm::BasicBlock::Create(builder.getContext(),
+                    "trap.arithmetic.err", function);
+                auto* zero_divisor = llvm::BasicBlock::Create(builder.getContext(),
+                    "trap.division.zero.err", function);
+                auto* join = llvm::BasicBlock::Create(builder.getContext(),
+                    "trap.arithmetic.result", function);
+                // The ordinary scalar/ownership passes already checked binding
+                // identity, i64 typing, move and borrow state. Independently
+                // refuse lowering through a resource, iterator or boxed handle.
+                const auto scalar_read = [&](const Expression& read) -> llvm::Value* {
+                    if (read.kind != Expression::Kind::Variable ||
+                        read.resolved_type != ScalarType::I64 || read.native_box_read ||
+                        !read.resolved_class.empty() || !read.sum_type.empty() ||
+                        (moves->live_flags && moves->live_flags->count(read.name)) ||
+                        (moves->array_names && moves->array_names->count(read.name)) ||
+                        (moves->native_box_names && moves->native_box_names->count(read.name)) ||
+                        (moves->iterator_item_tags && moves->iterator_item_tags->count(read.name)) ||
+                        moves->checked_failure)
+                        throw std::runtime_error("E_TRAP_DYNAMIC_OPERAND_UNSUPPORTED: expected plain checked scalar slot");
+                    return builder.CreateLoad(i64, require_native_entry(storage, read.name,
+                        "trap scalar storage"), read.name + ".trap.read");
+                };
+                auto* payload = lower_trapped_i64(*expr.arguments.front(), builder, i64, failed,
+                    zero_divisor, scalar_read);
                 auto* success = builder.GetInsertBlock();
                 builder.CreateBr(join);
                 builder.SetInsertPoint(failed);
                 builder.CreateBr(join);
+                builder.SetInsertPoint(zero_divisor);
+                builder.CreateBr(join);
                 builder.SetInsertPoint(join);
-                auto* tag = builder.CreatePHI(i64, 2, "trap.result.tag");
-                auto* ok = builder.CreatePHI(i64, 2, "trap.result.ok");
-                auto* error = builder.CreatePHI(i64, 2, "trap.result.error");
+                auto* tag = builder.CreatePHI(i64, 3, "trap.result.tag");
+                auto* ok = builder.CreatePHI(i64, 3, "trap.result.ok");
+                auto* error = builder.CreatePHI(i64, 3, "trap.result.error");
                 tag->addIncoming(llvm::ConstantInt::get(i64, 0), success);
                 tag->addIncoming(llvm::ConstantInt::get(i64, 1), failed);
                 ok->addIncoming(payload, success);
                 ok->addIncoming(llvm::ConstantInt::get(i64, 0), failed);
                 error->addIncoming(llvm::ConstantInt::get(i64, 0), success);
-                error->addIncoming(llvm::ConstantInt::get(i64, overflow_id), failed);
+                error->addIncoming(llvm::ConstantInt::get(i64, arithmetic_overflow_id), failed);
+                tag->addIncoming(llvm::ConstantInt::get(i64, 1), zero_divisor);
+                ok->addIncoming(llvm::ConstantInt::get(i64, 0), zero_divisor);
+                error->addIncoming(llvm::ConstantInt::get(i64, division_by_zero_id), zero_divisor);
                 auto* fields = entry_alloca(builder, i64, llvm::ConstantInt::get(i64, 3), "trap.result.fields");
                 builder.CreateStore(tag, fields);
                 builder.CreateStore(ok, builder.CreateGEP(i64, fields, llvm::ConstantInt::get(i64, 1)));
