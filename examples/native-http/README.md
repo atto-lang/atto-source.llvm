@@ -92,9 +92,9 @@ transport owns HTTP/1.1 framing. A GET for `/health` returns `ok\n`. A
 POST to `/echo` echoes the UTF-8 request body, with an 8 KiB body limit.
 The reactor rejects malformed and oversized frames. The guest read converts
 malformed UTF-8 to HTTP 400. The terminal text response covers
-`HttpExchange.respond`, which Spin's `text` helper calls. Spin's helper
-adapter still needs the full router, isolated actors, post-await guest
-code, streaming request bodies, and OTel for the Spin mixed workload.
+`HttpExchange.respond`, which Spin's `text` helper calls. The full Spin
+mixed workload also needs the router, isolated actors, post-await guest
+code, streaming request bodies, and OTel.
 It does not execute the JVM benchmark's guest suspend/cooperate checkpoints.
 
 Each actor has a separately allocated, domain/epoch-checked native scalar heap.
