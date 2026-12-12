@@ -16,6 +16,8 @@ public:
     using Graph=DropGraph<N>;
     using Owners=std::array<std::unique_ptr<T>,N>;
     enum class Tick { idle,busy,paused,completed,cancelled };
+    // Point-in-time snapshot under the gate. Pending includes in-flight callbacks.
+    struct Status { bool closed; std::size_t occupied,inflight,pending; };
     class Handle final {
         friend class InFlightCleanup;
         std::uint64_t id_,generation_;std::size_t slot_;
@@ -38,7 +40,7 @@ private:
     };
     const std::uint64_t id_=allocate();
     std::mutex gate_;std::array<Slot,Slots> slots_{};
-    std::size_t next_=0;bool closing_=false;
+    std::size_t next_=0;bool closing_=false,destroying_=false;
     bool valid(const Handle& h) const noexcept {
         return id_&&h.id_==id_&&h.slot_<Slots&&slots_[h.slot_].occupied&&slots_[h.slot_].generation==h.generation_;
     }
@@ -48,7 +50,7 @@ private:
     }
     Tick step(bool draining) noexcept {
         std::unique_lock lock(gate_);
-        if(closing_&&!draining)return Tick::busy;
+        if(destroying_&&!draining)return Tick::busy;
         bool pending=false;
         for(std::size_t scanned=0;scanned<Slots;++scanned){
             auto i=next_;next_=(next_+1)%Slots;auto& s=slots_[i];
@@ -69,7 +71,7 @@ public:
     InFlightCleanup(const InFlightCleanup&)=delete;
     InFlightCleanup& operator=(const InFlightCleanup&)=delete;
     ~InFlightCleanup() noexcept {
-        {std::lock_guard lock(gate_);closing_=true;}
+        {std::lock_guard lock(gate_);closing_=true;destroying_=true;}
         for(;;){auto r=step(true);if(r==Tick::idle)break;if(r==Tick::busy)std::terminate();}
     }
     std::optional<Handle> admit(const Graph& g,Owners& owners) noexcept {
@@ -84,8 +86,22 @@ public:
         return std::nullopt;
     }
     bool request_cancel(const Handle& h) noexcept {
-        std::lock_guard lock(gate_);if(closing_||!valid(h))return false;
+        std::lock_guard lock(gate_);if(destroying_||!valid(h))return false;
         auto& s=slots_[h.slot_];if(s.cancel)return false;s.cancel=true;return true;
+    }
+    // Closing admission is irreversible. Existing handles remain cancellable
+    // and ordinary ticks continue to drain; this never waits for a callback.
+    bool close_admission() noexcept {
+        std::lock_guard lock(gate_);
+        if(closing_)return false;
+        closing_=true;return true;
+    }
+    Status status() noexcept {
+        std::lock_guard lock(gate_);Status out{closing_,0,0,0};
+        for(const auto& s:slots_)if(s.occupied){
+            ++out.occupied;out.inflight+=s.inflight;out.pending+=s.plan.count-s.cursor;
+        }
+        return out;
     }
     Tick tick() noexcept{return step(false);}
 };
