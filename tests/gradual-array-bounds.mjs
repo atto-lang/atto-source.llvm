@@ -10,6 +10,7 @@ const [compiler, clang] = process.argv.slice(2);
 assert.ok(compiler && clang, 'usage: node gradual-array-bounds.mjs LLVM_COMPILER CLANG');
 const fixture = readFileSync(new URL('./fixtures/gradual-bounds/copy-prefix.atto', import.meta.url), 'utf8');
 const counted = readFileSync(new URL('./fixtures/gradual-bounds/copy-prefix-counted.atto', import.meta.url), 'utf8');
+const borrowed = readFileSync(new URL('./fixtures/gradual-bounds/copy-prefix-borrowed.atto', import.meta.url), 'utf8');
 const cpp = fileURLToPath(new URL('../src/main/cpp/', import.meta.url));
 const runtime = join(cpp, 'oreslang/runtime/NativeIntArrayRegion.c');
 const dir = mkdtempSync(join(tmpdir(), 'atto-bounds-native-'));
@@ -39,11 +40,11 @@ function guest(ir, opt) {
   return run(bin);
 }
 
-function report(text, expectedSites = 6) {
-  const value = JSON.parse(successful(bounds('report')));
+function report(text, expectedSites = 6, scope = 'copy_prefix') {
+  const value = JSON.parse(successful(bounds('report', scope)));
   assert.equal(value.source_sha256, createHash('sha256').update(text).digest('hex'));
   assert.equal(value.producer, 'atto-source.llvm');
-  assert.equal(value.callable, 'copy_prefix');
+  assert.equal(value.callable, scope);
   assert.equal(value.schema, 'atto-gradual-bounds-v1');
   assert.equal(value.obligations.length, expectedSites);
   assert.ok(value.obligations.every(site => site.runtime_check === 'retained'));
@@ -145,6 +146,66 @@ try {
   assert.match(bounds('require').stderr.toString(), /E_VERIFY_BOUNDS_UNPROVEN/);
   assert.equal(guest(successful(run(compiler, source)), '-O2').signal, 'SIGABRT');
   console.log('LLVM counted copy_prefix: twelve required-build guests, five native bounds traps, three unsupported-loop controls');
+
+  for (const [count, shortInput, shortOutput, expected] of [
+    [0, false, false, 0], [1, false, false, 19], [2, false, false, 42],
+    [-1, false, false, 99], [3, false, false, 99], [2, true, false, 99],
+    [2, false, true, 99], [0, true, true, 0],
+  ]) {
+    let text = borrowed.replace('rt mut borrow output, 2);', 'rt mut borrow output, ' + count + ');');
+    if (shortInput) text = text.replace('    input_values.add(19);\n    input_values.add(23);\n', '');
+    if (shortOutput) text = text.replace('    output_values.add(0);\n    output_values.add(0);\n', '    output_values.add(0);\n')
+      .replace('output.values.get(0) + output.values.get(1);', 'output.values.get(0);');
+    writeFileSync(source, text);
+    assert.deepEqual(report(text, 2).map(site => [site.receiver, site.access, site.length, site.length_guard, site.result]),
+      [['input.values', 'get', null, true, 'proved'], ['output.values', 'set', null, true, 'proved']]);
+    const required = successful(bounds('require'));
+    assert.deepEqual(required, successful(run(compiler, source)));
+    for (const opt of ['-O0', '-O2']) assert.equal(guest(required, opt).status, expected);
+  }
+
+  const wrongBorrowedGuard = borrowed.replace('count > output.values.size', 'count > input.values.size')
+    .replace('    output_values.add(0);\n    output_values.add(0);\n', '    output_values.add(0);\n');
+  writeFileSync(source, wrongBorrowedGuard);
+  assert.deepEqual(report(wrongBorrowedGuard, 2).filter(site => site.result === 'unresolved')
+    .map(site => [site.receiver, site.access, site.length]), [['output.values', 'set', null]]);
+  const rejectedBorrowed = bounds('require');
+  assert.equal(rejectedBorrowed.status, 1);
+  assert.equal(rejectedBorrowed.stdout.length, 0);
+  assert.match(rejectedBorrowed.stderr.toString(), /output\.values.*0 <= index < output\.values\.size/);
+  for (const opt of ['-O0', '-O2']) {
+    assert.equal(guest(successful(run(compiler, source)), opt).signal, 'SIGABRT');
+  }
+
+  const alias = borrowed.replace('rt borrow input, rt mut borrow output', 'rt borrow input, rt mut borrow input');
+  writeFileSync(source, alias);
+  for (const result of [run(compiler, source), bounds('require')]) {
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout.length, 0);
+    assert.match(result.stderr.toString(), /loan|borrow|alias/i);
+  }
+  console.log('LLVM borrowed copy_prefix: sixteen required-build guests, two wrong-guard traps, exclusive-loan control');
+
+  const read = (index) => borrowed.replace(
+    '    return copied == 99 ? 99 : output.values.get(0) + output.values.get(1);',
+    '    return read_one(rt borrow input, ' + index + ');');
+  for (const [index, status] of [[-1, 99], [1, 23], [2, 99]]) {
+    const text = read(index);
+    writeFileSync(source, text);
+    const [site] = report(text, 1, 'read_one');
+    assert.equal(site.receiver, 'input.values');
+    assert.equal(site.length_guard, true);
+    assert.equal(site.result, 'proved');
+    assert.equal(guest(successful(bounds('require', 'read_one')), '-O2').status, status);
+  }
+  const inclusiveRead = read(2).replace('index < input.values.size', 'index <= input.values.size');
+  writeFileSync(source, inclusiveRead);
+  assert.equal(report(inclusiveRead, 1, 'read_one')[0].result, 'unresolved');
+  const refusedRead = bounds('require', 'read_one');
+  assert.equal(refusedRead.status, 1);
+  assert.equal(refusedRead.stdout.length, 0);
+  assert.equal(guest(successful(run(compiler, source)), '-O2').signal, 'SIGABRT');
+  console.log('LLVM borrowed read_one: three required-build guests, one inclusive-bound trap');
 } finally {
   rmSync(dir, { recursive: true });
 }
