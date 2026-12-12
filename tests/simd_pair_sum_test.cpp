@@ -42,7 +42,7 @@ int main(){
 #endif
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
     const auto saved=_mm_getcsr();
-    for(unsigned mode:{1u<<6,1u<<15,(1u<<6)|(1u<<15)}){
+    for(unsigned mode:{1u<<6,1u<<15,(1u<<6)|(1u<<15),1u<<13,2u<<13,3u<<13}){
         _mm_setcsr(saved|mode);
         bool denied=false;
         try{(void)fixed_tree_sum({tiny,tiny},2);}catch(const std::invalid_argument&){denied=true;}
