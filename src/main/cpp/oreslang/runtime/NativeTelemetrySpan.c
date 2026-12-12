@@ -188,3 +188,25 @@ OresNativeTelemetryLogStats ores_native_telemetry_log_stats(void) {
     };
     return stats;
 }
+
+int ores_native_telemetry_crash_log_snapshot(OresNativeCrashLogSnapshot* out) {
+    if (out == NULL) return 0;
+    const OresNativeTelemetryCarrier* c = &ores_telemetry_carrier;
+    if (c->log_consumed > c->log_written ||
+        c->log_written - c->log_consumed > ORES_NATIVE_TELEMETRY_LOG_CAPACITY)
+        return 0;
+    memset(out, 0, sizeof(*out));
+    out->written = c->log_written;
+    out->dropped = c->log_dropped;
+    out->consumed = c->log_consumed;
+    out->count = c->log_written - c->log_consumed;
+    for (uint64_t i = 0; i < out->count; ++i) {
+        const uint64_t sequence = c->log_consumed + i;
+        const OresNativeTelemetryLogEvent* event =
+            &c->log_events[sequence % ORES_NATIVE_TELEMETRY_LOG_CAPACITY];
+        out->sites[i] = (OresNativeCrashLogSite){sequence, event->routine_high,
+            event->routine_low, event->site_high, event->site_low,
+            event->native_scope_token};
+    }
+    return 1;
+}
