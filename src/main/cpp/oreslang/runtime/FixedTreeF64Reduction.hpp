@@ -16,8 +16,8 @@ namespace atto::compute {
 inline bool reduction_fp_environment_supported() noexcept {
     if (std::fegetround()!=FE_TONEAREST) return false;
 #if defined(ATTO_REDUCTION_MXCSR)
-    // DAZ (bit 6) and FTZ (bit 15) silently change subnormal results.
-    if ((_mm_getcsr() & ((1u<<6)|(1u<<15))) != 0) return false;
+    // DAZ/FTZ change subnormal results; MXCSR rounding may differ from x87.
+    if ((_mm_getcsr() & ((1u<<6)|(3u<<13)|(1u<<15))) != 0) return false;
 #endif
     return true;
 }
