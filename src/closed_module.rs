@@ -63,6 +63,9 @@ fn function(t: &[Token], start: usize) -> Result<(Func, bool, usize), String> {
     Ok((f, public, close + 1))
 }
 type Exports = BTreeMap<(String, String), String>;
+fn module_symbol(module: &str, member: &str) -> String {
+    format!("atto_module_{}_{}_{}", module.len(), module, member)
+}
 fn resolve(e: &mut Expr, params: &BTreeSet<String>, exports: Option<&Exports>, depth: usize) -> Result<(), String> {
     if depth > 128 { return Err(fail("expression depth")); }
     match &mut e.kind {
@@ -120,7 +123,7 @@ pub fn lower(t: &[Token]) -> Result<Program, String> {
             // Length-delimited namespace encoding is injective. The only
             // admitted root declaration is main; no authored alias can
             // collide with these compiler-generated function names.
-            let symbol = format!("atto_module_{}_{}_{}", module.len(), module, f.name);
+            let symbol = module_symbol(&module, &f.name);
             if public { exports.insert((module.clone(), f.name.clone()), symbol.clone()); }
             f.name = symbol;
             p.funcs.push(f);
@@ -136,4 +139,55 @@ pub fn lower(t: &[Token]) -> Result<Program, String> {
     resolve_body(&mut main, Some(&exports))?;
     p.funcs.push(main);
     Ok(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atto_compiler::lexer::lex;
+
+    #[test]
+    fn finite_namespace_refinement_and_visibility() {
+        let names = ["A", "A_B", "B", "B_C", "C", "A1", "A_1", "a"];
+        let mut inventory = BTreeMap::new();
+        for module in names {
+            for member in names {
+                let symbol = module_symbol(module, member);
+                assert_ne!(symbol, "main");
+                assert!(inventory.insert(symbol, (module, member)).is_none());
+            }
+        }
+        assert_eq!(inventory.len(), 64);
+        let mut comparisons = 0;
+        for a in names {
+            for b in names {
+                if a == b { continue; }
+                for public_a in [false, true] {
+                    for public_b in [false, true] {
+                        let va = if public_a { "pub " } else { "" };
+                        let vb = if public_b { "pub " } else { "" };
+                        for (target, expected) in [(a, public_a), (b, public_b)] {
+                            let source = format!("define module {a} as {va}fnc f(): int {{ return 41; }} end define module {b} as {vb}fnc f(): int {{ return 42; }} end pub fnc main(): int {{ return {target}.f(); }}");
+                            let result = lower(&lex(&source).unwrap());
+                            assert_eq!(result.is_ok(), expected, "{source}");
+                            if let Ok(p) = result {
+                                let main = p.funcs.last().unwrap();
+                                match &main.body[0] {
+                                    Stmt::Return(Some(Expr { kind: ExprKind::Call(name, args), .. }), _) => {
+                                        assert_eq!(name, &module_symbol(target, "f"));
+                                        assert!(args.is_empty());
+                                        assert_eq!(p.funcs.iter().filter(|f| f.name == *name).count(), 1);
+                                    }
+                                    _ => panic!("not a resolved direct call"),
+                                }
+                            }
+                            comparisons += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(comparisons, 448);
+        eprintln!("MODULE_NAMESPACE_MODEL_PASS symbols=64 comparisons={comparisons}");
+    }
 }
