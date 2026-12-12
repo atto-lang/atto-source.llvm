@@ -55,6 +55,19 @@
 (assert (and (= a lo) (= b (- 1)) (not (in64 sq)) (= sr 0)))
 (check-sat)
 (pop)
+; Legacy #2034 floor-division mutation: negative nonintegral quotient.
+(push)
+(declare-const floor_q Int)
+(assert (and (= a (- 7)) (= b 3)
+  (<= (* floor_q b) a) (< a (* (+ floor_q 1) b))
+  (distinct floor_q sq)))
+(check-sat)
+(pop)
+; Legacy #2034 omitted quotient guard: MIN/-1 is not representable.
+(push)
+(assert (and (= a lo) (= b (- 1)) (not (in64 sq))))
+(check-sat)
+(pop)
 (pop)
 ; 9: omitting negation overflow guard.
 (push)
