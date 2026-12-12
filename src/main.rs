@@ -851,6 +851,139 @@ fn link_registered_http_import(
     Ok((application_tokens, Some(library)))
 }
 
+/// Closed Spin scalar policy imports. Only three compiler-owned immutable
+/// sources are registered. No filesystem lookup, arbitrary package loading,
+/// legacy namespace rewrite, or relaxation of the normal typed checker.
+fn link_spin_policy_imports(
+    tokens: Vec<atto_compiler::lexer::Token>,
+    profile: LibraryProfile,
+) -> Result<(Vec<atto_compiler::lexer::Token>, Option<atto_compiler::ast::Program>), String> {
+    use atto_compiler::lexer::{Tok, Token};
+    use std::collections::{BTreeMap, BTreeSet};
+    const PREFIX: &str = "atto_spin_policy_v1_";
+    fn word(t: &[Token], i: usize, expected: &str) -> bool {
+        matches!(t.get(i).map(|x| &x.tok), Some(Tok::Ident(s)) if s == expected)
+    }
+    fn registered(path: &str) -> Option<(&'static str, &'static str, &'static [&'static str])> {
+        match path {
+            "atto.core/utf8_width_v1" => Some(("utf8_width_v1", include_str!("../stdlib/core/utf8_width_v1.atto"), &["scalar_width", "is_octet"])),
+            "atto.alloc/budget_growth_v2" => Some(("budget_growth_v2", include_str!("../stdlib/alloc/budget_growth_v2.atto"), &["plan"])),
+            "atto.std/html_text_width_v1" => Some(("html_text_width_v1", include_str!("../stdlib/std/html_text_width_v1.atto"), &["octet_width", "checked_step"])),
+            _ => None,
+        }
+    }
+    // Preserve historical std.http behavior and its negative controls.
+    if !word(&tokens, 0, "import") || !word(&tokens, 1, "module")
+        || !matches!(tokens.get(4).map(|t| &t.tok), Some(Tok::Str(p)) if registered(p).is_some()) {
+        return link_registered_http_import(tokens, profile);
+    }
+    if profile != LibraryProfile::Hosted {
+        return Err("E_FREESTANDING_FORBIDDEN_IMPORT: Spin policy profile requires hosted compilation".into());
+    }
+    let mut linked = atto_compiler::ast::Program::default();
+    let mut modules: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut i = 0usize;
+    while word(&tokens, i, "import") {
+        if modules.len() >= 3 || !word(&tokens, i+1, "module")
+            || !word(&tokens, i+3, "from")
+            || !matches!(tokens.get(i+5).map(|t| &t.tok), Some(Tok::Semi)) {
+            return Err("E_NATIVE_SPIN_IMPORT: expected bounded leading module imports".into());
+        }
+        let Some(Tok::Str(path)) = tokens.get(i+4).map(|t| &t.tok) else {
+            return Err("E_NATIVE_SPIN_IMPORT: expected registered identity".into());
+        };
+        let (name, source, exports) = registered(path)
+            .ok_or("E_NATIVE_SPIN_IMPORT: unregistered identity")?;
+        if !word(&tokens, i+2, name) || modules.contains_key(name) {
+            return Err("E_NATIVE_SPIN_IMPORT: wrong or duplicate declared module name".into());
+        }
+        if source.len() > atto_compiler::SOURCE_CAP {
+            return Err("E_NATIVE_SPIN_IMPORT: library exceeds source limit".into());
+        }
+        let lib = atto_compiler::lexer::lex(source).map_err(|e| e.to_string())?;
+        if lib.len() < 7 || !word(&lib, 0, "define") || !word(&lib, 1, "module")
+            || !word(&lib, 2, name) || !word(&lib, 3, "as")
+            || !word(&lib, lib.len()-2, "end")
+            || !matches!(lib.last().map(|t| &t.tok), Some(Tok::Eof)) {
+            return Err("E_NATIVE_SPIN_IMPORT: malformed packaged module".into());
+        }
+        // Only the independently parsed packaged scalar declarations are
+        // flattened. The explicitly enumerated exports must be exact.
+        let mut body = lib[4..lib.len()-2].to_vec();
+        body.push(lib.last().unwrap().clone());
+        let original = atto_compiler::parser::Parser::new(body.clone()).parse_program()
+            .map_err(|e| e.to_string())?;
+        validate_http_core_copy_boundary(&original)?;
+        let expected: BTreeSet<String> = exports.iter().map(|x| x.to_string()).collect();
+        let actual: BTreeSet<String> = original.funcs.iter().map(|x| x.name.clone()).collect();
+        if actual != expected || original.funcs.len() != expected.len() {
+            return Err("E_NATIVE_SPIN_IMPORT: packaged export set mismatch".into());
+        }
+        let mut public = BTreeSet::new();
+        let mut depth = 0usize;
+        for (j, token) in body.iter().enumerate() {
+            if depth == 0 && word(&body,j,"pub") && word(&body,j+1,"fnc") {
+                if let Some(Tok::Ident(export)) = body.get(j+2).map(|t| &t.tok) {
+                    public.insert(export.clone());
+                }
+            }
+            match &token.tok {
+                Tok::LBrace => depth += 1,
+                Tok::RBrace => depth = depth.checked_sub(1).ok_or("E_NATIVE_SPIN_IMPORT: unmatched brace")?,
+                _ => {}
+            }
+        }
+        if public != expected || depth != 0 {
+            return Err("E_NATIVE_SPIN_IMPORT: packaged public exports mismatch".into());
+        }
+        // The three fixed modules use unqualified internal scalar calls.
+        // Rewrite only their known function names; reject any future use as
+        // a noncall value or local binder rather than guessing its meaning.
+        for j in 0..body.len() {
+            let rename = match &body[j].tok {
+                Tok::Ident(s) if expected.contains(s) => Some(s.clone()),
+                _ => None,
+            };
+            if let Some(s) = rename {
+                if !matches!(body.get(j+1).map(|t| &t.tok), Some(Tok::LParen)) {
+                    return Err("E_NATIVE_SPIN_IMPORT: unsupported internal function reference".into());
+                }
+                body[j].tok = Tok::Ident(format!("{PREFIX}{name}_{s}"));
+            }
+        }
+        let renamed = atto_compiler::parser::Parser::new(body).parse_program()
+            .map_err(|e| e.to_string())?;
+        validate_http_core_copy_boundary(&renamed)?;
+        linked.funcs.extend(renamed.funcs);
+        modules.insert(name.to_string(), expected);
+        i += 6;
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    while i < tokens.len() {
+        if let Tok::Ident(s) = &tokens[i].tok {
+            if s.starts_with(PREFIX) || s == "import" {
+                return Err("E_NATIVE_SPIN_IMPORT: reserved internal name or late import".into());
+            }
+            if let Some(exports) = modules.get(s) {
+                let member = match tokens.get(i+2).map(|x| &x.tok) {
+                    Some(Tok::Ident(m)) if exports.contains(m) => m,
+                    _ => return Err("E_NATIVE_SPIN_IMPORT: unknown public member".into()),
+                };
+                if !matches!(tokens.get(i+1).map(|x| &x.tok), Some(Tok::Dot))
+                    || !matches!(tokens.get(i+3).map(|x| &x.tok), Some(Tok::LParen)) {
+                    return Err("E_NATIVE_SPIN_IMPORT: module may only qualify a call".into());
+                }
+                out.push(Token { tok: Tok::Ident(format!("{PREFIX}{s}_{member}")), pos: tokens[i].pos });
+                i += 3;
+                continue;
+            }
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    Ok((out, Some(linked)))
+}
+
 pub fn compile_ir(source: &str) -> Result<String, String> {
     compile_ir_with_profile(source, LibraryProfile::Hosted)
 }
@@ -910,7 +1043,7 @@ fn compile_ir_impl(
             return Ok(ir);
         }
     }
-    let (toks, linked_http) = link_registered_http_import(toks, profile)?;
+    let (toks, linked_http) = link_spin_policy_imports(toks, profile)?;
     // The explicit source profile selects a separate closed native proof.
     // Never alter the legacy checker or freestanding/effect admission.
     if source.lines().next() == Some("// atto-ownership: borrow-default-v1") {
@@ -1413,6 +1546,35 @@ mod tests {
             let err = compile_ir(source).expect_err("invalid import must emit NO LLVM IR");
             assert!(err.contains(code), "expected {code}, got: {err}");
         }
+    }
+
+
+    #[test]
+    fn spin_registered_policy_source_guests_compile() {
+        for source in [
+            include_str!("../tests/fixtures/alloc-budget-growth-v2.atto"),
+            include_str!("../tests/fixtures/alloc-budget-growth-monotonic-v6.atto"),
+            include_str!("../tests/fixtures/html-text-width-v1.atto"),
+            include_str!("../tests/fixtures/escape-reserve-composition-v7.atto"),
+        ] {
+            assert!(compile_ir(source).is_ok(), "{:?}", compile_ir(source).err());
+        }
+    }
+
+    #[test]
+    fn spin_registered_policy_import_boundaries_reject() {
+        let prefix = "import module budget_growth_v2 from \"atto.alloc/budget_growth_v2\"; ";
+        for body in [
+            "pub fnc main(): int { return budget_growth_v2.missing(); }",
+            "pub fnc main(): int { return atto_spin_policy_v1_budget_growth_v2_plan(0,0,0,0,0); }",
+            "pub fnc main(): int { let int budget_growth_v2 = 0; return 42; }",
+            "import module budget_growth_v2 from \"atto.alloc/budget_growth_v2\"; pub fnc main(): int { return 42; }",
+            "import module unknown from \"atto.alloc/unknown\"; pub fnc main(): int { return 42; }",
+        ] {
+            assert!(compile_ir(&format!("{prefix}{body}")).is_err(), "{body}");
+        }
+        assert!(compile_ir("import module wrong from \"atto.alloc/budget_growth_v2\"; pub fnc main(): int { return 42; }").is_err());
+        assert!(compile_ir_with_profile(&format!("{prefix}pub fnc main(): int {{ return 42; }}"), LibraryProfile::FreestandingCore).is_err());
     }
 
     #[test]
