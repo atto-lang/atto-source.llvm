@@ -149,6 +149,7 @@ class Server {
     OresNativeActorScheduler* scheduler = nullptr;
     std::size_t next_actor = 0, live = 0, peak = 0;
     std::size_t in_flight = 0;
+    std::size_t pending_dispatches = 0;
     std::uint64_t accepted = 0, completed = 0, bad_frames = 0, mailbox_retries = 0;
     std::uint64_t queue_ns = 0, actor_ns = 0, completion_ns = 0, exchange_ns = 0, errors = 0;
 public:
@@ -301,8 +302,15 @@ public:
     void release(std::size_t i) {
         auto& c = connections[i]; require(!c.busy);
         finish_response(c, ORES_NATIVE_WAKE_FAILED);
-        c.fd.close(); c.input.clear(); c.output.clear(); c.request = {}; c.used = c.pending = false;
+        clear_pending_dispatch(c);
+        c.fd.close(); c.input.clear(); c.output.clear(); c.request = {}; c.used = false;
         --live;
+    }
+    void clear_pending_dispatch(Connection& c) {
+        if (!c.pending) return;
+        require(pending_dispatches != 0);
+        c.pending = false;
+        --pending_dispatches;
     }
     void finish_response(Connection& c, OresNativeWakeOutcome outcome) {
         if (!c.admitted) return;
@@ -331,7 +339,7 @@ public:
             // dup is unnecessary: transfer ownership explicitly, not via a syscall.
             // Fd has no copy; release only for this accept->reactor ownership move.
             it->fd.set(client.release());
-            ++it->incarnation; it->used = true; it->pending = it->busy = it->close = false;
+            ++it->incarnation; it->used = true; it->busy = it->close = false;
             it->sent = 0; it->first_byte = 0; it->progress = now();
             ++live; peak = std::max(peak, live);
             readiness.set(it->fd.get(), event_token(i), true, false, false);
@@ -348,9 +356,15 @@ public:
         if (result != ORES_NATIVE_SEND_ACCEPTED) {
             require(c.exchange.rollback(token)); c.busy = false;
             if (result != ORES_NATIVE_SEND_MAILBOX_FULL) throw std::runtime_error("actor mailbox unavailable");
-            c.pending = true; ++mailbox_retries; return;
+            if (!c.pending) {
+                c.pending = true;
+                ++pending_dispatches;
+            }
+            ++mailbox_retries;
+            return;
         }
-        c.pending = false; c.admitted = true; ++in_flight; ++accepted;
+        clear_pending_dispatch(c);
+        c.admitted = true; ++in_flight; ++accepted;
     }
     void read_ready(std::size_t i) {
         auto& c = connections[i];
@@ -433,12 +447,12 @@ public:
         auto sweep = now();
         while (!stopping || in_flight) {
             complete_ready();
-            bool pending = false;
-            if (!stopping) {
-                for (std::size_t i = 0; i < connections.size(); ++i)
-                    if (connections[i].pending) { dispatch(i); pending = pending || connections[i].pending; }
-            } else if (!in_flight) break;
-            auto count = readiness.wait(events, pending ? 1 : 50);
+            if (stopping && !in_flight) break;
+            if (!stopping && pending_dispatches) {
+                for (std::size_t i = 0; i < connections.size() && pending_dispatches; ++i)
+                    if (connections[i].pending) dispatch(i);
+            }
+            auto count = readiness.wait(events, !stopping && pending_dispatches ? 1 : 50);
             for (std::size_t e = 0; e < count; ++e) {
                 const auto& event = events[e];
                 if (event.token == listener_token) {
