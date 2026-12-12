@@ -3,6 +3,7 @@
 #include "oreslang/backend/LlvmCodegen.hpp"
 #include "oreslang/backend/VerifiedScalarPromotionV1.hpp"
 #include "oreslang/backend/IndexVerifiedLlvmCfgV1.hpp"
+#include "oreslang/backend/IndexCfgReceiptBudgetV1.hpp"
 #include "oreslang/backend/ContinuationCheckpointGraphV1.hpp"
 #include "oreslang/backend/PointerIntCodegen.hpp"
 #include "oreslang/backend/NativeFlatClasses.hpp"
@@ -4979,6 +4980,8 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target,
 }
 
 std::string emit_verified_scalar_cfg_v1(const Program& source, std::string_view text, std::string_view unit) {
+    if (!index_cfg_receipt_budget_v1::quoted_unit_fits(unit))
+        throw std::runtime_error("CFG receipt byte budget");
     // Reuse the existing closed-declaration gate; the actual body is obtained
     // from verified LLVM instructions, not the declaration facts.
     (void)index_facts_v1::declarations(source,text,unit,/*allow_public_cfg=*/true);
@@ -4986,9 +4989,12 @@ std::string emit_verified_scalar_cfg_v1(const Program& source, std::string_view 
     (void)emit_verified_llvm_ir_impl(source,false,false,false,{},false,{},{},false,{},nullptr,&functions);
     if (functions.empty()) throw std::runtime_error("lowering did not reach CFG receipt hook");
     const auto digest=package_interface::sha256(std::vector<std::uint8_t>(text.begin(),text.end()));
-    return "{\"schema\":\"atto-index-scalar-cfg-v1\",\"producer\":\"atto-source.llvm\",\"unit\":"+
+    auto receipt = "{\"schema\":\"atto-index-scalar-cfg-v1\",\"producer\":\"atto-source.llvm\",\"unit\":"+
         index_facts_v1::json_unit(unit)+",\"source_sha256\":"+index_facts_v1::json_ascii(digest)+
         ",\"scope\":\"normal-flow-scalar-ssa\",\"functions\":["+functions+"]}";
+    if (!index_cfg_receipt_budget_v1::body_fits(receipt.size()))
+        throw std::runtime_error("CFG receipt byte budget");
+    return receipt;
 }
 
 std::string emit_verified_scalar_namespace_consumer(
