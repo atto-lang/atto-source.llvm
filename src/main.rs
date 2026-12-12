@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 mod target_native;
 mod portable_diagnostics_v1;
 mod launcher_check;
+mod closed_module;
 /// Experimental compiler metadata identity, not resolver or cache authority.
 pub mod incremental_declaration_id;
 mod owned_unwind;
@@ -926,7 +927,12 @@ fn compile_ir_impl(
         let candidate = check::check_native_readonly_candidate(&program).map_err(|e| e.to_string())?;
         return native_readonly::emit(&program, &candidate);
     }
-    let mut program = if target_native::requires_target_link(&toks) {
+    let mut program = if closed_module::present(&toks) {
+        if profile != LibraryProfile::Hosted || effect_profile.is_some() || linked_http.is_some() || partitions.is_some() {
+            return Err("E_UNSUPPORTED_NATIVE_MODULE: incompatible profile".into());
+        }
+        closed_module::lower(&toks)?
+    } else if target_native::requires_target_link(&toks) {
         target_native::lower(&toks)?
     } else if profile == LibraryProfile::FreestandingCore && effect_profile.is_none() {
         atto_compiler::parser::Parser::parse_freestanding_named_literals(toks)
