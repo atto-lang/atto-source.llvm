@@ -1,4 +1,5 @@
 #include "oreslang/runtime/TenantVm.hpp"
+#include "oreslang/runtime/TenantVmCpuAccounting.hpp"
 #include "oreslang/runtime/ActorSlabHeap32.hpp"
 #include "oreslang/runtime/TenantVmFsTurnAuth.hpp"
 
@@ -572,7 +573,7 @@ struct TenantVmHost::Core {
         actor.running = false;
         --vm->running;
         const std::uint64_t budget = vm->spec.limits.cpu_budget_ms;
-        over_budget = budget && vm->cpu_ns.load(std::memory_order_relaxed) / 1000000 > budget;
+        over_budget = internal::cpu_budget_exceeded(vm->cpu_ns.load(std::memory_order_relaxed), budget);
         const Phase phase = vm->current_phase();
         if (phase == Phase::Running || phase == Phase::Quiescing) {
             if (actor.stopping && actor.mailbox.empty()) release_actor_locked(*vm, actor, slot);
@@ -759,7 +760,7 @@ struct TenantVmHost::Core {
         c->fs_turn = {}; // cannot carry authority to a later tenant or turn
         c->actor_slot = 0;
         const std::uint64_t spent = now_ns() - started;
-        vm.cpu_ns.fetch_add(spent, std::memory_order_relaxed);
+        internal::charge_cpu(vm.cpu_ns, spent);
         vm.vtime_ns.fetch_add(spent, std::memory_order_relaxed);
         c->vm = nullptr;
         c->actor = nullptr;
