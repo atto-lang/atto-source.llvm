@@ -1,6 +1,8 @@
 #pragma once
 #include "CbcDropOrderV1.hpp"
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -18,6 +20,8 @@ public:
     enum class Tick { idle,busy,paused,completed,cancelled };
     // Point-in-time snapshot under the gate. Pending includes in-flight callbacks.
     struct Status { bool closed; std::size_t occupied,inflight,pending; };
+    using Clock=std::chrono::steady_clock;
+    enum class DrainWait { not_closed, drained, deadline_expired };
     class Handle final {
         friend class InFlightCleanup;
         std::uint64_t id_,generation_;std::size_t slot_;
@@ -39,14 +43,18 @@ private:
         bool occupied=false,inflight=false,cancel=false;
     };
     const std::uint64_t id_=allocate();
-    std::mutex gate_;std::array<Slot,Slots> slots_{};
+    std::mutex gate_;std::condition_variable changed_;std::array<Slot,Slots> slots_{};
     std::size_t next_=0;bool closing_=false,destroying_=false;
     bool valid(const Handle& h) const noexcept {
         return id_&&h.id_==id_&&h.slot_<Slots&&slots_[h.slot_].occupied&&slots_[h.slot_].generation==h.generation_;
     }
-    static Tick retire(Slot& s) noexcept {
+    bool drained_locked() const noexcept {
+        for(const auto& s:slots_)if(s.occupied)return false;
+        return true;
+    }
+    Tick retire(Slot& s) noexcept {
         auto result=s.cancel?Tick::cancelled:Tick::completed;
-        s.occupied=false;s.cancel=false;++s.generation;return result;
+        s.occupied=false;s.cancel=false;++s.generation;changed_.notify_all();return result;
     }
     Tick step(bool draining) noexcept {
         std::unique_lock lock(gate_);
@@ -102,6 +110,16 @@ public:
             ++out.occupied;out.inflight+=s.inflight;out.pending+=s.plan.count-s.cursor;
         }
         return out;
+    }
+    // Observation only: no callbacks run on the waiting thread. A timeout
+    // neither cancels nor removes owners. The scheduler must keep advancing.
+    // Never wait from a callback on this registry. External lifetime synchronization
+    // includes waiters. Deadline is not a hard real-time mutex-acquisition bound.
+    DrainWait wait_until_drained(Clock::time_point deadline) noexcept {
+        std::unique_lock lock(gate_);
+        if(!closing_)return DrainWait::not_closed;
+        return changed_.wait_until(lock,deadline,[this]{return drained_locked();})
+            ?DrainWait::drained:DrainWait::deadline_expired;
     }
     Tick tick() noexcept{return step(false);}
 };
