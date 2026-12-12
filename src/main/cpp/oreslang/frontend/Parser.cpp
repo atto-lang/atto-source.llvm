@@ -2342,7 +2342,9 @@ public:
                 program.functions.push_back(function({}, exported));
                 continue;
             }
-            if (exported && token_.text != "class") fail("native public module wrapper is not supported in the i64 subset");
+            if (exported && token_.text != "class" &&
+                    (token_.text != "module" || !relative_import_unit_))
+                fail("native public module wrapper is not supported at the executable source root");
             if (accept("serial")) {
                 require("actor");
                 fail("native serial actor requires shared HTTP/message lane lowering");
@@ -2353,6 +2355,7 @@ public:
                 if (!defined_type_aliases_.empty() || !forwards_.empty())
                     fail("native module wrapper cannot import file-root forward aliases");
                 program.module = identifier();
+                program.public_module = exported;
                 if (accept("conforms")) {
                     do program.conforms.push_back(identifier()); while (accept(","));
                 }
@@ -2575,6 +2578,8 @@ public:
             } else if (macro_invocation_ahead()) {
                 fail("NATIVE_MACRO_EXPANDER_REQUIRED: macro invocation is compile-time syntax; "
                      "native expansion must complete before LLVM IR and runtime fallback is forbidden");
+            } else if (wrapped_module && relative_import_unit_ && at_http_response_forwarder()) {
+                program.http_response_forwarders.push_back(http_response_forwarder());
             } else {
                 program.functions.push_back(function());
             }
@@ -2653,7 +2658,8 @@ public:
                 "completion fences are not executable; no implicit CPU fallback");
         if (program.functions.empty() && program.actors.empty() && program.classes.empty() &&
                 program.cooperative_loops.empty() && program.generators.empty() &&
-                program.type_only_declarations.empty() && program.inverted_structs.empty())
+                program.type_only_declarations.empty() && program.inverted_structs.empty() &&
+                program.http_response_forwarders.empty())
             fail("expected at least one function, generator, actor, type-only or inverted struct declaration");
         // P0 C host exposure is deliberately *version-only*. Without this
         // whole-source check a second unannotated guest function would retain
@@ -3403,6 +3409,54 @@ private:
         return next_lexer.next();
     }
 
+    bool at_http_response_forwarder() const {
+        Lexer lookahead = lexer_;
+        const auto start = token_.text == "pub" ? lookahead.next() : token_;
+        if (start.text != "fnc" || lookahead.next().kind != Kind::Identifier ||
+                lookahead.next().text != "(" || lookahead.next().text != "borrow")
+            return false;
+        auto mode = lookahead.next();
+        if (mode.text == "!") mode = lookahead.next();
+        return mode.text == "mut" && lookahead.next().text == "HttpExchange";
+    }
+
+    HttpResponseForwarder http_response_forwarder() {
+        HttpResponseForwarder forwarder{};
+        forwarder.exported = accept("pub");
+        require("fnc");
+        forwarder.name = identifier();
+        if (forwarder.name == "init" || forwarder.name == "main")
+            fail("native HTTP response helper cannot be a lifecycle entrypoint");
+        require("(");
+        const auto borrow_end = token_.offset + token_.text.size();
+        require("borrow");
+        if (token_.text == "!" && token_.offset == borrow_end) advance();
+        require("mut"); require("HttpExchange");
+        const auto exchange = identifier();
+        require(","); require("int");
+        const auto status = identifier();
+        require(","); require("String");
+        const auto body = identifier();
+        if (exchange == status || exchange == body || status == body)
+            fail("native HTTP response helper formals must be distinct");
+        require(")"); require_return_separator();
+        require("Future"); require("<"); require("void"); require(">");
+        require("{"); require_return_marker();
+        if (!accept(exchange))
+            fail("native HTTP response helper must return the response on its borrowed exchange");
+        require("."); require("respond"); require("(");
+        if (!accept(status)) fail("native HTTP response helper must forward its status");
+        require(",");
+        if (token_.kind != Kind::String)
+            fail("native HTTP response helper requires a literal content type");
+        forwarder.content_type = string_literal(token_.text);
+        advance();
+        require(",");
+        if (!accept(body)) fail("native HTTP response helper must forward its body");
+        require(")"); require(";"); require("}");
+        return forwarder;
+    }
+
     enum class MacroKind { ConstIntQuote, SyntaxExprIdentity, SyntaxExprLiteralTwice };
     static constexpr std::size_t kMaxNativeMacroDefinitions = 8;
     static constexpr std::size_t kMaxNativeMacroExpansions = 128;
@@ -3682,15 +3736,11 @@ private:
             fail("callable signatures cannot be declared as nominal actor types");
         if (entry_builtin_name(actor.name))
             fail("builtin Entry is compiler-owned and cannot be declared as a nominal actor type");
-        // The native stage-0 actor ABI accepts exactly one signed int
-        // application mail type through on_message(int). Preserve this
-        // explicit header bit in the actor AST rather than treating it as
-        // authorization for generic ActorMail<T> or supervisor CONTROL.
+        std::optional<ScalarType> declared_payload;
         if (accept("receives")) {
-            if (token_.text != "int")
-                fail("NATIVE_ACTOR_RECEIVES_TYPE_UNSUPPORTED: native actor mailbox is int-only");
-            advance();
-            actor.declared_receives_i64 = true;
+            if (accept("int")) declared_payload = ScalarType::I64;
+            else if (accept("String")) declared_payload = ScalarType::String;
+            else fail("NATIVE_ACTOR_RECEIVES_TYPE_UNSUPPORTED: native DATA admits int or String");
             if (token_.text == "|")
                 fail("NATIVE_ACTOR_RECEIVES_UNION_UNSUPPORTED: native actor lacks sum-message lowering");
             if (token_.text == "receives")
@@ -3708,9 +3758,6 @@ private:
         }
         require("as");
         const bool braced = accept("{");
-        if (token_.text == "receive") {
-            fail("native actor receive/private abstract slots unsupported: ActorMail<T>, explicit/implicit Self receiver, originating-slot authority and trusted mailbox virtual dispatch lowering required; no IR may be emitted; native ActorMail<T> receive and actor outputs require typed message and mailbox lowering; unsupported");
-        }
         if (token_.text == "state") {
             fail("native actor state { ... } requires sealed handle_state lowering; legacy scalar actor fields are not this contract");
         }
@@ -3737,24 +3784,185 @@ private:
         if (token_.text == "final") {
             fail("native final actor fields require typed field initialization and ownership lowering");
         }
-        // Canonical receive / private abstract hooks are trusted runtime ingress,
-        // never legacy on_message(int). Reject both Self spellings before
-        // attempting method lowering; never accidentally interpret a hook as
-        // an actor field or untrusted callable entrypoint.
-        if (token_.text == "receive" || token_.text == "external" ||
+        // Public, attached and virtual receives require a different admission
+        // proof from this inline private DATA entry point.
+        if (token_.text == "external" ||
                 (token_.text == "pub" && peek_next().text == "receive") ||
                 (token_.text == "private" && peek_next().text == "abstract") ||
                 token_.text == "abstract")
             fail("NATIVE_ACTOR_INGRESS_UNSUPPORTED: receive/private abstract hooks require compiler-owned mailbox dispatch; no IR emitted");
-        if (token_.text == "receive" || at_private_abstract_member())
+        if (at_private_abstract_member())
             fail("native actor receive/private abstract slots unsupported: ActorMail<T>, explicit/implicit Self receiver, originating-slot authority and trusted mailbox virtual dispatch lowering required; no IR may be emitted");
-        if (actor.fields.empty()) fail("actor requires at least one scalar field");
         Function method;
         method.offset = token_.offset;
-        method.exported = accept("pub");
-        if (token_.text == "receive") {
-            fail("native actor receive/private abstract slots unsupported: ActorMail<T>, explicit/implicit Self receiver, originating-slot authority and trusted mailbox virtual dispatch lowering required; no IR may be emitted; native ActorMail<T> receive and actor outputs require typed message and mailbox lowering; unsupported");
+        bool suspends_actor = false;
+        std::string hosted_socket;
+        const bool suspends_receive = (token_.text == "susp" || token_.text == "suspends") &&
+            peek_next().text == "receive";
+        if (suspends_receive) advance();
+        if (accept("receive")) {
+            require("(");
+            if (!accept("ActorMail"))
+                fail("NATIVE_ACTOR_INGRESS_UNSUPPORTED: native actor receive requires one inline ActorMail binding");
+            require("<");
+            ScalarType payload_type = ScalarType::I64;
+            if (accept("String")) payload_type = ScalarType::String;
+            else if (!accept("int"))
+                fail("NATIVE_ACTOR_RECEIVES_TYPE_UNSUPPORTED: native DATA admits int or String");
+            if (declared_payload && *declared_payload != payload_type)
+                fail("NATIVE_ACTOR_RECEIVES_TYPE_MISMATCH: receives and ActorMail must name the same type");
+            require(">");
+            actor_mail_binding_ = identifier();
+            if (actor_mail_binding_ == "self" || names.count(actor_mail_binding_))
+                fail("native ActorMail binding shadows actor self or a field");
+            require(")");
+            require_return_separator();
+            require("void");
+            if (actor.fields.empty() && payload_type == ScalarType::I64)
+                fail("native ActorMail<T> receive and actor outputs require typed message and mailbox lowering; the scalar receive requires at least one scalar field");
+            actor.ingress = payload_type == ScalarType::String ? ActorIngress::MailString : ActorIngress::MailI64;
+            method.name = "receive";
+            Parameter payload;
+            payload.name = "$actor_mail_payload";
+            payload.scalar_type = payload_type;
+            method.parameters.push_back(std::move(payload));
+        } else {
+            if (declared_payload == ScalarType::String)
+                fail("NATIVE_ACTOR_RECEIVES_TYPE_MISMATCH: String ingress requires inline receive(ActorMail<String>)");
+            if (actor.fields.empty()) fail("actor requires at least one scalar field");
+            method.exported = accept("pub");
+            suspends_actor = parse_legacy_actor_handler_header(method, hosted_socket);
         }
+        require("{");
+        actor_handler_active_ = true;
+        struct HandlerScope {
+            bool& active;
+            std::string& mail;
+            std::string& http_exchange;
+            ~HandlerScope() { active = false; mail.clear(); http_exchange.clear(); }
+        } handler_scope{actor_handler_active_, actor_mail_binding_, actor_http_exchange_binding_};
+        if (!hosted_socket.empty()) {
+            require("return");
+            require("await");
+            require(hosted_socket);
+            require(".");
+            require("read_byte_async");
+            require("(");
+            const auto timeout = duration_literal_ns();
+            if (timeout == std::numeric_limits<std::uint64_t>::max())
+                fail("E_DURATION_RANGE: hosted socket deadline must be finite");
+            require(")");
+            require(";");
+            require("}");
+            require(braced ? "}" : "end");
+            // The descriptor and the read result travel through the trusted
+            // bootstrap and WAKE ABI, not through the scalar expression tree.
+            method.result = make_expression(Expression::Kind::Integer, method.offset);
+            actor.hosted_socket_deadline_ns = timeout;
+            actor.on_message = std::move(method);
+            return actor;
+        }
+        if (actor.ingress == ActorIngress::MailString && accept("val")) {
+            accept("HttpExchange");
+            actor_http_exchange_binding_ = identifier();
+            if (actor_http_exchange_binding_ == "self" ||
+                    actor_http_exchange_binding_ == actor_mail_binding_ ||
+                    names.count(actor_http_exchange_binding_))
+                fail("NATIVE_HTTP_CLAIM_BINDING: exchange binding shadows actor state or mail");
+            require("=");
+            require("http");
+            require(".");
+            require("claim");
+            require("(");
+            if (!accept(actor_mail_binding_) || !accept(".") || !accept("value"))
+                fail("NATIVE_HTTP_CLAIM_REQUIRES_MAIL: claim takes the current ActorMail<String>.value");
+            require(")");
+            require(";");
+            actor.claims_http_exchange = true;
+            if (token_.text == "val" && peek_next().text != "Future") {
+                if (!suspends_receive) fail("native HTTP body await requires susp receive");
+                actor.http_body_binding = parse_actor_http_body(names);
+                names.insert(actor.http_body_binding);
+            }
+            while (token_.text == actor_http_exchange_binding_) {
+                if (actor.http_header_writes.size() == 32)
+                    fail("native actor HTTP header write budget exceeded");
+                advance();
+                require(".");
+                if (!accept("set_header"))
+                    fail("NATIVE_HTTP_EXCHANGE_OPERATION_UNSUPPORTED: hosted claim supports method, target and set_header");
+                require("(");
+                auto name = expression();
+                require(",");
+                auto value = expression();
+                require(")");
+                require(";");
+                actor.http_header_writes.push_back({std::move(name), std::move(value)});
+            }
+        }
+        return parse_actor_handler_body(
+            std::move(actor), std::move(method), names, suspends_actor, suspends_receive, braced);
+    }
+
+    std::string parse_actor_http_body(const std::unordered_set<std::string>& names) {
+        require("val");
+        accept("String");
+        auto name = identifier();
+        if (name == "self" || name == actor_mail_binding_ ||
+                name == actor_http_exchange_binding_ || names.count(name))
+            fail("native HTTP body binding shadows a live binding");
+        require("=");
+        require("await");
+        if (!accept(actor_http_exchange_binding_))
+            fail("native HTTP body read requires the exchange claimed by this receive");
+        require("."); require("body_text"); require("("); require(")"); require(";");
+        return name;
+    }
+
+    std::unique_ptr<ActorHttpResponse> parse_actor_http_response(
+            const std::unordered_set<std::string>& names) {
+        std::string future;
+        if (accept("val")) {
+            require("Future"); require("<"); require("void"); require(">");
+            future = identifier();
+            if (future == "self" || future == actor_mail_binding_ ||
+                    future == actor_http_exchange_binding_ || names.count(future))
+                fail("native HTTP response Future shadows a live binding");
+            require("=");
+        } else {
+            require("await");
+        }
+        auto reply = std::make_unique<ActorHttpResponse>();
+        const auto receiver = identifier();
+        if (receiver == actor_http_exchange_binding_) {
+            require("."); require("respond"); require("(");
+        } else {
+            if (!module_names_.count(receiver))
+                fail("native HTTP response requires the exchange claimed by this receive");
+            require(".");
+            reply->forwarder = receiver + "." + identifier();
+            require("("); require("mut");
+            if (!accept(actor_http_exchange_binding_))
+                fail("native HTTP response helper requires the exchange claimed by this receive");
+            require(",");
+        }
+        reply->status = expression();
+        require(",");
+        if (reply->forwarder.empty()) {
+            reply->content_type = expression();
+            require(",");
+        }
+        reply->body = expression();
+        require(")"); require(";");
+        if (!future.empty()) {
+            require("await");
+            if (!accept(future)) fail("native HTTP response must await its own Future");
+            require(";");
+        }
+        return reply;
+    }
+
+    bool parse_legacy_actor_handler_header(Function& method, std::string& hosted_socket) {
         if (!method.exported) fail("native actor requires pub on_message(int)");
         // Match the Java frontend's declaration spelling contract. The native
         // actor subset still lowers only on_message(int) and cannot admit
@@ -3788,16 +3996,23 @@ private:
         if (method.name != "on_message") fail("native actor supports only on_message");
         require("(");
         if (token_.text == "@") fail("native @Default actor method formal requires checked annotation ABI lowering");
-        require("int");
+        const bool socket_formal = accept("NioConnection");
+        if (socket_formal && !suspends_actor)
+            fail("NATIVE_HOST_SOCKET_SUSPENDS_REQUIRED: NioConnection read needs a suspends actor");
+        if (!socket_formal) require("int");
         Parameter param;
         param.name = identifier();
+        if (socket_formal) hosted_socket = param.name;
         method.parameters.push_back(std::move(param));
         require(")");
         require_return_separator();
         require("int");
-        require("{");
-        actor_handler_active_ = true;
-        struct HandlerScope { bool& flag; ~HandlerScope() { flag = false; } } handler_scope{actor_handler_active_};
+        return suspends_actor;
+    }
+
+    ActorDecl parse_actor_handler_body(ActorDecl actor, Function method,
+                                      std::unordered_set<std::string>& names,
+                                      bool suspends_actor, bool suspends_receive, bool braced) {
         if (suspends_actor) {
             // One capture-free child and an explicit await.
             // No actor 'self'/field, mutable borrow, method argument or guest
@@ -3865,8 +4080,21 @@ private:
         // deliberately synchronous and immutable. Handler temporaries are
         // allocated in the existing actor heap and dropped before returning;
         // borrow/take/await need separate lifetime-aware lowering.
-        while ((token_.text != "return" && token_.text != "^")) {
+        while (token_.text != "return" && token_.text != "^" &&
+               !(actor.canonical_receive() && token_.text == "}")) {
             if (token_.kind == Kind::End || token_.text == "}") fail("actor handler requires return");
+            if (actor.claims_http_exchange && (token_.text == "await" ||
+                    (token_.text == "val" && peek_next().text == "Future"))) {
+                if (!suspends_receive) fail("native HTTP response await requires susp receive");
+                actor.http_response = parse_actor_http_response(names);
+                if (token_.text != "}" && token_.text != "return")
+                    fail("native HTTP response await must end the receive");
+                break;
+            }
+            if (actor.claims_http_exchange &&
+                (token_.text == actor_http_exchange_binding_ || token_.text == "val" ||
+                    token_.text == "await"))
+                fail("NATIVE_HTTP_EXCHANGE_OPERATION_UNSUPPORTED: hosted claim supports one initial body await and a terminal response await");
             if (token_.text == "await" ||
                 (token_.text == "let" && peek_next().text == "Task"))
                 fail("ATTO_TASK_E_SUSPENDS_REQUIRED: actor task/await requires suspends fnc or suspends mtd");
@@ -3877,6 +4105,8 @@ private:
             if (token_.text == "let" && peek_next().text == "Task")
                 fail("native actor task blocks require actor-owned scheduler continuation lowering; foreign Task pool is forbidden");
             if (token_.text == "const") {
+                if (actor.canonical_receive())
+                    fail("native scalar receive does not yet admit owned temporary bindings");
                 if (!method.actor_field_writes.empty())
                     fail("native actor owned temporaries must precede field writes");
                 if (!experimental_owned_int_)
@@ -3913,10 +4143,18 @@ private:
             require(";");
             method.actor_field_writes.push_back(std::move(write));
         }
-        require_return_marker();
-        if (token_.text == "await")
-            fail("ATTO_TASK_E_SUSPENDS_REQUIRED: await requires suspends fnc or suspends mtd");
-        method.result = expression();
+        if (actor.canonical_receive()) {
+            if (accept("return")) require(";");
+            // The bootstrap callback uses an i64 transport ABI. A void
+            // receive completes without a guest result.
+            method.result = make_expression(Expression::Kind::Integer, method.offset);
+        } else {
+            require_return_marker();
+            if (token_.text == "await")
+                fail("ATTO_TASK_E_SUSPENDS_REQUIRED: await requires suspends fnc or suspends mtd");
+            method.result = expression();
+            require(";");
+        }
         if (!method.locals.empty()) {
             // This slice has one drop epilogue. No taken/moved or borrowed
             // reference can escape the handler in its scalar return value.
@@ -3926,7 +4164,6 @@ private:
                 if (!native_constructor_scalar_tree(*write.expression))
                     fail("native actor owned temporary field write requires pure scalar expression");
         }
-        require(";");
         require("}");
         actor.on_message = std::move(method);
         if (braced) require("}");
@@ -9475,12 +9712,12 @@ private:
             auto expr = make_expression(Expression::Kind::String, offset);
             expr->name = string_literal(token_.text);
             advance();
-            return expr;
+            return member_postfix(std::move(expr), offset);
         }
         if (token_.kind == Kind::Template) {
             const std::string_view raw = token_.text;
             advance();
-            return template_literal(raw, offset);
+            return member_postfix(template_literal(raw, offset), offset);
         }
         if (token_.kind == Kind::Identifier &&
                 named_aggregate_locals_.count(std::string(token_.text)))
@@ -9746,7 +9983,7 @@ private:
                 fail("native tuple literal unsupported: fixed product layout and ownership lowering are not implemented");
             }
             require(")");
-            return inner;
+            return member_postfix(std::move(inner), offset);
         }
         if (token_.kind == Kind::Integer) {
             auto expr = make_expression(Expression::Kind::Integer, offset);
@@ -9891,6 +10128,24 @@ private:
             token_.text == "ActorGroupJoinCapability")
             fail("native ActorGroup source lowering unsupported: "
                  "typed membership capabilities and lifecycle authority required");
+        if (!actor_mail_binding_.empty() && token_.text == actor_mail_binding_) {
+            advance();
+            if (!accept(".") || !accept("value"))
+                fail("NATIVE_ACTOR_MAIL_VALUE_REQUIRED: only ActorMail<T>.value can be used");
+            auto payload = make_expression(Expression::Kind::Variable, offset);
+            payload->name = "$actor_mail_payload";
+            return payload;
+        }
+        if (!actor_http_exchange_binding_.empty() && token_.text == actor_http_exchange_binding_) {
+            advance();
+            if (!accept("."))
+                fail("NATIVE_HTTP_EXCHANGE_ESCAPE: the claimed exchange cannot escape its actor turn");
+            auto metadata = make_expression(Expression::Kind::Variable, offset);
+            if (accept("method")) metadata->name = native_http_method_slot;
+            else if (accept("target")) metadata->name = native_http_target_slot;
+            else fail("NATIVE_HTTP_EXCHANGE_OPERATION_UNSUPPORTED: hosted claim supports only method and target");
+            return metadata;
+        }
         if (actor_handler_active_ && token_.text == "self") {
             advance();
             require(".");
@@ -10038,8 +10293,12 @@ private:
                 fail("native sum constructor requires its exact positional payload arity");
             expr->kind = Expression::Kind::SumConstruct;
         }
-        // Class-owned array expressions are intentionally limited to one
-        // field selection followed by a native array method or .size.
+        return member_postfix(std::move(expr), offset);
+    }
+
+    std::unique_ptr<Expression> member_postfix(std::unique_ptr<Expression> expr,
+                                               std::size_t offset) {
+        // Semantic resolution checks each method against its typed receiver.
         while (accept(".")) {
             auto field = make_expression(Expression::Kind::Field, offset);
             field->left = std::move(expr);
@@ -10826,22 +11085,34 @@ private:
                 }
                 // String.contains_literal(String) is a scalar, pure,
                 // length-delimited native operation, never an array handle.
-                if (expr.name == "contains_literal") {
+                if (expr.name == "contains_literal" || expr.name == "starts_with") {
                     if (!expr.left || expr.arguments.size() != 1)
                         throw std::runtime_error(
-                            "String.contains_literal requires exactly one String argument at byte " +
+                            "String." + expr.name + " requires exactly one String argument at byte " +
                             std::to_string(expr.offset));
                     if (validate_scalar_expression(*expr.left, variables, functions, depth + 1)
                             != ScalarType::String)
                         throw std::runtime_error(
-                            "String.contains_literal requires a String receiver at byte " +
+                            "String." + expr.name + " requires a String receiver at byte " +
                             std::to_string(expr.offset));
                     if (validate_scalar_expression(*expr.arguments.front(), variables, functions, depth + 1)
                             != ScalarType::String)
                         throw std::runtime_error(
-                            "String.contains_literal requires a String needle at byte " +
+                            "String." + expr.name + " requires a String needle at byte " +
                             std::to_string(expr.offset));
                     return expr.resolved_type = ScalarType::Bool;
+                }
+                if (expr.name == "replace_literal") {
+                    if (!expr.left || expr.arguments.size() != 2)
+                        throw std::runtime_error(
+                            "String.replace_literal requires two String arguments at byte " +
+                            std::to_string(expr.offset));
+                    require_type(validate_scalar_expression(*expr.left, variables, functions, depth + 1),
+                        ScalarType::String, "String.replace_literal receiver");
+                    for (const auto& argument : expr.arguments)
+                        require_type(validate_scalar_expression(*argument, variables, functions, depth + 1),
+                            ScalarType::String, "String.replace_literal argument");
+                    return expr.resolved_type = ScalarType::String;
                 }
                 std::string receiver;
                 if (expr.left) receiver = native_place_key(*expr.left);
@@ -11435,6 +11706,16 @@ private:
             const std::string& parameter = method.parameters.at(0).name;
             if (!fields.insert(parameter).second)
                 throw std::runtime_error("actor parameter shadows field '" + parameter + "'");
+            if (actor.claims_http_exchange) {
+                fields.insert(native_http_method_slot);
+                fields.insert(native_http_target_slot);
+            }
+            if (!actor.http_body_binding.empty() && !fields.insert(actor.http_body_binding).second)
+                throw std::runtime_error("native HTTP body binding shadows a live binding");
+            for (const auto& header : actor.http_header_writes) {
+                validate_expression(*header.name, fields, functions);
+                validate_expression(*header.value, fields, functions);
+            }
             // Validate in declaration order. An owned actor-handler local
             // becomes visible only AFTER its initializer is fully checked.
             // Never treat a forward reference as an arbitrary field or let
@@ -11453,6 +11734,13 @@ private:
                 if (!mutables.count(write.field))
                     throw std::runtime_error("cannot assign immutable or unknown actor field '" + write.field + "'");
                 validate_expression(*write.expression, fields, functions);
+            }
+            if (actor.http_response) {
+                if (!actor.http_response->content_type)
+                    throw std::runtime_error("native HTTP response helper was not resolved by the module linker");
+                validate_expression(*actor.http_response->status, fields, functions);
+                validate_expression(*actor.http_response->content_type, fields, functions);
+                validate_expression(*actor.http_response->body, fields, functions);
             }
             // Staging the syntax is NOT sufficient to admit a producer.
             // Re-check its typed, capture-free ownership at the semantic
@@ -11476,7 +11764,9 @@ private:
             }
             validate_expression(*method.result, fields, functions);
             if (functions.count("oreslang_actor_" + actor.name + "_init") ||
-                    functions.count("oreslang_actor_" + actor.name + "_on_message"))
+                    functions.count("oreslang_actor_" + actor.name + "_on_message") ||
+                    functions.count("oreslang_actor_" + actor.name + "_receive_i64") ||
+                    functions.count("oreslang_actor_" + actor.name + "_receive_string"))
                 throw std::runtime_error("conflicting generated actor symbol");
         }
         // Same-file contracts are compile-time structural checks. Requiring
@@ -11541,6 +11831,10 @@ private:
                 const auto it = actor_types.find(spawn.actor_type);
                 if (it == actor_types.end())
                     throw std::runtime_error("unknown actor type '" + spawn.actor_type + "'");
+                if (it->second->ingress == ActorIngress::MailString)
+                    throw std::runtime_error("NATIVE_ACTOR_STRING_SOURCE_SEND_UNSUPPORTED: String receive requires the checked hosted DATA adapter");
+                if (it->second->hosted_socket_deadline_ns)
+                    throw std::runtime_error("NATIVE_HOST_SOCKET_SPAWN_DENIED: actor requires a trusted host socket grant");
                 if (references.count(spawn.name) || params.count(spawn.name))
                     throw std::runtime_error("duplicate actor reference '" + spawn.name + "'");
                 references.emplace(spawn.name, it->second);
@@ -12762,6 +13056,8 @@ private:
     bool external_class_receiver_mutable_ = false;
     // Inside a native actor on_message body: `self.field` names the actor field.
     bool actor_handler_active_ = false;
+    std::string actor_mail_binding_;
+    std::string actor_http_exchange_binding_;
     bool native_iterator_projection_ = false;
     bool continuation_join_required_ = false;
     bool continuation_join_seen_ = false;

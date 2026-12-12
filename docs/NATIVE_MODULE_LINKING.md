@@ -30,6 +30,18 @@ identities. Private class storage and synchronous scalar/class borrows inside a
 module retain the existing native ownership proof; cross-module scalar reborrows
 are checked after binding, with lexical argument evaluation order unchanged.
 
+Imported units may spell their wrapper `define pub module math as ... end`.
+Only public members are visible through `import module math`. A direct file
+function or class import cannot select a member from a public wrapper.
+The linked members use internal native symbols in ordinary hosted programs.
+Existing relative-import source that uses the legacy wrapper continues to work.
+
+Synchronous hosted String code can use `replace_literal(needle, replacement)`.
+The operation replaces disjoint byte spans in the original Unicode text, including
+embedded NUL, and keeps the result in the caller's String region. An empty needle
+or exhausted region makes the invocation fail. This path is available to ordinary
+compiled programs and their linked functions.
+
 Imports are canonical code-unit references, not textual include/replacement.
 Repeated/diamond dependencies and same-file hard links are deduplicated; direct
 self-imports, including symlink/hard-link aliases, fail. Declaration-only cycles
@@ -58,7 +70,7 @@ is unsupported.
 
 This does not yet compile Spin: exported class/method surfaces, String/Array
 operations, typed HTTP capabilities, async continuations and OTel imports remain.
-The native HTTP worker now imports and calls `http_status.ores`; its state stays
+The native HTTP worker imports and calls `http_status.atto`; its state stays
 in the actor heap, and public/private helper calls execute as native machine code
 inside the admitted mailbox turn. HTTP formatting/routing are still adapter work.
 
@@ -70,6 +82,23 @@ Java with the primitive-loan-copy fix in Java PR #1380. Native named value argum
 and explicit type arguments on imported generic calls are tested separately and
 are **not claimed as Java parity** (those current Java qualified-call forms fail).
 The same imported generic function is compared through inferred generic arguments.
+
+## Hosted native socket actor
+
+The LLVM hosted profile accepts a terminal
+`return await socket.read_byte_async(30s);` in a
+`pub suspends fnc on_message(NioConnection socket): int` handler.
+The compiler builds a separate WAKE continuation and emits
+`oreslang_actor_<Actor>_spawn_host_read(int fd)` for the trusted embedder.
+The host lends a connected stream socket exclusively through physical join.
+The actor receives one byte as an integer from 0 to 255, timeout as `-1`, or EOF
+as `-2`. Transport failure follows the actor failure path.
+
+The trusted host alone can call the generated constructor. Guest `spawn`,
+arbitrary use or transfer of the connection binding, and Wasm and freestanding
+targets are rejected. A STOP that wins before the WAKE claim leaves the
+socket unread and retires the actor's suspended frame before supervisor
+notification.
 
 On macOS 26, the installed LLVM 20 ASan runtime can deadlock during its own
 shadow-memory initialization, before guest main. A process sample confirmed that

@@ -1,0 +1,7 @@
+define actor Worker as
+  let int total = 0;
+  receive(ActorMail<int> mail): void {
+    self.total = mail;
+    return;
+  }
+end

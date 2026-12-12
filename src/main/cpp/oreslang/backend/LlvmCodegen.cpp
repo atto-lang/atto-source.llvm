@@ -501,15 +501,26 @@ llvm::Value* lower(const Expression& expr,
             return builder.CreateLoad(i64, field_storage.at(native_place_key(expr)),
                                       expr.left->name + "." + expr.name + ".read");
         case Expression::Kind::ArrayCall: {
-            if (expr.name == "contains_literal") {
+            if (expr.name == "contains_literal" || expr.name == "starts_with") {
                 if (!expr.left || expr.arguments.size() != 1)
-                    throw std::runtime_error("invalid checked String.contains_literal lowering");
+                    throw std::runtime_error("invalid checked String." + expr.name + " lowering");
                 auto* text = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
                 auto* needle = lower(*expr.arguments.front(), builder, i64, storage, field_storage, functions, moves);
                 auto runtime = builder.GetInsertBlock()->getModule()->getOrInsertFunction(
-                    "ores_string_contains_literal",
+                    expr.name == "starts_with" ? "ores_string_starts_with" : "ores_string_contains_literal",
                     llvm::FunctionType::get(i64, {i64, i64}, false));
-                return builder.CreateCall(runtime, {text, needle}, "string.contains.literal");
+                return builder.CreateCall(runtime, {text, needle}, "string." + expr.name);
+            }
+            if (expr.name == "replace_literal") {
+                if (!expr.left || expr.arguments.size() != 2)
+                    throw std::runtime_error("invalid checked String.replace_literal lowering");
+                auto* text = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
+                auto* needle = lower(*expr.arguments[0], builder, i64, storage, field_storage, functions, moves);
+                auto* replacement = lower(*expr.arguments[1], builder, i64, storage, field_storage, functions, moves);
+                auto runtime = builder.GetInsertBlock()->getModule()->getOrInsertFunction(
+                    "ores_string_replace_literal",
+                    llvm::FunctionType::get(i64, {i64, i64, i64}, false));
+                return builder.CreateCall(runtime, {text, needle, replacement}, "string.replace.literal");
             }
             if (!expr.left)
                 throw std::runtime_error("native Array<int> call has no owned receiver");
@@ -1681,6 +1692,37 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
 
     for (const auto& actor : source.actors) {
         const auto& method = actor.on_message;
+        if ((actor.claims_http_exchange && actor.ingress != ActorIngress::MailString) ||
+                (!actor.claims_http_exchange &&
+                    (!actor.http_body_binding.empty() || !actor.http_header_writes.empty() || actor.http_response)) ||
+                actor.http_header_writes.size() > 32)
+            throw std::runtime_error("invalid native HTTP actor claim plan");
+        if (actor.canonical_receive() &&
+                (wasm32_target || cortex_m_target || tenant_vm_guest))
+            throw std::runtime_error("native ActorMail receive requires the hosted DATA mailbox");
+        if (actor.hosted_socket_deadline_ns) {
+            if (wasm32_target || cortex_m_target || tenant_vm_guest)
+                throw std::runtime_error(
+                    "NATIVE_HOST_SOCKET_TARGET_UNSUPPORTED: socket read requires the hosted native scheduler");
+            if (actor.canonical_receive() || method.parameters.size() != 1 ||
+                    !method.source_tasks.empty() || !method.actor_task_await_name.empty() ||
+                    !method.locals.empty() || !method.actor_field_writes.empty() ||
+                    *actor.hosted_socket_deadline_ns == std::numeric_limits<std::uint64_t>::max())
+                throw std::runtime_error("invalid hosted socket read plan");
+            for (const auto& fn : source.functions)
+                for (const auto& spawn : fn.actor_spawns)
+                    if (spawn.actor_type == actor.name)
+                        throw std::runtime_error(
+                            "NATIVE_HOST_SOCKET_SPAWN_DENIED: actor requires a trusted host socket grant");
+        }
+        if (actor.ingress == ActorIngress::MailString) {
+            if (method.parameters.size() != 1 || method.parameters.front().scalar_type != ScalarType::String)
+                throw std::runtime_error("invalid native ActorMail<String> receiver signature");
+            for (const auto& fn : source.functions)
+                for (const auto& spawn : fn.actor_spawns)
+                    if (spawn.actor_type == actor.name)
+                        throw std::runtime_error("NATIVE_ACTOR_STRING_SOURCE_SEND_UNSUPPORTED: String receive requires the checked hosted DATA adapter");
+        }
         if (!method.actor_task_await_name.empty() || !method.source_tasks.empty()) {
             if (wasm32_target || cortex_m_target || tenant_vm_guest)
                 throw std::runtime_error(
@@ -1773,6 +1815,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     const bool native_main = !wasm32_target && !cortex_m_target &&
         main_it != source.functions.end();
     bool string_runtime = false, console_runtime = false, record_runtime = !source.sum_types.empty(), iteration_runtime = false;
+    bool array_owners = false;
     const NativeClassLayouts layouts(source);
     std::unordered_map<std::string, ClassDecl> flat_classes;
     for (const auto& cls : source.classes) flat_classes.emplace(cls.name, native_flat_class(cls, layouts));
@@ -1795,6 +1838,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     };
     std::function<void(const Statement&)> scan_statement = [&](const Statement& s) {
         if (s.branch_local && s.branch_local->int_array) {
+            array_owners = true;
             if (wasm32_target)
                 throw std::runtime_error("wasm32 scoped array owners require allocator-provider scope qualification");
             if (s.branch_local->array_element_type == ScalarType::String) string_runtime = true;
@@ -1814,6 +1858,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         if (fn.return_type == ScalarType::String) string_runtime = true;
         for (const auto& p : fn.parameters) if (p.scalar_type == ScalarType::String) string_runtime = true;
         for (const auto& local : fn.locals) {
+            if (local.int_array) array_owners = true;
             if (!local.array_record_class.empty() || (local.record_view && !class_owns_arrays(local.class_name))) record_runtime = true;
             if (local.int_array && local.array_element_type == ScalarType::String) string_runtime = true;
             scan_string(local.initializer.get());
@@ -1831,6 +1876,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     };
     for (const auto& fn : source.functions) scan_function(fn);
     for (const auto& cls : source.classes) for (const auto& field : cls.fields) {
+        if (field.int_array) array_owners = true;
         if (field.int_array && field.array_element_type == ScalarType::String) string_runtime = true;
         if (!field.array_record_class.empty()) record_runtime = true;
         if (field.scalar_type == ScalarType::String) string_runtime = true;
@@ -1838,10 +1884,26 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     }
     for (const auto& actor : source.actors) {
         for (const auto& field : actor.fields) scan_string(field.initializer.get());
+        for (const auto& header : actor.http_header_writes) {
+            scan_string(header.name.get());
+            scan_string(header.value.get());
+        }
+        if (actor.http_response) {
+            scan_string(actor.http_response->status.get());
+            scan_string(actor.http_response->content_type.get());
+            scan_string(actor.http_response->body.get());
+        }
         scan_function(actor.on_message);
     }
     if (string_runtime || record_runtime || owning_result_runtime || iteration_runtime) {
-        if (!native_main || !source.actors.empty() || std::any_of(source.functions.begin(), source.functions.end(),
+        // Hosted adapters open one String region per checked DATA turn.
+        // Record/array ownership and console output require separate turn ABIs.
+        const bool actor_string_region = !native_main && !source.actors.empty() &&
+            !console_runtime && !record_runtime && !owning_result_runtime && !iteration_runtime && !array_owners &&
+            std::all_of(source.actors.begin(), source.actors.end(),
+                [](const ActorDecl& actor) { return actor.ingress == ActorIngress::MailString; });
+        if ((!actor_string_region && (!native_main || !source.actors.empty())) ||
+                std::any_of(source.functions.begin(), source.functions.end(),
                 [](const Function& f) {
                     return !f.ready_await_actor.empty() || f.caught_throw_value ||
                         f.scalar_while || !f.source_tasks.empty() ||
@@ -2170,6 +2232,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         sourceAwaitReady, sourceAwaitDone, sourceWaitReadyBlocking;
     llvm::FunctionCallee actorScopedNew, actorScopedDrop;
     llvm::FunctionCallee actorFramePush, actorFrameStore, actorFrameLoad, actorFramePop;
+    llvm::FunctionCallee actorFrameStoreString, actorFrameLoadString;
     std::unordered_map<std::string, llvm::Function*> actorInits, actorHandlers, actorTaskResumes;
     std::unordered_map<std::string, llvm::GlobalVariable*> actorTaskPlans;
     if (!source.actors.empty() && wasm32_target && tenant_vm_guest) {
@@ -2206,6 +2269,13 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             llvm::FunctionType::get(i32, {i64}, false));
         actorFrameLoad = module.getOrInsertFunction("oreslang_source_actor_frame_load_i64",
             llvm::FunctionType::get(i32, {native_ptr}, false));
+        if (std::any_of(source.actors.begin(), source.actors.end(),
+                [](const ActorDecl& actor) { return actor.ingress == ActorIngress::MailString; })) {
+            actorFrameStoreString = module.getOrInsertFunction("oreslang_source_actor_frame_store_string",
+                llvm::FunctionType::get(i32, {i64}, false));
+            actorFrameLoadString = module.getOrInsertFunction("oreslang_source_actor_frame_load_string",
+                llvm::FunctionType::get(i32, {native_ptr}, false));
+        }
         actorFramePop = module.getOrInsertFunction("oreslang_source_actor_frame_pop",
             llvm::FunctionType::get(i32, {}, false));
         sourceSpawn = module.getOrInsertFunction("oreslang_source_actor_spawn_id",
@@ -2233,10 +2303,32 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             actorInits.emplace(actor.name, llvm::Function::Create(
                 llvm::FunctionType::get(voidTy, {native_ptr, i64, i64}, false),
                 llvm::Function::ExternalLinkage, prefix + "init", module));
-            if (actor.on_message.actor_task_await_name.empty()) {
+            if (actor.hosted_socket_deadline_ns) {
+                auto* resume_type = llvm::FunctionType::get(i64, {i64}, false);
+                auto* resume = llvm::Function::Create(resume_type,
+                    llvm::Function::InternalLinkage, prefix + "read_resume", module);
+                llvm::IRBuilder<> complete(llvm::BasicBlock::Create(context, "entry", resume));
+                complete.CreateRet(resume->getArg(0));
+
+                auto spawn_host_read = module.getOrInsertFunction(
+                    "oreslang_source_actor_spawn_host_read_id",
+                    llvm::FunctionType::get(i64, {native_ptr, native_ptr, i64, i32, i64}, false));
+                auto* host_entry = llvm::Function::Create(
+                    llvm::FunctionType::get(i64, {i32}, false),
+                    llvm::Function::ExternalLinkage, prefix + "spawn_host_read", module);
+                llvm::IRBuilder<> bind(llvm::BasicBlock::Create(context, "entry", host_entry));
+                bind.CreateRet(bind.CreateCall(spawn_host_read, {
+                    bind.CreatePointerCast(actorInits.at(actor.name), native_ptr),
+                    bind.CreatePointerCast(resume, native_ptr),
+                    llvm::ConstantInt::get(i64, actor.fields.size()), host_entry->getArg(0),
+                    llvm::ConstantInt::get(i64, *actor.hosted_socket_deadline_ns)}));
+            } else if (actor.on_message.actor_task_await_name.empty()) {
+                const char* suffix = "on_message";
+                if (actor.ingress == ActorIngress::MailString) suffix = "receive_string";
+                else if (actor.ingress == ActorIngress::MailI64) suffix = "receive_i64";
                 actorHandlers.emplace(actor.name, llvm::Function::Create(
                     llvm::FunctionType::get(i64, {native_ptr, i64, i64, i64}, false),
-                    llvm::Function::ExternalLinkage, prefix + "on_message", module));
+                    llvm::Function::ExternalLinkage, prefix + suffix, module));
             } else {
                 sourceSpawnTask = module.getOrInsertFunction("oreslang_source_actor_spawn_task_id",
                     llvm::FunctionType::get(i64, {native_ptr, native_ptr, native_ptr, i64}, false));
@@ -4450,6 +4542,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         }
         init.CreateRetVoid();
 
+        if (actor.hosted_socket_deadline_ns) continue;
         auto* handler = actorHandlers.at(actor.name);
         llvm::BasicBlock* entry = llvm::BasicBlock::Create(context, "entry", handler);
         llvm::IRBuilder<> builder(entry);
@@ -4494,10 +4587,29 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         std::unordered_map<std::string, llvm::Value*> values, emptyFields;
         const std::string param = actor.on_message.parameters[0].name;
         llvm::Value* pslot = builder.CreateAlloca(i64, nullptr, param + ".slot");
-        guard_frame(builder.CreateCall(actorFrameStore, {incoming}), "actor.frame.store");
-        guard_frame(builder.CreateCall(actorFrameLoad,
+        const bool string_mail = actor.ingress == ActorIngress::MailString;
+        guard_frame(builder.CreateCall(string_mail ? actorFrameStoreString : actorFrameStore,
+            {incoming}), "actor.frame.store");
+        guard_frame(builder.CreateCall(string_mail ? actorFrameLoadString : actorFrameLoad,
             {builder.CreatePointerCast(pslot, native_ptr)}), "actor.frame.load");
         values.emplace(param, pslot);
+        if (actor.claims_http_exchange) {
+            auto claim = module.getOrInsertFunction("oreslang_source_actor_frame_http_claim",
+                llvm::FunctionType::get(i32, {i64, native_ptr, native_ptr}, false));
+            auto* method_slot = builder.CreateAlloca(i64, nullptr, "http.exchange.method");
+            auto* target_slot = builder.CreateAlloca(i64, nullptr, "http.exchange.target");
+            auto* ticket = builder.CreateLoad(i64, pslot, "http.exchange.ticket");
+            guard_frame(builder.CreateCall(claim, {ticket, method_slot, target_slot}), "http.exchange.claim");
+            values.emplace(native_http_method_slot, method_slot);
+            values.emplace(native_http_target_slot, target_slot);
+        }
+        if (!actor.http_body_binding.empty()) {
+            auto body_text = module.getOrInsertFunction("oreslang_source_actor_frame_http_body_text",
+                llvm::FunctionType::get(i32, {native_ptr}, false));
+            auto* body_slot = builder.CreateAlloca(i64, nullptr, actor.http_body_binding + ".slot");
+            guard_frame(builder.CreateCall(body_text, {body_slot}), "http.exchange.body_text");
+            values.emplace(actor.http_body_binding, body_slot);
+        }
         for (std::size_t i=0; i<actor.fields.size(); ++i) {
             const auto& field = actor.fields[i];
             llvm::Value* value = builder.CreateCall(fieldRead, {
@@ -4506,6 +4618,15 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             llvm::Value* slot = builder.CreateAlloca(i64, nullptr, field.name + ".slot");
             builder.CreateStore(value, slot);
             values.emplace(field.name, slot);
+        }
+        if (!actor.http_header_writes.empty()) {
+            auto set_header = module.getOrInsertFunction("oreslang_source_actor_frame_http_set_header",
+                llvm::FunctionType::get(i32, {i64, i64}, false));
+            for (const auto& header : actor.http_header_writes) {
+                auto* name = lower(*header.name, builder, i64, values, emptyFields, declarations);
+                auto* value = lower(*header.value, builder, i64, values, emptyFields, declarations);
+                guard_frame(builder.CreateCall(set_header, {name, value}), "http.exchange.set_header");
+            }
         }
         // The compiler owns these three-word stack tokens. Source locals
         // are immutable, synchronous and cannot be moved or borrowed here.
@@ -4527,6 +4648,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             values.emplace(local.name, slot);
             actor_owned_tokens.push_back(token);
         }
+        std::vector<std::pair<std::size_t, llvm::Value*>> string_turn_writes;
         for (const auto& write : actor.on_message.actor_field_writes) {
             auto field = std::find_if(actor.fields.begin(), actor.fields.end(),
                 [&](const LocalBinding& f) { return f.name == write.field; });
@@ -4534,12 +4656,36 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 throw std::runtime_error("invalid actor field write lowering");
             llvm::Value* value = lower(*write.expression, builder, i64, values, emptyFields, declarations);
             const std::size_t index = std::distance(actor.fields.begin(), field);
-            builder.CreateCall(fieldWrite, {actorHeap, currentDomain, currentEpoch,
-                llvm::ConstantInt::get(i64, index), value});
+            if (string_mail) string_turn_writes.emplace_back(index, value);
+            else builder.CreateCall(fieldWrite, {actorHeap, currentDomain, currentEpoch,
+                    llvm::ConstantInt::get(i64, index), value});
             builder.CreateStore(value, values.at(write.field));
+        }
+        if (actor.http_response) {
+            auto respond = module.getOrInsertFunction("oreslang_source_actor_frame_http_respond",
+                llvm::FunctionType::get(i32, {i64, i64, i64}, false));
+            auto* status = lower(*actor.http_response->status, builder, i64, values, emptyFields, declarations);
+            // A forwarder's arguments evaluate before its constant body.
+            llvm::Value* body = nullptr;
+            if (!actor.http_response->forwarder.empty())
+                body = lower(*actor.http_response->body, builder, i64, values, emptyFields, declarations);
+            auto* content_type = lower(*actor.http_response->content_type, builder, i64, values, emptyFields, declarations);
+            if (!body)
+                body = lower(*actor.http_response->body, builder, i64, values, emptyFields, declarations);
+            guard_frame(builder.CreateCall(respond, {status, content_type, body}), "http.exchange.respond");
         }
         llvm::Value* result = lower(*actor.on_message.result, builder, i64, values,
             emptyFields, declarations);
+        if (string_mail) {
+            // A failed text operation poisons its region. Publish actor
+            // state only after the entire synchronous callback succeeds.
+            auto healthy = module.getOrInsertFunction("ores_string_region_is_healthy",
+                llvm::FunctionType::get(i32, {}, false));
+            guard_frame(builder.CreateCall(healthy), "actor.string.region");
+            for (const auto& [index, value] : string_turn_writes)
+                builder.CreateCall(fieldWrite, {actorHeap, currentDomain, currentEpoch,
+                    llvm::ConstantInt::get(i64, index), value});
+        }
         // The native actor scheduler admits no next message until the current
         // synchronous handler has dropped all temporary owners in LIFO order.
         for (auto it = actor_owned_tokens.rbegin();

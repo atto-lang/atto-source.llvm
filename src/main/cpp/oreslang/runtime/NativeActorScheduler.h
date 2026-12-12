@@ -472,6 +472,11 @@ int ores_native_actor_scheduler_configure_io(
     OresNativeActorScheduler* scheduler, uint32_t capacity);
 int ores_native_actor_scheduler_arm_wake_io(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd, uint32_t events);
+/* Arm readiness and its relative deadline under the same publication gate.
+ * A refusal leaves no watch or timer and the caller still owns the ticket. */
+int ores_native_actor_scheduler_arm_wake_io_with_deadline(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd,
+    uint32_t events, uint64_t delay_ns);
 int ores_native_actor_scheduler_cancel_wake_io(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 /* Authenticated current WAKE only. NONE outside that callback.

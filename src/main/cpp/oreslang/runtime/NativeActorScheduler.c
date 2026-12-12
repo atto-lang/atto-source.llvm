@@ -3076,12 +3076,11 @@ int ores_native_actor_scheduler_configure_io(
 #endif
 }
 
-int ores_native_actor_scheduler_arm_wake_io(
+static int arm_wake_io_locked(
         OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events) {
-    if (!s || fd < 0 || !(events & (ORES_NATIVE_IO_READABLE | ORES_NATIVE_IO_WRITABLE))
+    if (fd < 0 || !(events & (ORES_NATIVE_IO_READABLE | ORES_NATIVE_IO_WRITABLE))
             || (events & ~(uint32_t)(ORES_NATIVE_IO_READABLE | ORES_NATIVE_IO_WRITABLE)))
         return 0;
-    lock(s);
     WakeCredit* w = s->io_enabled ? matching_wake_locked(s, ticket) : NULL;
     int ok = w && w->state == WAKE_TRANSFERRED && !w->io_watch && !w->channel_queue
         && !w->critical_slot1 && w != s->scalar_join.waiter && !s->retired
@@ -3110,6 +3109,37 @@ int ores_native_actor_scheduler_arm_wake_io(
                     && pthread_cond_signal(&s->ready) != 0) abort();
         } else {
             ok = 0;
+        }
+    }
+    return ok;
+}
+
+int ores_native_actor_scheduler_arm_wake_io(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events) {
+    if (!s) return 0;
+    lock(s);
+    const int ok = arm_wake_io_locked(s, ticket, fd, events);
+    unlock(s);
+    return ok;
+}
+
+int ores_native_actor_scheduler_arm_wake_io_with_deadline(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd,
+        uint32_t events, uint64_t delay_ns) {
+    if (!s) return 0;
+    lock(s);
+    WakeCredit* w = armable_timer_locked(s, ticket);
+    int ok = 0;
+    if (w) {
+        const uint64_t now = timer_now_locked(s);
+        const OresNativeSuspensionReason original_reason = w->reason;
+        if (delay_ns < UINT64_MAX - now && arm_wake_io_locked(s, ticket, fd, events)) {
+            ok = arm_timer_at_locked(s, ticket, w, now + delay_ns);
+            if (!ok) {
+                io_release_watch_locked(s, w->io_watch);
+                w->io_watch = 0;
+                w->reason = original_reason;
+            }
         }
     }
     unlock(s);

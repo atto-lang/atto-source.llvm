@@ -210,14 +210,24 @@ void validate_native_scalar_types(const Program& program) {
                 // The parser admits String.contains_literal(String) as a pure,
                 // checked scalar call that reuses the ArrayCall node; type it
                 // here as bool instead of treating the String as an array.
-                if (e.name == "contains_literal" && owner.kind != Kind::Array) {
-                    require(owner, scalar(ScalarType::String), e.offset,
-                            "String.contains_literal requires a String receiver");
+                if ((e.name == "contains_literal" || e.name == "starts_with") && owner.kind != Kind::Array) {
+                    const std::string operation = "String." + e.name;
+                    require(owner, scalar(ScalarType::String), e.offset, operation + " requires a String receiver");
                     if (e.arguments.size() != 1)
-                        fail(e.offset, "String.contains_literal requires exactly one String argument");
+                        fail(e.offset, operation + " requires exactly one String argument");
                     require(expression(*e.arguments[0], locals), scalar(ScalarType::String),
-                            e.arguments[0]->offset, "String.contains_literal requires a String needle");
+                            e.arguments[0]->offset, operation + " requires a String needle");
                     return scalar(true);
+                }
+                if (e.name == "replace_literal" && owner.kind != Kind::Array) {
+                    const auto text = scalar(ScalarType::String);
+                    require(owner, text, e.offset, "String.replace_literal requires a String receiver");
+                    if (e.arguments.size() != 2)
+                        fail(e.offset, "String.replace_literal requires two String arguments");
+                    for (const auto& argument : e.arguments)
+                        require(expression(*argument, locals), text, argument->offset,
+                            "String.replace_literal requires String arguments");
+                    return text;
                 }
                 // String.split_literal(String) yields one owned Array<String>.
                 if (e.name == "split_literal" && owner.kind != Kind::Array) {
@@ -421,6 +431,27 @@ void validate_native_scalar_types(const Program& program) {
         for (const auto& field : actor.fields) {
             require(expression(*field.initializer, fields), scalar(false), field.offset, "actor initializer requires int");
             fields.emplace(field.name, scalar(false));
+        }
+        if (actor.claims_http_exchange) {
+            fields.emplace(native_http_method_slot, scalar(ScalarType::String));
+            fields.emplace(native_http_target_slot, scalar(ScalarType::String));
+        }
+        if (!actor.http_body_binding.empty())
+            fields.emplace(actor.http_body_binding, scalar(ScalarType::String));
+        for (const auto& header : actor.http_header_writes) {
+            require(expression(*header.name, fields), scalar(ScalarType::String),
+                    header.name->offset, "HTTP response header name requires String");
+            require(expression(*header.value, fields), scalar(ScalarType::String),
+                    header.value->offset, "HTTP response header value requires String");
+        }
+        if (actor.http_response) {
+            const auto& response = *actor.http_response;
+            require(expression(*response.status, fields), scalar(ScalarType::I64),
+                    response.status->offset, "HTTP response status requires int");
+            require(expression(*response.content_type, fields), scalar(ScalarType::String),
+                    response.content_type->offset, "HTTP response content type requires String");
+            require(expression(*response.body, fields), scalar(ScalarType::String),
+                    response.body->offset, "HTTP response body requires String");
         }
         function(actor.on_message, std::move(fields));
     }
