@@ -1,0 +1,18 @@
+// expect-exit: 42
+import module byte_budget from "atto.core/byte_budget";
+import module arena_lifecycle from "atto.alloc/arena_lifecycle";
+import module stream_watermarks from "atto.std/stream_watermarks";
+
+pub fnc main(): int {
+  val int maximum = 9223372036854775807;
+  if byte_budget.can_fit_bytes(maximum, 1, maximum) then return 1; fi
+  if byte_budget.can_fit_bytes(maximum - 1, 1, maximum) == false then return 2; fi
+  if byte_budget.can_replace_bytes(10, 6, 8, 12) == false then return 3; fi
+  if arena_lifecycle.arena_can_free(true, true, 0, 0, 0, 0, 0) == false then return 4; fi
+  if arena_lifecycle.arena_can_free(true, true, 0, 0, 0, 0, 1) then return 5; fi
+  if arena_lifecycle.arena_next_generation(maximum, maximum) != -1 then return 6; fi
+  if stream_watermarks.stream_should_pause(10, 10) == false then return 7; fi
+  if stream_watermarks.stream_may_resume(4, 10, 10) then return 8; fi
+  if stream_watermarks.stream_can_accept(maximum, 1, maximum) then return 9; fi
+  return 42;
+}

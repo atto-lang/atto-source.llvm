@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "1fc6ececd738482e89a21f5dcda261dff7cd6fac",
-    "tree": "c3087d8a13a130086fb0f7f11e0485dce50d93db"
+    "commit": "d01f0d18c96e534d2b1bc6c58adc48f1b057f7a8",
+    "tree": "9138cfa41b360b03dcc69fb6fd796c8c8daae239"
   },
   "units": [
     {
@@ -67,6 +67,27 @@
       "extension": "vendor/atto-stdlib/extensions/std/path_windows.atto.inc",
       "extension_sha256": "6c9c04bb8295a662a0df9437cd212f23e151acfb123188cf0196381159fbdb2b",
       "output_sha256": "4686bac0eaa8d633b5098518efa08752330eeead93332dce7a3777af7e5cf175"
+    },
+    {
+      "source": "stdlib/core/byte_budget.atto",
+      "output": "stdlib/policy/core/byte_budget.atto",
+      "source_sha256": "3114bd9b4d15ec8088d1a1b8d4f1411e65e4aa7a4766cf624529c6e3feb58e2e",
+      "module_wrap": true,
+      "output_sha256": "862f0393fab9df148f376cc84ed27e10cf68082a8899e2ba67e600d561e3b31a"
+    },
+    {
+      "source": "stdlib/alloc/policy/arena_lifecycle.atto",
+      "output": "stdlib/policy/alloc/arena_lifecycle.atto",
+      "source_sha256": "0646fab42e50896d7cb7910e8805b7f5a8452578e6026699b9ad658252585723",
+      "module_wrap": true,
+      "output_sha256": "31c3e37f31c2fc8230d2fb6a3501e1e7e8ff616698df9abcd98d1e57494a2e45"
+    },
+    {
+      "source": "stdlib/std/stream_watermarks.atto",
+      "output": "stdlib/policy/std/stream_watermarks.atto",
+      "source_sha256": "8814fd504c414006570ae06b4059b777c84ef02882f6175978bb472a2bf1e6f6",
+      "module_wrap": true,
+      "output_sha256": "e68572c4e9af518416894bcdae6cad20bed7f9d464793f84be795e8901f60eae"
     }
   ]
 }

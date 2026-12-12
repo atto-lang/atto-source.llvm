@@ -46,7 +46,8 @@ function(atto_generate_library_table out_dir)
       set(expected_stem "${unit}_${os}")
     endif()
     if(NOT (file STREQUAL "${layer}/${expected_stem}.atto" OR
-            file STREQUAL "stdlib/${layer}/${expected_stem}.atto"))
+            file STREQUAL "stdlib/${layer}/${expected_stem}.atto" OR
+            file STREQUAL "stdlib/policy/${layer}/${expected_stem}.atto"))
       message(FATAL_ERROR "stdlib/LIBRARIES.txt: invalid source path ${file}")
     endif()
     set(key "seen_${layer}_${unit}_${os}")
