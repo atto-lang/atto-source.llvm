@@ -1,4 +1,5 @@
 #include "oreslang/runtime/TenantVm.hpp"
+#include "oreslang/runtime/TenantVmRestartBackoff.hpp"
 #include "oreslang/runtime/ActorSlabHeap32.hpp"
 #include "oreslang/runtime/TenantVmFsTurnAuth.hpp"
 
@@ -603,8 +604,7 @@ struct TenantVmHost::Core {
         const std::size_t failures = actor.recent_failures_ns.size();
         if (failures > limits.restart_budget) return false;
         if (limits.restart_backoff_ms) {
-            const std::uint64_t delay_ns = (std::uint64_t{limits.restart_backoff_ms} * 1000000) << std::min<std::size_t>(failures - 1, 16);
-            actor.backoff_until_ns = now + delay_ns;
+            actor.backoff_until_ns = restart_backoff_deadline_ns(now, limits.restart_backoff_ms, failures);
             std::lock_guard<std::mutex> lock(backoff_mutex);
             backoff.push_back(Backoff{actor.backoff_until_ns, vm, slot, actor.generation});
             std::push_heap(backoff.begin(), backoff.end());
@@ -1341,7 +1341,8 @@ VmOpenResult TenantVmHost::open(VmSpec spec) {
     if (!valid_tenant_id(spec.tenant_id) || !valid_module(spec.module) || l.heap_bytes == 0 ||
         l.heap_bytes > kAddressableBytes - (std::uint64_t{1} << 20) || l.max_actors == 0 ||
         l.mailbox_capacity == 0 || l.max_inflight == 0 || l.max_parallel_turns == 0 ||
-        l.max_payload_bytes == 0 || l.max_reply_bytes == 0 || l.turn_deadline_ms == 0)
+        l.max_payload_bytes == 0 || l.max_reply_bytes == 0 || l.turn_deadline_ms == 0 ||
+        l.restart_window_ms == 0)
         return refuse(Status::InvalidArgument);
     if (!handlers_are_ours()) return refuse(Status::SignalHandlerLost);
 
