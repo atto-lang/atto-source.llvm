@@ -5807,6 +5807,14 @@ if(BUILD_TESTING)
     add_test(NAME dop_parallel_partition_checked COMMAND oreslang-parallel-partition-test)
     set_tests_properties(dop_parallel_partition_checked PROPERTIES TIMEOUT 60)
 
+    add_executable(oreslang-fixed-tree-f64-test tests/fixed_tree_f64_test.cpp)
+    target_include_directories(oreslang-fixed-tree-f64-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-fixed-tree-f64-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-fixed-tree-f64-test PRIVATE -Wall -Wextra -Wpedantic -Werror -fno-fast-math -ffp-contract=off)
+    target_link_libraries(oreslang-fixed-tree-f64-test PRIVATE Threads::Threads)
+    add_test(NAME dop_fixed_tree_f64 COMMAND oreslang-fixed-tree-f64-test)
+    set_tests_properties(dop_fixed_tree_f64 PROPERTIES TIMEOUT 120)
+
     # Byte-for-byte Java/native parity for the same four layouts; the golden file
     # is shared with oreslang-source.java HeterogeneousDataLayoutTest.
     add_executable(oreslang-dop-heterogeneous-layout-golden-test
