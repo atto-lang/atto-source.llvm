@@ -120,9 +120,44 @@ static void restart_matrix() {
     check(cases==43);
     std::cout<<"PASS restart matrix cases="<<cases<<" HOST_ONLY\n";
 }
+static void ordinal_matrix() {
+    unsigned cases=0;
+    for(std::uint64_t limit=1;limit<=4;++limit) {
+        for(bool terminal:{false,true}) {
+            L l("Start","End",2,limit,{{"Start","Read","Start",typeid(Closed)},{"Start","Close","End",typeid(Closed)}});
+            auto h=l.open(); check(bool(h));
+            L::P previous;
+            for(std::uint64_t i=1;i<=limit;++i) {
+                auto p=l.prepare(h,terminal&&i==limit?"Close":"Read"); check(bool(p));
+                check(!l.abort(h)&&l.admit(p)&&l.commit(p));
+                check(!l.reply(previous,typeid(Closed))&&!l.cancel(previous));
+                h=l.reply(p,typeid(Closed)); check(bool(h)); previous=p;
+            }
+            check(!l.reply(previous,typeid(Closed))&&!l.cancel(previous));
+            if(terminal) { check(l.complete(h)&&!l.complete(h)); }
+            else {
+                check(!l.prepare(h,"Unknown"));
+                check(!l.prepare(h,"Read"));
+                check(!l.abort(h)&&!l.complete(h));
+            }
+            auto fresh=l.open(); check(bool(fresh)==(limit>1));
+            if(fresh) { auto p=l.prepare(fresh,"Close");check(l.admit(p)&&l.commit(p));auto closed=l.reply(p,typeid(Closed));check(l.complete(closed)); }
+            ++cases;
+        }
+        // An invalid request at the ordinal limit must not consume the live handle.
+        L l("Start","End",1,limit,{{"Start","Read","Start",typeid(Closed)}});
+        auto h=l.open();
+        for(std::uint64_t i=1;i<=limit;++i){auto p=l.prepare(h,"Read");check(l.admit(p)&&l.commit(p));h=l.reply(p,typeid(Closed));check(bool(h));}
+        check(!l.prepare(h,"Unknown")&&l.abort(h)&&!l.abort(h));
+        ++cases;
+    }
+    check(cases==12);
+    std::cout<<"PASS ordinal matrix cases="<<cases<<" HOST_ONLY\n";
+}
 int main() {
     boundary();
     restart_matrix();
+    ordinal_matrix();
     std::vector<Event> events; for(int i=0;i<2;++i) for(int op=0;op<restart;++op)events.emplace_back(i,static_cast<Op>(op)); events.emplace_back(0,restart);
     State initial{0,0,0}; std::set<State> seen{initial}; std::vector<std::pair<State,std::vector<Event>>> queue{{initial,{}}};
     int attempts=0, accepted=0;
