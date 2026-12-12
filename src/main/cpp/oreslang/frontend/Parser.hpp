@@ -587,9 +587,16 @@ struct ActorHttpHeaderWrite {
 };
 
 struct ActorHttpResponse {
+    std::string forwarder;
     std::unique_ptr<Expression> status;
     std::unique_ptr<Expression> content_type;
     std::unique_ptr<Expression> body;
+};
+
+struct HttpResponseForwarder {
+    std::string name;
+    std::string content_type;
+    bool exported;
 };
 
 struct ActorDecl {
@@ -816,6 +823,7 @@ struct Program {
     bool public_module = false;
     std::vector<ClassDecl> classes;
     std::vector<ActorDecl> actors;
+    std::vector<HttpResponseForwarder> http_response_forwarders;
     std::vector<Function> functions;
     std::vector<ModuleContract> contracts;
     std::vector<TypeOnlyDecl> type_only_declarations;
