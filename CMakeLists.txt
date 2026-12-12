@@ -5815,6 +5815,30 @@ if(BUILD_TESTING)
     add_test(NAME dop_fixed_tree_f64 COMMAND oreslang-fixed-tree-f64-test)
     set_tests_properties(dop_fixed_tree_f64 PROPERTIES TIMEOUT 120)
 
+    add_executable(oreslang-simd-pair-sum-test tests/simd_pair_sum_test.cpp)
+    target_include_directories(oreslang-simd-pair-sum-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-simd-pair-sum-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-simd-pair-sum-test PRIVATE -Wall -Wextra -Wpedantic -Werror -fno-fast-math -ffp-contract=off)
+    target_link_libraries(oreslang-simd-pair-sum-test PRIVATE Threads::Threads)
+    add_test(NAME dop_simd_pair_sum COMMAND oreslang-simd-pair-sum-test)
+    set_tests_properties(dop_simd_pair_sum PROPERTIES TIMEOUT 120)
+
+    add_executable(oreslang-simd-pair-sum-test-scalar tests/simd_pair_sum_test.cpp)
+    target_include_directories(oreslang-simd-pair-sum-test-scalar PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-simd-pair-sum-test-scalar PRIVATE cxx_std_17)
+    target_compile_options(oreslang-simd-pair-sum-test-scalar PRIVATE -Wall -Wextra -Wpedantic -Werror -fno-fast-math -ffp-contract=off)
+    target_link_libraries(oreslang-simd-pair-sum-test-scalar PRIVATE Threads::Threads)
+    add_test(NAME dop_simd_pair_sum-scalar COMMAND oreslang-simd-pair-sum-test-scalar)
+    set_tests_properties(dop_simd_pair_sum-scalar PROPERTIES TIMEOUT 120)
+
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang" AND UNIX)
+        add_test(NAME fixed_tree_strict_fp_compile
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/strict_fp_compile.sh"
+                "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp" "oreslang/runtime/SimdPairSum.hpp")
+        set_tests_properties(fixed_tree_strict_fp_compile PROPERTIES TIMEOUT 60)
+    endif()
+    target_compile_definitions(oreslang-simd-pair-sum-test-scalar PRIVATE ATTO_PAIR_SUM_SCALAR_ONLY)
+
     # Byte-for-byte Java/native parity for the same four layouts; the golden file
     # is shared with oreslang-source.java HeterogeneousDataLayoutTest.
     add_executable(oreslang-dop-heterogeneous-layout-golden-test

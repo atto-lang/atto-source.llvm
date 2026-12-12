@@ -13,6 +13,23 @@ namespace atto::host {
 class ActorIoExecutionV1 final {
     using Ledger=ActorRetirementLedgerV1;
 public:
+    // Fixed-extent worker view. Trusted operations must not retain the view
+    // or data pointer after returning; raw pointer access is not sandboxed.
+    class BufferView final {
+        friend class ActorIoExecutionV1;
+        std::uint8_t* const data_;
+        const std::size_t size_;
+        BufferView(std::uint8_t* data,std::size_t size) noexcept : data_(data),size_(size) {}
+    public:
+        BufferView(const BufferView&)=delete;
+        BufferView& operator=(const BufferView&)=delete;
+        std::size_t size() const noexcept {return size_;}
+        std::uint8_t* data() const noexcept {return data_;}
+        std::uint8_t& operator[](std::size_t i) const {
+            if(i>=size_)throw std::out_of_range("worker buffer extent");
+            return data_[i];
+        }
+    };
     struct Completion {
         Ledger::Ticket ticket;
         std::vector<std::uint8_t> buffer;
@@ -37,7 +54,8 @@ public:
     template<class Operation> Completion run(Operation&& operation){
         if(started_.exchange(true))throw std::logic_error("already started");
         std::exception_ptr error;
-        try{std::forward<Operation>(operation)(buffer_);}catch(...){error=std::current_exception();}
+        BufferView view(buffer_.data(),buffer_.size());
+        try{std::forward<Operation>(operation)(view);}catch(...){error=std::current_exception();}
         Completion result{ticket_,std::move(buffer_),std::move(error)};
         // The worker has stopped accessing storage before publication.
         ledger_.complete_io(ticket_);
