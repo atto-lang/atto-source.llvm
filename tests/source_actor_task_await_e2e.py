@@ -9,7 +9,12 @@ import tempfile
 
 
 def run(command):
-    result = subprocess.run(command, text=True, capture_output=True, timeout=35)
+    try:
+        result = subprocess.run(command, text=True, capture_output=True, timeout=35)
+    except subprocess.TimeoutExpired as failure:
+        raise RuntimeError(
+            f"{command} timed out\nstdout: {failure.stdout!r}\nstderr: {failure.stderr!r}"
+        ) from failure
     if result.returncode:
         raise RuntimeError(f"{command} exited {result.returncode}\n{result.stdout}\n{result.stderr}")
     return result
@@ -47,7 +52,7 @@ def main():
     ir = ir.replace("@oreslang_source_actor_spawn_planned_task_id(", "@test_capture_compiled_task_plan(")
     sources = (
         "ActorOwnedI64Heap", "NativeActorScheduler", "NativeActorFuture",
-        "SourceActorBootstrap", "NativeActorLogicalFramesV1", "NativeExecutionContextStore",
+        "NativeExecutionContextStore",
         "NativeContinuationStore", "NativeAwaitTraceBridge", "NativeLogicalTrace",
     )
     with tempfile.TemporaryDirectory(prefix="atto-actor-task-await-") as temp:
@@ -57,26 +62,32 @@ def main():
         flags = ["-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined"]
         if args.profile == "release":
             flags = ["-O2"]
-        vm = Path(temp) / "vm.o"
+        # Rename the same definitions and call sites for Mach-O and ELF.
+        # GNU ld's --wrap is unavailable on macOS.
+        frame_hooks = tuple(f"ores_logical_frames_v1_{name}" for name in
+                            ("begin", "push", "retain", "release"))
+        vm_hooks = ("ores_native_vm_actor_reserve_wake", "ores_native_vm_try_schedule_task",
+                    "ores_native_vm_retain_current_data")
+        ready_hook = "ores_native_vm_actor_is_current_ready_wake"
+        hook_objects = []
+        for name, renames in (
+            ("NativeActorLogicalFramesV1", [f"-D{fn}=__real_{fn}" for fn in frame_hooks]),
+            ("NativeOresVM", [f"-D{fn}=__real_{fn}" for fn in vm_hooks] +
+             [f"-D{ready_hook}=test_real_actor_is_current_ready_wake"]),
+            ("SourceActorBootstrap", [f"-D{fn}=__wrap_{fn}" for fn in frame_hooks + vm_hooks]),
+        ):
+            obj = Path(temp) / (name + ".o")
+            run([args.clang, *flags, *renames, "-c", str(runtime / (name + ".c")),
+                 "-std=c11", "-pthread", "-I", str(cpp),
+                 "-DORESLANG_SOURCE_ACTOR_TESTING", "-o", str(obj)])
+            hook_objects.append(str(obj))
         run([
-            args.clang, *flags, "-c", str(runtime / "NativeOresVM.c"),
-            "-std=c11", "-pthread", "-I", str(cpp),
-            "-Dores_native_vm_actor_is_current_ready_wake=test_real_actor_is_current_ready_wake",
-            "-o", str(vm),
-        ])
-        run([
-            args.clang, *flags, str(vm), "-x", "ir", str(llvm), "-x", "c",
+            args.clang, *flags, *hook_objects, "-x", "ir", str(llvm), "-x", "c",
             str(tests / "source_actor_task_await_driver.c"),
             *(str(runtime / (name + ".c")) for name in sources),
             "-std=c11", "-pthread", "-I", str(cpp),
             "-DORESLANG_SOURCE_ACTOR_TESTING",
-            "-Wl,--wrap=ores_logical_frames_v1_begin",
-            "-Wl,--wrap=ores_logical_frames_v1_push",
-            "-Wl,--wrap=ores_logical_frames_v1_retain",
-            "-Wl,--wrap=ores_logical_frames_v1_release",
-            "-Wl,--wrap=ores_native_vm_actor_reserve_wake",
-            "-Wl,--wrap=ores_native_vm_try_schedule_task",
-            "-Wl,--wrap=ores_native_vm_retain_current_data", "-o", str(guest),
+            "-o", str(guest),
         ])
         output = run([str(guest)])
         assert "COMPILED_TASK_ROLLBACK_PASS stages=6" in output.stdout
@@ -94,6 +105,7 @@ def main():
         assert "compiled actor TASK/WAKE verified" in output.stdout
         assert "compiled actor timer, cooperation and STOP verified" in output.stdout
         assert "compiled actor revoked WAKE cleanup verified" in output.stdout
+        assert output.stdout.count("COMPILED_TASK_STOP_PEER_PASS") == 1
         assert "accepted=2 processed=0 abandoned=2" in output.stderr
         assert "accepted=2 processed=2 abandoned=0 last=42 successful=2 failed=0" in output.stderr
         print(output.stdout, end="")

@@ -220,6 +220,7 @@ static OresSourceActorMessageReceipt receipt(OresSourceActorId actor) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
     /* Exercise the actual compiler-driven spawn/send/stop entry as well. */
     assert(compiled_source_main() == 42);
 
@@ -262,10 +263,23 @@ int main(void) {
     while (!atomic_load(&ready_check_entered)) poll();
     assert(oreslang_source_actor_test_timer_arms(losing) == 2);
     assert(oreslang_source_actor_try_request_stop_id(losing));
+    assert(!oreslang_source_actor_try_send_id(losing, 2));
+    OresSourceActorId peer = oreslang_source_actor_spawn_planned_task_id(
+        timed_plan.init, timed_plan.body, timed_plan.resume, 1, timed_plan.steps, timed_plan.count);
+    assert(peer != losing);
+    assert(oreslang_source_actor_try_send_id(peer, 1));
+    while (receipt(peer).processed_callbacks < 1) poll();
+    assert(receipt(peer).successful_messages == 1);
+    assert(receipt(peer).last_success_result == 42);
+    assert(receipt(losing).stop_requested && !receipt(losing).processed_callbacks);
     atomic_store(&release_ready_check, 1);
     oreslang_source_actor_join_done_id(losing);
     poll();
     assert(!atomic_load(&losing_resumes));
+    assert(!oreslang_source_actor_try_send_id(losing, 3));
+    assert(!oreslang_source_actor_try_request_stop_id(losing));
+    oreslang_source_actor_stop_id(peer);
+    puts("COMPILED_TASK_STOP_PEER_PASS");
     puts("compiled actor revoked WAKE cleanup verified");
 
     const OresSourceActorId slow = oreslang_source_actor_spawn_task_id(
