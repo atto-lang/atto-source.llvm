@@ -4,7 +4,7 @@
 //! explicit qualified public calls before the normal whole-program checker.
 use atto_compiler::ast::{Expr, ExprKind, Func, Program, Stmt, Type};
 use atto_compiler::lexer::{Tok, Token};
-use atto_compiler::parser::Parser;
+use atto_compiler::parser::{is_reserved, Parser};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn fail(message: &str) -> String {
@@ -19,6 +19,7 @@ fn kind(t: &[Token], i: usize, k: Tok) -> bool {
 fn name(t: &[Token], i: usize) -> Result<String, String> {
     match t.get(i).map(|t| &t.tok) {
         Some(Tok::Ident(n)) if n.len() <= 64 && !n.is_empty()
+            && !is_reserved(n)
             && n.as_bytes()[0].is_ascii_alphabetic()
             && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => Ok(n.clone()),
         _ => Err(fail("expected bounded ASCII identifier")),
@@ -145,6 +146,14 @@ pub fn lower(t: &[Token]) -> Result<Program, String> {
 mod tests {
     use super::*;
     use atto_compiler::lexer::lex;
+
+    #[test]
+    fn reserved_module_names_cannot_enter_lowered_namespace() {
+        for name in ["if", "return", "define", "module", "actor", "true", "core", "alloc", "std", "main", "stdio"] {
+            let source = format!("define module {name} as pub fnc f(): int {{ return 42; }} end pub fnc main(): int {{ return 42; }}");
+            assert!(lower(&lex(&source).unwrap()).is_err(), "{source}");
+        }
+    }
 
     #[test]
     fn finite_namespace_refinement_and_visibility() {
