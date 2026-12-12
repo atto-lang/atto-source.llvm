@@ -1,4 +1,7 @@
-// LLVM-local hosted std backpressure decisions. The runtime enforces admission.
+define module stream_watermarks as
+// Shared AttoLang std source: stdlib/std/stream_watermarks.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// Hosted std backpressure decisions. The runtime enforces admission.
 pub fnc stream_should_pause(int queued_bytes, int high_watermark): bool {
   if queued_bytes < 0 then return true; fi
   if high_watermark <= 0 then return true; fi
@@ -20,3 +23,4 @@ pub fnc stream_can_accept(int queued_bytes, int incoming_bytes, int hard_limit):
   if queued_bytes > hard_limit then return false; fi
   return incoming_bytes <= hard_limit - queued_bytes;
 }
+end
