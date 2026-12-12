@@ -1325,7 +1325,10 @@ int atto_source_actor_publish_code_v1(
         /* A suspended Task continuation belongs to the image that created
          * it; cross-image resume is not part of v1. */
         status = ATTO_ACTOR_CODE_UNSUPPORTED;
-    } else if (fields != actor->fields) {
+    } else if (fields != actor->fields ||
+        (lease && (lease == actor->code_lease || lease == actor->pending_lease))) {
+        /* Each admitted route owns a distinct one-shot lease. Reusing the
+         * same object would let supersession/adoption release a live route. */
         status = ATTO_ACTOR_CODE_SHAPE_MISMATCH;
     } else if (expected_generation != actor->published_generation) {
         status = ATTO_ACTOR_CODE_STALE_GENERATION;
@@ -1389,7 +1392,10 @@ int atto_source_actor_publish_task_code_v1(
         status = ATTO_ACTOR_CODE_BAD_ACTOR;
     } else if (!actor->task_body || actor->on_message) {
         status = ATTO_ACTOR_CODE_UNSUPPORTED;
-    } else if (fields != actor->fields) {
+    } else if (fields != actor->fields ||
+        (lease && (lease == actor->code_lease || lease == actor->pending_lease))) {
+        /* Each admitted route owns a distinct one-shot lease. Reusing the
+         * same object would let supersession/adoption release a live route. */
         status = ATTO_ACTOR_CODE_SHAPE_MISMATCH;
     } else if (expected_generation != actor->published_generation) {
         status = ATTO_ACTOR_CODE_STALE_GENERATION;

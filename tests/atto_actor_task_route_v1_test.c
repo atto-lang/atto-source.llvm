@@ -96,6 +96,8 @@ int main(int argc,char** argv) {
     CHECK(atto_source_actor_publish_task_code_v1(id,1,invalid,&pb.base,1,&gen)==ATTO_ACTOR_CODE_SHAPE_MISMATCH && gen==99);
     CHECK(atto_source_actor_publish_task_code_v1(id,1,b.route,&pb.base,1,&gen)==ATTO_ACTOR_CODE_OK && gen==2);
     generation(id,2,1);
+    CHECK(atto_source_actor_publish_task_code_v1(id,1,b.route,&pb.base,2,&gen)==ATTO_ACTOR_CODE_SHAPE_MISMATCH && gen==2);
+    CHECK(atto_source_actor_publish_task_code_v1(id,1,a.route,&pa.base,2,&gen)==ATTO_ACTOR_CODE_SHAPE_MISMATCH && gen==2);
     CHECK(!atomic_load(&pa.released) && !atomic_load(&pb.released));
     /* Separate actor on new image runs while the first actor is parked. */
     OresSourceActorId other=atto_source_actor_spawn_task_leased_v1(b.init,1,b.route,&peer.base);
@@ -116,7 +118,22 @@ int main(int argc,char** argv) {
     CHECK(!atomic_load(&peer.released));
     oreslang_source_actor_stop_id(other);
     CHECK(atomic_load(&peer.released));
+    /* STOP while retained DATA is still parked. No old callback/plan can
+     * be reclaimed until the actual physical cleanup and join return. */
+    Pin stop_current, stop_pending; pin_init(&stop_current); pin_init(&stop_pending);
+    AttoActorTaskRouteV1 parked=b.route; parked.steps=&plan; parked.step_count=1;
+    atomic_store(&hold_timer,1); atomic_store(&entered,0); atomic_store(&proceed,0);
+    OresSourceActorId stopped=atto_source_actor_spawn_task_leased_v1(b.init,1,parked,&stop_current.base);
+    CHECK(oreslang_source_actor_wait_ready_blocking_id(stopped)==ORES_SOURCE_ACTOR_STARTUP_READY);
+    CHECK(oreslang_source_actor_try_send_id(stopped,1)); wait_flag(&entered);
+    CHECK(atto_source_actor_publish_task_code_v1(stopped,1,b.route,&stop_pending.base,1,&gen)==ATTO_ACTOR_CODE_OK);
+    CHECK(oreslang_source_actor_try_request_stop_id(stopped));
+    CHECK(!atomic_load(&stop_current.released) && !atomic_load(&stop_pending.released));
+    atomic_store(&proceed,1);
+    oreslang_source_actor_join_done_id(stopped);
+    CHECK(atomic_load(&stop_current.released) && atomic_load(&stop_pending.released));
+    CHECK(!oreslang_source_actor_try_send_id(stopped,1));
     CHECK(dlclose(b.dl)==0);
-    puts("ATTO_TASK_ROUTE_GUEST_PASS old=42 new=84 peer=84 releases=4");
+    puts("ATTO_TASK_ROUTE_GUEST_PASS old=42 new=84 peer=84 releases=6 stop_parked=1");
     return 0;
 }

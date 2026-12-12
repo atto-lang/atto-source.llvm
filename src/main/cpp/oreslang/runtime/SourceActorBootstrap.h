@@ -144,7 +144,9 @@ enum {
     ATTO_ACTOR_CODE_EXHAUSTED = 5
 };
 
-/* On ATTO_ACTOR_CODE_OK, one reference of `lease` (may be NULL for a
+/* Non-null lease objects are exclusive one-shot transfers and must not be
+ * shared among routes or actors. Same-actor aliases are refused.
+ * On ATTO_ACTOR_CODE_OK, one reference of `lease` (may be NULL for a
  * statically linked image) transfers to the actor and *out_generation is the
  * new published generation (== expected_generation + 1). On any other result
  * the caller still owns `lease`. */
@@ -167,6 +169,7 @@ OresSourceActorId atto_source_actor_spawn_leased_v1(
  * settlement/STOP. A pending replacement is adopted only at the next DATA
  * boundary, never by a TASK or WAKE callback. No state migration, task cohort
  * admission, parallel DATA turns or compiler deployment descriptor is implied.
+ * Non-null leases must be distinct one-shot objects, not shared among actors.
  * On successful publish ownership transfers; on failure caller retains it.
  * Spawn follows the existing fail-stop checked actor admission contract. */
 typedef struct {

@@ -27,6 +27,6 @@ for opt in 0 2; do
     -Wl,--wrap=ores_native_vm_actor_arm_wake_timer -ldl -o "$work/host"
   ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     timeout 45s "$work/host" "$work/task1.so" "$work/task2.so" | tee "$work/out"
-  grep -Fx 'ATTO_TASK_ROUTE_GUEST_PASS old=42 new=84 peer=84 releases=4' "$work/out"
+  grep -Fx 'ATTO_TASK_ROUTE_GUEST_PASS old=42 new=84 peer=84 releases=6 stop_parked=1' "$work/out"
 done
 echo 'ATTO_TASK_ROUTE_COMPILED_GATE_PASS opt=0,2'
