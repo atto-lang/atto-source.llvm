@@ -3,6 +3,7 @@
 #include "oreslang/backend/LlvmCodegen.hpp"
 #include "oreslang/backend/VerifiedScalarPromotionV1.hpp"
 #include "oreslang/backend/IndexVerifiedLlvmCfgV1.hpp"
+#include "oreslang/backend/IndexCfgReceiptBudgetV1.hpp"
 #include "oreslang/backend/ContinuationCheckpointGraphV1.hpp"
 #include "oreslang/backend/PointerIntCodegen.hpp"
 #include "oreslang/backend/NativeFlatClasses.hpp"
@@ -381,6 +382,36 @@ llvm::Value* lower(const Expression& expr,
         case Expression::Kind::Console: {
             auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             auto* module = builder.GetInsertBlock()->getModule();
+            if (!expr.arguments.empty() || expr.name == "log") {
+                if (expr.arguments.size() > 31 ||
+                        expr.console_argument_types.size() != expr.arguments.size())
+                    throw std::runtime_error("native console argument types not verified");
+                // Snapshot all values before formatting: evaluation order and
+                // effects must not depend on the display conversion.
+                std::vector<llvm::Value*> values{value};
+                for (const auto& arg : expr.arguments)
+                    values.push_back(lower(*arg, builder, i64, storage, field_storage, functions, moves));
+                auto* slots = entry_alloca(builder, i64,
+                    llvm::ConstantInt::get(i64, values.size()), "console.record.handles");
+                for (std::size_t i = 0; i < values.size(); ++i) {
+                    auto* rendered = values[i];
+                    const auto type = i == 0 ? expr.resolved_type : expr.console_argument_types[i - 1];
+                    if (type != ScalarType::String) {
+                        if (type != ScalarType::I64 && type != ScalarType::Bool)
+                            throw std::runtime_error("unsupported native console scalar type");
+                        auto format = module->getOrInsertFunction(
+                            type == ScalarType::I64 ? "ores_string_from_i64" : "ores_string_from_bool",
+                            llvm::FunctionType::get(i64, {i64}, false));
+                        rendered = builder.CreateCall(format, {rendered}, "console.scalar.text");
+                    }
+                    builder.CreateStore(rendered, builder.CreateGEP(i64, slots, llvm::ConstantInt::get(i64, i)));
+                }
+                auto record = module->getOrInsertFunction("ores_string_print_record",
+                    llvm::FunctionType::get(i64, {slots->getType(), i64, i64, i64}, false));
+                return builder.CreateCall(record, {slots, llvm::ConstantInt::get(i64, values.size()),
+                    llvm::ConstantInt::get(i64, expr.name == "log"),
+                    llvm::ConstantInt::get(i64, expr.name != "print")}, "console.record.status");
+            }
             if (expr.resolved_type == ScalarType::I64) {
                 // Decimal text, matching Java's rendering of an int.
                 auto format = module->getOrInsertFunction("ores_string_from_i64", llvm::FunctionType::get(i64, {i64}, false));
@@ -746,6 +777,11 @@ llvm::Value* lower(const Expression& expr,
                 builder.CreateAdd(remainder, right, "mod.add"),
                 builder.CreateSub(remainder, right, "mod.sub"), "mod.adjusted");
             return builder.CreateSelect(negative, adjusted, remainder, "mod");
+        }
+        case Expression::Kind::BitAnd: {
+            llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
+            llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
+            return builder.CreateAnd(left, right, "bitand");
         }
         case Expression::Kind::BitXor: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
@@ -1365,7 +1401,13 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                                   const std::vector<CheckedLogSiteV1>& checked_sites,
                                   bool tenant_vm_guest,
                                   const std::unordered_set<std::string>& interface_declarations,
-                                  const char* hosted_linux_triple = nullptr, std::string* cfg_functions = nullptr) {
+                                  const char* hosted_linux_triple = nullptr, std::string* cfg_functions = nullptr,
+                                  bool atto_scalar_actor_abi = false) {
+    if (atto_scalar_actor_abi && (!wasm32_target || tenant_vm_guest || source.actors.size() != 1 ||
+            cortex_m_target || bounded_allocator_provider || !isolate_entry.empty() || actor_region_v1 ||
+            hosted_linux_triple || cfg_functions || !checked_routines.empty() || !checked_sites.empty() ||
+            !interface_declarations.empty()))
+        throw std::runtime_error("Atto scalar actor ABI requires one actor and isolated wasm32 lowering");
     for (const auto& fn : source.functions) {
         if (fn.bounded_actor_churn && (wasm32_target || cortex_m_target ||
                 bounded_allocator_provider || !isolate_entry.empty() || actor_region_v1 ||
@@ -4517,7 +4559,13 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             actor_index < (tenant_vm_guest ? source.actors.size() : std::size_t{1}); ++actor_index) {
         const auto& actor = source.actors[actor_index];
         const std::string export_prefix = tenant_vm_guest
-            ? "oreslang_vm_actor_" + std::to_string(actor_index) + "_" : std::string("oreslang_wasm_actor_");
+            ? "oreslang_vm_actor_" + std::to_string(actor_index) + "_"
+            : std::string(atto_scalar_actor_abi ? "atto_wasm_actor_" : "oreslang_wasm_actor_");
+        if (atto_scalar_actor_abi) {
+            for (const auto* suffix : {"init", "on_message", "teardown"})
+                if (module.getNamedValue(export_prefix + suffix))
+                    throw std::runtime_error("reserved Atto scalar actor ABI symbol collision");
+        }
         auto* voidTy = llvm::Type::getVoidTy(context);
         auto* zero = llvm::ConstantInt::get(i64, 0);
         auto* one = llvm::ConstantInt::get(i64, 1);
@@ -4937,13 +4985,16 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target,
                                   const std::string& isolate_entry, bool actor_region_v1,
                                   const std::vector<CheckedSourceRoutineV1>& checked_routines,
                                   const std::vector<CheckedLogSiteV1>& checked_sites,
-                                  bool tenant_vm_guest, const char* hosted_linux_triple) {
+                                  bool tenant_vm_guest, const char* hosted_linux_triple,
+                                  bool atto_scalar_actor_abi) {
     return emit_verified_llvm_ir_impl(source, wasm32_target, cortex_m_target,
         bounded_allocator_provider, isolate_entry, actor_region_v1,
-        checked_routines, checked_sites, tenant_vm_guest, {}, hosted_linux_triple);
+        checked_routines, checked_sites, tenant_vm_guest, {}, hosted_linux_triple, nullptr, atto_scalar_actor_abi);
 }
 
 std::string emit_verified_scalar_cfg_v1(const Program& source, std::string_view text, std::string_view unit) {
+    if (!index_cfg_receipt_budget_v1::quoted_unit_fits(unit))
+        throw std::runtime_error("CFG receipt byte budget");
     // Reuse the existing closed-declaration gate; the actual body is obtained
     // from verified LLVM instructions, not the declaration facts.
     (void)index_facts_v1::declarations(source,text,unit,/*allow_public_cfg=*/true);
@@ -4951,9 +5002,12 @@ std::string emit_verified_scalar_cfg_v1(const Program& source, std::string_view 
     (void)emit_verified_llvm_ir_impl(source,false,false,false,{},false,{},{},false,{},nullptr,&functions);
     if (functions.empty()) throw std::runtime_error("lowering did not reach CFG receipt hook");
     const auto digest=package_interface::sha256(std::vector<std::uint8_t>(text.begin(),text.end()));
-    return "{\"schema\":\"atto-index-scalar-cfg-v1\",\"producer\":\"atto-source.llvm\",\"unit\":"+
+    auto receipt = "{\"schema\":\"atto-index-scalar-cfg-v1\",\"producer\":\"atto-source.llvm\",\"unit\":"+
         index_facts_v1::json_unit(unit)+",\"source_sha256\":"+index_facts_v1::json_ascii(digest)+
         ",\"scope\":\"normal-flow-scalar-ssa\",\"functions\":["+functions+"]}";
+    if (!index_cfg_receipt_budget_v1::body_fits(receipt.size()))
+        throw std::runtime_error("CFG receipt byte budget");
+    return receipt;
 }
 
 std::string emit_verified_scalar_namespace_consumer(

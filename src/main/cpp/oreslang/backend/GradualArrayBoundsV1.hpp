@@ -4,6 +4,8 @@
 
 #include <limits>
 #include <map>
+#include <optional>
+#include <set>
 #include <string_view>
 #include <vector>
 
@@ -17,13 +19,36 @@ struct Range {
 struct Site {
     std::size_t offset;
     Range index;
-    std::int64_t length;
-    bool proved() const { return index.lo >= 0 && index.hi < length; }
+    std::string receiver;
+    std::string access;
+    std::optional<std::int64_t> length;
+    bool strict_upper_bound;
+    bool proved() const {
+        return index.lo >= 0 && (strict_upper_bound || (length && index.hi < *length));
+    }
+};
+
+struct Array {
+    std::optional<std::int64_t> length;
+    bool writable;
 };
 
 struct State {
     std::map<std::string, Range> scalars;
-    std::map<std::string, std::int64_t> array_lengths;
+    std::map<std::string, Array> arrays;
+    std::set<std::string> borrowed_parameters;
+    // A relation names an immutable scalar slot and the exact receiver whose
+    // length was tested. True means < length, false means <= length.
+    std::map<std::pair<std::string, std::string>, bool> length_bounds;
+
+    bool has_binding(const std::string& name) const {
+        return scalars.count(name) || arrays.count(name) || borrowed_parameters.count(name);
+    }
+
+    void bound(const std::string& scalar, const std::string& receiver, bool strict) {
+        auto& old = length_bounds[{scalar, receiver}];
+        old = old || strict;
+    }
 };
 
 inline void need(bool accepted, const char* reason) {
@@ -55,6 +80,21 @@ class Analysis {
         return result;
     }
 
+    static std::string receiver_key(const Expression& receiver) {
+        if (receiver.kind == E::Variable) return receiver.name;
+        need(receiver.kind == E::Field && receiver.left &&
+            receiver.left->kind == E::Variable, "expected a direct array field or lexical owner");
+        return receiver.left->name + "." + receiver.name;
+    }
+
+    static std::string length_receiver(const Expression& expr, const State& state) {
+        need(expr.kind == E::Field && expr.name == "size" && expr.left,
+            "expected the size of a tracked array");
+        auto key = receiver_key(*expr.left);
+        need(state.arrays.count(key), "array length receiver identity");
+        return key;
+    }
+
     Range expression(const Expression& expr, State& state, unsigned depth, bool call_statement = false) {
         tick(depth);
         switch (expr.kind) {
@@ -75,30 +115,38 @@ class Analysis {
             case E::Negate:
                 need(expr.left != nullptr, "negation operand");
                 return arithmetic(E::Subtract, {0, 0}, expression(*expr.left, state, depth + 1));
-            case E::Field:
+            case E::Field: {
+                const auto& array = state.arrays.at(length_receiver(expr, state));
+                if (array.length) return {*array.length, *array.length};
+                return {0, std::numeric_limits<std::int64_t>::max()};
+            }
             case E::ArrayCall: {
-                need(expr.left && expr.left->kind == E::Variable, "lexical array owner required");
-                auto owner = state.array_lengths.find(expr.left->name);
-                need(owner != state.array_lengths.end(), "array owner identity");
-                if (expr.kind == E::Field) {
-                    need(expr.name == "size", "array field");
-                    return {owner->second, owner->second};
-                }
+                need(expr.left != nullptr, "array receiver required");
+                const auto key = receiver_key(*expr.left);
+                auto owner = state.arrays.find(key);
+                need(owner != state.arrays.end(), "array owner identity");
+                auto& array = owner->second;
                 const bool write = expr.name == "set";
                 need(expr.arguments.size() == (write ? 2u : 1u) && expr.arguments.front(),
                     "array operation arity");
-                const auto argument = expression(*expr.arguments.front(), state, depth + 1);
+                const auto& index = *expr.arguments.front();
+                const auto argument = expression(index, state, depth + 1);
                 if (write) {
-                    need(call_statement && expr.arguments[1], "set requires a checked value");
+                    need(call_statement && array.writable && expr.arguments[1],
+                        "set requires an exclusive receiver and a checked value");
                     (void)expression(*expr.arguments[1], state, depth + 1);
                 }
                 if (expr.name == "get" || write) {
-                    sites.push_back({expr.offset, argument, owner->second});
+                    const auto bound = state.length_bounds.find({index.name, key});
+                    const bool strict = index.kind == E::Variable &&
+                        bound != state.length_bounds.end() && bound->second;
+                    sites.push_back({expr.offset, argument, key, expr.name, array.length, strict});
                 } else {
-                    need(call_statement && expr.name == "add" && owner->second < 65536,
+                    need(call_statement && expr.name == "add" && array.writable &&
+                        array.length && *array.length < 65536,
                         "array operation outside the checked get/set/add profile");
                     // This is the normal continuation of the checked ABI call.
-                    ++owner->second;
+                    ++*array.length;
                 }
                 return {};
             }
@@ -110,8 +158,7 @@ class Analysis {
 
     void local(const LocalBinding& local, State& state, unsigned depth) {
         tick(depth);
-        need(!state.scalars.count(local.name) && !state.array_lengths.count(local.name),
-            "shadowed binding");
+        need(!state.has_binding(local.name), "shadowed binding");
         need(local.class_name.empty() && local.sum_type.empty() &&
             local.array_record_class.empty() && !local.native_box_i64 &&
             local.task_await_name.empty() && local.future_await_name.empty(),
@@ -120,7 +167,7 @@ class Analysis {
             need(local.array_element_type == ScalarType::I64 && !local.initializer &&
                 local.constructor_arguments.empty() && !local.move_class,
                 "array must be a freshly constructed lexical Array<int>");
-            state.array_lengths.emplace(local.name, 0);
+            state.arrays.emplace(local.name, Array{0, true});
         } else {
             need(local.initializer && !local.assignable && !local.heap_owned &&
                 local.scalar_type == ScalarType::I64, "immutable i64 local required");
@@ -130,9 +177,21 @@ class Analysis {
 
     void condition(const Expression& cond, State& yes, State& no) {
         need(cond.left && cond.right && cond.left->kind == E::Variable &&
-            cond.right->kind == E::Integer, "expected scalar comparison with a literal");
+            !cond.left->native_box_read, "expected a comparison with a tracked scalar");
         auto left = yes.scalars.find(cond.left->name);
         need(left != yes.scalars.end(), "guard must name a scalar local");
+        if (cond.right->kind == E::Field) {
+            const auto key = length_receiver(*cond.right, yes);
+            switch (cond.kind) {
+                case E::Less: yes.bound(cond.left->name, key, true); break;
+                case E::LessEqual: yes.bound(cond.left->name, key, false); break;
+                case E::Greater: no.bound(cond.left->name, key, false); break;
+                case E::GreaterEqual: no.bound(cond.left->name, key, true); break;
+                default: need(false, "expected an ordered array-length comparison");
+            }
+            return;
+        }
+        need(cond.right->kind == E::Integer, "expected a literal or exact receiver length");
         const auto value = cond.right->integer;
         Range taken = left->second;
         Range other = taken;
@@ -171,7 +230,7 @@ class Analysis {
         need(counter && counter->initializer && counter->initializer->kind == E::Integer &&
             counter->initializer->integer == 0, "counted bounds loop must initialize its counter to zero");
         const auto& name = counter->name;
-        need(!incoming.scalars.count(name) && !incoming.array_lengths.count(name),
+        need(!incoming.has_binding(name),
             "counted loop counter shadows a tracked binding");
         const auto* guard = loop.condition.get();
         need(guard && guard->kind == E::Less && names_counter(guard->left, name) && guard->right,
@@ -193,6 +252,13 @@ class Analysis {
         // increment remains representable even when upper.hi is INT64_MAX.
         // The body admits no scalar rebindings or length changes.
         body.scalars.emplace(name, Range{0, upper.hi - 1});
+        if (limit.kind == E::Field) {
+            body.bound(name, length_receiver(limit, body), true);
+        } else if (limit.kind == E::Variable) {
+            for (const auto& entry : incoming.length_bounds) {
+                if (entry.first.first == limit.name) body.bound(name, entry.first.second, true);
+            }
+        }
         need(!statements(loop.then_statements, body, depth + 1, true),
             "counted bounds loop requires normal backedge control");
     }
@@ -235,7 +301,11 @@ class Analysis {
                     const auto& continuing = yes_returns ? no : yes;
                     // Only bindings from the outer lexical scope survive.
                     for (auto& [name, range] : state.scalars) range = continuing.scalars.at(name);
-                    for (auto& [name, length] : state.array_lengths) length = continuing.array_lengths.at(name);
+                    for (auto& [name, array] : state.arrays) array = continuing.arrays.at(name);
+                    for (const auto& [key, strict] : continuing.length_bounds) {
+                        if (state.scalars.count(key.first) && state.arrays.count(key.second))
+                            state.bound(key.first, key.second, strict);
+                    }
                     break;
                 }
                 default:
@@ -246,18 +316,42 @@ class Analysis {
     }
 
 public:
-    std::vector<Site> run(const Function& fn) {
+    std::vector<Site> run(const Program& program, const Function& fn) {
         need(!fn.returns_void && fn.return_type == ScalarType::I64 &&
             !fn.has_declared_effects && fn.early_returns.empty() &&
-            !fn.caught_throw_value && fn.caught_throw_defers.empty(),
+            !fn.caught_throw_value && fn.caught_throw_defers.empty() &&
+            !fn.async_source_i64 && !fn.scalar_while && !fn.foreign_import &&
+            !fn.native_internal && fn.c_export_u32_symbol.empty() && fn.method_owner.empty() &&
+            fn.generic_parameters.empty() &&
+            fn.source_tasks.empty() && fn.future_pipelines.empty() &&
+            fn.ready_future_name.empty() && fn.ready_await_actor.empty() &&
+            fn.done_await_actor.empty() && fn.actor_task_await_name.empty() &&
+            fn.actor_spawns.empty() && fn.actor_sends.empty() && fn.actor_stops.empty() &&
+            fn.actor_actions.empty() && fn.return_class.empty() && fn.return_sum.empty(),
             "selected callable must have ordinary scalar control flow");
         State state;
         for (const auto& parameter : fn.parameters) {
-            need(parameter.mode == Parameter::Mode::Value &&
-                parameter.scalar_type == ScalarType::I64 &&
-                parameter.class_name.empty() && parameter.sum_type.empty(),
-                "selected callable requires scalar i64 parameters");
-            state.scalars.emplace(parameter.name, Range{});
+            need(parameter.sum_type.empty() && parameter.pending_type_alias.empty() &&
+                parameter.generic_type.empty() && !state.has_binding(parameter.name),
+                "selected callable parameter identity");
+            if (parameter.class_name.empty()) {
+                need(parameter.mode == Parameter::Mode::Value && parameter.scalar_type == ScalarType::I64,
+                    "selected callable requires value i64 scalar parameters");
+                state.scalars.emplace(parameter.name, Range{});
+                continue;
+            }
+            need(parameter.mode != Parameter::Mode::Value, "array fields require a borrowed parameter");
+            state.borrowed_parameters.insert(parameter.name);
+            const auto cls = std::find_if(program.classes.begin(), program.classes.end(),
+                [&](const auto& decl) { return decl.name == parameter.class_name; });
+            need(cls != program.classes.end(), "borrowed array container class");
+            for (const auto& field : cls->fields) {
+                if (field.public_member && field.final_field && field.int_array &&
+                    field.array_element_type == ScalarType::I64 && field.array_record_class.empty()) {
+                    const bool writable = parameter.mode == Parameter::Mode::BorrowMut && field.mutable_referent;
+                    state.arrays.emplace(parameter.name + "." + field.name, Array{std::nullopt, writable});
+                }
+            }
         }
         for (const auto& binding : fn.locals) {
             // Native desugaring captures discarded array-call statements in
@@ -279,7 +373,15 @@ public:
 
 inline std::string verify(const Program& program, std::string_view source,
                           std::string_view selected, bool require) {
-    (void)index_facts_v1::declarations(program, source, "bounds.atto", true);
+    if (program.classes.empty()) {
+        (void)index_facts_v1::declarations(program, source, "bounds.atto", true);
+    } else {
+        need(program.imports.empty() && program.namespace_imports.empty() && program.exports.empty() &&
+            program.module.empty() && program.namespace_name.empty() && program.actors.empty() &&
+            program.generators.empty() && program.cooperative_loops.empty() && !program.native_continuation &&
+            !program.pointer_int_plan && !program.foreign_i64_granted && !program.inverted_main,
+            "borrowed bounds require a closed synchronous source unit");
+    }
     const Function* fn = nullptr;
     for (const auto& candidate : program.functions) {
         if (candidate.name != selected) continue;
@@ -287,7 +389,7 @@ inline std::string verify(const Program& program, std::string_view source,
         fn = &candidate;
     }
     if (!fn) throw std::runtime_error("E_VERIFY_BOUNDS_SCOPE: unknown callable");
-    const auto sites = Analysis().run(*fn);
+    const auto sites = Analysis().run(program, *fn);
     if (require && sites.empty())
         throw std::runtime_error("E_VERIFY_BOUNDS_EMPTY: selected callable has no bounds obligations");
 
@@ -304,16 +406,20 @@ inline std::string verify(const Program& program, std::string_view source,
         const auto column = newline == std::string_view::npos ? prefix.size() + 1 : prefix.size() - newline;
         if (require && !site.proved()) {
             throw std::runtime_error("E_VERIFY_BOUNDS_UNPROVEN: line " + std::to_string(line) +
-                " index interval " + std::to_string(site.index.lo) + "..=" +
-                std::to_string(site.index.hi) + " is outside the proven bounds for length " +
-                std::to_string(site.length));
+                " " + site.access + " on " + site.receiver +
+                " requires proof that 0 <= index < " + site.receiver + ".size" +
+                " (index interval " + std::to_string(site.index.lo) + "..=" +
+                std::to_string(site.index.hi) + ")");
         }
         if (!first) report += ',';
         first = false;
         report += "{\"line\":" + std::to_string(line) + ",\"column\":" + std::to_string(column) +
             ",\"index_min\":\"" + std::to_string(site.index.lo) +
             "\",\"index_max\":\"" + std::to_string(site.index.hi) +
-            "\",\"length\":" + std::to_string(site.length) +
+            "\",\"length\":" + (site.length ? std::to_string(*site.length) : "null") +
+            ",\"receiver\":" + index_facts_v1::json_ascii(site.receiver) +
+            ",\"access\":" + index_facts_v1::json_ascii(site.access) +
+            ",\"length_guard\":" + (site.strict_upper_bound ? "true" : "false") +
             ",\"result\":\"" + (site.proved() ? "proved" : "unresolved") +
             "\",\"runtime_check\":\"retained\"}";
     }

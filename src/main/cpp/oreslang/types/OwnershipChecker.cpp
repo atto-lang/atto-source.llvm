@@ -209,7 +209,7 @@ Loan acquire(const Expression& expr, Mode expected, Locals& locals) {
             (exclusive && (root_shared || source.direct_shared_loans.count(projection)));
     }
     if (conflict)
-        reject(expr, "conflicting active native borrow of '" + root->name + "'");
+        reject(expr, "E_BORROW: conflicting active native borrow of '" + root->name + "'");
     if (exclusive) {
         source.exclusive_loan = true;
         if (direct) source.direct_exclusive_loans.insert(projection);
@@ -346,11 +346,13 @@ void check_value(const Expression& expr, Locals& locals, const Functions& functi
             return;
         case Expression::Kind::Console:
             check_value(*expr.left, locals, functions);
+            for (const auto& arg : expr.arguments)
+                check_value(*arg, locals, functions);
             return;
         case Expression::Kind::Variable: {
             LocalOwnership& source = local(expr, locals);
             if (source.moved)
-                reject(expr, "use of explicitly moved int '" + expr.name + "'");
+                reject(expr, "E_MOVED: use of explicitly moved int '" + expr.name + "'");
             if (source.exclusive_loan)
                 reject(expr, "read conflicts with active mutable borrow of '" + expr.name + "'");
             if (source.native_box_i64 && !expr.native_box_read)
@@ -452,6 +454,7 @@ void check_value(const Expression& expr, Locals& locals, const Functions& functi
         case Expression::Kind::ShiftRight:
         case Expression::Kind::ShiftUnsignedRight:
         case Expression::Kind::Modulo:
+        case Expression::Kind::BitAnd:
         case Expression::Kind::BitXor:
         case Expression::Kind::Equal:
         case Expression::Kind::NotEqual:
@@ -559,6 +562,7 @@ void check_pure_guard(const Expression& expr, Locals& locals, const Functions& f
         case Expression::Kind::ShiftRight:
         case Expression::Kind::ShiftUnsignedRight:
         case Expression::Kind::Modulo:
+        case Expression::Kind::BitAnd:
         case Expression::Kind::BitXor:
         case Expression::Kind::Equal:
         case Expression::Kind::NotEqual:
@@ -648,6 +652,7 @@ void check_caught_throw_scalar_read(const Expression& expr, Locals& locals,
         case Expression::Kind::ShiftRight:
         case Expression::Kind::ShiftUnsignedRight:
         case Expression::Kind::Modulo:
+        case Expression::Kind::BitAnd:
         case Expression::Kind::BitXor:
         case Expression::Kind::Equal:
         case Expression::Kind::NotEqual:

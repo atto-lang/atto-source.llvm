@@ -163,10 +163,10 @@ foreach(alias IN ITEMS ifnot unless)
   foreach(value IN ITEMS 0 1 -1)
     reject_case("${alias}_integer_${value}"
       "pub fnc main(): int { do ${alias} ${value} then return 1; else return 0; fi return 9; }\n"
-      "! requires bool")
+      "logical '!' requires bool, got int")
     reject_case("${alias}_value_integer_${value}"
       "pub fnc main(): int { return ${alias} ${value} then 1 else 0 fi; }\n"
-      "! requires bool")
+      "logical '!' requires bool, got int")
   endforeach()
 endforeach()
 run_case(do_ifnot_loop_break "${fixtures}/do_ifnot_loop_break.atto" 3)
@@ -188,10 +188,10 @@ reject_case(comma_body_empty
   "empty item")
 
 # The native scalar compiler has no checked lambda closure/tuple stage ABI.
-# Lexical rejection is intentional until this gets real LLVM guest lowering.
+# Require the specific typed lowering rejection, not arbitrary syntax failure.
 reject_case(comma_lambda_not_lowered
   "fnc main() -> int :: val int x = 5, x |> |n| => int -> n + 1 end\n"
-  "unsupported Oreslang token")
+  "NATIVE_INLINE_LAMBDA_UNSUPPORTED")
 reject_case(typed_inline_lambda_not_lowered
   "fnc main(): int { val int f = || => int -> 42; return f(); }\n"
   "NATIVE_LAMBDA_CLOSURE_UNSUPPORTED")
