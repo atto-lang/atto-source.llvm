@@ -7,8 +7,9 @@ import {join,resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
-assert.equal(process.argv.length,5);
-const [compiler,auditor,corpus]=process.argv.slice(2).map(x=>resolve(x));
+assert.ok(process.argv.length===5||(process.argv.length===6&&process.argv[5]==='--dynamic'));
+const dynamic=process.argv.length===6;
+const [compiler,auditor,corpus]=process.argv.slice(2,5).map(x=>resolve(x));
 const runtime=resolve(dirname(fileURLToPath(import.meta.url)),'../src/main/cpp/oreslang/runtime/NativeRecordRegion.c');
 const stringRuntime=join(dirname(runtime),'NativeStringRegion.c');
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -35,10 +36,10 @@ for(const [i,row] of expected.trimEnd().split('\n').entries()){
   // Closed literal specialization, explicitly NOT original dynamic corpus.
   const literal=v=>v==='-9223372036854775808'?'(-9223372036854775807 - 1)':'('+v+')';
   const expr=m[1].replace(/\b[xy]\b/g,v=>literal(v==='x'?m[2]:m[3]));
-  cases.push({id,expr,want});
+  cases.push({id,expr,want,dynamicExpr:m[1],args:literal(m[2])+', '+literal(m[3])});
 }
-cases.push({id:'first-overflow',expr:'(9223372036854775807 + 1) + Integer.rem(42, 0)',want:'OVERFLOW'});
-cases.push({id:'first-zero',expr:'Integer.mod(42, 0) + (9223372036854775807 + 1)',want:'ZERO'});
+cases.push({id:'first-overflow',expr:'(9223372036854775807 + 1) + Integer.rem(42, 0)',want:'OVERFLOW',dynamicExpr:'(x + 1) + Integer.rem(42, y)',args:'9223372036854775807, 0'});
+cases.push({id:'first-zero',expr:'Integer.mod(42, 0) + (9223372036854775807 + 1)',want:'ZERO',dynamicExpr:'Integer.mod(42, y) + (x + 1)',args:'9223372036854775807, 0'});
 assert.equal(cases.length,169);
 const tmp=mkdtempSync(join(tmpdir(),'atto-closed-receipt-'));
 const observer=join(tmp,'observer.c'),input=join(tmp,'guest.atto'),ir=join(tmp,'guest.ll'),exe=join(tmp,'guest');
@@ -58,8 +59,10 @@ function run(cmd,args,status=0){
 }
 const receipts=[],failures=[];let values=0,zero=0,overflow=0;
 try{
-  for(const {id,expr,want} of cases){
-    const source='pub fnc main(): int {\n  val Result<int, Error> wrapped = trap! ('+expr+');\n  return wrapped.is_err() ? wrapped.unwrap_or(42) : 42;\n}\n';
+  for(const {id,expr,want,dynamicExpr,args} of cases){
+    const source=dynamic ?
+      'fnc checked(int x, int y): int {\n  val Result<int, Error> wrapped = trap! ('+dynamicExpr+');\n  return wrapped.is_err() ? wrapped.unwrap_or(42) : 42;\n}\npub fnc main(): int { return checked('+args+'); }\n' :
+      'pub fnc main(): int {\n  val Result<int, Error> wrapped = trap! ('+expr+');\n  return wrapped.is_err() ? wrapped.unwrap_or(42) : 42;\n}\n';
     writeFileSync(input,source);
     try{
       const emitted=run(compiler,['--target=host',input]);
@@ -89,9 +92,9 @@ try{
     }catch(e){failures.push({id,stage:'emit-audit',detail:String(e.message).slice(0,1000)});}
   }
   for(const f of failures.slice(0,25))console.log(JSON.stringify(f));
-  console.log(JSON.stringify({kind:'LLVM_CLOSED_TRAP_RECORD_OBSERVATION',cases:169,executions:receipts.length,values,zero,overflow,failures:failures.length,receipt_sha256:sha(receipts.join('\n')+'\n'),original_dynamic_corpus:false}));
+  console.log(JSON.stringify({kind:'LLVM_CLOSED_TRAP_RECORD_OBSERVATION',cases:169,executions:receipts.length,values,zero,overflow,failures:failures.length,receipt_sha256:sha(receipts.join('\n')+'\n'),original_dynamic_corpus:false,operand_profile:dynamic?'dynamic':'closed'}));
   assert.equal(failures.length,0);
   assert.equal(receipts.length,338);assert.equal(values,290);assert.equal(zero,42);assert.equal(overflow,6);
   for(const [name,bytes] of files)assert.equal(sha(readFileSync(join(corpus,name))),sha(bytes));
-  console.log('LLVM_CLOSED_TRAP_RECORD_PASS cases=169 actual_executions=338 typed_identity=true first_fault=true');
+  console.log('LLVM_'+(dynamic?'DYNAMIC':'CLOSED')+'_TRAP_RECORD_PASS cases=169 actual_executions=338 typed_identity=true first_fault=true');
 }finally{rmSync(tmp,{recursive:true,force:true});}

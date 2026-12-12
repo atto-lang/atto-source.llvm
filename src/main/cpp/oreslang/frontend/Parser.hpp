@@ -189,6 +189,38 @@ inline bool native_trap_contains_remainder(const Expression& e) {
            (e.right && native_trap_contains_remainder(*e.right));
 }
 
+// Dynamic recovery remains a named rem/mod expression profile. The separate
+// closed predicate is still used by callers requiring constant expressions.
+// Type and ownership passes must independently validate every scalar read.
+inline bool native_trap_plain_scalar_tree(const Expression& e, std::size_t depth = 0) {
+    using K = Expression::Kind;
+    if (depth > 64 || e.native_box_read || !e.resolved_class.empty() ||
+        !e.sum_type.empty() || e.trap_origin || e.pipeline_stage ||
+        !e.arguments.empty() || !e.argument_names.empty() ||
+        !e.type_arguments.empty() || e.type_arguments_present ||
+        e.condition || e.condition_lhs || e.condition_rhs ||
+        e.when_true || e.when_false || !e.recur_names.empty() ||
+        !e.recur_initializers.empty() || !e.recur_predicates.empty() ||
+        !e.recur_results.empty() || !e.recur_updates.empty()) return false;
+    switch (e.kind) {
+        case K::Integer:
+        case K::Variable:
+            return !e.left && !e.right;
+        case K::Negate:
+            return e.left && !e.right && native_trap_plain_scalar_tree(*e.left, depth + 1);
+        case K::Add: case K::Subtract: case K::Multiply:
+        case K::Remainder: case K::Modulo:
+            return e.left && e.right &&
+                native_trap_plain_scalar_tree(*e.left, depth + 1) &&
+                native_trap_plain_scalar_tree(*e.right, depth + 1);
+        default: return false;
+    }
+}
+inline bool native_trap_recoverable_integer(const Expression& e) {
+    return native_trap_pure_integer(e) ||
+        (native_trap_plain_scalar_tree(e) && native_trap_contains_remainder(e));
+}
+
 
 struct Parameter {
     enum class Mode { Value, Borrow, BorrowMut };
