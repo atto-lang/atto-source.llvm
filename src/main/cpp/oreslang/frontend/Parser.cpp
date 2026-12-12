@@ -5887,7 +5887,9 @@ private:
                     binding.name = identifier();
                     if (!accept("as")) require(":");
                 }
-                if (alias_prefixed) {
+                if (alias_prefixed || (type_right_const &&
+                        token_.kind == Kind::Identifier &&
+                        scalar_alias_targets_.count(std::string(token_.text)))) {
                     binding.pending_type_alias = std::string(token_.text);
                     advance();
                     binding.scalar_type = resolve_scalar_alias(binding.pending_type_alias);
