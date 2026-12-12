@@ -85,8 +85,35 @@ static void boundary() {
     auto closed=l.reply(close,typeid(Closed)); check(l.complete(closed)&&!l.complete(closed));
     check(l.restart()&&!l.restart()&&!l.open());
 }
+static void restart_matrix() {
+    unsigned cases = 0;
+    for (std::uint64_t limit=1; limit<=4; ++limit) {
+        for (unsigned phase=0; phase<4; ++phase) {
+            for (std::uint64_t generation=1; generation<=limit; ++generation) {
+                L l("Start", "End", 1, limit, {{"Start", "Close", "End", typeid(Closed)}});
+                for (std::uint64_t g=1; g<generation; ++g) check(l.restart());
+                auto h=l.open(); check(bool(h)); L::P p;
+                if (phase>=1) { p=l.prepare(h,"Close"); check(bool(p)); }
+                if (phase>=2) check(l.admit(p));
+                if (phase>=3) check(l.commit(p));
+                check(l.restart()==(generation<limit));
+                auto fresh=l.open(); check(bool(fresh)==(generation<limit));
+                L::P next;
+                if (fresh) { next=l.prepare(fresh,"Close"); check(l.admit(next)&&l.commit(next)); }
+                check(!l.prepare(h,"Close")&&!l.abort(h)&&!l.complete(h));
+                check(!l.admit(p)&&!l.commit(p)&&!l.cancel(p)&&!l.reply(p,typeid(Closed)));
+                if (next) { auto terminal=l.reply(next,typeid(Closed)); check(bool(terminal)); check(l.complete(terminal)&&!l.complete(terminal)); }
+                if (generation==limit) check(!l.restart()&&!l.open());
+                ++cases;
+            }
+        }
+    }
+    check(cases==40);
+    std::cout<<"PASS restart matrix cases="<<cases<<" HOST_ONLY\n";
+}
 int main() {
     boundary();
+    restart_matrix();
     std::vector<Event> events; for(int i=0;i<2;++i) for(int op=0;op<restart;++op)events.emplace_back(i,static_cast<Op>(op)); events.emplace_back(0,restart);
     State initial{0,0,0}; std::set<State> seen{initial}; std::vector<std::pair<State,std::vector<Event>>> queue{{initial,{}}};
     int attempts=0, accepted=0;
