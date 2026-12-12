@@ -1479,6 +1479,26 @@ if(BUILD_TESTING)
     set_tests_properties(native_verified_namespace_parser_v2_host_only
         PROPERTIES TIMEOUT 30)
 
+    add_executable(atto-native-par-protocol-preflight-test
+        tests/native_par_protocol_preflight_test.cpp
+        src/main/cpp/oreslang/frontend/Parser.cpp
+        src/main/cpp/oreslang/frontend/MethodResolver.cpp
+        src/main/cpp/oreslang/types/NativeScalarTypes.cpp
+        src/main/cpp/oreslang/types/OwnershipChecker.cpp)
+    target_include_directories(atto-native-par-protocol-preflight-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp"
+        "${LLVM_INCLUDE_DIRS}")
+    target_link_libraries(atto-native-par-protocol-preflight-test PRIVATE
+        ${ORE_LLVM_LIBS})
+    target_compile_options(atto-native-par-protocol-preflight-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    target_compile_definitions(atto-native-par-protocol-preflight-test PRIVATE
+        ATTO_PAR_FIXTURE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/actor-protocol-typestate-v1")
+    add_test(NAME native_par_protocol_preflight_host_only
+        COMMAND atto-native-par-protocol-preflight-test)
+    set_tests_properties(native_par_protocol_preflight_host_only
+        PROPERTIES TIMEOUT 30)
+
     # G1 typed-device-IR prototype only: NOT parsed .atto guest, PTX, or GPU
     # execution. Keep independent of the native host scalar compiler.
     add_executable(oreslang-gpu-g1-typed-saxpy-ir-test
@@ -5756,6 +5776,36 @@ if(BUILD_TESTING)
         COMMAND oreslang-dop-heterogeneous-layout-test)
     set_tests_properties(dop_heterogeneous_four_layout_checked_geometry
         PROPERTIES TIMEOUT 20)
+
+    add_executable(oreslang-dop-heterogeneous-layout-differential-test
+        tests/dop_heterogeneous_layout_differential_test.cpp)
+    target_include_directories(oreslang-dop-heterogeneous-layout-differential-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-dop-heterogeneous-layout-differential-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-dop-heterogeneous-layout-differential-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME dop_heterogeneous_four_layout_differential
+        COMMAND oreslang-dop-heterogeneous-layout-differential-test)
+    set_tests_properties(dop_heterogeneous_four_layout_differential
+        PROPERTIES TIMEOUT 20)
+
+    find_package(Threads REQUIRED)
+    add_executable(oreslang-parallel-layout-kernel-test tests/parallel_layout_kernel.cpp)
+    target_include_directories(oreslang-parallel-layout-kernel-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-parallel-layout-kernel-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-parallel-layout-kernel-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(oreslang-parallel-layout-kernel-test PRIVATE Threads::Threads)
+    add_test(NAME dop_parallel_layout_native_kernel COMMAND oreslang-parallel-layout-kernel-test)
+    set_tests_properties(dop_parallel_layout_native_kernel PROPERTIES TIMEOUT 60)
+
+    add_executable(oreslang-parallel-partition-test tests/parallel_partition_test.cpp)
+    target_include_directories(oreslang-parallel-partition-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-parallel-partition-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-parallel-partition-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME dop_parallel_partition_checked COMMAND oreslang-parallel-partition-test)
+    set_tests_properties(dop_parallel_partition_checked PROPERTIES TIMEOUT 60)
 
     # Byte-for-byte Java/native parity for the same four layouts; the golden file
     # is shared with oreslang-source.java HeterogeneousDataLayoutTest.

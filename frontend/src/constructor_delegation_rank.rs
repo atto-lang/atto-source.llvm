@@ -39,7 +39,7 @@ pub fn validate(edges: &[Option<usize>], ranks: &[u8]) -> Result<(), RankError> 
 }
 
 /// Generate exact distance-to-terminal ranks with a bounded iterative walk.
-/// O(n^2) time and O(n) storage, with n <= 64. No recursion or wraparound.
+/// O(n) time and O(n) storage, with n <= 64. No recursion or wraparound.
 pub fn certify(edges: &[Option<usize>]) -> Result<Vec<u8>, RankError> {
     let n = edges.len();
     if n == 0 || n > MAX_CONSTRUCTORS {
@@ -48,18 +48,41 @@ pub fn certify(edges: &[Option<usize>]) -> Result<Vec<u8>, RankError> {
     if edges.iter().flatten().any(|&j| j >= n) {
         return Err(RankError::Edge);
     }
-    let mut ranks = Vec::with_capacity(n);
+    // Each vertex is visited once; completed suffixes are reused.
+    let mut ranks = vec![0u8; n];
+    let mut active = [false; MAX_CONSTRUCTORS];
+    let mut done = [false; MAX_CONSTRUCTORS];
+    let mut path = [0usize; MAX_CONSTRUCTORS];
     for start in 0..n {
         let mut current = start;
-        let mut distance = 0usize;
-        while let Some(next) = edges[current] {
-            distance += 1;
-            if distance >= n {
+        let mut len = 0;
+        while !done[current] {
+            if active[current] {
                 return Err(RankError::Cycle);
             }
-            current = next;
+            active[current] = true;
+            if let Some(next) = edges[current] {
+                path[len] = current;
+                len += 1;
+                current = next;
+            } else {
+                done[current] = true;
+                active[current] = false;
+                break;
+            }
         }
-        ranks.push(distance as u8);
+        let mut rank = usize::from(ranks[current]);
+        while len != 0 {
+            len -= 1;
+            let vertex = path[len];
+            rank += 1;
+            if rank >= n {
+                return Err(RankError::Rank);
+            }
+            ranks[vertex] = rank as u8;
+            active[vertex] = false;
+            done[vertex] = true;
+        }
     }
     validate(edges, &ranks)?;
     Ok(ranks)
@@ -121,8 +144,10 @@ mod tests {
 
     #[test]
     fn every_small_rank_vector_matches_independent_distance_oracle() {
-        for n in 1usize..=4 {
+        let (mut graphs, mut vectors, mut valid) = (0usize, 0usize, 0usize);
+        for n in 1usize..=5 {
             for mut graph in 0..(n + 1).pow(n as u32) {
+                graphs += 1;
                 let edges: Vec<_> = (0..n).map(|_| {
                     let digit = graph % (n + 1);
                     graph /= n + 1;
@@ -138,17 +163,27 @@ mod tests {
                     }
                     None
                 }).collect();
+                // Exercise certificate generation itself on all five-node
+                // graphs, not only the validator on candidate rank vectors.
+                match &expected {
+                    Some(ranks) => assert_eq!(certify(&edges).as_ref(), Ok(ranks)),
+                    None => assert_eq!(certify(&edges), Err(RankError::Cycle)),
+                }
                 for mut encoded in 0..n.pow(n as u32) {
                     let ranks: Vec<_> = (0..n).map(|_| {
                         let rank = (encoded % n) as u8;
                         encoded /= n;
                         rank
                     }).collect();
-                    assert_eq!(validate(&edges, &ranks).is_ok(),
-                        expected.as_ref() == Some(&ranks));
+                    let correct = expected.as_ref() == Some(&ranks);
+                    assert_eq!(validate(&edges, &ranks).is_ok(), correct);
+                    vectors += 1;
+                    valid += usize::from(correct);
                 }
             }
         }
+        assert_eq!((graphs, vectors, valid), (8476, 24461766, 1441));
+        println!("LLVM_BROWSER_RANK_PASS graphs={graphs} vectors={vectors} valid={valid}");
     }
 
     #[test]
@@ -158,6 +193,14 @@ mod tests {
             let expected: Vec<_> = (0..n).map(|i| i as u8).collect();
             assert_eq!(certify(&edges), Ok(expected));
         }
+        let mut reverse: Vec<_> = (0..MAX_CONSTRUCTORS)
+            .map(|i| (i + 1 < MAX_CONSTRUCTORS).then_some(i + 1)).collect();
+        assert_eq!(certify(&reverse), Ok((0..MAX_CONSTRUCTORS as u8).rev().collect()));
+        for edge in reverse.iter_mut().take(32) { *edge = Some(32); }
+        let shared = certify(&reverse).unwrap();
+        assert!(shared.iter().take(32).all(|&rank| rank == 32));
+        reverse[63] = Some(32);
+        assert_eq!(certify(&reverse), Err(RankError::Cycle));
         assert_eq!(certify(&[]), Err(RankError::Size));
         assert_eq!(certify(&[None; MAX_CONSTRUCTORS + 1]), Err(RankError::Size));
         assert_eq!(certify(&[Some(1)]), Err(RankError::Edge));
