@@ -1,0 +1,27 @@
+name: Three-owner reclamation model
+on:
+  pull_request:
+    paths: ['formal/three_owner_reclaim.py','.github/workflows/three-owner-reclaim.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Explore exact-head model and negative controls
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters formal/three_owner_reclaim.py)" = "$(git rev-parse HEAD:formal/three_owner_reclaim.py)"
+          python3 formal/three_owner_reclaim.py | tee "$RUNNER_TEMP/model.log"
+          grep -Fx 'THREE_OWNER_RECLAIM_PASS configs=576 states=70969 transitions=133992 terminals=576 mutants=3' "$RUNNER_TEMP/model.log"
+          git diff --exit-code HEAD --
