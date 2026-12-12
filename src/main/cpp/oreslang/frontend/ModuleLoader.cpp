@@ -170,7 +170,10 @@ public:
             for (auto& fn : unit.program.functions) {
                 qualify_function(unit, fn);
                 fn.name = unit.prefix + fn.name;
-                fn.native_internal = index && !fn.exported;
+                // Keep public source members inside the linked unit. The
+                // separately selected stable scalar profile retains its ABI.
+                fn.native_internal = index && (!fn.exported ||
+                    (unit.program.public_module && !stable_local_scalar_modules));
                 linked.functions.push_back(std::move(fn));
             }
             for (auto& cls : unit.program.classes) {
@@ -187,9 +190,19 @@ public:
             // Root actors may call statically imported scalar helpers. Their
             // state/capability identities remain in the ordinary actor ABI.
             for (auto& actor : unit.program.actors) {
+                if (!actor.http_body_binding.empty()) binding_name(unit, actor.http_body_binding);
                 for (auto& field : actor.fields) {
                     binding_name(unit, field.name);
                     expression(unit, field.initializer.get());
+                }
+                for (auto& header : actor.http_header_writes) {
+                    expression(unit, header.name.get());
+                    expression(unit, header.value.get());
+                }
+                if (actor.http_response) {
+                    expression(unit, actor.http_response->status.get());
+                    expression(unit, actor.http_response->content_type.get());
+                    expression(unit, actor.http_response->body.get());
                 }
                 qualify_function(unit, actor.on_message);
                 linked.actors.push_back(std::move(actor));
@@ -470,6 +483,8 @@ private:
             if (imported.local_name == current.program.module)
                 fail(current, "native imported module binding conflicts with containing module");
             const auto& target = *units[selected];
+            if (target.program.public_module && (imported.selected_function || imported.selected_class))
+                fail(current, "public module members require a qualified module import");
             if (imported.selected_function) {
                 const auto found = target.functions.find(imported.selected_module);
                 bool exported = false;

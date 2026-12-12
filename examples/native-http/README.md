@@ -1,6 +1,6 @@
 # Native HTTP actor integration slice
 
-This executable links LLVM-compiled `worker.ores` and its imported `http_status.ores`
+This executable links LLVM-compiled `worker.atto` and its imported `http_status.atto`
 helper with the native C actor
 scheduler, actor-owned scalar heaps and a C++ HTTP/1.1 adapter. It requires no
 Java, JVM, JIT, source parser or compiler at request time. Both scheduler workers
@@ -28,8 +28,8 @@ other builds/tests/load generators running.
 ## Ownership and scheduling
 
 The listener is loopback-only, with at most 1,024 connections and one active
-exchange per connection. The adapter parses bounded headers, freezes route
-selection, publishes an exchange generation/actor identity, then sends a
+exchange per connection. The adapter parses bounded headers, freezes the
+request line, publishes an exchange generation and actor identity, then sends a
 runtime-private token through `NativeActorScheduler`. Rejected mailbox admission
 rolls ownership back and retries later; it never invokes the handler directly.
 The scheduled callback authenticates its current actor before claiming the token.
@@ -37,6 +37,28 @@ It enters that actor's own heap, initializes/executes the compiler-generated
 handler, builds its response and publishes a completion into a bounded memory
 ring. A release/acquire phase transition fences every request/response access.
 Generation checks reject stale requests, completions and FD-slot reuse.
+
+The worker declares `susp receive(ActorMail<String> mail) -> void`. The
+native scheduler authenticates the actor and its DATA delivery. The
+generated receiver calls `http.claim(mail.value)` to move the queued exchange
+into its turn. After the claim, the guest reads the request method and target
+and awaits `body_text()`. The reactor admits the exchange after reading the
+complete bounded Content-Length body. The compiled actor consumes the
+already-ready body once and validates UTF-8 when it reads the bytes. It can
+then stage a bounded response header with `set_header`. The imported Atto
+helper selects the status and response text. The guest calls
+`request.respond(status, content_type, body)` and awaits its `Future<void>`.
+The compiler accepts a direct await or a single local Future immediately
+consumed at the end of the receive. Response bytes become transport-owned
+before the String region and its handles retire.
+
+The scheduler retains the logical DATA credit and reserves a WAKE for the
+same actor. The actor yields its carrier while the reactor writes. The
+reactor publishes READY after the final write or FAILED on a transport
+error. The actor's authenticated wake settles the retained DATA exactly once
+before the next request on that lane. Shutdown flushes admitted writes
+before draining scheduler work. The report counts DATA and WAKE completions
+separately from the number of HTTP responses.
 
 Only one callback executes per actor. Different actors run in parallel on the
 carrier pool. Actor fields persist across requests. Both the reactor and actors
@@ -62,13 +84,15 @@ not exposed by this slice; there is no blocking-worker fallback.
 ## Deliberate limits
 
 **This is not full Spin compilation or GraalVM feature/performance parity.**
-The native guest actor increments a persistent request count and passes the
-adapter-selected status through a statically imported public function and a
-private scalar class method before returning it. Parsing, fixed routing and response formatting
-are trusted C++ work. Only bodyless HTTP/1.1 requests are admitted; `/health`
-returns `ok\n`; other GET paths produce 404 and other methods produce 405.
-Request bodies, TLS, HTTP/2, general routing, async guest handlers, cancellation,
-imports, exceptions and the Oreslang OTel module are not implemented here.
+The native guest increments a persistent request count and selects a status
+through an imported public function and a scalar class method. The C++
+transport owns HTTP/1.1 framing. A GET for `/health` returns `ok\n`. A
+POST to `/echo` echoes the UTF-8 request body, with an 8 KiB body limit.
+The reactor rejects malformed and oversized frames. The guest read converts
+malformed UTF-8 to HTTP 400. The terminal text response covers
+`HttpExchange.respond`, which Spin's `text` helper calls. Spin's helper
+linkage, router, post-await guest code, streaming request bodies, and OTel
+still need compiler integration.
 It does not execute the JVM benchmark's guest suspend/cooperate checkpoints.
 
 Each actor has a separately allocated, domain/epoch-checked native scalar heap.

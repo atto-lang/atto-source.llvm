@@ -160,6 +160,17 @@ static void require_turn(OresActorI64Heap* heap, OresActorTurn turn) {
         rejected();
     }
 }
+
+int ores_actor_i64_heap_matches_turn(OresActorI64Heap* heap, OresActorTurn turn,
+        uint64_t actor_id, uint64_t incarnation) {
+    if (!heap || carrier_heap != heap || carrier_epoch != turn.epoch) return 0;
+    lock_heap(heap);
+    const int matches = !heap->retiring && heap->turn_active &&
+        heap->owner == actor_id && heap->incarnation == incarnation &&
+        heap->domain == turn.domain && heap->turn_epoch == turn.epoch;
+    unlock_heap(heap);
+    return matches;
+}
 static ActorSlot* checked_slot(OresActorI64Heap* heap, OresActorSlot slot) {
     if (slot.domain != heap->domain || slot.index >= heap->capacity) rejected();
     ActorSlot* target = &heap->slots[slot.index];

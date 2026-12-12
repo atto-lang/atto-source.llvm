@@ -576,13 +576,34 @@ inline bool valid_bounded_actor_churn(const Function& fn) {
 /** Frozen scheduler tier, distinct from ActorGroup-wide parallelism. */
 enum class MaxActorThreads : std::uint8_t { LOW = 1, MEDIUM = 2, HIGH = 3 };
 
+enum class ActorIngress { LegacyI64, MailI64, MailString };
+
+inline constexpr char native_http_method_slot[] = "$http_exchange_method";
+inline constexpr char native_http_target_slot[] = "$http_exchange_target";
+
+struct ActorHttpHeaderWrite {
+    std::unique_ptr<Expression> name;
+    std::unique_ptr<Expression> value;
+};
+
+struct ActorHttpResponse {
+    std::unique_ptr<Expression> status;
+    std::unique_ptr<Expression> content_type;
+    std::unique_ptr<Expression> body;
+};
+
 struct ActorDecl {
     std::string name;
-    // Contract metadata: native scalar actor transport is always int-only.
-    // Explicit 'sends' remains rejected until transitive effects exist.
-    bool declared_receives_i64 = false;
+    // The scalar ActorRef API remains int-only. String ingress is a distinct
+    // hosted DATA entry with an invocation-owned String region.
+    ActorIngress ingress = ActorIngress::LegacyI64;
+    bool claims_http_exchange = false;
+    std::string http_body_binding;
+    std::vector<ActorHttpHeaderWrite> http_header_writes;
+    std::unique_ptr<ActorHttpResponse> http_response;
+    bool canonical_receive() const { return ingress != ActorIngress::LegacyI64; }
     std::vector<LocalBinding> fields; // bounded, actor-confined integer slots
-    Function on_message; // exactly one synchronous pub on_message(int): int
+    Function on_message; // one native scalar handler, with an internal i64 ABI
     std::size_t offset = 0;
     MaxActorThreads max_actor_threads = MaxActorThreads::LOW;
 };
@@ -789,6 +810,7 @@ struct Program {
     std::vector<ScalarGenerator> generators;
     std::string namespace_name;
     std::string module;
+    bool public_module = false;
     std::vector<ClassDecl> classes;
     std::vector<ActorDecl> actors;
     std::vector<Function> functions;
@@ -821,6 +843,7 @@ inline bool valid_bounded_actor_churn_program(const Program& source, const Funct
     const auto& handler = actor.on_message;
     return actor.name == fn.bounded_actor_churn->worker.actor_type &&
         !actor.fields.empty() && actor.fields.size() <= 4096 &&
+        actor.ingress != ActorIngress::MailString &&
         handler.locals.size() <= 4096 - actor.fields.size() &&
         !handler.async_source_i64 && !handler.bounded_actor_churn &&
         handler.actor_task_await_name.empty() && handler.source_tasks.empty() &&

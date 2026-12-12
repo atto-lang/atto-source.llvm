@@ -10,7 +10,7 @@ not actor handle transfer. Separate actor heaps can occupy the same address spac
 | Step | Deliverable | Current evidence |
 |---|---|---|
 | 1 | Fetch and reconcile current native main | Based on `d9c2f1c` (includes the scheduler/actor-graph bridge) |
-| 2 | Build a standalone compiled guest actor | `examples/native-http/worker.ores` emits init/on_message machine code |
+| 2 | Build a standalone compiled guest actor | `examples/native-http/worker.atto` emits init and private `receive(ActorMail<int>)` machine code |
 | 3 | Connect nonblocking HTTP to existing native actor mailboxes | macOS kqueue / Linux epoll adapter; one process |
 | 4 | Fence exclusive request/response ownership | generation + actor identity; mailbox rejection rollback; completion release/acquire |
 | 5 | Verify reuse, malformed framing and deterministic retirement | real TCP tests in Release and ASan/UBSan, separately allocated actor heaps |

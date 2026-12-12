@@ -1,0 +1,7 @@
+define actor Reply receives String as
+  susp receive(ActorMail<String> mail) -> void {
+    val request = http.claim(mail.value);
+    val body = await foreign.body_text();
+    await request.respond(200, "text/plain", body);
+  }
+end
