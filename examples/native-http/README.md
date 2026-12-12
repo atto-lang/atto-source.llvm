@@ -38,12 +38,13 @@ handler, builds its response and publishes a completion into a bounded memory
 ring. A release/acquire phase transition fences every request/response access.
 Generation checks reject stale requests, completions and FD-slot reuse.
 
-The worker declares `receive(ActorMail<String> mail) -> void`. The adapter
-copies the validated method and target into a String region for the
-authenticated DATA turn. LLVM lowers `mail.value` through a typed logical
-frame. The imported Atto helper decides the route, and the guest writes the
-status to its actor heap. The String region and its handles retire at the
-end of the turn, before the adapter publishes the response.
+The worker declares `susp receive(ActorMail<String> mail) -> void`. The
+native scheduler authenticates the actor and its DATA delivery. The
+generated receiver calls `http.claim(mail.value)` to move the queued exchange
+into its turn. After the claim, the guest reads the request method and target
+and stages a bounded response header with `set_header`. The imported Atto
+helper decides the route, and the guest writes the status to its actor heap.
+The String region and its handles retire before response publication.
 
 Only one callback executes per actor. Different actors run in parallel on the
 carrier pool. Actor fields persist across requests. Both the reactor and actors
@@ -73,9 +74,9 @@ The native guest increments a persistent request count and selects a status
 through an imported public function and a scalar class method. The C++
 transport owns framing and response formatting. The served profile is
 bodyless HTTP/1.1. A GET for `/health` returns `ok\n`, other GET paths
-produce 404 and other methods produce 405. Spin's exchange capabilities,
-general router, request bodies, suspension and OTel still need native
-compiler integration.
+produce 404 and other methods produce 405. The native claim covers method,
+target and response-header staging. Spin's router, request bodies,
+asynchronous response operations, and OTel still need compiler integration.
 It does not execute the JVM benchmark's guest suspend/cooperate checkpoints.
 
 Each actor has a separately allocated, domain/epoch-checked native scalar heap.

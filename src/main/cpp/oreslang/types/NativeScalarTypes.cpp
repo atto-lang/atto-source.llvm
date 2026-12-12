@@ -432,6 +432,16 @@ void validate_native_scalar_types(const Program& program) {
             require(expression(*field.initializer, fields), scalar(false), field.offset, "actor initializer requires int");
             fields.emplace(field.name, scalar(false));
         }
+        if (actor.claims_http_exchange) {
+            fields.emplace(native_http_method_slot, scalar(ScalarType::String));
+            fields.emplace(native_http_target_slot, scalar(ScalarType::String));
+        }
+        for (const auto& header : actor.http_header_writes) {
+            require(expression(*header.name, fields), scalar(ScalarType::String),
+                    header.name->offset, "HTTP response header name requires String");
+            require(expression(*header.value, fields), scalar(ScalarType::String),
+                    header.value->offset, "HTTP response header value requires String");
+        }
         function(actor.on_message, std::move(fields));
     }
 }

@@ -27,7 +27,8 @@ async def exercise(port):
                 writer.write(b'GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n')
                 await writer.drain()
                 status, h, body = await response(reader)
-                if status != 200 or body != b'ok\n' or h.get('x-guest-aot') != '1':
+                if (status != 200 or body != b'ok\n' or h.get('x-guest-aot') != '1'
+                        or h.get('x-guest-target') != '/health'):
                     raise AssertionError((status, h, body))
                 identities.add(h['x-actor-id'])
         finally:
@@ -59,6 +60,8 @@ async def exercise(port):
             raise AssertionError((status, h, body))
         if expected != 400 and h.get('x-guest-aot') != '1':
             raise AssertionError('valid 404/405 bypassed actor')
+        if expected != 400 and h.get('x-guest-target') != request.split(b' ', 2)[1].decode('ascii'):
+            raise AssertionError('guest response header did not use the claimed request target')
         if expected == 400 and 'x-guest-aot' in h:
             raise AssertionError('invalid framing was executed by guest')
         if await asyncio.wait_for(reader.read(), 10) != b'':

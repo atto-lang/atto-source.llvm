@@ -1,0 +1,149 @@
+#include "oreslang/runtime/NativeHttpActorTurn.hpp"
+#include "oreslang/runtime/NativeStringRegion.h"
+#include "oreslang/runtime/NativeStringRegionInternal.h"
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <new>
+
+using oreslang::runtime::NativeHttpExchange;
+using oreslang::runtime::NativeHttpResponseHeaders;
+
+namespace {
+struct HttpActorTurn {
+    OresNativeActorScheduler* scheduler;
+    NativeHttpExchange& exchange;
+    NativeHttpExchange::Token token;
+    std::uint64_t sequence;
+    std::string_view ticket;
+    std::string_view method;
+    std::string_view target;
+    bool claimed = false;
+    NativeHttpResponseHeaders headers{};
+    std::size_t header_bytes = 0;
+};
+
+thread_local HttpActorTurn* current_turn;
+
+struct HttpActorTurnScope {
+    explicit HttpActorTurnScope(HttpActorTurn& turn) { current_turn = &turn; }
+    ~HttpActorTurnScope() { current_turn = nullptr; }
+};
+
+HttpActorTurn* authenticated_turn() noexcept {
+    auto* turn = current_turn;
+    std::uint64_t sequence = 0;
+    if (!turn || !ores_native_actor_scheduler_current_data_mail_sequence(
+            turn->scheduler, turn->token.actor, &sequence) || sequence != turn->sequence)
+        return nullptr;
+    return turn;
+}
+
+bool header_name_byte(unsigned char c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || std::string_view("!#$%&'*+-.^_`|~").find(c) != std::string_view::npos;
+}
+
+bool transport_header(std::string_view name) noexcept {
+    constexpr std::array<std::string_view, 8> fields{
+        "connection", "content-length", "keep-alive", "proxy-connection",
+        "te", "trailer", "transfer-encoding", "upgrade"};
+    return std::find(fields.begin(), fields.end(), name) != fields.end();
+}
+} // namespace
+
+bool oreslang::runtime::invoke_native_http_actor(
+        OresNativeActorScheduler* scheduler, NativeHttpExchange& exchange,
+        NativeHttpExchange::Token token, OresNativeActorLogicalFramesV1* frames,
+        OresActorI64Heap* heap, OresActorTurn turn, OresSourceActorMessage receive,
+        std::string_view method, std::string_view target,
+        NativeHttpResponseHeaders& headers, std::int64_t* out) {
+    std::uint64_t sequence = 0;
+    if (!out || current_turn || method.empty() || target.empty() ||
+            method.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
+            target.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
+            !ores_native_actor_scheduler_current_data_mail_sequence(scheduler, token.actor, &sequence))
+        return false;
+
+    const std::array<std::uint64_t, 4> identity{
+        token.actor.scheduler_domain, token.actor.actor_slot, token.actor.generation, sequence};
+    std::array<char, 4 * 16 + 3> ticket{};
+    auto* end = ticket.data();
+    for (std::size_t i = 0; i < identity.size(); ++i) {
+        if (i) *end++ = '.';
+        end = std::to_chars(end, ticket.data() + ticket.size(), identity[i], 16).ptr;
+    }
+    HttpActorTurn active{scheduler, exchange, token, sequence,
+        std::string_view(ticket.data(), static_cast<std::size_t>(end - ticket.data())), method, target};
+    const HttpActorTurnScope scope(active);
+    std::int64_t result = 0;
+    if (!oreslang_source_actor_frame_invoke_string(scheduler, token.actor, frames, heap, turn,
+            receive, active.ticket.data(), active.ticket.size(), &result) || !active.claimed)
+        return false;
+    headers = std::move(active.headers);
+    *out = result;
+    return true;
+}
+
+extern "C" int oreslang_source_actor_frame_http_claim(
+        std::int64_t ticket, std::int64_t* method, std::int64_t* target) noexcept {
+    auto* turn = authenticated_turn();
+    if (!turn || turn->claimed || !method || !target || method == target)
+        return 0;
+    const char* ticket_bytes = nullptr;
+    std::size_t ticket_size = 0;
+    if (!ores_string_region_view(ticket, &ticket_bytes, &ticket_size) ||
+            ticket_size != turn->ticket.size() ||
+            std::string_view(ticket_bytes, ticket_size) != turn->ticket)
+        return 0;
+
+    const auto method_handle = ores_string_literal(turn->method.data(), turn->method.size());
+    const auto target_handle = ores_string_literal(turn->target.data(), turn->target.size());
+    if (!method_handle || !target_handle || !turn->exchange.claim(turn->token))
+        return 0;
+    turn->claimed = true;
+    *method = method_handle;
+    *target = target_handle;
+    return 1;
+}
+
+extern "C" int oreslang_source_actor_frame_http_set_header(
+        std::int64_t name, std::int64_t value) noexcept {
+    auto* turn = authenticated_turn();
+    if (!turn || !turn->claimed) return 0;
+
+    const char* name_bytes = nullptr;
+    const char* value_bytes = nullptr;
+    std::size_t name_size = 0;
+    std::size_t value_size = 0;
+    if (!ores_string_region_view(name, &name_bytes, &name_size) ||
+            !ores_string_region_view(value, &value_bytes, &value_size) ||
+            !name_size || name_size > 128 || value_size > 4096)
+        return 0;
+    std::string_view raw_name(name_bytes, name_size);
+    std::string_view raw_value(value_bytes, value_size);
+    if (!std::all_of(raw_name.begin(), raw_name.end(), header_name_byte) ||
+            std::any_of(raw_value.begin(), raw_value.end(),
+                [](unsigned char c) { return (c < 32 && c != '\t') || c == 127; }))
+        return 0;
+
+    try {
+        std::string key(raw_name);
+        for (auto& c : key) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (transport_header(key)) return 0;
+        auto existing = std::find_if(turn->headers.begin(), turn->headers.end(),
+            [&](const auto& field) { return field.first == key; });
+        const bool replacing = existing != turn->headers.end();
+        const std::size_t old_size = replacing ? existing->second.size() : 0;
+        const std::size_t added_size = replacing ? value_size : name_size + value_size + 4;
+        const std::size_t new_total = turn->header_bytes - old_size + added_size;
+        if (new_total > 8192 || (!replacing && turn->headers.size() == 32)) return 0;
+        std::string text(raw_value);
+        if (replacing) existing->second = std::move(text);
+        else turn->headers.emplace_back(std::move(key), std::move(text));
+        turn->header_bytes = new_total;
+        return 1;
+    } catch (const std::bad_alloc&) {
+        return 0;
+    }
+}

@@ -3,7 +3,7 @@
 #include "oreslang/runtime/ActorOwnedI64Heap.h"
 #include "oreslang/runtime/NativeActorScheduler.h"
 #include "oreslang/runtime/SourceActorBootstrap.h"
-#include "oreslang/runtime/SourceActorStringIngress.h"
+#include "oreslang/runtime/NativeHttpActorTurn.hpp"
 #include "oreslang/runtime/NativeHttpExchange.hpp"
 #include "oreslang/runtime/NativeSocketReadiness.hpp"
 #include "oreslang/runtime/BoundedMpscQueue.hpp"
@@ -65,7 +65,8 @@ std::string_view trim(std::string_view s) {
 // Deliberately narrow HTTP/1.1: no body, chunking, upgrades or pipelining.
 // Invalid framing is rejected/closed by the transport, never interpreted as a
 // second request. Valid 404/405 requests STILL pass to a guest actor.
-bool parse(const std::string& bytes, std::size_t& request_size, bool& close) {
+bool parse(const std::string& bytes, std::size_t& method_size,
+           std::size_t& request_size, bool& close) {
     auto end = bytes.find("\r\n\r\n");
     if (end == std::string::npos || end + 4 != bytes.size()) return false;
     auto line_end = bytes.find("\r\n");
@@ -101,6 +102,7 @@ bool parse(const std::string& bytes, std::size_t& request_size, bool& close) {
         at = next + 2;
     }
     if (!host) return false;
+    method_size = space;
     request_size = last;
     return true;
 }
@@ -109,7 +111,7 @@ struct Connection {
     std::uint32_t incarnation = 0;
     bool used = false, pending = false, busy = false, close = false;
     std::string input, output;
-    std::size_t sent = 0, actor = 0, request_size = 0;
+    std::size_t sent = 0, actor = 0, method_size = 0, request_size = 0;
     int status = 200;
     std::uint64_t first_byte = 0, parsed = 0, started = 0, finished = 0, progress = 0;
     NativeHttpExchange exchange;
@@ -175,7 +177,6 @@ public:
         auto slot = payload & 1023u;
         auto& c = s.connections[slot];
         NativeHttpExchange::Token token{payload >> 10, a.ref};
-        require(c.exchange.claim(token));
         c.started = now();
         if (!a.heap) {
             a.heap = ores_actor_i64_heap_open(index + 1, a.ref.generation, 2);
@@ -187,9 +188,11 @@ public:
         }
         auto turn = ores_actor_i64_heap_enter(a.heap, index + 1, a.ref.generation);
         std::int64_t completion = -1;
-        const bool served = oreslang_source_actor_frame_invoke_string(s.scheduler, a.ref, a.frames,
+        const std::string_view request(c.input.data(), c.request_size);
+        NativeHttpResponseHeaders headers;
+        const bool served = invoke_native_http_actor(s.scheduler, c.exchange, token, a.frames,
                 a.heap, turn, oreslang_actor_HttpWorker_receive_string,
-                c.input.data(), c.request_size, &completion);
+                request.substr(0, c.method_size), request.substr(c.method_size + 1), headers, &completion);
         c.status = 500;
         if (served) {
             require(completion == 0);
@@ -201,18 +204,26 @@ public:
                     == static_cast<std::int64_t>(a.requests));
         }
         ores_actor_i64_heap_leave(a.heap, turn);
-        c.output = response(c.status, c.close, served, index);
+        c.output = response(c.status, c.close, served, index, headers);
         c.finished = now();
-        require(c.exchange.complete(token));
+        if (c.exchange.phase() == NativeHttpExchange::Phase::actor)
+            require(c.exchange.complete(token));
+        else
+            require(!served && c.exchange.reject_unclaimed(token));
         require(s.completions.try_push(payload)); // at most 1024 outstanding slots
         s.readiness.wake();
     }
-    static std::string response(int status, bool close, bool actor, std::size_t index = 0) {
+    static std::string response(int status, bool close, bool actor, std::size_t index = 0,
+                                const NativeHttpResponseHeaders& headers = {}) {
         const std::string body = status == 200 ? "ok\n" : std::to_string(status) + "\n";
-        return "HTTP/1.1 " + std::to_string(status) + " Response\r\nContent-Length: " + std::to_string(body.size())
+        std::string output = "HTTP/1.1 " + std::to_string(status) + " Response\r\nContent-Length: " + std::to_string(body.size())
             + "\r\nConnection: " + (close ? "close" : "keep-alive")
-            + (actor ? "\r\nX-Actor-Id: " + std::to_string(index + 1) + "\r\nX-Guest-AOT: 1" : "")
-            + "\r\n\r\n" + body;
+            + (actor ? "\r\nX-Actor-Id: " + std::to_string(index + 1) + "\r\nX-Guest-AOT: 1" : "");
+        for (const auto& [name, value] : headers) {
+            if (name != "x-actor-id" && name != "x-guest-aot")
+                output += "\r\n" + name + ": " + value;
+        }
+        return output + "\r\n\r\n" + body;
     }
     std::uint64_t event_token(std::size_t i) const { return (std::uint64_t(connections[i].incarnation) << 32) | (i + 1); }
     void interest(std::size_t i, bool read, bool write) {
@@ -275,7 +286,7 @@ public:
         if (c.input.size() > 8192 || c.input.find("\r\n\r\n") != std::string::npos) {
             c.parsed = now();
             if (c.input.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
-                    !parse(c.input, c.request_size, c.close)) {
+                    !parse(c.input, c.method_size, c.request_size, c.close)) {
                 ++bad_frames; c.status = 400; c.close = true; c.output = response(400, true, false); interest(i, false, true); return;
             }
             c.actor = next_actor++ % actors.size();

@@ -21,7 +21,8 @@ for name in NativeActorScheduler ActorOwnedI64Heap NativeOresVM NativeActorFutur
   runtime+=("$output/$name.o")
 done
 "$cxx" "${flags[@]}" -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" \
-  "$root/examples/native-http/server.cpp" "$output/worker.o" "${runtime[@]}" -o "$output/native-http-server"
+  "$root/examples/native-http/server.cpp" "$root/src/main/cpp/oreslang/runtime/NativeHttpActorTurn.cpp" \
+  "$output/worker.o" "${runtime[@]}" -o "$output/native-http-server"
 python3 - "$root" "$output" "$compiler" "$clang" "$cxx" <<'PYTHON'
 import hashlib, json, pathlib, subprocess, sys
 root, output = map(pathlib.Path, sys.argv[1:3])

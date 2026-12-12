@@ -967,8 +967,7 @@ if(BUILD_TESTING)
     add_test(NAME native_source_actor_failure_supervisor_bridge
         COMMAND oreslang-native-source-actor-failure-test)
     set_tests_properties(native_source_actor_failure_supervisor_bridge PROPERTIES TIMEOUT 30)
-    add_executable(oreslang-native-actor-string-ingress-test
-        tests/native_actor_string_ingress_test.c
+    set(native_actor_string_ingress_sources
         src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c
         src/main/cpp/oreslang/runtime/NativeOresVM.c
@@ -981,16 +980,24 @@ if(BUILD_TESTING)
         src/main/cpp/oreslang/runtime/NativeContinuationStore.c
         src/main/cpp/oreslang/runtime/NativeAwaitTraceBridge.c
         src/main/cpp/oreslang/runtime/NativeLogicalTrace.c)
-    target_include_directories(oreslang-native-actor-string-ingress-test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
-    set_target_properties(oreslang-native-actor-string-ingress-test PROPERTIES
-        C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-    target_compile_options(oreslang-native-actor-string-ingress-test PRIVATE
-        $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
-    target_link_libraries(oreslang-native-actor-string-ingress-test PRIVATE Threads::Threads)
+    add_executable(oreslang-native-actor-string-ingress-test
+        tests/native_actor_string_ingress_test.c ${native_actor_string_ingress_sources})
+    add_executable(oreslang-native-http-actor-turn-test
+        tests/native_http_actor_turn_test.cpp
+        src/main/cpp/oreslang/runtime/NativeHttpActorTurn.cpp ${native_actor_string_ingress_sources})
+    foreach(target IN ITEMS oreslang-native-actor-string-ingress-test oreslang-native-http-actor-turn-test)
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+        set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+        target_compile_options(${target} PRIVATE
+            $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+        target_link_libraries(${target} PRIVATE Threads::Threads)
+    endforeach()
+    target_compile_features(oreslang-native-http-actor-turn-test PRIVATE cxx_std_17)
     add_test(NAME native_actor_string_mail_checked_ingress
         COMMAND oreslang-native-actor-string-ingress-test)
     set_tests_properties(native_actor_string_mail_checked_ingress PROPERTIES TIMEOUT 30)
+    add_test(NAME native_http_actor_turn_claim_and_headers COMMAND oreslang-native-http-actor-turn-test)
+    set_tests_properties(native_http_actor_turn_claim_and_headers PROPERTIES TIMEOUT 30)
     # Static byte/bit/packet match plan host proof, NOT compiled .atto guest AOT.
     add_executable(oreslang-atto-byte-bit-pattern-plan-test
         tests/atto_byte_bit_pattern_plan_test.cpp)
@@ -4757,6 +4764,10 @@ if(BUILD_TESTING)
     oreslang_contract_test(reject_native_string_mail_field_escape
         source-actor-string-field-escape-reject.atto
         --diagnostic "actor field requires int")
+    oreslang_contract_test(reject_native_http_claim_forged_ticket
+        source-http-claim-forged-ticket-reject.atto --diagnostic "NATIVE_HTTP_CLAIM_REQUIRES_MAIL")
+    oreslang_contract_test(reject_native_http_claim_escape
+        source-http-claim-escape-reject.atto --diagnostic "NATIVE_HTTP_EXCHANGE_ESCAPE")
     # Optional instance method marker: fnc, mtd, and no marker all lower
     # to the same native supported on_message(int) handler.
     oreslang_contract_test(native_actor_explicit_method source-actor-method-keyword.ores

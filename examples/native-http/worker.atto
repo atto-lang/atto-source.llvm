@@ -4,9 +4,11 @@ import module http_status from "./http_status.atto";
 define actor HttpWorker receives String as
   let int requests = 0;
   let int response_status = 0;
-  receive(ActorMail<String> mail) -> void {
+  susp receive(ActorMail<String> mail) -> void {
+    val request = http.claim(mail.value);
+    request.set_header("X-Guest-Target", request.target);
     self.requests = self.requests + 1;
-    self.response_status = http_status.response_status(mail.value);
+    self.response_status = http_status.response_status(request.method, request.target);
     return;
   }
 end

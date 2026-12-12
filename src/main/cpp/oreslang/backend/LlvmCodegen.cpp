@@ -1686,6 +1686,10 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
 
     for (const auto& actor : source.actors) {
         const auto& method = actor.on_message;
+        if ((actor.claims_http_exchange && actor.ingress != ActorIngress::MailString) ||
+                (!actor.claims_http_exchange && !actor.http_header_writes.empty()) ||
+                actor.http_header_writes.size() > 32)
+            throw std::runtime_error("invalid native HTTP actor claim plan");
         if (actor.canonical_receive() &&
                 (wasm32_target || cortex_m_target || tenant_vm_guest))
             throw std::runtime_error("native ActorMail receive requires the hosted DATA mailbox");
@@ -1858,6 +1862,10 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     }
     for (const auto& actor : source.actors) {
         for (const auto& field : actor.fields) scan_string(field.initializer.get());
+        for (const auto& header : actor.http_header_writes) {
+            scan_string(header.name.get());
+            scan_string(header.value.get());
+        }
         scan_function(actor.on_message);
     }
     if (string_runtime || record_runtime || owning_result_runtime || iteration_runtime) {
@@ -4538,6 +4546,16 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         guard_frame(builder.CreateCall(string_mail ? actorFrameLoadString : actorFrameLoad,
             {builder.CreatePointerCast(pslot, native_ptr)}), "actor.frame.load");
         values.emplace(param, pslot);
+        if (actor.claims_http_exchange) {
+            auto claim = module.getOrInsertFunction("oreslang_source_actor_frame_http_claim",
+                llvm::FunctionType::get(i32, {i64, native_ptr, native_ptr}, false));
+            auto* method_slot = builder.CreateAlloca(i64, nullptr, "http.exchange.method");
+            auto* target_slot = builder.CreateAlloca(i64, nullptr, "http.exchange.target");
+            auto* ticket = builder.CreateLoad(i64, pslot, "http.exchange.ticket");
+            guard_frame(builder.CreateCall(claim, {ticket, method_slot, target_slot}), "http.exchange.claim");
+            values.emplace(native_http_method_slot, method_slot);
+            values.emplace(native_http_target_slot, target_slot);
+        }
         for (std::size_t i=0; i<actor.fields.size(); ++i) {
             const auto& field = actor.fields[i];
             llvm::Value* value = builder.CreateCall(fieldRead, {
@@ -4546,6 +4564,15 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             llvm::Value* slot = builder.CreateAlloca(i64, nullptr, field.name + ".slot");
             builder.CreateStore(value, slot);
             values.emplace(field.name, slot);
+        }
+        if (!actor.http_header_writes.empty()) {
+            auto set_header = module.getOrInsertFunction("oreslang_source_actor_frame_http_set_header",
+                llvm::FunctionType::get(i32, {i64, i64}, false));
+            for (const auto& header : actor.http_header_writes) {
+                auto* name = lower(*header.name, builder, i64, values, emptyFields, declarations);
+                auto* value = lower(*header.value, builder, i64, values, emptyFields, declarations);
+                guard_frame(builder.CreateCall(set_header, {name, value}), "http.exchange.set_header");
+            }
         }
         // The compiler owns these three-word stack tokens. Source locals
         // are immutable, synchronous and cannot be moved or borrowed here.

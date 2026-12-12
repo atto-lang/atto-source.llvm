@@ -578,11 +578,21 @@ enum class MaxActorThreads : std::uint8_t { LOW = 1, MEDIUM = 2, HIGH = 3 };
 
 enum class ActorIngress { LegacyI64, MailI64, MailString };
 
+inline constexpr char native_http_method_slot[] = "$http_exchange_method";
+inline constexpr char native_http_target_slot[] = "$http_exchange_target";
+
+struct ActorHttpHeaderWrite {
+    std::unique_ptr<Expression> name;
+    std::unique_ptr<Expression> value;
+};
+
 struct ActorDecl {
     std::string name;
     // The scalar ActorRef API remains int-only. String ingress is a distinct
     // hosted DATA entry with an invocation-owned String region.
     ActorIngress ingress = ActorIngress::LegacyI64;
+    bool claims_http_exchange = false;
+    std::vector<ActorHttpHeaderWrite> http_header_writes;
     bool canonical_receive() const { return ingress != ActorIngress::LegacyI64; }
     std::vector<LocalBinding> fields; // bounded, actor-confined integer slots
     Function on_message; // one native scalar handler, with an internal i64 ABI

@@ -194,6 +194,10 @@ public:
                     binding_name(unit, field.name);
                     expression(unit, field.initializer.get());
                 }
+                for (auto& header : actor.http_header_writes) {
+                    expression(unit, header.name.get());
+                    expression(unit, header.value.get());
+                }
                 qualify_function(unit, actor.on_message);
                 linked.actors.push_back(std::move(actor));
             }

@@ -3745,6 +3745,8 @@ private:
         Function method;
         method.offset = token_.offset;
         bool suspends_actor = false;
+        if ((token_.text == "susp" || token_.text == "suspends") && peek_next().text == "receive")
+            advance(); // A receiver without suspension points needs no continuation.
         if (accept("receive")) {
             require("(");
             if (!accept("ActorMail"))
@@ -3783,8 +3785,42 @@ private:
         struct HandlerScope {
             bool& active;
             std::string& mail;
-            ~HandlerScope() { active = false; mail.clear(); }
-        } handler_scope{actor_handler_active_, actor_mail_binding_};
+            std::string& http_exchange;
+            ~HandlerScope() { active = false; mail.clear(); http_exchange.clear(); }
+        } handler_scope{actor_handler_active_, actor_mail_binding_, actor_http_exchange_binding_};
+        if (actor.ingress == ActorIngress::MailString && accept("val")) {
+            accept("HttpExchange");
+            actor_http_exchange_binding_ = identifier();
+            if (actor_http_exchange_binding_ == "self" ||
+                    actor_http_exchange_binding_ == actor_mail_binding_ ||
+                    names.count(actor_http_exchange_binding_))
+                fail("NATIVE_HTTP_CLAIM_BINDING: exchange binding shadows actor state or mail");
+            require("=");
+            require("http");
+            require(".");
+            require("claim");
+            require("(");
+            if (!accept(actor_mail_binding_) || !accept(".") || !accept("value"))
+                fail("NATIVE_HTTP_CLAIM_REQUIRES_MAIL: claim takes the current ActorMail<String>.value");
+            require(")");
+            require(";");
+            actor.claims_http_exchange = true;
+            while (token_.text == actor_http_exchange_binding_) {
+                if (actor.http_header_writes.size() == 32)
+                    fail("native actor HTTP header write budget exceeded");
+                advance();
+                require(".");
+                if (!accept("set_header"))
+                    fail("NATIVE_HTTP_EXCHANGE_OPERATION_UNSUPPORTED: hosted claim supports method, target and set_header");
+                require("(");
+                auto name = expression();
+                require(",");
+                auto value = expression();
+                require(")");
+                require(";");
+                actor.http_header_writes.push_back({std::move(name), std::move(value)});
+            }
+        }
         return parse_actor_handler_body(
             std::move(actor), std::move(method), names, suspends_actor, braced);
     }
@@ -3906,6 +3942,10 @@ private:
         while (token_.text != "return" && token_.text != "^" &&
                !(actor.canonical_receive() && token_.text == "}")) {
             if (token_.kind == Kind::End || token_.text == "}") fail("actor handler requires return");
+            if (actor.claims_http_exchange &&
+                (token_.text == actor_http_exchange_binding_ || token_.text == "val" ||
+                    token_.text == "await"))
+                fail("NATIVE_HTTP_EXCHANGE_OPERATION_UNSUPPORTED: hosted claim still requires response and suspension lowering");
             if (token_.text == "await" ||
                 (token_.text == "let" && peek_next().text == "Task"))
                 fail("ATTO_TASK_E_SUSPENDS_REQUIRED: actor task/await requires suspends fnc or suspends mtd");
@@ -9947,6 +9987,16 @@ private:
             payload->name = "$actor_mail_payload";
             return payload;
         }
+        if (!actor_http_exchange_binding_.empty() && token_.text == actor_http_exchange_binding_) {
+            advance();
+            if (!accept("."))
+                fail("NATIVE_HTTP_EXCHANGE_ESCAPE: the claimed exchange cannot escape its actor turn");
+            auto metadata = make_expression(Expression::Kind::Variable, offset);
+            if (accept("method")) metadata->name = native_http_method_slot;
+            else if (accept("target")) metadata->name = native_http_target_slot;
+            else fail("NATIVE_HTTP_EXCHANGE_OPERATION_UNSUPPORTED: hosted claim supports only method and target");
+            return metadata;
+        }
         if (actor_handler_active_ && token_.text == "self") {
             advance();
             require(".");
@@ -11507,6 +11557,14 @@ private:
             const std::string& parameter = method.parameters.at(0).name;
             if (!fields.insert(parameter).second)
                 throw std::runtime_error("actor parameter shadows field '" + parameter + "'");
+            if (actor.claims_http_exchange) {
+                fields.insert(native_http_method_slot);
+                fields.insert(native_http_target_slot);
+            }
+            for (const auto& header : actor.http_header_writes) {
+                validate_expression(*header.name, fields, functions);
+                validate_expression(*header.value, fields, functions);
+            }
             // Validate in declaration order. An owned actor-handler local
             // becomes visible only AFTER its initializer is fully checked.
             // Never treat a forward reference as an arbitrary field or let
@@ -11549,7 +11607,8 @@ private:
             validate_expression(*method.result, fields, functions);
             if (functions.count("oreslang_actor_" + actor.name + "_init") ||
                     functions.count("oreslang_actor_" + actor.name + "_on_message") ||
-                    functions.count("oreslang_actor_" + actor.name + "_receive_i64"))
+                    functions.count("oreslang_actor_" + actor.name + "_receive_i64") ||
+                    functions.count("oreslang_actor_" + actor.name + "_receive_string"))
                 throw std::runtime_error("conflicting generated actor symbol");
         }
         // Same-file contracts are compile-time structural checks. Requiring
@@ -12838,6 +12897,7 @@ private:
     // Inside a native actor on_message body: `self.field` names the actor field.
     bool actor_handler_active_ = false;
     std::string actor_mail_binding_;
+    std::string actor_http_exchange_binding_;
     bool native_iterator_projection_ = false;
     bool continuation_join_required_ = false;
     bool continuation_join_seen_ = false;
