@@ -1,10 +1,17 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "ed0843e53922c4d7e46b52f2045d69b29e196516",
-    "tree": "5ca436ea32b2cccfad5801903dbec78d463d847c"
+    "commit": "1fc6ececd738482e89a21f5dcda261dff7cd6fac",
+    "tree": "c3087d8a13a130086fb0f7f11e0485dce50d93db"
   },
   "units": [
+    {
+      "source": "stdlib/alloc/arena.atto",
+      "output": "stdlib/alloc/arena.atto",
+      "source_sha256": "13f7fd67252dc907e3c14c7f4f43f9ad71d932ac64680f6563e0118fd9445f6b",
+      "variant_reason": "LLVM uses Option methods for bounded placement and retains its native quota and epoch checks.",
+      "output_sha256": "777ef07bb5e15b14ae2440a4002db9ff100baa78257cff591c886bf816fb9168"
+    },
     {
       "source": "stdlib/core/cmp.atto",
       "output": "stdlib/core/cmp.atto",
@@ -12,6 +19,54 @@
       "extension": "vendor/atto-stdlib/extensions/core/cmp.atto.inc",
       "extension_sha256": "7eb67d96f13ff1009fe08f2b0dadd4bdf700d90fc4d5efd606558922e7d2025f",
       "output_sha256": "e5a544ed67f43f34f6fc46ee7bb4b26e98f197c28edcca0bfca685ef38230112"
+    },
+    {
+      "source": "stdlib/core/mem.atto",
+      "output": "stdlib/core/mem.atto",
+      "source_sha256": "3a0e56c7c47f2d132f355d6a8786b332f0adcd5c3d6e4eef89d63b81094c9ca1",
+      "output_sha256": "3a0e56c7c47f2d132f355d6a8786b332f0adcd5c3d6e4eef89d63b81094c9ca1"
+    },
+    {
+      "source": "stdlib/core/num.atto",
+      "output": "stdlib/core/num.atto",
+      "source_sha256": "7ba35ae26b60358530250eeee73a21b5be9613b169bfd1c9eaf35bc69ca51b8f",
+      "output_sha256": "7ba35ae26b60358530250eeee73a21b5be9613b169bfd1c9eaf35bc69ca51b8f"
+    },
+    {
+      "source": "stdlib/core/option.atto",
+      "output": "stdlib/core/option.atto",
+      "source_sha256": "f607fab48abbb18ad4f23a154805aca1f79cd0a3948e69fffb77b13f63392b56",
+      "variant_reason": "LLVM uses prelude Option methods until native nominal pattern matching can lower the shared source.",
+      "output_sha256": "27cdeed976c936f987cac7208246ba6cac605adac156ae9e3af729073921f807"
+    },
+    {
+      "source": "stdlib/core/result.atto",
+      "output": "stdlib/core/result.atto",
+      "source_sha256": "fd395b47907817ebcab47c82f124c5e074af6dd5ea2cc3511cc60fd484557fb7",
+      "variant_reason": "LLVM uses prelude Result methods until native nominal pattern matching can lower the shared source.",
+      "output_sha256": "a0c57e18b8e6b62c34a70cf2f844d62a078ba65b6abb49d19c78c5d67a7c04ff"
+    },
+    {
+      "source": "stdlib/std/io.atto",
+      "output": "stdlib/std/io.atto",
+      "source_sha256": "a655a4d0680ad6fa5921f27de5fccb0703f790c6ab693512484fd5c624bf9ca1",
+      "output_sha256": "a655a4d0680ad6fa5921f27de5fccb0703f790c6ab693512484fd5c624bf9ca1"
+    },
+    {
+      "source": "stdlib/std/path_posix.atto",
+      "output": "stdlib/std/path_posix.atto",
+      "source_sha256": "4692658567e59a0347ca9a61426264e5bd25b7ec320788f2c64278a7019de222",
+      "extension": "vendor/atto-stdlib/extensions/std/path_posix.atto.inc",
+      "extension_sha256": "6c9c04bb8295a662a0df9437cd212f23e151acfb123188cf0196381159fbdb2b",
+      "output_sha256": "c3d1b1ed880c388ac6e39e1d08b59968942b387e4798aeb5bdb37aca2a0abc7e"
+    },
+    {
+      "source": "stdlib/std/path_windows.atto",
+      "output": "stdlib/std/path_windows.atto",
+      "source_sha256": "455b3eb9a9730cdd79155b229f450bbc38f3e798a4ee14592d53ef17e7924d47",
+      "extension": "vendor/atto-stdlib/extensions/std/path_windows.atto.inc",
+      "extension_sha256": "6c9c04bb8295a662a0df9437cd212f23e151acfb123188cf0196381159fbdb2b",
+      "output_sha256": "4686bac0eaa8d633b5098518efa08752330eeead93332dce7a3777af7e5cf175"
     }
   ]
 }

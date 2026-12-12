@@ -1,7 +1,7 @@
 """Host-only baseline library corpus checks; not compiler or guest evidence."""
 REQUIRED = frozenset(
     name + '.atto' for name in (
-        'core_num', 'core_cmp', 'core_option_result', 'core_mem', 'alloc_arena',
+        'core_num', 'core_cmp', 'core_option_result', 'core_mem', 'core_mem_align_edges', 'alloc_arena',
         'std_io', 'std_path_posix', 'std_path_windows', 'aliases',
         'neg_unknown_core', 'neg_unknown_std', 'neg_traversal', 'neg_nested',
         'neg_private', 'neg_dotted_selector', 'neg_ores_selector',
