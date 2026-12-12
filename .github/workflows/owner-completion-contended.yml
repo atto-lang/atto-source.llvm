@@ -1,0 +1,32 @@
+name: Native contended completion probe
+on:
+  pull_request:
+    paths:
+      - 'tests/owner_completion_contended.cpp'
+      - 'src/main/cpp/oreslang/runtime/OwnerCompletionPump.hpp'
+      - '.github/workflows/owner-completion-contended.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact candidate
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          g++ --version
+          lscpu
+          g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -Wno-mismatched-new-delete -pthread -Isrc/main/cpp/oreslang/runtime tests/owner_completion_contended.cpp -o "$RUNNER_TEMP/contended"
+          for run in 1 2 3; do
+            timeout 180 "$RUNNER_TEMP/contended" | tee "$RUNNER_TEMP/result"
+            grep -Fx 'NATIVE_OWNER_CONTENDED_PASS cases=10 completions=620000 controls=2' "$RUNNER_TEMP/result"
+          done
+          git diff --exit-code HEAD --
