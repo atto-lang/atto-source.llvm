@@ -1,4 +1,5 @@
 #include "oreslang/runtime/DopHeterogeneousLayout.hpp"
+#include "oreslang/runtime/ParallelPartition.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -32,7 +33,8 @@ int main() {
                     for (std::uint64_t i=0;i<n;++i) {const auto value=x[i]+v[i]*3;std::memcpy(expected.data()+ox[i],&value,8);sum+=value;}
                     std::vector<std::thread> threads;
                     for (unsigned w=0;w<workers;++w) threads.emplace_back([&,w]{
-                        const auto begin=n*w/workers,end=n*(w+1)/workers;
+                        const auto range=atto::parallel_partition::split(n,workers,w).value();
+                        const auto begin=range.begin,end=range.end;
                         for (auto i=begin;i<end;++i) {
                             std::uint64_t a,b;std::memcpy(&a,memory.data()+ox[i],8);std::memcpy(&b,memory.data()+ov[i],8);
                             a+=b*3;std::memcpy(memory.data()+ox[i],&a,8);parts[w]+=a;
