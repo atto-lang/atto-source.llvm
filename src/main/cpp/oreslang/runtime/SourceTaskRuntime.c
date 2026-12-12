@@ -220,6 +220,10 @@ int64_t oreslang_source_task_await_i64(void* task) {
 }
 
 int oreslang_source_task_runtime_shutdown(void) {
+    /* Host-only teardown can wait for external awaiters and join another
+     * scheduler. Reject every physical carrier before any blocking lock,
+     * even if the producer has already completed and been consumed. */
+    if (ores_native_actor_scheduler_is_any_current_carrier()) return 0;
     if (pthread_mutex_lock(&runtime.mutex) != 0) abort();
     OresNativeActorScheduler* scheduler = runtime.scheduler;
     OresNativeActorRef actor = runtime.actor;

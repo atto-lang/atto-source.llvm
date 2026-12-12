@@ -26,6 +26,9 @@ single synthetic actor scheduler; that is NOT an actor-owned scheduler.
    `ORES_SOURCE_TASK_WOULD_DEADLOCK` and any foreign scheduler carrier with
    `ORES_SOURCE_TASK_CARRIER_WAIT_UNSUPPORTED`. The host regression verifies
    that the latter leaves the result available to an external caller.
+5. Legacy Task runtime shutdown rejects every scheduler carrier before taking
+   the runtime mutex, even after the foreign Task is consumed. Only an external
+   host may perform the final physical drain and reclaim.
 
 The eight unchanged native C and header/test blobs have an executed
 GCC O2, Clang O2, and GCC ASan/UBSan **host-only** proof on the private CI

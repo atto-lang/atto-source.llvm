@@ -42,6 +42,7 @@ int64_t oreslang_source_task_await_i64(void* task);
  * Called by the compiler-owned native main wrapper after the guest main has
  * consumed its Task. Physically drains/stops the scheduler before releasing
  * the Task object. Returns 1 on clean retirement, 0 on contract violation.
+ * Every native scheduler carrier is rejected before teardown or waiting.
  */
 int oreslang_source_task_runtime_shutdown(void);
 
