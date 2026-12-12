@@ -56,7 +56,37 @@ struct Replay {
         throw std::logic_error("unknown op");
     }
 };
+static void boundary() {
+    auto rejects = [](const std::string& initial, const std::string& terminal, const L::Rule& edge) {
+        try { L l(initial, terminal, 2, 3, {edge}); }
+        catch (const std::invalid_argument&) { return; }
+        throw std::runtime_error("empty graph name admitted");
+    };
+    rejects("", "Closed", {"Unopened", "Open", "Opened", typeid(Opened)});
+    rejects("Unopened", "", {"Unopened", "Open", "Opened", typeid(Opened)});
+    rejects("Unopened", "Closed", {"", "Open", "Opened", typeid(Opened)});
+    rejects("Unopened", "Closed", {"Unopened", "", "Opened", typeid(Opened)});
+    rejects("Unopened", "Closed", {"Unopened", "Open", "", typeid(Opened)});
+    L l("Unopened", "Closed", 2, 3, {{"Unopened", "Open", "Opened", typeid(Opened)},
+        {"Opened", "Read", "Opened", typeid(Opened)}, {"Opened", "Close", "Closed", typeid(Closed)}});
+    auto old_handle=l.open(); check(bool(old_handle));
+    auto old=l.prepare(old_handle,"Open"); check(l.admit(old)&&l.commit(old)&&l.restart());
+    auto fresh=l.open(); check(bool(fresh));
+    auto pending=l.prepare(fresh,"Open"); check(l.admit(pending)&&l.commit(pending));
+    check(!l.reply(old,typeid(Opened)));
+    check(l.cancel_outcome(old)==L::Cancellation::rejected);
+    check(!l.prepare(old_handle,"Open"));
+    auto opened=l.reply(pending,typeid(Opened)); check(bool(opened));
+    auto read=l.prepare(opened,"Read"); check(l.admit(read)&&l.commit(read));
+    check(!l.reply(pending,typeid(Opened)));
+    auto after_read=l.reply(read,typeid(Opened)); check(bool(after_read));
+    auto close=l.prepare(after_read,"Close"); check(l.admit(close)&&l.commit(close));
+    check(!l.reply(read,typeid(Opened)));
+    auto closed=l.reply(close,typeid(Closed)); check(l.complete(closed)&&!l.complete(closed));
+    check(l.restart()&&!l.restart()&&!l.open());
+}
 int main() {
+    boundary();
     std::vector<Event> events; for(int i=0;i<2;++i) for(int op=0;op<restart;++op)events.emplace_back(i,static_cast<Op>(op)); events.emplace_back(0,restart);
     State initial{0,0,0}; std::set<State> seen{initial}; std::vector<std::pair<State,std::vector<Event>>> queue{{initial,{}}};
     int attempts=0, accepted=0;
