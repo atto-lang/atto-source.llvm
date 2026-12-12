@@ -110,7 +110,14 @@ static void restart_matrix() {
             }
         }
     }
-    check(cases==40);
+    // Retirement must deny new sessions even with unused session IDs.
+    for (std::uint64_t limit=2; limit<=4; ++limit) {
+        L l("Start", "End", 1, limit, {{"Start", "Close", "End", typeid(Closed)}});
+        for (std::uint64_t g=1; g<limit; ++g) check(l.restart());
+        check(!l.restart()&&!l.open()&&!l.restart());
+        ++cases;
+    }
+    check(cases==43);
     std::cout<<"PASS restart matrix cases="<<cases<<" HOST_ONLY\n";
 }
 int main() {
