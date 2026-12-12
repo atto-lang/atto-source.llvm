@@ -42,5 +42,5 @@ jobs:
           test "$add" = "$(printf '%s\n' unsat unsat unsat unsat sat sat sat sat)"
           test "$mul" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat)"
           test -z "$(git status --porcelain)"
-          test "$divrem" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
-          echo 'CHECKED_I64_FORMAL_PASS abstract_unsat=15 defect_sat=12 native_guest=NOT_EXECUTED'
+          test "$divrem" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat)"
+          echo 'CHECKED_I64_FORMAL_PASS abstract_unsat=15 defect_sat=14 native_guest=NOT_EXECUTED'
