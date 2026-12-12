@@ -5830,6 +5830,13 @@ if(BUILD_TESTING)
     target_link_libraries(oreslang-simd-pair-sum-test-scalar PRIVATE Threads::Threads)
     add_test(NAME dop_simd_pair_sum-scalar COMMAND oreslang-simd-pair-sum-test-scalar)
     set_tests_properties(dop_simd_pair_sum-scalar PROPERTIES TIMEOUT 120)
+
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang" AND UNIX)
+        add_test(NAME fixed_tree_strict_fp_compile
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/strict_fp_compile.sh"
+                "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp" "oreslang/runtime/SimdPairSum.hpp")
+        set_tests_properties(fixed_tree_strict_fp_compile PROPERTIES TIMEOUT 60)
+    endif()
     target_compile_definitions(oreslang-simd-pair-sum-test-scalar PRIVATE ATTO_PAIR_SUM_SCALAR_ONLY)
 
     # Byte-for-byte Java/native parity for the same four layouts; the golden file
