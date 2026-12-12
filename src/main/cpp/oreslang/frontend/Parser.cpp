@@ -11003,6 +11003,10 @@ private:
                     *expr.left, variables, functions, depth + 1);
                 ScalarType right = validate_scalar_expression(
                     *expr.right, variables, functions, depth + 1);
+                if (expr.kind == Expression::Kind::BitXor &&
+                    (left == ScalarType::Bool || right == ScalarType::Bool))
+                    throw std::runtime_error(
+                        "boolean '^^' operator is not allowed: '^^' is integer XOR; use Xor(bool, bool)");
                 require_type(left, ScalarType::I64, "arithmetic");
                 require_type(right, ScalarType::I64, "arithmetic");
                 return ScalarType::I64;
