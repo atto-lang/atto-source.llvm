@@ -6,6 +6,8 @@ on:
       - 'tests/owner_completion_pump_test.cpp'
       - 'tests/owner_completion_free_index_test.cpp'
       - 'tests/owner_completion_seal_test.cpp'
+      - 'tests/owner_completion_snapshot_test.cpp'
+      - 'tests/owner_completion_wait_predicate_test.cpp'
       - '.github/workflows/owner-completion-free-index.yml'
 permissions:
   contents: read
@@ -24,7 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          for source in tests/owner_completion_pump_test.cpp tests/owner_completion_free_index_test.cpp tests/owner_completion_seal_test.cpp; do
+          for source in tests/owner_completion_pump_test.cpp tests/owner_completion_free_index_test.cpp tests/owner_completion_seal_test.cpp tests/owner_completion_snapshot_test.cpp tests/owner_completion_wait_predicate_test.cpp; do
             for opt in -O0 -O2; do
               g++ -std=c++17 "$opt" -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp/oreslang/runtime "$source" -o "$RUNNER_TEMP/pump"
               timeout 90 "$RUNNER_TEMP/pump"
