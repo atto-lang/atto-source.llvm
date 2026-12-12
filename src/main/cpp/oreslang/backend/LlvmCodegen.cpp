@@ -1412,7 +1412,13 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                                   const std::vector<CheckedLogSiteV1>& checked_sites,
                                   bool tenant_vm_guest,
                                   const std::unordered_set<std::string>& interface_declarations,
-                                  const char* hosted_linux_triple = nullptr, std::string* cfg_functions = nullptr) {
+                                  const char* hosted_linux_triple = nullptr, std::string* cfg_functions = nullptr,
+                                  bool atto_scalar_actor_abi = false) {
+    if (atto_scalar_actor_abi && (!wasm32_target || tenant_vm_guest || source.actors.size() != 1 ||
+            cortex_m_target || bounded_allocator_provider || !isolate_entry.empty() || actor_region_v1 ||
+            hosted_linux_triple || cfg_functions || !checked_routines.empty() || !checked_sites.empty() ||
+            !interface_declarations.empty()))
+        throw std::runtime_error("Atto scalar actor ABI requires one actor and isolated wasm32 lowering");
     for (const auto& fn : source.functions) {
         if (fn.bounded_actor_churn && (wasm32_target || cortex_m_target ||
                 bounded_allocator_provider || !isolate_entry.empty() || actor_region_v1 ||
@@ -4652,7 +4658,13 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             actor_index < (tenant_vm_guest ? source.actors.size() : std::size_t{1}); ++actor_index) {
         const auto& actor = source.actors[actor_index];
         const std::string export_prefix = tenant_vm_guest
-            ? "oreslang_vm_actor_" + std::to_string(actor_index) + "_" : std::string("oreslang_wasm_actor_");
+            ? "oreslang_vm_actor_" + std::to_string(actor_index) + "_"
+            : std::string(atto_scalar_actor_abi ? "atto_wasm_actor_" : "oreslang_wasm_actor_");
+        if (atto_scalar_actor_abi) {
+            for (const auto* suffix : {"init", "on_message", "teardown"})
+                if (module.getNamedValue(export_prefix + suffix))
+                    throw std::runtime_error("reserved Atto scalar actor ABI symbol collision");
+        }
         auto* voidTy = llvm::Type::getVoidTy(context);
         auto* zero = llvm::ConstantInt::get(i64, 0);
         auto* one = llvm::ConstantInt::get(i64, 1);
@@ -5072,10 +5084,11 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target,
                                   const std::string& isolate_entry, bool actor_region_v1,
                                   const std::vector<CheckedSourceRoutineV1>& checked_routines,
                                   const std::vector<CheckedLogSiteV1>& checked_sites,
-                                  bool tenant_vm_guest, const char* hosted_linux_triple) {
+                                  bool tenant_vm_guest, const char* hosted_linux_triple,
+                                  bool atto_scalar_actor_abi) {
     return emit_verified_llvm_ir_impl(source, wasm32_target, cortex_m_target,
         bounded_allocator_provider, isolate_entry, actor_region_v1,
-        checked_routines, checked_sites, tenant_vm_guest, {}, hosted_linux_triple);
+        checked_routines, checked_sites, tenant_vm_guest, {}, hosted_linux_triple, nullptr, atto_scalar_actor_abi);
 }
 
 std::string emit_verified_scalar_cfg_v1(const Program& source, std::string_view text, std::string_view unit) {
