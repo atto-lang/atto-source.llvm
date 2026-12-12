@@ -117,6 +117,17 @@ public:
         std::lock_guard<std::mutex> hold(mutex_);
         return sealed_ && live_==0 && !active_;
     }
+    // Coherent diagnostic snapshot, not physical I/O retirement or admission authority.
+    struct ResourceSnapshot {
+        std::size_t capacity,free,reserved,ready,running,retired;
+        bool sealed,drained;
+    };
+    [[nodiscard]] ResourceSnapshot resource_snapshot(){
+        std::lock_guard<std::mutex> hold(mutex_);
+        const std::size_t running=active_?1:0;
+        return {N,free_count_,live_-count_-running,count_,running,
+                N-free_count_-live_,sealed_,sealed_&&live_==0&&!active_};
+    }
     // Owner-only advisory guard for a composed dispatch path. Only the owner
     // can start a callback, so the result remains valid on its current stack
     // until it enters another pump operation. Not an external execution lease.
@@ -129,7 +140,12 @@ public:
         if(local_identity().get()!=owner_.get())return Result::foreign;
         std::unique_lock<std::mutex> hold(mutex_);
         if(active_)return Result::busy;
-        if(!cv_.wait_for(hold,timeout,[&]{return count_!=0||(sealed_&&live_==0);}))return Result::timeout;
+        // Already-ready/drained outcomes never enter the timed helper.
+        // Keep the predicate and claim under the same mutex.
+        if(count_==0 && !(sealed_&&live_==0)){
+            if(timeout<=std::chrono::milliseconds::zero())return Result::timeout;
+            if(!cv_.wait_for(hold,timeout,[&]{return count_!=0||(sealed_&&live_==0);}))return Result::timeout;
+        }
         if(count_==0)return Result::drained;
         const auto i=ready_[head_];head_=advance(head_);--count_;
         const auto value=slots_[i].value;slots_[i].phase=Phase::running;active_=true;

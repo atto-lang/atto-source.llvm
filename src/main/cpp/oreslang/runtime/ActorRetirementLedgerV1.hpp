@@ -13,7 +13,7 @@
 namespace atto::host {
 class ActorRetirementLedgerV1 final {
     struct Identity {};
-    enum class Stage { Free, Handler, Io, Callback };
+    enum class Stage { Free, Handler, Io, IoCancelRequested, Callback };
     struct Slot { std::uint64_t serial=0; Stage stage=Stage::Free; };
 public:
     class Ticket {
@@ -47,9 +47,16 @@ public:
         require(handler,Stage::Handler);
         return add(Stage::Io);
     }
+    // Intent only: retain the obligation until physical completion.
+    bool request_cancel(const Ticket& t) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto& slot=require_io(t);
+        if(slot.stage==Stage::IoCancelRequested) return false;
+        slot.stage=Stage::IoCancelRequested; return true;
+    }
     void complete_io(const Ticket& t) {
         std::lock_guard<std::mutex> lock(mutex_);
-        require(t,Stage::Io).stage=Stage::Callback;
+        require_io(t).stage=Stage::Callback;
     }
     void start_callback(const Ticket& t) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -71,7 +78,7 @@ public:
         Stats s{0,0,0,closing_,retired_};
         for(const auto& slot:slots_) {
             if(slot.stage==Stage::Handler)++s.handlers;
-            else if(slot.stage==Stage::Io)++s.io;
+            else if(slot.stage==Stage::Io||slot.stage==Stage::IoCancelRequested)++s.io;
             else if(slot.stage==Stage::Callback)++s.callbacks;
         }
         return s;
@@ -89,10 +96,20 @@ private:
         slots_[index]={++serial_,stage};
         return Ticket(owner_,index,serial_);
     }
-    Slot& require(const Ticket& t,Stage stage) {
+    Slot& lookup(const Ticket& t) {
         if(t.owner_!=owner_||t.index_>=slots_.size()) throw std::logic_error("obligation");
         auto& slot=slots_[t.index_];
-        if(slot.serial!=t.serial_||slot.stage!=stage) throw std::logic_error("obligation");
+        if(slot.serial!=t.serial_) throw std::logic_error("obligation");
+        return slot;
+    }
+    Slot& require(const Ticket& t,Stage stage) {
+        auto& slot=lookup(t);
+        if(slot.stage!=stage) throw std::logic_error("obligation");
+        return slot;
+    }
+    Slot& require_io(const Ticket& t) {
+        auto& slot=lookup(t);
+        if(slot.stage!=Stage::Io&&slot.stage!=Stage::IoCancelRequested) throw std::logic_error("obligation");
         return slot;
     }
     mutable std::mutex mutex_;
