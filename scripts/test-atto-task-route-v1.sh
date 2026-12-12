@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Actual compiler-generated body/resume DSO entries; host supplies the timer
-# plan and owns the image leases. No interpreter, fake scheduler or cohort API.
+# Actual compiler-generated body/resume and timer plan DSO entries; host owns
+# image leases and gates timer admission. No interpreter or fake scheduler.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 llvmc="${ATTOLANG_LLVMC:?set ATTOLANG_LLVMC}"
@@ -15,10 +15,15 @@ for v in 1 2; do
   "$llvmc" --target=host "$root/tests/fixtures/atto-hot-deploy/task-v$v.atto" >"$work/task$v.ll"
   grep -Eq 'define i32 @oreslang_actor_Worker_task_body\(' "$work/task$v.ll"
   grep -Eq 'define i64 @oreslang_actor_Worker_task_resume\(' "$work/task$v.ll"
+  # Test-only linkage export of the exact compiler-generated immutable plan.
+  # No rewriting of instructions, values, or generated body/resume functions.
+  test "$(grep -c '^@oreslang_actor_Worker_task_steps = private constant ' "$work/task$v.ll")" = 1
+  sed 's/^@oreslang_actor_Worker_task_steps = private constant /@oreslang_actor_Worker_task_steps = constant /' \
+    "$work/task$v.ll" >"$work/task$v-export.ll"
 done
 for opt in 0 2; do
   for v in 1 2; do
-    "$clang" -O"$opt" -fPIC -Wno-override-module -c -x ir "$work/task$v.ll" -o "$work/task$v.o"
+    "$clang" -O"$opt" -fPIC -Wno-override-module -c -x ir "$work/task$v-export.ll" -o "$work/task$v.o"
     "$clang" -shared "$work/task$v.o" -o "$work/task$v.so"
   done
   "$clang" -O"$opt" -g -fsanitize=address,undefined -fno-omit-frame-pointer \

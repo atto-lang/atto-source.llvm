@@ -39,6 +39,12 @@ static Image load(const char* path) {
     resolve(i.dl,"oreslang_actor_Worker_init",&i.init,sizeof i.init);
     resolve(i.dl,"oreslang_actor_Worker_task_body",&i.route.body,sizeof i.route.body);
     resolve(i.dl,"oreslang_actor_Worker_task_resume",&i.route.resume,sizeof i.route.resume);
+    (void)dlerror();
+    i.route.steps=dlsym(i.dl,"oreslang_actor_Worker_task_steps");
+    CHECK(!dlerror() && i.route.steps);
+    i.route.step_count=1;
+    CHECK(i.route.steps[0].kind==ORES_SOURCE_ACTOR_TASK_SLEEP &&
+        i.route.steps[0].delay_ns==1000000);
     return i;
 }
 static void pause_ms(void) {
@@ -78,10 +84,7 @@ static void generation(OresSourceActorId id,uint64_t p,uint64_t a) {
 int main(int argc,char** argv) {
     CHECK(argc==3);
     Image a=load(argv[1]),b=load(argv[2]);
-    /* Host-controlled timer gate; body/resume are actual independently compiled
-     * Atto entries. The plan is a resident host fixture, not emitted IR. */
-    const OresSourceActorTaskStep plan={ORES_SOURCE_ACTOR_TASK_SLEEP,1000000};
-    a.route.steps=&plan; a.route.step_count=1;
+    /* All task entries and the immutable timer plan come from compiled Atto. */
     Pin pa,pb,peer,pending; pin_init(&pa); pin_init(&pb); pin_init(&peer); pin_init(&pending);
     atomic_init(&hold_timer,1); atomic_init(&entered,0); atomic_init(&proceed,0);
     OresSourceActorId id=atto_source_actor_spawn_task_leased_v1(a.init,1,a.route,&pa.base);
@@ -92,7 +95,7 @@ int main(int argc,char** argv) {
     uint64_t gen=99;
     CHECK(atto_source_actor_publish_task_code_v1(id,2,b.route,&pb.base,1,&gen)==ATTO_ACTOR_CODE_SHAPE_MISMATCH && gen==99);
     CHECK(atto_source_actor_publish_task_code_v1(id,1,b.route,&pb.base,0,&gen)==ATTO_ACTOR_CODE_STALE_GENERATION && gen==99);
-    AttoActorTaskRouteV1 invalid=b.route; invalid.step_count=1;
+    AttoActorTaskRouteV1 invalid=b.route; invalid.steps=NULL;
     CHECK(atto_source_actor_publish_task_code_v1(id,1,invalid,&pb.base,1,&gen)==ATTO_ACTOR_CODE_SHAPE_MISMATCH && gen==99);
     CHECK(atto_source_actor_publish_task_code_v1(id,1,b.route,&pb.base,1,&gen)==ATTO_ACTOR_CODE_OK && gen==2);
     generation(id,2,1);
@@ -121,7 +124,7 @@ int main(int argc,char** argv) {
     /* STOP while retained DATA is still parked. No old callback/plan can
      * be reclaimed until the actual physical cleanup and join return. */
     Pin stop_current, stop_pending; pin_init(&stop_current); pin_init(&stop_pending);
-    AttoActorTaskRouteV1 parked=b.route; parked.steps=&plan; parked.step_count=1;
+    AttoActorTaskRouteV1 parked=b.route;
     atomic_store(&hold_timer,1); atomic_store(&entered,0); atomic_store(&proceed,0);
     OresSourceActorId stopped=atto_source_actor_spawn_task_leased_v1(b.init,1,parked,&stop_current.base);
     CHECK(oreslang_source_actor_wait_ready_blocking_id(stopped)==ORES_SOURCE_ACTOR_STARTUP_READY);

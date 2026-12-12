@@ -1,7 +1,7 @@
 define actor Worker as {
   let total: int = 0;
   pub suspends fnc on_message(int n): int {
-    let Task<int> child = task { return 40 + 2; };
+    let Task<int> child = task { await sleep(1ms); return 40 + 2; };
     return await child;
   }
 }
