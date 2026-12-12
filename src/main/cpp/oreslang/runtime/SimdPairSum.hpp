@@ -1,4 +1,8 @@
 #pragma once
+// The fixed operation tree requires IEEE special values and strict association.
+#if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ > 0)
+#error "Atto fixed-tree reduction requires strict floating-point compilation"
+#endif
 #include <cstddef>
 #include <stdexcept>
 #if !defined(ATTO_PAIR_SUM_SCALAR_ONLY) && (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
