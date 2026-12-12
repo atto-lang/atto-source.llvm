@@ -7225,6 +7225,16 @@ if(BUILD_TESTING)
             class-scalar-constructor-effectful-body-reject.ores --diagnostic "native scalar constructor body must be empty or contain only")
         oreslang_contract_test(native_scalar_constructor_field_init
             class-scalar-constructor-field-init.atto --run 42 --clang "${ORE_CLANG}" --no-native-abi)
+        oreslang_contract_test(native_scalar_constructor_mutable_literal_override
+            class-scalar-constructor-mutable-literal-override.atto --run 42 --clang "${ORE_CLANG}" --no-native-abi)
+        oreslang_contract_test(reject_scalar_constructor_final_literal_overwrite
+            class-scalar-constructor-final-literal-overwrite.atto --diagnostic "E_CONSTRUCTOR_FIELD_INIT")
+        oreslang_contract_test(reject_scalar_constructor_mutable_literal_double_write
+            class-scalar-constructor-mutable-literal-double-write.atto --diagnostic "E_CONSTRUCTOR_FIELD_INIT")
+        oreslang_contract_test(reject_scalar_constructor_mutable_nonliteral_overwrite
+            class-scalar-constructor-mutable-nonliteral-overwrite.atto --diagnostic "E_CONSTRUCTOR_FIELD_INIT")
+        oreslang_contract_test(reject_scalar_constructor_mutable_literal_unknown_param
+            class-scalar-constructor-mutable-literal-unknown-param.atto --diagnostic "E_CONSTRUCTOR_FIELD_INIT")
         oreslang_contract_test(reject_scalar_constructor_field_init_duplicate
             class-scalar-constructor-field-init-duplicate.atto --diagnostic "E_CONSTRUCTOR_FIELD_INIT")
         oreslang_contract_test(reject_scalar_constructor_field_init_unknown
