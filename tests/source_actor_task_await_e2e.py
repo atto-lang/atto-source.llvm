@@ -106,6 +106,7 @@ def main():
         assert "compiled actor timer, cooperation and STOP verified" in output.stdout
         assert "compiled actor revoked WAKE cleanup verified" in output.stdout
         assert output.stdout.count("COMPILED_TASK_STOP_PEER_PASS") == 1
+        assert output.stdout.count("COMPILED_ACTOR_TCP_DEADLINE_STOP_PASS") == 1
         assert "accepted=2 processed=0 abandoned=2" in output.stderr
         assert "accepted=2 processed=2 abandoned=0 last=42 successful=2 failed=0" in output.stderr
         print(output.stdout, end="")

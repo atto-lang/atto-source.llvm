@@ -119,6 +119,14 @@ OresSourceActorId oreslang_source_actor_spawn_planned_task_id(
     OresSourceActorInit initializer, OresSourceActorTaskBody body,
     OresSourceActorTaskResume resume, uint64_t fields,
     const OresSourceActorTaskStep* steps, uint64_t step_count);
+/* Trusted hosted actor profile. The host grants an exclusive read loan to a
+ * connected stream socket through physical join. It retains descriptor
+ * ownership. Each DATA turn awaits one byte or its relative deadline, then
+ * passes the byte (0..255), timeout (-1), or EOF (-2) to the compiled resume
+ * entry. Invalid descriptors and unavailable pollers reject with ID 0. */
+OresSourceActorId oreslang_source_actor_spawn_host_read_id(
+    OresSourceActorInit initializer, OresSourceActorTaskResume resume,
+    uint64_t fields, int fd, uint64_t timeout_ns);
 int oreslang_source_actor_ready_status_id(OresSourceActorId actor);
 /* Trusted outer host only; returns READY, TERMINATED_BEFORE_READY, or -1
  * for invalid/stale ID, actor carrier, join-claimed, or observer limit.
@@ -127,6 +135,7 @@ int oreslang_source_actor_wait_ready_blocking_id(OresSourceActorId actor);
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
 unsigned oreslang_source_actor_test_blocking_ready_waiters(OresSourceActorId actor);
 int oreslang_source_actor_test_join_claimed(OresSourceActorId actor);
+uint64_t oreslang_source_actor_test_io_arms(OresSourceActorId actor);
 #endif
 /* Returns 1 on admitted message, 0 for invalid/revoked/closed/full.
  * The compiler can use the fail-stop variant until Result lowering exists. */

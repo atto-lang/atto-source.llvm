@@ -3,12 +3,17 @@
 #include "oreslang/runtime/NativeOresVM.h"
 #include "oreslang/runtime/NativeActorLogicalFramesV1.h"
 
+#include <arpa/inet.h>
 #include <assert.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <sched.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <sys/socket.h>
 #include <time.h>
+#include <unistd.h>
 
 /* Observe actual linker-resolved obligation ABI calls from production source.
  * Successful admission must block frame pop until the exact pin is settled. */
@@ -52,6 +57,17 @@ static void observe_pin_release(OresLogicalFrameObligationV1 ticket) {
     assert(matches == 1);
     ++observed_settled;
     assert(!pthread_mutex_unlock(&observed_pin_lock));
+}
+
+static unsigned outstanding_actor_pins(OresSourceActorId actor) {
+    unsigned count = 0;
+    assert(!pthread_mutex_lock(&observed_pin_lock));
+    for (unsigned i = 0; i < observed_pin_count; ++i) {
+        if (observed_pins[i].identity.frame.turn.owner == actor && !observed_pins[i].released)
+            ++count;
+    }
+    assert(!pthread_mutex_unlock(&observed_pin_lock));
+    return count;
 }
 
 static int take_failpoint(int stage);
@@ -224,6 +240,110 @@ static void* join_actor(void* input) {
     return NULL;
 }
 
+static void tcp_pair(int sockets[2]) {
+    const int listener = socket(AF_INET, SOCK_STREAM, 0);
+    assert(listener >= 0);
+    struct sockaddr_in local = {.sin_family = AF_INET};
+    assert(inet_pton(AF_INET, "127.0.0.1", &local.sin_addr) == 1);
+    assert(!bind(listener, (struct sockaddr*)&local, sizeof(local)));
+    assert(!listen(listener, 1));
+    socklen_t len = sizeof(local);
+    assert(!getsockname(listener, (struct sockaddr*)&local, &len));
+    sockets[1] = socket(AF_INET, SOCK_STREAM, 0);
+    assert(sockets[1] >= 0);
+    assert(!connect(sockets[1], (struct sockaddr*)&local, len));
+    sockets[0] = accept(listener, NULL, NULL);
+    assert(sockets[0] >= 0);
+    const int flags = fcntl(sockets[0], F_GETFL);
+    assert(flags >= 0 && !fcntl(sockets[0], F_SETFL, flags | O_NONBLOCK));
+    assert(!close(listener));
+}
+
+static void await_result(OresSourceActorId actor, uint64_t count, int64_t expected) {
+    OresSourceActorMessageReceipt seen;
+    do { poll(); seen = receipt(actor); } while (seen.processed_callbacks < count);
+    assert(seen.successful_messages == count && !seen.failed_messages);
+    assert(seen.last_success_result == expected);
+}
+
+static void stop_and_observe(OresSourceActorId actor) {
+    const uint64_t prior = oreslang_source_actor_test_stopped_notices();
+    oreslang_source_actor_stop_id(actor);
+    while (oreslang_source_actor_test_stopped_notices() == prior) poll();
+    assert(oreslang_source_actor_test_stopped_notices() == prior + 1);
+}
+
+static void test_host_socket_actor(void) {
+    int sockets[2];
+    tcp_pair(sockets);
+    assert(!oreslang_source_actor_spawn_host_read_id(
+        timed_plan.init, timed_plan.resume, 1, -1, 0));
+    const uint64_t long_wait = UINT64_C(30000000000);
+    OresSourceActorId reader = oreslang_source_actor_spawn_host_read_id(
+        timed_plan.init, timed_plan.resume, 1, sockets[0], long_wait);
+    assert(reader);
+    assert(!oreslang_source_actor_spawn_host_read_id(
+        timed_plan.init, timed_plan.resume, 1, sockets[0], long_wait));
+    OresSourceActorId peer = oreslang_source_actor_spawn_planned_task_id(
+        timed_plan.init, timed_plan.body, timed_plan.resume, 1, timed_plan.steps, timed_plan.count);
+    assert(oreslang_source_actor_try_send_id(reader, 1));
+    while (!oreslang_source_actor_test_io_arms(reader)) poll();
+    assert(outstanding_actor_pins(reader) == 1);
+    assert(oreslang_source_actor_try_send_id(peer, 1));
+    await_result(peer, 1, 42);
+    assert(!receipt(reader).processed_callbacks);
+    assert(write(sockets[1], "*", 1) == 1);
+    await_result(reader, 1, 42);
+    stop_and_observe(reader);
+
+    reader = oreslang_source_actor_spawn_host_read_id(
+        timed_plan.init, timed_plan.resume, 1, sockets[0], UINT64_C(20000000));
+    assert(reader && oreslang_source_actor_try_send_id(reader, 1));
+    await_result(reader, 1, -1);
+    assert(oreslang_source_actor_test_io_arms(reader) == 1);
+    stop_and_observe(reader);
+
+    atomic_store(&ready_check_entered, 0);
+    atomic_store(&release_ready_check, 0);
+    const int resumes = atomic_load(&losing_resumes);
+    reader = oreslang_source_actor_spawn_host_read_id(
+        timed_plan.init, losing_resume, 1, sockets[0], long_wait);
+    assert(reader && oreslang_source_actor_try_send_id(reader, 1));
+    while (!oreslang_source_actor_test_io_arms(reader)) poll();
+    atomic_store(&hold_ready_check, 1);
+    assert(write(sockets[1], "x", 1) == 1);
+    while (!atomic_load(&ready_check_entered)) poll();
+    assert(oreslang_source_actor_try_request_stop_id(reader));
+    const uint64_t prior = oreslang_source_actor_test_stopped_notices();
+    pthread_t joiner;
+    assert(!pthread_create(&joiner, NULL, join_actor, &reader));
+    while (!oreslang_source_actor_test_join_claimed(reader)) poll();
+    assert(oreslang_source_actor_try_send_id(peer, 2));
+    await_result(peer, 2, 42);
+    assert(oreslang_source_actor_test_stopped_notices() == prior);
+    assert(outstanding_actor_pins(reader) == 1);
+    atomic_store(&release_ready_check, 1);
+    assert(!pthread_join(joiner, NULL));
+    while (oreslang_source_actor_test_stopped_notices() == prior) poll();
+    assert(oreslang_source_actor_test_stopped_notices() == prior + 1);
+    assert(atomic_load(&losing_resumes) == resumes);
+    assert(outstanding_actor_pins(reader) == 0);
+    unsigned char byte = 0;
+    assert(read(sockets[0], &byte, 1) == 1 && byte == 'x');
+    assert(!oreslang_source_actor_try_send_id(reader, 3));
+
+    reader = oreslang_source_actor_spawn_host_read_id(
+        timed_plan.init, timed_plan.resume, 1, sockets[0], long_wait);
+    assert(reader);
+    assert(!shutdown(sockets[1], SHUT_WR));
+    assert(oreslang_source_actor_try_send_id(reader, 1));
+    await_result(reader, 1, -2);
+    stop_and_observe(reader);
+    oreslang_source_actor_stop_id(peer);
+    assert(!close(sockets[0]) && !close(sockets[1]));
+    puts("COMPILED_ACTOR_TCP_DEADLINE_STOP_PASS");
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     /* Exercise the actual compiler-driven spawn/send/stop entry as well. */
@@ -292,6 +412,7 @@ int main(void) {
     oreslang_source_actor_stop_id(peer);
     puts("COMPILED_TASK_STOP_PEER_PASS");
     puts("compiled actor revoked WAKE cleanup verified");
+    test_host_socket_actor();
 
     const OresSourceActorId slow = oreslang_source_actor_spawn_task_id(
         oreslang_actor_Worker_init, delayed_body, delayed_resume, 1);
