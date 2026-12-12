@@ -1,4 +1,5 @@
 #include "oreslang/runtime/TrustedActorAdtMailboxV1.hpp"
+#include "actor_mailbox_concurrent_history_v1.hpp"
 #include <atomic>
 #include <iostream>
 #include <thread>
@@ -8,6 +9,45 @@ using Box=TrustedActorAdtMailboxV1;
 using Wire=Box::Wire;
 void check(bool b){if(!b)throw std::logic_error("ADT mailbox invariant");}
 template<class F>void deny(F f){try{f();}catch(const std::exception&){return;}throw std::logic_error("expected denial");}
+namespace history = atto_mailbox_history_v1;
+struct NativeHistoryAdapter {
+    const TrustedBufferActor sender{1,1}, recipient{2,1};
+    std::shared_ptr<TrustedActorBufferPool> pool=std::make_shared<TrustedActorBufferPool>(1,4096,32);
+    Box box{pool,recipient,2};
+    history::Outcome execute(history::Input in) {
+        using history::Kind;using history::Op;
+        switch(in.op){
+        case Op::Send:
+            try{box.send(sender,Wire::SomeOk{in.value});return {Kind::Ok};}
+            catch(const std::logic_error& e){
+                const std::string message=e.what();
+                if(message=="buffer mailbox closed")return {Kind::Closed};
+                if(message=="buffer mailbox full")return {Kind::Full};
+                throw;
+            }
+        case Op::Poll:{
+            const auto out=box.poll(recipient);
+            if(const auto* v=std::get_if<Box::Value>(&out))return {Kind::Message,static_cast<int>(std::get<Wire::SomeOk>(*v).value)};
+            return {std::get<Box::PollStatus>(out)==Box::PollStatus::Closed?Kind::Closed:Kind::Empty};
+        }
+        case Op::Close:box.close_graceful();return {Kind::Ok};
+        case Op::Abort:return {Kind::Discarded,static_cast<int>(box.abort())};
+        }
+        throw std::logic_error("unknown history operation");
+    }
+    history::State drain_state(){
+        history::State s;
+        for(unsigned i=0;i<3;++i){
+            const auto out=execute({history::Op::Poll});
+            if(out.kind==history::Kind::Message){s.queue.push_back(out.value);continue;}
+            history::require(out.kind==history::Kind::Closed||out.kind==history::Kind::Empty,"invalid terminal observation");
+            s.closed=out.kind==history::Kind::Closed;
+            history::require(pool->used_bytes()==0&&box.pending()==0,"native residual credits");
+            return s;
+        }
+        throw std::logic_error("native residual queue exceeded capacity");
+    }
+};
 int main(){
     const TrustedBufferActor a{1,1},b{2,1},c{3,1},stale{2,2};
     auto p=std::make_shared<TrustedActorBufferPool>(1,4096,300);
@@ -101,5 +141,6 @@ int main(){
         std::thread closer([&]{r.close();});
         producer.join();closer.join();check(p->used_bytes()==0&&r.pending()==0);
     }
+    history::run([]{return NativeHistoryAdapter{};});
     std::cout<<"LLVM_ADT_BUFFER_MAILBOX_PASS|attempts=256|admitted=128|close_races=64|guest=no\n";
 }
