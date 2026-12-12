@@ -1,0 +1,50 @@
+cmake_minimum_required(VERSION 3.20)
+project(atto_sqlite_native_host_v1 LANGUAGES C CXX)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "SQLite native host v1 is qualified only for Linux")
+endif()
+set(ATTO_SQLITE_PROVIDER "" CACHE PATH "Checkout of the pinned public atto-db provider")
+find_package(Git REQUIRED)
+find_package(SQLite3 REQUIRED)
+# The canonical checkout or a subtree of an isolated verified carrier is
+# accepted only if it has the identical pinned Git tree and clean tracked files.
+execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${ATTO_SQLITE_PROVIDER}" rev-parse --show-prefix
+  RESULT_VARIABLE prefix_rc OUTPUT_VARIABLE prefix OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT prefix_rc EQUAL 0)
+  message(FATAL_ERROR "Provider is not a Git checkout")
+endif()
+string(REGEX REPLACE "/$" "" prefix "${prefix}")
+execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${ATTO_SQLITE_PROVIDER}" rev-parse "HEAD:${prefix}"
+  RESULT_VARIABLE provider_rc OUTPUT_VARIABLE provider_tree OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT provider_rc EQUAL 0 OR NOT provider_tree STREQUAL "6ddca80e673b4de39e3544e406fe6603cc071e4b")
+  message(FATAL_ERROR "Expected exact atto-db provider tree 6ddca80e673b4de39e3544e406fe6603cc071e4b")
+endif()
+execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${ATTO_SQLITE_PROVIDER}" status --porcelain --untracked-files=no -- .
+  RESULT_VARIABLE dirty_rc OUTPUT_VARIABLE dirty OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT dirty_rc EQUAL 0 OR NOT dirty STREQUAL "")
+  message(FATAL_ERROR "Provider tracked files must be clean")
+endif()
+foreach(file sqlite_owned_host.hpp sqlite_owned_host_test.cpp)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files
+    "${CMAKE_CURRENT_SOURCE_DIR}/${file}" "${ATTO_SQLITE_PROVIDER}/native/cpp/${file}"
+    RESULT_VARIABLE comparison)
+  if(NOT comparison EQUAL 0)
+    message(FATAL_ERROR "Canonical host file differs: ${file}")
+  endif()
+endforeach()
+add_library(atto_sqlite_host_v1 STATIC
+  "${ATTO_SQLITE_PROVIDER}/native/sqlite_local_store.c"
+  "${ATTO_SQLITE_PROVIDER}/native/sqlite_owned_gate.c")
+target_include_directories(atto_sqlite_host_v1 PUBLIC "${ATTO_SQLITE_PROVIDER}/native")
+target_link_libraries(atto_sqlite_host_v1 PUBLIC SQLite::SQLite3)
+target_compile_features(atto_sqlite_host_v1 PRIVATE c_std_11)
+add_executable(atto_sqlite_host_v1_test sqlite_owned_host_test.cpp)
+target_compile_features(atto_sqlite_host_v1_test PRIVATE cxx_std_20)
+target_link_libraries(atto_sqlite_host_v1_test PRIVATE atto_sqlite_host_v1)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(atto_sqlite_host_v1 PRIVATE -Wall -Wextra -Werror)
+  target_compile_options(atto_sqlite_host_v1_test PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+endif()
+enable_testing()
+add_test(NAME sqlite_native_host_v1 COMMAND atto_sqlite_host_v1_test)
+set_tests_properties(sqlite_native_host_v1 PROPERTIES TIMEOUT 20)
