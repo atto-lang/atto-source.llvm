@@ -154,10 +154,12 @@ static void ordinal_matrix() {
     check(cases==12);
     std::cout<<"PASS ordinal matrix cases="<<cases<<" HOST_ONLY\n";
 }
+#include "protocol_session_capacity_identity_matrix.inc"
 int main() {
     boundary();
     restart_matrix();
     ordinal_matrix();
+    capacity_and_identity_matrix();
     std::vector<Event> events; for(int i=0;i<2;++i) for(int op=0;op<restart;++op)events.emplace_back(i,static_cast<Op>(op)); events.emplace_back(0,restart);
     State initial{0,0,0}; std::set<State> seen{initial}; std::vector<std::pair<State,std::vector<Event>>> queue{{initial,{}}};
     int attempts=0, accepted=0;
