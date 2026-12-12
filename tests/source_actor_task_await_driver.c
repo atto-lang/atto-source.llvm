@@ -219,6 +219,11 @@ static OresSourceActorMessageReceipt receipt(OresSourceActorId actor) {
     return result;
 }
 
+static void* join_actor(void* input) {
+    oreslang_source_actor_join_done_id(*(OresSourceActorId*)input);
+    return NULL;
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     /* Exercise the actual compiler-driven spawn/send/stop entry as well. */
@@ -264,6 +269,10 @@ int main(void) {
     assert(oreslang_source_actor_test_timer_arms(losing) == 2);
     assert(oreslang_source_actor_try_request_stop_id(losing));
     assert(!oreslang_source_actor_try_send_id(losing, 2));
+    const uint64_t notices_before = oreslang_source_actor_test_stopped_notices();
+    pthread_t joiner;
+    assert(!pthread_create(&joiner, NULL, join_actor, &losing));
+    while (!oreslang_source_actor_test_join_claimed(losing)) poll();
     OresSourceActorId peer = oreslang_source_actor_spawn_planned_task_id(
         timed_plan.init, timed_plan.body, timed_plan.resume, 1, timed_plan.steps, timed_plan.count);
     assert(peer != losing);
@@ -272,9 +281,11 @@ int main(void) {
     assert(receipt(peer).successful_messages == 1);
     assert(receipt(peer).last_success_result == 42);
     assert(receipt(losing).stop_requested && !receipt(losing).processed_callbacks);
+    assert(oreslang_source_actor_test_stopped_notices() == notices_before);
     atomic_store(&release_ready_check, 1);
-    oreslang_source_actor_join_done_id(losing);
-    poll();
+    assert(!pthread_join(joiner, NULL));
+    while (oreslang_source_actor_test_stopped_notices() == notices_before) poll();
+    assert(oreslang_source_actor_test_stopped_notices() == notices_before + 1);
     assert(!atomic_load(&losing_resumes));
     assert(!oreslang_source_actor_try_send_id(losing, 3));
     assert(!oreslang_source_actor_try_request_stop_id(losing));
