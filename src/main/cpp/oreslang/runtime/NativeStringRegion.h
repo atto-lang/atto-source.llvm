@@ -23,6 +23,8 @@ int64_t ores_string_replace_literal(int64_t source, int64_t needle, int64_t repl
 int64_t ores_string_from_i64(int64_t value);
 int64_t ores_string_from_bool(int64_t value);
 int64_t ores_string_print(int64_t handle, int64_t newline);
+/* Private variadic display ABI: checked text handles, one bounded record. */
+int64_t ores_string_print_record(const int64_t *handles, int64_t count, int64_t spaced, int64_t newline);
 /* Panic path only: drain queued console output before the process aborts.
  * No-op when no console region is active. */
 void ores_string_panic_flush(void);
