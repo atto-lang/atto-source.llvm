@@ -92,6 +92,8 @@ static void restart_matrix() {
             for (std::uint64_t generation=1; generation<=limit; ++generation) {
                 L l("Start", "End", 1, limit, {{"Start", "Close", "End", typeid(Closed)}});
                 for (std::uint64_t g=1; g<generation; ++g) check(l.restart());
+                // Consume the session-ID budget before restart, not merely the slot.
+                for (std::uint64_t id=1; id<limit; ++id) { auto used=l.open(); check(bool(used)&&l.abort(used)); }
                 auto h=l.open(); check(bool(h)); L::P p;
                 if (phase>=1) { p=l.prepare(h,"Close"); check(bool(p)); }
                 if (phase>=2) check(l.admit(p));
