@@ -1,0 +1,48 @@
+name: Actual continuation many-worker histories
+on:
+  pull_request:
+    paths: ['tests/native_continuation_many_workers.cpp', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-many-workers.yml']
+  push:
+    branches: [main]
+    paths: ['tests/native_continuation_many_workers.cpp', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-many-workers.yml']
+permissions:
+  contents: read
+jobs:
+  histories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [optimized, address-undefined, thread]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run native observed histories
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          PROFILE: ${{ matrix.profile }}
+          TSAN_OPTIONS: halt_on_error=1
+          ASAN_OPTIONS: halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = 480dab87102aaf7ca422f80f017a2fcd294652a5
+          test "$(git hash-object --no-filters tests/native_continuation_many_workers.cpp)" = 5723a16a9fc6ffcff5fc4dc2e33d1cb0c01eb5ed
+          case "$PROFILE" in
+            optimized) cxx=g++; flags=(-O2);;
+            address-undefined) cxx=clang++; flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all);;
+            thread) cxx=g++; flags=(-O1 -g -fsanitize=thread);;
+            *) exit 2;;
+          esac
+          "$cxx" --version
+          "$cxx" -std=c++20 -pthread -Wall -Wextra -Wpedantic -Werror "${flags[@]}" -Isrc/main/cpp tests/native_continuation_many_workers.cpp -o "$RUNNER_TEMP/many"
+          timeout 120 "$RUNNER_TEMP/many" > "$RUNNER_TEMP/many.out" 2> "$RUNNER_TEMP/many.err"
+          cat "$RUNNER_TEMP/many.out"
+          test ! -s "$RUNNER_TEMP/many.err"
+          grep -Fx 'MANY_WORKER_HISTORY_PASS histories=1280 negative=2' "$RUNNER_TEMP/many.out"
+          git diff --exit-code HEAD --
