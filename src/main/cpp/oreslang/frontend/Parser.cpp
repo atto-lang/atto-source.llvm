@@ -1911,8 +1911,179 @@ public:
         return value;
     }
 
+    // Bounded declaration-only Par pilot. Reuse the production lexer and
+    // never turn a syntactically valid graph into an executable guest.
+    // The separate legacy scalar mailbox pilot is not a reply protocol.
+    std::vector<std::string> par_protocol_declaration_preflight(bool unary_rows = false) {
+        auto is_word = [&](std::string_view w) {
+            return token_.kind == Kind::Identifier && token_.text == w;
+        };
+        auto take_word = [&](std::string_view w) {
+            if (!is_word(w)) return false;
+            advance();
+            return true;
+        };
+        auto need_word = [&](std::string_view w) {
+            if (!take_word(w)) fail("E_PROTOCOL_SYNTAX: expected " + std::string(w));
+        };
+        auto take_symbol = [&](std::string_view w) {
+            if (token_.kind != Kind::Symbol || token_.text != w) return false;
+            advance();
+            return true;
+        };
+        auto name = [&]() {
+            if (token_.kind != Kind::Identifier || token_.text.empty() ||
+                    token_.text.size() > 80)
+                fail("E_PROTOCOL_SYNTAX: expected bounded identifier");
+            static const std::unordered_set<std::string_view> words{
+                "define", "protocol", "state", "initial", "terminal", "on",
+                "sends", "receives", "replies", "streams", "as", "end", "pub",
+                "fnc", "actor", "if", "return", "let", "val", "const", "true", "false"
+            };
+            const auto spelling = token_.text;
+            if (words.count(spelling) || reserved(spelling))
+                fail("E_PROTOCOL_SYNTAX: reserved protocol identifier");
+            const auto alpha = [](char c) {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+            };
+            if (!alpha(spelling.front()) ||
+                    !std::all_of(spelling.begin(), spelling.end(), [&](char c) {
+                        return alpha(c) || (c >= '0' && c <= '9');
+                    }))
+                fail("E_PROTOCOL_SYNTAX: expected ASCII nominal identifier");
+            std::string result(spelling);
+            advance();
+            return result;
+        };
+        need_word("define");
+        need_word("protocol");
+        const auto protocol = name();
+        bool has_header = false;
+        std::unordered_set<std::string> sends, receives, states, terminals;
+        while (is_word("sends") || is_word("receives")) {
+            const bool outgoing = take_word("sends");
+            if (!outgoing) need_word("receives");
+            has_header = true;
+            auto& inventory = outgoing ? sends : receives;
+            do {
+                if (!inventory.insert(name()).second)
+                    fail("E_PROTOCOL_DUPLICATE: duplicate header message");
+                if (sends.size() + receives.size() > 512)
+                    fail("E_PROTOCOL_BUDGET: header inventory exceeds limit");
+            } while (take_symbol(","));
+            (void)take_symbol(";");
+        }
+        need_word("as");
+        std::optional<std::string> initial;
+        struct Edge { std::string from, request, to, response, payload; bool unary; };
+        std::vector<Edge> edges;
+        std::unordered_set<std::string> pairs, graph_sends, graph_receives;
+        auto add_state = [&](const std::string& state) {
+            if (!states.insert(state).second)
+                fail("E_PROTOCOL_DUPLICATE: duplicate state");
+            if (states.size() > 64) fail("E_PROTOCOL_BUDGET: state limit");
+        };
+        while (!take_word("end")) {
+            if (take_word("initial")) {
+                if (initial) fail("E_PROTOCOL_DUPLICATE: duplicate initial");
+                initial = name();
+            } else if (take_word("terminal")) {
+                need_word("state");
+                const auto state = name();
+                add_state(state);
+                terminals.insert(state);
+            } else {
+                // Protocol-local states are members, not file declarations.
+                need_word("state");
+                const auto state = name();
+                add_state(state);
+                need_word("as");
+                if (take_word("terminal")) {
+                    (void)take_symbol(";");
+                    if (!take_word("end"))
+                        fail("E_PROTOCOL_STATE: terminal marker must be sole item");
+                    terminals.insert(state);
+                } else {
+                    while (!take_word("end")) {
+                        if (is_word("terminal"))
+                            fail("E_PROTOCOL_STATE: terminal marker must be sole item");
+                        need_word("on");
+                        auto request = name();
+                        std::string payload;
+                        if (take_symbol("(")) {
+                            if (!take_symbol(")")) {
+                                payload = name();
+                                if (!take_symbol(")")) fail("E_PROTOCOL_SYNTAX: expected closing parenthesis");
+                            }
+                        }
+                        if (!take_symbol("->")) fail("E_PROTOCOL_SYNTAX: expected transition arrow");
+                        auto target = name();
+                        const bool unary = take_word("replies");
+                        if (!unary && !take_word("streams"))
+                            fail("E_PROTOCOL_REPLY_REQUIRED: expected replies or streams");
+                        auto response = name();
+                        if (!pairs.insert(state + ":" + request).second)
+                            fail("E_PROTOCOL_DUPLICATE: duplicate state/message");
+                        graph_sends.insert(request);
+                        graph_receives.insert(response);
+                        edges.push_back({state, std::move(request), std::move(target), std::move(response), std::move(payload), unary});
+                        if (edges.size() > 256) fail("E_PROTOCOL_BUDGET: transition limit");
+                        (void)take_symbol(";");
+                    }
+                }
+            }
+            (void)take_symbol(";");
+        }
+        if (!initial || !states.count(*initial) || terminals.empty() ||
+                terminals.count(*initial) || edges.empty())
+            fail("E_PROTOCOL_STATE: invalid initial, terminal or empty graph");
+        for (const auto& edge : edges)
+            if (!states.count(edge.to) || terminals.count(edge.from))
+                fail("E_PROTOCOL_STATE: unknown target or terminal outgoing edge");
+        std::unordered_set<std::string> reachable{*initial}, can_finish = terminals;
+        bool changed;
+        do {
+            changed = false;
+            for (const auto& edge : edges) {
+                if (reachable.count(edge.from)) changed |= reachable.insert(edge.to).second;
+                if (can_finish.count(edge.to)) changed |= can_finish.insert(edge.from).second;
+            }
+        } while (changed);
+        if (reachable != states || can_finish != states)
+            fail("E_PROTOCOL_STATE: unreachable state or no path to terminal");
+        if (has_header && (sends != graph_sends || receives != graph_receives))
+            fail("E_PROTOCOL_HEADER_MISMATCH: inventory disagrees with client graph");
+        if (!unary_rows) return {};
+        std::unordered_map<std::string, std::pair<std::string, std::string>> signatures;
+        std::vector<std::string> rows;
+        const auto node = [&](const std::string& state) { return "state:" + protocol + ":" + state; };
+        for (const auto& edge : edges) {
+            if (!edge.unary)
+                fail("E_PROTOCOL_REPLY_MISMATCH: streaming declaration cannot be projected as unary");
+            const auto signature = std::make_pair(edge.payload, edge.response);
+            const auto inserted = signatures.emplace(edge.request, signature);
+            if (!inserted.second && inserted.first->second != signature)
+                fail("E_PROTOCOL_REPLY_MISMATCH: inconsistent request signature");
+            const auto pending = "pending:" + protocol + ":" + edge.from + ":" + edge.request;
+            rows.push_back("client\t" + node(edge.from) + "\tsend\t" + edge.request + "\t" + pending);
+            rows.push_back("client\t" + pending + "\treceive\t" + edge.response + "\t" + node(edge.to));
+            rows.push_back("server\t" + node(edge.from) + "\treceive\t" + edge.request + "\t" + pending);
+            rows.push_back("server\t" + pending + "\tsend\t" + edge.response + "\t" + node(edge.to));
+        }
+        std::sort(rows.begin(), rows.end());
+        return rows;
+    }
+
     Program parse() {
         Program program;
+        if (token_.kind == Kind::Identifier && token_.text == "define") {
+            auto lookahead = lexer_;
+            const auto kind = lookahead.next();
+            if (kind.kind == Kind::Identifier && kind.text == "protocol") {
+                (void)par_protocol_declaration_preflight();
+                fail("E_PROTOCOL_RUNTIME_UNSUPPORTED: declaration checked; payload, role, affine CFG and reply runtime not lowered");
+            }
+        }
         if (experimental_pointer_int_aot_) {
             // One canonical native scanner for both ordinary scalar programs
             // and nominal Pointer<int>. Never feed bytes through an alternate
@@ -13183,6 +13354,11 @@ void resolve_and_validate_program(Program& program) {
                 pipeline.ownership_admitted = false;
         throw;
     }
+}
+
+// Host-only declaration projection, no Program or executable authorization.
+std::vector<std::string> inspect_par_unary_graph_rows(std::string_view source) {
+    return Parser(source, false, false).par_protocol_declaration_preflight(true);
 }
 
 Program parse_program(std::string_view source, bool experimental_owned_int,

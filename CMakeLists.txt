@@ -756,6 +756,14 @@ include(CTest)
 if(BUILD_TESTING)
     atto_add_coverage_host_v1_tests()
     atto_add_callable_metadata_plan_v1_test()
+    add_executable(atto-native-index-unit-path-test tests/native_index_unit_path_test.cpp)
+    target_include_directories(atto-native-index-unit-path-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-native-index-unit-path-test PRIVATE cxx_std_20)
+    target_compile_options(atto-native-index-unit-path-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME native_index_unit_path_census COMMAND atto-native-index-unit-path-test)
+    set_tests_properties(native_index_unit_path_census PROPERTIES TIMEOUT 30 LABELS "host-only;formal")
 endif()
 
 # core/range and core/cell are embedded from stdlib/LIBRARIES.txt
@@ -1469,6 +1477,26 @@ if(BUILD_TESTING)
     add_test(NAME native_verified_namespace_parser_v2_host_only
         COMMAND oreslang-native-verified-namespace-parser-v2-test)
     set_tests_properties(native_verified_namespace_parser_v2_host_only
+        PROPERTIES TIMEOUT 30)
+
+    add_executable(atto-native-par-protocol-preflight-test
+        tests/native_par_protocol_preflight_test.cpp
+        src/main/cpp/oreslang/frontend/Parser.cpp
+        src/main/cpp/oreslang/frontend/MethodResolver.cpp
+        src/main/cpp/oreslang/types/NativeScalarTypes.cpp
+        src/main/cpp/oreslang/types/OwnershipChecker.cpp)
+    target_include_directories(atto-native-par-protocol-preflight-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp"
+        "${LLVM_INCLUDE_DIRS}")
+    target_link_libraries(atto-native-par-protocol-preflight-test PRIVATE
+        ${ORE_LLVM_LIBS})
+    target_compile_options(atto-native-par-protocol-preflight-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    target_compile_definitions(atto-native-par-protocol-preflight-test PRIVATE
+        ATTO_PAR_FIXTURE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/actor-protocol-typestate-v1")
+    add_test(NAME native_par_protocol_preflight_host_only
+        COMMAND atto-native-par-protocol-preflight-test)
+    set_tests_properties(native_par_protocol_preflight_host_only
         PROPERTIES TIMEOUT 30)
 
     # G1 typed-device-IR prototype only: NOT parsed .atto guest, PTX, or GPU

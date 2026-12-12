@@ -121,8 +121,10 @@ mod tests {
 
     #[test]
     fn every_small_rank_vector_matches_independent_distance_oracle() {
-        for n in 1usize..=4 {
+        let (mut graphs, mut vectors, mut valid) = (0usize, 0usize, 0usize);
+        for n in 1usize..=5 {
             for mut graph in 0..(n + 1).pow(n as u32) {
+                graphs += 1;
                 let edges: Vec<_> = (0..n).map(|_| {
                     let digit = graph % (n + 1);
                     graph /= n + 1;
@@ -144,11 +146,15 @@ mod tests {
                         encoded /= n;
                         rank
                     }).collect();
-                    assert_eq!(validate(&edges, &ranks).is_ok(),
-                        expected.as_ref() == Some(&ranks));
+                    let correct = expected.as_ref() == Some(&ranks);
+                    assert_eq!(validate(&edges, &ranks).is_ok(), correct);
+                    vectors += 1;
+                    valid += usize::from(correct);
                 }
             }
         }
+        assert_eq!((graphs, vectors, valid), (8476, 24461766, 1441));
+        println!("LLVM_BROWSER_RANK_PASS graphs={graphs} vectors={vectors} valid={valid}");
     }
 
     #[test]

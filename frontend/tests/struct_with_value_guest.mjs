@@ -297,6 +297,11 @@ const rankArguments = i => Array.from({length:6},(_,j)=>i & (1<<j) ? 'true' : '4
 const rankFamily = Array.from({length:64},(_,i)=>'constructor('+rankSignature(i)+'){'+
     (i===0?'self.x=p0;':'constructor('+rankArguments(i-1)+');')+'}').join(' ');
 positives.push(['delegation-rank-63',delegationOwner(rankFamily)+delegationMain(rankArguments(63),true),'',42n]);
+const reversedRankFamily = Array.from({length:64},(_,i)=>63-i).map(i=>'constructor('+rankSignature(i)+'){'+(i===0?'self.x=p0;':'constructor('+rankArguments(i-1)+');')+'}').join(' ');
+positives.push(['delegation-rank-63-reversed',delegationOwner(reversedRankFamily)+delegationMain(rankArguments(63),false),'',42n]);
+positives.push(['delegation-rank-63-interior',delegationOwner(reversedRankFamily)+delegationMain(rankArguments(31),true),'',42n]);
+const cyclicRankFamily = rankFamily.replace('self.x=p0;', 'constructor('+rankArguments(63)+');');
+negatives.push(['delegation-rank-64-cycle-unused',delegationOwner(cyclicRankFamily)+delegationMain(rankArguments(0)),/E_STRUCT_INIT/]);
 negatives.push(['delegation-family-65',delegationOwner(rankFamily+' constructor(){constructor('+rankArguments(63)+');}')+delegationMain(''),/E_SOURCE_LIMIT/]);
 positives.push(['delegation-direct-terminal',delegationOwner('constructor(){constructor(42);} constructor(int n){self.x=n;}')+delegationMain('42',true),'',42n]);
 negatives.push(['delegation-unused-uninitialized',delegationOwner('constructor(){constructor(42);} constructor(int n){self.x=n;} constructor(bool b){}')+delegationMain(''),/E_STRUCT_INIT/]);
