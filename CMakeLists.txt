@@ -1479,6 +1479,26 @@ if(BUILD_TESTING)
     set_tests_properties(native_verified_namespace_parser_v2_host_only
         PROPERTIES TIMEOUT 30)
 
+    add_executable(atto-native-par-protocol-preflight-test
+        tests/native_par_protocol_preflight_test.cpp
+        src/main/cpp/oreslang/frontend/Parser.cpp
+        src/main/cpp/oreslang/frontend/MethodResolver.cpp
+        src/main/cpp/oreslang/types/NativeScalarTypes.cpp
+        src/main/cpp/oreslang/types/OwnershipChecker.cpp)
+    target_include_directories(atto-native-par-protocol-preflight-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp"
+        "${LLVM_INCLUDE_DIRS}")
+    target_link_libraries(atto-native-par-protocol-preflight-test PRIVATE
+        ${ORE_LLVM_LIBS})
+    target_compile_options(atto-native-par-protocol-preflight-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    target_compile_definitions(atto-native-par-protocol-preflight-test PRIVATE
+        ATTO_PAR_FIXTURE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/actor-protocol-typestate-v1")
+    add_test(NAME native_par_protocol_preflight_host_only
+        COMMAND atto-native-par-protocol-preflight-test)
+    set_tests_properties(native_par_protocol_preflight_host_only
+        PROPERTIES TIMEOUT 30)
+
     # G1 typed-device-IR prototype only: NOT parsed .atto guest, PTX, or GPU
     # execution. Keep independent of the native host scalar compiler.
     add_executable(oreslang-gpu-g1-typed-saxpy-ir-test

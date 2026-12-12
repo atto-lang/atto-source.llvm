@@ -833,6 +833,9 @@ inline bool valid_bounded_actor_churn_program(const Program& source, const Funct
 // Actors remain incompatible with wasm32. The only admitted source suspension
 // is one zero-local actor lifecycle await in trusted zero-argument main:
 // direct/typed get_ready readiness or explicit ActorRef.get_done().
+// Host-only first declaration inspection; never returns a Program or validates callable bodies.
+std::vector<std::string> inspect_par_unary_graph_rows(std::string_view source);
+
 Program parse_program(std::string_view source, bool experimental_owned_int = false,
                       bool experimental_rt_scalar_loop = false,
                       bool experimental_pointer_int_aot = false,
