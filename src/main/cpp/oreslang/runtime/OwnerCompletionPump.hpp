@@ -140,7 +140,12 @@ public:
         if(local_identity().get()!=owner_.get())return Result::foreign;
         std::unique_lock<std::mutex> hold(mutex_);
         if(active_)return Result::busy;
-        if(!cv_.wait_for(hold,timeout,[&]{return count_!=0||(sealed_&&live_==0);}))return Result::timeout;
+        // Already-ready/drained outcomes never enter the timed helper.
+        // Keep the predicate and claim under the same mutex.
+        if(count_==0 && !(sealed_&&live_==0)){
+            if(timeout<=std::chrono::milliseconds::zero())return Result::timeout;
+            if(!cv_.wait_for(hold,timeout,[&]{return count_!=0||(sealed_&&live_==0);}))return Result::timeout;
+        }
         if(count_==0)return Result::drained;
         const auto i=ready_[head_];head_=advance(head_);--count_;
         const auto value=slots_[i].value;slots_[i].phase=Phase::running;active_=true;
