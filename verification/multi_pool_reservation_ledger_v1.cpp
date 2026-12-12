@@ -47,5 +47,30 @@ int main() {
         held.arrive_and_wait(); a.join(); b.join();
         assert((shared.used() == L::Counts{}));
     }
-    std::cout << "MULTI_POOL_LEDGER_PASS 128 concurrent rounds\n";
+    using Single = atto_multi_pool_v1::Ledger<2, 1>;
+    for (int i = 0; i < 128; ++i) {
+        Single ledger({3, 5});
+        auto old = ledger.reserve({1, 2});
+        assert(old && ledger.acknowledge_reclaim(*old));
+        std::barrier start(2), active(2), checked(2);
+        std::thread successor([&] {
+            start.arrive_and_wait();
+            auto next = ledger.reserve({3, 5});
+            assert(next);
+            active.arrive_and_wait();
+            checked.arrive_and_wait();
+            assert((ledger.used() == Single::Counts{3, 5}));
+            assert(ledger.acknowledge_reclaim(*next));
+        });
+        start.arrive_and_wait();
+        assert(!ledger.acknowledge_reclaim(*old));
+        active.arrive_and_wait();
+        assert(!ledger.acknowledge_reclaim(*old));
+        assert((ledger.used() == Single::Counts{3, 5}));
+        checked.arrive_and_wait();
+        successor.join();
+        assert(!ledger.acknowledge_reclaim(*old));
+        assert((ledger.used() == Single::Counts{}));
+    }
+    std::cout << "MULTI_POOL_LEDGER_PASS 128 concurrent rounds; 128 stale reuse rounds\n";
 }

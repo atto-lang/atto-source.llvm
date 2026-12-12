@@ -15,6 +15,10 @@ for cc in gcc clang; do
   "$cc" "${flags[@]}" tests/actor_heap_trace_failure.c src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c -Wl,--wrap=calloc,--wrap=free -o "$tmp/trace-failure"
   "$tmp/trace-failure" | tee "$tmp/trace-failure.log"
   grep -Fx 'LLVM_TRACE_FAILURE_PASS rounds=64 injected_failures=64 retries=32 calloc_attempts=160 successful=96 scrubbed_frees=96' "$tmp/trace-failure.log"
+  "$cc" "${flags[@]}" tests/actor_heap_upgrade_test.c src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c -Wl,--wrap=calloc,--wrap=free -o "$tmp/upgrade"
+  "$tmp/upgrade" > "$tmp/upgrade.log"
+  grep -v "^ATTO_ACTOR_HEAP_UPGRADE_V1_PASS " "$tmp/upgrade.log" | diff -u tests/fixtures/actor_heap_upgrade_golden_v1.txt -
+  tail -1 "$tmp/upgrade.log" | grep -Fx "ATTO_ACTOR_HEAP_UPGRADE_V1_PASS scrubbed_frees=31"
  done
 done
 z3 -smt2 verification/formal/actor-heap-loan-quiescence-v1.smt2 > "$tmp/actual"

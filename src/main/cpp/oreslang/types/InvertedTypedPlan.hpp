@@ -5,9 +5,11 @@
 #include "oreslang/frontend/Parser.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -86,6 +88,10 @@ enum class OpKind {
     ReleaseRead, ReleaseWrite, EraseSwap, Snapshot, Suspend, Close
 };
 
+struct LinearPlanLifetimeV1 final {
+    std::atomic<std::uint64_t> revision{0};
+};
+
 struct Operation {
     OpKind kind;
     // An index into schema.columns for field operations; field_count for
@@ -102,6 +108,8 @@ class LinearPlan final {
     std::vector<bool> writers_;
     std::vector<Operation> operations_;
     bool closed_ = false;
+    std::shared_ptr<LinearPlanLifetimeV1> lifetime_ =
+        std::make_shared<LinearPlanLifetimeV1>();
 
     void open() const {
         if (closed_) throw std::logic_error("closed inverted HIR owner");
@@ -129,7 +137,11 @@ class LinearPlan final {
         // guard, not a runtime allocation cap or a proven loop bound.
         if (operations_.size() >= 4096)
             throw std::overflow_error("inverted typed HIR operation budget exceeded");
+        if (lifetime_->revision.load(std::memory_order_relaxed) ==
+                std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("inverted plan revision exhausted");
         operations_.push_back(Operation{kind, column, row});
+        lifetime_->revision.fetch_add(1, std::memory_order_release);
     }
 public:
     LinearPlan(Layout layout, std::size_t capacity)
@@ -139,7 +151,19 @@ public:
         append(OpKind::Allocate, layout_.columns(), capacity_);
     }
 
+    LinearPlan(const LinearPlan&) = delete;
+    LinearPlan& operator=(const LinearPlan&) = delete;
+    LinearPlan(LinearPlan&&) = delete;
+    LinearPlan& operator=(LinearPlan&&) = delete;
+
+    std::weak_ptr<const LinearPlanLifetimeV1> lifetime_witness() const noexcept {
+        return lifetime_;
+    }
+    std::uint64_t revision() const noexcept {
+        return lifetime_->revision.load(std::memory_order_acquire);
+    }
     const Layout& layout() const noexcept { return layout_; }
+    std::size_t capacity() const noexcept { return capacity_; }
     std::size_t length() const noexcept { return logical_length_; }
     bool closed() const noexcept { return closed_; }
     const std::vector<Operation>& operations() const noexcept { return operations_; }
