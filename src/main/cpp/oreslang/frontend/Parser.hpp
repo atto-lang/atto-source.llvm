@@ -180,6 +180,13 @@ inline bool native_trap_pure_integer(const Expression& e, std::size_t depth = 0)
 }
 
 
+// Compile-time readonly structural projection metadata. The parser and
+// lowering must explicitly resolve/admit this before it can affect the ABI.
+struct StructuralField {
+    std::string name;
+    ScalarType scalar_type = ScalarType::I64;
+};
+
 struct Parameter {
     enum class Mode { Value, Borrow, BorrowMut };
     std::string name;
@@ -189,6 +196,9 @@ struct Parameter {
     ScalarType scalar_type = ScalarType::I64;
     Mode mode = Mode::Value;
     std::string sum_type;
+    // Append to preserve the existing positional aggregate member order.
+    std::string structural_contract{};
+    std::vector<StructuralField> structural_fields{};
 };
 
 // Immutable, lexical i64 slot with initializer-before-publication semantics.
@@ -595,6 +605,10 @@ struct ModuleContract {
 // without claiming full generic/typeclass or cross-unit linker support.
 struct TypeOnlyDecl {
     enum class Kind { Alias, Trait, Interface };
+    struct Field {
+        std::string name;
+        std::string type_name; // scalar or transparent scalar alias; unresolved
+    };
     struct Constraint {
         enum class Kind { MinInclusive, MaxInclusive };
         Kind kind = Kind::MinInclusive;
@@ -613,6 +627,8 @@ struct TypeOnlyDecl {
     std::vector<Constraint> constraints; // canonical min then max, compiler-only
     std::vector<std::string> parents;
     std::vector<Method> methods;
+    // Declaration-only slots; no implicit runtime shape or nominal ABI cast.
+    std::vector<Field> fields{};
 };
 
 // First AOT-only resumable source slice. No owned borrows, calls, FFI,

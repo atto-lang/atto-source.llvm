@@ -22,6 +22,13 @@ single synthetic actor scheduler; that is NOT an actor-owned scheduler.
 3. `source_task_i64_runtime_test.c` creates a real native actor callback,
    attempts the legacy Task ABI, verifies explicit rejection, then drains and
    physically retires the actor scheduler.
+4. The legacy blocking await rejects the Task's own carrier with
+   `ORES_SOURCE_TASK_WOULD_DEADLOCK` and any foreign scheduler carrier with
+   `ORES_SOURCE_TASK_CARRIER_WAIT_UNSUPPORTED`. The host regression verifies
+   that the latter leaves the result available to an external caller.
+5. Legacy Task runtime shutdown rejects every scheduler carrier before taking
+   the runtime mutex, even after the foreign Task is consumed. Only an external
+   host may perform the final physical drain and reclaim.
 
 The eight unchanged native C and header/test blobs have an executed
 GCC O2, Clang O2, and GCC ASan/UBSan **host-only** proof on the private CI
@@ -42,6 +49,9 @@ expected precise diagnostic alongside other native Task negative cases.
 - Add bounded actor-owned continuation slots (including STOP cleanup lane).
 - Implement async suspend/resume without parking an actor carrier and route
   external Future completion through scheduler wake admission only.
+- Check mandatory producer dependencies in the same admission that owns
+  the pending WAKE ticket. Qualify mixed wait cycles and nonparking contention
+  with the [cooperative deadlock contract](https://github.com/atto-lang/atto-spec/blob/main/language/cooperative-deadlock-detection-v1.md) and its [conformance cases](https://github.com/atto-lang/atto-platform-conformance/blob/main/contracts/cooperative-deadlock-v1.json).
 - Transfer immutable/owned captures with checked Send authority and enforce
   private/untrusted quotas through nested tasks.
 - Seal admission with actor STOP; prove cancellation, cleanup and physical

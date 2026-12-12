@@ -756,6 +756,14 @@ include(CTest)
 if(BUILD_TESTING)
     atto_add_coverage_host_v1_tests()
     atto_add_callable_metadata_plan_v1_test()
+    add_executable(atto-native-index-unit-path-test tests/native_index_unit_path_test.cpp)
+    target_include_directories(atto-native-index-unit-path-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-native-index-unit-path-test PRIVATE cxx_std_20)
+    target_compile_options(atto-native-index-unit-path-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME native_index_unit_path_census COMMAND atto-native-index-unit-path-test)
+    set_tests_properties(native_index_unit_path_census PROPERTIES TIMEOUT 30 LABELS "host-only;formal")
 endif()
 
 # core/range and core/cell are embedded from stdlib/LIBRARIES.txt
