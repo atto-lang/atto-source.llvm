@@ -5,6 +5,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include "oreslang/runtime/AttoActorDeployV1.h"
+#include "oreslang/runtime/AttoImageIdentityV1.h"
 
 #include <dlfcn.h>
 #include <pthread.h>
@@ -106,7 +107,7 @@ typedef struct {
     AttoActorImageV1* image;
 } ImageLease;
 
-static atomic_uint_fast64_t next_image_id = 1;
+static atomic_uint_fast64_t last_image_id = 0;
 
 static void image_lease_release(AttoActorCodeLeaseV1* raw) {
     ImageLease* lease = (ImageLease*)raw;
@@ -144,7 +145,10 @@ static int type_name_ok(const char* t) {
 static AttoActorImageV1* image_new(void) {
     AttoActorImageV1* image = (AttoActorImageV1*)calloc(1, sizeof *image);
     if (!image) return NULL;
-    image->id = atomic_fetch_add_explicit(&next_image_id, 1, memory_order_relaxed);
+    if (!atto_image_identity_claim_v1(&last_image_id, &image->id)) {
+        free(image);
+        return NULL;
+    }
     atomic_init(&image->leases, 0);
     atomic_init(&image->cohort_refs, 0);
     return image;
