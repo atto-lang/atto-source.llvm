@@ -16,6 +16,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
+  shared-source:
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@8e8b77f53b81b9bf45cd339c8822b196af4a34c1
+    with:
+      tool_revision: '8e8b77f53b81b9bf45cd339c8822b196af4a34c1'
+      upstream_ref: refs/remotes/origin/feat/atto-shared-stdlib-wave2-20261210
+      require_lock: true
   llvm-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -44,7 +50,6 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
       - name: Verify pinned library sources and run LLVM library guests
         run: |
-          python3 tools/shared-stdlib.py check
           cmake --build build --target oreslang-llvmc --parallel 2
           ctest --test-dir build -R '^native_atto_libraries_v1$' --no-tests=error --output-on-failure
       - name: Compile
