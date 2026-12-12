@@ -46,11 +46,13 @@ and awaits `body_text()`. The reactor admits the exchange after reading the
 complete bounded Content-Length body. The compiled actor consumes the
 already-ready body once and validates UTF-8 when it reads the bytes. It can
 then stage a bounded response header with `set_header`. The imported Atto
-helper selects the status and response text. The guest calls
-`request.respond(status, content_type, body)` and awaits its `Future<void>`.
-The compiler accepts a direct await or a single local Future immediately
-consumed at the end of the receive. Response bytes become transport-owned
-before the String region and its handles retire.
+helper selects the status and response text. The guest calls a linked
+module's text response helper and awaits its `Future<void>`. The linker
+verifies the public helper's mutable exchange loan and its single forwarding
+statement to `exchange.respond(status, content_type, body)`. Callers can
+also invoke `respond` directly. A direct await or a local Future consumed
+immediately at the end of the receive is supported. Response bytes become
+transport-owned before the String region and its handles retire.
 
 The scheduler retains the logical DATA credit and reserves a WAKE for the
 same actor. The actor yields its carrier while the reactor writes. The
@@ -91,8 +93,8 @@ POST to `/echo` echoes the UTF-8 request body, with an 8 KiB body limit.
 The reactor rejects malformed and oversized frames. The guest read converts
 malformed UTF-8 to HTTP 400. The terminal text response covers
 `HttpExchange.respond`, which Spin's `text` helper calls. Spin's helper
-linkage, router, post-await guest code, streaming request bodies, and OTel
-still need compiler integration.
+adapter still needs the full router, isolated actors, post-await guest
+code, streaming request bodies, and OTel for the Spin mixed workload.
 It does not execute the JVM benchmark's guest suspend/cooperate checkpoints.
 
 Each actor has a separately allocated, domain/epoch-checked native scalar heap.

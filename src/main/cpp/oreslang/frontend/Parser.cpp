@@ -2578,6 +2578,8 @@ public:
             } else if (macro_invocation_ahead()) {
                 fail("NATIVE_MACRO_EXPANDER_REQUIRED: macro invocation is compile-time syntax; "
                      "native expansion must complete before LLVM IR and runtime fallback is forbidden");
+            } else if (wrapped_module && relative_import_unit_ && at_http_response_forwarder()) {
+                program.http_response_forwarders.push_back(http_response_forwarder());
             } else {
                 program.functions.push_back(function());
             }
@@ -2656,7 +2658,8 @@ public:
                 "completion fences are not executable; no implicit CPU fallback");
         if (program.functions.empty() && program.actors.empty() && program.classes.empty() &&
                 program.cooperative_loops.empty() && program.generators.empty() &&
-                program.type_only_declarations.empty() && program.inverted_structs.empty())
+                program.type_only_declarations.empty() && program.inverted_structs.empty() &&
+                program.http_response_forwarders.empty())
             fail("expected at least one function, generator, actor, type-only or inverted struct declaration");
         // P0 C host exposure is deliberately *version-only*. Without this
         // whole-source check a second unannotated guest function would retain
@@ -3406,6 +3409,54 @@ private:
         return next_lexer.next();
     }
 
+    bool at_http_response_forwarder() const {
+        Lexer lookahead = lexer_;
+        const auto start = token_.text == "pub" ? lookahead.next() : token_;
+        if (start.text != "fnc" || lookahead.next().kind != Kind::Identifier ||
+                lookahead.next().text != "(" || lookahead.next().text != "borrow")
+            return false;
+        auto mode = lookahead.next();
+        if (mode.text == "!") mode = lookahead.next();
+        return mode.text == "mut" && lookahead.next().text == "HttpExchange";
+    }
+
+    HttpResponseForwarder http_response_forwarder() {
+        HttpResponseForwarder forwarder{};
+        forwarder.exported = accept("pub");
+        require("fnc");
+        forwarder.name = identifier();
+        if (forwarder.name == "init" || forwarder.name == "main")
+            fail("native HTTP response helper cannot be a lifecycle entrypoint");
+        require("(");
+        const auto borrow_end = token_.offset + token_.text.size();
+        require("borrow");
+        if (token_.text == "!" && token_.offset == borrow_end) advance();
+        require("mut"); require("HttpExchange");
+        const auto exchange = identifier();
+        require(","); require("int");
+        const auto status = identifier();
+        require(","); require("String");
+        const auto body = identifier();
+        if (exchange == status || exchange == body || status == body)
+            fail("native HTTP response helper formals must be distinct");
+        require(")"); require_return_separator();
+        require("Future"); require("<"); require("void"); require(">");
+        require("{"); require_return_marker();
+        if (!accept(exchange))
+            fail("native HTTP response helper must return the response on its borrowed exchange");
+        require("."); require("respond"); require("(");
+        if (!accept(status)) fail("native HTTP response helper must forward its status");
+        require(",");
+        if (token_.kind != Kind::String)
+            fail("native HTTP response helper requires a literal content type");
+        forwarder.content_type = string_literal(token_.text);
+        advance();
+        require(",");
+        if (!accept(body)) fail("native HTTP response helper must forward its body");
+        require(")"); require(";"); require("}");
+        return forwarder;
+    }
+
     enum class MacroKind { ConstIntQuote, SyntaxExprIdentity, SyntaxExprLiteralTwice };
     static constexpr std::size_t kMaxNativeMacroDefinitions = 8;
     static constexpr std::size_t kMaxNativeMacroExpansions = 128;
@@ -3859,14 +3910,26 @@ private:
         } else {
             require("await");
         }
-        if (!accept(actor_http_exchange_binding_))
-            fail("native HTTP response requires the exchange claimed by this receive");
-        require("."); require("respond"); require("(");
         auto reply = std::make_unique<ActorHttpResponse>();
+        const auto receiver = identifier();
+        if (receiver == actor_http_exchange_binding_) {
+            require("."); require("respond"); require("(");
+        } else {
+            if (!module_names_.count(receiver))
+                fail("native HTTP response requires the exchange claimed by this receive");
+            require(".");
+            reply->forwarder = receiver + "." + identifier();
+            require("("); require("mut");
+            if (!accept(actor_http_exchange_binding_))
+                fail("native HTTP response helper requires the exchange claimed by this receive");
+            require(",");
+        }
         reply->status = expression();
         require(",");
-        reply->content_type = expression();
-        require(",");
+        if (reply->forwarder.empty()) {
+            reply->content_type = expression();
+            require(",");
+        }
         reply->body = expression();
         require(")"); require(";");
         if (!future.empty()) {
@@ -11647,6 +11710,8 @@ private:
                 validate_expression(*write.expression, fields, functions);
             }
             if (actor.http_response) {
+                if (!actor.http_response->content_type)
+                    throw std::runtime_error("native HTTP response helper was not resolved by the module linker");
                 validate_expression(*actor.http_response->status, fields, functions);
                 validate_expression(*actor.http_response->content_type, fields, functions);
                 validate_expression(*actor.http_response->body, fields, functions);

@@ -4630,8 +4630,13 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             auto respond = module.getOrInsertFunction("oreslang_source_actor_frame_http_respond",
                 llvm::FunctionType::get(i32, {i64, i64, i64}, false));
             auto* status = lower(*actor.http_response->status, builder, i64, values, emptyFields, declarations);
+            // A forwarder's arguments evaluate before its constant body.
+            llvm::Value* body = nullptr;
+            if (!actor.http_response->forwarder.empty())
+                body = lower(*actor.http_response->body, builder, i64, values, emptyFields, declarations);
             auto* content_type = lower(*actor.http_response->content_type, builder, i64, values, emptyFields, declarations);
-            auto* body = lower(*actor.http_response->body, builder, i64, values, emptyFields, declarations);
+            if (!body)
+                body = lower(*actor.http_response->body, builder, i64, values, emptyFields, declarations);
             guard_frame(builder.CreateCall(respond, {status, content_type, body}), "http.exchange.respond");
         }
         llvm::Value* result = lower(*actor.on_message.result, builder, i64, values,

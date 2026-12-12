@@ -4776,6 +4776,10 @@ if(BUILD_TESTING)
         source-http-response-post-await-reject.atto --diagnostic "native HTTP response await must end the receive")
     oreslang_contract_test(reject_native_http_body_forged_exchange
         source-http-body-forged-exchange-reject.atto --diagnostic "native HTTP body read requires the exchange claimed by this receive")
+    oreslang_contract_test(reject_native_http_private_response_helper
+        source-http-response-private-helper-reject.atto --diagnostic "unknown or private native HTTP response helper")
+    oreslang_contract_test(reject_native_http_helper_forged_exchange
+        source-http-response-helper-forged-exchange-reject.atto --diagnostic "native HTTP response helper requires the exchange claimed by this receive")
     # Optional instance method marker: fnc, mtd, and no marker all lower
     # to the same native supported on_message(int) handler.
     oreslang_contract_test(native_actor_explicit_method source-actor-method-keyword.ores
