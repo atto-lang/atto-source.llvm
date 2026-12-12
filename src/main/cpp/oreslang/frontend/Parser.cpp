@@ -3963,7 +3963,7 @@ private:
             fail("callable signatures cannot be declared as nominal class types");
         if (entry_builtin_name(result.name))
             fail("builtin Entry is compiler-owned and cannot be declared as a nominal class type");
-        if (token_.text == "permits" || token_.text == "from")
+        if (token_.text == "permits")
             fail("native sealed/final/permits hierarchy unsupported");
         if (token_.text == "extends" || token_.text == "from")
             fail("NATIVE_PRIVATE_ABSTRACT_UNSUPPORTED: native class inheritance requires originating-slot authority and vtable lowering; no IR emitted");

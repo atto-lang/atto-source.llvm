@@ -8,9 +8,16 @@ import tempfile
 HARNESS = Path(__file__).with_name("native_sealed_permits_fail_closed.py")
 
 DIAGNOSTIC = "native sealed/final/permits hierarchy unsupported"
+# main superseded the sealed diagnostic for `from Parent` inheritance;
+# the harness accepts either diagnostic, so the passing mock emits both.
+ABSTRACT_DIAGNOSTIC = "NATIVE_PRIVATE_ABSTRACT_UNSUPPORTED"
 
 MOCKS = {
-    "correct-failure": (f"print({DIAGNOSTIC!r}, file=sys.stderr)\nsys.exit(1)\n", True, ""),
+    "correct-failure": (
+        f"print({DIAGNOSTIC!r}, file=sys.stderr)\n"
+        f"print({ABSTRACT_DIAGNOSTIC!r}, file=sys.stderr)\nsys.exit(1)\n",
+        True, ""
+    ),
     "leaked-ir-file": (
         f"Path('leak.ll').write_text('define i32 @main() {{ ret i32 0 }}')\n"
         f"print({DIAGNOSTIC!r}, file=sys.stderr)\nsys.exit(1)\n",
