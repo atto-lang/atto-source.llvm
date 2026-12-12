@@ -578,7 +578,7 @@ public:
         // '^' is the caret return marker. Bare '&' is admitted only as
         // typed infix integer AND; unary address-of remains unsupported.
         // Single pipe is a token for explicit unsupported actor union diagnostics.
-        // This does not admit union lowering or scalar bitwise OR; longest-match
+        // This does not admit union lowering; typed scalar OR is parsed below. Longest-match
         // pipeline and Boolean operators have already been handled above.
         if (std::string_view("(){}[],:;+-*/%=.<>@?!^|&").find(ch) != std::string_view::npos) {
             ++at_;
@@ -697,6 +697,7 @@ bool native_pure_scalar_tree(const Expression& expr, std::size_t depth = 1) {
             expr.kind == Expression::Kind::ShiftUnsignedRight ||
             expr.kind == Expression::Kind::Modulo ||
             expr.kind == Expression::Kind::BitAnd ||
+            expr.kind == Expression::Kind::BitOr ||
             expr.kind == Expression::Kind::BitXor ||
             expr.kind == Expression::Kind::Equal ||
             expr.kind == Expression::Kind::NotEqual ||
@@ -958,7 +959,7 @@ bool native_constructor_scalar_tree(const Expression& expr,
             expr.kind == Kind::Multiply || expr.kind == Kind::Remainder ||
             expr.kind == Kind::ShiftLeft || expr.kind == Kind::ShiftRight ||
             expr.kind == Kind::ShiftUnsignedRight ||
-            expr.kind == Kind::Modulo || expr.kind == Kind::BitAnd || expr.kind == Kind::BitXor ||
+            expr.kind == Kind::Modulo || expr.kind == Kind::BitAnd || expr.kind == Kind::BitOr || expr.kind == Kind::BitXor ||
             expr.kind == Kind::Equal ||
             expr.kind == Kind::NotEqual || expr.kind == Kind::Less ||
             expr.kind == Kind::LessEqual || expr.kind == Kind::Greater ||
@@ -8506,14 +8507,28 @@ private:
         return left;
     }
 
-    std::unique_ptr<Expression> logical_and() {
+    std::unique_ptr<Expression> integer_or() {
         auto left = integer_xor();
+        // Preserve the closing | over delimiter of procedural dispatch.
+        while (token_.text == "|" && peek_next().text != "over") {
+            const auto offset = token_.offset;
+            advance();
+            auto expr = make_expression(Expression::Kind::BitOr, offset);
+            expr->left = std::move(left);
+            expr->right = integer_xor();
+            left = std::move(expr);
+        }
+        return left;
+    }
+
+    std::unique_ptr<Expression> logical_and() {
+        auto left = integer_or();
         while (token_.text == "&&") {
             const auto offset = token_.offset;
             advance();
             auto expr = make_expression(Expression::Kind::LogicalAnd, offset);
             expr->left = std::move(left);
-            expr->right = integer_xor();
+            expr->right = integer_or();
             left = std::move(expr);
         }
         return left;
@@ -9560,7 +9575,7 @@ private:
                 case K::Integer: case K::Boolean: case K::String:
                 case K::Negate: case K::Abs: case K::LogicalNot:
                 case K::Add: case K::Subtract: case K::Multiply:
-                case K::Remainder: case K::Modulo: case K::BitAnd: case K::BitXor:
+                case K::Remainder: case K::Modulo: case K::BitAnd: case K::BitOr: case K::BitXor:
                 case K::Equal: case K::NotEqual: case K::Less:
                 case K::LessEqual: case K::Greater: case K::GreaterEqual:
                 case K::LogicalAnd: case K::LogicalOr: case K::LogicalXor:
@@ -10700,6 +10715,7 @@ private:
             case Expression::Kind::ShiftUnsignedRight:
             case Expression::Kind::Modulo:
             case Expression::Kind::BitAnd:
+            case Expression::Kind::BitOr:
             case Expression::Kind::BitXor:
             case Expression::Kind::Equal:
             case Expression::Kind::NotEqual:
@@ -10998,6 +11014,7 @@ private:
             case Expression::Kind::ShiftUnsignedRight:
             case Expression::Kind::Modulo:
             case Expression::Kind::BitAnd:
+            case Expression::Kind::BitOr:
             case Expression::Kind::BitXor: {
                 ScalarType left = validate_scalar_expression(
                     *expr.left, variables, functions, depth + 1);

@@ -455,6 +455,7 @@ void check_value(const Expression& expr, Locals& locals, const Functions& functi
         case Expression::Kind::ShiftUnsignedRight:
         case Expression::Kind::Modulo:
         case Expression::Kind::BitAnd:
+        case Expression::Kind::BitOr:
         case Expression::Kind::BitXor:
         case Expression::Kind::Equal:
         case Expression::Kind::NotEqual:
@@ -563,6 +564,7 @@ void check_pure_guard(const Expression& expr, Locals& locals, const Functions& f
         case Expression::Kind::ShiftUnsignedRight:
         case Expression::Kind::Modulo:
         case Expression::Kind::BitAnd:
+        case Expression::Kind::BitOr:
         case Expression::Kind::BitXor:
         case Expression::Kind::Equal:
         case Expression::Kind::NotEqual:
@@ -653,6 +655,7 @@ void check_caught_throw_scalar_read(const Expression& expr, Locals& locals,
         case Expression::Kind::ShiftUnsignedRight:
         case Expression::Kind::Modulo:
         case Expression::Kind::BitAnd:
+        case Expression::Kind::BitOr:
         case Expression::Kind::BitXor:
         case Expression::Kind::Equal:
         case Expression::Kind::NotEqual:

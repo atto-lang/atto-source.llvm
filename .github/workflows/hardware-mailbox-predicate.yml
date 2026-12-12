@@ -1,0 +1,33 @@
+name: Hardware mailbox scalar LLVM guest qualification
+on:
+  push:
+    branches: [parity/hardware-mailbox-llvm-20261210]
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/**'
+      - 'tests/hardware-mailbox-predicate-native.mjs'
+      - 'tests/fixtures/hardware-mailbox-predicate-v1.json'
+      - '.github/workflows/hardware-mailbox-predicate.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile production compiler and run native guests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-dev clang
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build --target oreslang-llvmc --parallel 2
+          ATTO_LLVM=build/oreslang-llvmc node tests/hardware-mailbox-predicate-native.mjs
+          git diff --exit-code HEAD --
