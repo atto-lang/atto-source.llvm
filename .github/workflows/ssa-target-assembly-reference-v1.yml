@@ -1,0 +1,31 @@
+name: SSA target assembly reference (not guest parity)
+on:
+  pull_request:
+    paths:
+      - 'tests/ssa-target-assembly-reference-v1.py'
+      - '.github/workflows/ssa-target-assembly-reference-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and assemble both target references
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters tests/ssa-target-assembly-reference-v1.py)" = 78760069027acf000a74e6d1bb3feadb6c1e2267
+          clang --version
+          objdump --version
+          test "$(python3 tests/ssa-target-assembly-reference-v1.py)" = 'arm_words=1458 x86_assembled_disassembled=720'
+          echo 'SSA_TARGET_ASSEMBLY_REFERENCE_PASS not compiler guest execution'
