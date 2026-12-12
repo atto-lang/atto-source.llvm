@@ -41,6 +41,35 @@ int main(){
         check(p->used_bytes()==0&&typed.pending()==0);
         deny([&]{(void)typed.receive(b);});
     }
+    // Graceful closure preserves FIFO and bytes until the values are polled.
+    {
+        Box graceful(p,b,3);
+        using Status=Box::PollStatus;
+        graceful.send(a,Wire::SomeOk{17});
+        graceful.send(c,Wire::None{});
+        graceful.send(a,Wire::SomeErr{"é"});
+        graceful.close_graceful();graceful.close_graceful();
+        check(graceful.pending()==3&&p->used_bytes()==33);
+        deny([&]{graceful.send(a,Wire::None{});});
+        check(graceful.pending()==3&&p->used_bytes()==33);
+        check(std::get<Box::Value>(graceful.poll(b))==Box::Value{Wire::SomeOk{17}});
+        check(p->used_bytes()==18);
+        check(std::get<Box::Value>(graceful.poll(b))==Box::Value{Wire::None{}});
+        check(std::get<Box::Value>(graceful.poll(b))==Box::Value{Wire::SomeErr{"é"}});
+        check(std::get<Status>(graceful.poll(b))==Status::Closed);
+        check(graceful.abort()==0&&p->used_bytes()==0);
+    }
+    // Abort can escalate graceful shutdown, with exactly one discard owner.
+    for(int i=0;i<64;++i){
+        Box r(p,b,2);
+        r.send(a,Wire::None{});r.send(c,Wire::SomeOk{42});
+        r.close_graceful();
+        std::size_t first=0,second=0;
+        std::thread x([&]{first=r.abort();}),y([&]{second=r.abort();});
+        x.join();y.join();
+        check(first+second==2&&r.pending()==0&&p->used_bytes()==0);
+        check(std::get<Box::PollStatus>(r.poll(b))==Box::PollStatus::Closed);
+    }
     // Concurrent consumers cannot both dequeue the same admitted message.
     for(int i=0;i<64;++i){
         Box typed(p,b,1);
