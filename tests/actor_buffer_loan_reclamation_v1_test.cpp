@@ -43,5 +43,18 @@ int main(){
     {TrustedActorBufferPool p(1,payload,1);auto h=p.allocate(owner,payload);
      auto a=p.borrow_read(h,owner,reader);p.retire();check(watched.load()!=nullptr);
      deny([&]{a.read(reader,0);});a.release();check(watched.load()==nullptr&&freed==129);}
-    std::cout<<"LOAN_RECLAMATION_PASS|normal=128|revoked=1\n";
+    for(unsigned i=0;i<128;++i){
+        TrustedActorBufferPool p(1,payload,1);auto h=p.allocate(owner,payload);
+        auto a=p.borrow_read(h,owner,reader);std::atomic<bool> go{false};
+        bool reclaimed=false;
+        std::thread release([&]{while(!go.load())std::this_thread::yield();a.release();});
+        std::thread reclaim([&]{while(!go.load())std::this_thread::yield();
+            try{p.reclaim_actor(owner);reclaimed=true;}catch(const std::logic_error&){}
+            if(reclaimed)check(watched.load()==nullptr);
+        });
+        go=true;release.join();reclaim.join();
+        if(!reclaimed)p.reclaim_actor(owner);
+        check(watched.load()==nullptr&&freed==130+i&&p.used_bytes()==0);
+    }
+    std::cout<<"LOAN_RECLAMATION_PASS|normal=128|revoked=1|races=128\n";
 }

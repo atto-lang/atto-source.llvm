@@ -108,10 +108,11 @@ public:
                 }
                 --slot_->read_loans;
                 active_ = false;
+                // Drop the backing reference before exposing the removed pin
+                // to a competing reclaim operation.
+                slot_.reset();
             }
-            // Release strong references outside the lock, even if this inactive
-            // loan object outlives the actor or pool. Do not destroy a locked mutex.
-            slot_.reset();
+            // The last state reference must not destroy a locked mutex.
             state_.reset();
         }
     };
