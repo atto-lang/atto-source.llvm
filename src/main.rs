@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 
 mod target_native;
 mod portable_diagnostics_v1;
+mod launcher_check;
 /// Experimental compiler metadata identity, not resolver or cache authority.
 pub mod incremental_declaration_id;
 mod owned_unwind;
@@ -1334,6 +1335,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--diagnostic-format=jsonl") {
         std::process::exit(portable_diagnostics_v1::run(&args));
+    }
+    if args.first().is_some_and(|a| a == "--check" || a == "--permission-check=runtime") {
+        std::process::exit(launcher_check::run(&args));
     }
     if let Err(e) = cli() {
         eprintln!("{e}");

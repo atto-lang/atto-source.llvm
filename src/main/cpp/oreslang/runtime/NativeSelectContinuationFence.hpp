@@ -229,6 +229,27 @@ public:
         return state_->executing;
     }
 
+    // Coherent resource observation: never combine separately sampled counters.
+    // This does not report allocator bytes or weak control-block references.
+    // It conveys no authority to access or free actor-owned storage.
+    struct ResourceSnapshot final {
+        std::uint64_t generation;
+        std::size_t pending;
+        std::size_t executing;
+        std::size_t available;
+        bool closed;
+        bool retirement_ready;
+    };
+
+    [[nodiscard]] ResourceSnapshot resource_snapshot() const {
+        std::lock_guard<std::mutex> guard(state_->mutex);
+        const auto pending = MaxTickets - state_->free_count;
+        const auto executing = state_->executing;
+        return {state_->generation, pending, executing,
+                state_->free_count - executing, state_->closed,
+                state_->closed && pending == 0 && executing == 0};
+    }
+
     bool retirement_ready() const {
         std::lock_guard<std::mutex> guard(state_->mutex);
         return state_->closed && state_->executing == 0 &&
