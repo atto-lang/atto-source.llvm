@@ -1,0 +1,52 @@
+name: CBC synchronized cleanup registry (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/Cbc*Drop*.hpp'
+      - 'src/main/cpp/oreslang/runtime/CbcSynchronizedCleanupRegistryV1.hpp'
+      - 'verification/synchronized-cleanup-registry-v1.cpp'
+      - 'formal/CbcSynchronizedRegistryV1.smt2'
+      - '.github/workflows/cbc-synchronized-registry-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head synchronized cleanup tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -Isrc/main/cpp/oreslang/runtime verification/synchronized-cleanup-registry-v1.cpp -o "$RUNNER_TEMP/sync-$opt"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime verification/synchronized-cleanup-registry-v1.cpp -o "$RUNNER_TEMP/sync-san"
+          for mode in 0 3 san; do
+            ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/sync-$mode" > "$RUNNER_TEMP/sync-$mode.tsv" 2> "$RUNNER_TEMP/sync-$mode.log"
+            grep -Fx 'CBC_SYNC_REGISTRY_PASS serial=6 races=256 replacement=256 address_reuse=1 parallel_id_pairs=64' "$RUNNER_TEMP/sync-$mode.log"
+            test "$(wc -l < "$RUNNER_TEMP/sync-$mode.tsv")" -eq 6
+            printf '%s  %s\n' 4113d33f72084946ed11db18421b2555366ead91b11b2d399bf9abc2be8ceb1e "$RUNNER_TEMP/sync-$mode.tsv" | sha256sum -c -
+          done
+          git diff --exit-code HEAD --
+      - name: Execute ThreadSanitizer qualification
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -Isrc/main/cpp/oreslang/runtime verification/synchronized-cleanup-registry-v1.cpp -o "$RUNNER_TEMP/sync-tsan"
+          TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/sync-tsan" > "$RUNNER_TEMP/sync-tsan.tsv" 2> "$RUNNER_TEMP/sync-tsan.log"
+          grep -Fx 'CBC_SYNC_REGISTRY_PASS serial=6 races=256 replacement=256 address_reuse=1 parallel_id_pairs=64' "$RUNNER_TEMP/sync-tsan.log"
+          cmp "$RUNNER_TEMP/sync-0.tsv" "$RUNNER_TEMP/sync-tsan.tsv"
+      - name: Replay abstract serialized admission obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nunsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcSynchronizedRegistryV1.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
