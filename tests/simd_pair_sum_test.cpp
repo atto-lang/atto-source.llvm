@@ -17,6 +17,7 @@ int main(){
             std::cout<<"ISA unavailable "<<static_cast<int>(isa)<<'\n';continue;
         }
         ++available;const auto kernel=select_pair_kernel(isa);
+        kernel(nullptr,nullptr,0);
         for(std::size_t n=0;n<=257;++n){
             std::vector<double> in(2*n+3,-123.5),out(n+3,-99.25);
             for(std::size_t i=0;i<2*n;++i)in[i+1]=pool[(i*i+3*i+n)%pool.size()];
@@ -33,6 +34,23 @@ int main(){
         }
         std::cout<<"ISA exercised "<<static_cast<int>(isa)<<'\n';
     }
+    bool unknown_denied=false;
+    try{(void)select_pair_kernel(static_cast<PairIsa>(999));}catch(const std::invalid_argument&){unknown_denied=true;}
+    require(unknown_denied);
+#ifdef ATTO_PAIR_SUM_SCALAR_ONLY
+    require(available==2&&select_pair_kernel(PairIsa::automatic)==pair_scalar);
+#endif
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+    const auto saved=_mm_getcsr();
+    for(unsigned mode:{1u<<6,1u<<15,(1u<<6)|(1u<<15),1u<<13,2u<<13,3u<<13}){
+        _mm_setcsr(saved|mode);
+        bool denied=false;
+        try{(void)fixed_tree_sum({tiny,tiny},2);}catch(const std::invalid_argument&){denied=true;}
+        _mm_setcsr(saved);
+        require(denied);
+    }
+    require(same(fixed_tree_sum({tiny,tiny},2),2*tiny));
+#endif
     require(available>=2&&cases==available*258&&cells==available*33153&&trees==available*40);
     std::cout<<"SIMD_PAIR_PASS cases="<<cases<<" cells="<<cells<<" trees="<<trees<<'\n';
 }
