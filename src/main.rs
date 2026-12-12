@@ -17,6 +17,7 @@ pub mod incremental_core;
 // Experimental host-only native object cache; not enabled by the CLI.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod incremental_objects;
+mod qualified_provider;
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
@@ -869,8 +870,20 @@ fn compile_ir_with_effect_profile(
 fn compile_ir_impl(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
-    mut partitions: Option<&mut Vec<String>>,
+    partitions: Option<&mut Vec<String>>,
 ) -> Result<String, String> {
+    compile_ir_impl_export(source, profile, effect_profile, partitions, None)
+}
+
+fn compile_ir_impl_export(
+    source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>,
+    mut partitions: Option<&mut Vec<String>>,
+    qualified_export: Option<&str>,
+) -> Result<String, String> {
+    if qualified_export.is_some() && (partitions.is_some() || profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
+        return Err("E_QUALIFIED_PROVIDER: closed core export required".into());
+    }
     if partitions.is_some() && (profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
         return Err("E_INCREMENTAL_OBJECT: closed core profile required".into());
     }
@@ -1103,10 +1116,14 @@ fn compile_ir_impl(
     let entry_symbol = if partitions.is_some() {
         symbols.get(typed.main as usize).cloned().ok_or("E_INCREMENTAL_OBJECT: missing entry symbol")?
     } else { format!("atto_func_{}",typed.main) };
-    let _ = writeln!(out,
-        "define i32 @main() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
-        finish
-    );
+    if let Some(export) = qualified_export {
+        let _ = writeln!(out, "define i64 @{export}() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n  ret i64 %answer\n}}\n");
+    } else {
+        let _ = writeln!(out,
+            "define i32 @main() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
+            finish
+        );
+    }
     if let Some(parts) = partitions {
         let mut wrapper = core_prelude;
         wrapper.push_str(declarations.get(&entry_symbol)
@@ -1233,6 +1250,26 @@ fn cli() -> Result<(), String> {
         let result = writeln!(out, "atto-compiler-facts-v1\nbackend=llvm\nversion={}\ncompiler_host_arch={}\ncompiler_host_os={}\noutput_family=llvm-native-aot-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized",
             env!("CARGO_PKG_VERSION"), std::env::consts::ARCH, std::env::consts::OS).and_then(|_| out.flush());
         return result.map_err(|e| e.to_string());
+    }
+
+    // Restricted trusted-host provider export. Explicit IR only, no executable main.
+    if args.first().is_some_and(|v| v == "--emit-qualified-provider-ir-v1") {
+        if let [_, package, version, namespace, symbol, src, flag, out] = args.as_slice() {
+            if flag != "-o" || !src.ends_with(".atto") {
+                return Err("E_QUALIFIED_PROVIDER: expected source.atto -o output.ll".into());
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(src).map_err(|e|e.to_string())?
+                .take(4097).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+            let source = std::str::from_utf8(&bytes).map_err(|_|"E_QUALIFIED_PROVIDER: invalid UTF-8")?;
+            let ir = qualified_provider::compile(source, package, version, namespace, symbol)?;
+            let (stage, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
+            file.write_all(ir.as_bytes()).map_err(|e|e.to_string())?;
+            file.flush().map_err(|e|e.to_string())?;
+            drop(file);
+            return stage.publish();
+        }
+        return Err("E_QUALIFIED_PROVIDER: expected package version namespace symbol source.atto -o output.ll".into());
     }
 
     // Isolated library ABI: explicit IR only, never an executable main.
