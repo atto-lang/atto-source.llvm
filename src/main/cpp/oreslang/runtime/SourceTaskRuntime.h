@@ -16,7 +16,9 @@ typedef enum {
     ORES_SOURCE_TASK_RESOURCE_EXHAUSTED = 4,
     /* This narrow scalar Task ABI has no actor-incarnation routing.
      * An actor task must NEVER silently use its synthetic native pool. */
-    ORES_SOURCE_TASK_ACTOR_POOL_UNSUPPORTED = 5
+    ORES_SOURCE_TASK_ACTOR_POOL_UNSUPPORTED = 5,
+    /* A different carrier would need a resumable await path. */
+    ORES_SOURCE_TASK_CARRIER_WAIT_UNSUPPORTED = 6
 } OresSourceTaskStatus;
 
 /*

@@ -179,6 +179,10 @@ int oreslang_source_task_await_i64_checked(void* opaque, int64_t* out_result) {
         if (pthread_mutex_unlock(&runtime.mutex) != 0) abort();
         return ORES_SOURCE_TASK_WOULD_DEADLOCK;
     }
+    if (ores_native_actor_scheduler_is_any_current_carrier()) {
+        if (pthread_mutex_unlock(&runtime.mutex) != 0) abort();
+        return ORES_SOURCE_TASK_CARRIER_WAIT_UNSUPPORTED;
+    }
     ++runtime.active_awaiters;
     if (pthread_mutex_unlock(&runtime.mutex) != 0) abort();
 
