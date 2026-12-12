@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'src/main/cpp/oreslang/runtime/AttoActorDeployV1.*'
+      - 'src/main/cpp/oreslang/runtime/AttoImageIdentityV1.h'
+      - 'tests/atto_image_identity_v1_test.c'
       - 'src/main/cpp/oreslang/runtime/SourceActorBootstrap.*'
       - 'src/main/cpp/oreslang/backend/AttoActorCodeImageV1.hpp'
       - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
@@ -37,6 +39,12 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           sudo apt-get update -qq
           sudo apt-get install -y clang llvm-dev cmake ninja-build
+          for cc in gcc clang; do
+            for opt in 1 2; do
+              "$cc" -std=c17 -Wall -Wextra -Werror -pedantic -O"$opt" -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -pthread -Isrc/main/cpp tests/atto_image_identity_v1_test.c -o "$RUNNER_TEMP/image-identity"
+              ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 timeout 30s "$RUNNER_TEMP/image-identity"
+            done
+          done
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config --cmakedir)"
           cmake --build build --target oreslang-llvmc --parallel 2
           common=""
