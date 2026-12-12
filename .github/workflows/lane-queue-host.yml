@@ -1,0 +1,42 @@
+name: Native bounded lane queue host reference
+on:
+  pull_request:
+    paths:
+      - 'verification/lane_queue_host.cpp'
+      - 'verification/lane_transfer.smt2'
+      - '.github/workflows/lane-queue-host.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head bounded lane queue reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          REPO_ID: ${{ github.repository_id }}
+        run: |
+          set -euo pipefail
+          test "$HEAD_REPO_ID" = "$REPO_ID"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters verification/lane_queue_host.cpp)" = c0d751562ca39af52c85e8778fd447311cbf4ff9
+          test "$(git hash-object --no-filters verification/lane_transfer.smt2)" = 38a8013a4db84fb4729d223c3d372159c360783f
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          actual="$(z3 -T:30 verification/lane_transfer.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat')"
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/lane_queue_host.cpp -o "$RUNNER_TEMP/queue"
+          timeout 30 "$RUNNER_TEMP/queue" | tee "$RUNNER_TEMP/queue.log"
+          grep -Fx 'LANE_QUEUE_HOST_PASS races=2000' "$RUNNER_TEMP/queue.log"
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all verification/lane_queue_host.cpp -o "$RUNNER_TEMP/queue-san"
+          timeout 30 "$RUNNER_TEMP/queue-san" | tee "$RUNNER_TEMP/queue-san.log"
+          grep -Fx 'LANE_QUEUE_HOST_PASS races=2000' "$RUNNER_TEMP/queue-san.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
