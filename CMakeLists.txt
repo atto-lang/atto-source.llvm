@@ -5789,6 +5789,16 @@ if(BUILD_TESTING)
     set_tests_properties(dop_heterogeneous_four_layout_differential
         PROPERTIES TIMEOUT 20)
 
+    find_package(Threads REQUIRED)
+    add_executable(oreslang-parallel-layout-kernel-test tests/parallel_layout_kernel.cpp)
+    target_include_directories(oreslang-parallel-layout-kernel-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-parallel-layout-kernel-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-parallel-layout-kernel-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(oreslang-parallel-layout-kernel-test PRIVATE Threads::Threads)
+    add_test(NAME dop_parallel_layout_native_kernel COMMAND oreslang-parallel-layout-kernel-test)
+    set_tests_properties(dop_parallel_layout_native_kernel PROPERTIES TIMEOUT 60)
+
     # Byte-for-byte Java/native parity for the same four layouts; the golden file
     # is shared with oreslang-source.java HeterogeneousDataLayoutTest.
     add_executable(oreslang-dop-heterogeneous-layout-golden-test
