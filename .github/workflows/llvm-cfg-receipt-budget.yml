@@ -1,0 +1,51 @@
+name: LLVM total CFG receipt byte budget
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/backend/IndexCfgReceiptBudgetV1.hpp'
+      - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
+      - 'src/main/cpp/oreslang/frontend/IndexUnitPathV1.hpp'
+      - 'tests/index_cfg_receipt_budget_v1_test.cpp'
+      - '.github/workflows/llvm-cfg-receipt-budget.yml'
+permissions:
+  contents: read
+jobs:
+  budget:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact source and bounded native component oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/cpp/oreslang/backend/IndexCfgReceiptBudgetV1.hpp)" = e347c9e838b17da658137cb36af5004ef5aad73b
+          test "$(git hash-object tests/index_cfg_receipt_budget_v1_test.cpp)" = 2e6aa0c75e33bb9b8e957e8d1cc188d37b526190
+          test "$(git hash-object src/main/cpp/oreslang/backend/LlvmCodegen.cpp)" = 2c8a1cbfdffb2a8ec2673ae78d424e62e43c7a6a
+          test "$(git hash-object src/main/cpp/oreslang/frontend/IndexUnitPathV1.hpp)" = 88946647348be25494717a82b9da50ef7e621941
+          c++ --version
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 -Isrc/main/cpp/oreslang/backend tests/index_cfg_receipt_budget_v1_test.cpp -o "$RUNNER_TEMP/budget-opt"
+          c++ -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/backend tests/index_cfg_receipt_budget_v1_test.cpp -o "$RUNNER_TEMP/budget-ubsan"
+          for lane in opt ubsan; do
+            actual=$(timeout 60s "$RUNNER_TEMP/budget-$lane")
+            test "$actual" = 'LLVM_CFG_BUDGET_COMPONENT_PASS keys=8472 comparisons=347352 raw_only_mutant=7034 boundaries=10'
+            printf '%s %s\n' "$lane" "$actual"
+          done
+      - name: Build actual compiler and execute existing verified CFG and guest tests
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential binutils cmake clang llvm-dev
+          cmake -S . -B "$RUNNER_TEMP/cfg-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DATTO_EXPECTED_SOURCE_SHA="$EXPECTED_SOURCE_SHA"
+          cmake --build "$RUNNER_TEMP/cfg-build" --target oreslang-llvmc --parallel 2
+          ctest --test-dir "$RUNNER_TEMP/cfg-build" -R '^native_index_verified_scalar_cfg$' --no-tests=error -V
+          git diff --exit-code HEAD --
