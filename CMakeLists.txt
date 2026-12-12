@@ -4768,6 +4768,12 @@ if(BUILD_TESTING)
         source-http-claim-forged-ticket-reject.atto --diagnostic "NATIVE_HTTP_CLAIM_REQUIRES_MAIL")
     oreslang_contract_test(reject_native_http_claim_escape
         source-http-claim-escape-reject.atto --diagnostic "NATIVE_HTTP_EXCHANGE_ESCAPE")
+    oreslang_contract_test(native_http_direct_response_await
+        source-http-response-await.atto --ir "call i32 @oreslang_source_actor_frame_http_respond")
+    oreslang_contract_test(reject_native_http_response_future_escape
+        source-http-response-future-escape-reject.atto --diagnostic "expected 'await'")
+    oreslang_contract_test(reject_native_http_response_await_with_live_code
+        source-http-response-post-await-reject.atto --diagnostic "native HTTP response await must end the receive")
     # Optional instance method marker: fnc, mtd, and no marker all lower
     # to the same native supported on_message(int) handler.
     oreslang_contract_test(native_actor_explicit_method source-actor-method-keyword.ores

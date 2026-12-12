@@ -1687,7 +1687,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     for (const auto& actor : source.actors) {
         const auto& method = actor.on_message;
         if ((actor.claims_http_exchange && actor.ingress != ActorIngress::MailString) ||
-                (!actor.claims_http_exchange && !actor.http_header_writes.empty()) ||
+                (!actor.claims_http_exchange &&
+                    (!actor.http_header_writes.empty() || actor.http_response)) ||
                 actor.http_header_writes.size() > 32)
             throw std::runtime_error("invalid native HTTP actor claim plan");
         if (actor.canonical_receive() &&
@@ -1865,6 +1866,11 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         for (const auto& header : actor.http_header_writes) {
             scan_string(header.name.get());
             scan_string(header.value.get());
+        }
+        if (actor.http_response) {
+            scan_string(actor.http_response->status.get());
+            scan_string(actor.http_response->content_type.get());
+            scan_string(actor.http_response->body.get());
         }
         scan_function(actor.on_message);
     }
@@ -4606,6 +4612,14 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             else builder.CreateCall(fieldWrite, {actorHeap, currentDomain, currentEpoch,
                     llvm::ConstantInt::get(i64, index), value});
             builder.CreateStore(value, values.at(write.field));
+        }
+        if (actor.http_response) {
+            auto respond = module.getOrInsertFunction("oreslang_source_actor_frame_http_respond",
+                llvm::FunctionType::get(i32, {i64, i64, i64}, false));
+            auto* status = lower(*actor.http_response->status, builder, i64, values, emptyFields, declarations);
+            auto* content_type = lower(*actor.http_response->content_type, builder, i64, values, emptyFields, declarations);
+            auto* body = lower(*actor.http_response->body, builder, i64, values, emptyFields, declarations);
+            guard_frame(builder.CreateCall(respond, {status, content_type, body}), "http.exchange.respond");
         }
         llvm::Value* result = lower(*actor.on_message.result, builder, i64, values,
             emptyFields, declarations);

@@ -28,7 +28,8 @@ async def exercise(port):
                 await writer.drain()
                 status, h, body = await response(reader)
                 if (status != 200 or body != b'ok\n' or h.get('x-guest-aot') != '1'
-                        or h.get('x-guest-target') != '/health'):
+                        or h.get('x-guest-target') != '/health'
+                        or h.get('content-type') != 'text/plain; charset=utf-8'):
                     raise AssertionError((status, h, body))
                 identities.add(h['x-actor-id'])
         finally:
@@ -92,8 +93,10 @@ def main():
             log.seek(0); errors = log.read()
             if process.returncode != 0 or errors: raise AssertionError((process.returncode, errors))
             metrics = json.loads(out.strip())
-            for key in ('accepted', 'completed', 'scheduler_completed'):
+            for key in ('accepted', 'completed', 'response_await_ready'):
                 if metrics[key] != accepted: raise AssertionError((key, metrics))
+            if metrics['scheduler_completed'] != 2 * accepted or metrics['response_await_failed']:
+                raise AssertionError(metrics)
             if metrics['bad_frames'] != malformed or metrics['transport_errors'] != 0 or metrics['actors_used'] != 128:
                 raise AssertionError(metrics)
             print('PASS compiled native HTTP actor ownership:', json.dumps(metrics, sort_keys=True))

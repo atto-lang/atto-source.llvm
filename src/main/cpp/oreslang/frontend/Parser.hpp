@@ -586,6 +586,12 @@ struct ActorHttpHeaderWrite {
     std::unique_ptr<Expression> value;
 };
 
+struct ActorHttpResponse {
+    std::unique_ptr<Expression> status;
+    std::unique_ptr<Expression> content_type;
+    std::unique_ptr<Expression> body;
+};
+
 struct ActorDecl {
     std::string name;
     // The scalar ActorRef API remains int-only. String ingress is a distinct
@@ -593,6 +599,7 @@ struct ActorDecl {
     ActorIngress ingress = ActorIngress::LegacyI64;
     bool claims_http_exchange = false;
     std::vector<ActorHttpHeaderWrite> http_header_writes;
+    std::unique_ptr<ActorHttpResponse> http_response;
     bool canonical_receive() const { return ingress != ActorIngress::LegacyI64; }
     std::vector<LocalBinding> fields; // bounded, actor-confined integer slots
     Function on_message; // one native scalar handler, with an internal i64 ABI

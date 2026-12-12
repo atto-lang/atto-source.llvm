@@ -9,6 +9,9 @@ define actor HttpWorker receives String as
     request.set_header("X-Guest-Target", request.target);
     self.requests = self.requests + 1;
     self.response_status = http_status.response_status(request.method, request.target);
-    return;
+    val Future<void> response = request.respond(
+      self.response_status, "text/plain; charset=utf-8",
+      http_status.response_body(self.response_status));
+    await response;
   }
 end

@@ -110,6 +110,8 @@ struct Connection {
     Fd fd;
     std::uint32_t incarnation = 0;
     bool used = false, pending = false, busy = false, close = false;
+    bool admitted = false;
+    OresNativeWakeTicket response_wake{};
     std::string input, output;
     std::size_t sent = 0, actor = 0, method_size = 0, request_size = 0;
     int status = 200;
@@ -121,6 +123,8 @@ struct Actor {
     OresActorI64Heap* heap = nullptr;
     OresNativeActorLogicalFramesV1* frames = nullptr;
     std::uint64_t requests = 0;
+    OresNativeRetainedDataTicket response_wait{};
+    std::uint64_t responses_ready = 0, responses_failed = 0;
 };
 class Server {
     static constexpr std::size_t max_connections = 1024;
@@ -132,6 +136,7 @@ class Server {
     BoundedMpscQueue<std::uint64_t, 2048> completions;
     OresNativeActorScheduler* scheduler = nullptr;
     std::size_t next_actor = 0, live = 0, peak = 0;
+    std::size_t in_flight = 0;
     std::uint64_t accepted = 0, completed = 0, bad_frames = 0, mailbox_retries = 0;
     std::uint64_t queue_ns = 0, actor_ns = 0, completion_ns = 0, exchange_ns = 0, errors = 0;
 public:
@@ -145,8 +150,10 @@ public:
         system_check(::bind(listener.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "bind");
         system_check(::listen(listener.get(), 1024) == 0, "listen");
         readiness.set(listener.get(), listener_token, true, false, false);
-        scheduler = ores_native_actor_scheduler_open(count, 128, carriers, deliver, this);
+        scheduler = ores_native_actor_scheduler_open_with_wakes(
+            count, 128, carriers, deliver, nullptr, nullptr, resume_response, this);
         if (!scheduler) throw std::runtime_error("native scheduler allocation failed");
+        require(ores_native_actor_scheduler_configure_retained_cleanup(scheduler, cancel_response));
         for (std::size_t i = 0; i < count; ++i) {
             actors[i].ref = ores_native_actor_scheduler_spawn(scheduler, i);
             require(actors[i].ref.scheduler_domain != 0);
@@ -169,6 +176,38 @@ public:
             require(ores_actor_i64_heap_try_destroy(a.heap));
         }
     }
+    static int cancel_response(void* raw, std::size_t index, OresNativeRetainedDataTicket ticket) {
+        auto& a = static_cast<Server*>(raw)->actors.at(index);
+        if (ticket.execution_id != a.response_wait.execution_id) return 0;
+        a.response_wait = {};
+        return 1; // Terminal await keeps no guest frame or borrow alive.
+    }
+    static void resume_response(void* raw, std::size_t index, OresNativeWakeTicket ticket,
+                                OresNativeWakeOutcome outcome) {
+        auto& s = *static_cast<Server*>(raw);
+        auto& a = s.actors.at(index);
+        require(ores_native_actor_scheduler_is_current_wake(s.scheduler, ticket));
+        require(ores_native_actor_scheduler_complete_retained_data(s.scheduler, a.response_wait));
+        a.response_wait = {};
+        if (outcome == ORES_NATIVE_WAKE_READY) ++a.responses_ready;
+        else ++a.responses_failed;
+    }
+    bool suspend_response(Actor& a, Connection& c, std::size_t slot, std::uint64_t generation) {
+        OresNativeWakeTicket wake{};
+        if (!ores_native_actor_scheduler_reserve_wake(
+                scheduler, a.ref, a.ref, slot + 1, generation, 1, c.incarnation, &wake))
+            return false;
+        if (!ores_native_actor_scheduler_transfer_wake(scheduler, wake)) {
+            require(ores_native_actor_scheduler_cancel_wake(scheduler, wake));
+            return false;
+        }
+        if (!ores_native_actor_scheduler_retain_current_data(scheduler, &a.response_wait)) {
+            require(ores_native_actor_scheduler_abort_transferred_wake(scheduler, wake));
+            return false;
+        }
+        c.response_wake = wake;
+        return true;
+    }
     static void deliver(void* raw, std::size_t index, std::uint64_t payload) {
         auto& s = *static_cast<Server*>(raw);
         require(index < s.actors.size());
@@ -189,22 +228,24 @@ public:
         auto turn = ores_actor_i64_heap_enter(a.heap, index + 1, a.ref.generation);
         std::int64_t completion = -1;
         const std::string_view request(c.input.data(), c.request_size);
+        const auto method = request.substr(0, c.method_size);
         NativeHttpResponseHeaders headers;
+        NativeHttpTextResponse reply;
         const bool served = invoke_native_http_actor(s.scheduler, c.exchange, token, a.frames,
                 a.heap, turn, oreslang_actor_HttpWorker_receive_string,
-                request.substr(0, c.method_size), request.substr(c.method_size + 1), headers, &completion);
-        c.status = 500;
+                method, request.substr(c.method_size + 1), headers, &completion, &reply);
         if (served) {
             require(completion == 0);
-            const auto status = ores_actor_i64_heap_field_read(a.heap, turn.domain, turn.epoch, 1);
-            require(status >= 200 && status <= 599);
-            c.status = static_cast<int>(status);
             ++a.requests;
             require(ores_actor_i64_heap_field_read(a.heap, turn.domain, turn.epoch, 0)
                     == static_cast<std::int64_t>(a.requests));
         }
         ores_actor_i64_heap_leave(a.heap, turn);
-        c.output = response(c.status, c.close, served, index, headers);
+        const bool responding = served && reply.status && s.suspend_response(a, c, slot, token.generation);
+        c.status = responding ? reply.status : 500;
+        c.output = responding
+            ? response(c.status, c.close, reply.body, reply.content_type, true, index, headers, method == "HEAD")
+            : response(500, c.close, "500\n");
         c.finished = now();
         if (c.exchange.phase() == NativeHttpExchange::Phase::actor)
             require(c.exchange.complete(token));
@@ -213,17 +254,27 @@ public:
         require(s.completions.try_push(payload)); // at most 1024 outstanding slots
         s.readiness.wake();
     }
-    static std::string response(int status, bool close, bool actor, std::size_t index = 0,
-                                const NativeHttpResponseHeaders& headers = {}) {
-        const std::string body = status == 200 ? "ok\n" : std::to_string(status) + "\n";
-        std::string output = "HTTP/1.1 " + std::to_string(status) + " Response\r\nContent-Length: " + std::to_string(body.size())
-            + "\r\nConnection: " + (close ? "close" : "keep-alive")
+    static std::string response(int status, bool close, std::string_view body,
+                                std::string_view content_type = {}, bool actor = false,
+                                std::size_t index = 0, const NativeHttpResponseHeaders& headers = {},
+                                bool head = false) {
+        const bool no_content = status == 204 || status == 205 || status == 304;
+        std::string output = "HTTP/1.1 " + std::to_string(status) + " Response";
+        if (status != 204 && status != 304)
+            output += "\r\nContent-Length: " + std::to_string(no_content ? 0 : body.size());
+        output += std::string("\r\nConnection: ") + (close ? "close" : "keep-alive")
             + (actor ? "\r\nX-Actor-Id: " + std::to_string(index + 1) + "\r\nX-Guest-AOT: 1" : "");
+        if (!content_type.empty()) {
+            output += "\r\nContent-Type: ";
+            output += content_type;
+        }
         for (const auto& [name, value] : headers) {
-            if (name != "x-actor-id" && name != "x-guest-aot")
+            if (name != "x-actor-id" && name != "x-guest-aot" && name != "content-type")
                 output += "\r\n" + name + ": " + value;
         }
-        return output + "\r\n\r\n" + body;
+        output += "\r\n\r\n";
+        if (!head && !no_content) output += body;
+        return output;
     }
     std::uint64_t event_token(std::size_t i) const { return (std::uint64_t(connections[i].incarnation) << 32) | (i + 1); }
     void interest(std::size_t i, bool read, bool write) {
@@ -231,8 +282,19 @@ public:
     }
     void release(std::size_t i) {
         auto& c = connections[i]; require(!c.busy);
+        finish_response(c, ORES_NATIVE_WAKE_FAILED);
         c.fd.close(); c.input.clear(); c.output.clear(); c.used = c.pending = false;
         --live;
+    }
+    void finish_response(Connection& c, OresNativeWakeOutcome outcome) {
+        if (!c.admitted) return;
+        c.admitted = false;
+        --in_flight;
+        if (c.response_wake.slot_generation) {
+            require(ores_native_actor_scheduler_publish_wake(scheduler, c.response_wake, outcome)
+                    == ORES_NATIVE_WAKE_PUBLISHED);
+            c.response_wake = {};
+        }
     }
     void accept_ready() {
         for (unsigned n = 0; n < 256; ++n) {
@@ -270,7 +332,7 @@ public:
             if (result != ORES_NATIVE_SEND_MAILBOX_FULL) throw std::runtime_error("actor mailbox unavailable");
             c.pending = true; ++mailbox_retries; return;
         }
-        c.pending = false; ++accepted;
+        c.pending = false; c.admitted = true; ++in_flight; ++accepted;
     }
     void read_ready(std::size_t i) {
         auto& c = connections[i];
@@ -287,7 +349,7 @@ public:
             c.parsed = now();
             if (c.input.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
                     !parse(c.input, c.method_size, c.request_size, c.close)) {
-                ++bad_frames; c.status = 400; c.close = true; c.output = response(400, true, false); interest(i, false, true); return;
+                ++bad_frames; c.status = 400; c.close = true; c.output = response(400, true, "400\n"); interest(i, false, true); return;
             }
             c.actor = next_actor++ % actors.size();
             interest(i, false, false); dispatch(i);
@@ -319,7 +381,8 @@ public:
         }
         c.sent += static_cast<std::size_t>(n); c.progress = now();
         if (c.sent != c.output.size()) { interest(i, false, true); return; }
-        if (!c.close || c.status != 400) { ++completed; exchange_ns += now() - c.first_byte; }
+        if (c.admitted) { ++completed; exchange_ns += now() - c.first_byte; }
+        finish_response(c, ORES_NATIVE_WAKE_READY);
         if (c.close) { release(i); return; }
         c.input.clear(); c.output.clear(); c.sent = 0; c.first_byte = 0;
         interest(i, true, false);
@@ -327,20 +390,26 @@ public:
     void run() {
         std::array<NativeSocketReadiness::Event, NativeSocketReadiness::batch> events{};
         auto sweep = now();
-        while (!stopping) {
+        while (!stopping || in_flight) {
             complete_ready();
             bool pending = false;
-            for (std::size_t i = 0; i < connections.size(); ++i) if (connections[i].pending) { dispatch(i); pending = pending || connections[i].pending; }
+            if (!stopping) {
+                for (std::size_t i = 0; i < connections.size(); ++i)
+                    if (connections[i].pending) { dispatch(i); pending = pending || connections[i].pending; }
+            } else if (!in_flight) break;
             auto count = readiness.wait(events, pending ? 1 : 50);
             for (std::size_t e = 0; e < count; ++e) {
                 const auto& event = events[e];
-                if (event.token == listener_token) { accept_ready(); continue; }
+                if (event.token == listener_token) {
+                    if (!stopping) accept_ready();
+                    continue;
+                }
                 auto slot = (event.token & UINT32_MAX);
                 if (!slot || slot > connections.size()) continue;
                 auto i = static_cast<std::size_t>(slot - 1); auto& c = connections[i];
                 if (!c.used || event.token != event_token(i) || c.busy) continue;
                 if (event.error) { ++errors; release(i); continue; }
-                if (event.readable) read_ready(i);
+                if (event.readable && !stopping) read_ready(i);
                 if (c.used && event.writable) write_ready(i);
             }
             if (now() - sweep > 1000000000ull) {
@@ -357,10 +426,18 @@ public:
         require(ores_native_actor_scheduler_drain(scheduler));
         ores_native_actor_scheduler_retire(scheduler);
         require(ores_native_actor_scheduler_drain(scheduler)); complete_ready();
-        std::size_t used = 0; for (const auto& a : actors) if (a.requests) ++used;
+        std::size_t used = 0;
+        std::uint64_t responses_ready = 0, responses_failed = 0;
+        for (const auto& a : actors) {
+            if (a.requests) ++used;
+            responses_ready += a.responses_ready;
+            responses_failed += a.responses_failed;
+        }
         const double denominator = static_cast<double>(accepted ? accepted : 1) * 1000000.0;
         std::cout << "{\"accepted\":" << accepted << ",\"completed\":" << completed
             << ",\"scheduler_completed\":" << ores_native_actor_scheduler_completed(scheduler)
+            << ",\"response_await_ready\":" << responses_ready
+            << ",\"response_await_failed\":" << responses_failed
             << ",\"actors_used\":" << used << ",\"peak_connections\":" << peak
             << ",\"mailbox_retries\":" << mailbox_retries << ",\"bad_frames\":" << bad_frames
             << ",\"transport_errors\":" << errors << ",\"queue_mean_ms\":" << queue_ns / denominator

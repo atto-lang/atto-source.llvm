@@ -43,8 +43,19 @@ native scheduler authenticates the actor and its DATA delivery. The
 generated receiver calls `http.claim(mail.value)` to move the queued exchange
 into its turn. After the claim, the guest reads the request method and target
 and stages a bounded response header with `set_header`. The imported Atto
-helper decides the route, and the guest writes the status to its actor heap.
-The String region and its handles retire before response publication.
+helper selects the status and response text. The guest calls
+`request.respond(status, content_type, body)` and awaits its `Future<void>`.
+The compiler accepts a direct await or a single local Future immediately
+consumed at the end of the receive. Response bytes become transport-owned
+before the String region and its handles retire.
+
+The scheduler retains the logical DATA credit and reserves a WAKE for the
+same actor. The actor yields its carrier while the reactor writes. The
+reactor publishes READY after the final write or FAILED on a transport
+error. The actor's authenticated wake settles the retained DATA exactly once
+before the next request on that lane. Shutdown flushes admitted writes
+before draining scheduler work. The report counts DATA and WAKE completions
+separately from the number of HTTP responses.
 
 Only one callback executes per actor. Different actors run in parallel on the
 carrier pool. Actor fields persist across requests. Both the reactor and actors
@@ -72,11 +83,13 @@ not exposed by this slice; there is no blocking-worker fallback.
 **This is not full Spin compilation or GraalVM feature/performance parity.**
 The native guest increments a persistent request count and selects a status
 through an imported public function and a scalar class method. The C++
-transport owns framing and response formatting. The served profile is
+transport owns framing. The served profile is
 bodyless HTTP/1.1. A GET for `/health` returns `ok\n`, other GET paths
 produce 404 and other methods produce 405. The native claim covers method,
-target and response-header staging. Spin's router, request bodies,
-asynchronous response operations, and OTel still need compiler integration.
+target and response-header staging. The terminal text response covers
+`HttpExchange.respond`, which Spin's `text` helper calls. Spin's helper
+linkage, router, request bodies, post-await guest code, and OTel still need
+compiler integration.
 It does not execute the JVM benchmark's guest suspend/cooperate checkpoints.
 
 Each actor has a separately allocated, domain/epoch-checked native scalar heap.

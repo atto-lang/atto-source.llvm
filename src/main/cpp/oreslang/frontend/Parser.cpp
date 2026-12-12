@@ -3745,8 +3745,9 @@ private:
         Function method;
         method.offset = token_.offset;
         bool suspends_actor = false;
-        if ((token_.text == "susp" || token_.text == "suspends") && peek_next().text == "receive")
-            advance(); // A receiver without suspension points needs no continuation.
+        const bool suspends_receive = (token_.text == "susp" || token_.text == "suspends") &&
+            peek_next().text == "receive";
+        if (suspends_receive) advance();
         if (accept("receive")) {
             require("(");
             if (!accept("ActorMail"))
@@ -3822,7 +3823,38 @@ private:
             }
         }
         return parse_actor_handler_body(
-            std::move(actor), std::move(method), names, suspends_actor, braced);
+            std::move(actor), std::move(method), names, suspends_actor, suspends_receive, braced);
+    }
+
+    std::unique_ptr<ActorHttpResponse> parse_actor_http_response(
+            const std::unordered_set<std::string>& names) {
+        std::string future;
+        if (accept("val")) {
+            require("Future"); require("<"); require("void"); require(">");
+            future = identifier();
+            if (future == "self" || future == actor_mail_binding_ ||
+                    future == actor_http_exchange_binding_ || names.count(future))
+                fail("native HTTP response Future shadows a live binding");
+            require("=");
+        } else {
+            require("await");
+        }
+        if (!accept(actor_http_exchange_binding_))
+            fail("native HTTP response requires the exchange claimed by this receive");
+        require("."); require("respond"); require("(");
+        auto reply = std::make_unique<ActorHttpResponse>();
+        reply->status = expression();
+        require(",");
+        reply->content_type = expression();
+        require(",");
+        reply->body = expression();
+        require(")"); require(";");
+        if (!future.empty()) {
+            require("await");
+            if (!accept(future)) fail("native HTTP response must await its own Future");
+            require(";");
+        }
+        return reply;
     }
 
     bool parse_legacy_actor_handler_header(Function& method) {
@@ -3871,7 +3903,7 @@ private:
 
     ActorDecl parse_actor_handler_body(ActorDecl actor, Function method,
                                       std::unordered_set<std::string>& names,
-                                      bool suspends_actor, bool braced) {
+                                      bool suspends_actor, bool suspends_receive, bool braced) {
         if (suspends_actor) {
             // One capture-free child and an explicit await.
             // No actor 'self'/field, mutable borrow, method argument or guest
@@ -3942,10 +3974,18 @@ private:
         while (token_.text != "return" && token_.text != "^" &&
                !(actor.canonical_receive() && token_.text == "}")) {
             if (token_.kind == Kind::End || token_.text == "}") fail("actor handler requires return");
+            if (actor.claims_http_exchange && (token_.text == "await" ||
+                    (token_.text == "val" && peek_next().text == "Future"))) {
+                if (!suspends_receive) fail("native HTTP response await requires susp receive");
+                actor.http_response = parse_actor_http_response(names);
+                if (token_.text != "}" && token_.text != "return")
+                    fail("native HTTP response await must end the receive");
+                break;
+            }
             if (actor.claims_http_exchange &&
                 (token_.text == actor_http_exchange_binding_ || token_.text == "val" ||
                     token_.text == "await"))
-                fail("NATIVE_HTTP_EXCHANGE_OPERATION_UNSUPPORTED: hosted claim still requires response and suspension lowering");
+                fail("NATIVE_HTTP_EXCHANGE_OPERATION_UNSUPPORTED: hosted claim supports terminal response await");
             if (token_.text == "await" ||
                 (token_.text == "let" && peek_next().text == "Task"))
                 fail("ATTO_TASK_E_SUSPENDS_REQUIRED: actor task/await requires suspends fnc or suspends mtd");
@@ -11583,6 +11623,11 @@ private:
                 if (!mutables.count(write.field))
                     throw std::runtime_error("cannot assign immutable or unknown actor field '" + write.field + "'");
                 validate_expression(*write.expression, fields, functions);
+            }
+            if (actor.http_response) {
+                validate_expression(*actor.http_response->status, fields, functions);
+                validate_expression(*actor.http_response->content_type, fields, functions);
+                validate_expression(*actor.http_response->body, fields, functions);
             }
             // Staging the syntax is NOT sufficient to admit a producer.
             // Re-check its typed, capture-free ownership at the semantic

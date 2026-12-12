@@ -35,6 +35,7 @@ static std::int64_t receive(OresActorI64Heap*, std::uint64_t, std::uint64_t, std
     assert(oreslang_source_actor_frame_load_string(&ticket));
 
     assert(!oreslang_source_actor_frame_http_set_header(text("X-Preclaim"), text("denied")));
+    assert(!oreslang_source_actor_frame_http_respond(200, text("text/plain"), text("denied")));
     assert(!oreslang_source_actor_frame_http_claim(text("different ticket"), &method, &target));
     if (!current->prior_ticket.empty())
         assert(!oreslang_source_actor_frame_http_claim(text(current->prior_ticket), &method, &target));
@@ -55,6 +56,11 @@ static std::int64_t receive(OresActorI64Heap*, std::uint64_t, std::uint64_t, std
     assert(oreslang_source_actor_frame_http_set_header(text("x-proof"), text("new")));
     assert(!oreslang_source_actor_frame_http_set_header(text("Content-Length"), text("0")));
     assert(!oreslang_source_actor_frame_http_set_header(text("X-Invalid"), text("line\r\nbreak")));
+    assert(!oreslang_source_actor_frame_http_respond(199, text("text/plain"), text("bad status")));
+    assert(!oreslang_source_actor_frame_http_respond(200, text("text/plain\r\nInjected: yes"), text("bad type")));
+    assert(oreslang_source_actor_frame_http_respond(201, text("text/plain; charset=utf-8"), text("ready")));
+    assert(!oreslang_source_actor_frame_http_respond(200, text("text/plain"), text("duplicate")));
+    assert(!oreslang_source_actor_frame_http_set_header(text("X-Late"), text("denied")));
     const char* bytes = nullptr;
     std::size_t length = 0;
     assert(ores_string_region_view(ticket, &bytes, &length));
@@ -70,6 +76,7 @@ static void deliver(void* opaque, std::size_t slot, std::uint64_t payload) {
     current = &fixture;
     reject = payload == 2;
     NativeHttpResponseHeaders headers{{"before", "unchanged"}};
+    NativeHttpTextResponse response{503, "text/plain", "unchanged"};
     std::int64_t result = -17;
 
     auto wrong_actor = token;
@@ -78,13 +85,16 @@ static void deliver(void* opaque, std::size_t slot, std::uint64_t payload) {
         fixture.heap, turn, receive, "GET", "/test", headers, &result));
     assert(result == -17 && headers.front().first == "before");
     const bool accepted = invoke_native_http_actor(fixture.scheduler, fixture.exchange, token, fixture.frames,
-        fixture.heap, turn, receive, "GET", "/test", headers, &result);
+        fixture.heap, turn, receive, "GET", "/test", headers, &result, &response);
     if (reject) {
         assert(!accepted && result == -17 && headers.front().first == "before");
+        assert(response.status == 503 && response.body == "unchanged");
         assert(fixture.exchange.reject_unclaimed(token));
     } else {
         assert(accepted && result == 42);
         assert(headers.size() == 1 && headers.front().first == "x-proof" && headers.front().second == "new");
+        assert(response.status == 201 && response.content_type == "text/plain; charset=utf-8");
+        assert(response.body == "ready");
         assert(fixture.exchange.complete(token));
     }
     assert(!ores_string_region_is_healthy());

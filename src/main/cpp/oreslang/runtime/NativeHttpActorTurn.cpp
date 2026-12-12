@@ -21,6 +21,8 @@ struct HttpActorTurn {
     bool claimed = false;
     NativeHttpResponseHeaders headers{};
     std::size_t header_bytes = 0;
+    bool accepts_response = false;
+    oreslang::runtime::NativeHttpTextResponse response{};
 };
 
 thread_local HttpActorTurn* current_turn;
@@ -50,6 +52,11 @@ bool transport_header(std::string_view name) noexcept {
         "te", "trailer", "transfer-encoding", "upgrade"};
     return std::find(fields.begin(), fields.end(), name) != fields.end();
 }
+
+bool valid_header_value(std::string_view value) noexcept {
+    return std::none_of(value.begin(), value.end(),
+        [](unsigned char c) { return (c < 32 && c != '\t') || c == 127; });
+}
 } // namespace
 
 bool oreslang::runtime::invoke_native_http_actor(
@@ -57,7 +64,7 @@ bool oreslang::runtime::invoke_native_http_actor(
         NativeHttpExchange::Token token, OresNativeActorLogicalFramesV1* frames,
         OresActorI64Heap* heap, OresActorTurn turn, OresSourceActorMessage receive,
         std::string_view method, std::string_view target,
-        NativeHttpResponseHeaders& headers, std::int64_t* out) {
+        NativeHttpResponseHeaders& headers, std::int64_t* out, NativeHttpTextResponse* response) {
     std::uint64_t sequence = 0;
     if (!out || current_turn || method.empty() || target.empty() ||
             method.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
@@ -75,12 +82,14 @@ bool oreslang::runtime::invoke_native_http_actor(
     }
     HttpActorTurn active{scheduler, exchange, token, sequence,
         std::string_view(ticket.data(), static_cast<std::size_t>(end - ticket.data())), method, target};
+    active.accepts_response = response != nullptr;
     const HttpActorTurnScope scope(active);
     std::int64_t result = 0;
     if (!oreslang_source_actor_frame_invoke_string(scheduler, token.actor, frames, heap, turn,
             receive, active.ticket.data(), active.ticket.size(), &result) || !active.claimed)
         return false;
     headers = std::move(active.headers);
+    if (response) *response = std::move(active.response);
     *out = result;
     return true;
 }
@@ -110,7 +119,7 @@ extern "C" int oreslang_source_actor_frame_http_claim(
 extern "C" int oreslang_source_actor_frame_http_set_header(
         std::int64_t name, std::int64_t value) noexcept {
     auto* turn = authenticated_turn();
-    if (!turn || !turn->claimed) return 0;
+    if (!turn || !turn->claimed || turn->response.status) return 0;
 
     const char* name_bytes = nullptr;
     const char* value_bytes = nullptr;
@@ -123,8 +132,7 @@ extern "C" int oreslang_source_actor_frame_http_set_header(
     std::string_view raw_name(name_bytes, name_size);
     std::string_view raw_value(value_bytes, value_size);
     if (!std::all_of(raw_name.begin(), raw_name.end(), header_name_byte) ||
-            std::any_of(raw_value.begin(), raw_value.end(),
-                [](unsigned char c) { return (c < 32 && c != '\t') || c == 127; }))
+            !valid_header_value(raw_value))
         return 0;
 
     try {
@@ -142,6 +150,30 @@ extern "C" int oreslang_source_actor_frame_http_set_header(
         if (replacing) existing->second = std::move(text);
         else turn->headers.emplace_back(std::move(key), std::move(text));
         turn->header_bytes = new_total;
+        return 1;
+    } catch (const std::bad_alloc&) {
+        return 0;
+    }
+}
+
+extern "C" int oreslang_source_actor_frame_http_respond(
+        std::int64_t status, std::int64_t content_type, std::int64_t body) noexcept {
+    auto* turn = authenticated_turn();
+    if (!turn || !turn->claimed || !turn->accepts_response || turn->response.status ||
+            status < 200 || status > 599)
+        return 0;
+    const char* type_data = nullptr;
+    const char* body_data = nullptr;
+    std::size_t type_size = 0;
+    std::size_t body_size = 0;
+    if (!ores_string_region_view(content_type, &type_data, &type_size) ||
+            !ores_string_region_view(body, &body_data, &body_size) ||
+            !type_size || type_size > 4096 || body_size > ORES_SOURCE_ACTOR_STRING_MAX_BYTES)
+        return 0;
+    const std::string_view type(type_data, type_size);
+    if (!valid_header_value(type)) return 0;
+    try {
+        turn->response = {static_cast<int>(status), std::string(type), std::string(body_data, body_size)};
         return 1;
     } catch (const std::bad_alloc&) {
         return 0;

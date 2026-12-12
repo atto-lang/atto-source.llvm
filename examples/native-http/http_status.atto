@@ -18,4 +18,9 @@ define module http_status as
     let StatusPolicy policy = new StatusPolicy();
     return policy.normalized(route_code(method, target));
   }
+  pub fnc response_body(int status) -> String {
+    if status eq 200 do return "ok\n"; fi
+    if status eq 404 do return "404\n"; fi
+    return "405\n";
+  }
 end

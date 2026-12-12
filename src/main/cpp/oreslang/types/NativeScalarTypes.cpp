@@ -442,6 +442,15 @@ void validate_native_scalar_types(const Program& program) {
             require(expression(*header.value, fields), scalar(ScalarType::String),
                     header.value->offset, "HTTP response header value requires String");
         }
+        if (actor.http_response) {
+            const auto& response = *actor.http_response;
+            require(expression(*response.status, fields), scalar(ScalarType::I64),
+                    response.status->offset, "HTTP response status requires int");
+            require(expression(*response.content_type, fields), scalar(ScalarType::String),
+                    response.content_type->offset, "HTTP response content type requires String");
+            require(expression(*response.body, fields), scalar(ScalarType::String),
+                    response.body->offset, "HTTP response body requires String");
+        }
         function(actor.on_message, std::move(fields));
     }
 }

@@ -198,6 +198,11 @@ public:
                     expression(unit, header.name.get());
                     expression(unit, header.value.get());
                 }
+                if (actor.http_response) {
+                    expression(unit, actor.http_response->status.get());
+                    expression(unit, actor.http_response->content_type.get());
+                    expression(unit, actor.http_response->body.get());
+                }
                 qualify_function(unit, actor.on_message);
                 linked.actors.push_back(std::move(actor));
             }
