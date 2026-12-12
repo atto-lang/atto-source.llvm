@@ -1,0 +1,38 @@
+name: Continuation identity boundary verification
+on:
+  pull_request:
+    paths:
+      - 'verification/formal/continuation-identity-u64-v1.smt2'
+      - 'verification/continuation_identity_boundary_test.cpp'
+      - 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp'
+      - '.github/workflows/continuation-identity-boundary.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Replay exact abstract model and native boundary test
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = bcebf672c7c7c1bdc2a9dff5b96b51179c7f0ec5
+          test "$(git hash-object verification/formal/continuation-identity-u64-v1.smt2)" = 9e68959b90b31dc3d3657a3902df5397432c8718
+          test "$(git hash-object verification/continuation_identity_boundary_test.cpp)" = 5b127bc36b2117a910c1c0f2957093088c78b0f8
+          sudo apt-get update
+          sudo apt-get install -y z3
+          actual="$(timeout 30 z3 -smt2 verification/formal/continuation-identity-u64-v1.smt2)"
+          test "$(printf '%s\n' "$actual" | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat sat sat'
+          for compiler in g++ clang++; do
+            "$compiler" -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp verification/continuation_identity_boundary_test.cpp -o "$RUNNER_TEMP/identity"
+            "$RUNNER_TEMP/identity"
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"

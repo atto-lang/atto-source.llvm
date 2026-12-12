@@ -1,0 +1,54 @@
+name: Checked actor ID READY barrier native
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/**'
+      - 'tests/source_actor_checked_identity_*.c'
+      - '.github/workflows/checked-actor-id-ready-native.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checked-ready:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        opt: [0, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute production runtime with sanitizers
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          OPT: ${{ matrix.opt }}
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          rt=src/main/cpp/oreslang/runtime
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          sources=(ActorOwnedI64Heap NativeActorScheduler NativeOresVM NativeActorFuture SourceActorBootstrap NativeActorLogicalFramesV1 NativeExecutionContextStore NativeContinuationStore NativeAwaitTraceBridge NativeLogicalTrace)
+          files=()
+          for s in "${sources[@]}"; do files+=("$rt/$s.c"); done
+          for test in aba await; do
+            clang -std=c11 -O"$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG -fno-omit-frame-pointer -fsanitize=address,undefined -DORESLANG_SOURCE_ACTOR_TESTING=1 -I src/main/cpp "tests/source_actor_checked_identity_${test}_v1.c" "${files[@]}" -pthread -o "$work/$test"
+            args=()
+            if [[ "$test" == aba ]]; then args+=(positive); fi
+            timeout 90 "$work/$test" "${args[@]}" >"$work/$test.out" 2>"$work/$test.err" || { cat "$work/$test.out" "$work/$test.err"; exit 1; }
+            cat "$work/$test.out"
+            if grep -Eq 'ERROR: AddressSanitizer|runtime error:|UndefinedBehaviorSanitizer|LeakSanitizer' "$work/$test.err"; then cat "$work/$test.err"; exit 1; fi
+          done
+          grep -Fx 'SOURCE_ACTOR_CHECKED_ID_ABA_PASS|actors=128|actual_address_reuses=127|stale_status=128|stale_send=128|stale_stop=128|physical_joins=128' "$work/aba.out"
+          grep -Fx 'SOURCE_ACTOR_CHECKED_ID_AWAIT_PASS|actors=16|reused_addresses=15|ready_callbacks=16|done_callbacks=16|physical_joins=16' "$work/await.out"
+          grep -Fx 'SOURCE_ACTOR_BLOCKING_READY_ID_PASS|cancel_windows=2|cancel_observers=4|limit_denials=2|late_denials=2|carrier_denials=1' "$work/await.out"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          printf 'CHECKED_ACTOR_READY_NATIVE_PASS|head=%s|O%s|sanitizers=ASAN_UBSAN\n' "$EXPECTED_HEAD" "$OPT"

@@ -1,0 +1,46 @@
+name: Exact Atto virtual compute and DSP scalar guests
+on:
+  pull_request:
+    paths:
+      - tests/fixtures/vrtl-compute.atto
+      - tests/fixtures/vrtl-dsp.atto
+      - .github/workflows/vrtl-compute-dsp.yml
+permissions:
+  contents: read
+jobs:
+  guests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and Atto source blobs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/fixtures/vrtl-compute.atto)" = "41d2d2996afd7da02b57ddccb6c80ab5baf4b462"
+          test "$(git hash-object tests/fixtures/vrtl-dsp.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+      - name: Execute native scalar guests
+        run: |
+          set -euo pipefail
+          rustc --version
+          clang --version
+          cargo build --locked --offline --release --bin atto-llvm
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          for fixture in compute dsp; do
+            cp "tests/fixtures/vrtl-$fixture.atto" "$work/main.atto"
+            printf '\npub fnc main(): int { return vrtl_%s_fixture(); }\n' "$fixture" >> "$work/main.atto"
+            rm -f "$work/guest"
+            target/release/atto-llvm "$work/main.atto" -o "$work/guest"
+            set +e
+            timeout 10s "$work/guest"
+            status=$?
+            set -e
+            test "$status" = 42
+            echo "VRTL_GUEST_EXECUTED backend=llvm fixture=$fixture result=42"
+          done

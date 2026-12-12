@@ -1,0 +1,13 @@
+# atto-migration-phase-plan-v1; proposed instrumentation only
+# No command binding or execution evidence; all rows not_executed.
+mode	phase	boundary	status
+llvm-o0	parse	compiler_frontend	not_executed
+llvm-o0	lower	compiler_frontend	not_executed
+llvm-o0	optimize	compiler_artifact	not_executed
+llvm-o0	emit_object	compiler_artifact	not_executed
+llvm-o0	link	linker_process	not_executed
+llvm-o0	guest_execute	guest_process	not_executed
+llvm-o2	optimize	compiler_artifact	not_executed
+llvm-o2	emit_object	compiler_artifact	not_executed
+llvm-o2	link	linker_process	not_executed
+llvm-o2	guest_execute	guest_process	not_executed

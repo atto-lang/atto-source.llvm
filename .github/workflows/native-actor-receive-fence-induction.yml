@@ -1,0 +1,46 @@
+name: Native receive fence host induction
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeActorReceiveFence.hpp'
+      - 'tests/native_actor_receive_fence_teardown_race_test.cpp'
+      - 'formal/NativeActorReceiveFenceInduction.smt2'
+      - '.github/workflows/native-actor-receive-fence-induction.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run exact host primitive and abstract induction
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorReceiveFence.hpp)" = 681442c854abc8acf8009f1ccf1467af5f8dff95
+          test "$(git hash-object tests/native_actor_receive_fence_teardown_race_test.cpp)" = f97f5fad741e22ca51c615eb854ffc74f564dee6
+          test "$(git hash-object formal/NativeActorReceiveFenceInduction.smt2)" = a8b98b2c2828823b4850f777e47adfb7df42a8bc
+          common=(-std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp tests/native_actor_receive_fence_teardown_race_test.cpp)
+          expected='NATIVE_RECEIVE_FENCE_TEARDOWN_PASS capacities=5 races=128 forced_running_hook=1'
+          for compiler in g++ clang++; do
+            "$compiler" -O2 "${common[@]}" -o "$RUNNER_TEMP/fence"
+            test "$(timeout 30s "$RUNNER_TEMP/fence")" = "$expected"
+          done
+          clang++ -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all "${common[@]}" -o "$RUNNER_TEMP/fence-san"
+          test "$(timeout 30s "$RUNNER_TEMP/fence-san")" = "$expected"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 60s z3 -smt2 formal/NativeActorReceiveFenceInduction.smt2 > "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo 'HOST_AND_ABSTRACT_REFERENCE_PASS; guest_executed=false'

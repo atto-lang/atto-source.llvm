@@ -1,0 +1,30 @@
+name: Source-local cooperation quantum differential
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/SourceCooperationQuantum.h'
+      - 'tests/quantum-trace-v1/**'
+      - '.github/workflows/quantum-trace-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host-primitive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require source-local checkout
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute host primitive against reference trace
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime tests/quantum-trace-v1/driver.cpp -o /tmp/atto-quantum-driver
+          node tests/quantum-trace-v1/verify.mjs /tmp/atto-quantum-driver

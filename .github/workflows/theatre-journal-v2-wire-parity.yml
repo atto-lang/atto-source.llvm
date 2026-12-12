@@ -1,0 +1,33 @@
+name: Durable journal v2 LLVM host wire witness
+on:
+  pull_request:
+    paths:
+      - 'verification/theatre-durable/durable_journal_v2_wire.c'
+      - '.github/workflows/theatre-journal-v2-wire-parity.yml'
+permissions:
+  contents: read
+jobs:
+  host-wire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute canonical journal wire through LLVM IR
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          clang --version
+          src=verification/theatre-durable/durable_journal_v2_wire.c
+          clang -std=c17 -O2 -Wall -Wextra -Wpedantic -Werror -S -emit-llvm "$src" -o "$RUNNER_TEMP/wire.ll"
+          clang -O2 "$RUNNER_TEMP/wire.ll" -lcrypto -o "$RUNNER_TEMP/wire"
+          "$RUNNER_TEMP/wire" | tee "$RUNNER_TEMP/wire.log"
+          clang -std=c17 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie "$src" -lcrypto -o "$RUNNER_TEMP/wire-san"
+          ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/wire-san" | tee "$RUNNER_TEMP/wire-san.log"
+          for log in wire wire-san; do
+            grep -Fx 'LLVM_JOURNAL_V2_HOST_PASS|checks=1035|chain=a014a051a7ac540e9845405914a401be83af95c1d2566587913781ca782dda33|guest_atto=0' "$RUNNER_TEMP/$log.log"
+          done

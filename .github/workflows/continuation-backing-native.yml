@@ -1,0 +1,39 @@
+name: Native continuation owned backing
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/ContinuationBackingV1.hpp','src/main/cpp/oreslang/runtime/MultiPool*','verification/continuation_backing_v1.cpp','.github/workflows/continuation-backing-native.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/runtime/ContinuationBackingV1.hpp','src/main/cpp/oreslang/runtime/MultiPool*','verification/continuation_backing_v1.cpp','.github/workflows/continuation-backing-native.yml']
+permissions:
+  contents: read
+jobs:
+  backing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual coroutine cancellation and physical free controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object 'src/main/cpp/oreslang/runtime/ContinuationBackingV1.hpp')" = 40fb215f6630dd183422660f2aa6c212113081f9
+          test "$(git hash-object 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp')" = ef24c41f1b1bae1f0f8bae1050bd70ff4cd3257e
+          test "$(git hash-object 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp')" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          test "$(git hash-object 'verification/continuation_backing_v1.cpp')" = def601e68f3d880204953ce1d56f5d92615f8667
+          for c in g++ clang++; do
+           for opt in 0 2; do
+            "$c" -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -Isrc/main/cpp/oreslang/runtime verification/continuation_backing_v1.cpp -o "$RUNNER_TEMP/driver"
+            timeout 90s "$RUNNER_TEMP/driver" | tee "$RUNNER_TEMP/result"
+            grep -Fx 'CPP_CONTINUATION_BACKING_PASS histories=256 cancelled=128 resumed=128 borrow_pairs=256 owner_drop=256 frees=1536' "$RUNNER_TEMP/result"
+           done
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime verification/continuation_backing_v1.cpp -o "$RUNNER_TEMP/san"
+          timeout 90s "$RUNNER_TEMP/san" | tee "$RUNNER_TEMP/result"
+          grep -Fx 'CPP_CONTINUATION_BACKING_PASS histories=256 cancelled=128 resumed=128 borrow_pairs=256 owner_drop=256 frees=1536' "$RUNNER_TEMP/result"

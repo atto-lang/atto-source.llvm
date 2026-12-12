@@ -1,0 +1,26 @@
+name: LLVM typed ADT buffer mailbox
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/TrustedActor*Mailbox*.hpp'
+      - 'src/main/cpp/oreslang/runtime/TrustedActorBufferPool.hpp'
+      - 'src/main/cpp/oreslang/runtime/NativeActorAdtDataWireV1.hpp'
+      - 'tests/trusted_actor_adt_mailbox_v1_test.cpp'
+      - '.github/workflows/actor-adt-buffer-mailbox-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror -I src/main/cpp tests/trusted_actor_adt_mailbox_v1_test.cpp -o /tmp/adt
+          /tmp/adt
+          clang++ -std=c++17 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -I src/main/cpp tests/trusted_actor_adt_mailbox_v1_test.cpp -o /tmp/adt-san
+          /tmp/adt-san

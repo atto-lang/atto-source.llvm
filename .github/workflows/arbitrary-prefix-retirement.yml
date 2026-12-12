@@ -1,0 +1,57 @@
+name: Arbitrary finite prefix retirement
+on:
+  pull_request:
+    paths:
+      - 'formal/ArbitraryPrefixRetirement.smt2'
+      - '.github/workflows/arbitrary-prefix-retirement.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run exact proof and negative controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/ArbitraryPrefixRetirement.smt2)" = d0d0f6cf23f13ffadd61274da6cee11c8e2623a4
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          node --input-type=module - <<'JS'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import {spawnSync} from 'node:child_process';
+          const model=fs.readFileSync('formal/ArbitraryPrefixRetirement.smt2','utf8');
+          function solve(s) {
+            const r=spawnSync('z3',['-in','-smt2'],{input:s,encoding:'utf8',timeout:30000});
+            assert.equal(r.status,0); assert.equal(r.stderr,'');
+            const lines=r.stdout.trim().split(/\r?\n/);
+            assert.equal(lines.length,12);
+            assert(lines.every(x=>x==='sat'||x==='unsat'));
+            return lines;
+          }
+          assert.deepEqual(solve(model),[...Array(9).fill('unsat'),...Array(3).fill('sat')]);
+          const mutations=[
+            ['(mx 0 (- w p))','w',2],
+            ['(mn l (mx 0 (- w p)))','(mx 0 (- w p))',1],
+            ['(mx 0 (- p w))','p',3],
+            ['(- l (mn l (mx 0 (- w p))))','(- l (mn l (mx 0 (- w (+ p 1)))))',6]
+          ];
+          for(const [old,replacement,query] of mutations){
+            assert.equal(model.split(old).length,2);
+            assert.equal(solve(model.replace(old,()=>replacement))[query-1],'sat');
+            console.log('MUTANT_DETECTED',query);
+          }
+          console.log('ARBITRARY_PREFIX_RETIREMENT_PASS unsat=9 sat=3 mutations=4');
+          JS
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

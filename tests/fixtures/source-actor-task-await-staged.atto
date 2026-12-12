@@ -1,0 +1,11 @@
+// Typed actor-owned Task await emits a child and a separate resume entry.
+define actor Worker as {
+  let total: int = 0;
+  pub suspends fnc on_message(int n): int {
+    let Task<int> child = task { return 40 + 2; };
+    return await child;
+  }
+}
+pub fnc main(): int {
+  return 0;
+}
