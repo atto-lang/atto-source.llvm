@@ -1,5 +1,7 @@
 #pragma once
 #include "oreslang/runtime/ActorOwnedI64Heap.h"
+#include "oreslang/runtime/NativeActorLogicalFramesV1.h"
+#include "oreslang/runtime/NativeActorScheduler.h"
 #include "oreslang/runtime/NativeLogicalTrace.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -14,6 +16,24 @@ extern "C" {
 typedef void (*OresSourceActorInit)(OresActorI64Heap*, uint64_t, uint64_t);
 typedef int64_t (*OresSourceActorMessage)(
     OresActorI64Heap*, uint64_t, uint64_t, int64_t);
+
+/* Trusted host adapter for a generated scalar receive. frames belongs to
+ * actor and was opened with owner=actor_slot+1 and incarnation=generation.
+ * The caller owns the matching heap turn until the receive returns. Only the
+ * current DATA turn may invoke the entry. Failure leaves *out unchanged. */
+int oreslang_source_actor_frame_invoke_scalar(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+    OresNativeActorLogicalFramesV1* frames, OresActorI64Heap* heap,
+    OresActorTurn heap_turn, OresSourceActorMessage receive,
+    int64_t payload, int64_t* out);
+
+/* String region adapter only. The handle is valid on this carrier until
+ * the synchronous callback returns. A scalar entry cannot claim it. */
+int oreslang_source_actor_frame_invoke_string_handle(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+    OresNativeActorLogicalFramesV1* frames, OresActorI64Heap* heap,
+    OresActorTurn heap_turn, OresSourceActorMessage receive,
+    int64_t region_handle, int64_t* out);
 /* Generated callbacks for the capture-free, actor-owned Task<int> profile.
  * A producer reports checked arithmetic failure with 0 and no result. */
 typedef int (*OresSourceActorTaskBody)(int64_t* result);
