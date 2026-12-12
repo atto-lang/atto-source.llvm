@@ -100,13 +100,19 @@ public:
         }
         void release() noexcept {
             if (!active_) return;
-            std::lock_guard<std::mutex> guard(state_->mutex);
-            const auto it = slot_->reader_pins.find({reader_.id, reader_.incarnation});
-            if (it != slot_->reader_pins.end()) {
-                if (--it->second == 0) slot_->reader_pins.erase(it);
+            {
+                std::lock_guard<std::mutex> guard(state_->mutex);
+                const auto it = slot_->reader_pins.find({reader_.id, reader_.incarnation});
+                if (it != slot_->reader_pins.end()) {
+                    if (--it->second == 0) slot_->reader_pins.erase(it);
+                }
+                --slot_->read_loans;
+                active_ = false;
             }
-            --slot_->read_loans;
-            active_ = false;
+            // Release strong references outside the lock, even if this inactive
+            // loan object outlives the actor or pool. Do not destroy a locked mutex.
+            slot_.reset();
+            state_.reset();
         }
     };
 
