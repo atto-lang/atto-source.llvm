@@ -8,6 +8,7 @@ on:
       - 'tests/atto_actor_task_route_v1_test.c'
       - 'scripts/test-atto-task-route-v1.sh'
       - 'formal/TaskCodeRouteV1.smt2'
+      - 'formal/TaskWakeIdentityV1.smt2'
       - '.github/workflows/atto-task-route-v1.yml'
   workflow_dispatch:
 permissions:
@@ -32,6 +33,9 @@ jobs:
           model="$(z3 formal/TaskCodeRouteV1.smt2)"
           printf '%s\n' "$model"
           test "$(printf '%s\n' "$model" | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat'
+          wake="$(z3 formal/TaskWakeIdentityV1.smt2)"
+          printf '%s\n' "$wake"
+          test "$(printf '%s\n' "$wake" | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat'
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config --cmakedir)"
           cmake --build build --target oreslang-llvmc --parallel 2
           ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CLANG=clang timeout 1200 bash scripts/test-atto-task-route-v1.sh
