@@ -159,6 +159,29 @@ int atto_source_actor_publish_code_v1(
 OresSourceActorId atto_source_actor_spawn_leased_v1(
     OresSourceActorInit initializer, OresSourceActorMessage on_message,
     uint64_t fields, AttoActorCodeLeaseV1* lease);
+/* Experimental trusted host-only same-profile Task<int> route. All callback
+ * pointers and the immutable plan must belong to the supplied pinned image
+ * (NULL lease is allowed only for resident code). Caller verifies schema and
+ * protocol identity; the runtime checks field count and plan shape. The
+ * actor owns an adopted route lease from DATA admission through retained DATA
+ * settlement/STOP. A pending replacement is adopted only at the next DATA
+ * boundary, never by a TASK or WAKE callback. No state migration, task cohort
+ * admission, parallel DATA turns or compiler deployment descriptor is implied.
+ * On successful publish ownership transfers; on failure caller retains it.
+ * Spawn follows the existing fail-stop checked actor admission contract. */
+typedef struct {
+    OresSourceActorTaskBody body;
+    OresSourceActorTaskResume resume;
+    const OresSourceActorTaskStep* steps;
+    uint64_t step_count;
+} AttoActorTaskRouteV1;
+OresSourceActorId atto_source_actor_spawn_task_leased_v1(
+    OresSourceActorInit initializer, uint64_t fields,
+    AttoActorTaskRouteV1 route, AttoActorCodeLeaseV1* lease);
+int atto_source_actor_publish_task_code_v1(
+    OresSourceActorId actor, uint64_t fields, AttoActorTaskRouteV1 route,
+    AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
+    uint64_t* out_generation);
 /* published: latest published generation; adopted: generation the actor's
  * turns currently run. Returns 1, or 0 for an unknown/stale ID. */
 int atto_source_actor_code_generation_v1(
