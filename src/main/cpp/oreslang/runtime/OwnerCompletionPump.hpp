@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 namespace oreslang::runtime {
@@ -69,7 +70,16 @@ private:
         }
     };
 public:
-    OwnerCompletionPump(){for(std::size_t i=0;i<N;++i)free_[i]=i;}
+    OwnerCompletionPump():OwnerCompletionPump(0){}
+    // Seeded host-only constructor. Keep FIFO reuse even near exhaustion.
+    explicit OwnerCompletionPump(std::uint64_t initial_generation){
+        if(initial_generation>GenerationLimit)throw std::invalid_argument("generation seed exceeds limit");
+        if(initial_generation==GenerationLimit)free_count_=0;
+        for(std::size_t i=0;i<N;++i){
+            slots_[i].generation=initial_generation;
+            free_[i]=i;
+        }
+    }
     // Reserve before initiating I/O. Exhausted generations permanently retire
     // their slot; no wrapping, no caller-supplied identity or generation.
     std::optional<Ticket> reserve(){

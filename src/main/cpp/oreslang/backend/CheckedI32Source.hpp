@@ -2,6 +2,7 @@
 // Opt-in closed homogeneous i32 source profile. Bounded ASCII grammar;
 // no imports, calls, effects, mutation, general AST conversion or i64 alias.
 #include "oreslang/backend/CheckedI32Lowering.hpp"
+#include "oreslang/backend/CheckedI32Scale.hpp"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Support/raw_ostream.h"
 #include <cstdint>
@@ -30,6 +31,7 @@ class Compiler {
     struct Scalar {llvm::Value* ir;Interval r;std::string name;};
     struct Predicate {llvm::Value* ir;Path yes,no;};
     bool static_profile;
+    bool optimize_scale;
     Path active=Env{};
     static Interval hull(Interval a,Interval b) {return {std::min(a.lo,b.lo),std::max(a.hi,b.hi)};}
     static Path join(Path a,const Path& b) {
@@ -43,6 +45,23 @@ class Compiler {
         if(lo<min||hi>max||lo>hi)throw std::runtime_error("E_CHECKED_I32_UNPROVEN");
         return {lo,hi};
     }
+    // Only called for already admitted source operands owned by this builder.
+    // Preserve a terminal overflow edge even if range analysis is defective.
+    llvm::Value* guarded_scale(llvm::Value* operand,const CheckedI32Scale& scale) {
+        auto* lower=llvm::ConstantInt::getSigned(i32(),scale.lo);
+        auto* upper=llvm::ConstantInt::getSigned(i32(),scale.hi);
+        auto* outside=b.CreateOr(b.CreateICmpSLT(operand,lower),b.CreateICmpSGT(operand,upper));
+        auto* bad=llvm::BasicBlock::Create(context,"scale.trap",fn);
+        auto* good=llvm::BasicBlock::Create(context,"scale.valid",fn);
+        b.CreateCondBr(outside,bad,good);
+        b.SetInsertPoint(bad);b.CreateCall(native_trap(module));b.CreateUnreachable();
+        b.SetInsertPoint(good);
+        // No nsw/nuw poison flags: the explicit guard is the runtime contract.
+        auto* shifted=scale.shift==0?operand:b.CreateShl(operand,llvm::ConstantInt::get(i32(),scale.shift),"scale.result");
+        // Signed admission covers the final product, not an intermediate shift.
+        // Plain modular negation is intentional; do not add nsw/nuw.
+        return scale.negative?b.CreateNeg(shifted,"scale.negated"):shifted;
+    }
     Scalar arithmetic(CheckedI32Op op,Scalar a,Scalar rhs) {
         Interval r;
         if(static_profile&&active) {
@@ -51,6 +70,21 @@ class Compiler {
             else {
                 const std::array<std::int64_t,4> p={a.r.lo*rhs.r.lo,a.r.lo*rhs.r.hi,a.r.hi*rhs.r.lo,a.r.hi*rhs.r.hi};
                 const auto mm=std::minmax_element(p.begin(),p.end());r=checked(*mm.first,*mm.second);
+            }
+        }
+        if(optimize_scale&&static_profile&&active&&op==CheckedI32Op::Multiply) {
+            // Restrict to a local read and a signed power-of-two literal. No compound
+            // expression is duplicated, discarded, or evaluated out of order.
+            const Scalar* leaf=nullptr;
+            const Scalar* literal=nullptr;
+            if(!a.name.empty()&&rhs.name.empty()) {leaf=&a;literal=&rhs;}
+            else if(!rhs.name.empty()&&a.name.empty()) {leaf=&rhs;literal=&a;}
+            if(leaf&&literal) {
+                if(auto* c=llvm::dyn_cast<llvm::ConstantInt>(literal->ir)) {
+                    auto scale=checked_i32_scale(c->getSExtValue());
+                    if(scale&&checked_i32_scale_interval(*scale,leaf->r.lo,leaf->r.hi))
+                        return {guarded_scale(leaf->ir,*scale),r,{}};
+                }
             }
         }
         return {emit_checked_i32(b,module,op,a.ir,rhs.ir),r,{}};
@@ -198,7 +232,11 @@ class Compiler {
     }
     void terminal() {need("return");auto v=expr();need(";");b.CreateRet(v.ir);}
 public:
-    explicit Compiler(std::string_view s,bool require_static=false):static_profile(require_static) {lex(s);}
+    explicit Compiler(std::string_view s,bool require_static=false,bool strength_reduce=false)
+        :static_profile(require_static),optimize_scale(strength_reduce) {
+        if(strength_reduce&&!require_static)reject("strength reduction requires static admission");
+        lex(s);
+    }
     std::string compile() {
         need("pub");need("fnc");need("main");need("(");need("i32");auto param=name();
         need(")");need(":");need("i32");need("{");
@@ -223,5 +261,7 @@ public:
         std::string out;llvm::raw_string_ostream stream(out);module.print(stream,nullptr);stream.flush();return out;
     }
 };
-inline std::string compile(std::string_view s,bool require_static=false) {return Compiler(s,require_static).compile();}
+inline std::string compile(std::string_view s,bool require_static=false,bool strength_reduce=false) {
+    return Compiler(s,require_static,strength_reduce).compile();
+}
 } // namespace oreslang::checked_i32_source
