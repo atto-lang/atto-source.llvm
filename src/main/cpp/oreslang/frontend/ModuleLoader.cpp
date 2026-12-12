@@ -190,6 +190,7 @@ public:
             // Root actors may call statically imported scalar helpers. Their
             // state/capability identities remain in the ordinary actor ABI.
             for (auto& actor : unit.program.actors) {
+                if (!actor.http_body_binding.empty()) binding_name(unit, actor.http_body_binding);
                 for (auto& field : actor.fields) {
                     binding_name(unit, field.name);
                     expression(unit, field.initializer.get());

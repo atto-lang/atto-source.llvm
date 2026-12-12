@@ -9,6 +9,7 @@
 #include "oreslang/runtime/BoundedMpscQueue.hpp"
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstring>
@@ -62,49 +63,58 @@ std::string_view trim(std::string_view s) {
     while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
     return s;
 }
-// Deliberately narrow HTTP/1.1: no body, chunking, upgrades or pipelining.
-// Invalid framing is rejected/closed by the transport, never interpreted as a
-// second request. Valid 404/405 requests STILL pass to a guest actor.
-bool parse(const std::string& bytes, std::size_t& method_size,
-           std::size_t& request_size, bool& close) {
-    auto end = bytes.find("\r\n\r\n");
-    if (end == std::string::npos || end + 4 != bytes.size()) return false;
+constexpr std::size_t max_header_bytes = 8192;
+struct RequestFrame {
+    std::size_t method_size = 0, target_end = 0, body_offset = 0, body_size = 0;
+};
+
+// Parse headers once, then gather exactly Content-Length bytes before
+// publishing the frame. Only one frame is in flight per connection.
+int parse_headers(std::string_view bytes, std::size_t end, RequestFrame& frame, bool& close) {
     auto line_end = bytes.find("\r\n");
-    std::string_view line(bytes.data(), line_end);
+    auto line = bytes.substr(0, line_end);
     auto space = line.find(' '), last = line.rfind(' ');
-    if (space == std::string_view::npos || last == space || line.substr(last + 1) != "HTTP/1.1") return false;
+    if (space == std::string_view::npos || last == space || line.substr(last + 1) != "HTTP/1.1") return 400;
     auto method = line.substr(0, space), path = line.substr(space + 1, last - space - 1);
     if (method.empty() || path.empty() || path.front() != '/' ||
-            path.find(' ') != std::string_view::npos) return false;
-    for (unsigned char c : line) if (c < 32 || c > 126) return false;
-    for (unsigned char c : method) if (c < 'A' || c > 'Z') return false;
+            path.find(' ') != std::string_view::npos) return 400;
+    for (unsigned char c : line) if (c < 32 || c > 126) return 400;
+    for (unsigned char c : method) if (c < 'A' || c > 'Z') return 400;
     bool host = false, content_length = false, connection = false;
+    std::size_t body_size = 0;
     std::size_t at = line_end + 2, headers = 0;
     while (at < end) {
         auto next = bytes.find("\r\n", at);
         std::string_view h(bytes.data() + at, next - at);
         auto colon = h.find(':');
-        if (colon == std::string_view::npos || !colon || ++headers > 64) return false;
+        if (colon == std::string_view::npos || !colon || ++headers > 64) return 400;
         auto key = lower(std::string(h.substr(0, colon)));
-        for (unsigned char c : key) if (std::string_view("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyz").find(static_cast<char>(c)) == std::string_view::npos) return false;
+        for (unsigned char c : key) if (std::string_view("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyz").find(static_cast<char>(c)) == std::string_view::npos) return 400;
         auto value = trim(h.substr(colon + 1));
-        for (unsigned char c : value) if ((c < 32 && c != '\t') || c == 127) return false;
-        if (key == "host") { if (host || value.empty()) return false; host = true; }
-        if (key == "content-length") { if (content_length || value != "0") return false; content_length = true; }
-        if (key == "transfer-encoding" || key == "expect" || key == "upgrade") return false;
+        for (unsigned char c : value) if ((c < 32 && c != '\t') || c == 127) return 400;
+        if (key == "host") { if (host || value.empty()) return 400; host = true; }
+        if (key == "content-length") {
+            if (content_length || value.empty()) return 400;
+            content_length = true;
+            const auto* last_digit = value.data() + value.size();
+            const auto parsed = std::from_chars(value.data(), last_digit, body_size);
+            if (parsed.ptr != last_digit || parsed.ec == std::errc::invalid_argument) return 400;
+            if (parsed.ec == std::errc::result_out_of_range ||
+                    body_size > ORES_SOURCE_ACTOR_STRING_MAX_BYTES) return 413;
+        }
+        if (key == "transfer-encoding" || key == "expect" || key == "upgrade") return 400;
         if (key == "connection") {
-            if (connection) return false;
+            if (connection) return 400;
             connection = true;
             auto v = lower(std::string(value));
-            if (v != "close" && v != "keep-alive") return false;
+            if (v != "close" && v != "keep-alive") return 400;
             close = v == "close";
         }
         at = next + 2;
     }
-    if (!host) return false;
-    method_size = space;
-    request_size = last;
-    return true;
+    if (!host) return 400;
+    frame = {space, last, end + 4, body_size};
+    return 0;
 }
 struct Connection {
     Fd fd;
@@ -113,7 +123,8 @@ struct Connection {
     bool admitted = false;
     OresNativeWakeTicket response_wake{};
     std::string input, output;
-    std::size_t sent = 0, actor = 0, method_size = 0, request_size = 0;
+    std::size_t sent = 0, actor = 0;
+    RequestFrame request;
     int status = 200;
     std::uint64_t first_byte = 0, parsed = 0, started = 0, finished = 0, progress = 0;
     NativeHttpExchange exchange;
@@ -125,6 +136,7 @@ struct Actor {
     std::uint64_t requests = 0;
     OresNativeRetainedDataTicket response_wait{};
     std::uint64_t responses_ready = 0, responses_failed = 0;
+    std::uint64_t invalid_body_text = 0;
 };
 class Server {
     static constexpr std::size_t max_connections = 1024;
@@ -227,13 +239,19 @@ public:
         }
         auto turn = ores_actor_i64_heap_enter(a.heap, index + 1, a.ref.generation);
         std::int64_t completion = -1;
-        const std::string_view request(c.input.data(), c.request_size);
-        const auto method = request.substr(0, c.method_size);
+        const std::string_view bytes(c.input);
+        const auto& frame = c.request;
+        const auto method = bytes.substr(0, frame.method_size);
+        const NativeHttpRequestView request{method,
+            bytes.substr(frame.method_size + 1, frame.target_end - frame.method_size - 1),
+            bytes.substr(frame.body_offset, frame.body_size)};
         NativeHttpResponseHeaders headers;
         NativeHttpTextResponse reply;
-        const bool served = invoke_native_http_actor(s.scheduler, c.exchange, token, a.frames,
-                a.heap, turn, oreslang_actor_HttpWorker_receive_string,
-                method, request.substr(c.method_size + 1), headers, &completion, &reply);
+        const auto outcome = invoke_native_http_actor(s.scheduler, c.exchange, token, a.frames,
+                a.heap, turn, oreslang_actor_HttpWorker_receive_string, request, headers, &completion, &reply);
+        const bool served = outcome == NativeHttpActorResult::completed;
+        const bool invalid_text = outcome == NativeHttpActorResult::invalid_body_text;
+        if (invalid_text) ++a.invalid_body_text;
         if (served) {
             require(completion == 0);
             ++a.requests;
@@ -242,10 +260,10 @@ public:
         }
         ores_actor_i64_heap_leave(a.heap, turn);
         const bool responding = served && reply.status && s.suspend_response(a, c, slot, token.generation);
-        c.status = responding ? reply.status : 500;
+        c.status = responding ? reply.status : invalid_text ? 400 : 500;
         c.output = responding
             ? response(c.status, c.close, reply.body, reply.content_type, true, index, headers, method == "HEAD")
-            : response(500, c.close, "500\n");
+            : response(c.status, c.close, invalid_text ? "400\n" : "500\n");
         c.finished = now();
         if (c.exchange.phase() == NativeHttpExchange::Phase::actor)
             require(c.exchange.complete(token));
@@ -283,7 +301,7 @@ public:
     void release(std::size_t i) {
         auto& c = connections[i]; require(!c.busy);
         finish_response(c, ORES_NATIVE_WAKE_FAILED);
-        c.fd.close(); c.input.clear(); c.output.clear(); c.used = c.pending = false;
+        c.fd.close(); c.input.clear(); c.output.clear(); c.request = {}; c.used = c.pending = false;
         --live;
     }
     void finish_response(Connection& c, OresNativeWakeOutcome outcome) {
@@ -341,19 +359,42 @@ public:
         const auto n = ::recv(c.fd.get(), buffer.data(), buffer.size(), 0);
         if (n <= 0) {
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
-            release(i); return;
+            if (n == 0 && !c.input.empty()) reject_request(i, 400);
+            else release(i);
+            return;
         }
         c.progress = now(); if (!c.first_byte) c.first_byte = c.progress;
         c.input.append(buffer.data(), static_cast<std::size_t>(n));
-        if (c.input.size() > 8192 || c.input.find("\r\n\r\n") != std::string::npos) {
-            c.parsed = now();
-            if (c.input.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
-                    !parse(c.input, c.method_size, c.request_size, c.close)) {
-                ++bad_frames; c.status = 400; c.close = true; c.output = response(400, true, "400\n"); interest(i, false, true); return;
+        if (!c.request.body_offset) {
+            const auto end = c.input.find("\r\n\r\n");
+            if (end == std::string::npos) {
+                if (c.input.size() > max_header_bytes) reject_request(i, 400);
+                return;
             }
-            c.actor = next_actor++ % actors.size();
-            interest(i, false, false); dispatch(i);
+            const int rejection = end + 4 > max_header_bytes ? 400 : parse_headers(c.input, end, c.request, c.close);
+            if (rejection) {
+                reject_request(i, rejection);
+                return;
+            }
         }
+        const auto expected = c.request.body_offset + c.request.body_size;
+        if (c.input.size() < expected) return;
+        if (c.input.size() > expected) {
+            reject_request(i, 400);
+            return;
+        }
+        c.parsed = now();
+        c.actor = next_actor++ % actors.size();
+        interest(i, false, false);
+        dispatch(i);
+    }
+    void reject_request(std::size_t i, int status) {
+        auto& c = connections[i];
+        ++bad_frames;
+        c.status = status;
+        c.close = true;
+        c.output = response(status, true, status == 413 ? "413\n" : "400\n");
+        interest(i, false, true);
     }
     void complete_ready() {
         std::uint64_t payload;
@@ -384,7 +425,7 @@ public:
         if (c.admitted) { ++completed; exchange_ns += now() - c.first_byte; }
         finish_response(c, ORES_NATIVE_WAKE_READY);
         if (c.close) { release(i); return; }
-        c.input.clear(); c.output.clear(); c.sent = 0; c.first_byte = 0;
+        c.input.clear(); c.output.clear(); c.request = {}; c.sent = 0; c.first_byte = 0;
         interest(i, true, false);
     }
     void run() {
@@ -427,17 +468,19 @@ public:
         ores_native_actor_scheduler_retire(scheduler);
         require(ores_native_actor_scheduler_drain(scheduler)); complete_ready();
         std::size_t used = 0;
-        std::uint64_t responses_ready = 0, responses_failed = 0;
+        std::uint64_t responses_ready = 0, responses_failed = 0, invalid_body_text = 0;
         for (const auto& a : actors) {
             if (a.requests) ++used;
             responses_ready += a.responses_ready;
             responses_failed += a.responses_failed;
+            invalid_body_text += a.invalid_body_text;
         }
         const double denominator = static_cast<double>(accepted ? accepted : 1) * 1000000.0;
         std::cout << "{\"accepted\":" << accepted << ",\"completed\":" << completed
             << ",\"scheduler_completed\":" << ores_native_actor_scheduler_completed(scheduler)
             << ",\"response_await_ready\":" << responses_ready
             << ",\"response_await_failed\":" << responses_failed
+            << ",\"invalid_body_text\":" << invalid_body_text
             << ",\"actors_used\":" << used << ",\"peak_connections\":" << peak
             << ",\"mailbox_retries\":" << mailbox_retries << ",\"bad_frames\":" << bad_frames
             << ",\"transport_errors\":" << errors << ",\"queue_mean_ms\":" << queue_ns / denominator

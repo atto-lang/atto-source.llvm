@@ -7,6 +7,8 @@ extern "C" {
 
 enum { ORES_SOURCE_ACTOR_STRING_MAX_BYTES = 8192 };
 
+int ores_source_actor_string_valid_utf8(const char* bytes, size_t size);
+
 /* Trusted transport adapter for a synchronous String DATA turn. The caller's
  * byte span is copied, checked and retired inside this call. It is never put
  * into a frame as a pointer, passed to the guest or reused across actors.

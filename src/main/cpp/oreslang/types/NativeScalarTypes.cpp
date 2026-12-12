@@ -436,6 +436,8 @@ void validate_native_scalar_types(const Program& program) {
             fields.emplace(native_http_method_slot, scalar(ScalarType::String));
             fields.emplace(native_http_target_slot, scalar(ScalarType::String));
         }
+        if (!actor.http_body_binding.empty())
+            fields.emplace(actor.http_body_binding, scalar(ScalarType::String));
         for (const auto& header : actor.http_header_writes) {
             require(expression(*header.name, fields), scalar(ScalarType::String),
                     header.name->offset, "HTTP response header name requires String");

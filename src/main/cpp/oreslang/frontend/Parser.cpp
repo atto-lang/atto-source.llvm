@@ -3806,6 +3806,11 @@ private:
             require(")");
             require(";");
             actor.claims_http_exchange = true;
+            if (token_.text == "val" && peek_next().text != "Future") {
+                if (!suspends_receive) fail("native HTTP body await requires susp receive");
+                actor.http_body_binding = parse_actor_http_body(names);
+                names.insert(actor.http_body_binding);
+            }
             while (token_.text == actor_http_exchange_binding_) {
                 if (actor.http_header_writes.size() == 32)
                     fail("native actor HTTP header write budget exceeded");
@@ -3824,6 +3829,21 @@ private:
         }
         return parse_actor_handler_body(
             std::move(actor), std::move(method), names, suspends_actor, suspends_receive, braced);
+    }
+
+    std::string parse_actor_http_body(const std::unordered_set<std::string>& names) {
+        require("val");
+        accept("String");
+        auto name = identifier();
+        if (name == "self" || name == actor_mail_binding_ ||
+                name == actor_http_exchange_binding_ || names.count(name))
+            fail("native HTTP body binding shadows a live binding");
+        require("=");
+        require("await");
+        if (!accept(actor_http_exchange_binding_))
+            fail("native HTTP body read requires the exchange claimed by this receive");
+        require("."); require("body_text"); require("("); require(")"); require(";");
+        return name;
     }
 
     std::unique_ptr<ActorHttpResponse> parse_actor_http_response(
@@ -3985,7 +4005,7 @@ private:
             if (actor.claims_http_exchange &&
                 (token_.text == actor_http_exchange_binding_ || token_.text == "val" ||
                     token_.text == "await"))
-                fail("NATIVE_HTTP_EXCHANGE_OPERATION_UNSUPPORTED: hosted claim supports terminal response await");
+                fail("NATIVE_HTTP_EXCHANGE_OPERATION_UNSUPPORTED: hosted claim supports one initial body await and a terminal response await");
             if (token_.text == "await" ||
                 (token_.text == "let" && peek_next().text == "Task"))
                 fail("ATTO_TASK_E_SUSPENDS_REQUIRED: actor task/await requires suspends fnc or suspends mtd");
@@ -11601,6 +11621,8 @@ private:
                 fields.insert(native_http_method_slot);
                 fields.insert(native_http_target_slot);
             }
+            if (!actor.http_body_binding.empty() && !fields.insert(actor.http_body_binding).second)
+                throw std::runtime_error("native HTTP body binding shadows a live binding");
             for (const auto& header : actor.http_header_writes) {
                 validate_expression(*header.name, fields, functions);
                 validate_expression(*header.value, fields, functions);

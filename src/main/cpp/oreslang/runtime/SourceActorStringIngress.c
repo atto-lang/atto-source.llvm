@@ -2,7 +2,9 @@
 #include "oreslang/runtime/NativeStringRegion.h"
 #include <string.h>
 
-static int valid_utf8(const unsigned char* data, size_t size) {
+int ores_source_actor_string_valid_utf8(const char* bytes, size_t size) {
+    if (size && !bytes) return 0;
+    const unsigned char* data = (const unsigned char*)bytes;
     size_t at = 0;
     while (at < size) {
         const unsigned lead = data[at++];
@@ -37,7 +39,7 @@ int oreslang_source_actor_frame_invoke_string(
     if (!out || !receive || size > ORES_SOURCE_ACTOR_STRING_MAX_BYTES || (size && !bytes)) return 0;
     char owned[ORES_SOURCE_ACTOR_STRING_MAX_BYTES];
     if (size) memcpy(owned, bytes, size);
-    if (!valid_utf8((const unsigned char*)owned, size) || ores_string_region_begin(0)) return 0;
+    if (!ores_source_actor_string_valid_utf8(owned, size) || ores_string_region_begin(0)) return 0;
     const int64_t handle = ores_string_literal(owned, (int64_t)size);
     int64_t result = 0;
     const int invoked = handle && oreslang_source_actor_frame_invoke_string_handle(

@@ -47,23 +47,24 @@ async def exercise(port):
         b'GET /health HTTP/1.1\r\n\r\n',
         b'GET /health HTTP/1.1\r\nHost: x\r\nHost: y\r\n\r\n',
         b'GET /health HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n',
-        b'GET /health HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\nx',
+        b'GET /health HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\nxx',
         b'GET /health HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n',
         b'GET /health HTTP/1.1\r\nHost : x\r\n\r\n',
         b'GET /health HTTP/1.0\r\nHost: x\r\n\r\n',
         b'GET /health HTTP/1.1\r\nHost: x\r\nX: ' + b'x'*8200 + b'\r\n\r\n',
     ]
-    for request, expected in valid + [(request, 400) for request in malformed]:
+    oversized = b'POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 8193\r\n\r\n'
+    for request, expected in valid + [(request, 400) for request in malformed] + [(oversized, 413)]:
         reader, writer = await asyncio.open_connection('127.0.0.1', port)
         writer.write(request); await writer.drain()
         status, h, body = await response(reader)
         if status != expected or body != str(expected).encode()+b'\n':
             raise AssertionError((status, h, body))
-        if expected != 400 and h.get('x-guest-aot') != '1':
+        if expected in (404, 405) and h.get('x-guest-aot') != '1':
             raise AssertionError('valid 404/405 bypassed actor')
-        if expected != 400 and h.get('x-guest-target') != request.split(b' ', 2)[1].decode('ascii'):
+        if expected in (404, 405) and h.get('x-guest-target') != request.split(b' ', 2)[1].decode('ascii'):
             raise AssertionError('guest response header did not use the claimed request target')
-        if expected == 400 and 'x-guest-aot' in h:
+        if expected in (400, 413) and 'x-guest-aot' in h:
             raise AssertionError('invalid framing was executed by guest')
         if await asyncio.wait_for(reader.read(), 10) != b'':
             raise AssertionError('connection not closed')
@@ -77,7 +78,49 @@ async def exercise(port):
     if status != 200 or h.get('x-guest-aot') != '1' or body != b'ok\n':
         raise AssertionError((status, h, body))
     writer.close(); await writer.wait_closed()
-    return 2001 + len(valid), len(malformed)
+
+    # The actor sends nothing until the complete body has been admitted.
+    # Split inside a UTF-8 character and reuse the connection across echoes.
+    reader, writer = await asyncio.open_connection('127.0.0.1', port)
+    for payload in ('é😀中\x00ok'.encode(), b'', b'x' * 8192):
+        writer.write(f'POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: {len(payload)}\r\n\r\n'.encode())
+        if payload:
+            writer.write(payload[:1])
+            await writer.drain()
+            try:
+                await asyncio.wait_for(reader.read(1), .05)
+            except asyncio.TimeoutError:
+                pass
+            else:
+                raise AssertionError('response began before the full request body arrived')
+            writer.write(payload[1:])
+        await writer.drain()
+        status, headers, body = await response(reader)
+        if status != 200 or headers.get('x-guest-target') != '/echo' or body != payload:
+            raise AssertionError((status, headers, len(body), len(payload)))
+    # The malformed body has a valid frame and is rejected at the guest's
+    # body-text operation. The next request must use a fresh exchange.
+    writer.write(b'POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n\xc0\xaf')
+    await writer.drain()
+    status, headers, body = await response(reader)
+    if status != 400 or 'x-guest-aot' in headers or body != b'400\n':
+        raise AssertionError((status, headers, body))
+    writer.write(b'POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnew')
+    await writer.drain()
+    status, headers, body = await response(reader)
+    if status != 200 or headers.get('x-guest-aot') != '1' or body != b'new':
+        raise AssertionError((status, headers, body))
+    writer.close(); await writer.wait_closed()
+
+    reader, writer = await asyncio.open_connection('127.0.0.1', port)
+    writer.write(b'POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nab')
+    await writer.drain()
+    writer.write_eof()
+    status, headers, body = await response(reader)
+    if status != 400 or 'x-guest-aot' in headers or body != b'400\n':
+        raise AssertionError((status, headers, body))
+    writer.close(); await writer.wait_closed()
+    return 2006 + len(valid), len(malformed) + 2
 
 def main():
     parser = argparse.ArgumentParser()
@@ -93,9 +136,10 @@ def main():
             log.seek(0); errors = log.read()
             if process.returncode != 0 or errors: raise AssertionError((process.returncode, errors))
             metrics = json.loads(out.strip())
-            for key in ('accepted', 'completed', 'response_await_ready'):
+            for key in ('accepted', 'completed'):
                 if metrics[key] != accepted: raise AssertionError((key, metrics))
-            if metrics['scheduler_completed'] != 2 * accepted or metrics['response_await_failed']:
+            if (metrics['invalid_body_text'] != 1 or metrics['response_await_ready'] != accepted - 1
+                    or metrics['scheduler_completed'] != 2 * accepted - 1 or metrics['response_await_failed']):
                 raise AssertionError(metrics)
             if metrics['bad_frames'] != malformed or metrics['transport_errors'] != 0 or metrics['actors_used'] != 128:
                 raise AssertionError(metrics)

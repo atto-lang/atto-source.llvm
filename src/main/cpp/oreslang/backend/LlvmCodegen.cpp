@@ -1694,7 +1694,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         const auto& method = actor.on_message;
         if ((actor.claims_http_exchange && actor.ingress != ActorIngress::MailString) ||
                 (!actor.claims_http_exchange &&
-                    (!actor.http_header_writes.empty() || actor.http_response)) ||
+                    (!actor.http_body_binding.empty() || !actor.http_header_writes.empty() || actor.http_response)) ||
                 actor.http_header_writes.size() > 32)
             throw std::runtime_error("invalid native HTTP actor claim plan");
         if (actor.canonical_receive() &&
@@ -4567,6 +4567,13 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             guard_frame(builder.CreateCall(claim, {ticket, method_slot, target_slot}), "http.exchange.claim");
             values.emplace(native_http_method_slot, method_slot);
             values.emplace(native_http_target_slot, target_slot);
+        }
+        if (!actor.http_body_binding.empty()) {
+            auto body_text = module.getOrInsertFunction("oreslang_source_actor_frame_http_body_text",
+                llvm::FunctionType::get(i32, {native_ptr}, false));
+            auto* body_slot = builder.CreateAlloca(i64, nullptr, actor.http_body_binding + ".slot");
+            guard_frame(builder.CreateCall(body_text, {body_slot}), "http.exchange.body_text");
+            values.emplace(actor.http_body_binding, body_slot);
         }
         for (std::size_t i=0; i<actor.fields.size(); ++i) {
             const auto& field = actor.fields[i];

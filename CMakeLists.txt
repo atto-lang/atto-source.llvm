@@ -4774,6 +4774,8 @@ if(BUILD_TESTING)
         source-http-response-future-escape-reject.atto --diagnostic "expected 'await'")
     oreslang_contract_test(reject_native_http_response_await_with_live_code
         source-http-response-post-await-reject.atto --diagnostic "native HTTP response await must end the receive")
+    oreslang_contract_test(reject_native_http_body_forged_exchange
+        source-http-body-forged-exchange-reject.atto --diagnostic "native HTTP body read requires the exchange claimed by this receive")
     # Optional instance method marker: fnc, mtd, and no marker all lower
     # to the same native supported on_message(int) handler.
     oreslang_contract_test(native_actor_explicit_method source-actor-method-keyword.ores

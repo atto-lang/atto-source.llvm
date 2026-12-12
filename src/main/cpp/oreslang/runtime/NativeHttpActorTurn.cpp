@@ -16,9 +16,10 @@ struct HttpActorTurn {
     NativeHttpExchange::Token token;
     std::uint64_t sequence;
     std::string_view ticket;
-    std::string_view method;
-    std::string_view target;
+    oreslang::runtime::NativeHttpRequestView request;
     bool claimed = false;
+    bool body_consumed = false;
+    bool invalid_body_text = false;
     NativeHttpResponseHeaders headers{};
     std::size_t header_bytes = 0;
     bool accepts_response = false;
@@ -59,18 +60,19 @@ bool valid_header_value(std::string_view value) noexcept {
 }
 } // namespace
 
-bool oreslang::runtime::invoke_native_http_actor(
+oreslang::runtime::NativeHttpActorResult oreslang::runtime::invoke_native_http_actor(
         OresNativeActorScheduler* scheduler, NativeHttpExchange& exchange,
         NativeHttpExchange::Token token, OresNativeActorLogicalFramesV1* frames,
         OresActorI64Heap* heap, OresActorTurn turn, OresSourceActorMessage receive,
-        std::string_view method, std::string_view target,
+        NativeHttpRequestView request,
         NativeHttpResponseHeaders& headers, std::int64_t* out, NativeHttpTextResponse* response) {
     std::uint64_t sequence = 0;
-    if (!out || current_turn || method.empty() || target.empty() ||
-            method.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
-            target.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
+    if (!out || current_turn || request.method.empty() || request.target.empty() ||
+            request.method.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
+            request.target.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
+            request.body.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
             !ores_native_actor_scheduler_current_data_mail_sequence(scheduler, token.actor, &sequence))
-        return false;
+        return NativeHttpActorResult::rejected;
 
     const std::array<std::uint64_t, 4> identity{
         token.actor.scheduler_domain, token.actor.actor_slot, token.actor.generation, sequence};
@@ -81,17 +83,18 @@ bool oreslang::runtime::invoke_native_http_actor(
         end = std::to_chars(end, ticket.data() + ticket.size(), identity[i], 16).ptr;
     }
     HttpActorTurn active{scheduler, exchange, token, sequence,
-        std::string_view(ticket.data(), static_cast<std::size_t>(end - ticket.data())), method, target};
+        std::string_view(ticket.data(), static_cast<std::size_t>(end - ticket.data())), request};
     active.accepts_response = response != nullptr;
     const HttpActorTurnScope scope(active);
     std::int64_t result = 0;
-    if (!oreslang_source_actor_frame_invoke_string(scheduler, token.actor, frames, heap, turn,
-            receive, active.ticket.data(), active.ticket.size(), &result) || !active.claimed)
-        return false;
+    const bool invoked = oreslang_source_actor_frame_invoke_string(scheduler, token.actor, frames,
+        heap, turn, receive, active.ticket.data(), active.ticket.size(), &result);
+    if (active.invalid_body_text) return NativeHttpActorResult::invalid_body_text;
+    if (!invoked || !active.claimed) return NativeHttpActorResult::rejected;
     headers = std::move(active.headers);
     if (response) *response = std::move(active.response);
     *out = result;
-    return true;
+    return NativeHttpActorResult::completed;
 }
 
 extern "C" int oreslang_source_actor_frame_http_claim(
@@ -106,13 +109,30 @@ extern "C" int oreslang_source_actor_frame_http_claim(
             std::string_view(ticket_bytes, ticket_size) != turn->ticket)
         return 0;
 
-    const auto method_handle = ores_string_literal(turn->method.data(), turn->method.size());
-    const auto target_handle = ores_string_literal(turn->target.data(), turn->target.size());
+    const auto method_handle = ores_string_literal(turn->request.method.data(), turn->request.method.size());
+    const auto target_handle = ores_string_literal(turn->request.target.data(), turn->request.target.size());
     if (!method_handle || !target_handle || !turn->exchange.claim(turn->token))
         return 0;
     turn->claimed = true;
     *method = method_handle;
     *target = target_handle;
+    return 1;
+}
+
+extern "C" int oreslang_source_actor_frame_http_body_text(std::int64_t* out) noexcept {
+    auto* turn = authenticated_turn();
+    if (!turn || !turn->claimed || !out || turn->body_consumed || turn->response.status) return 0;
+    turn->body_consumed = true;
+    const auto body = turn->request.body;
+    if (!ores_source_actor_string_valid_utf8(body.data(), body.size())) {
+        turn->invalid_body_text = true;
+        return 0;
+    }
+    // The reactor cannot reuse the request bytes before the DATA callback and
+    // its String region retire. Only the region handle reaches the guest.
+    const auto handle = ores_string_literal(body.empty() ? "" : body.data(), body.size());
+    if (!handle) return 0;
+    *out = handle;
     return 1;
 }
 

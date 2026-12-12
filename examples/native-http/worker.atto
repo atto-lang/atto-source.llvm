@@ -6,12 +6,13 @@ define actor HttpWorker receives String as
   let int response_status = 0;
   susp receive(ActorMail<String> mail) -> void {
     val request = http.claim(mail.value);
+    val body = await request.body_text();
     request.set_header("X-Guest-Target", request.target);
     self.requests = self.requests + 1;
     self.response_status = http_status.response_status(request.method, request.target);
     val Future<void> response = request.respond(
       self.response_status, "text/plain; charset=utf-8",
-      http_status.response_body(self.response_status));
+      http_status.response_body(request.method, self.response_status, body));
     await response;
   }
 end
