@@ -11370,6 +11370,8 @@ private:
                     fn.name.rfind("oreslang_source_task_", 0) == 0 ||
                     fn.name.rfind("oreslang_source_continuation_", 0) == 0 ||
                     fn.name.rfind("oreslang_actor_", 0) == 0 ||
+                    fn.name.rfind("atto_actor_", 0) == 0 ||
+                    fn.name.rfind("atto_source_actor_", 0) == 0 ||
                     fn.name.rfind("oreslang_wasm_actor_", 0) == 0 ||
                     fn.name.rfind("oreslang_rt_gen_", 0) == 0 ||
                     fn.name.rfind("ores_native_telemetry_", 0) == 0;

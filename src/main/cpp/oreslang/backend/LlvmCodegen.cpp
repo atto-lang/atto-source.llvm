@@ -34,6 +34,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "oreslang/backend/LlvmCompat.hpp"
+#include "oreslang/backend/AttoActorCodeImageV1.hpp"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
@@ -4432,6 +4433,24 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     // Native source actors execute only on OresVM scheduler turns. The
     // portable guest below uses an independent, no-import single-actor ABI.
     if (!wasm32_target) for (const auto& actor : source.actors) {
+        // Code-image descriptor v1: lets a trusted hot-deploy loader check
+        // that an independently compiled image targets the same actor-owned
+        // heap layout and DATA protocol before publishing its handler.
+        {
+            namespace img = atto::actor_image_v1;
+            auto* words = llvm::ArrayType::get(i64, img::kWords);
+            const std::uint64_t values[img::kWords] = {
+                img::kMagic, img::kAbiVersion, actor.fields.size(),
+                img::fnv1a64(img::state_schema_canonical(actor)),
+                img::fnv1a64(img::protocol_canonical(actor)),
+                img::flags(actor), img::fnv1a64(img::supervisor_protocol_canonical(actor))};
+            std::vector<llvm::Constant*> init;
+            for (std::uint64_t v : values) init.push_back(llvm::ConstantInt::get(i64, v));
+            auto* descriptor = new llvm::GlobalVariable(module, words, true,
+                llvm::GlobalValue::ExternalLinkage, llvm::ConstantArray::get(words, init),
+                "atto_actor_" + actor.name + "_abi_v1");
+            descriptor->setAlignment(llvm::Align(8));
+        }
         auto* ctor = actorInits.at(actor.name);
         llvm::BasicBlock* initial = llvm::BasicBlock::Create(context, "entry", ctor);
         llvm::IRBuilder<> init(initial);
