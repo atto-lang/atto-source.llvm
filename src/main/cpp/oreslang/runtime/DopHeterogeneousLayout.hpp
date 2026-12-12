@@ -53,7 +53,7 @@ public:
             throw std::invalid_argument("invalid AoSoA tile width");
         if (layout_ != HeterogeneousLayout::SoAoS && !groups.empty())
             throw std::invalid_argument("field groups are exclusive to SoAoS");
-        if (layout_ == HeterogeneousLayout::SoAoS && groups.empty())
+        if (layout_ == HeterogeneousLayout::SoAoS && (groups.empty() || groups.size() > fields.size()))
             throw std::invalid_argument("SoAoS requires an explicit nonempty partition");
 
         locations_.resize(fields.size());
@@ -93,7 +93,8 @@ public:
             std::vector<bool> seen(fields.size(), false);
             std::size_t accounted = 0;
             for (const auto& group : groups) {
-                if (group.empty()) throw std::invalid_argument("SoAoS field group is empty");
+                if (group.empty() || group.size() > fields.size() - accounted)
+                    throw std::invalid_argument("SoAoS field group exceeds remaining fields");
                 for (const auto index : group) {
                     if (index >= fields.size() || seen[index])
                         throw std::invalid_argument("SoAoS field groups are not a partition");
@@ -121,6 +122,7 @@ public:
                 throw std::length_error("heterogeneous segment exceeds physical quota");
             // All segments inhabit ONE actor-owned allocation. Charge the
             // base-alignment holes, not only the sum of field payloads.
+            if (segment.alignment > allocation_alignment_) allocation_alignment_ = segment.alignment;
             physical = align_up(physical, segment.alignment);
             segment.base = physical;
             physical = checked_add(physical, segment.bytes);
@@ -139,6 +141,12 @@ public:
     std::uint64_t total_bytes() const noexcept { return total_bytes_; }
     const std::vector<SegmentSpec>& segments() const noexcept { return segments_; }
     std::uint64_t physical_bytes() const noexcept { return physical_bytes_; }
+    // Geometry for allocators requiring trailing alignment; the existing
+    // occupied quota is unchanged. Rounded extent can overflow uint64_t.
+    std::uint32_t allocation_alignment() const noexcept { return allocation_alignment_; }
+    std::uint64_t aligned_reservation_bytes() const {
+        return align_up(physical_bytes_, allocation_alignment_);
+    }
 
     std::uint64_t absolute_address(std::uint64_t row, std::uint32_t field) const {
         const auto location = address(row, field);
@@ -236,6 +244,7 @@ private:
     std::uint32_t lanes_;
     std::uint64_t total_bytes_ = 0;
     std::uint64_t physical_bytes_ = 0;
+    std::uint32_t allocation_alignment_ = 1;
     std::vector<FieldLocator> locations_;
     std::vector<SegmentSpec> segments_;
 };

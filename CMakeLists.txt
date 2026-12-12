@@ -5789,6 +5789,13 @@ if(BUILD_TESTING)
     set_tests_properties(dop_heterogeneous_four_layout_differential
         PROPERTIES TIMEOUT 20)
 
+    add_executable(oreslang-heterogeneous-reservation-test tests/heterogeneous_reservation_test.cpp)
+    target_include_directories(oreslang-heterogeneous-reservation-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-heterogeneous-reservation-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-heterogeneous-reservation-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME dop_heterogeneous_reservation COMMAND oreslang-heterogeneous-reservation-test)
+    set_tests_properties(dop_heterogeneous_reservation PROPERTIES TIMEOUT 30)
+
     find_package(Threads REQUIRED)
     add_executable(oreslang-parallel-layout-kernel-test tests/parallel_layout_kernel.cpp)
     target_include_directories(oreslang-parallel-layout-kernel-test PRIVATE
