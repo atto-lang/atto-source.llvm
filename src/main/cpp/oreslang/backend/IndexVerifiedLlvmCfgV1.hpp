@@ -21,16 +21,19 @@ struct Path {
     std::map<const llvm::Value*,unsigned> values;
     std::map<const llvm::Value*,unsigned> slots;
     std::map<const llvm::Value*,unsigned> booleans;
+    std::map<const llvm::Value*,unsigned> boolean_slots;
 };
 struct Projection {
     const std::map<const llvm::Function*,std::string>& names;
+    const std::map<const llvm::Function*,std::vector<bool>>& signatures;
     std::set<const llvm::BasicBlock*> visited;
     std::vector<std::string> blocks;
     std::vector<std::string> ops;
     unsigned next=0;
     unsigned work=0;
 
-    explicit Projection(const std::map<const llvm::Function*,std::string>& names) : names(names) {}
+    Projection(const std::map<const llvm::Function*,std::string>& names,
+        const std::map<const llvm::Function*,std::vector<bool>>& signatures) : names(names), signatures(signatures) {}
 
     unsigned emit(std::string_view op,std::string extra,std::string_view type="int") {
         need(next<4096);
@@ -43,6 +46,14 @@ struct Projection {
         if (auto* c=llvm::dyn_cast<llvm::ConstantInt>(v))
             return emit("ConstantI64",",\"integer\":"+q(std::to_string(c->getSExtValue())));
         auto it=path.values.find(v); need(it!=path.values.end()); return it->second;
+    }
+    unsigned boolean_value(const Path& path,const llvm::Value* v) {
+        need(v&&(v->getType()->isIntegerTy(64)||v->getType()->isIntegerTy(1)));
+        if (auto* c=llvm::dyn_cast<llvm::ConstantInt>(v)) {
+            need(c->isZero()||c->isOne());
+            return emit("ConstantBool",c->isZero()?",\"boolean\":false":",\"boolean\":true","bool");
+        }
+        auto it=path.booleans.find(v);need(it!=path.booleans.end());return it->second;
     }
     static bool trap_block(const llvm::BasicBlock* b,const llvm::BasicBlock* pred) {
         if (b->size()!=2 || b->getSinglePredecessor()!=pred) return false;
@@ -77,6 +88,13 @@ struct Projection {
             path.booleans[&cmp]=found->second;
             return;
         }
+        // Checked source Boolean parameters travel as i64 in the native ABI.
+        // Recognize only their exact normalization / nonzero tests.
+        if (cmp.getPredicate()==llvm::CmpInst::ICMP_NE && zero && zero->isZero() &&
+            cmp.getOperand(0)->getType()->isIntegerTy(64) &&
+            path.booleans.count(cmp.getOperand(0))) {
+            path.booleans[&cmp]=path.booleans.at(cmp.getOperand(0));return;
+        }
         std::string_view op;
         switch(cmp.getPredicate()) {
             case llvm::CmpInst::ICMP_EQ: op="EqualI64"; break;
@@ -106,6 +124,29 @@ struct Projection {
         visited.insert(exit);
         return slot->second;
     }
+    // Restricted value-if join: a single i64 phi feeds only a terminal
+    // return or the existing private return-snapshot epilogue. Resolve the
+    // exact incoming operand per predecessor; never flatten general joins.
+    unsigned terminal_phi(Path path,const llvm::BasicBlock* join_block,const llvm::BasicBlock* pred) {
+        need(++work<=16384 && (join_block->size()==2||join_block->size()==3));
+        const auto* phi=llvm::dyn_cast<llvm::PHINode>(&join_block->front());
+        need(phi&&phi->getType()->isIntegerTy(64)&&phi->getNumIncomingValues()==2&&phi->hasOneUse());
+        need(phi->getBasicBlockIndex(pred)>=0);
+        const auto id=value(path,phi->getIncomingValueForBlock(pred));
+        visited.insert(join_block);
+        if (join_block->size()==2) {
+            const auto* ret=llvm::dyn_cast<llvm::ReturnInst>(&join_block->back());
+            need(ret&&ret->getReturnValue()==phi);return id;
+        }
+        auto it=join_block->begin();++it;
+        const auto* store=llvm::dyn_cast<llvm::StoreInst>(&*it);
+        const auto* branch=llvm::dyn_cast<llvm::BranchInst>(&join_block->back());
+        need(store&&store->getValueOperand()==phi&&!store->isVolatile()&&!store->isAtomic()&&
+             branch&&branch->isUnconditional());
+        auto slot=path.slots.find(store->getPointerOperand());need(slot!=path.slots.end());
+        slot->second=id;path.boolean_slots.erase(store->getPointerOperand());
+        return return_slot(path,branch->getSuccessor(0));
+    }
     void walk(const llvm::BasicBlock* b,Path path,std::size_t index) {
         for (;;) {
             need(visited.insert(b).second&&visited.size()<=128);
@@ -119,23 +160,36 @@ struct Projection {
                 } else if (auto* s=llvm::dyn_cast<llvm::StoreInst>(ins)) {
                     auto slot=path.slots.find(s->getPointerOperand());
                     need(!s->isVolatile()&&!s->isAtomic()&&slot!=path.slots.end());
-                    slot->second=value(path,s->getValueOperand());
+                    if(path.booleans.count(s->getValueOperand())){
+                        path.boolean_slots[s->getPointerOperand()]=boolean_value(path,s->getValueOperand());
+                        slot->second=~0u;
+                    }else{
+                        path.boolean_slots.erase(s->getPointerOperand());
+                        slot->second=value(path,s->getValueOperand());
+                    }
                 } else if (auto* l=llvm::dyn_cast<llvm::LoadInst>(ins)) {
                     auto slot=path.slots.find(l->getPointerOperand());
-                    need(!l->isVolatile()&&!l->isAtomic()&&l->getType()->isIntegerTy(64)&&slot!=path.slots.end()&&slot->second!=~0u);
-                    path.values[l]=slot->second;
+                    need(!l->isVolatile()&&!l->isAtomic()&&l->getType()->isIntegerTy(64)&&slot!=path.slots.end());
+                    auto boolean=path.boolean_slots.find(l->getPointerOperand());
+                    if(boolean!=path.boolean_slots.end())path.booleans[l]=boolean->second;
+                    else {need(slot->second!=~0u);path.values[l]=slot->second;}
                 } else if (auto* cmp=llvm::dyn_cast<llvm::ICmpInst>(ins)) {
                     comparison(path,*cmp);
                 } else if (auto* widened=llvm::dyn_cast<llvm::ZExtInst>(ins)) {
-                    need(widened->getType()->isIntegerTy(64)&&widened->getSrcTy()->isIntegerTy(1)&&
-                        path.booleans.count(widened->getOperand(0)));
+                    need(widened->getType()->isIntegerTy(64)&&widened->getSrcTy()->isIntegerTy(1));
+                    path.booleans[widened]=boolean_value(path,widened->getOperand(0));
                 } else if (auto* call=llvm::dyn_cast<llvm::CallInst>(ins)) {
                     const auto* callee=call->getCalledFunction(); need(callee&&!call->hasOperandBundles());
                     auto target=names.find(callee);
                     if (target!=names.end()) {
                         need(call->getType()->isIntegerTy(64)&&call->arg_size()==callee->arg_size());
                         std::vector<std::string> args;
-                        for (const auto& a:call->args()) args.push_back(std::to_string(value(path,a.get())));
+                        const auto& types=signatures.at(callee);need(types.size()==call->arg_size());
+                        unsigned i=0;
+                        for (const auto& a:call->args()) {
+                            const auto id=types.at(i++)?boolean_value(path,a.get()):value(path,a.get());
+                            args.push_back(std::to_string(id));
+                        }
                         path.values[call]=emit("Call",",\"target\":"+q(target->second)+",\"args\":["+join(args)+"]");
                     } else {
                         std::string op;
@@ -164,7 +218,9 @@ struct Projection {
                     return;
                 } else if (auto* branch=llvm::dyn_cast<llvm::BranchInst>(ins)) {
                     if (branch->isUnconditional()) {
-                        const auto id=return_slot(path,branch->getSuccessor(0));
+                        const auto* dest=branch->getSuccessor(0);
+                        const auto id=llvm::isa<llvm::PHINode>(dest->front())?
+                            terminal_phi(path,dest,b):return_slot(path,dest);
                         finish(index,"{\"op\":\"return\",\"value\":"+std::to_string(id)+"}");
                         return;
                     }
@@ -200,8 +256,10 @@ struct Projection {
         unsigned i=0;
         for (const auto& a:f.args()) {
             need(a.getType()->isIntegerTy(64));
-            path.values[&a]=emit("Argument",",\"integer\":"+q(std::to_string(i++)));
-            params.push_back(q("int"));
+            const bool boolean=signatures.at(&f).at(i);
+            const auto id=emit("Argument",",\"integer\":"+q(std::to_string(i++)),boolean?"bool":"int");
+            if(boolean)path.booleans[&a]=id;else path.values[&a]=id;
+            params.push_back(q(boolean?"bool":"int"));
         }
         blocks.resize(1);
         walk(&f.getEntryBlock(),std::move(path),0);
@@ -215,22 +273,27 @@ struct Projection {
 inline std::string functions(const Program& source,const llvm::Module& module) {
     need(source.functions.size()>0&&source.functions.size()<=64&&module.global_empty());
     std::map<const llvm::Function*,std::string> names;
+    std::map<const llvm::Function*,std::vector<bool>> signatures;
     std::vector<const llvm::Function*> ordered;
     std::set<std::string> unique;
     for (const auto& f:source.functions) {
         need(index_facts_v1::ascii_identifier(f.name)&&unique.insert(f.name).second&&
              !f.returns_void&&f.return_type==ScalarType::I64&&f.parameters.size()<=16);
-        for (const auto& a:f.parameters) need(a.scalar_type==ScalarType::I64&&a.mode==Parameter::Mode::Value);
+        std::vector<bool> types;
+        for (const auto& a:f.parameters) {
+            need((a.scalar_type==ScalarType::I64||a.scalar_type==ScalarType::Bool)&&a.mode==Parameter::Mode::Value);
+            types.push_back(a.scalar_type==ScalarType::Bool);
+        }
         const auto* actual=module.getFunction(f.name=="main"?"__oreslang_guest_main":f.name);
         need(actual&&actual->arg_size()==f.parameters.size());
-        names.emplace(actual,f.name); ordered.push_back(actual);
+        names.emplace(actual,f.name); signatures.emplace(actual,std::move(types)); ordered.push_back(actual);
     }
     need(unique.count("main")==1);
     for (const auto& f:module)
         need(f.isDeclaration()||f.getName()=="main"||names.count(&f));
     std::vector<std::string> out;
     for (auto* f:ordered) {
-        Projection p(names);
+        Projection p(names,signatures);
         out.push_back(p.run(*f,names.at(f)));
     }
     auto result=join(out);need(result.size()<=1000000);return result;
