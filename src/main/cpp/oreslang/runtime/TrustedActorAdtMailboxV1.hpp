@@ -38,6 +38,8 @@ public:
         return decode_consumed(mailbox_.receive(receiver),receiver);
     }
     std::size_t pending() const { return mailbox_.pending(); }
+    void close_graceful() noexcept { mailbox_.close_graceful(); }
+    std::size_t abort() noexcept { return mailbox_.abort(); }
     void close() noexcept { mailbox_.close(); }
 private:
     Value decode_consumed(const TrustedActorBufferMailbox::Handle& h, TrustedBufferActor receiver) {
