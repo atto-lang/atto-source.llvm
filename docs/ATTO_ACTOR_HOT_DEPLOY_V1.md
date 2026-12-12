@@ -44,13 +44,36 @@ for the member's key, leased, and rebinds the member. During a canary a
 restarted canary key comes back on the candidate; after rollback, on stable.
 The descriptor's CONTROL-contract id must match at staging.
 
+## State schema changes (derived migration)
+
+The compiler also emits `atto_actor_<Type>_fields_v1` (per field: name id,
+type, mutability, constant initializer) and descriptor word 7, the heap slot
+capacity. When a staged candidate's state schema differs, the deploy layer
+derives a migration (atto-spec #662 §3, #684): fields with the same name and
+type are carried, and newly added fields take their compile-time constant
+initializer. A removed or renamed field (renames are never inferred), a
+retyped field, or a new field without a constant initializer needs an
+explicit migrator and is refused at staging (`ATTO_DEPLOY_INCOMPATIBLE`).
+
+On adoption the actor's own lane runs `atto_actor_heap_migrate_v1` (llvm
+#2146): a fresh heap with the same incarnation, then a pure bounded transform,
+then the old heap scrubbed. Heap and handler are published together. If the
+migration fails, the old heap and route stay live and the member reports
+unhealthy (`atto_source_actor_route_failure_v1`). No publication may supersede
+an unadopted migration (`ATTO_ACTOR_CODE_MIGRATION_PENDING`).
+
+There is no reverse migrator in v1, so a migrating candidate is promote-all or
+abort-before-routing. A partial canary, or moving migrated members back,
+returns `ATTO_DEPLOY_ROLLBACK_UNAVAILABLE` (9) (#662 §5). The old heap is not
+retained across a canary.
+
 ## Scope limits (fail closed)
 
-Same state schema only (schema change -> `ATTO_DEPLOY_INCOMPATIBLE`; state
-migration is the actor-heap work). Synchronous scalar receivers only (the
-suspending Task profile is refused). One process; volatile receipts. Health is
-receipt- and predicate-based, not latency/backlog telemetry yet. The UHL-1
-`ores_hot_load_v1.h` adapter is unchanged (still advertises no features).
+Synchronous scalar receivers only (the suspending Task profile is refused).
+Native actor fields are int-only today, so the retype refusal is implemented
+but has no fixture yet. One process; volatile receipts. Health is receipt- and
+predicate-based; message admission does not yet recheck candidate health
+(#662 §8, #664). The UHL-1 `ores_hot_load_v1.h` adapter is unchanged.
 
 ## Gate
 

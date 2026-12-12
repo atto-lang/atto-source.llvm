@@ -4436,13 +4436,25 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 img::kMagic, img::kAbiVersion, actor.fields.size(),
                 img::fnv1a64(img::state_schema_canonical(actor)),
                 img::fnv1a64(img::protocol_canonical(actor)),
-                img::flags(actor), img::fnv1a64(img::supervisor_protocol_canonical(actor))};
+                img::flags(actor), img::fnv1a64(img::supervisor_protocol_canonical(actor)),
+                // Heap slots the runtime opens: fields plus handler-owned
+                // temporaries (must match the spawn lowering above).
+                actor.fields.size() + actor.on_message.locals.size()};
             std::vector<llvm::Constant*> init;
             for (std::uint64_t v : values) init.push_back(llvm::ConstantInt::get(i64, v));
             auto* descriptor = new llvm::GlobalVariable(module, words, true,
                 llvm::GlobalValue::ExternalLinkage, llvm::ConstantArray::get(words, init),
                 "atto_actor_" + actor.name + "_abi_v1");
             descriptor->setAlignment(llvm::Align(8));
+            // Per-field table for derived state migrations.
+            const auto table = img::field_table(actor);
+            auto* table_type = llvm::ArrayType::get(i64, table.size());
+            std::vector<llvm::Constant*> table_init;
+            for (std::uint64_t v : table) table_init.push_back(llvm::ConstantInt::get(i64, v));
+            auto* fields_table = new llvm::GlobalVariable(module, table_type, true,
+                llvm::GlobalValue::ExternalLinkage, llvm::ConstantArray::get(table_type, table_init),
+                "atto_actor_" + actor.name + "_fields_v1");
+            fields_table->setAlignment(llvm::Align(8));
         }
         auto* ctor = actorInits.at(actor.name);
         llvm::BasicBlock* initial = llvm::BasicBlock::Create(context, "entry", ctor);

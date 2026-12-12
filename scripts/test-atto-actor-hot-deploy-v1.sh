@@ -27,13 +27,13 @@ case "$(uname -s)" in
           host_flags=(-rdynamic -ldl) ;;
 esac
 
-for v in counter-v1 counter-v2 counter-v3-unhealthy counter-v4-schema; do
+for v in counter-v1 counter-v2 counter-v3-unhealthy counter-v4-schema counter-v5-renamed counter-v7-nonconstant; do
   "$llvmc" --target=host "$fx/$v.atto" >"$work/$v.ll"
-  grep -Eq '^@atto_actor_Counter_abi_v1 = constant \[7 x i64\]' "$work/$v.ll"
+  grep -Eq '^@atto_actor_Counter_abi_v1 = constant \[8 x i64\]' "$work/$v.ll"
   grep -Eq 'define .*@oreslang_actor_Counter_on_message\(' "$work/$v.ll"
 done
 # v1..v3 share state schema + protocol identity; v4 (extra field) must not.
-abi() { grep -E '^@atto_actor_Counter_abi_v1' "$work/$1.ll" | sed -E 's/.*\[7 x i64\] \[//; s/\].*//'; }
+abi() { grep -E '^@atto_actor_Counter_abi_v1' "$work/$1.ll" | sed -E 's/.*\[8 x i64\] \[//; s/\].*//'; }
 test "$(abi counter-v1)" = "$(abi counter-v2)"
 test "$(abi counter-v1)" = "$(abi counter-v3-unhealthy)"
 test "$(abi counter-v1)" != "$(abi counter-v4-schema)"
@@ -44,10 +44,10 @@ runtime_c=("$rt/AttoActorDeployV1.c" "$rt/ActorOwnedI64Heap.c" "$rt/NativeActorS
            "$rt/NativeExecutionContextStore.c" "$rt/NativeContinuationStore.c"
            "$rt/NativeAwaitTraceBridge.c" "$rt/NativeLogicalTrace.c" "$rt/NativeActorLogicalFramesV1.c")
 for opt in 0 2; do
-  for v in counter-v1 counter-v2 counter-v3-unhealthy counter-v4-schema; do
+  for v in counter-v1 counter-v2 counter-v3-unhealthy counter-v4-schema counter-v5-renamed counter-v7-nonconstant; do
     "$clang" -O"$opt" -fPIC -Wno-override-module -c -x ir "$work/$v.ll" -o "$work/$v-O$opt.o"
   done
-  for v in counter-v2 counter-v3-unhealthy counter-v4-schema; do
+  for v in counter-v2 counter-v3-unhealthy counter-v4-schema counter-v5-renamed counter-v7-nonconstant; do
     "$cc" "${so_flags[@]}" "$work/$v-O$opt.o" -o "$work/$v-O$opt.$so_ext"
   done
   # A candidate image carries only compiled actor code: no runtime copy.
@@ -59,9 +59,11 @@ for opt in 0 2; do
     ${host_flags[@]+"${host_flags[@]}"} -o "$work/hot-deploy-O$opt"
   ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     "$work/hot-deploy-O$opt" "$work/counter-v2-O$opt.$so_ext" "$work/counter-v3-unhealthy-O$opt.$so_ext" \
-    "$work/counter-v4-schema-O$opt.$so_ext" "$fx/bucket-vectors-v1.txt" | tee "$work/out-O$opt"
+    "$work/counter-v4-schema-O$opt.$so_ext" "$work/counter-v5-renamed-O$opt.$so_ext" \
+    "$work/counter-v7-nonconstant-O$opt.$so_ext" "$fx/bucket-vectors-v1.txt" | tee "$work/out-O$opt"
   for marker in ATTO_DEPLOY_BUCKET_VECTORS_PASS ATTO_DEPLOY_SCHEMA_GATE_PASS ATTO_DEPLOY_CANARY_PASS \
                 ATTO_DEPLOY_PROMOTE_PASS ATTO_DEPLOY_SUPERVISOR_RESTART_PASS ATTO_DEPLOY_ROLLBACK_PASS \
+                ATTO_DEPLOY_SCHEMA_MIGRATION_PASS \
                 ATTO_ACTOR_HOT_DEPLOY_V1_PASS; do
     grep -q "^$marker " "$work/out-O$opt"
   done

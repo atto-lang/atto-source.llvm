@@ -99,6 +99,16 @@ struct AttoActorImageV1 {
     uint8_t sha256[32];
     atomic_uint_fast64_t leases;      /* actor code-route leases */
     atomic_uint_fast64_t cohort_refs;
+    /* Compiler field table (count word + 5 words per field) or NULL. */
+    uint64_t* fields;
+    /* Derived migration INTO this image, fixed at staging: for each of its
+     * fields the source field index (or -1) and the constant initializer.
+     * Owned by the image, so it outlives every pending route leasing it. */
+    uint64_t plan_from_schema;
+    uint64_t plan_from_fields;
+    int64_t* plan_src;
+    int64_t* plan_init;
+    unsigned char* plan_mutable;
 };
 
 typedef struct {
@@ -127,6 +137,7 @@ static int abi_well_formed(const AttoActorCodeAbiV1* abi) {
     return abi && abi->magic == ATTO_ACTOR_CODE_ABI_MAGIC
         && abi->abi_version == ATTO_ACTOR_CODE_ABI_VERSION
         && abi->field_count >= 1 && abi->field_count <= 4096
+        && abi->slot_capacity >= abi->field_count && abi->slot_capacity <= 4096
         && (abi->flags & ~ATTO_ACTOR_CODE_FLAG_TASK_PROFILE) == 0
         && abi->supervisor_protocol_id != 0;
 }
@@ -141,6 +152,31 @@ static int type_name_ok(const char* t) {
     return 1;
 }
 
+#define FIELD_WORDS 5u
+
+/* Copy a compiler field table after validating it against the descriptor. */
+static int copy_fields(AttoActorImageV1* image, const uint64_t* table) {
+    if (!table) return 1;
+    if (table[0] != image->abi.field_count) return 0;
+    for (uint64_t i = 0; i < table[0]; ++i) {
+        const uint64_t* f = table + 1 + i * FIELD_WORDS;
+        if (f[1] > 2 || f[2] > 1 || f[3] > 1) return 0;
+    }
+    const size_t words = 1 + (size_t)table[0] * FIELD_WORDS;
+    image->fields = (uint64_t*)malloc(words * sizeof(uint64_t));
+    if (!image->fields) return 0;
+    memcpy(image->fields, table, words * sizeof(uint64_t));
+    return 1;
+}
+
+static void image_free(AttoActorImageV1* image) {
+    free(image->fields);
+    free(image->plan_src);
+    free(image->plan_init);
+    free(image->plan_mutable);
+    free(image);
+}
+
 static AttoActorImageV1* image_new(void) {
     AttoActorImageV1* image = (AttoActorImageV1*)calloc(1, sizeof *image);
     if (!image) return NULL;
@@ -151,7 +187,7 @@ static AttoActorImageV1* image_new(void) {
 }
 
 AttoDeployStatusV1 atto_actor_image_static_v1(
-        const char* actor_type, const AttoActorCodeAbiV1* abi,
+        const char* actor_type, const AttoActorCodeAbiV1* abi, const uint64_t* fields_table,
         OresSourceActorInit init, OresSourceActorMessage on_message,
         AttoActorImageV1** out) {
     if (!out || !type_name_ok(actor_type) || !init || !on_message) return ATTO_DEPLOY_INVALID_ARGUMENT;
@@ -161,6 +197,7 @@ AttoDeployStatusV1 atto_actor_image_static_v1(
     image->abi = *abi;
     image->init = init;
     image->on_message = on_message;
+    if (!copy_fields(image, fields_table)) { image_free(image); return ATTO_DEPLOY_INVALID_ARTIFACT; }
     *out = image;
     return ATTO_DEPLOY_OK;
 }
@@ -179,6 +216,8 @@ AttoDeployStatusV1 atto_actor_image_load_v1(
     void* init = dlsym(dl, name);
     snprintf(name, sizeof name, "oreslang_actor_%s_on_message", actor_type);
     void* handler = dlsym(dl, name);
+    snprintf(name, sizeof name, "atto_actor_%s_fields_v1", actor_type);
+    const uint64_t* fields_table = (const uint64_t*)dlsym(dl, name);
     if (!abi_well_formed(abi) || !init || !handler) { dlclose(dl); return ATTO_DEPLOY_INVALID_ARTIFACT; }
     AttoActorImageV1* image = image_new();
     if (!image) { dlclose(dl); return ATTO_DEPLOY_RESOURCE_LIMIT; }
@@ -188,6 +227,7 @@ AttoDeployStatusV1 atto_actor_image_load_v1(
     memcpy(&image->init, &init, sizeof init);
     memcpy(&image->on_message, &handler, sizeof handler);
     memcpy(image->sha256, digest, 32);
+    if (!copy_fields(image, fields_table)) { image_free(image); dlclose(dl); return ATTO_DEPLOY_INVALID_ARTIFACT; }
     *out = image;
     return ATTO_DEPLOY_OK;
 }
@@ -207,7 +247,7 @@ AttoDeployStatusV1 atto_actor_image_retire_v1(AttoActorImageV1* image) {
         || atomic_load_explicit(&image->cohort_refs, memory_order_acquire))
         return ATTO_DEPLOY_BUSY;
     if (image->dl) dlclose(image->dl);
-    free(image);
+    image_free(image);
     return ATTO_DEPLOY_OK;
 }
 
@@ -237,6 +277,7 @@ struct AttoActorCohortV1 {
     uint64_t salt;
     uint64_t epoch;
     uint32_t candidate_bps;
+    int candidate_migrates;           /* staged candidate changes the state schema */
     size_t size, capacity;
     Member members[];
 };
@@ -304,7 +345,7 @@ AttoDeployStatusV1 atto_actor_cohort_restart_member_v1(
         ImageLease* lease = image_lease_new(image);
         if (!lease) { st = ATTO_DEPLOY_RESOURCE_LIMIT; break; }
         const OresSourceActorId fresh = atto_source_actor_spawn_leased_v1(
-            image->init, image->on_message, image->abi.field_count, &lease->base);
+            image->init, image->on_message, image->abi.slot_capacity, &lease->base);
         m->actor = fresh;
         m->generation = 1;
         m->failed_baseline = 0;
@@ -316,35 +357,126 @@ AttoDeployStatusV1 atto_actor_cohort_restart_member_v1(
     return st;
 }
 
-static int compatible(const AttoActorImageV1* a, const AttoActorImageV1* b) {
-    return a->abi.field_count == b->abi.field_count
-        && a->abi.supervisor_protocol_id == b->abi.supervisor_protocol_id
-        && a->abi.state_schema_id == b->abi.state_schema_id
+/* Same DATA protocol and parent CONTROL contract, synchronous profile. */
+static int seam_compatible(const AttoActorImageV1* a, const AttoActorImageV1* b) {
+    return a->abi.supervisor_protocol_id == b->abi.supervisor_protocol_id
         && a->abi.protocol_id == b->abi.protocol_id
         && a->abi.flags == 0 && b->abi.flags == 0;
+}
+
+/* Code-only: identical state schema and heap layout. */
+static int code_only(const AttoActorImageV1* a, const AttoActorImageV1* b) {
+    return seam_compatible(a, b)
+        && a->abi.field_count == b->abi.field_count
+        && a->abi.slot_capacity == b->abi.slot_capacity
+        && a->abi.state_schema_id == b->abi.state_schema_id;
+}
+
+/* Derive the migration from `from` into `to` (atto-spec #662 s3, #684):
+ * carry fields with the same name id and type; a new field takes its
+ * compile-time constant initializer; a field of `from` missing in `to`
+ * (removed or renamed) or a retyped field is refused. Writes the plan into
+ * `to`; an existing plan from a different source schema is a conflict. */
+static AttoDeployStatusV1 derive_plan(const AttoActorImageV1* from, AttoActorImageV1* to) {
+    if (!from->fields || !to->fields) return ATTO_DEPLOY_INCOMPATIBLE;
+    if (to->plan_src) {
+        return to->plan_from_schema == from->abi.state_schema_id
+               && to->plan_from_fields == from->abi.field_count
+            ? ATTO_DEPLOY_OK : ATTO_DEPLOY_INCOMPATIBLE;
+    }
+    const uint64_t n_from = from->fields[0], n_to = to->fields[0];
+    /* Every source field must survive under its own name and type. */
+    for (uint64_t i = 0; i < n_from; ++i) {
+        const uint64_t* f = from->fields + 1 + i * FIELD_WORDS;
+        int found = 0;
+        for (uint64_t j = 0; j < n_to && !found; ++j) {
+            const uint64_t* g = to->fields + 1 + j * FIELD_WORDS;
+            if (g[0] == f[0]) {
+                if (g[1] != f[1]) return ATTO_DEPLOY_INCOMPATIBLE; /* retyped */
+                found = 1;
+            }
+        }
+        if (!found) return ATTO_DEPLOY_INCOMPATIBLE;           /* removed / renamed */
+    }
+    int64_t* src = (int64_t*)calloc(n_to, sizeof(int64_t));
+    int64_t* init = (int64_t*)calloc(n_to, sizeof(int64_t));
+    unsigned char* mut = (unsigned char*)calloc(n_to, 1);
+    if (!src || !init || !mut) { free(src); free(init); free(mut); return ATTO_DEPLOY_RESOURCE_LIMIT; }
+    for (uint64_t j = 0; j < n_to; ++j) {
+        const uint64_t* g = to->fields + 1 + j * FIELD_WORDS;
+        src[j] = -1;
+        for (uint64_t i = 0; i < n_from; ++i)
+            if ((from->fields + 1 + i * FIELD_WORDS)[0] == g[0]) src[j] = (int64_t)i;
+        if (src[j] < 0 && !g[3]) {                              /* no constant initializer */
+            free(src); free(init); free(mut);
+            return ATTO_DEPLOY_INCOMPATIBLE;
+        }
+        init[j] = (int64_t)g[4];
+        mut[j] = (unsigned char)g[2];
+    }
+    to->plan_src = src;
+    to->plan_init = init;
+    to->plan_mutable = mut;
+    to->plan_from_schema = from->abi.state_schema_id;
+    to->plan_from_fields = from->abi.field_count;
+    return ATTO_DEPLOY_OK;
+}
+
+/* AttoActorStateMigrateV1 over a derived plan: pure, bounded, no I/O. */
+static int derived_migrate(void* context, const int64_t* old_fields, uint64_t old_count,
+                           int64_t* new_fields, uint64_t new_count) {
+    const AttoActorImageV1* to = (const AttoActorImageV1*)context;
+    if (!to || !to->plan_src || old_count != to->plan_from_fields || new_count != to->fields[0])
+        return 1;
+    for (uint64_t j = 0; j < new_count; ++j)
+        new_fields[j] = to->plan_src[j] >= 0 ? old_fields[to->plan_src[j]] : to->plan_init[j];
+    return 0;
 }
 
 AttoDeployStatusV1 atto_actor_cohort_stage_v1(AttoActorCohortV1* c, AttoActorImageV1* candidate) {
     if (!c || !candidate) return ATTO_DEPLOY_INVALID_ARGUMENT;
     pthread_mutex_lock(&c->mutex);
     AttoDeployStatusV1 st = ATTO_DEPLOY_OK;
+    int migrates = 0;
     if (c->candidate) st = ATTO_DEPLOY_BUSY;
-    else if (candidate == c->stable || !compatible(c->stable, candidate)) st = ATTO_DEPLOY_INCOMPATIBLE;
-    else { c->candidate = candidate; image_ref(candidate); }
+    else if (candidate == c->stable || !seam_compatible(c->stable, candidate)) st = ATTO_DEPLOY_INCOMPATIBLE;
+    else if (!code_only(c->stable, candidate)) { st = derive_plan(c->stable, candidate); migrates = 1; }
+    if (st == ATTO_DEPLOY_OK) {
+        c->candidate = candidate;
+        c->candidate_migrates = migrates;
+        image_ref(candidate);
+    }
     pthread_mutex_unlock(&c->mutex);
     return st;
 }
 
-/* Publish `image` to member m. Caller holds the cohort mutex. */
-static AttoDeployStatusV1 route_member(Member* m, AttoActorImageV1* image, int to_candidate) {
+static AttoDeployStatusV1 publish_status(int rc) {
+    switch (rc) {
+        case ATTO_ACTOR_CODE_OK: return ATTO_DEPLOY_OK;
+        case ATTO_ACTOR_CODE_SHAPE_MISMATCH: return ATTO_DEPLOY_INCOMPATIBLE;
+        case ATTO_ACTOR_CODE_MIGRATION_PENDING: return ATTO_DEPLOY_BUSY;
+        default: return ATTO_DEPLOY_BAD_MEMBER;
+    }
+}
+
+/* Publish `image` to member m. Caller holds the cohort mutex. `from` is the
+ * image the member's latest published route runs (its heap layout). */
+static AttoDeployStatusV1 route_member(Member* m, const AttoActorImageV1* from,
+                                       AttoActorImageV1* image, int to_candidate, int migrate) {
     ImageLease* lease = image_lease_new(image);
     if (!lease) return ATTO_DEPLOY_RESOURCE_LIMIT;
     uint64_t next = 0;
-    const int rc = atto_source_actor_publish_code_v1(
-        m->actor, image->on_message, image->abi.field_count, &lease->base, m->generation, &next);
+    const int rc = migrate
+        ? atto_source_actor_publish_migration_v1(
+              m->actor, image->on_message, from->abi.slot_capacity, image->abi.slot_capacity,
+              image->abi.field_count, image->plan_mutable, derived_migrate, image,
+              &lease->base, m->generation, &next)
+        : atto_source_actor_publish_code_v1(
+              m->actor, image->on_message, image->abi.slot_capacity, &lease->base,
+              m->generation, &next);
     if (rc != ATTO_ACTOR_CODE_OK) {
         image_lease_release(&lease->base);
-        return rc == ATTO_ACTOR_CODE_SHAPE_MISMATCH ? ATTO_DEPLOY_INCOMPATIBLE : ATTO_DEPLOY_BAD_MEMBER;
+        return publish_status(rc);
     }
     m->generation = next;
     m->on_candidate = to_candidate;
@@ -361,22 +493,31 @@ AttoDeployStatusV1 atto_actor_cohort_set_traffic_v1(
     if (expected_epoch != c->epoch) st = ATTO_DEPLOY_STALE_EPOCH;
     else if (bps && !c->candidate) st = ATTO_DEPLOY_NO_CANDIDATE;
     else if (c->epoch == UINT64_MAX) st = ATTO_DEPLOY_RESOURCE_LIMIT;
+    else if (c->candidate_migrates
+             && ((bps != 0 && bps != ATTO_DEPLOY_BPS_TOTAL) || c->candidate_bps > bps))
+        /* No reverse migrator: no partial canary, and a migrated member can
+         * never be routed back to the old schema (#662 s5). */
+        st = ATTO_DEPLOY_ROLLBACK_UNAVAILABLE;
     size_t i = 0;
     for (; st == ATTO_DEPLOY_OK && i < c->size; ++i) {
         Member* m = &c->members[i];
         const int want = m->bucket < bps;
         if (want == m->on_candidate) continue;
-        st = route_member(m, want ? c->candidate : c->stable, want);
+        const int migrate = want && c->candidate_migrates;
+        st = route_member(m, want ? c->stable : c->candidate,
+                          want ? c->candidate : c->stable, want, migrate);
         if (st == ATTO_DEPLOY_OK) { ++applied; if (want) ++to_cand; else ++to_stable; }
     }
-    if (st != ATTO_DEPLOY_OK && applied) {
+    if (st != ATTO_DEPLOY_OK && applied && !c->candidate_migrates) {
         /* All-or-nothing per cohort: restore members changed by this call
-         * (same schema both ways). A member that vanished stays failed. */
+         * (same schema both ways). A member that vanished stays failed.
+         * A migrating rollout cannot be reverted; the receipt reports it. */
         for (size_t j = 0; j < i; ++j) {
             Member* m = &c->members[j];
             const int had = m->bucket < c->candidate_bps;
             if (had != m->on_candidate)
-                (void)route_member(m, had ? c->candidate : c->stable, had);
+                (void)route_member(m, had ? c->stable : c->candidate,
+                                   had ? c->candidate : c->stable, had, 0);
         }
     }
     if (st == ATTO_DEPLOY_OK) { c->candidate_bps = bps; c->epoch++; }
@@ -402,6 +543,7 @@ AttoDeployStatusV1 atto_actor_cohort_promote_v1(AttoActorCohortV1* c, uint64_t e
         c->stable = c->candidate;           /* keeps the candidate's cohort ref */
         c->candidate = NULL;
         c->candidate_bps = 0;
+        c->candidate_migrates = 0;
         for (size_t i = 0; i < c->size; ++i) c->members[i].on_candidate = 0;
         c->epoch++;
     }
@@ -417,7 +559,7 @@ AttoDeployStatusV1 atto_actor_cohort_abort_v1(AttoActorCohortV1* c, uint64_t exp
     if (expected != c->epoch) st = ATTO_DEPLOY_STALE_EPOCH;
     else if (!c->candidate) st = ATTO_DEPLOY_NO_CANDIDATE;
     else if (c->candidate_bps != 0) st = ATTO_DEPLOY_BUSY;
-    if (st == ATTO_DEPLOY_OK) { image_unref(c->candidate); c->candidate = NULL; c->epoch++; }
+    if (st == ATTO_DEPLOY_OK) { image_unref(c->candidate); c->candidate = NULL; c->candidate_migrates = 0; c->epoch++; }
     if (out_epoch) *out_epoch = c->epoch;
     pthread_mutex_unlock(&c->mutex);
     return st;
@@ -433,6 +575,7 @@ AttoDeployStatusV1 atto_actor_cohort_health_v1(
         OresSourceActorMessageReceipt r;
         int healthy = oreslang_source_actor_message_receipt_id(m->actor, &r)
             && r.failed_messages == m->failed_baseline
+            && atto_source_actor_route_failure_v1(m->actor) == 0
             && (!predicate || predicate(m->actor, &r, ctx));
         if (m->on_candidate) { out->candidate_members++; out->candidate_unhealthy += !healthy; }
         else { out->stable_members++; out->stable_unhealthy += !healthy; }
