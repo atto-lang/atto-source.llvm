@@ -22,7 +22,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           h=src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp
-          test "$(git hash-object --no-filters "$h")" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          test "$(git hash-object --no-filters "$h")" = 8e7f1e5ee4861956be209873ec30148e33d7581a
           for p in tests/two_slot_native_refinement.cpp tests/run_two_slot_native_refinement.py; do
             test "$(git hash-object --no-filters "$p")" = "$(git rev-parse "HEAD:$p")"
           done
