@@ -1700,6 +1700,21 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         if (actor.canonical_receive() &&
                 (wasm32_target || cortex_m_target || tenant_vm_guest))
             throw std::runtime_error("native ActorMail receive requires the hosted DATA mailbox");
+        if (actor.hosted_socket_deadline_ns) {
+            if (wasm32_target || cortex_m_target || tenant_vm_guest)
+                throw std::runtime_error(
+                    "NATIVE_HOST_SOCKET_TARGET_UNSUPPORTED: socket read requires the hosted native scheduler");
+            if (actor.canonical_receive() || method.parameters.size() != 1 ||
+                    !method.source_tasks.empty() || !method.actor_task_await_name.empty() ||
+                    !method.locals.empty() || !method.actor_field_writes.empty() ||
+                    *actor.hosted_socket_deadline_ns == std::numeric_limits<std::uint64_t>::max())
+                throw std::runtime_error("invalid hosted socket read plan");
+            for (const auto& fn : source.functions)
+                for (const auto& spawn : fn.actor_spawns)
+                    if (spawn.actor_type == actor.name)
+                        throw std::runtime_error(
+                            "NATIVE_HOST_SOCKET_SPAWN_DENIED: actor requires a trusted host socket grant");
+        }
         if (actor.ingress == ActorIngress::MailString) {
             if (method.parameters.size() != 1 || method.parameters.front().scalar_type != ScalarType::String)
                 throw std::runtime_error("invalid native ActorMail<String> receiver signature");
@@ -2288,7 +2303,26 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             actorInits.emplace(actor.name, llvm::Function::Create(
                 llvm::FunctionType::get(voidTy, {native_ptr, i64, i64}, false),
                 llvm::Function::ExternalLinkage, prefix + "init", module));
-            if (actor.on_message.actor_task_await_name.empty()) {
+            if (actor.hosted_socket_deadline_ns) {
+                auto* resume_type = llvm::FunctionType::get(i64, {i64}, false);
+                auto* resume = llvm::Function::Create(resume_type,
+                    llvm::Function::InternalLinkage, prefix + "read_resume", module);
+                llvm::IRBuilder<> complete(llvm::BasicBlock::Create(context, "entry", resume));
+                complete.CreateRet(resume->getArg(0));
+
+                auto spawn_host_read = module.getOrInsertFunction(
+                    "oreslang_source_actor_spawn_host_read_id",
+                    llvm::FunctionType::get(i64, {native_ptr, native_ptr, i64, i32, i64}, false));
+                auto* host_entry = llvm::Function::Create(
+                    llvm::FunctionType::get(i64, {i32}, false),
+                    llvm::Function::ExternalLinkage, prefix + "spawn_host_read", module);
+                llvm::IRBuilder<> bind(llvm::BasicBlock::Create(context, "entry", host_entry));
+                bind.CreateRet(bind.CreateCall(spawn_host_read, {
+                    bind.CreatePointerCast(actorInits.at(actor.name), native_ptr),
+                    bind.CreatePointerCast(resume, native_ptr),
+                    llvm::ConstantInt::get(i64, actor.fields.size()), host_entry->getArg(0),
+                    llvm::ConstantInt::get(i64, *actor.hosted_socket_deadline_ns)}));
+            } else if (actor.on_message.actor_task_await_name.empty()) {
                 const char* suffix = "on_message";
                 if (actor.ingress == ActorIngress::MailString) suffix = "receive_string";
                 else if (actor.ingress == ActorIngress::MailI64) suffix = "receive_i64";
@@ -4508,6 +4542,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         }
         init.CreateRetVoid();
 
+        if (actor.hosted_socket_deadline_ns) continue;
         auto* handler = actorHandlers.at(actor.name);
         llvm::BasicBlock* entry = llvm::BasicBlock::Create(context, "entry", handler);
         llvm::IRBuilder<> builder(entry);

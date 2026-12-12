@@ -601,6 +601,9 @@ struct ActorDecl {
     std::string http_body_binding;
     std::vector<ActorHttpHeaderWrite> http_header_writes;
     std::unique_ptr<ActorHttpResponse> http_response;
+    // The trusted host supplies the connection per actor incarnation. The
+    // source binding is consumed only by this terminal socket read.
+    std::optional<std::uint64_t> hosted_socket_deadline_ns;
     bool canonical_receive() const { return ingress != ActorIngress::LegacyI64; }
     std::vector<LocalBinding> fields; // bounded, actor-confined integer slots
     Function on_message; // one native scalar handler, with an internal i64 ABI

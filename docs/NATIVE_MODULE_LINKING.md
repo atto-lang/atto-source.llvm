@@ -83,6 +83,23 @@ and explicit type arguments on imported generic calls are tested separately and
 are **not claimed as Java parity** (those current Java qualified-call forms fail).
 The same imported generic function is compared through inferred generic arguments.
 
+## Hosted native socket actor
+
+The LLVM hosted profile accepts a terminal
+`return await socket.read_byte_async(30s);` in a
+`pub suspends fnc on_message(NioConnection socket): int` handler.
+The compiler builds a separate WAKE continuation and emits
+`oreslang_actor_<Actor>_spawn_host_read(int fd)` for the trusted embedder.
+The host lends a connected stream socket exclusively through physical join.
+The actor receives one byte as an integer from 0 to 255, timeout as `-1`, or EOF
+as `-2`. Transport failure follows the actor failure path.
+
+The trusted host alone can call the generated constructor. Guest `spawn`,
+arbitrary use or transfer of the connection binding, and Wasm and freestanding
+targets are rejected. A STOP that wins before the WAKE claim leaves the
+socket unread and retires the actor's suspended frame before supervisor
+notification.
+
 On macOS 26, the installed LLVM 20 ASan runtime can deadlock during its own
 shadow-memory initialization, before guest main. A process sample confirmed that
 failure; Clang 23 passed the affected sanitizer tests. Use a compatible sanitizer

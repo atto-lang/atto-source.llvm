@@ -3745,6 +3745,7 @@ private:
         Function method;
         method.offset = token_.offset;
         bool suspends_actor = false;
+        std::string hosted_socket;
         const bool suspends_receive = (token_.text == "susp" || token_.text == "suspends") &&
             peek_next().text == "receive";
         if (suspends_receive) advance();
@@ -3779,7 +3780,7 @@ private:
                 fail("NATIVE_ACTOR_RECEIVES_TYPE_MISMATCH: String ingress requires inline receive(ActorMail<String>)");
             if (actor.fields.empty()) fail("actor requires at least one scalar field");
             method.exported = accept("pub");
-            suspends_actor = parse_legacy_actor_handler_header(method);
+            suspends_actor = parse_legacy_actor_handler_header(method, hosted_socket);
         }
         require("{");
         actor_handler_active_ = true;
@@ -3789,6 +3790,27 @@ private:
             std::string& http_exchange;
             ~HandlerScope() { active = false; mail.clear(); http_exchange.clear(); }
         } handler_scope{actor_handler_active_, actor_mail_binding_, actor_http_exchange_binding_};
+        if (!hosted_socket.empty()) {
+            require("return");
+            require("await");
+            require(hosted_socket);
+            require(".");
+            require("read_byte_async");
+            require("(");
+            const auto timeout = duration_literal_ns();
+            if (timeout == std::numeric_limits<std::uint64_t>::max())
+                fail("E_DURATION_RANGE: hosted socket deadline must be finite");
+            require(")");
+            require(";");
+            require("}");
+            require(braced ? "}" : "end");
+            // The descriptor and the read result travel through the trusted
+            // bootstrap and WAKE ABI, not through the scalar expression tree.
+            method.result = make_expression(Expression::Kind::Integer, method.offset);
+            actor.hosted_socket_deadline_ns = timeout;
+            actor.on_message = std::move(method);
+            return actor;
+        }
         if (actor.ingress == ActorIngress::MailString && accept("val")) {
             accept("HttpExchange");
             actor_http_exchange_binding_ = identifier();
@@ -3877,7 +3899,7 @@ private:
         return reply;
     }
 
-    bool parse_legacy_actor_handler_header(Function& method) {
+    bool parse_legacy_actor_handler_header(Function& method, std::string& hosted_socket) {
         if (!method.exported) fail("native actor requires pub on_message(int)");
         // Match the Java frontend's declaration spelling contract. The native
         // actor subset still lowers only on_message(int) and cannot admit
@@ -3911,9 +3933,13 @@ private:
         if (method.name != "on_message") fail("native actor supports only on_message");
         require("(");
         if (token_.text == "@") fail("native @Default actor method formal requires checked annotation ABI lowering");
-        require("int");
+        const bool socket_formal = accept("NioConnection");
+        if (socket_formal && !suspends_actor)
+            fail("NATIVE_HOST_SOCKET_SUSPENDS_REQUIRED: NioConnection read needs a suspends actor");
+        if (!socket_formal) require("int");
         Parameter param;
         param.name = identifier();
+        if (socket_formal) hosted_socket = param.name;
         method.parameters.push_back(std::move(param));
         require(")");
         require_return_separator();
@@ -11742,6 +11768,8 @@ private:
                     throw std::runtime_error("unknown actor type '" + spawn.actor_type + "'");
                 if (it->second->ingress == ActorIngress::MailString)
                     throw std::runtime_error("NATIVE_ACTOR_STRING_SOURCE_SEND_UNSUPPORTED: String receive requires the checked hosted DATA adapter");
+                if (it->second->hosted_socket_deadline_ns)
+                    throw std::runtime_error("NATIVE_HOST_SOCKET_SPAWN_DENIED: actor requires a trusted host socket grant");
                 if (references.count(spawn.name) || params.count(spawn.name))
                     throw std::runtime_error("duplicate actor reference '" + spawn.name + "'");
                 references.emplace(spawn.name, it->second);

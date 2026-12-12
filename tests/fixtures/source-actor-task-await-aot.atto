@@ -34,6 +34,18 @@ define actor Parked as {
     return await child;
   }
 }
+define actor TcpReader as {
+  let state: int = 0;
+  pub suspends fnc on_message(NioConnection socket): int {
+    return await socket.read_byte_async(30s);
+  }
+}
+define actor TcpDeadline as {
+  let state: int = 0;
+  pub suspends fnc on_message(NioConnection socket): int {
+    return await socket.read_byte_async(20ms);
+  }
+}
 pub fnc main(): int {
   const worker: ActorRef<Worker> = spawn Worker();
   const timer: ActorRef<Timed> = spawn Timed();
