@@ -5815,6 +5815,14 @@ if(BUILD_TESTING)
     add_test(NAME dop_fixed_tree_f64 COMMAND oreslang-fixed-tree-f64-test)
     set_tests_properties(dop_fixed_tree_f64 PROPERTIES TIMEOUT 120)
 
+    add_executable(oreslang-simd-pair-sum-test tests/simd_pair_sum_test.cpp)
+    target_include_directories(oreslang-simd-pair-sum-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-simd-pair-sum-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-simd-pair-sum-test PRIVATE -Wall -Wextra -Wpedantic -Werror -fno-fast-math -ffp-contract=off)
+    target_link_libraries(oreslang-simd-pair-sum-test PRIVATE Threads::Threads)
+    add_test(NAME dop_simd_pair_sum COMMAND oreslang-simd-pair-sum-test)
+    set_tests_properties(dop_simd_pair_sum PROPERTIES TIMEOUT 120)
+
     # Byte-for-byte Java/native parity for the same four layouts; the golden file
     # is shared with oreslang-source.java HeterogeneousDataLayoutTest.
     add_executable(oreslang-dop-heterogeneous-layout-golden-test
