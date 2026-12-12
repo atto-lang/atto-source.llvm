@@ -1,0 +1,49 @@
+name: Multi-pool slot retirement proof
+on:
+  pull_request:
+    paths: ['formal/multi-pool-slot-retirement.smt2','.github/workflows/multi-pool-slot-retirement.yml','src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head proof replay
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/multi-pool-slot-retirement.smt2)" = "$(git rev-parse HEAD:formal/multi-pool-slot-retirement.smt2)"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          s=Path('formal/multi-pool-slot-retirement.smt2').read_text()
+          def solve(t):
+              p=subprocess.run(['z3','-in'],input=t,text=True,capture_output=True,check=True,timeout=30)
+              assert not p.stderr,p.stderr
+              out=p.stdout.split()
+              assert len(out)==12 and all(x in ('sat','unsat') for x in out),out
+              return out
+          assert solve(s)==['unsat']*8+['sat']*4
+          for name,old,new,i in [
+              ('reuse-retired','(and (not a) (< g limit))','(not a)',2),
+              ('ignore-owner','(define-fun f0 () Bool (and (= op 2) owner','(define-fun f0 () Bool (and (= op 2) true',3),
+              ('ignore-generation','a0 (= receipt g0)))','a0 true))',3),
+              ('double-slot-reserve','(not (eligible g0 a0))','true',4),
+              ('lost-generation','(ite f0 (+ g0 1) g0)','g0',7)]:
+              assert s.count(old)==1,name
+              assert solve(s.replace(old,new))[i]=='sat',name
+              print('SLOT_RETIREMENT_MUTANT_DETECTED',name)
+          print('SLOT_RETIREMENT_PASS unsat=8 sat=4 mutants=5')
+          PY
