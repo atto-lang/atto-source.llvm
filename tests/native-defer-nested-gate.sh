@@ -8,6 +8,8 @@ trap 'rm -rf "$work"' EXIT
 cd "$root"
 "$compiler" tests/fixtures/native-defer-nested-trace.atto > "$work/trace.ll"
 node tests/native-defer-stack-ir.mjs "$work/trace.ll"
+"$compiler" tests/fixtures/native-defer-repeated-trace.atto > "$work/repeated.ll"
+node tests/native-defer-stack-ir.mjs "$work/repeated.ll"
 "$compiler" tests/fixtures/native-defer-nested-deny-alloc.atto > "$work/pure.ll"
 node tests/native-defer-stack-ir.mjs "$work/pure.ll"
 # Deliberately invalid captured divisor: the compiled cleanup must actually run.
@@ -25,6 +27,16 @@ for opt in 0 2; do
     test "${statuses[1]}" = 0
     printf '20\n7\n2\n8\n10\n' > "$work/expected"
     cmp "$work/expected" "$work/output"
+    "$clang" "-O$opt" -x ir "$work/repeated.ll" -x c src/main/cpp/oreslang/runtime/NativeStringRegion.c -std=c11 -pthread -I src/main/cpp -o "$work/repeated"
+    set +e
+    timeout 30s "$work/repeated" | cat > "$work/repeated-output"
+    statuses=("${PIPESTATUS[@]}")
+    set -e
+    test "${statuses[0]}" = 42
+    test "${statuses[1]}" = 0
+    printf '20\n7\n2\n20\n9\n3\n10\n8\n10\n' > "$work/repeated-expected"
+    cmp "$work/repeated-expected" "$work/repeated-output"
+    printf 'REPEATED_NATIVE_DEFER_PASS O%s\n' "$opt"
     for kind in pure zero; do
         "$clang" "-O$opt" -x ir "$work/$kind.ll" -x c tests/native-defer-deny-alloc.c -std=c11 -D_POSIX_C_SOURCE=200809L -fno-builtin "${wraps[@]}" -o "$work/$kind"
     done
