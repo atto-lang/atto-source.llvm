@@ -51,12 +51,11 @@ public:
     using PollOutcome = std::variant<Handle, PollStatus>;
 
     // One atomic observation/dequeue. No separate pending()/receive() race.
-    // Closed denotes terminal discard, not successful handler completion.
+    // Closed denotes closed ingress with no queued DATA, not handler completion.
     PollOutcome poll(TrustedBufferActor reader) {
         std::lock_guard<std::mutex> guard(mutex_);
         if (!(reader == recipient_)) throw std::logic_error("incorrect mailbox recipient");
-        if (closed_) return PollStatus::Closed;
-        if (!count_) return PollStatus::OpenEmpty;
+        if (!count_) return closed_ ? PollStatus::Closed : PollStatus::OpenEmpty;
         Handle out = std::move(entries_[head_]); // noexcept
         head_ = (head_ + 1) % entries_.size();
         --count_;
@@ -77,14 +76,18 @@ public:
         return count_;
     }
 
-    // Terminal close rejects new messages, then drops previously admitted
-    // but unread DATA as the receiver. The pool is retained by shared_ptr,
-    // so a mailbox cannot dereference a destructed pool. If the pool was
-    // already retired, its storage has already been revoked/zeroed.
-    void close() noexcept {
+    // Graceful ingress closure preserves committed DATA for subsequent polls.
+    void close_graceful() noexcept {
         std::lock_guard<std::mutex> guard(mutex_);
-        if (closed_) return;
         closed_ = true;
+    }
+
+    // Forced discard also works after graceful ingress closure. The returned
+    // count is the number of queue records removed, not a completion receipt.
+    std::size_t abort() noexcept {
+        std::lock_guard<std::mutex> guard(mutex_);
+        closed_ = true;
+        const auto discarded = count_;
         while (count_) {
             Handle abandoned = std::move(entries_[head_]);
             head_ = (head_ + 1) % entries_.size();
@@ -92,7 +95,11 @@ public:
             try { pool_->drop(abandoned, recipient_); }
             catch (...) { /* pool retirement already revoked ownership */ }
         }
+        return discarded;
     }
+
+    // Legacy terminal close and destructor retain forced-discard semantics.
+    void close() noexcept { (void)abort(); }
 
 private:
     std::shared_ptr<TrustedActorBufferPool> pool_;
