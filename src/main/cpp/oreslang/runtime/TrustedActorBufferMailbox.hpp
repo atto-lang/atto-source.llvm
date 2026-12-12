@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+#include <variant>
 
 namespace oreslang::runtime {
 
@@ -46,15 +47,29 @@ public:
         ++count_;
     }
 
-    Handle receive(TrustedBufferActor reader) {
+    enum class PollStatus { OpenEmpty, Closed };
+    using PollOutcome = std::variant<Handle, PollStatus>;
+
+    // One atomic observation/dequeue. No separate pending()/receive() race.
+    // Closed denotes terminal discard, not successful handler completion.
+    PollOutcome poll(TrustedBufferActor reader) {
         std::lock_guard<std::mutex> guard(mutex_);
         if (!(reader == recipient_)) throw std::logic_error("incorrect mailbox recipient");
-        if (closed_) throw std::logic_error("buffer mailbox closed");
-        if (!count_) throw std::logic_error("buffer mailbox empty");
+        if (closed_) return PollStatus::Closed;
+        if (!count_) return PollStatus::OpenEmpty;
         Handle out = std::move(entries_[head_]); // noexcept
         head_ = (head_ + 1) % entries_.size();
         --count_;
         return out;
+    }
+
+    // Preserve the existing throwing compatibility API.
+    Handle receive(TrustedBufferActor reader) {
+        auto result = poll(reader);
+        if (auto* handle = std::get_if<Handle>(&result)) return std::move(*handle);
+        if (std::get<PollStatus>(result) == PollStatus::Closed)
+            throw std::logic_error("buffer mailbox closed");
+        throw std::logic_error("buffer mailbox empty");
     }
 
     std::size_t pending() const {
