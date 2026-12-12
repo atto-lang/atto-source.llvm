@@ -1,0 +1,46 @@
+name: CBC owning cleanup registry (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/Cbc*Drop*.hpp'
+      - 'src/main/cpp/oreslang/runtime/CbcCleanupRegistryV1.hpp'
+      - 'verification/cleanup-registry-v1.cpp'
+      - 'formal/CbcCleanupRegistryV1.smt2'
+      - '.github/workflows/cbc-cleanup-registry-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head registry lifetime and generation tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -Isrc/main/cpp/oreslang/runtime verification/cleanup-registry-v1.cpp -o "$RUNNER_TEMP/reg-$opt"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime verification/cleanup-registry-v1.cpp -o "$RUNNER_TEMP/reg-san"
+          for mode in 0 3 san; do
+            ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/reg-$mode" > "$RUNNER_TEMP/reg-$mode.tsv" 2> "$RUNNER_TEMP/reg-$mode.log"
+            grep -Fx 'CBC_REGISTRY_PASS cases=160 calls=480 cancellations=62 ticks=800 generations=508 controls=4' "$RUNNER_TEMP/reg-$mode.log"
+            test "$(wc -l < "$RUNNER_TEMP/reg-$mode.tsv")" -eq 160
+            printf '%s  %s\n' ed29d99ea6214c4e780c4bbee32b9229a59bd7cd9e4f78a9da8d9ab184863f07 "$RUNNER_TEMP/reg-$mode.tsv" | sha256sum -c -
+          done
+          cmp "$RUNNER_TEMP/reg-0.tsv" "$RUNNER_TEMP/reg-san.tsv"
+          git diff --exit-code HEAD --
+      - name: Replay abstract generation obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcCleanupRegistryV1.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
