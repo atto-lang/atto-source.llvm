@@ -1,0 +1,52 @@
+; Pairwise projection of dependency-closed live set and single-node removal.
+; u -> v means u must be destroyed before v. Assumes a complete graph,
+; valid initial closure, one chosen live node and serialized execution.
+(set-logic QF_LIA)
+(declare-const edge Bool)
+(declare-const uLive Bool)
+(declare-const vLive Bool)
+(declare-const selectU Bool)
+(declare-const selectV Bool)
+(define-fun closure () Bool (=> (and edge uLive) vLive))
+(define-fun ready () Bool (not (and edge uLive selectV)))
+(define-fun nextU () Bool (and uLive (not selectU)))
+(define-fun nextV () Bool (and vLive (not selectV)))
+(assert (and closure (=> selectU uLive) (=> selectV vLive)))
+; All remaining dependents still have their live prerequisites.
+(push)
+(assert ready)
+(assert (and edge nextU (not nextV)))
+(check-sat)
+(pop)
+; A selected prerequisite cannot have a still-live dependent.
+(push)
+(assert ready)
+(assert (and edge selectV uLive))
+(check-sat)
+(pop)
+; Without readiness, a live dependent can lose its prerequisite.
+(push)
+(assert (and edge uLive vLive selectV (not selectU)))
+(assert (and nextU (not nextV)))
+(check-sat)
+(pop)
+; A dependent may be dropped with its prerequisite still live.
+(push)
+(assert (and ready edge selectU vLive (not selectV) nextV))
+(check-sat)
+(pop)
+(declare-const n Int)
+(declare-const steps Int)
+(declare-const live Int)
+(assert (and (>= n 0) (>= steps 0) (>= live 0)))
+; Removing one live node preserves conservation and strictly reduces live count.
+(push)
+(assert (and (> live 0) (= (+ steps live) n)))
+(assert (or (not (= (+ steps 1 (- live 1)) n)) (>= (- live 1) live) (< (- live 1) 0)))
+(check-sat)
+(pop)
+; No more than n successful removals without a new acquisition.
+(push)
+(assert (and (= (+ steps live) n) (> steps n)))
+(check-sat)
+(pop)
