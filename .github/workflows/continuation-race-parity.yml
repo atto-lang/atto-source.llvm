@@ -1,0 +1,35 @@
+name: Native continuation two-operation race parity
+on:
+  pull_request:
+    paths:
+      - 'tests/native_continuation_races_test.cpp'
+      - 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp'
+      - '.github/workflows/continuation-race-parity.yml'
+permissions:
+  contents: read
+jobs:
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-source native race histories
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = bcebf672c7c7c1bdc2a9dff5b96b51179c7f0ec5
+          test "$(git hash-object tests/native_continuation_races_test.cpp)" = 631af0464faf999a54e631336569f4f9bbb33477
+          "$CXX" -std=c++20 -O2 -DNDEBUG -pthread -Wall -Wextra -Wpedantic -Werror -Isrc/main/cpp tests/native_continuation_races_test.cpp -o "$RUNNER_TEMP/races"
+          timeout 120 "$RUNNER_TEMP/races"
+          test -z "$(git status --porcelain --untracked-files=all)"

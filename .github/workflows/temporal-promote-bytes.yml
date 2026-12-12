@@ -1,0 +1,32 @@
+name: Actual native slab byte promotion
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/ActorSlab*','src/main/cpp/oreslang/runtime/ManagedRef.hpp','tests/actor_slab_temporal_heap_test.cpp','.github/workflows/temporal-promote-bytes.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/runtime/ActorSlab*','src/main/cpp/oreslang/runtime/ManagedRef.hpp','tests/actor_slab_temporal_heap_test.cpp','.github/workflows/temporal-promote-bytes.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cc: g++, san: 'address,undefined'}
+          - {cc: clang++, san: 'address,undefined'}
+          - {cc: g++, san: thread}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          ${{ matrix.cc }} -std=c++20 -O2 -g -pthread -Wall -Wextra -Werror -pedantic -fsanitize=${{ matrix.san }} -fno-omit-frame-pointer -Isrc/main/cpp tests/actor_slab_temporal_heap_test.cpp -o "$RUNNER_TEMP/temporal"
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 TSAN_OPTIONS=halt_on_error=1 timeout 180 "$RUNNER_TEMP/temporal" | tee "$RUNNER_TEMP/log"
+          grep -Fx 'CPP_PROMOTE_BYTES_PASS success_retry=64 full_denials=64 closed_denials=64 size_budget_denial=1 empty_denial=1' "$RUNNER_TEMP/log"
+          git diff --exit-code HEAD --

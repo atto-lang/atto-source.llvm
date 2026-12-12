@@ -1,0 +1,73 @@
+name: Actor frame abstract model replay (not native refinement)
+on:
+  pull_request:
+    paths: ['formal/actor-*.smt2', 'verification/historical-actor-settlement/**', '.github/workflows/actor-frame-abstract-models.yml']
+  push:
+    branches: [main]
+    paths: ['formal/actor-*.smt2', 'verification/historical-actor-settlement/**', '.github/workflows/actor-frame-abstract-models.yml']
+permissions:
+  contents: read
+jobs:
+  abstract-models:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install Z3
+        run: sudo apt-get update -qq && sudo apt-get install -y z3
+      - name: Replay exact abstract model transcripts
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          z3 --version
+          test "$(git hash-object 'formal/actor-frame-partition.smt2')" = '1635ada3287802b072b583cdeb85f0e847588a50'
+          z3 'formal/actor-frame-partition.smt2' > "$RUNNER_TEMP/model.out"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/model.out"
+          test "$(git hash-object 'formal/actor-isolation-frame-vm-receipts.smt2')" = '308dad682dbdc77252c5cb35d5e50ac0cc33925a'
+          z3 'formal/actor-isolation-frame-vm-receipts.smt2' > "$RUNNER_TEMP/model.out"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/model.out"
+          test "$(git hash-object 'formal/actor-isolation-stop-accounting.smt2')" = '6de95d32e9aaa14e3ee0d5017e2c92c9714dc1c2'
+          z3 'formal/actor-isolation-stop-accounting.smt2' > "$RUNNER_TEMP/model.out"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/model.out"
+          test "$(git hash-object 'formal/actor-settlement-gates.smt2')" = 'a0fbfbcfd7e56f123a87aecccb2091b198ee7b1c'
+          z3 'formal/actor-settlement-gates.smt2' > "$RUNNER_TEMP/model.out"
+          printf '%s\n' unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/model.out"
+          test "$(git hash-object 'formal/actor-frame-index-injective.smt2')" = '7bc109789adc227bdbf2af36f84d0f7bf8cf0be6'
+          z3 'formal/actor-frame-index-injective.smt2' > "$RUNNER_TEMP/model.out"
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/model.out"
+          echo 'ACTOR_FRAME_ABSTRACT_MODELS_PASS unsat=19 sat=15'
+      - name: Execute isolated historical C settlement predicates (not production runtime)
+        run: |
+          set -euo pipefail
+          cd verification/historical-actor-settlement
+          test "$(git hash-object SourceActorSettlementV1.h)" = deeec7acedb150355e2aff7202b56aa1a1774cd2
+          test "$(git hash-object actor_settlement_gate_test.c)" = e8564631439910cfd93a8c76f1fad39478d0e75b
+          gcc -std=c17 -Wall -Wextra -Werror -pedantic -O2 actor_settlement_gate_test.c -o "$RUNNER_TEMP/settlement-gcc"
+          test "$("$RUNNER_TEMP/settlement-gcc")" = 'sync=32 retire=16 mutation_witnesses=2'
+          clang -std=c17 -Wall -Wextra -Werror -pedantic -O1 -fsanitize=undefined,address actor_settlement_gate_test.c -o "$RUNNER_TEMP/settlement-clang"
+          test "$("$RUNNER_TEMP/settlement-clang")" = 'sync=32 retire=16 mutation_witnesses=2'
+          echo 'HISTORICAL_SETTLEMENT_PASS builds=2 cases=48 per_build=48'
+      - name: Check extended integer truth-value classes and each omitted predicate
+        run: |
+          set -euo pipefail
+          cd verification/historical-actor-settlement
+          test "$(git hash-object SourceActorSettlementV1.h)" = deeec7acedb150355e2aff7202b56aa1a1774cd2
+          test "$(git hash-object actor_settlement_gate_extended_test.c)" = 3d7098a554b91b7c97967b4e14aa7deeb057fb3e
+          gcc -std=c17 -Wall -Wextra -Werror -pedantic -O2 actor_settlement_gate_extended_test.c -o "$RUNNER_TEMP/settlement-extended-gcc"
+          clang -std=c17 -Wall -Wextra -Werror -pedantic -O1 -fsanitize=address,undefined actor_settlement_gate_extended_test.c -o "$RUNNER_TEMP/settlement-extended-clang"
+          for binary in "$RUNNER_TEMP/settlement-extended-gcc" "$RUNNER_TEMP/settlement-extended-clang"; do
+            test "$("$binary")" = 'SETTLEMENT_EXTENDED_PASS commit=3125 reclaim=625 omission_controls=9 witnesses=114'
+          done
+      - name: Prove machine-word frame-index arithmetic
+        run: |
+          set -euo pipefail
+          test "$(git hash-object 'formal/actor-frame-index-bv64.smt2')" = '08074060eb4ffb636b226c4a4158b4b352e5f795'
+          z3 'formal/actor-frame-index-bv64.smt2' > "$RUNNER_TEMP/frame-bv64.out"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/frame-bv64.out"
+          echo 'ACTOR_FRAME_BV64_PASS unsat=4 sat=3'

@@ -1,0 +1,52 @@
+#pragma once
+#include "oreslang/runtime/TrustedActorBufferMailbox.hpp"
+#include "oreslang/runtime/NativeActorAdtDataWireV1.hpp"
+
+// Typed host copy admission into the existing trusted ownership-moving pool.
+// Sender and receiver identity must be authenticated by the scheduler.
+// The adapter does not accept raw handles or expose queued handles.
+namespace oreslang::runtime {
+class TrustedActorAdtMailboxV1 final {
+public:
+    using Wire = oreslang::NativeActorAdtDataWireV1;
+    using Value = Wire::Value;
+    TrustedActorAdtMailboxV1(std::shared_ptr<TrustedActorBufferPool> pool,
+                            TrustedBufferActor recipient, std::size_t slots)
+        : pool_(std::move(pool)), mailbox_(pool_,recipient,checked_slots(slots)) {}
+    void send(TrustedBufferActor sender,const Value& value) {
+        const auto frame=Wire::encode(value);
+        auto h=pool_->allocate(sender,frame.size());
+        try {
+            for(std::size_t i=0;i<frame.size();++i) pool_->write(h,sender,i,frame[i]);
+            mailbox_.send(h,sender);
+        } catch (...) {
+            // Failed mailbox admission leaves the allocation sender-owned.
+            // Pool retirement may already have reclaimed it.
+            try { pool_->drop(h,sender); } catch (...) {}
+            throw;
+        }
+    }
+    Value receive(TrustedBufferActor receiver) {
+        auto h=mailbox_.receive(receiver);
+        try {
+            auto frame=pool_->snapshot_bounded(h,receiver,Wire::max_wire_bytes);
+            auto value=Wire::decode(frame);
+            pool_->drop(h,receiver);
+            return value;
+        } catch (...) {
+            // This is terminal consumption, not retry on decode/allocation failure.
+            try { pool_->drop(h,receiver); } catch (...) {}
+            throw;
+        }
+    }
+    std::size_t pending() const { return mailbox_.pending(); }
+    void close() noexcept { mailbox_.close(); }
+private:
+    static std::size_t checked_slots(std::size_t n) {
+        if(n==0||n>4096)throw std::invalid_argument("ADT mailbox slot budget");
+        return n;
+    }
+    std::shared_ptr<TrustedActorBufferPool> pool_;
+    TrustedActorBufferMailbox mailbox_;
+};
+}

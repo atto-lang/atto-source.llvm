@@ -1,0 +1,33 @@
+name: Native periodic timestamp mathematical refinement
+on:
+  pull_request:
+    paths:
+      - 'tests/formal/native-periodic-timestamp.smt2'
+      - '.github/workflows/native-periodic-timestamp-proof.yml'
+      - 'src/main/cpp/oreslang/runtime/NativePeriodicRelease.h'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y z3
+      - name: Verify source and replay timestamp model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD 'HEAD^{tree}'
+          f=tests/formal/native-periodic-timestamp.smt2
+          test "$(git hash-object "$f")" = "$(git rev-parse "HEAD:$f")"
+          z3 --version
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          timeout 40s z3 -smt2 "$f" | tee "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"

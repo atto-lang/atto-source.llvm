@@ -1,0 +1,36 @@
+name: Shared readonly LLVM native matrix
+on:
+  pull_request:
+    paths: [src/**, frontend/**, verification/readonly_reference_boundaries.rs, .github/workflows/readonly-shared-boundaries.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source and compile
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git rev-parse HEAD HEAD^{tree}
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 test --offline --bin atto-llvm
+          cargo +1.85.1 build --offline --release --bin atto-llvm
+      - name: Compile shared runner and execute LLVM guest matrix
+        run: |
+          set -euo pipefail
+          rustc +1.85.1 --edition=2021 -D warnings --test verification/readonly_reference_boundaries.rs -o "$RUNNER_TEMP/readonly-tests"
+          "$RUNNER_TEMP/readonly-tests"
+          rustc +1.85.1 --edition=2021 -D warnings verification/readonly_reference_boundaries.rs -o "$RUNNER_TEMP/readonly-runner"
+          "$RUNNER_TEMP/readonly-runner" llvm target/release/atto-llvm
+          git diff --exit-code HEAD --

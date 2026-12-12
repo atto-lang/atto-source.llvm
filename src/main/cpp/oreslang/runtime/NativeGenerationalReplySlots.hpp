@@ -60,12 +60,16 @@ private:
         std::size_t active = 0;
         bool closed = false;
 
-        explicit Core(std::size_t capacity)
-            : slots(capacity), generations(capacity, 0), next(capacity),
-              free(capacity ? 0 : invalid_index_) {
+        static std::size_t checked_capacity(std::size_t capacity) {
             if (capacity == 0 || capacity > 65'536) {
                 throw std::invalid_argument("invalid reply capacity");
             }
+            return capacity;
+        }
+
+        explicit Core(std::size_t capacity)
+            : slots(checked_capacity(capacity)), generations(capacity, 0), next(capacity),
+              free(0) {
             for (std::size_t i = 0; i < capacity; ++i) {
                 next[i] = i + 1 == capacity ? invalid_index_ :
                                static_cast<std::uint32_t>(i + 1);
@@ -105,7 +109,15 @@ public:
         }
         bool reply(const EndpointRef& responder, T value) const {
             if (!NativeGenerationalReplySlots::claim(*this, responder, true)) return false;
-            pending_->promise.set_value(std::move(value));
+            try {
+                pending_->promise.set_value(std::move(value));
+            } catch (...) {
+                // Claim is irreversible. If constructing the stored payload fails,
+                // settle the caller's future with that failure before rethrowing
+                // to the responder. Never leave a claimed promise unfulfilled.
+                pending_->promise.set_exception(std::current_exception());
+                throw;
+            }
             return true;
         }
         bool reject(const EndpointRef& responder, std::exception_ptr failure) const {

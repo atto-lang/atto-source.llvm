@@ -1,0 +1,31 @@
+name: Supervisor CONTROL shutdown fence current-main tests
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/SupervisorControlTurn.hpp'
+      - 'tests/supervisor_control_turn_test.cpp'
+      - 'src/main/cpp/oreslang/runtime/SupervisorFailureLane.hpp'
+      - '.github/workflows/supervisor-control-shutdown-fence.yml'
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head CONTROL suite
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          g++ -std=c++17 -pthread -Wall -Wextra -Wpedantic -Werror -O2 -I src/main/cpp tests/supervisor_control_turn_test.cpp -o "$RUNNER_TEMP/control"
+          timeout 60s "$RUNNER_TEMP/control"
+          g++ -std=c++17 -pthread -Wall -Wextra -Wpedantic -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer -I src/main/cpp tests/supervisor_control_turn_test.cpp -o "$RUNNER_TEMP/control-san"
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 timeout 60s "$RUNNER_TEMP/control-san"
+          echo 'CONTROL_HOST_TESTS_PASS'

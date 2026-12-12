@@ -1,0 +1,34 @@
+name: Checked i32 native guard boundaries
+on:
+  pull_request:
+    paths:
+      - 'tests/checked_i32_native_guard_boundaries.mjs'
+      - 'src/main/cpp/oreslang/backend/CheckedI32Source.hpp'
+      - 'src/main/cpp/oreslang/backend/CheckedI32Lowering.hpp'
+      - 'src/main/cpp/oreslang/main.cpp'
+      - '.github/workflows/checked-i32-native-guard-boundaries.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install LLVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-19-dev clang-19 ninja-build libssl-dev libzstd-dev binutils
+      - name: Build and execute actual native guard guests
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          ulimit -c 0
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm
+          cmake --build build --target oreslang-llvmc --parallel 2
+          node tests/checked_i32_native_guard_boundaries.mjs build/oreslang-llvmc clang-19

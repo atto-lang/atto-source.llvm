@@ -1,0 +1,31 @@
+name: Historical scalar frame layout proof
+on:
+  pull_request:
+    paths: ['formal/actor-frame-partition*.smt2', '.github/workflows/historical-frame-partition-proof.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Replay historical layout model and injectivity checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          z3 -version
+          test "$(git hash-object formal/actor-frame-partition.smt2)" = 1635ada3287802b072b583cdeb85f0e847588a50
+          test "$(git hash-object formal/actor-frame-partition-injective-v1.smt2)" = dc75ef949e2c3f31015b65dceeb181347729a5e5
+          for proof in formal/actor-frame-partition.smt2 formal/actor-frame-partition-injective-v1.smt2; do
+            test "$(z3 "$proof" | paste -sd ' ' -)" = 'unsat unsat unsat unsat sat sat sat'
+          done
+          echo 'HISTORICAL_LAYOUT_MODEL_PASS 8 UNSAT 6 SAT; NOT_CURRENT_RUNTIME_REFINEMENT'

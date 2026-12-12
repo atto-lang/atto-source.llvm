@@ -14,8 +14,11 @@ namespace oreslang::types::overloads {
 inline constexpr std::size_t MaxSameArityCandidates = 128;
 inline constexpr std::size_t MaxOverloadArity = 64;
 
+<<<<<<< HEAD
 inline constexpr std::size_t MaxSameArityCandidates = 128;
 inline constexpr std::size_t MaxOverloadArity = 64;
+=======
+>>>>>>> origin/main
 inline constexpr std::size_t MaxEnumCases = 1024;
 inline constexpr std::size_t MaxEnumPayloadFields = 64;
 
@@ -120,6 +123,7 @@ inline void validateSignatureShape(const Signature& value) {
             }
         } else {
             throw std::invalid_argument("unknown overload parameter kind");
+<<<<<<< HEAD
         }
     }
 }
@@ -142,9 +146,12 @@ inline void validateSignatureShape(const Signature& value) {
                 break;
             default:
                 throw std::invalid_argument("unknown nominal overload position kind");
+=======
+>>>>>>> origin/main
         }
     }
 }
+
 
 inline PairStatus compare(const Signature& left, const Signature& right) {
     validateSignatureShape(left);

@@ -1,0 +1,30 @@
+name: Single space owner lane host gate
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/SingleSpaceGate.hpp'
+      - 'tests/single_space_gate_test.cpp'
+      - '.github/workflows/single-space-owner-lane.yml'
+permissions:
+  contents: read
+jobs:
+  host-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact head host tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in -O0 -O2; do
+            g++ -std=c++17 "$opt" -DNDEBUG -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp/oreslang/runtime tests/single_space_gate_test.cpp -o /tmp/atto-single-space-gcc
+            timeout 30 /tmp/atto-single-space-gcc
+          done
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp/oreslang/runtime tests/single_space_gate_test.cpp -o /tmp/atto-single-space-clang
+          timeout 30 /tmp/atto-single-space-clang

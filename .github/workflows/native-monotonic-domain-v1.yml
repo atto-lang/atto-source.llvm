@@ -1,0 +1,98 @@
+name: Native monotonic identity and CAS proof
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/MonotonicDomainV1.hpp'
+      - 'tests/native_monotonic_domain_v1_test.cpp'
+      - 'formal/monotonic-cas-v1.smt2'
+      - '.github/workflows/native-monotonic-domain-v1.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/cpp/oreslang/runtime/MonotonicDomainV1.hpp'
+      - 'tests/native_monotonic_domain_v1_test.cpp'
+      - 'formal/monotonic-cas-v1.smt2'
+      - '.github/workflows/native-monotonic-domain-v1.yml'
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        mode: [debug, release, asan-ubsan]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual native allocator stress
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+          git hash-object src/main/cpp/oreslang/runtime/MonotonicDomainV1.hpp tests/native_monotonic_domain_v1_test.cpp
+          "$CXX" --version
+          case "$MODE" in
+            debug) flags=(-O0);;
+            release) flags=(-O2 -DNDEBUG);;
+            asan-ubsan) flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie);;
+            *) exit 1;;
+          esac
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -pthread "${flags[@]}" -Isrc/main/cpp tests/native_monotonic_domain_v1_test.cpp -o "$RUNNER_TEMP/domain-test"
+          timeout 120s "$RUNNER_TEMP/domain-test" | tee "$RUNNER_TEMP/domain.log"
+          grep -Fx 'PASS DOMAIN_ISSUED=100000 BOUNDARY_ISSUED=64 BOUNDARY_DENIED=960 PERMANENT_DENIALS=100000' "$RUNNER_TEMP/domain.log"
+          git diff --exit-code HEAD
+  abstract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Prove unsigned 64-bit abstract CAS safety
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/monotonic-cas-v1.smt2)" = 6250311590e2a66e2e6a5c4441f11a5ec177836f
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          python3 - <<'PY'
+          import pathlib, subprocess
+          s = pathlib.Path('formal/monotonic-cas-v1.smt2').read_text()
+          def solve(model):
+              p = subprocess.run(['z3', '-in', '-T:30'], input=model, text=True,
+                                 capture_output=True, check=True, timeout=40)
+              if p.stderr:
+                  raise RuntimeError(p.stderr)
+              return p.stdout.split()
+          if solve(s) != ['unsat']*8 + ['sat']*3:
+              raise RuntimeError('unexpected baseline proof result')
+          mutants = [
+              ('(bvult snapshot maxid)', '(bvule snapshot maxid)', 1),
+              ('(= snapshot current)', 'true', 5),
+              ('(ite (allowed snapshot current) (bvadd snapshot one) current)', '(ite (allowed snapshot current) snapshot current)', 2),
+              ('(ite (allowed snapshot current) (bvadd snapshot one) current)', '(bvadd current one)', 3),
+          ]
+          for old, new, query in mutants:
+              if s.count(old) != 1:
+                  raise RuntimeError('nonunique mutation target')
+              out = solve(s.replace(old, new))
+              if len(out) != 11 or out[query-1] != 'sat':
+                  raise RuntimeError('mutation survived: ' + str(query))
+              print('CAS_MUTANT_DETECTED', query)
+          print('ABSTRACT_CAS_ONLY 8 UNSAT, 3 SAT, 4 mutants')
+          PY
+          git diff --exit-code HEAD

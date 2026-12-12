@@ -7,6 +7,9 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <limits>
+#include <list>
+#include <new>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -19,7 +22,12 @@ namespace oreslang::runtime {
 
 class TaskCancellation final : public std::enable_shared_from_this<TaskCancellation> {
 private:
+#ifdef ORESLANG_TASK_CANCELLATION_TESTING
+    friend struct TaskCancellationTestAccess;
+#endif
     struct Registration;
+    using DispatchQueue = std::list<std::function<void()>>;
+    using RegistrationMap = std::map<std::uint64_t, std::shared_ptr<Registration>>;
 
 public:
     using Ptr = std::shared_ptr<TaskCancellation>;
@@ -49,17 +57,19 @@ public:
         if (retired_ || child_admission_sealed_)
             throw std::logic_error("cannot spawn from sealed task authority");
 
+        Ptr self = shared_from_this();
         Ptr result(new TaskCancellation());
-        result->lifetime_parent_ = shared_from_this();
-        lifetime_children_.emplace(result.get(), result);
+        // Prepare inherited state before publishing either relationship.
         if (cancelled_) {
+            ownership_preparation_checkpoint();
             result->cancellation_reason_ = cancellation_reason_;
             result->cancelled_ = true;
             result->revocation_complete_ = true;
-        } else {
-            result->owner_ = shared_from_this();
-            children_.emplace(result.get(), result);
+            result->cancellation_delivery_complete_ = true;
         }
+        insert_child_relationships_locked(self, result, !cancelled_);
+        result->lifetime_parent_ = self;
+        if (!cancelled_) result->owner_ = self;
         return result;
     }
 
@@ -118,67 +128,99 @@ public:
             }
             if (current_owner == new_owner) return;
 
+            // Both new relationships must be installed before either old
+            // relationship is removed. The graph lock hides staging; failure
+            // rolls back only newly inserted entries and emits no notice.
+            Ptr self = shared_from_this();
+            insert_child_relationships_locked(new_owner, self, true);
             current_owner->children_.erase(this);
-            new_owner->children_[this] = shared_from_this();
             owner_ = new_owner;
-
             notify_previous_owner = detach_lifetime_parent_locked();
             lifetime_parent_ = new_owner;
-            new_owner->lifetime_children_[this] = shared_from_this();
         }
         if (notify_previous_owner) notify_previous_owner();
     }
 
     bool cancel(std::string reason = "cancelled") {
         validate_reason(reason);
-        std::vector<Ptr> marked;
-        std::vector<std::shared_ptr<Registration>> revokers;
+        struct Entry {
+            Ptr node;
+            std::string reason;
+            RegistrationMap revokers;
+            RegistrationMap observers;
+        };
+        DispatchQueue prepared;
         {
             std::lock_guard<std::mutex> guard(graph_mutex());
             if (retired_ || cancelled_) return false;
 
-            std::deque<Ptr> queue;
-            queue.push_back(shared_from_this());
-            while (!queue.empty()) {
-                Ptr node = std::move(queue.front());
-                queue.pop_front();
-                if (node->cancelled_) continue;
+            // All fallible allocation precedes any authority mutation.
+            // Breadth-first discovery retains strong references and a reason
+            // copy per node, so commit needs only swaps and erases.
+            auto batch = std::make_shared<std::vector<Entry>>();
+            auto add = [&](const Ptr& node) {
+#ifdef ORESLANG_TASK_CANCELLATION_TESTING
+                auto& remaining = fail_batch_after();
+                if (remaining == 0) {
+                    remaining = -1;
+                    throw std::bad_alloc();
+                }
+                if (remaining > 0) --remaining;
+#endif
+                batch->push_back(Entry{node, reason, {}, {}});
+            };
+            add(shared_from_this());
+            for (std::size_t i = 0; i < batch->size(); ++i) {
+                Ptr node = (*batch)[i].node;
+                for (const auto& entry : node->children_) {
+                    if (!entry.second->cancelled_) add(entry.second);
+                }
+            }
+            prepare_dispatch(prepared, [batch] {
+                std::exception_ptr first_failure;
+                for (auto& entry : *batch) deliver_all(entry.revokers, first_failure);
+                {
+                    std::lock_guard<std::mutex> guard(graph_mutex());
+                    for (auto& entry : *batch) {
+                        entry.node->revocation_complete_ = true;
+                        // Observers admitted while revokers ran are included.
+                        entry.observers.swap(entry.node->observers_);
+                    }
+                }
+                for (auto& entry : *batch) deliver_all(entry.observers, first_failure);
+                for (auto& entry : *batch) {
+                    std::function<void()> notify;
+                    {
+                        std::lock_guard<std::mutex> guard(graph_mutex());
+                        entry.node->cancellation_delivery_complete_ = true;
+                        notify = entry.node->finish_lifetime_retirement_locked();
+                    }
+                    if (notify) {
+                        try { notify(); }
+                        catch (...) { if (!first_failure) first_failure = std::current_exception(); }
+                    }
+                }
+                if (first_failure) std::rethrow_exception(first_failure);
+            });
 
-                node->cancellation_reason_ = reason;
+            // Commit: no allocation, no guest calls, no lost hook ownership.
+            for (auto& entry : *batch) {
+                auto& node = entry.node;
+                node->cancellation_reason_.swap(entry.reason);
                 node->cancelled_ = true;
-                for (const auto& entry : node->children_)
-                    queue.push_back(entry.second);
                 node->children_.clear();
                 if (Ptr owner = node->owner_.lock()) owner->children_.erase(node.get());
                 node->owner_.reset();
-                append_registrations(node->revokers_, revokers);
-                node->revokers_.clear();
-                marked.push_back(std::move(node));
+                entry.revokers.swap(node->revokers_);
             }
         }
-
-        dispatch([marked = std::move(marked), revokers = std::move(revokers)]() mutable {
-            std::exception_ptr first_failure;
-            deliver_all(revokers, first_failure);
-
-            std::vector<std::shared_ptr<Registration>> observers;
-            {
-                std::lock_guard<std::mutex> guard(graph_mutex());
-                for (const Ptr& node : marked) {
-                    node->revocation_complete_ = true;
-                    append_registrations(node->observers_, observers);
-                    node->observers_.clear();
-                }
-            }
-            deliver_all(observers, first_failure);
-            if (first_failure) std::rethrow_exception(first_failure);
-        });
+        dispatch_prepared(prepared);
         return true;
     }
 
     void retire() {
-        std::vector<std::shared_ptr<Registration>> retire_revokers;
-        std::vector<std::shared_ptr<Registration>> detached_observers;
+        RegistrationMap retire_revokers;
+        RegistrationMap detached_observers;
         std::vector<std::shared_ptr<Registration>> detached_links;
         std::function<void()> notify_lifetime_parent;
         {
@@ -191,26 +233,33 @@ public:
             detached_links.swap(upstream_links_);
             if (Ptr owner = owner_.lock()) owner->children_.erase(this);
             owner_.reset();
-            notify_lifetime_parent = detach_lifetime_parent_locked();
+            // Fence admission immediately but retain lifetime membership
+            // until the captured cancellation batch and retirement work finish.
 
             /*
              * Retiring a Task authority must revoke its outstanding native
              * wait registrations, not silently orphan them. Cancellation
              * and retirement share one revocation linearization boundary.
              */
-            append_registrations(revokers_, retire_revokers);
-            revokers_.clear();
+            retire_revokers.swap(revokers_);
             if (!cancelled_ || revocation_complete_) {
-                append_registrations(observers_, detached_observers);
-                observers_.clear();
+                detached_observers.swap(observers_);
             }
         }
 
         std::exception_ptr first_failure;
         deliver_all(retire_revokers, first_failure);
-        for (const auto& registration : detached_observers) registration->close();
+        for (const auto& entry : detached_observers) entry.second->close();
         for (const auto& registration : detached_links) registration->close();
-        if (notify_lifetime_parent) notify_lifetime_parent();
+        {
+            std::lock_guard<std::mutex> guard(graph_mutex());
+            retirement_cleanup_complete_ = true;
+            notify_lifetime_parent = finish_lifetime_retirement_locked();
+        }
+        if (notify_lifetime_parent) {
+            try { notify_lifetime_parent(); }
+            catch (...) { if (!first_failure) first_failure = std::current_exception(); }
+        }
         if (first_failure) std::rethrow_exception(first_failure);
     }
 
@@ -281,7 +330,7 @@ private:
         void close() noexcept {
             if (!active.exchange(false, std::memory_order_acq_rel)) return;
             Ptr source_node = source.lock();
-            if (source_node) {
+            if (source_node && id != 0) {
                 std::lock_guard<std::mutex> guard(graph_mutex());
                 auto& registrations = revoke ? source_node->revokers_ : source_node->observers_;
                 registrations.erase(id);
@@ -293,16 +342,46 @@ private:
 
     TaskCancellation() = default;
 
+    static void ownership_preparation_checkpoint() {
+#ifdef ORESLANG_TASK_CANCELLATION_TESTING
+        auto& remaining = fail_ownership_after();
+        if (remaining == 0) {
+            remaining = -1;
+            throw std::bad_alloc();
+        }
+        if (remaining > 0) --remaining;
+#endif
+    }
+
+    // Caller holds graph_mutex and retains both objects across rollback.
+    // No callbacks or old-relationship changes until both insertions succeed.
+    static void insert_child_relationships_locked(const Ptr& parent, const Ptr& child,
+                                                   bool active_owner) {
+        ownership_preparation_checkpoint();
+        const auto lifetime = parent->lifetime_children_.emplace(child.get(), child);
+        if (!lifetime.second) throw std::logic_error("duplicate lifetime child");
+        try {
+            if (active_owner) {
+                ownership_preparation_checkpoint();
+                if (!parent->children_.emplace(child.get(), child).second)
+                    throw std::logic_error("duplicate owned child");
+            }
+        } catch (...) {
+            parent->lifetime_children_.erase(lifetime.first);
+            throw;
+        }
+    }
+
     Subscription register_hook(std::function<void()> hook, bool revoke) {
         if (!hook) throw std::invalid_argument("cancellation hook is empty");
         auto registration = std::make_shared<Registration>();
         registration->source = shared_from_this();
-        registration->id = next_registration_id().fetch_add(1, std::memory_order_relaxed);
         registration->revoke = revoke;
         registration->hook = std::move(hook);
 
         bool deliver = false;
         bool discard = false;
+        DispatchQueue prepared;
         {
             std::lock_guard<std::mutex> guard(graph_mutex());
             /*
@@ -313,13 +392,67 @@ private:
             discard = retired_ && !revoke;
             deliver = (retired_ && revoke) ||
                       (!retired_ && cancelled_ && (revoke || revocation_complete_));
+            // An immediate callback admitted before the logical retirement
+            // fence still owns a delivery obligation, even when dispatch()
+            // queues it reentrantly. Post-fence cleanup has no lifetime
+            // admission authority and does not reopen detached membership.
+            if (deliver) {
+                const bool tracked = !retired_;
+                if (tracked && immediate_delivery_debt_ == std::numeric_limits<std::size_t>::max())
+                    throw std::overflow_error("immediate callback debt exhausted");
+                // Prepare both the callable and its queue node before debt
+                // admission. A preparation exception rejects registration
+                // without a published obligation. Splice cannot allocate.
+                prepare_dispatch(prepared, [registration, authority = shared_from_this(), tracked] {
+                    std::exception_ptr first_failure;
+                    try { registration->deliver(); }
+                    catch (...) { first_failure = std::current_exception(); }
+                    if (tracked) {
+                        try { authority->finish_immediate_delivery(); }
+                        catch (...) { if (!first_failure) first_failure = std::current_exception(); }
+                    }
+                    if (first_failure) std::rethrow_exception(first_failure);
+                });
+                if (tracked) ++immediate_delivery_debt_;
+            }
             if (!discard && !deliver) {
-                (revoke ? revokers_ : observers_).emplace(registration->id, registration);
+                // IDs are only compared inside this authority. Allocate in
+                // insertion order under the graph lock; immediate delivery
+                // and discard do not consume an identity.
+                if (last_registration_id_ == std::numeric_limits<std::uint64_t>::max() - 1)
+                    throw std::overflow_error("task cancellation registration identities exhausted");
+                registration->id = last_registration_id_ + 1;
+                const auto inserted = (revoke ? revokers_ : observers_).emplace(
+                    registration->id, registration);
+                if (!inserted.second)
+                    throw std::logic_error("task cancellation registration identity collision");
+                last_registration_id_ = registration->id;
             }
         }
         if (discard) registration->close();
-        else if (deliver) dispatch([registration] { registration->deliver(); });
+        else if (deliver) dispatch_prepared(prepared);
         return Subscription(std::move(registration));
+    }
+
+    void finish_immediate_delivery() {
+        std::function<void()> notify;
+        {
+            std::lock_guard<std::mutex> guard(graph_mutex());
+            if (immediate_delivery_debt_ == 0)
+                throw std::logic_error("immediate callback debt underflow");
+            --immediate_delivery_debt_;
+            notify = finish_lifetime_retirement_locked();
+        }
+        if (notify) notify();
+    }
+
+    // Logical retirement is nonblocking, including from within a callback.
+    // Covers captured hooks and immediate delivery admitted before retirement,
+    // not post-fence cleanup or external scheduler resources.
+    std::function<void()> finish_lifetime_retirement_locked() {
+        if (!retired_ || !retirement_cleanup_complete_ || immediate_delivery_debt_ != 0 ||
+                (cancelled_ && !cancellation_delivery_complete_)) return {};
+        return detach_lifetime_parent_locked();
     }
 
     std::function<void()> detach_lifetime_parent_locked() {
@@ -339,34 +472,47 @@ private:
             throw std::invalid_argument("reason must contain 1..256 nonblank characters");
     }
 
-    static void append_registrations(
-            const std::map<std::uint64_t, std::shared_ptr<Registration>>& source,
-            std::vector<std::shared_ptr<Registration>>& destination) {
-        destination.reserve(destination.size() + source.size());
-        for (const auto& entry : source) destination.push_back(entry.second);
-    }
-
-    static void deliver_all(const std::vector<std::shared_ptr<Registration>>& hooks,
+    static void deliver_all(const RegistrationMap& hooks,
                             std::exception_ptr& first_failure) {
-        for (const auto& hook : hooks) {
+        for (const auto& entry : hooks) {
             try {
-                hook->deliver();
+                entry.second->deliver();
             } catch (...) {
                 if (!first_failure) first_failure = std::current_exception();
             }
         }
     }
 
-    static void dispatch(std::function<void()> action) {
-        static thread_local bool draining = false;
-        static thread_local std::deque<std::function<void()>> queue;
-        if (draining) {
-            queue.push_back(std::move(action));
-            return;
-        }
+#ifdef ORESLANG_TASK_CANCELLATION_TESTING
+    static int& fail_ownership_after() {
+        static thread_local int remaining = -1;
+        return remaining;
+    }
+    static int& fail_batch_after() {
+        static thread_local int remaining = -1;
+        return remaining;
+    }
+    static bool& fail_next_dispatch_preparation() {
+        static thread_local bool fail = false;
+        return fail;
+    }
+#endif
+    template<class Action>
+    static void prepare_dispatch(DispatchQueue& prepared, Action&& action) {
+#ifdef ORESLANG_TASK_CANCELLATION_TESTING
+        if (std::exchange(fail_next_dispatch_preparation(), false)) throw std::bad_alloc();
+#endif
+        prepared.emplace_back(std::forward<Action>(action));
+    }
 
+    static void dispatch_prepared(DispatchQueue& prepared) {
+        static thread_local bool draining = false;
+        static thread_local DispatchQueue queue;
+        static_assert(noexcept(queue.splice(queue.end(), prepared)),
+                      "committing prepared callbacks must not allocate");
+        queue.splice(queue.end(), prepared);
+        if (draining) return;
         draining = true;
-        queue.push_back(std::move(action));
         std::exception_ptr first_failure;
         while (!queue.empty()) {
             auto current = std::move(queue.front());
@@ -386,17 +532,13 @@ private:
         return mutex;
     }
 
-    static std::atomic<std::uint64_t>& next_registration_id() {
-        static std::atomic<std::uint64_t> next{1};
-        return next;
-    }
-
     std::unordered_map<TaskCancellation*, Ptr> children_;
     std::unordered_map<TaskCancellation*, Ptr> lifetime_children_;
     // Registration ids are monotonic; ordered maps preserve deterministic
     // same-authority hook delivery and match Java's LinkedHashSet contract.
-    std::map<std::uint64_t, std::shared_ptr<Registration>> revokers_;
-    std::map<std::uint64_t, std::shared_ptr<Registration>> observers_;
+    std::uint64_t last_registration_id_ = 0;
+    RegistrationMap revokers_;
+    RegistrationMap observers_;
     std::vector<std::shared_ptr<Registration>> upstream_links_;
     std::weak_ptr<TaskCancellation> owner_;
     std::weak_ptr<TaskCancellation> lifetime_parent_;
@@ -405,6 +547,9 @@ private:
     bool retired_ = false;
     bool cancelled_ = false;
     bool revocation_complete_ = false;
+    bool cancellation_delivery_complete_ = false;
+    bool retirement_cleanup_complete_ = false;
+    std::size_t immediate_delivery_debt_ = 0;
     std::string cancellation_reason_;
 };
 

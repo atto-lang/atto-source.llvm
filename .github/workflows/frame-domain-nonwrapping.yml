@@ -1,0 +1,29 @@
+name: Nonwrapping frame incarnation domain
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/MonotonicDomainV1.hpp','src/main/cpp/oreslang/runtime/ActorCheckedFrameBudget.hpp','verification/frame_incarnation_retirement_v1.cpp','verification/formal/frame-domain-nonwrapping.smt2','.github/workflows/frame-domain-nonwrapping.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frame:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git rev-parse HEAD HEAD^{tree}
+          for cc in g++ clang++; do
+            "$cc" -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all verification/frame_incarnation_retirement_v1.cpp -o "$RUNNER_TEMP/frame"
+            "$RUNNER_TEMP/frame"
+          done
+          sudo apt-get update -qq && sudo apt-get install -y z3
+          actual="$(z3 -T:30 verification/formal/frame-domain-nonwrapping.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat)"
+          git diff --exit-code

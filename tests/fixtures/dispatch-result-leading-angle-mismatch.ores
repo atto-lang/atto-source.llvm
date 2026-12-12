@@ -1,0 +1,5 @@
+pub fnc main(): int {
+    return match 9 over
+        default -> <bool> 42
+    end;
+}

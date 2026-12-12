@@ -1,0 +1,32 @@
+pub fnc main(): int {
+    let int q = 0;
+    let int quotient_checks = 0;
+    while q <= 32768 do
+        if vrtl_dsp_quotient(q, 1) neq q then return 1; fi
+        set quotient_checks = quotient_checks + 1;
+        set q = q + 1;
+    done
+    let int n = 1;
+    let int boundary_checks = 0;
+    while n <= 65536 do
+        const lo = -32768 * n;
+        const hi = 32767 * n;
+        if vrtl_dsp_average(lo, n) neq -32768 then return 2; fi
+        if vrtl_dsp_average(lo + 1, n) neq -32767 then return 3; fi
+        if n eq 1 then
+            if vrtl_dsp_average(-1, n) neq -1 then return 4; fi
+        else
+            if vrtl_dsp_average(-1, n) neq 0 then return 4; fi
+        fi
+        if vrtl_dsp_average(0, n) neq 0 then return 5; fi
+        if vrtl_dsp_average(hi - 1, n) neq 32766 then return 6; fi
+        if vrtl_dsp_average(hi, n) neq 32767 then return 7; fi
+        if vrtl_dsp_average(lo - 1, n) neq -9223372036854775807 then return 8; fi
+        if vrtl_dsp_average(hi + 1, n) neq -9223372036854775807 then return 9; fi
+        set boundary_checks = boundary_checks + 8;
+        set n = n + 1;
+    done
+    if quotient_checks neq 32769 then return 10; fi
+    if boundary_checks neq 524288 then return 11; fi
+    return 42;
+}

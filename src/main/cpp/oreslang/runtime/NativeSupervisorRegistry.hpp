@@ -2,6 +2,8 @@
 
 #include "oreslang/runtime/ActorGroupLifecycle.hpp"
 #include "oreslang/runtime/NativeSupervisorCodeSlot.hpp"
+#include "oreslang/runtime/SupervisorLifecycleFsm.hpp"
+#include <algorithm>
 
 #include <cstddef>
 #include <cstdint>
@@ -58,6 +60,7 @@ public:
     SupervisorRef create_child(const SupervisorRef& parent) {
         std::lock_guard<std::mutex> guard(mutex_);
         require_registered(parent);
+        require_topology_open(parent.id());
         if (supervisors_.size() >= maximum_supervisors_
             || next_supervisor_id_ == std::numeric_limits<std::uint64_t>::max())
             throw std::length_error("native supervisor capacity exhausted");
@@ -151,6 +154,7 @@ public:
             const SupervisorRef& supervisor, std::size_t maximum_workers) {
         std::lock_guard<std::mutex> guard(mutex_);
         require_registered(supervisor);
+        require_topology_open(supervisor.id());
         prune_closed_groups();
         if (groups_.size() >= maximum_groups_)
             throw std::length_error("native supervisor group capacity exhausted");
@@ -159,6 +163,35 @@ public:
         groups_.emplace(group->group_id(),
                 Association{supervisor.id(), group});
         return group;
+    }
+
+    // Host-only topology fence, not worker STOP or physical retirement.
+    // Under the registry mutex, freeze ordered direct child identities and
+    // deny new supervisor/group creation anywhere below this root. Numeric
+    // generation 1 describes immutable registry identities, not actor epochs.
+    SupervisorLifecycleFsm::State fence_subtree(const SupervisorRef& supervisor) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        require_registered(supervisor);
+        const auto found = topology_fences_.find(supervisor.id());
+        if (found != topology_fences_.end()) return found->second;
+        SupervisorLifecycleFsm::Event event{SupervisorLifecycleFsm::Kind::shutdown_requested, 1};
+        for (const auto& entry : supervisors_) {
+            if (entry.second != supervisor.id()) continue;
+            if (event.child_count == SupervisorLifecycleFsm::max_children)
+                throw std::length_error("supervisor shutdown snapshot capacity exceeded");
+            event.children[event.child_count++] = {entry.first, 1};
+        }
+        std::sort(event.children.begin(), event.children.begin() + event.child_count,
+                [](const auto& a, const auto& b) { return a.id < b.id; });
+        const auto frozen = SupervisorLifecycleFsm::reduce(SupervisorLifecycleFsm::State{}, event);
+        topology_fences_.emplace(supervisor.id(), frozen);
+        return frozen;
+    }
+
+    bool topology_admissions_open(const SupervisorRef& supervisor) const {
+        std::lock_guard<std::mutex> guard(mutex_);
+        require_registered(supervisor);
+        return topology_open(supervisor.id());
     }
 
     std::vector<std::uint64_t> direct_group_ids(
@@ -192,6 +225,18 @@ private:
             || supervisors_.find(ref.id()) == supervisors_.end())
             throw std::invalid_argument(
                     "foreign or unregistered native supervisor identity");
+    }
+
+    bool topology_open(std::uint64_t node) const {
+        while (node != 0) {
+            if (topology_fences_.count(node)) return false;
+            node = supervisors_.at(node);
+        }
+        return true;
+    }
+
+    void require_topology_open(std::uint64_t node) const {
+        if (!topology_open(node)) throw std::logic_error("supervisor subtree topology fenced");
     }
 
     bool is_descendant(std::uint64_t node, std::uint64_t ancestor) const {
@@ -237,6 +282,7 @@ private:
     std::unordered_map<std::uint64_t,
         std::shared_ptr<NativeSupervisorCodeSlot<std::string>>> policies_;
     std::unordered_map<std::uint64_t, Association> groups_;
+    std::unordered_map<std::uint64_t, SupervisorLifecycleFsm::State> topology_fences_;
 };
 
 } // namespace oreslang::runtime
