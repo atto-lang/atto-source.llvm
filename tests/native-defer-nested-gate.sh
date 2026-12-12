@@ -9,7 +9,7 @@ cd "$root"
 "$compiler" tests/fixtures/native-defer-nested-trace.atto > "$work/trace.ll"
 node tests/native-defer-stack-ir.mjs "$work/trace.ll"
 "$compiler" tests/fixtures/native-defer-repeated-trace.atto > "$work/repeated.ll"
-node tests/native-defer-stack-ir.mjs "$work/repeated.ll"
+node tests/native-defer-stack-ir.mjs "$work/repeated.ll" 4
 "$compiler" tests/fixtures/native-defer-nested-deny-alloc.atto > "$work/pure.ll"
 node tests/native-defer-stack-ir.mjs "$work/pure.ll"
 # Deliberately invalid captured divisor: the compiled cleanup must actually run.
