@@ -5777,6 +5777,18 @@ if(BUILD_TESTING)
     set_tests_properties(dop_heterogeneous_four_layout_checked_geometry
         PROPERTIES TIMEOUT 20)
 
+    add_executable(oreslang-dop-heterogeneous-layout-differential-test
+        tests/dop_heterogeneous_layout_differential_test.cpp)
+    target_include_directories(oreslang-dop-heterogeneous-layout-differential-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-dop-heterogeneous-layout-differential-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-dop-heterogeneous-layout-differential-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME dop_heterogeneous_four_layout_differential
+        COMMAND oreslang-dop-heterogeneous-layout-differential-test)
+    set_tests_properties(dop_heterogeneous_four_layout_differential
+        PROPERTIES TIMEOUT 20)
+
     # Byte-for-byte Java/native parity for the same four layouts; the golden file
     # is shared with oreslang-source.java HeterogeneousDataLayoutTest.
     add_executable(oreslang-dop-heterogeneous-layout-golden-test
