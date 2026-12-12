@@ -1,7 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <stdexcept>
-#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#if !defined(ATTO_PAIR_SUM_SCALAR_ONLY) && (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
 #include <immintrin.h>
 #define ATTO_PAIR_SUM_X86 1
 #endif
@@ -9,11 +9,14 @@ namespace atto::compute {
 enum class PairIsa { automatic, scalar, avx2, avx512 };
 using PairKernel=void(*)(const double*,double*,std::size_t);
 // Input has 2*pairs elements, output has pairs; spans must not overlap.
+// Zero pairs permits null pointers. ATTO_PAIR_SUM_SCALAR_ONLY must be
+// consistent across every translation unit in a program.
 inline void pair_scalar(const double* in,double* out,std::size_t pairs){
     for(std::size_t i=0;i<pairs;++i)out[i]=in[2*i]+in[2*i+1];
 }
 #if defined(ATTO_PAIR_SUM_X86)
 __attribute__((target("avx2"))) inline void pair_avx2(const double* in,double* out,std::size_t pairs){
+    if(pairs==0)return;
     std::size_t i=0;
     for(;pairs-i>=4;i+=4){
         const auto a=_mm256_loadu_pd(in+2*i), b=_mm256_loadu_pd(in+2*i+4);
@@ -23,6 +26,7 @@ __attribute__((target("avx2"))) inline void pair_avx2(const double* in,double* o
     pair_scalar(in+2*i,out+i,pairs-i);
 }
 __attribute__((target("avx512f"))) inline void pair_avx512(const double* in,double* out,std::size_t pairs){
+    if(pairs==0)return;
     std::size_t i=0;
     const auto even=_mm512_setr_epi64(0,2,4,6,8,10,12,14);
     const auto odd=_mm512_setr_epi64(1,3,5,7,9,11,13,15);
