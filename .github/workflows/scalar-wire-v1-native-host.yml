@@ -23,7 +23,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/scalar_wire_v1_host.cpp)" = e26d958cbe4c1b7feae2a0b1264d49d72827ec0b
+          test "$(git hash-object tests/scalar_wire_v1_host.cpp)" = bd5601e61e143e60c01cf35635953453bbff293b
           for cc in g++ clang++; do
             "$cc" -std=c++17 -O2 -Wall -Wextra -Werror tests/scalar_wire_v1_host.cpp -o "$RUNNER_TEMP/wire"
             "$RUNNER_TEMP/wire" "$RUNNER_TEMP/records" "$RUNNER_TEMP/outcomes"
