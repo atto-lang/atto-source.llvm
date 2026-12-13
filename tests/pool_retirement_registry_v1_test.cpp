@@ -57,6 +57,10 @@ int main(){
     PoolRetirementRegistryV1 bounded(2,24,4,24);
     deny([&]{bounded.register_pool(2,13);});check(bounded.snapshot().reserved_bytes==0);
     bounded.register_pool(2,12);deny([&]{bounded.register_pool(1,1);});bounded.close();check(bounded.try_retire());
+    PoolRetirementRegistryV1 sealed(2,24,4,24);sealed.register_pool(1,8);
+    sealed.close();deny([&]{sealed.register_pool(1,8);});
+    check(sealed.try_retire());deny([&]{sealed.register_pool(1,8);});
+    check(sealed.snapshot().pools.size()==1&&sealed.snapshot().reserved_bytes==8);
     // Abandoning a host worker returns its storage lease but not ledger authority.
     PoolRetirementRegistryV1 abandoned(1,8,2,8);auto p=abandoned.register_pool(1,8);auto h=abandoned.begin_handler();
     {auto w=abandoned.launch(p,h);}
