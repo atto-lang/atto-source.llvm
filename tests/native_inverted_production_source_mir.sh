@@ -69,6 +69,19 @@ for layout in aos soa aosoa soaos; do
   typed_count=$((typed_count + 1))
 done
 [[ "$typed_count" -eq 4 ]]
+# Exercise the public emitter defaults, not explicit SoA parameters.
+"$emitter" source-typed-native > "$tmp/typed-default.ll"
+cmp "$tmp/typed-default.ll" "$tmp/typed-soa.ll"
+for opt in -O0 -O2; do
+  "$clang_binary" "$opt" -Werror -Wno-override-module -x ir "$tmp/typed-default.ll" -o "$tmp/typed-default"
+  set +e
+  "$tmp/typed-default"
+  status=$?
+  set -e
+  [[ "$status" -eq 7 ]]
+done
+echo "INVERTED_PRODUCTION_SOURCE_MIR default_soa_native=2"
+
 echo 'INVERTED_PRODUCTION_SOURCE_MIR mixed_i64_bool_f64_layouts=4 exact_ieee754=true native_execution=true'
 
 set +e
