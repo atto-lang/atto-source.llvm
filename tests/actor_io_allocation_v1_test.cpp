@@ -40,6 +40,8 @@ int main(){
         if(!entered){proceed=true;throw std::runtime_error("allocation hook absent");}
         auto observe=std::async(std::launch::async,[&]{
             check(ledger.io_budget().used==extent&&ledger.stats().io==1);
+            auto debt=ledger.retirement_debt();
+            check(debt.allocating==1&&debt.io==0&&debt.handlers==1&&debt.free==1&&debt.used_bytes==extent&&!debt.can_retire());
             bool denied=false;try{ledger.launch_io(h,1);}catch(const std::logic_error& e){denied=std::string(e.what())=="byte full";}check(denied);
             ledger.close();ledger.finish_handler(h);check(!ledger.try_retire());
         });
