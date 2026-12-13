@@ -48,7 +48,8 @@ void extra_controls(){
     for(unsigned i=0;i<100000;++i){
         x^=x<<13;x^=x>>7;x^=x<<17;
         auto b=encode(x);check(b==arithmetic_oracle(x));
-        check(decode_span(b.data(),b.size())==decode(b));
+        const auto canonical=decode_span(b.data(),b.size());
+        check(canonical.has_value() && canonical==decode(b) && encode(*canonical)==b);
         Bytes raw{};U r=x;for(auto& byte:raw){byte=static_cast<unsigned char>(r%256);r/=256;}
         const auto v=decode_span(raw.data(),raw.size());
         check(v.has_value()==(raw==b));if(v)check(*v==x);else ++rejected;
@@ -61,12 +62,12 @@ int main(int argc,char** argv){
     check(argc==3);
     std::ofstream records(argv[1],std::ios::binary),outcomes(argv[2],std::ios::binary);
     check(bool(records)&&bool(outcomes));
-    for(unsigned i=0;i<256;++i){auto v=boolean(static_cast<unsigned char>(i));check(v.has_value()==(i<2));if(v)check(*v==(i==1));}
+    for(unsigned i=0;i<256;++i){auto byte=static_cast<unsigned char>(i);auto v=boolean(byte);check(boolean_span(&byte,1)==v);check(v.has_value()==(i<2));if(v)check(*v==(i==1));}
     unsigned count=0,changed=0;
     constexpr std::array<U,7> fractions{0,1,2,(U(1)<<51)-1,U(1)<<51,(U(1)<<51)+1,Frac};
     for(U sign=0;sign<2;++sign)for(U e=0;e<2048;++e)for(U f:fractions){
         const U x=(sign<<63)|(e<<52)|f, want=e==2047&&f!=0?Canon:x;
-        const auto b=encode(x);check(b==arithmetic_oracle(x));check(decode(b)==want);check(encode(want)==b);
+        const auto b=encode(x);check(b==arithmetic_oracle(x));check(decode(b)==want);check(decode_span(b.data(),b.size())==want);check(encode(want)==b);
         Bytes raw{};for(unsigned i=0;i<8;++i)raw[i]=static_cast<unsigned char>(x>>(8*i));
         const auto v=decode(raw);check(v.has_value()==(x==want));if(v)check(*v==x);else ++changed;
         records.write(reinterpret_cast<const char*>(b.data()),8);outcomes.put(static_cast<char>(v.has_value()));++count;
