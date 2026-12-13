@@ -670,6 +670,44 @@ int main(int argc, char** argv) {
         }
     }
 #ifdef ATTO_TEST_INTERFACE_CONSUMER
+    // File round-trip of the closed scalar fixture. Pins are fixed independently
+    // of supplied bytes. This is not a production interface import command.
+    if (argc==5 && std::string_view(argv[1])=="--selftest-interface-consumer-files") {
+        try {
+            using namespace oreslang::package_interface;
+            const std::string release=argv[2];
+            if (release!="1" && release!="2")
+                throw std::runtime_error("invalid fixture release");
+            auto load=[](const char* path,const std::string& name,
+                         const std::string& release_id,const std::string& digest) {
+                const auto identity=capture_source_identity(path,4096,"fixture interface too large");
+                const auto data=read_regular_source(path,4096,"fixture interface too large",nullptr,&identity);
+                const std::vector<std::uint8_t> bytes(data.begin(),data.end());
+                DependencyPin pin{name,"fixture/"+name+"@"+release_id,
+                    "atto-llvm-1","llvm-aot-v1","ownership-strict-v1",{{name,digest}}};
+                return admit(pin,{{name,bytes}});
+            };
+            const auto cart=load(argv[3],"cart",release,
+                "953146f806df330f53c6c2eea071f69065ffe667c2bdb85198d86803396a061e");
+            const auto tax=load(argv[4],"tax","1",
+                "de69d621238e49e0fd4b4b76b68afda2c9172afc7136577ff3758bcef9f08c7c");
+            const ScalarLogicalSlotPin cart_slot{"fixture/app","cart",
+                "fixture/cart@"+release,"atto-llvm-1","ownership-strict-v1"};
+            const ScalarLogicalSlotPin tax_slot{"fixture/app","tax","fixture/tax@1",
+                "atto-llvm-1","ownership-strict-v1"};
+            const std::string source="import namespace cart from \"cart\"; import namespace tax from \"tax\"; pub fnc main(): int { return cart.value() + tax.value(); }";
+            const auto ir=oreslang::emit_verified_scalar_namespace_consumer(source,
+                {{cart,cart_slot,"cart"},{tax,tax_slot,"tax"}});
+            std::cout<<ir;
+            std::cout.flush();
+            return std::cout?0:1;
+        } catch(const std::exception& e) {
+            print_safe_diagnostic(std::cerr,e.what(),512);
+            std::cerr<<'\n';
+            return 65;
+        }
+    }
+
     // Test-only fixed metadata and checked scalar interface projection.
     // Production builds have no such CLI modes.
     if ((argc==3 && std::string_view(argv[1])=="--selftest-interface-consumer") ||
