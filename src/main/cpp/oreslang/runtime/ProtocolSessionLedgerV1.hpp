@@ -35,6 +35,10 @@ public:
     using P = std::shared_ptr<const Pending>;
     enum class Cancellation { rejected, not_admitted, outcome_unknown, committed };
 private:
+#ifdef ATTO_PROTOCOL_LEDGER_BOUNDARY_TEST
+    // Single-translation-unit host regression only; no production setter.
+    friend struct ProtocolSessionLedgerBoundaryProbe;
+#endif
     enum class Phase { owned, prepared, admitted, committed };
     struct Slot { H handle; P pending; Phase phase = Phase::owned; std::uint64_t ordinal = 0; };
     std::mutex gate_;

@@ -14,6 +14,8 @@ class ActorIoBufferPoolV1 final {
         std::vector<std::size_t> free;
         std::size_t available;
         bool closed=false;
+        std::shared_ptr<const void> retirement_owner;
+        bool mixed_owners=false;
         mutable std::mutex mutex;
         State(std::size_t slots,std::size_t bytes)
             : extent(bytes),storage(slots*bytes),free(slots),available(slots) {
@@ -57,6 +59,14 @@ class ActorIoBufferPoolV1 final {
         if(!state_->available)throw std::logic_error("pool full");
         return Lease(state_,state_->free[--state_->available]);
     }
+    // Bind only after successful ticket admission while a physical slot is held.
+    // Retain the opaque identity token, not a possibly reused ledger address.
+    void associate(const ActorRetirementLedgerV1& ledger){
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        if(state_->mixed_owners)return;
+        if(!state_->retirement_owner)state_->retirement_owner=ledger.owner_;
+        else if(state_->retirement_owner!=ledger.owner_){state_->mixed_owners=true;state_->retirement_owner.reset();}
+    }
     const std::shared_ptr<State> state_;
 public:
     ActorIoBufferPoolV1(std::size_t slots,std::size_t extent):state_(make_state(slots,extent)){}
@@ -92,12 +102,13 @@ public:
         std::vector<std::uint8_t>().swap(state_->storage);
         return true;
     }
-    // Trusted caller supplies the associated ledger and other retirement fences.
-    // Storage release is irreversible after close, so no nested locks are needed.
+    // Exact unique association is necessary, not sufficient: all other scheduler
+    // and resource fences remain required. Storage release is irreversible.
     bool try_retire_after_storage_release(ActorRetirementLedgerV1& ledger) const {
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
-            if(!state_->storage.empty())return false;
+            if(!state_->storage.empty()||state_->mixed_owners||!state_->retirement_owner||
+               state_->retirement_owner!=ledger.owner_)return false;
         }
         return ledger.try_retire();
     }
@@ -123,11 +134,12 @@ public:
         std::size_t size() const noexcept {return size_;}
         std::uint8_t* data() const noexcept {return data_;}
         std::uint8_t& operator[](std::size_t i) const {
-            if(i>=size_)throw std::out_of_range("pool extent");return data_[i];
+            if(i>=size_)throw std::out_of_range("pool extent");
+            return data_[i];
         }
     };
     ActorPooledIoV1(ActorIoBufferPoolV1& pool,Ledger& ledger,const Ledger::Ticket& handler)
-        : ledger_(ledger),lease_(pool.acquire()),ticket_(ledger.launch_io(handler,lease_.size())){}
+        : ledger_(ledger),lease_(pool.acquire()),ticket_(ledger.launch_io(handler,lease_.size())){pool.associate(ledger);}
     ActorPooledIoV1(const ActorPooledIoV1&)=delete;
     ActorPooledIoV1& operator=(const ActorPooledIoV1&)=delete;
     bool request_cancel(){return ledger_.request_cancel(ticket_);}
@@ -143,6 +155,13 @@ public:
         run([&](auto&){std::rethrow_exception(error);});
     }
     template<class Callback> std::exception_ptr settle(Callback&& callback){
+        return settle_with_tail_gate(std::forward<Callback>(callback), nullptr);
+    }
+private:
+    friend class PoolRetirementRegistryV1;
+    // Trusted registry gate protects only physical return + logical refund.
+    // User callbacks and destruction of captured exceptions precede this gate.
+    template<class Callback> std::exception_ptr settle_with_tail_gate(Callback&& callback, std::mutex* gate){
         claim(Stage::Callback,Stage::Settling);
         ledger_.start_callback(ticket_);
         std::exception_ptr failure;
@@ -152,13 +171,14 @@ public:
         }
         // Release physical slot before refunding logical credit. No callback
         // may still be accessing it; no retirement gap exists before refund.
-        lease_.release();
         error_=nullptr;
+        std::unique_lock<std::mutex> tail;
+        if(gate)tail=std::unique_lock<std::mutex>(*gate);
+        lease_.release();
         ledger_.finish_handler(ticket_);
         stage_.store(Stage::Settled);
         return failure;
     }
-private:
     void claim(Stage from,Stage to){
         if(!stage_.compare_exchange_strong(from,to))throw std::logic_error("execution stage");
     }
