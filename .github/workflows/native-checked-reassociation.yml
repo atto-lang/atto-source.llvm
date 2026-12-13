@@ -1,10 +1,10 @@
 name: LLVM native checked reassociation differential
 on:
   pull_request:
-    paths: ['src/**', 'CMakeLists.txt', 'tests/checked_i64_reassociation.mjs', '.github/workflows/native-checked-reassociation.yml']
+    paths: ['src/**', 'CMakeLists.txt', 'tests/checked_i64_reassociation.mjs', 'formal/CheckedI64AllGroupings.smt2', '.github/workflows/native-checked-reassociation.yml']
   push:
     branches: [main]
-    paths: ['src/**', 'CMakeLists.txt', 'tests/checked_i64_reassociation.mjs', '.github/workflows/native-checked-reassociation.yml']
+    paths: ['src/**', 'CMakeLists.txt', 'tests/checked_i64_reassociation.mjs', 'formal/CheckedI64AllGroupings.smt2', '.github/workflows/native-checked-reassociation.yml']
 permissions:
   contents: read
 jobs:
@@ -14,17 +14,62 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build nodejs
       - name: Build actual LLVM compiler and compare emitted native results
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = '${{ github.event.pull_request.head.sha || github.sha }}'
           ulimit -c 0
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/checked_i64_reassociation.mjs)" = 17b54db3b7784417a66f9f55dde18418d35ae130
+          test "$(git hash-object tests/checked_i64_reassociation.mjs)" = fa3794f8a990a53009784d5d55d28fbcd67144f7
           cmake -G Ninja -S . -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
           cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc --parallel 2
-          ORESLANG_LLVMC="$RUNNER_TEMP/build/oreslang-llvmc" CLANG=clang node tests/checked_i64_reassociation.mjs | tee "$RUNNER_TEMP/llvm.log"
-          grep -Fx 'LLVM_REASSOCIATION_PASS O0 cases=250 returns=150 traps=100 distinct=18' "$RUNNER_TEMP/llvm.log"
-          grep -Fx 'LLVM_REASSOCIATION_PASS O2 cases=250 returns=150 traps=100 distinct=18' "$RUNNER_TEMP/llvm.log"
+          ORESLANG_LLVMC="$RUNNER_TEMP/build/oreslang-llvmc" CLANG=clang node tests/checked_i64_reassociation.mjs guest | tee "$RUNNER_TEMP/llvm.log"
+          grep -Fx 'LLVM_REASSOCIATION_GUEST_PASS O0 cases=1458 returns=858 traps=600 distinct=112 intermediate_oracle=360 final_oracle=240' "$RUNNER_TEMP/llvm.log"
+          grep -Fx 'LLVM_REASSOCIATION_GUEST_PASS O2 cases=1458 returns=858 traps=600 distinct=112 intermediate_oracle=360 final_oracle=240' "$RUNNER_TEMP/llvm.log"
           git diff --exit-code HEAD --
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run independent Clang reference and mutation control (not Atto execution)
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '${{ github.event.pull_request.head.sha || github.sha }}'
+          ulimit -c 0
+          test "$(git hash-object tests/checked_i64_reassociation.mjs)" = fa3794f8a990a53009784d5d55d28fbcd67144f7
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang nodejs
+          node tests/checked_i64_reassociation.mjs reference | tee "$RUNNER_TEMP/ref.log"
+          for opt in 0 2; do
+            grep -Fx "LLVM_REASSOCIATION_C_REFERENCE_PASS O$opt cases=1458 returns=858 traps=600 distinct=112 intermediate_oracle=360 final_oracle=240" "$RUNNER_TEMP/ref.log"
+          done
+          sed 's/if(__builtin_add_overflow(b,c,\&t)||__builtin_add_overflow(a,t,\&r))/if(__builtin_add_overflow(a,b,\&t)||__builtin_add_overflow(t,c,\&r))/' tests/checked_i64_reassociation.mjs > "$RUNNER_TEMP/mutant.mjs"
+          if node "$RUNNER_TEMP/mutant.mjs" reference > "$RUNNER_TEMP/mutant.log" 2>&1; then
+            echo 'forced-left mutation unexpectedly passed' >&2
+            exit 1
+          fi
+          grep -F 'AssertionError' "$RUNNER_TEMP/mutant.log"
+          git diff --exit-code HEAD --
+  grouping-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Prove all pairings preserve definedness and first-fault ordinal only under exact guard
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '${{ github.event.pull_request.head.sha || github.sha }}'
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/CheckedI64AllGroupings.smt2)" = bb02acf93aa33e7e5a3c76c2c4cd624c01de9990
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+          timeout 60s z3 formal/CheckedI64AllGroupings.smt2 | tee "$RUNNER_TEMP/grouping-proof.txt"
+          printf '%s\n' unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/grouping-proof.txt"
