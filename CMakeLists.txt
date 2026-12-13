@@ -5796,6 +5796,14 @@ if(BUILD_TESTING)
     add_test(NAME dop_heterogeneous_reservation COMMAND oreslang-heterogeneous-reservation-test)
     set_tests_properties(dop_heterogeneous_reservation PROPERTIES TIMEOUT 30)
 
+    add_executable(oreslang-heterogeneous-quota-profile-test tests/heterogeneous_quota_profile_test.cpp)
+    target_include_directories(oreslang-heterogeneous-quota-profile-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-heterogeneous-quota-profile-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-heterogeneous-quota-profile-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME dop_heterogeneous_quota_profile COMMAND oreslang-heterogeneous-quota-profile-test)
+    set_tests_properties(dop_heterogeneous_quota_profile PROPERTIES TIMEOUT 60)
+
     find_package(Threads REQUIRED)
     add_executable(oreslang-parallel-layout-kernel-test tests/parallel_layout_kernel.cpp)
     target_include_directories(oreslang-parallel-layout-kernel-test PRIVATE
