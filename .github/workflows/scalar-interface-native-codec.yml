@@ -23,7 +23,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/scalar_interface_codec_v1_test.cpp)" = 0ea94934fce412d7683269e668aa8ab5294f65d9
+          test "$(git hash-object tests/scalar_interface_codec_v1_test.cpp)" = 4fc4ce40f680870548f3d7960e9a3d604b51cae2
           for cc in g++ clang++; do
             "$cc" --version
             "$cc" -std=c++17 -O2 -Wall -Wextra -Werror tests/scalar_interface_codec_v1_test.cpp -lcrypto -o "$RUNNER_TEMP/codec"
