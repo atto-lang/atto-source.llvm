@@ -42,15 +42,16 @@ public:
         friend class PoolRetirementRegistryV1;
         // Declaration order ensures the underlying work dies before the ledger.
         std::shared_ptr<Ledger> ledger_;
+        std::shared_ptr<std::mutex> gate_;
         ActorPooledIoV1 work_;
-        Work(Pool& pool,std::shared_ptr<Ledger> ledger,const Ledger::Ticket& handler)
-            : ledger_(std::move(ledger)),work_(pool,*ledger_,handler){}
+        Work(Pool& pool,std::shared_ptr<Ledger> ledger,std::shared_ptr<std::mutex> gate,const Ledger::Ticket& handler)
+            : ledger_(std::move(ledger)),gate_(std::move(gate)),work_(pool,*ledger_,handler){}
     public:
         Work(const Work&)=delete;
         Work& operator=(const Work&)=delete;
         bool request_cancel(){return work_.request_cancel();}
         template<class Operation> void run(Operation&& operation){work_.run(std::forward<Operation>(operation));}
-        template<class Callback> std::exception_ptr settle(Callback&& callback){return work_.settle(std::forward<Callback>(callback));}
+        template<class Callback> std::exception_ptr settle(Callback&& callback){return work_.settle_with_tail_gate(std::forward<Callback>(callback),gate_.get());}
         void fail_submission(std::exception_ptr error){work_.fail_submission(error);}
     };
     PoolRetirementRegistryV1(std::size_t max_pools,std::size_t max_storage,
@@ -60,7 +61,7 @@ public:
     PoolRetirementRegistryV1(const PoolRetirementRegistryV1&)=delete;
     PoolRetirementRegistryV1& operator=(const PoolRetirementRegistryV1&)=delete;
     PoolToken register_pool(std::size_t slots,std::size_t extent){
-        std::lock_guard<std::mutex> lock(gate_);
+        std::lock_guard<std::mutex> lock(*gate_);
         if(closed_)throw std::logic_error("registry closed");
         if(pools_.size()==max_pools_)throw std::logic_error("registry full");
         if(!slots||slots>4096||!extent||extent>(max_storage_-reserved_)/slots)
@@ -71,19 +72,19 @@ public:
         return token;
     }
     Ledger::Ticket begin_handler(){
-        std::lock_guard<std::mutex> lock(gate_);
+        std::lock_guard<std::mutex> lock(*gate_);
         if(closed_)throw std::logic_error("registry closed");
         return ledger_->begin_handler();
     }
-    void finish_handler(const Ledger::Ticket& handler){ledger_->finish_handler(handler);}
+    void finish_handler(const Ledger::Ticket& handler){std::lock_guard<std::mutex> lock(*gate_);ledger_->finish_handler(handler);}
     std::unique_ptr<Work> launch(const PoolToken& pool,const Ledger::Ticket& handler){
-        std::lock_guard<std::mutex> lock(gate_);
+        std::lock_guard<std::mutex> lock(*gate_);
         if(closed_)throw std::logic_error("registry closed");
         if(pool.owner_!=identity_||pool.index_>=pools_.size())throw std::logic_error("foreign pool");
-        return std::unique_ptr<Work>(new Work(*pools_[pool.index_],ledger_,handler));
+        return std::unique_ptr<Work>(new Work(*pools_[pool.index_],ledger_,gate_,handler));
     }
     std::optional<PhysicalTicket> enroll_physical(){
-        std::lock_guard<std::mutex> lock(gate_);
+        std::lock_guard<std::mutex> lock(*gate_);
         if(closed_||physical_failed_)return std::nullopt;
         for(std::size_t i=0;i<physical_.size();++i){
             auto& slot=physical_[i];
@@ -94,32 +95,32 @@ public:
         return std::nullopt;
     }
     bool cancel_physical(const PhysicalTicket& ticket){
-        std::lock_guard<std::mutex> lock(gate_);
+        std::lock_guard<std::mutex> lock(*gate_);
         auto* slot=lookup_physical(ticket);
         if(physical_failed_||!slot||slot->stage!=PhysicalStage::Live)return false;
         slot->stage=PhysicalStage::Cancelled;return true;
     }
     bool settle_physical(const PhysicalTicket& ticket){
-        std::lock_guard<std::mutex> lock(gate_);
+        std::lock_guard<std::mutex> lock(*gate_);
         auto* slot=lookup_physical(ticket);
         if(physical_failed_||!slot||!pending_physical(*slot))return false;
         slot->stage=PhysicalStage::Free;return true;
     }
     bool quarantine_physical(const PhysicalTicket& ticket){
-        std::lock_guard<std::mutex> lock(gate_);
+        std::lock_guard<std::mutex> lock(*gate_);
         auto* slot=lookup_physical(ticket);
         if(!slot||!pending_physical(*slot))return false;
         slot->stage=PhysicalStage::Quarantine;physical_failed_=true;return true;
     }
     bool close(){
-        std::lock_guard<std::mutex> lock(gate_);
+        std::lock_guard<std::mutex> lock(*gate_);
         if(closed_)return false;
         closed_=true;ledger_->close();
         for(auto& pool:pools_)pool->close();
         return true;
     }
     bool try_retire(){
-        std::lock_guard<std::mutex> lock(gate_);
+        std::lock_guard<std::mutex> lock(*gate_);
         if(!closed_)return false;
         if(retired_)return true;
         bool clean=true;
@@ -139,7 +140,7 @@ public:
         bool physical_failed=false;
     };
     Snapshot snapshot() const {
-        std::lock_guard<std::mutex> lock(gate_);
+        std::lock_guard<std::mutex> lock(*gate_);
         Snapshot result{closed_,retired_,reserved_,{},ledger_->retirement_debt()};
         result.pools.reserve(pools_.size());
         for(const auto& pool:pools_)result.pools.push_back(pool->snapshot());
@@ -171,6 +172,6 @@ private:
     bool physical_failed_=false;
     std::size_t reserved_=0;
     bool closed_=false,retired_=false;
-    mutable std::mutex gate_;
+    const std::shared_ptr<std::mutex> gate_=std::make_shared<std::mutex>();
 };
 } // namespace atto::host
