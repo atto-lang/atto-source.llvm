@@ -7,6 +7,7 @@ on:
       - 'tests/linkage-invalidation-model.cpp'
       - 'tests/header-import-host-baseline.sh'
       - 'tests/fixed-header-m1-fixture.sh'
+      - 'tests/scalar-interface-host.sh'
       - '.github/workflows/shared-linkage-candidate.yml'
   workflow_dispatch:
 permissions:
@@ -52,6 +53,8 @@ jobs:
           git hash-object tests/header-import-host-baseline.sh tests/fixed-header-m1-fixture.sh
           command -v jq
           bash tests/header-import-host-baseline.sh
+          git hash-object tests/scalar-interface-host.sh
+          bash tests/scalar-interface-host.sh
   bounded-invalidation-model:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
