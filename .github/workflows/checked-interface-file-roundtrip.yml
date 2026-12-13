@@ -5,6 +5,7 @@ on:
       - 'src/main/cpp/oreslang/main.cpp'
       - 'tests/checked_scalar_interface_artifact.py'
       - 'tests/checked_interface_file_roundtrip.py'
+      - 'tests/checked-interface-shared-roundtrip.sh'
       - '.github/workflows/checked-interface-file-roundtrip.yml'
   workflow_dispatch:
 permissions: {contents: read}
@@ -32,6 +33,8 @@ jobs:
           python3 tests/checked_scalar_interface_artifact.py --compiler "$RUNNER_TEMP/build/oreslang-llvmc"
           test "$(git hash-object tests/checked_interface_file_roundtrip.py)" = cedba593c9db4742687d56d788048d97cd3a74fc
           python3 tests/checked_interface_file_roundtrip.py --compiler "$RUNNER_TEMP/build/oreslang-llvmc" --clang /usr/bin/clang-19
+          test "$(git hash-object tests/checked-interface-shared-roundtrip.sh)" = 4b3012eb695337f86c35318b52508d9b777d4c44
+          bash tests/checked-interface-shared-roundtrip.sh "$RUNNER_TEMP/build/oreslang-llvmc" /usr/bin/clang-19
           rustc --edition=2021 -D warnings scripts/audit_no_gc_ir.rs -o "$RUNNER_TEMP/build/oreslang-no-gc-ir-audit"
           export ORESLANG_LLVMC="$RUNNER_TEMP/build/oreslang-llvmc" ORES_NO_GC_IR_AUDIT="$RUNNER_TEMP/build/oreslang-no-gc-ir-audit" CLANG=/usr/bin/clang-19
           bash tests/atto_interface_mixed_linkage.sh
