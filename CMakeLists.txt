@@ -5811,6 +5811,13 @@ if(BUILD_TESTING)
     add_test(NAME dual_reservation_ledger_test COMMAND dual_reservation_ledger_test)
     set_tests_properties(dual_reservation_ledger_test PROPERTIES TIMEOUT 60)
 
+    add_executable(owned_reservation_test verification/owned_reservation_test.cpp)
+    target_include_directories(owned_reservation_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime")
+    target_compile_features(owned_reservation_test PRIVATE cxx_std_20)
+    target_link_libraries(owned_reservation_test PRIVATE Threads::Threads)
+    add_test(NAME owned_reservation_test COMMAND owned_reservation_test)
+    set_tests_properties(owned_reservation_test PROPERTIES TIMEOUT 60)
+
     find_package(Threads REQUIRED)
     add_executable(oreslang-parallel-layout-kernel-test tests/parallel_layout_kernel.cpp)
     target_include_directories(oreslang-parallel-layout-kernel-test PRIVATE
