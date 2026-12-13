@@ -41,13 +41,28 @@ int main(){
         check(!p.settle([](auto&,auto){}));check(!q.settle([](auto&,auto){}));expect(2);
         fresh.close();fresh.finish_handler(h);check(fresh.try_retire());
     }
+    check(!pool.release_storage());
     // Closing the shared pool does not retire a charged actor obligation.
     ActorRetirementLedgerV1 ledger(2,16);auto h=ledger.begin_handler();
     ActorPooledIoV1 w(pool,ledger,h);pool.close();
-    auto s=pool.snapshot();check(s.closed&&!s.drained()&&s.leased==1);
+    auto s=pool.snapshot();check(s.closed&&!s.drained()&&s.leased==1&&!pool.release_storage());
     deny([&]{ActorPooledIoV1 rejected(pool,ledger,h);});
     ledger.close();ledger.finish_handler(h);w.run([](auto& v){v[0]=9;});
-    check(!w.settle([&](auto& v,auto e){check(!e&&v[0]==9&&!pool.snapshot().drained()&&!ledger.try_retire());}));
+    check(!w.settle([&](auto& v,auto e){check(!e&&v[0]==9&&!pool.snapshot().drained()&&!pool.release_storage()&&!ledger.try_retire());}));
     s=pool.snapshot();check(s.closed&&s.drained()&&s.storage_bytes==32&&ledger.try_retire());
+    check(pool.release_storage()&&pool.release_storage());
+    s=pool.snapshot();check(s.closed&&s.drained()&&s.capacity==2&&s.extent==16&&s.storage_bytes==0);
+    ActorRetirementLedgerV1 peer(2,16);auto ph=peer.begin_handler();
+    deny([&]{ActorPooledIoV1 rejected(pool,peer,ph);});check(peer.io_budget().used==0);
+    peer.close();peer.finish_handler(ph);check(peer.try_retire());
+    // Abandonment after access ends returns the lease but strands logical debt.
+    for(unsigned i=0;i<128;++i){
+        ActorIoBufferPoolV1 p(1,16);ActorRetirementLedgerV1 l(2,16);auto h=l.begin_handler();
+        {ActorPooledIoV1 work(p,l,h);work.run([](auto& v){v[0]=42;});p.close();l.close();l.finish_handler(h);
+         check(!p.release_storage()&&!l.try_retire());}
+        check(p.snapshot().drained()&&p.release_storage()&&p.snapshot().storage_bytes==0);
+        check(l.io_budget().used==16&&!l.try_retire());
+    }
+    std::cout<<"NATIVE_POOL_RELEASE_COMPOSITION_PASS stranded=128\n";
     std::cout<<"POOLED_COMPOSITION_PASS cases=256 guest=no\n";
 }
