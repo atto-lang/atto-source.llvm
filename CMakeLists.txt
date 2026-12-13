@@ -754,6 +754,11 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME critical_suspends_native_compiler_admission
+        COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=$<TARGET_FILE:oreslang-llvmc>"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/critical-suspends-admission"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/critical_suspends_source_admission.cmake")
+    set_tests_properties(critical_suspends_native_compiler_admission PROPERTIES TIMEOUT 180)
     atto_add_coverage_host_v1_tests()
     atto_add_callable_metadata_plan_v1_test()
     add_executable(atto-native-index-unit-path-test tests/native_index_unit_path_test.cpp)
@@ -3129,6 +3134,42 @@ if(BUILD_TESTING)
                 "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
         set_tests_properties(native_checked_i64_arithmetic PROPERTIES TIMEOUT 120)
     endif()
+    # AttoLang parity must compile actual .atto source to verified LLVM IR,
+    # link a native executable, and compare bounded results to a Rust oracle.
+    # This is source mutation, NOT stdin/coverage fuzzing or live actor races.
+    add_test(NAME atto_llvm_source_fuzz_oracle_host_only
+        COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" atto-source-fuzz-selftest)
+    set_tests_properties(atto_llvm_source_fuzz_oracle_host_only
+        PROPERTIES TIMEOUT 15 LABELS "atto;host-model;negative")
+    if(ORE_CLANG)
+        add_test(NAME atto_llvm_compiler_backed_source_fuzz
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" atto-source-fuzz
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" 1729 8)
+        set_tests_properties(atto_llvm_compiler_backed_source_fuzz
+            PROPERTIES TIMEOUT 180 LABELS "atto;llvm;compiler-backed;source-mutation")
+    endif()
+    # Unlike a source-free sanitizer canary, this builds LLVM IR from the
+    # canonical .atto actor fixture and links it to the REAL actor-owned heap.
+    # Native ASan/UBSan still does not certify trusted live --race coverage.
+    if(ORE_CLANG AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME atto_llvm_compiler_backed_actor_asan_ubsan
+            COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" atto-actor-heap-asan
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}"
+                "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(atto_llvm_compiler_backed_actor_asan_ubsan
+            PROPERTIES TIMEOUT 120 LABELS "atto;llvm;compiler-backed;asan;ubsan;actor")
+    endif()
+    # Compiled AttoLang guest accepts byte fuzz input through a bounded
+    # native C stdin adapter; this is NOT built-in AttoLang stdin I/O.
+    # Fail-closed when the required Rust no-GC IR auditor is not executable.
+    if(ORE_CLANG AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME atto_llvm_compiler_backed_stdin_fuzz
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-native-atto-fuzz-target.sh"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}"
+                "${CMAKE_CURRENT_BINARY_DIR}/oreslang-no-gc-ir-audit")
+        set_tests_properties(atto_llvm_compiler_backed_stdin_fuzz
+            PROPERTIES TIMEOUT 120 LABELS "atto;llvm;compiler-backed;stdin-fuzz;negative")
+    endif()
     # Executable Oreslang method fixtures, using Rust-only tooling.
     if(ORE_CLANG)
         add_test(NAME native_inline_self_receiver_arity_aot
@@ -3548,6 +3589,19 @@ if(BUILD_TESTING)
         --fixture-git-blob 8c872c29d5b6335be0363aa13b1ddef9320c0332
         --diagnostic "native opaque any/unknown unsupported: dynamic tag, ownership and capability-safe lowering required"
         --parser-diagnostic)
+    # Canonical .atto parser-to-IR/link/execution evidence, not host-model only.
+    if(ORE_CLANG)
+        oreslang_contract_test(atto_native_aot_guest_exit_42
+            atto-test-scalar-native.atto --run 42 --clang "${ORE_CLANG}")
+        set_tests_properties(atto_native_aot_guest_exit_42
+            PROPERTIES TIMEOUT 45 LABELS "atto;llvm;compiler-backed")
+    endif()
+    oreslang_contract_test(atto_native_unsupported_call_rejected
+        atto-test-unsupported-call.atto
+        --diagnostic "unknown function or wrong call arity")
+    set_tests_properties(atto_native_unsupported_call_rejected
+        PROPERTIES TIMEOUT 30 LABELS "atto;llvm;negative-admission")
+
     # Actual LLVM IR -> Clang -> native guest execution of shared-source i64 candidates.
     # These CTests must fail (never skip) when the compiler/lowerer lacks parity.
     oreslang_contract_test(native_six_backend_i64_40
@@ -6192,6 +6246,18 @@ if(BUILD_TESTING)
         COMMAND oreslang-native-actor-reentrancy-test)
     set_tests_properties(native_actor_hot_upgrade_reentrant_close_and_race
         PROPERTIES TIMEOUT 20)
+    # Enumerate all physical lease drain orders, including abort/retry and STOP.
+    add_executable(oreslang-native-actor-multi-lease-test
+        tests/native_actor_hot_upgrade_multi_lease_test.cpp)
+    target_include_directories(oreslang-native-actor-multi-lease-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-actor-multi-lease-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>)
+    target_link_libraries(oreslang-native-actor-multi-lease-test PRIVATE Threads::Threads)
+    add_test(NAME native_actor_hot_upgrade_multi_lease_retirement
+        COMMAND oreslang-native-actor-multi-lease-test)
+    set_tests_properties(native_actor_hot_upgrade_multi_lease_retirement
+        PROPERTIES TIMEOUT 60)
     # Bounded independent supervisor CONTROL transport (runtime substrate only).
     add_executable(oreslang-supervisor-hierarchy-test tests/supervisor_hierarchy_test.cpp)
     target_include_directories(oreslang-supervisor-hierarchy-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
@@ -6318,6 +6384,11 @@ if(BUILD_TESTING)
     target_include_directories(oreslang-critical-state-effects-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
     target_compile_options(oreslang-critical-state-effects-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     add_test(NAME native_critical_handle_state_using_contract COMMAND oreslang-critical-state-effects-test)
+    add_executable(atto-critical-effect-row-exhaustive-test tests/critical_effect_row_exhaustive_test.cpp)
+    target_include_directories(atto-critical-effect-row-exhaustive-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(atto-critical-effect-row-exhaustive-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_critical_effect_row_exhaustive_host_only COMMAND atto-critical-effect-row-exhaustive-test)
+    set_tests_properties(native_critical_effect_row_exhaustive_host_only PROPERTIES TIMEOUT 60 LABELS "host-only;formal")
     add_executable(oreslang-critical-state-loan-bridge-test tests/critical_state_loan_bridge_test.cpp)
     target_include_directories(oreslang-critical-state-loan-bridge-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
     target_compile_options(oreslang-critical-state-loan-bridge-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -6364,6 +6435,40 @@ if(BUILD_TESTING)
     target_link_libraries(oreslang-logical-mutex-test PRIVATE Threads::Threads)
     target_compile_options(oreslang-logical-mutex-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     add_test(NAME native_logical_mutex_fifo_and_cancellation COMMAND oreslang-logical-mutex-test)
+    # Standalone native gate retirement and cancellation race witness.
+    # Not a compiled guest critical statement or cross-backend parity claim.
+    add_executable(oreslang-critical-retirement-stress-test
+        tests/critical_gate_retirement_stress_test.cpp)
+    target_include_directories(oreslang-critical-retirement-stress-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_link_libraries(oreslang-critical-retirement-stress-test PRIVATE Threads::Threads)
+    target_compile_options(oreslang-critical-retirement-stress-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_critical_gate_retirement_stress
+        COMMAND oreslang-critical-retirement-stress-test)
+    set_tests_properties(native_critical_gate_retirement_stress PROPERTIES TIMEOUT 35)
+    # Checked-in native stress: 8192 bounded FIFO requests, exact scalar state
+    # accounting, and 1000 concurrent retire-vs-handoff outcomes.
+    # Compiler-generated .ores guest execution is a separate release gate.
+    add_executable(oreslang-native-critical-capacity-handoff-test
+        tests/critical_gate_capacity_handoff_test.cpp)
+    target_include_directories(oreslang-native-critical-capacity-handoff-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_link_libraries(oreslang-native-critical-capacity-handoff-test PRIVATE Threads::Threads)
+    target_compile_options(oreslang-native-critical-capacity-handoff-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_critical_capacity_fifo_retire_1000_races
+        COMMAND oreslang-native-critical-capacity-handoff-test)
+    set_tests_properties(native_critical_capacity_fifo_retire_1000_races PROPERTIES TIMEOUT 60)
+    # Fail-closed compile test: native scalar returns only. Prevent opaque
+    # reference wrappers/views from escaping actor-owned state via C++ templates.
+    # Host-only test, NOT Oreslang guest ownership verification.
+    add_test(NAME native_logical_mutex_scalar_copyout_failclosed
+        COMMAND "${CMAKE_COMMAND}" "-DCXX=${CMAKE_CXX_COMPILER}"
+            "-DINCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/critical-scalar-copyout"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/critical_scalar_copyout_compile_test.cmake")
+    set_tests_properties(native_logical_mutex_scalar_copyout_failclosed PROPERTIES TIMEOUT 150)
     # Host policy only; guest exceptional effects remain rejected.
     add_executable(oreslang-native-exception-policy-test tests/native_exception_policy_test.cpp)
     target_include_directories(oreslang-native-exception-policy-test PRIVATE

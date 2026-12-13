@@ -35,9 +35,10 @@ for toolchain in gcc clang; do
   cxx="$([[ "$toolchain" == gcc ]] && printf 'g++' || printf 'clang++')"
   command -v "$cc" >/dev/null
   command -v "$cxx" >/dev/null
+  SANITIZER_CC="$cc" bash scripts/verify-native-sanitizer-controls.sh address undefined
   dest="$tmp/$toolchain"
   mkdir -p "$dest"
-  shared=(-O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer
+  shared=(-O1 -g -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
           -Wall -Wextra -Wpedantic -Werror -I"$source_root")
   for name in NativeOresVM NativeActorScheduler NativeActorFuture; do
     "$cc" -std=c11 -D_GNU_SOURCE "${shared[@]}" -c "$runtime/$name.c" -o "$dest/$name.o"
@@ -103,7 +104,7 @@ for toolchain in gcc clang; do
   cmake -S "$repo_root" -B "$build" -DBUILD_TESTING=ON \
     -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER="$toolchain" \
     -DCMAKE_CXX_COMPILER="$cxx" \
-    '-DCMAKE_CXX_FLAGS=-O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer' \
+    '-DCMAKE_CXX_FLAGS=-O1 -g -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer' \
     '-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined'
   cmake --build "$build" --target oreslang-native-actor-max-threads-admission-test -j2
   ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \

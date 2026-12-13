@@ -306,6 +306,10 @@ negatives.push(['delegation-family-65',delegationOwner(rankFamily+' constructor(
 positives.push(['delegation-direct-terminal',delegationOwner('constructor(){constructor(42);} constructor(int n){self.x=n;}')+delegationMain('42',true),'',42n]);
 negatives.push(['delegation-unused-uninitialized',delegationOwner('constructor(){constructor(42);} constructor(int n){self.x=n;} constructor(bool b){}')+delegationMain(''),/E_STRUCT_INIT/]);
 negatives.push(['delegation-unused-unresolved',delegationOwner('constructor(){constructor(42);} constructor(int n){self.x=n;} constructor(bool b){constructor(b,b);}')+delegationMain(''),/E_STRUCT_INIT/]);
+// The current bounded checker uses equal-state joins, not a general may/must lattice.
+positives.push(['constructor-equal-join-after-prefix', decl.replace('self.x = x; self.y = y;', 'self.x = x; if y > 0 { self.y = y; } else { self.y = 0 - y; }') + '\n' + main, '30\n200\nfalse\n']);
+negatives.push(['constructor-disjoint-branch-init-then-fill', decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.y = y; } self.x = x; self.y = y;') + '\n' + main, /E_STRUCT_INIT/]);
+negatives.push(['constructor-missing-else-then-repeat', decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } self.x = x; self.y = y;') + '\n' + main, /E_STRUCT_INIT/]);
 const fixtureIds = [...positives, ...negatives].map(([id]) => id);
 assert.equal(new Set(fixtureIds).size, fixtureIds.length, 'duplicate guest fixture ID');
 const attoc = process.env.ATTOC || './target/debug/attoc';
