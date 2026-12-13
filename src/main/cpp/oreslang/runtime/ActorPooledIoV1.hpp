@@ -14,6 +14,8 @@ class ActorIoBufferPoolV1 final {
         std::vector<std::size_t> free;
         std::size_t available;
         bool closed=false;
+        std::shared_ptr<const void> associated_identity;
+        bool mixed_association=false;
         mutable std::mutex mutex;
         State(std::size_t slots,std::size_t bytes)
             : extent(bytes),storage(slots*bytes),free(slots),available(slots) {
@@ -57,6 +59,16 @@ class ActorIoBufferPoolV1 final {
         if(!state_->available)throw std::logic_error("pool full");
         return Lease(state_,state_->free[--state_->available]);
     }
+    // Successful charge only, while the slot is still held. Retain the token,
+    // not the ledger or its address; mixed history is irreversible.
+    void associate(const ActorRetirementLedgerV1& ledger){
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        if(state_->mixed_association)return;
+        if(!state_->associated_identity)state_->associated_identity=ledger.owner_;
+        else if(state_->associated_identity!=ledger.owner_){
+            state_->mixed_association=true;state_->associated_identity.reset();
+        }
+    }
     const std::shared_ptr<State> state_;
 public:
     ActorIoBufferPoolV1(std::size_t slots,std::size_t extent):state_(make_state(slots,extent)){}
@@ -92,12 +104,14 @@ public:
         std::vector<std::uint8_t>().swap(state_->storage);
         return true;
     }
-    // Trusted caller supplies the associated ledger and other retirement fences.
+    // Authenticate the unique historical ledger; other retirement fences remain
+    // the trusted caller's responsibility.
     // Storage release is irreversible after close, so no nested locks are needed.
     bool try_retire_after_storage_release(ActorRetirementLedgerV1& ledger) const {
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
-            if(!state_->storage.empty())return false;
+            if(!state_->storage.empty()||state_->mixed_association||
+               state_->associated_identity!=ledger.owner_)return false;
         }
         return ledger.try_retire();
     }
@@ -127,7 +141,7 @@ public:
         }
     };
     ActorPooledIoV1(ActorIoBufferPoolV1& pool,Ledger& ledger,const Ledger::Ticket& handler)
-        : ledger_(ledger),lease_(pool.acquire()),ticket_(ledger.launch_io(handler,lease_.size())){}
+        : ledger_(ledger),lease_(pool.acquire()),ticket_(ledger.launch_io(handler,lease_.size())){pool.associate(ledger);}
     ActorPooledIoV1(const ActorPooledIoV1&)=delete;
     ActorPooledIoV1& operator=(const ActorPooledIoV1&)=delete;
     bool request_cancel(){return ledger_.request_cancel(ticket_);}
