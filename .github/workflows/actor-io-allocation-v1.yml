@@ -30,11 +30,13 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           CXX: ${{ matrix.cxx }}
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           for t in tests/actor_io_allocation_v1_test.cpp tests/actor_retirement_ledger_v1_test.cpp tests/actor_retirement_cancel_v1_test.cpp tests/actor_io_execution_v1_test.cpp tests/actor_io_submission_v1_test.cpp tests/actor_io_budget_v1_test.cpp tests/actor_retirement_debt_v1_test.cpp tests/actor_io_two_worker_v1_test.cpp; do
             "$CXX" -std=c++17 -O1 -g -pthread -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime "$t" -o "$RUNNER_TEMP/test"
             timeout 35 "$RUNNER_TEMP/test"
