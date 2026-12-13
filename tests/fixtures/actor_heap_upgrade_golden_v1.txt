@@ -22,5 +22,8 @@ fence.old_slot_aborts 1
 fence.old_incarnation_aborts 1
 fence.old_turn_aborts 1
 migrate.before_first_turn 0
+migrate.same_incarnation 0
+same_incarnation.fields 3 4 7
+fence.same_incarnation_old_slot_aborts 1
 adopt.retired 2
 migrate.retired 2

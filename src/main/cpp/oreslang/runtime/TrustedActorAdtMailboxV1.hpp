@@ -26,8 +26,23 @@ public:
             throw;
         }
     }
+    using PollStatus = TrustedActorBufferMailbox::PollStatus;
+    using PollOutcome = std::variant<Value, PollStatus>;
+
+    PollOutcome poll(TrustedBufferActor receiver) {
+        auto result=mailbox_.poll(receiver);
+        if (auto* status=std::get_if<PollStatus>(&result)) return *status;
+        return decode_consumed(std::get<TrustedActorBufferMailbox::Handle>(result),receiver);
+    }
     Value receive(TrustedBufferActor receiver) {
-        auto h=mailbox_.receive(receiver);
+        return decode_consumed(mailbox_.receive(receiver),receiver);
+    }
+    std::size_t pending() const { return mailbox_.pending(); }
+    void close_graceful() noexcept { mailbox_.close_graceful(); }
+    std::size_t abort() noexcept { return mailbox_.abort(); }
+    void close() noexcept { mailbox_.close(); }
+private:
+    Value decode_consumed(const TrustedActorBufferMailbox::Handle& h, TrustedBufferActor receiver) {
         try {
             auto frame=pool_->snapshot_bounded(h,receiver,Wire::max_wire_bytes);
             auto value=Wire::decode(frame);
@@ -39,9 +54,6 @@ public:
             throw;
         }
     }
-    std::size_t pending() const { return mailbox_.pending(); }
-    void close() noexcept { mailbox_.close(); }
-private:
     static std::size_t checked_slots(std::size_t n) {
         if(n==0||n>4096)throw std::invalid_argument("ADT mailbox slot budget");
         return n;

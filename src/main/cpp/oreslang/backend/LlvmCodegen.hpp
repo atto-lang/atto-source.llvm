@@ -22,7 +22,8 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target = fa
                                   const std::vector<CheckedSourceRoutineV1>& checked_routines = {},
                                   const std::vector<CheckedLogSiteV1>& checked_sites = {},
                                   bool tenant_vm_guest = false,
-                                  const char* hosted_linux_triple = nullptr);
+                                  const char* hosted_linux_triple = nullptr,
+                                  bool atto_scalar_actor_abi = false);
 
 std::string emit_verified_scalar_cfg_v1(const Program&, std::string_view source, std::string_view unit);
 
