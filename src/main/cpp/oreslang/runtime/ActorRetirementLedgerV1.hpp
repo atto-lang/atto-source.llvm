@@ -49,6 +49,26 @@ public:
         check_io_admission(handler,bytes);
         return add(Stage::Io,bytes);
     }
+    // Coherent diagnostic view, not retirement authority. Existing handlers
+    // may launch descendants after close; positive debt need not be monotone.
+    struct RetirementDebt {
+        std::size_t capacity, free, handlers, allocating, io, cancel_requested, callbacks, used_bytes;
+        bool closing, retired;
+        bool can_retire() const {return closing&&free==capacity&&used_bytes==0;}
+    };
+    RetirementDebt retirement_debt() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        RetirementDebt s{slots_.size(),available_,0,0,0,0,0,used_bytes_,closing_,retired_};
+        for(const auto& slot:slots_) switch(slot.stage){
+            case Stage::Free: break;
+            case Stage::Handler: ++s.handlers;break;
+            case Stage::Allocating: ++s.allocating;break;
+            case Stage::Io: ++s.io;break;
+            case Stage::IoCancelRequested: ++s.cancel_requested;break;
+            case Stage::Callback: ++s.callbacks;break;
+        }
+        return s;
+    }
     IoBudget io_budget() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return {byte_limit_,used_bytes_,byte_limit_-used_bytes_};
