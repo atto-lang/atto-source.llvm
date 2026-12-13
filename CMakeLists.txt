@@ -5804,6 +5804,13 @@ if(BUILD_TESTING)
     add_test(NAME dop_heterogeneous_quota_profile COMMAND oreslang-heterogeneous-quota-profile-test)
     set_tests_properties(dop_heterogeneous_quota_profile PROPERTIES TIMEOUT 60)
 
+    add_executable(dual_reservation_ledger_test verification/dual_reservation_ledger_test.cpp)
+    target_include_directories(dual_reservation_ledger_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime")
+    target_compile_features(dual_reservation_ledger_test PRIVATE cxx_std_20)
+    target_link_libraries(dual_reservation_ledger_test PRIVATE Threads::Threads)
+    add_test(NAME dual_reservation_ledger_test COMMAND dual_reservation_ledger_test)
+    set_tests_properties(dual_reservation_ledger_test PROPERTIES TIMEOUT 60)
+
     find_package(Threads REQUIRED)
     add_executable(oreslang-parallel-layout-kernel-test tests/parallel_layout_kernel.cpp)
     target_include_directories(oreslang-parallel-layout-kernel-test PRIVATE

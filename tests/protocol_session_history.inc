@@ -70,7 +70,40 @@ static void sample(unsigned cap,unsigned limit,bool restart) {
         throw std::runtime_error("no legal serialization");
     }
 }
+
+static void authority_races() {
+    using C=L::Cancellation;
+    auto pair=[](auto left,auto right) {
+        std::atomic<unsigned> ready{0};
+        auto gate=[&]{++ready;while(ready.load()!=2)std::this_thread::yield();};
+        std::thread a([&]{gate();left();}),b([&]{gate();right();});
+        a.join();b.join();
+    };
+    for(int n=0;n<100;++n) {
+        L l("Start","End",1,3,{{"Start","Read","Start",typeid(int)}});
+        auto h=l.open();check(bool(h)); L::P a,b;
+        pair([&]{a=l.prepare(h,"Read");},[&]{b=l.prepare(h,"Read");});
+        check(bool(a)!=bool(b));auto p=a?a:b;
+        check(!l.abort(h)&&!l.open());
+        bool admitted=false;auto outcome=C::rejected;
+        pair([&]{admitted=l.admit(p);},[&]{outcome=l.cancel_outcome(p);});
+        check(outcome==(admitted?C::outcome_unknown:C::not_admitted));
+        check(!l.admit(p)&&!l.commit(p)&&!l.cancel(p));
+        h=l.open();check(bool(h));p.reset();bool aborted=false;
+        pair([&]{p=l.prepare(h,"Read");},[&]{aborted=l.abort(h);});
+        check(bool(p)!=aborted);if(p)check(l.cancel(p));
+        check(l.abort(l.open())&&!l.open());
+        L m("Start","End",1,2,{{"Start","Read","Start",typeid(int)}});
+        h=m.open();check(bool(h));p=m.prepare(h,"Read");check(bool(p));
+        bool r=false,s=false;
+        pair([&]{r=m.restart();},[&]{s=m.restart();});
+        check(r!=s&&!m.open()&&!m.restart()&&!m.admit(p)&&!m.cancel(p));
+    }
+    std::cout<<"PASS authority races=400 HOST_ONLY\n";
+}
+
 static void run() {
+    authority_races();
     controls(); unsigned cases=0;
     for(unsigned cap=1;cap<=3;++cap) for(unsigned limit=1;limit<=4;++limit)
         for(bool restart:{false,true}) for(int n=0;n<25;++n) { sample(cap,limit,restart); ++cases; }
