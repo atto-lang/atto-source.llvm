@@ -13,6 +13,7 @@ class ActorIoBufferPoolV1 final {
         std::vector<std::uint8_t> storage;
         std::vector<std::size_t> free;
         std::size_t available;
+        bool closed=false;
         mutable std::mutex mutex;
         State(std::size_t slots,std::size_t bytes)
             : extent(bytes),storage(slots*bytes),free(slots),available(slots) {
@@ -52,6 +53,7 @@ class ActorIoBufferPoolV1 final {
     }
     Lease acquire(){
         std::lock_guard<std::mutex> lock(state_->mutex);
+        if(state_->closed)throw std::logic_error("pool closed");
         if(!state_->available)throw std::logic_error("pool full");
         return Lease(state_,state_->free[--state_->available]);
     }
@@ -60,6 +62,19 @@ public:
     ActorIoBufferPoolV1(std::size_t slots,std::size_t extent):state_(make_state(slots,extent)){}
     ActorIoBufferPoolV1(const ActorIoBufferPoolV1&)=delete;
     ActorIoBufferPoolV1& operator=(const ActorIoBufferPoolV1&)=delete;
+    // Independent pool admission fence; not an actor-retirement receipt.
+    void close() {
+        std::lock_guard<std::mutex> lock(state_->mutex);state_->closed=true;
+    }
+    struct DrainStatus {
+        std::size_t capacity, available, leased;
+        bool closed;
+        bool drained() const noexcept {return closed&&leased==0;}
+    };
+    DrainStatus drain_status() const {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        return {state_->free.size(),state_->available,state_->free.size()-state_->available,state_->closed};
+    }
     std::size_t available() const {
         std::lock_guard<std::mutex> lock(state_->mutex);return state_->available;
     }
