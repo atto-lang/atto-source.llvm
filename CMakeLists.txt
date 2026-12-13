@@ -754,12 +754,11 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_test(NAME critical_suspends_native_compiler_admission
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/critical_suspends_source_admission.py"
-            --compiler "$<TARGET_FILE:oreslang-llvmc>")
-    set_tests_properties(critical_suspends_native_compiler_admission PROPERTIES TIMEOUT 100)
+        COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=$<TARGET_FILE:oreslang-llvmc>"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/critical-suspends-admission"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/critical_suspends_source_admission.cmake")
+    set_tests_properties(critical_suspends_native_compiler_admission PROPERTIES TIMEOUT 180)
     atto_add_coverage_host_v1_tests()
     atto_add_callable_metadata_plan_v1_test()
     add_executable(atto-native-index-unit-path-test tests/native_index_unit_path_test.cpp)
@@ -6404,11 +6403,11 @@ if(BUILD_TESTING)
     # reference wrappers/views from escaping actor-owned state via C++ templates.
     # Host-only test, NOT Oreslang guest ownership verification.
     add_test(NAME native_logical_mutex_scalar_copyout_failclosed
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/critical_scalar_copyout_compile_test.py"
-            --cxx "${CMAKE_CXX_COMPILER}"
-            --include "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
-    set_tests_properties(native_logical_mutex_scalar_copyout_failclosed PROPERTIES TIMEOUT 40)
+        COMMAND "${CMAKE_COMMAND}" "-DCXX=${CMAKE_CXX_COMPILER}"
+            "-DINCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/critical-scalar-copyout"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/critical_scalar_copyout_compile_test.cmake")
+    set_tests_properties(native_logical_mutex_scalar_copyout_failclosed PROPERTIES TIMEOUT 150)
     # Host policy only; guest exceptional effects remain rejected.
     add_executable(oreslang-native-exception-policy-test tests/native_exception_policy_test.cpp)
     target_include_directories(oreslang-native-exception-policy-test PRIVATE
