@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Restricted test-owned Atto-to-Atto provider/consumer fixture, not a public export ABI.
+# Trusted test-owned C adapter around an ordinary compiled Atto provider; not direct Atto module ABI.
 set -euo pipefail
 export LC_ALL=C
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT
@@ -19,6 +19,27 @@ cat > api.h <<'C'
 #include <stdint.h>
 int64_t atto_add_i64(int64_t a, int64_t b);
 C
+# The approved C entry stays in a C adapter. The compiler must continue to
+# reject a source body for the reserved foreign linker symbol.
+cat > adapter.c <<'C'
+#include "api.h"
+extern int64_t atto_provider_sum(int64_t, int64_t);
+int64_t atto_add_i64(int64_t a, int64_t b) {
+    return atto_provider_sum(a, b);
+}
+C
+cat > reserved.atto <<'ATTO'
+pub fnc atto_add_i64(int a, int b): int { return a + b; }
+pub fnc main(): int { return atto_add_i64(20, 22); }
+ATTO
+if "$compiler" --target=host reserved.atto > reserved.ll 2> reserved.stderr; then
+    echo 'FAIL reserved FFI symbol gained source body' >&2; exit 1
+fi
+test ! -s reserved.ll
+grep -Fq 'reserved ffi native linker symbol' reserved.stderr
+echo 'PASS reserved foreign symbol source body rejected'
+"$clang" -std=c11 -Wall -Wextra -Werror -O2 -fPIC -c adapter.c -o adapter.o
+adapter_before=$(sha256sum adapter.c adapter.o)
 # Linker-owned export list: do not publish compiler-generated main/runtime symbols.
 cat > exports.map <<'MAP'
 {
@@ -42,18 +63,18 @@ build_provider() {
     local revision=$1
     # The actual arithmetic resides in independently compiler-generated Atto IR.
     cat > provider.atto <<ATTO
-pub fnc atto_add_i64(int a, int b): int {
+pub fnc atto_provider_sum(int a, int b): int {
     return a + b + $revision;
 }
 pub fnc main(): int {
-    return atto_add_i64(20, 22);
+    return atto_provider_sum(20, 22);
 }
 ATTO
     "$compiler" --target=host provider.atto > provider.ll
-    grep -Eq '^define (dso_local )?i64 @atto_add_i64\(i64 [^,]*, i64 [^)]*\)' provider.ll
+    grep -Eq '^define (dso_local )?i64 @atto_provider_sum\(i64 [^,]*, i64 [^)]*\)' provider.ll
     "$clang" -O2 -Wno-override-module -fPIC -x ir -c provider.ll -o provider.o
     "$clang" -shared -Wl,-z,defs,-z,now -Wl,--version-script=exports.map \
-        -Wl,-soname,libatto_provider.so.1 provider.o -o lib/libatto_provider.next
+        -Wl,-soname,libatto_provider.so.1 provider.o adapter.o -o lib/libatto_provider.next
     nm -D --defined-only --format=posix lib/libatto_provider.next > exports.txt
     test "$(wc -l < exports.txt)" = 1
     grep -Eq '^atto_add_i64 T ' exports.txt
@@ -91,6 +112,7 @@ test "$(hash provider.atto)" != "$provider_source_before"
 test "$(hash provider.ll)" != "$provider_ir_before"
 test "$(hash lib/libatto_provider.so.1)" != "$provider_before"
 test "$(hash api.h)" = "$header_before"
+test "$(sha256sum adapter.c adapter.o)" = "$adapter_before"
 expect_exit 43 ./first
 expect_exit 16 ./second
 sha256sum -c first.sha256 second.sha256
@@ -107,4 +129,4 @@ test ! -s missing.stdout
 grep -Fq 'libatto_provider.so.1' missing.stderr
 mv lib/libatto_provider.saved lib/libatto_provider.so.1
 expect_exit 43 ./first
-echo 'RESTRICTED_ATTO_PROVIDER_SHARED_PASS; no general library export ABI, production admission, actor or sanitizer proof'
+echo 'RESTRICTED_ATTO_PROVIDER_ADAPTER_SHARED_PASS; explicit trusted C adapter; no direct Atto module ABI, production admission, actor or sanitizer proof'
