@@ -8,6 +8,7 @@ on:
       - 'tests/concurrent.inc'
       - 'tests/protocol_session_history.inc'
       - 'tests/protocol_session_ledger_v1_history.cpp'
+      - 'tests/protocol_session_ledger_v1_lifecycle_history.cpp'
       - 'tests/protocol_session_ledger_v1_capacity_race.cpp'
       - 'tests/protocol_session_capacity_identity_matrix.inc'
       - '.github/workflows/par-session-ledger-host-v1.yml'
@@ -57,5 +58,8 @@ jobs:
           "$CXX" -std=c++17 $FLAGS -Wall -Wextra -Wpedantic -Werror -pthread \
             -I src/main/cpp/oreslang/runtime tests/protocol_session_ledger_v1_history.cpp -o /tmp/par-ledger-history
           /tmp/par-ledger-history
+          "$CXX" -std=c++17 $FLAGS -Wall -Wextra -Wpedantic -Werror -pthread \
+            -I src/main/cpp/oreslang/runtime tests/protocol_session_ledger_v1_lifecycle_history.cpp -o /tmp/par-ledger-lifecycle-history
+          /tmp/par-ledger-lifecycle-history
           echo 'ATTO_PROTOCOL_LEDGER_HOST_ONLY=PASS'
           echo 'ATTO_PROTOCOL_GUEST_EXECUTION=NOT_EXECUTED'
