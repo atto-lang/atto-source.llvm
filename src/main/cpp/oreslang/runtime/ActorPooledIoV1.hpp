@@ -134,7 +134,8 @@ public:
         std::size_t size() const noexcept {return size_;}
         std::uint8_t* data() const noexcept {return data_;}
         std::uint8_t& operator[](std::size_t i) const {
-            if(i>=size_)throw std::out_of_range("pool extent");return data_[i];
+            if(i>=size_)throw std::out_of_range("pool extent");
+            return data_[i];
         }
     };
     ActorPooledIoV1(ActorIoBufferPoolV1& pool,Ledger& ledger,const Ledger::Ticket& handler)
