@@ -4,6 +4,8 @@
 #include <mutex>
 #include <vector>
 #include <utility>
+#include <optional>
+#include <limits>
 
 namespace atto::host {
 // HOST_ONLY exclusive registry. Admission and close share one gate.
@@ -24,6 +26,18 @@ public:
         PoolToken(const PoolToken&)=default;
         PoolToken& operator=(const PoolToken&)=default;
     };
+    // Trusted host observer must join the actual physical driver before settlement.
+    class PhysicalTicket {
+        friend class PoolRetirementRegistryV1;
+        std::shared_ptr<const Identity> owner_;
+        std::size_t index_;
+        std::uint64_t serial_;
+        PhysicalTicket(std::shared_ptr<const Identity> owner,std::size_t index,std::uint64_t serial)
+            : owner_(std::move(owner)),index_(index),serial_(serial){}
+    public:
+        PhysicalTicket(const PhysicalTicket&)=default;
+        PhysicalTicket& operator=(const PhysicalTicket&)=default;
+    };
     class Work final {
         friend class PoolRetirementRegistryV1;
         // Declaration order ensures the underlying work dies before the ledger.
@@ -40,9 +54,9 @@ public:
         void fail_submission(std::exception_ptr error){work_.fail_submission(error);}
     };
     PoolRetirementRegistryV1(std::size_t max_pools,std::size_t max_storage,
-                             std::size_t obligations,std::size_t io_bytes)
+                             std::size_t obligations,std::size_t io_bytes,std::size_t physical_capacity=0)
         : max_pools_(checked_pools(max_pools)),max_storage_(checked_storage(max_storage)),
-          ledger_(std::make_shared<Ledger>(obligations,io_bytes)){pools_.reserve(max_pools_);}
+          ledger_(std::make_shared<Ledger>(obligations,io_bytes)),physical_(checked_physical(physical_capacity)){pools_.reserve(max_pools_);}
     PoolRetirementRegistryV1(const PoolRetirementRegistryV1&)=delete;
     PoolRetirementRegistryV1& operator=(const PoolRetirementRegistryV1&)=delete;
     PoolToken register_pool(std::size_t slots,std::size_t extent){
@@ -68,6 +82,35 @@ public:
         if(pool.owner_!=identity_||pool.index_>=pools_.size())throw std::logic_error("foreign pool");
         return std::unique_ptr<Work>(new Work(*pools_[pool.index_],ledger_,handler));
     }
+    std::optional<PhysicalTicket> enroll_physical(){
+        std::lock_guard<std::mutex> lock(gate_);
+        if(closed_||physical_failed_)return std::nullopt;
+        for(std::size_t i=0;i<physical_.size();++i){
+            auto& slot=physical_[i];
+            if(slot.stage!=PhysicalStage::Free||slot.serial==std::numeric_limits<std::uint64_t>::max())continue;
+            ++slot.serial;slot.stage=PhysicalStage::Live;
+            return PhysicalTicket(identity_,i,slot.serial);
+        }
+        return std::nullopt;
+    }
+    bool cancel_physical(const PhysicalTicket& ticket){
+        std::lock_guard<std::mutex> lock(gate_);
+        auto* slot=lookup_physical(ticket);
+        if(physical_failed_||!slot||slot->stage!=PhysicalStage::Live)return false;
+        slot->stage=PhysicalStage::Cancelled;return true;
+    }
+    bool settle_physical(const PhysicalTicket& ticket){
+        std::lock_guard<std::mutex> lock(gate_);
+        auto* slot=lookup_physical(ticket);
+        if(physical_failed_||!slot||!pending_physical(*slot))return false;
+        slot->stage=PhysicalStage::Free;return true;
+    }
+    bool quarantine_physical(const PhysicalTicket& ticket){
+        std::lock_guard<std::mutex> lock(gate_);
+        auto* slot=lookup_physical(ticket);
+        if(!slot||!pending_physical(*slot))return false;
+        slot->stage=PhysicalStage::Quarantine;physical_failed_=true;return true;
+    }
     bool close(){
         std::lock_guard<std::mutex> lock(gate_);
         if(closed_)return false;
@@ -81,7 +124,9 @@ public:
         if(retired_)return true;
         bool clean=true;
         for(auto& pool:pools_)if(!pool->release_storage())clean=false;
-        if(!clean||!ledger_->try_retire())return false;
+        if(!clean||physical_failed_)return false;
+        for(const auto& slot:physical_)if(slot.stage!=PhysicalStage::Free)return false;
+        if(!ledger_->try_retire())return false;
         retired_=true;return true;
     }
     // Diagnostic only; worker settlement may interleave individual snapshots.
@@ -90,21 +135,40 @@ public:
         std::size_t reserved_bytes;
         std::vector<Pool::Snapshot> pools;
         Ledger::RetirementDebt debt;
+        std::size_t physical_live=0,physical_cancelled=0,physical_quarantine=0;
+        bool physical_failed=false;
     };
     Snapshot snapshot() const {
         std::lock_guard<std::mutex> lock(gate_);
         Snapshot result{closed_,retired_,reserved_,{},ledger_->retirement_debt()};
         result.pools.reserve(pools_.size());
         for(const auto& pool:pools_)result.pools.push_back(pool->snapshot());
+        for(const auto& slot:physical_)switch(slot.stage){
+            case PhysicalStage::Free:break;
+            case PhysicalStage::Live:++result.physical_live;break;
+            case PhysicalStage::Cancelled:++result.physical_cancelled;break;
+            case PhysicalStage::Quarantine:++result.physical_quarantine;break;
+        }
+        result.physical_failed=physical_failed_;
         return result;
     }
 private:
+    enum class PhysicalStage { Free, Live, Cancelled, Quarantine };
+    struct PhysicalSlot {std::uint64_t serial=0;PhysicalStage stage=PhysicalStage::Free;};
+    static bool pending_physical(const PhysicalSlot& slot){return slot.stage==PhysicalStage::Live||slot.stage==PhysicalStage::Cancelled;}
+    PhysicalSlot* lookup_physical(const PhysicalTicket& ticket){
+        if(ticket.owner_!=identity_||ticket.index_>=physical_.size())return nullptr;
+        auto& slot=physical_[ticket.index_];return slot.serial==ticket.serial_?&slot:nullptr;
+    }
+    static std::size_t checked_physical(std::size_t n){if(n>4096)throw std::invalid_argument("physical receipt bounds");return n;}
     static std::size_t checked_pools(std::size_t n){if(!n||n>4096)throw std::invalid_argument("registry bounds");return n;}
     static std::size_t checked_storage(std::size_t n){if(!n)throw std::invalid_argument("registry bounds");return n;}
     const std::size_t max_pools_,max_storage_;
     const std::shared_ptr<const Identity> identity_=std::make_shared<Identity>();
     const std::shared_ptr<Ledger> ledger_;
     std::vector<std::unique_ptr<Pool>> pools_;
+    std::vector<PhysicalSlot> physical_;
+    bool physical_failed_=false;
     std::size_t reserved_=0;
     bool closed_=false,retired_=false;
     mutable std::mutex gate_;
