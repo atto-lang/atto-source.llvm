@@ -2,6 +2,9 @@
 #include "oreslang/runtime/TrustedActorBufferPool.hpp"
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -25,7 +28,7 @@ public:
 
     TrustedActorBufferMailbox(std::shared_ptr<TrustedActorBufferPool> pool,
                               TrustedBufferActor recipient, std::size_t capacity)
-        : pool_(std::move(pool)), recipient_(recipient), entries_(capacity) {
+        : pool_(std::move(pool)), recipient_(recipient), entries_(capacity), serials_(capacity) {
         if (!pool_ || !recipient_.id || !recipient_.incarnation || !capacity)
             throw std::invalid_argument("mailbox requires a pool, recipient and slots");
     }
@@ -41,8 +44,11 @@ public:
         std::lock_guard<std::mutex> guard(mutex_);
         if (closed_) throw std::logic_error("buffer mailbox closed");
         if (count_ == entries_.size()) throw std::logic_error("buffer mailbox full");
+        if (last_serial_ == std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("mailbox serial exhausted");
         Handle transferred = pool_->take(owned, sender, recipient_);
         entries_[tail_] = std::move(transferred); // noexcept
+        serials_[tail_] = ++last_serial_;
         tail_ = (tail_ + 1) % entries_.size();
         ++count_;
     }
@@ -60,6 +66,39 @@ public:
         head_ = (head_ + 1) % entries_.size();
         --count_;
         return out;
+    }
+
+    // Local serial is publication order, not a portable actor identity.
+    // Only the authenticated, serialized host adapter may bind it to a trace.
+    struct ReplayMessage {
+        std::uint64_t serial;
+        std::vector<std::uint8_t> frame;
+        bool operator==(const ReplayMessage& other) const {
+            return serial == other.serial && frame == other.frame;
+        }
+    };
+    using ReplayHead = std::variant<ReplayMessage, PollStatus>;
+
+    ReplayHead replay_head(TrustedBufferActor reader, std::size_t limit) const {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (!(reader == recipient_)) throw std::logic_error("incorrect mailbox recipient");
+        return replay_head_locked(limit);
+    }
+
+    // Compare under the publication lock before dequeue. A bounded snapshot
+    // failure or mismatch leaves queue ownership and credits unchanged.
+    // A returned handle still requires the existing receiver lease.
+    std::optional<PollOutcome> replay_poll(TrustedBufferActor reader,
+                                          const ReplayHead& expected,
+                                          std::size_t limit) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (!(reader == recipient_)) throw std::logic_error("incorrect mailbox recipient");
+        if (!(replay_head_locked(limit) == expected)) return std::nullopt;
+        if (!count_) return PollOutcome{closed_ ? PollStatus::Closed : PollStatus::OpenEmpty};
+        Handle out = std::move(entries_[head_]);
+        head_ = (head_ + 1) % entries_.size();
+        --count_;
+        return PollOutcome{std::move(out)};
     }
 
     // Preserve the existing throwing compatibility API.
@@ -102,10 +141,18 @@ public:
     void close() noexcept { (void)abort(); }
 
 private:
+    ReplayHead replay_head_locked(std::size_t limit) const {
+        if (!count_) return closed_ ? PollStatus::Closed : PollStatus::OpenEmpty;
+        return ReplayMessage{serials_[head_],
+            pool_->snapshot_bounded(entries_[head_], recipient_, limit)};
+    }
+
     std::shared_ptr<TrustedActorBufferPool> pool_;
     const TrustedBufferActor recipient_;
     mutable std::mutex mutex_;
     std::vector<Handle> entries_;
+    std::vector<std::uint64_t> serials_;
+    std::uint64_t last_serial_ = 0;
     std::size_t head_ = 0;
     std::size_t tail_ = 0;
     std::size_t count_ = 0;

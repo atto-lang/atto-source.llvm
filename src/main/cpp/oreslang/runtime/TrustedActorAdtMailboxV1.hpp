@@ -34,6 +34,40 @@ public:
         if (auto* status=std::get_if<PollStatus>(&result)) return *status;
         return decode_consumed(std::get<TrustedActorBufferMailbox::Handle>(result),receiver);
     }
+    struct ReplayMessage {
+        std::uint64_t serial;
+        Value value;
+        bool operator==(const ReplayMessage& other) const {
+            return serial == other.serial && value == other.value;
+        }
+    };
+    using ReplayHead = std::variant<ReplayMessage, PollStatus>;
+
+    ReplayHead replay_head(TrustedBufferActor receiver) const {
+        auto head = mailbox_.replay_head(receiver, Wire::max_wire_bytes);
+        if (auto* status = std::get_if<PollStatus>(&head)) return *status;
+        const auto& message = std::get<TrustedActorBufferMailbox::ReplayMessage>(head);
+        return ReplayMessage{message.serial, Wire::decode(message.frame)};
+    }
+
+    std::optional<PollOutcome> replay_poll(TrustedBufferActor receiver,
+                                           const ReplayHead& expected) {
+        TrustedActorBufferMailbox::ReplayHead raw;
+        if (auto* status = std::get_if<PollStatus>(&expected)) {
+            raw = *status;
+        } else {
+            const auto& message = std::get<ReplayMessage>(expected);
+            raw = TrustedActorBufferMailbox::ReplayMessage{
+                message.serial, Wire::encode(message.value)};
+        }
+        auto result = mailbox_.replay_poll(receiver, raw, Wire::max_wire_bytes);
+        if (!result) return std::nullopt;
+        if (auto* status = std::get_if<PollStatus>(&*result)) return PollOutcome{*status};
+        // As in ordinary poll, failure after successful dequeue is terminal
+        // consumption, not authorization to retry the same physical operation.
+        return PollOutcome{decode_consumed(
+            std::get<TrustedActorBufferMailbox::Handle>(*result), receiver)};
+    }
     Value receive(TrustedBufferActor receiver) {
         return decode_consumed(mailbox_.receive(receiver),receiver);
     }
