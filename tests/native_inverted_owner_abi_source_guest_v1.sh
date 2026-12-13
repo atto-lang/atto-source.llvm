@@ -12,7 +12,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 "$COMPILER" --owner-backed-inverted-abi "$SOURCE" > "$TMP/source-owner.ll"
 test -s "$TMP/source-owner.ll"
-grep -q '@atto_inverted_owner_append_row_v1' "$TMP/source-owner.ll"
+grep -q '@atto_inverted_owner_append_i64_pair_v1' "$TMP/source-owner.ll"
 grep -q '@atto_inverted_owner_acquire_write_v1' "$TMP/source-owner.ll"
 grep -q '@atto_inverted_owner_acquire_read_v1' "$TMP/source-owner.ll"
 if grep -Eq 'alloca \[[0-9]+ x i64\]' "$TMP/source-owner.ll"; then
