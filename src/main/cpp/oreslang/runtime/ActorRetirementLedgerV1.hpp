@@ -16,6 +16,7 @@ class ActorRetirementLedgerV1 final {
     enum class Stage { Free, Handler, Allocating, Io, IoCancelRequested, Callback };
     struct Slot { std::uint64_t serial=0; Stage stage=Stage::Free; std::size_t bytes=0; };
     friend class ActorIoExecutionV1;
+    friend class ActorIoBufferPoolV1;
 public:
     class Ticket {
         friend class ActorRetirementLedgerV1;
