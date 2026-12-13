@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Restricted real-compiler fixture: provider-only update latency, not a production build benchmark."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -26,6 +27,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--compiler", type=Path, required=True)
     parser.add_argument("--clang", type=Path, required=True)
+    parser.add_argument('--consumers', type=int, default=8, choices=(1, 8, 32, 128))
+    parser.add_argument('--jobs', type=int, default=1, choices=(1, 2, 4, 8))
+    parser.add_argument('--rounds', type=int, default=7, choices=(3, 5, 7))
     args = parser.parse_args()
     compiler = str(args.compiler.resolve(strict=True))
     clang = str(args.clang.resolve(strict=True))
@@ -34,7 +38,7 @@ def main():
     for key in ("LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT"):
         env.pop(key, None)
     samples = []
-    consumers = 8
+    consumers = args.consumers
     with tempfile.TemporaryDirectory(prefix="atto-link-update-") as directory:
         root = Path(directory)
         def run(*argv, expected=0, output=None):
@@ -76,11 +80,16 @@ def main():
             return ms
 
         def link_static():
-            total=0.0
-            for i in range(consumers):
-                ms,_,_=run(clang,f"consumer{i}.o","lib/provider.a","-o",f"static{i}")
-                total+=ms
-            return total
+            def link(i):
+                run(clang,f"consumer{i}.o","lib/provider.a","-o",f"static{i}")
+            start=time.perf_counter_ns()
+            if args.jobs==1:
+                for i in range(consumers):
+                    link(i)
+            else:
+                with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                    list(pool.map(link,range(consumers)))
+            return (time.perf_counter_ns()-start)/1e6
 
         def verify(mode,revision):
             for i in range(consumers):
@@ -105,7 +114,7 @@ def main():
         verify("static",0);verify("shared",0)
         stable = {p:digest(root/p) for i in range(consumers) for p in (f"consumer{i}.atto",f"consumer{i}.ll",f"consumer{i}.o",f"shared{i}")}
         previous=0
-        for trial in range(8):
+        for trial in range(args.rounds+1):
             revision=1-previous
             old_provider=digest(root/"lib/libprovider.so.1")
             front_ms,obj_ms=provider(revision)
@@ -130,7 +139,8 @@ def main():
             if trial!=0: samples.append(sample)  # first update is warm-up, excluded from summary
             previous=revision
         medians={k:round(statistics.median(s[k] for s in samples),3) for k in samples[0] if k!="trial"}
-        print("RESTRICTED_UPDATE_BENCHMARK_PASS "+json.dumps({"compiler_sha256":digest(compiler),"consumers":consumers,"measured_rounds":len(samples),"warmup_rounds":1,"static_consumer_relinks":consumers*len(samples),"dynamic_consumer_relinks":0,"stable_consumer_artifacts":len(stable),"medians_ms":medians},sort_keys=True),flush=True)
+        ranges={k:[round(min(s[k] for s in samples),3),round(max(s[k] for s in samples),3)] for k in ("dynamic_update_ms","static_update_ms")}
+        print("RESTRICTED_UPDATE_BENCHMARK_PASS "+json.dumps({"compiler_sha256":digest(compiler),"consumers":consumers,"jobs":args.jobs,"visible_cpu_count":len(os.sched_getaffinity(0)),"measured_rounds":len(samples),"warmup_rounds":1,"static_consumer_relinks":consumers*len(samples),"dynamic_consumer_relinks":0,"stable_consumer_artifacts":len(stable),"medians_ms":medians,"ranges_ms":ranges},sort_keys=True),flush=True)
 
 
 if __name__ == "__main__":
