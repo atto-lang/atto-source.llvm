@@ -8,6 +8,7 @@ on:
       - 'tests/header-import-host-baseline.sh'
       - 'tests/fixed-header-m1-fixture.sh'
       - 'tests/scalar-interface-host.sh'
+      - 'tests/scalar-native-call-host.sh'
       - '.github/workflows/shared-linkage-candidate.yml'
   workflow_dispatch:
 permissions:
@@ -55,6 +56,8 @@ jobs:
           bash tests/header-import-host-baseline.sh
           git hash-object tests/scalar-interface-host.sh
           bash tests/scalar-interface-host.sh
+          git hash-object tests/scalar-native-call-host.sh
+          bash tests/scalar-native-call-host.sh
   bounded-invalidation-model:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
