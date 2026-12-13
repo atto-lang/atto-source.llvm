@@ -4,6 +4,7 @@ on:
     paths:
       - 'tests/shared-link-host-baseline.sh'
       - 'tests/shared-link-m1-guest.sh'
+      - 'tests/linkage-invalidation-model.cpp'
       - '.github/workflows/shared-linkage-candidate.yml'
   workflow_dispatch:
 permissions:
@@ -30,6 +31,28 @@ jobs:
           git rev-parse HEAD HEAD^{tree}
           git hash-object tests/shared-link-host-baseline.sh
           bash tests/shared-link-host-baseline.sh
+  bounded-invalidation-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute host-only bounded model with two native toolchains
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD HEAD^{tree}
+          git hash-object tests/linkage-invalidation-model.cpp
+          g++ --version
+          clang++ --version
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror tests/linkage-invalidation-model.cpp -o "$RUNNER_TEMP/linkage-model-gcc"
+          "$RUNNER_TEMP/linkage-model-gcc"
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer tests/linkage-invalidation-model.cpp -o "$RUNNER_TEMP/linkage-model-clang"
+          "$RUNNER_TEMP/linkage-model-clang"
   restricted-m1:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
