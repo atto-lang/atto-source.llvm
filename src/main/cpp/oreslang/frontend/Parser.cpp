@@ -6532,6 +6532,10 @@ private:
         auto scoped_local = [&]() {
             Statement statement; statement.kind = Statement::Kind::ScopedLocal;
             statement.offset = token_.offset;
+            if (at_literal_transfer_binding()) {
+                statement.branch_local = std::make_unique<LocalBinding>(literal_transfer_binding(true));
+                return statement;
+            }
             const bool default_readonly =
                 token_.text == "int" || token_.text == "bool" ||
                 token_.text == "string" || token_.text == "String";
@@ -6887,6 +6891,10 @@ private:
                         token_.text == "int" || token_.text == "bool" ||
                         token_.text == "string" || token_.text == "String") {
                     actions.push_back(scoped_local());
+                    continue;
+                }
+                if (at_literal_transfer_set()) {
+                    actions.push_back(literal_transfer_set());
                     continue;
                 }
                 // Contextual `set name = expr` shares the existing scalar-write checks.
@@ -10393,7 +10401,7 @@ private:
             fail("E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal");
         return rhs;
     }
-    LocalBinding literal_transfer_binding() {
+    LocalBinding literal_transfer_binding(bool scoped = false) {
         LocalBinding binding;
         binding.offset = token_.offset;
         require("let");
@@ -10407,7 +10415,14 @@ private:
         binding.initializer = literal_transfer_rhs();
         require(";");
         // All ordinary local declaration checks remain authoritative.
-        class_literal_locals_.erase(binding.name);
+        if (scoped) {
+            // A scoped literal must not mutate the parser's outer nominal
+            // receiver tables or shadow an outer tracked class authority.
+            if (class_literal_locals_.count(binding.name) || class_receivers_.count(binding.name))
+                fail("E_OWNERSHIP: scoped literal transfer shadows tracked class");
+        } else {
+            class_literal_locals_.erase(binding.name);
+        }
         return binding;
     }
     Statement literal_transfer_set() {
