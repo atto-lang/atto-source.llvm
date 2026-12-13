@@ -53,7 +53,51 @@ public:
 };
 static Bytes fingerprint(const Bytes& b){check(accepted(b));Hash h;h.add(domain,sizeof(domain));h.add(b);return h.finish();}
 static std::string hex(const Bytes& b){const char* digits="0123456789abcdef";std::string s;for(auto v:b){s+=digits[v>>4];s+=digits[v&15];}return s;}
+static void frame_boundaries() {
+    unsigned roundtrips=0,prefixes=0,suffixes=0,headers=0;
+    for (std::size_t n=1;n<=64;++n) {
+        const std::string symbol(n,'x');
+        for(unsigned a=0;a<=3;++a)for(unsigned c=0;c<=3;++c){
+            if(a==0 && c!=0)continue;
+            Bytes p;if(a)p.push_back(static_cast<std::uint8_t>(a));if(c)p.push_back(static_cast<std::uint8_t>(c));
+            for(unsigned r=0;r<=3;++r){
+                const auto b=encode({symbol,p,static_cast<std::uint8_t>(r)});
+                check(b.size()==13+n+p.size() && accepted(b));++roundtrips;
+                for(std::size_t len=0;len<b.size();++len){check(!accepted(Bytes(b.begin(),b.begin()+len)));++prefixes;}
+                auto extended=b;extended.push_back(0);check(!accepted(extended));++suffixes;
+            }
+        }
+        for(std::size_t k=0;k<=2;++k){
+            const auto b=encode({symbol,Bytes(k,1),2});
+            for(auto offset:std::array<std::size_t,2>{10,11+n}){
+                for(unsigned value=0;value<256;++value){
+                    if(value==b[offset])continue;
+                    auto changed=b;changed[offset]=static_cast<std::uint8_t>(value);
+                    check(!accepted(changed));++headers;
+                }
+            }
+        }
+    }
+    check(roundtrips==3328 && prefixes==156800 && suffixes==3328 && headers==97920);
+    std::cout<<"SCALAR_FRAME_BOUNDARIES_PASS roundtrips="<<roundtrips<<" prefixes="<<prefixes<<" suffixes="<<suffixes<<" headers="<<headers<<'\n';
+    const auto b=encode({std::string(64,'x'),{1,2},3});
+    unsigned cases=0,valid=0;
+    for(std::size_t i=0;i<64;++i)for(unsigned value=0;value<256;++value){
+        auto changed=b;changed[11+i]=static_cast<std::uint8_t>(value);
+        const bool alpha=(value>=65 && value<=90)||(value>=97 && value<=122);
+        const bool expected=alpha||value==95||(i>0 && value>=48 && value<=57);
+        Signature s{};
+        check(decode(changed,s)==expected);
+        if(expected){
+            check(static_cast<unsigned char>(s.name[i])==value && encode(s)==changed);++valid;
+        }
+        ++cases;
+    }
+    check(cases==16384 && valid==4022);
+    std::cout<<"SCALAR_NAME_ALPHABET_PASS cases="<<cases<<" accepted="<<valid<<" rejected="<<cases-valid<<'\n';
+}
 int main(){
+    frame_boundaries();
     auto golden=encode({"f",{1,2},3});
     check(hex(golden)=="4154544f414249310101016602010203");
     check(hex(fingerprint(golden))=="577a7c9f5756166a5093d149875506485450d80e14fa539e8d386fd370343cb5");

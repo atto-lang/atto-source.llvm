@@ -5330,6 +5330,11 @@ private:
         if (token_.text == "gpu" || token_.text == "cpu" || token_.text == "quantum") {
             fail("native execution domain lowering unsupported");
         }
+        if (token_.text == "suspends" || token_.text == "susp" || token_.text == "suspend") {
+            Lexer lookahead = lexer_;
+            if (lookahead.next().text == "critical")
+                fail("E_CRITICAL_SUSPENDS_DECL: native critical body cannot suspend");
+        }
         if (token_.text == "suspends" || token_.text == "susp") {
             // Closed root only: lower directly to the existing checked
             // one-producer/one-observer scheduler ABI, never actor or FFI.
@@ -5393,7 +5398,11 @@ private:
             fail("native reader/writer critical declaration requires compiler-checked RW gate and scheduler-owned logical permits");
         }
         if (token_.text == "critical") {
-            fail("native critical declaration requires compiler lowering and scheduler-owned logical critical tickets");
+            Lexer lookahead = lexer_;
+            const auto next = lookahead.next().text;
+            if (next == "suspends" || next == "susp" || next == "suspend")
+                fail("E_CRITICAL_SUSPENDS_DECL: native critical body cannot suspend");
+            fail("E_CRITICAL_UNLOWERED: native critical declaration requires compiler lowering and scheduler-owned logical critical tickets");
         }
         if (token_.text == "actor" || token_.text == "async" ||
             token_.text == "generator" || token_.text == "isoactor") {
