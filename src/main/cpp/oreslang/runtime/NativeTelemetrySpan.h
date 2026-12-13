@@ -56,6 +56,20 @@ uint64_t ores_native_telemetry_log_drain(
     OresNativeTelemetryLogEvent* destination, uint64_t max_events);
 OresNativeTelemetryLogStats ores_native_telemetry_log_stats(void);
 
+/* Trusted same-carrier safe-point capture only. Not async-signal-safe,
+ * cross-carrier readable, actor-attributed, or a portable wire format.
+ * Only pending log metadata is copied; drained history is not retained.
+ * Caller owns a full output object; unused slots are zeroed. */
+typedef struct OresNativeCrashLogSite {
+    uint64_t sequence, routine_high, routine_low, site_high, site_low;
+    uint64_t native_scope_token;
+} OresNativeCrashLogSite;
+typedef struct OresNativeCrashLogSnapshot {
+    uint64_t written, dropped, consumed, count;
+    OresNativeCrashLogSite sites[ORES_NATIVE_TELEMETRY_LOG_CAPACITY];
+} OresNativeCrashLogSnapshot;
+int ores_native_telemetry_crash_log_snapshot(OresNativeCrashLogSnapshot* out);
+
 /* Caller-owned, thread-local snapshot; no pointers or active frames returned. */
 OresNativeTelemetrySnapshot ores_native_telemetry_snapshot(void);
 

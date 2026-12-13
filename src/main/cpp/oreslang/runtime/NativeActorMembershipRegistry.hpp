@@ -75,6 +75,8 @@ public:
     NativeActorMembershipRegistry& operator=(const NativeActorMembershipRegistry&) = delete;
 
     std::uint64_t runtime_id() const noexcept { return runtime_id_; }
+    // Non-authoritative process-local identity for dependent host ledgers.
+    std::uint64_t registry_incarnation() const noexcept { return instance_id_; }
 
     // Trusted host-only transaction view. Lock order: membership before
     // dependent delivery locks. Callback must not call the registry again,
