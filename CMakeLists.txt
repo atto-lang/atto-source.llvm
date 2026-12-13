@@ -5818,6 +5818,13 @@ if(BUILD_TESTING)
     add_test(NAME owned_reservation_test COMMAND owned_reservation_test)
     set_tests_properties(owned_reservation_test PROPERTIES TIMEOUT 60)
 
+    add_executable(reservation_history_test verification/reservation_history_test.cpp)
+    target_include_directories(reservation_history_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime")
+    target_compile_features(reservation_history_test PRIVATE cxx_std_20)
+    target_link_libraries(reservation_history_test PRIVATE Threads::Threads)
+    add_test(NAME reservation_history_test COMMAND reservation_history_test)
+    set_tests_properties(reservation_history_test PROPERTIES TIMEOUT 60)
+
     find_package(Threads REQUIRED)
     add_executable(oreslang-parallel-layout-kernel-test tests/parallel_layout_kernel.cpp)
     target_include_directories(oreslang-parallel-layout-kernel-test PRIVATE
