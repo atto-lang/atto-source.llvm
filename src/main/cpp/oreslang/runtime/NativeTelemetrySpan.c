@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "oreslang/runtime/NativeTelemetrySpan.h"
+#include "oreslang/runtime/NativeTelemetryLoss.h"
 
 #include <stdatomic.h>
 #include <stddef.h>
@@ -23,12 +24,12 @@ typedef struct {
     uint32_t depth;
     uint64_t started;
     uint64_t ended;
-    uint64_t dropped;
+    OresTelemetryLoss dropped;
     uint64_t last_duration_ns;
     OresNativeTelemetryFrame frames[ORES_TRACE_MAX_DEPTH];
     uint64_t log_written;
     uint64_t log_consumed;
-    uint64_t log_dropped;
+    OresTelemetryLoss log_dropped;
     OresNativeTelemetryLogEvent log_events[ORES_NATIVE_TELEMETRY_LOG_CAPACITY];
 } OresNativeTelemetryCarrier;
 
@@ -80,7 +81,7 @@ uint64_t ores_native_telemetry_span_begin(const char* operation, uint64_t length
             || c->depth >= ORES_TRACE_MAX_DEPTH
             || c->next_id >= ORES_TRACE_MAX_GENERATION
             || ores_telemetry_carrier_id(c) == 0) {
-        ++c->dropped;
+        ores_telemetry_loss_record(&c->dropped);
         return 0;
     }
     const uint64_t id = ++c->next_id;
@@ -112,7 +113,7 @@ void ores_native_telemetry_span_end(uint64_t token) {
 OresNativeTelemetrySnapshot ores_native_telemetry_snapshot(void) {
     const OresNativeTelemetryCarrier* c = &ores_telemetry_carrier;
     OresNativeTelemetrySnapshot result = {
-        c->started, c->ended, c->dropped, (uint64_t)c->depth,
+        c->started, c->ended, c->dropped.count, (uint64_t)c->depth,
         c->last_duration_ns
     };
     return result;
@@ -121,7 +122,7 @@ OresNativeTelemetrySnapshot ores_native_telemetry_snapshot(void) {
 /* Every receipt is copied into a carrier-local fixed array. No heap,
  * formatter, output sink or waiting when guest actor code publishes. */
 static void ores_native_telemetry_log_drop(OresNativeTelemetryCarrier* c) {
-    if (c->log_dropped != UINT64_MAX) ++c->log_dropped;
+    ores_telemetry_loss_record(&c->log_dropped);
 }
 
 int ores_native_telemetry_log_info(uint64_t routine_high, uint64_t routine_low,
@@ -183,7 +184,7 @@ uint64_t ores_native_telemetry_log_drain(
 OresNativeTelemetryLogStats ores_native_telemetry_log_stats(void) {
     const OresNativeTelemetryCarrier* c = &ores_telemetry_carrier;
     OresNativeTelemetryLogStats stats = {
-        c->log_written, c->log_dropped,
+        c->log_written, c->log_dropped.count,
         c->log_written - c->log_consumed
     };
     return stats;
@@ -197,7 +198,7 @@ int ores_native_telemetry_crash_log_snapshot(OresNativeCrashLogSnapshot* out) {
         return 0;
     memset(out, 0, sizeof(*out));
     out->written = c->log_written;
-    out->dropped = c->log_dropped;
+    out->dropped = c->log_dropped.count;
     out->consumed = c->log_consumed;
     out->count = c->log_written - c->log_consumed;
     for (uint64_t i = 0; i < out->count; ++i) {
@@ -209,4 +210,13 @@ int ores_native_telemetry_crash_log_snapshot(OresNativeCrashLogSnapshot* out) {
             event->native_scope_token};
     }
     return 1;
+}
+
+OresNativeTelemetryLossSnapshot ores_native_telemetry_loss_snapshot(void) {
+    const OresNativeTelemetryCarrier* c = &ores_telemetry_carrier;
+    const OresNativeTelemetryLossSnapshot result = {
+        c->dropped.count, c->log_dropped.count,
+        c->dropped.lower_bound, c->log_dropped.lower_bound
+    };
+    return result;
 }
