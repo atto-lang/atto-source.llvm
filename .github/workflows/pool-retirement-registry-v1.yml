@@ -31,6 +31,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
+          "$CXX" -std=c++17 -O2 -pthread -Wall -Wextra -Wpedantic -Werror -Isrc/main/cpp/oreslang/runtime tests/pool_retirement_registry_v1_test.cpp -o "$RUNNER_TEMP/registry-strict"
+          timeout 90 "$RUNNER_TEMP/registry-strict"
           for test in pool_retirement_registry_v1_test actor_pooled_io_release_v1_test actor_pooled_composition_test; do
             "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime tests/"$test.cpp" -o "$RUNNER_TEMP/test"
             timeout 90 "$RUNNER_TEMP/test"

@@ -60,6 +60,10 @@ int main(){
     }
     {Registry r(3,24,4,16);try{r.register_pool(2,13);throw std::runtime_error("budget not enforced");}catch(const std::invalid_argument&){}
      check(r.snapshot().reserved_bytes==0);r.register_pool(2,12);r.close();check(r.try_retire());}
+    // Sealed registry with spare capacity must never admit another pool.
+    {Registry r(2,24,4,24);r.register_pool(1,8);r.close();
+     deny([&]{r.register_pool(1,8);});check(r.try_retire());
+     deny([&]{r.register_pool(1,8);});check(r.snapshot().pools.size()==1&&r.snapshot().reserved_bytes==8);}
     // Work outlives registry wrapper safely: shared ledger + physical lease.
     {std::unique_ptr<Registry::Work> work;{Registry r(1,8,2,8);auto p=r.register_pool(1,8);auto h=r.begin_handler();work=r.launch(p,h);r.finish_handler(h);r.close();}finish(*work);}
     // Abandoned work returns the physical slot, but outstanding debt blocks retirement.
