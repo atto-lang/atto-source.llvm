@@ -670,13 +670,15 @@ int main(int argc, char** argv) {
         }
     }
 #ifdef ATTO_TEST_INTERFACE_CONSUMER
-    // Test-only fixed metadata. Production builds have no such CLI mode.
+    // Test-only fixed metadata and checked scalar interface projection.
+    // Production builds have no such CLI modes.
     if ((argc==3 && std::string_view(argv[1])=="--selftest-interface-consumer") ||
-        (argc==4 && std::string_view(argv[1])=="--selftest-interface-provider")) {
+        (argc==4 && (std::string_view(argv[1])=="--selftest-interface-provider" ||
+                     std::string_view(argv[1])=="--selftest-interface-export"))) {
         try {
             using namespace oreslang::package_interface;
             const std::string mode=argv[2];
-            auto fixture=[](const std::string& name,const std::string& signature,const std::string& release="1") {
+            auto interface_bytes=[](const std::string& name,const std::string& function,const std::string& signature) {
                 std::vector<std::uint8_t> bytes={'O','R','E','S','I',0,1};
                 auto str=[&](const std::string& v){
                     const auto n=static_cast<std::uint32_t>(v.size());
@@ -686,7 +688,11 @@ int main(int argc, char** argv) {
                 str(name);str("atto-llvm-1");str("llvm-aot-v1");str("ownership-strict-v1");
                 bytes.insert(bytes.end(),{0,0,0,2});
                 str(name);bytes.push_back(0);str(name);str("");
-                str(name);bytes.push_back(1);str("value");str(signature);
+                str(name);bytes.push_back(1);str(function);str(signature);
+                return bytes;
+            };
+            auto fixture=[&](const std::string& name,const std::string& signature,const std::string& release="1") {
+                const auto bytes=interface_bytes(name,"value",signature);
                 DependencyPin pin{name,"fixture/"+name+"@"+release,"atto-llvm-1","llvm-aot-v1",
                     "ownership-strict-v1",{{name,sha256(bytes)}}};
                 return admit(pin,{{name,bytes}});
@@ -707,9 +713,25 @@ int main(int argc, char** argv) {
                 const auto identity=capture_source_identity(argv[3],65536,"provider fixture source exceeds limit");
                 const auto bytes=read_regular_source(argv[3],65536,"provider fixture source exceeds limit",nullptr,&identity);
                 require_valid_source_utf8(bytes);
-                std::cout<<oreslang::emit_verified_scalar_namespace_provider(
+                const auto ir=oreslang::emit_verified_scalar_namespace_provider(
                     bytes,digest,{proof,slot,module},module,"value");
-                return 0;
+                if (std::string_view(argv[1])=="--selftest-interface-export") {
+                    // The same independently pinned fixture and checked provider
+                    // path must succeed before projecting any interface bytes.
+                    auto declaration=oreslang::parse_unresolved_program(bytes);
+                    const auto& fn=declaration.functions.at(0);
+                    // The checked provider path above admits only this scalar ABI.
+                    if (declaration.module!=module || !fn.exported || fn.name!="value" ||
+                        fn.return_type!=oreslang::ScalarType::I64 || !fn.parameters.empty())
+                        throw std::runtime_error("unexpected checked scalar interface");
+                    const auto projected=interface_bytes(declaration.module,fn.name,"():int");
+                    if (projected!=interface_bytes(module,"value","():int"))
+                        throw std::runtime_error("fixture interface projection mismatch");
+                    std::cout.write(reinterpret_cast<const char*>(projected.data()),
+                                    static_cast<std::streamsize>(projected.size()));
+                } else std::cout<<ir;
+                std::cout.flush();
+                return std::cout?0:1;
             }
             auto cart=fixture("cart",mode=="signature"?"():bool":"():int");
             auto tax=fixture("tax","():int");
