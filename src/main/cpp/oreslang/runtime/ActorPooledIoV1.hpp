@@ -75,6 +75,14 @@ public:
         std::lock_guard<std::mutex> lock(state_->mutex);
         return {state_->free.size(),state_->available,state_->free.size()-state_->available,state_->closed};
     }
+    // Pool-level physical storage accounting, not a joint ledger snapshot.
+    // Available storage is reusable, not deallocated heap memory.
+    struct Snapshot {std::size_t capacity,extent,available,leased,storage_bytes;bool closed; bool drained() const noexcept {return closed&&leased==0;}};
+    Snapshot snapshot() const {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        const auto capacity=state_->free.size();
+        return {capacity,state_->extent,state_->available,capacity-state_->available,state_->storage.size(),state_->closed};
+    }
     std::size_t available() const {
         std::lock_guard<std::mutex> lock(state_->mutex);return state_->available;
     }

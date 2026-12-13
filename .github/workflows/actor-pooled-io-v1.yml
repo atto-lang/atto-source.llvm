@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/ActorPooledIoV1.hpp'
       - 'tests/actor_pooled_io_v1_test.cpp'
+      - 'tests/actor_pooled_composition_test.cpp'
       - 'src/main/cpp/oreslang/runtime/ActorRetirementLedgerV1.hpp'
       - '.github/workflows/actor-pooled-io-v1.yml'
   workflow_dispatch:
@@ -30,3 +31,5 @@ jobs:
           set -euo pipefail
           "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime tests/actor_pooled_io_v1_test.cpp -o "$RUNNER_TEMP/test"
           timeout 35 "$RUNNER_TEMP/test"
+          "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime tests/actor_pooled_composition_test.cpp -o "$RUNNER_TEMP/composed"
+          timeout 90 "$RUNNER_TEMP/composed"
