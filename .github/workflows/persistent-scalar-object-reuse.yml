@@ -36,6 +36,6 @@ jobs:
           rustc --edition=2021 -D warnings scripts/audit_no_gc_ir.rs -o "$RUNNER_TEMP/build/oreslang-no-gc-ir-audit"
           export ORESLANG_LLVMC="$RUNNER_TEMP/build/oreslang-llvmc" ORES_NO_GC_IR_AUDIT="$RUNNER_TEMP/build/oreslang-no-gc-ir-audit" CLANG=/usr/bin/clang-19
           bash tests/atto_interface_mixed_linkage.sh
-          test "$(git hash-object tests/persistent_scalar_object_reuse.py)" = 4da39b9c76aa05b9517fb98d606f66ef90bd072b
+          test "$(git hash-object tests/persistent_scalar_object_reuse.py)" = 05a017a49a2742a72267414d43ff8a625c6fd17f
           python3 tests/persistent_scalar_object_reuse.py --compiler "$RUNNER_TEMP/build/oreslang-llvmc" --clang /usr/bin/clang-19
           git diff --exit-code HEAD --
