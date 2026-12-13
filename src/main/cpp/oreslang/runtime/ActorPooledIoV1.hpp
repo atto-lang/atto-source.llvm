@@ -92,6 +92,15 @@ public:
         std::vector<std::uint8_t>().swap(state_->storage);
         return true;
     }
+    // Trusted caller supplies the associated ledger and other retirement fences.
+    // Storage release is irreversible after close, so no nested locks are needed.
+    bool try_retire_after_storage_release(ActorRetirementLedgerV1& ledger) const {
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            if(!state_->storage.empty())return false;
+        }
+        return ledger.try_retire();
+    }
     std::size_t available() const {
         std::lock_guard<std::mutex> lock(state_->mutex);return state_->available;
     }
@@ -144,6 +153,7 @@ public:
         // Release physical slot before refunding logical credit. No callback
         // may still be accessing it; no retirement gap exists before refund.
         lease_.release();
+        error_=nullptr;
         ledger_.finish_handler(ticket_);
         stage_.store(Stage::Settled);
         return failure;
