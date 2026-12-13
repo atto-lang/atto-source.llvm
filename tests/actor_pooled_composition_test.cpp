@@ -41,5 +41,13 @@ int main(){
         check(!p.settle([](auto&,auto){}));check(!q.settle([](auto&,auto){}));expect(2);
         fresh.close();fresh.finish_handler(h);check(fresh.try_retire());
     }
+    // Closing the shared pool does not retire a charged actor obligation.
+    ActorRetirementLedgerV1 ledger(2,16);auto h=ledger.begin_handler();
+    ActorPooledIoV1 w(pool,ledger,h);pool.close();
+    auto s=pool.snapshot();check(s.closed&&!s.drained()&&s.leased==1);
+    deny([&]{ActorPooledIoV1 rejected(pool,ledger,h);});
+    ledger.close();ledger.finish_handler(h);w.run([](auto& v){v[0]=9;});
+    check(!w.settle([&](auto& v,auto e){check(!e&&v[0]==9&&!pool.snapshot().drained()&&!ledger.try_retire());}));
+    s=pool.snapshot();check(s.closed&&s.drained()&&s.storage_bytes==32&&ledger.try_retire());
     std::cout<<"POOLED_COMPOSITION_PASS cases=256 guest=no\n";
 }
