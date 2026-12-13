@@ -14,7 +14,8 @@ _Static_assert(sizeof(int64_t) == 8, "width");
 _Static_assert(_Generic(&atto_add_i64, int64_t (*)(int64_t, int64_t): 1, default: 0), "signature");
 C
     "$clang" --target=x86_64-linux-gnu -std=c11 -pedantic-errors -Werror -fsyntax-only witness.c 2> diagnostic || return 1
-    printf '%s\n' 'extern fnc atto_add_i64(int a, int b): int using ffi;' > generated.atto || return 1}
+    printf '%s\n' 'extern fnc atto_add_i64(int a, int b): int using ffi;' > generated.atto || return 1
+}
 prepare_m1_guest() {
     rm -f guest.atto || return 1
     import_header "$1" || return 1
