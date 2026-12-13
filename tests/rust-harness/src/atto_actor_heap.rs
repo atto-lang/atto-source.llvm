@@ -63,13 +63,34 @@ pub(super) fn execute(
         format!("cannot instrument LLVM guest IR: {}", stderr(&object_result)),
     )?;
 
+    // The current compiler emits actor-owned logical frame operations. Link
+    // their real production bootstrap and VM, rather than substituting stubs
+    // or calling generated handlers without a physical actor turn.
+    for operation in ["push", "store_i64", "load_i64", "pop"] {
+        require(
+            stdout(&compiled).contains(&format!("call i32 @oreslang_source_actor_frame_{operation}(")),
+            format!("missing compiled actor frame operation: {operation}"),
+        )?;
+    }
     let include = format!("-I{}", root.join("src/main/cpp").display());
+    let runtime = root.join("src/main/cpp/oreslang/runtime");
     let linked = Command::new(clang)
         .args(shared)
         .args(["-std=c11", "-pthread"])
         .arg(include)
-        .arg(root.join("tests/native_actor_source_harness.c"))
-        .arg(root.join("src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c"))
+        .arg(root.join("tests/native_atto_actor_frame_harness.c"))
+        .args([
+            "ActorOwnedI64Heap.c",
+            "NativeActorScheduler.c",
+            "NativeOresVM.c",
+            "NativeActorFuture.c",
+            "SourceActorBootstrap.c",
+            "NativeActorLogicalFramesV1.c",
+            "NativeExecutionContextStore.c",
+            "NativeContinuationStore.c",
+            "NativeAwaitTraceBridge.c",
+            "NativeLogicalTrace.c",
+        ].iter().map(|file| runtime.join(file)))
         .arg(&object)
         .arg("-o")
         .arg(&executable)
