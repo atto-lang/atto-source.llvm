@@ -4228,10 +4228,11 @@ private:
                 }
                 require("{");
                 // A deliberately narrow initialization-only body: direct
-                // parameter-to-uninitialized-int-field assignments are pure
-                // and total, so they can use existing constructor initializer
+                // parameter-to-blank-int or mutable-literal-default assignments
+                // are pure and total and use existing constructor initializer
                 // slots without a new effect/ownership or evaluation-order ABI.
-                // Never permit reinitialization, field reads, arithmetic,
+                // Never permit repeated assignment, final-field overwrite,
+                // nonliteral default replacement, field reads, arithmetic,
                 // calls, branches, or array/nested-owner writes here.
                 while (accept("self")) {
                     require(".");
@@ -4261,11 +4262,22 @@ private:
                     }
                     const auto source = identifier();
                     require(";");
-                    if (field == result.fields.end() || !field->constructor_argument ||
-                            field->initializer_expression || field->int_array ||
-                            !field->class_name.empty() || !field->sum_type.empty() ||
-                            field->scalar_type != ScalarType::I64)
-                        fail("E_CONSTRUCTOR_FIELD_INIT: requires an uninitialized scalar int field");
+                    // A mutable int's literal declaration default is pure and
+                    // unobservable before this restricted constructor finishes.
+                    // Folding its direct parameter assignment into the existing
+                    // initializer slot is safe; a second assignment sees a
+                    // Variable initializer and is still rejected. Do not erase
+                    // nonliteral defaults (which may trap), or overwrite finals.
+                    const bool blank_int = field != result.fields.end() &&
+                        field->constructor_argument && !field->initializer_expression;
+                    const bool mutable_literal_int = field != result.fields.end() &&
+                        !field->constructor_argument && !field->final_field &&
+                        field->initializer_expression &&
+                        field->initializer_expression->kind == Expression::Kind::Integer;
+                    if (field == result.fields.end() || (!blank_int && !mutable_literal_int) ||
+                            field->int_array || !field->class_name.empty() ||
+                            !field->sum_type.empty() || field->scalar_type != ScalarType::I64)
+                        fail("E_CONSTRUCTOR_FIELD_INIT: requires a blank scalar int field or a mutable scalar int literal default");
                     if (!params.count(source))
                         fail("E_CONSTRUCTOR_FIELD_INIT: source must be a declared int parameter");
                     field->initializer_expression = std::make_unique<Expression>();
