@@ -1,4 +1,5 @@
 #pragma once
+#include "oreslang/runtime/MonotonicDomainV1.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -11,6 +12,13 @@
 #include <stdexcept>
 
 namespace oreslang::runtime {
+namespace detail {
+inline std::uint64_t reserve_critical_scope(oreslang::MonotonicDomainV1& scopes) {
+    const auto scope = scopes.try_issue();
+    if (scope == 0) throw std::overflow_error("critical scope ids exhausted");
+    return scope;
+}
+} // namespace detail
 
 /**
  * A capacity-one, FIFO logical invocation queue; never an OS mutex held
@@ -58,14 +66,14 @@ public:
         Token owner;
     };
 
-    CriticalGate() : scope_(issue_scope()) {}
+    CriticalGate() : scope_(detail::reserve_critical_scope(scopes_)) {}
     CriticalGate(const CriticalGate&) = delete;
     CriticalGate& operator=(const CriticalGate&) = delete;
 
-    /** Never blocks a scheduler carrier; requests a unique logical ticket. */
+    /** Requests a logical ticket; may contend on the short metadata mutex.
+     * A non-parking carrier must use a separately verified admission path. */
     [[nodiscard]] Request request() {
         std::lock_guard<std::mutex> lock(mu_);
-        if (retired_) throw std::logic_error("critical gate retired");
         const bool available = !owner_ && waiting_.empty();
         if (!available && waiting_.size() >= max_waiters) {
             throw std::overflow_error("critical waiter limit exceeded");
@@ -163,24 +171,13 @@ public:
     }
 
 private:
-    [[nodiscard]] static std::uint64_t issue_scope() {
-        auto current = next_scope_.load(std::memory_order_relaxed);
-        for (;;) {
-            if (current == std::numeric_limits<std::uint64_t>::max())
-                throw std::overflow_error("critical scope ids exhausted");
-            if (next_scope_.compare_exchange_weak(current, current + 1,
-                    std::memory_order_relaxed, std::memory_order_relaxed))
-                return current + 1;
-        }
-    }
-
     void validate(Token token) const {
         if (!token || token.scope_ != scope_ || token.sequence_ > issued_) {
             throw std::invalid_argument("foreign or invalid critical ticket");
         }
     }
 
-    inline static std::atomic<std::uint64_t> next_scope_{0};
+    inline static oreslang::MonotonicDomainV1 scopes_{};
     const std::uint64_t scope_;
     mutable std::mutex mu_;
     std::uint64_t issued_ = 0;
