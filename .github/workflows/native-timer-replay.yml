@@ -4,12 +4,14 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/NativeTimerQueue.hpp'
       - 'tests/native_timer_replay_test.cpp'
+      - 'tests/formal/native-timer-replay.smt2'
       - '.github/workflows/native-timer-replay.yml'
   push:
     branches: [main]
     paths:
       - 'src/main/cpp/oreslang/runtime/NativeTimerQueue.hpp'
       - 'tests/native_timer_replay_test.cpp'
+      - 'tests/formal/native-timer-replay.smt2'
       - '.github/workflows/native-timer-replay.yml'
   workflow_dispatch:
 permissions:
@@ -27,6 +29,16 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Bounded timer lifecycle SMT obligations
+        if: matrix.config == 'gcc-o0'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          actual="$(timeout 30s z3 -smt2 tests/formal/native-timer-replay.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
       - name: Exact native replay receipt qualification
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
