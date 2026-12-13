@@ -5,6 +5,7 @@ on:
       - 'tests/shared-link-host-baseline.sh'
       - 'tests/shared-link-m1-guest.sh'
       - 'tests/linkage-invalidation-model.cpp'
+      - 'tests/header-import-host-baseline.sh'
       - '.github/workflows/shared-linkage-candidate.yml'
   workflow_dispatch:
 permissions:
@@ -31,6 +32,25 @@ jobs:
           git rev-parse HEAD HEAD^{tree}
           git hash-object tests/shared-link-host-baseline.sh
           bash tests/shared-link-host-baseline.sh
+  fixed-header-import-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head and exercise fixed scalar header AST
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CLANG: clang
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD HEAD^{tree}
+          git hash-object tests/header-import-host-baseline.sh
+          command -v jq
+          bash tests/header-import-host-baseline.sh
   bounded-invalidation-model:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
