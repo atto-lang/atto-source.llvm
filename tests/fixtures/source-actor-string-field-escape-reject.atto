@@ -1,0 +1,7 @@
+define actor Worker as
+  let int slot = 0;
+  receive(ActorMail<String> mail): void {
+    self.slot = mail.value;
+    return;
+  }
+end

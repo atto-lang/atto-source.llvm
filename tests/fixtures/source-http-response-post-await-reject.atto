@@ -1,0 +1,8 @@
+define actor Reply receives String as
+  let int count = 0;
+  susp receive(ActorMail<String> mail) -> void {
+    val request = http.claim(mail.value);
+    await request.respond(200, "text/plain", request.target);
+    self.count = self.count + 1;
+  }
+end

@@ -6,7 +6,8 @@ import subprocess
 import tempfile
 
 DIAG = "native private abstract method slots unsupported"
-ACTOR_DIAG = "native actor receive/private abstract slots unsupported"
+CLASS_SLOT_DIAG = "NATIVE_PRIVATE_ABSTRACT_UNSUPPORTED"
+ACTOR_DIAG = "NATIVE_ACTOR_INGRESS_UNSUPPORTED"
 
 REJECTIONS = {
     "abstract-class-explicit-fnc": ("""define abstract class Framework as
@@ -18,16 +19,16 @@ pub fnc main(): int { return 0; }
   private abstract fnc receive(int value): int;
 end
 pub fnc main(): int { return 0; }
-""", DIAG),
+""", CLASS_SLOT_DIAG),
     "class-private-abstract-shorthand": ("""define class Framework as
   private abstract receive(int value): int;
 end
 pub fnc main(): int { return 0; }
-""", DIAG),
+""", CLASS_SLOT_DIAG),
     "class-inheritance-slot-substrate": ("""define class Worker extends Framework as
 end
 pub fnc main(): int { return 0; }
-""", "native class inheritance/virtual slots unsupported"),
+""", CLASS_SLOT_DIAG),
     "generic-abstract-class": ("""define abstract class Framework<T> as
   private abstract fnc receive(T value): T;
 end
@@ -38,12 +39,12 @@ pub fnc main(): int { return 0; }
 end
 pub fnc main(): int { return 0; }
 """, ACTOR_DIAG),
-    "actor-implicit-self-receive": ("""define actor Worker as
+    "actor-unsupported-mail-payload": ("""define actor Worker as
   let state: int = 0;
-  receive(ActorMail<int> mail): void { return; }
+  receive(ActorMail<String> mail): void { return; }
 end
 pub fnc main(): int { return 0; }
-""", ACTOR_DIAG),
+""", "NATIVE_ACTOR_RECEIVES_TYPE_UNSUPPORTED"),
     "actor-private-abstract-receive": ("""define actor Worker as
   let state: int = 0;
   private abstract receive(ActorMail<int> mail): void;

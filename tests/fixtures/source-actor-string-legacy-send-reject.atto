@@ -1,0 +1,9 @@
+define actor Worker as
+  receive(ActorMail<String> mail): void { return; }
+end
+pub fnc main() -> int {
+  const worker: ActorRef<Worker> = spawn Worker();
+  worker.send(42);
+  stop worker;
+  return 42;
+}

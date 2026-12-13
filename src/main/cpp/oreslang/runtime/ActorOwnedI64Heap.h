@@ -69,6 +69,9 @@ OresActorTurn ores_actor_i64_heap_enter(OresActorI64Heap* heap,
  * No carrier is parked waiting for the heap mutex or another actor turn. */
 int ores_actor_i64_heap_try_enter(OresActorI64Heap* heap,
     uint64_t actor_id, uint64_t incarnation, OresActorTurn* out);
+/* Trusted DATA ingress checks both the admitted physical carrier and actor. */
+int ores_actor_i64_heap_matches_turn(OresActorI64Heap* heap, OresActorTurn turn,
+    uint64_t actor_id, uint64_t incarnation);
 void ores_actor_i64_heap_leave(OresActorI64Heap* heap, OresActorTurn turn);
 OresActorSlot ores_actor_i64_heap_new(OresActorI64Heap* heap,
                                        OresActorTurn turn, int64_t value);

@@ -34,6 +34,7 @@ struct Unit {
     std::unordered_map<std::string, std::pair<std::size_t, std::string>> function_imports;
     // Declaration identities stay immutable while ASTs are moved/qualified.
     std::unordered_map<std::string, std::unordered_map<std::size_t, bool>> functions;
+    std::unordered_map<std::string, const HttpResponseForwarder*> http_response_forwarders;
     std::unordered_set<std::string> classes;
     std::unordered_map<std::string, bool> class_exports;
     std::unordered_map<std::string, bool> constructor_exports;
@@ -163,6 +164,8 @@ public:
                 fail(unit, "native linked suspend functions require module continuation lowering");
             if (index && !unit.program.actors.empty())
                 fail(unit, "native imported actor declarations require typed module actor placement lowering");
+            for (const auto& forwarder : unit.program.http_response_forwarders)
+                binding_name(unit, forwarder.name);
             for (const auto& type : unit.program.sum_types) {
                 try { merge_native_sum_descriptor(linked.sum_types, type); }
                 catch (const std::runtime_error& error) { fail(unit, error.what()); }
@@ -170,7 +173,10 @@ public:
             for (auto& fn : unit.program.functions) {
                 qualify_function(unit, fn);
                 fn.name = unit.prefix + fn.name;
-                fn.native_internal = index && !fn.exported;
+                // Keep public source members inside the linked unit. The
+                // separately selected stable scalar profile retains its ABI.
+                fn.native_internal = index && (!fn.exported ||
+                    (unit.program.public_module && !stable_local_scalar_modules));
                 linked.functions.push_back(std::move(fn));
             }
             for (auto& cls : unit.program.classes) {
@@ -187,9 +193,20 @@ public:
             // Root actors may call statically imported scalar helpers. Their
             // state/capability identities remain in the ordinary actor ABI.
             for (auto& actor : unit.program.actors) {
+                if (!actor.http_body_binding.empty()) binding_name(unit, actor.http_body_binding);
                 for (auto& field : actor.fields) {
                     binding_name(unit, field.name);
                     expression(unit, field.initializer.get());
+                }
+                for (auto& header : actor.http_header_writes) {
+                    expression(unit, header.name.get());
+                    expression(unit, header.value.get());
+                }
+                if (actor.http_response) {
+                    resolve_http_response_forwarder(unit, *actor.http_response);
+                    expression(unit, actor.http_response->status.get());
+                    expression(unit, actor.http_response->content_type.get());
+                    expression(unit, actor.http_response->body.get());
                 }
                 qualify_function(unit, actor.on_message);
                 linked.actors.push_back(std::move(actor));
@@ -249,6 +266,11 @@ private:
         for (const auto& fn : unit->program.functions) {
             auto& arities = unit->functions[fn.name];
             arities.emplace(fn.parameters.size(), fn.exported);
+        }
+        for (const auto& forwarder : unit->program.http_response_forwarders) {
+            if (unit->functions.count(forwarder.name) ||
+                    !unit->http_response_forwarders.emplace(forwarder.name, &forwarder).second)
+                fail(*unit, "ambiguous native HTTP response helper '" + forwarder.name + "'");
         }
         // The native compiler has no once-only startup barrier. Reject the
         // reserved lifecycle hook even for a standalone source file, before
@@ -470,6 +492,8 @@ private:
             if (imported.local_name == current.program.module)
                 fail(current, "native imported module binding conflicts with containing module");
             const auto& target = *units[selected];
+            if (target.program.public_module && (imported.selected_function || imported.selected_class))
+                fail(current, "public module members require a qualified module import");
             if (imported.selected_function) {
                 const auto found = target.functions.find(imported.selected_module);
                 bool exported = false;
@@ -505,6 +529,20 @@ private:
     static void binding_name(const Unit& unit, const std::string& name) {
         if (unit.dependencies.count(name) || unit.class_imports.count(name) || unit.function_imports.count(name))
             fail(unit, "native module import binding cannot be shadowed: '" + name + "'");
+    }
+    void resolve_http_response_forwarder(const Unit& unit, ActorHttpResponse& response) {
+        if (response.forwarder.empty()) return;
+        const auto dot = response.forwarder.find('.');
+        const auto binding = unit.dependencies.find(response.forwarder.substr(0, dot));
+        if (binding == unit.dependencies.end()) fail(unit, "unknown HTTP response helper module");
+        const auto& target = *units[binding->second];
+        const auto forwarder = target.http_response_forwarders.find(response.forwarder.substr(dot + 1));
+        if (forwarder == target.http_response_forwarders.end() || !forwarder->second->exported)
+            fail(unit, "unknown or private native HTTP response helper '" + response.forwarder + "'");
+        response.content_type = std::make_unique<Expression>();
+        response.content_type->kind = Expression::Kind::String;
+        response.content_type->offset = response.status->offset;
+        response.content_type->name = forwarder->second->content_type;
     }
     void expression(const Unit& unit, Expression* expr) {
         if (!expr) return;

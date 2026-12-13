@@ -1,0 +1,30 @@
+define module http_status as
+  define class StatusPolicy as
+    const int health_code = 200;
+    const bool enabled = true;
+    pub normalized(int code): int {
+      if (!self.enabled) { return 503; } fi
+      if (code eq self.health_code) { return self.health_code; } fi
+      if (code eq 404) { return 404; } fi
+      return 405;
+    }
+  end
+  fnc route_code(String method, String target) -> int {
+    if method eq "POST" && target eq "/echo" do return 200; fi
+    if method != "GET" do return 405; fi
+    if target eq "/health" do return 200; fi
+    return 404;
+  }
+  pub fnc response_status(String method, String target) -> int {
+    let StatusPolicy policy = new StatusPolicy();
+    return policy.normalized(route_code(method, target));
+  }
+  pub fnc text(borrow! mut HttpExchange exchange, int status, String body) -> Future<void> {
+    return exchange.respond(status, "text/plain; charset=utf-8", body);
+  }
+  pub fnc response_body(String method, int status, String body) -> String {
+    if status eq 200 do return method eq "POST" ? body : "ok\n"; fi
+    if status eq 404 do return "404\n"; fi
+    return "405\n";
+  }
+end

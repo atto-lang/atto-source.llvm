@@ -1,0 +1,18 @@
+import module http_status from "./http_status.atto";
+// This actor is compiled to LLVM machine code, never interpreted at request time.
+// HTTP framing and capability validation are trusted native adapter work.
+define actor HttpWorker receives String as
+  let int requests = 0;
+  let int response_status = 0;
+  susp receive(ActorMail<String> mail) -> void {
+    val request = http.claim(mail.value);
+    val body = await request.body_text();
+    request.set_header("X-Guest-Target", request.target);
+    self.requests = self.requests + 1;
+    self.response_status = http_status.response_status(request.method, request.target);
+    val Future<void> response = http_status.text(
+      mut request, self.response_status,
+      http_status.response_body(request.method, self.response_status, body));
+    await response;
+  }
+end

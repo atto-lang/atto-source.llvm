@@ -1,0 +1,8 @@
+define module http_reply as
+  pub fnc text(borrow! mut HttpExchange exchange, int status, String body) -> Future<void> {
+    return exchange.respond(status, "text/plain", body);
+  }
+  fnc private_text(borrow! mut HttpExchange exchange, int status, String body) -> Future<void> {
+    return exchange.respond(status, "text/plain", body);
+  }
+end

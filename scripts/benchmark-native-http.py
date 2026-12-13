@@ -105,7 +105,7 @@ async def measure(args, port):
             'http_p99_ms': percentile(ordered, .99), 'warmup_requests': warm,
             'actors_observed': len(ids), 'failures': failures, 'retries': 0,
             'connections_opened': connected,
-            'semantics': 'compiled scalar Oreslang actor; native HTTP adapter; no guest await/cooperate, Spin module imports or OTel module lowering'}
+            'semantics': 'compiled LLVM actor, GET /health, buffered body read and terminal response await'}
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -155,7 +155,8 @@ def main():
             expected = result['requests_started_in_window']+result['warmup_requests']
             if result['failures'] or not result['requests_started_in_window'] or result['actors_observed'] != a.actors:
                 raise RuntimeError('request success/reuse gate failed')
-            if any(server[key] != expected for key in ('accepted', 'completed', 'scheduler_completed')):
+            if (any(server[key] != expected for key in ('accepted', 'completed', 'response_await_ready'))
+                    or server['scheduler_completed'] != 2 * expected or server['response_await_failed']):
                 raise RuntimeError('HTTP/mailbox completion counts differ')
             if any(server[key] for key in ('bad_frames', 'transport_errors')):
                 raise RuntimeError('transport failure')

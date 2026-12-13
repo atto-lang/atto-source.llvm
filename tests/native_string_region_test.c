@@ -42,6 +42,29 @@ int main(void) {
     assert(ores_string_region_begin(0) == 0);
     assert(ores_string_region_end() == 0); /* failures do not poison next root */
 
+    assert(ores_string_region_begin(0) == 0);
+    int64_t source = ores_string_literal("aaa\0é", sizeof("aaa\0é") - 1);
+    int64_t needle = ores_string_literal("aa", 2);
+    int64_t replacement = ores_string_literal("aaa", 3);
+    int64_t expected = ores_string_literal("aaaa\0é", sizeof("aaaa\0é") - 1);
+    int64_t replaced = ores_string_replace_literal(source, needle, replacement);
+    assert(replaced > 0 && ores_string_equal(replaced, expected) == 1);
+    int64_t nul = ores_string_literal("\0", 1);
+    int64_t empty = ores_string_literal(NULL, 0);
+    expected = ores_string_literal("aaaaé", sizeof("aaaaé") - 1);
+    assert(ores_string_equal(ores_string_replace_literal(replaced, nul, empty), expected) == 1);
+    assert(ores_string_replace_literal(empty, needle, replacement) == empty);
+    assert(ores_string_replace_literal(source, empty, replacement) == 0);
+    assert(ores_string_region_end() == 1);
+
+    assert(ores_string_region_begin(0) == 0);
+    char repeat[8192];
+    memset(repeat, 'a', sizeof repeat);
+    source = ores_string_literal(repeat, sizeof repeat);
+    needle = ores_string_literal("a", 1);
+    assert(ores_string_replace_literal(source, needle, source) == 0);
+    assert(ores_string_region_end() == 1); /* expanded result exceeds remaining bytes */
+
     int saved = dup(STDOUT_FILENO);
     assert(saved >= 0);
     int output[2];
