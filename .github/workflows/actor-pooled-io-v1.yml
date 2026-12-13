@@ -5,6 +5,7 @@ on:
       - 'src/main/cpp/oreslang/runtime/ActorPooledIoV1.hpp'
       - 'tests/actor_pooled_io_v1_test.cpp'
       - 'tests/actor_pooled_composition_test.cpp'
+      - 'tests/actor_pooled_association_test.cpp'
       - 'src/main/cpp/oreslang/runtime/ActorRetirementLedgerV1.hpp'
       - '.github/workflows/actor-pooled-io-v1.yml'
   workflow_dispatch:
@@ -25,11 +26,15 @@ jobs:
           persist-credentials: false
       - env:
           CXX: ${{ matrix.cxx }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime tests/actor_pooled_io_v1_test.cpp -o "$RUNNER_TEMP/test"
           timeout 35 "$RUNNER_TEMP/test"
           "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime tests/actor_pooled_composition_test.cpp -o "$RUNNER_TEMP/composed"
           timeout 90 "$RUNNER_TEMP/composed"
+          "$CXX" -std=c++17 -O1 -g -pthread -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime tests/actor_pooled_association_test.cpp -o "$RUNNER_TEMP/association"
+          timeout 90 "$RUNNER_TEMP/association"
