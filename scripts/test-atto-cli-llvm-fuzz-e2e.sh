@@ -42,7 +42,9 @@ errors="$work/cli.stderr"
   cat "$errors" >&2
   exit 1
 }
-grep -Fqx 'FUZZ PASS cases=1000 seed=1729 (observed inputs only)' "$output" ||
+# The current Rust runner must report the actual mutation count; replaying
+# three built-in seeds alone cannot satisfy a 1000-case fuzz claim.
+grep -Fqx 'FUZZ PASS cases=1000 seeds=3 mutated=997 seed=1729 (observed inputs only)' "$output" ||
   { echo 'Rust fuzz CLI did not execute 1000 canonical native cases' >&2; exit 1; }
 [[ ! -s "$errors" && ! -d "$project/.oreslang-test/failures" ]] ||
   { echo 'canonical native fuzz guest unexpectedly produced findings' >&2; exit 1; }
