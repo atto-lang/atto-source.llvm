@@ -1,5 +1,6 @@
 #include "PoolRetirementRegistryV1.hpp"
 #include <array>
+#include <chrono>
 #include <future>
 #include <iostream>
 #include <thread>
@@ -28,18 +29,18 @@ int main(){
             std::promise<void> entered,release;auto entry=entered.get_future();auto hold=release.get_future();
             const bool fail=(mode&(2<<i))!=0;
             auto result=std::async(std::launch::async,[&]{return w.settle([&](auto& b,auto e){
-                check(!e&&b[0]==17+i);entered.set_value();hold.wait();if(fail)throw std::runtime_error("injected");
+                entered.set_value();hold.wait();check(!e&&b[0]==17+i);if(fail)throw std::runtime_error("injected");
             });});
-            entry.wait();
+            if(entry.wait_for(std::chrono::seconds(5))!=std::future_status::ready){release.set_value();result.wait();throw std::runtime_error("callback admission timed out");}
             try{
-                check(!r.try_retire());auto held=r.snapshot();check(held.pools[i].leased==1&&held.pools[i].storage_bytes==8&&held.io_bytes>=8);
+                check(!r.try_retire());auto held=r.snapshot();check(held.pools[i].leased==1&&held.pools[i].storage_bytes==8&&held.debt.used_bytes>=8);
                 deny([&]{w.settle([](auto&,auto){});});
             }catch(...){release.set_value();result.wait();throw;}
             release.set_value();auto failure=result.get();check(static_cast<bool>(failure)==fail);
             if(failure){try{std::rethrow_exception(failure);}catch(const std::runtime_error& e){check(std::string(e.what())=="injected");}}
             completions++;
         }
-        check(!r.try_retire());s=r.snapshot();check(s.io_bytes==0&&s.ledger.handlers==1);
+        check(!r.try_retire());s=r.snapshot();check(s.debt.used_bytes==0&&s.debt.handlers==1);
         for(const auto& pool:s.pools)check(pool.storage_bytes==0);
         r.finish_handler(h);check(r.try_retire()&&r.try_retire());check(!peer.snapshot().retired);
         peer.finish_handler(ph);peer.close();check(peer.try_retire());cases++;
@@ -62,7 +63,7 @@ int main(){
     // Work outlives registry wrapper safely: shared ledger + physical lease.
     {std::unique_ptr<Registry::Work> work;{Registry r(1,8,2,8);auto p=r.register_pool(1,8);auto h=r.begin_handler();work=r.launch(p,h);r.finish_handler(h);r.close();}finish(*work);}
     // Abandoned work returns the physical slot, but outstanding debt blocks retirement.
-    {Registry r(1,8,2,8);auto p=r.register_pool(1,8);auto h=r.begin_handler();r.launch(p,h).reset();r.finish_handler(h);r.close();check(!r.try_retire());check(r.snapshot().io_bytes==8);}
+    {Registry r(1,8,2,8);auto p=r.register_pool(1,8);auto h=r.begin_handler();r.launch(p,h).reset();r.finish_handler(h);r.close();check(!r.try_retire());check(r.snapshot().debt.used_bytes==8);}
     // Reconstruct at the same address: a retained old pool token is not authority.
     {alignas(Registry) unsigned char storage[sizeof(Registry)];auto* a=new(storage) Registry(1,8,2,8);auto stale=a->register_pool(1,8);a->~Registry();
      auto* b=new(storage) Registry(1,8,2,8);b->register_pool(1,8);auto h=b->begin_handler();deny([&]{b->launch(stale,h);});b->finish_handler(h);b->close();check(b->try_retire());b->~Registry();}
