@@ -1,0 +1,54 @@
+name: Native timer replay receipt (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeTimerQueue.hpp'
+      - 'tests/native_timer_replay_test.cpp'
+      - '.github/workflows/native-timer-replay.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeTimerQueue.hpp'
+      - 'tests/native_timer_replay_test.cpp'
+      - '.github/workflows/native-timer-replay.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [gcc-o0, gcc-o2, clang-sanitized]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact native replay receipt qualification
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CONFIG: ${{ matrix.config }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD 'HEAD^{tree}'
+          for path in src/main/cpp/oreslang/runtime/NativeTimerQueue.hpp tests/native_timer_replay_test.cpp tests/native_timer_queue_test.cpp; do
+            test "$(git hash-object "$path")" = "$(git rev-parse "HEAD:$path")"
+          done
+          case "$CONFIG" in
+            gcc-o0) cc=g++; flags=(-O0);;
+            gcc-o2) cc=g++; flags=(-O2);;
+            clang-sanitized) cc=clang++; flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all);;
+            *) exit 1;;
+          esac
+          "$cc" --version
+          "$cc" -std=c++17 -Wall -Wextra -Werror -pedantic -pthread "${flags[@]}" -Isrc/main/cpp tests/native_timer_replay_test.cpp -o "$RUNNER_TEMP/timer-replay"
+          timeout 120s "$RUNNER_TEMP/timer-replay" | tee "$RUNNER_TEMP/timer-replay.log"
+          test "$(grep -Fxc 'NATIVE_TIMER_REPLAY_PASS scenarios=648 matched=648 denied=2592 races=256' "$RUNNER_TEMP/timer-replay.log")" = 1
+          "$cc" -std=c++17 -pthread "${flags[@]}" -Isrc/main/cpp tests/native_timer_queue_test.cpp -o "$RUNNER_TEMP/timer-live"
+          timeout 120s "$RUNNER_TEMP/timer-live"
+          test -z "$(git status --porcelain)"
