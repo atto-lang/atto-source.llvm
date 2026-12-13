@@ -348,6 +348,63 @@ static void caller_buffer_and_retire() {
 #if defined(ORES_SLAB_HEAP_HAS_MMAP)
 // Region-pool slots are per-actor exclusive. A second STOP/release must not
 // enqueue a still-live actor's region for another actor to acquire.
+static void scoped_pool_rejects_stale_incarnations() {
+    using Pool = oreslang::runtime::ActorHeapRegionPool;
+    Pool pool(1, 64 * 1024, true);
+    Pool foreign(1, 64 * 1024, true);
+    Pool legacy(1, 64 * 1024);
+    REQUIRE(pool.ok() && foreign.ok() && legacy.ok());
+    REQUIRE(pool.acquire() == nullptr);
+    REQUIRE(!legacy.acquire_scoped());
+    const auto initial = pool.acquire_scoped();
+    REQUIRE(initial);
+    REQUIRE(pool.available() == 0);
+    void* const first_address = pool.resolve_scoped(initial);
+    REQUIRE(first_address != nullptr);
+    REQUIRE(!pool.release(first_address));
+    REQUIRE(foreign.resolve_scoped(initial) == nullptr);
+    REQUIRE(legacy.resolve_scoped(initial) == nullptr);
+    REQUIRE(pool.resolve_scoped(Pool::Lease{}) == nullptr);
+    REQUIRE(!foreign.release_scoped(initial));
+    REQUIRE(!legacy.release_scoped(initial));
+    REQUIRE(!pool.release_scoped(Pool::Lease{}));
+    {
+        ActorSlabHeap actor(first_address, pool.slot_bytes());
+        REQUIRE(actor.ok());
+        const auto r = actor.allocate(64);
+        REQUIRE(r);
+        std::memset(actor.resolve(r.value,64).value, 0x5a,64);
+        actor.retire();
+    }
+    REQUIRE(pool.release_scoped(initial));
+    REQUIRE(pool.resolve_scoped(initial) == nullptr);
+    REQUIRE(!pool.release_scoped(initial));
+    for (unsigned i=0;i<4096;++i) {
+        const auto live = pool.acquire_scoped();
+        REQUIRE(live && pool.resolve_scoped(live) == first_address);
+        REQUIRE(pool.resolve_scoped(initial) == nullptr);
+        REQUIRE(!pool.release_scoped(initial));
+        REQUIRE(!pool.release(pool.resolve_scoped(live)));
+        REQUIRE(pool.available() == 0);
+        REQUIRE(!pool.acquire_scoped());
+        {
+            ActorSlabHeap actor(pool.resolve_scoped(live),pool.slot_bytes());
+            REQUIRE(actor.ok());
+            const auto r = actor.allocate(64);
+            REQUIRE(r);
+            const auto* bytes=static_cast<const unsigned char*>(actor.resolve(r.value,64).value);
+            for (unsigned j=0;j<64;++j) REQUIRE(bytes[j]==0);
+            std::memset(actor.resolve(r.value,64).value,0x7f,64);
+            actor.retire();
+        }
+        REQUIRE(pool.release_scoped(live));
+        REQUIRE(pool.resolve_scoped(live) == nullptr);
+        REQUIRE(!pool.release_scoped(live));
+        REQUIRE(pool.available() == 1);
+    }
+    std::puts("SCOPED_POOL_PASS reuse=4096");
+}
+
 static void pool_rejects_double_release_and_forgery() {
     oreslang::runtime::ActorHeapRegionPool pool(3, 64 * 1024);
     REQUIRE(pool.ok());
@@ -574,6 +631,7 @@ int main() {
     caller_buffer_and_retire();
 #if defined(ORES_SLAB_HEAP_HAS_MMAP)
     pool_rejects_double_release_and_forgery();
+    scoped_pool_rejects_stale_incarnations();
 #endif
     rejects_bad_config();
     small_page_profile();

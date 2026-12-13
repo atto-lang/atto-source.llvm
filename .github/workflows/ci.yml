@@ -16,6 +16,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
+  shared-source:
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@060ccb5a5f66d2f57a621776317b89d1cf85a369
+    with:
+      tool_revision: '060ccb5a5f66d2f57a621776317b89d1cf85a369'
+      require_lock: true
   llvm-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -42,6 +47,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake clang llvm-dev python3
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+      - name: Verify pinned library sources and run LLVM library guests
+        run: |
+          cmake --build build --target oreslang-llvmc --parallel 2
+          ctest --test-dir build -R '^native_atto_libraries_v1$' --no-tests=error --output-on-failure
       - name: Compile
         run: cmake --build build --parallel 2
       - name: Execute core-four ownership compiler guests O0/O2 and zero-IR negatives
