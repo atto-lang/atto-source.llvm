@@ -11,15 +11,15 @@ static void check(bool p) { if (!p) throw std::runtime_error("ledger invariant")
 static L make(std::uint64_t limit = 2) {
     return L("Unopened", "Closed", 2, limit, {{"Unopened","Open","Opened",typeid(Opened)}, {"Opened","Close","Closed",typeid(Closed)}});
 }
-enum Op { open, close, admit, commit, reply, wrong, cancel, complete, abort_owned, restart };
+enum Op { request_open, request_close, admit, commit, reply, wrong, cancel, complete, abort_owned, restart };
 using Event = std::pair<int,Op>;
 using State = std::array<int,3>;
 static std::pair<State,bool> oracle(State s, Event e) {
     if (e.second == restart) { bool ok = s[2] == 0; return {{9,9,std::min(2,s[2]+1)},ok}; }
     int old = s[e.first], n = old;
     switch (e.second) {
-        case open: if(old==0)n=1; break;
-        case close: if(old==4)n=5; break;
+        case request_open: if(old==0)n=1; break;
+        case request_close: if(old==4)n=5; break;
         case admit: if(old==1||old==5)++n; break;
         case commit: if(old==2||old==6)++n; break;
         case reply: if(old==3||old==7)++n; break;
@@ -36,7 +36,7 @@ struct Replay {
     bool apply(Event e, const State& before) {
         auto i=e.first;
         switch(e.second) {
-            case open: case close: {auto x=l.prepare(h[i],e.second==open?"Open":"Close"); if(!x)return false; p[i]=x; closing[i]=e.second==close; return true;}
+            case request_open: case request_close: {auto x=l.prepare(h[i],e.second==request_open?"Open":"Close"); if(!x)return false; p[i]=x; closing[i]=e.second==request_close; return true;}
             case admit: return l.admit(p[i]);
             case commit: return l.commit(p[i]);
             case reply: {auto x=l.reply(p[i],closing[i]?typeid(Closed):typeid(Opened)); if(!x)return false; check(x->state()==(closing[i]?"Closed":"Opened")); h[i]=x; return true;}
