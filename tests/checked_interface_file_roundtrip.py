@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Round trip independently pinned compiler-generated interface files."""
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,10 +17,13 @@ def main():
     a=p.parse_args()
     compiler=str(a.compiler.resolve(strict=True))
     clang=str(a.clang.resolve(strict=True))
+    env=dict(os.environ,LC_ALL="C")
+    for key in ("LD_PRELOAD","LD_LIBRARY_PATH","LD_AUDIT"):
+        env.pop(key,None)
     with tempfile.TemporaryDirectory(prefix="atto-interface-roundtrip-") as tmp:
         root=Path(tmp)
         def run(*cmd,expected=0):
-            r=subprocess.run(cmd,cwd=root,capture_output=True,timeout=60)
+            r=subprocess.run(cmd,cwd=root,env=env,capture_output=True,timeout=60)
             check(r.returncode==expected,f"{cmd}: {r.returncode}: {r.stderr!r}")
             return r.stdout
         for mode,module,value in (("cart1","cart",40),("cart2","cart",41),("tax1","tax",2)):
@@ -40,10 +44,16 @@ def main():
         (root/"consumer.ll").write_bytes(original)
         run(clang,"-O2","-x","ir","-c","consumer.ll","-o","consumer.o")
         stable=(root/"consumer.o").read_bytes()
+        (root/"clean.ll").write_bytes(revised)
+        run(clang,"-O2","-x","ir","-c","clean.ll","-o","clean.o")
+        check((root/"clean.o").read_bytes()==stable,"clean and reused object differ")
         run(clang,"consumer.o","cart1.o","tax1.o","-o","old")
         run("./old",expected=42)
         run(clang,"consumer.o","cart2.o","tax1.o","-o","new")
         run("./new",expected=43)
+        run(clang,"clean.o","cart2.o","tax1.o","-o","clean")
+        run("./clean",expected=43)
+        check((root/"clean").read_bytes()==(root/"new").read_bytes(),"clean and reused executable differ")
         run("./old",expected=42)
         check((root/"consumer.o").read_bytes()==stable,"consumer object changed")
         # No arbitrary metadata is authorized; exact known interface bytes are required.
@@ -53,8 +63,8 @@ def main():
             ("1","missing.oresi","tax1.oresi"),
             ("1","cart1.oresi","missing.oresi"),
         ):
-            r=subprocess.run([compiler,"--selftest-interface-consumer-files",release,cart,tax],cwd=root,capture_output=True,timeout=60)
+            r=subprocess.run([compiler,"--selftest-interface-consumer-files",release,cart,tax],cwd=root,env=env,capture_output=True,timeout=60)
             check(r.returncode!=0 and not r.stdout and bool(r.stderr),"invalid fixture emitted IR")
-        print("CHECKED_INTERFACE_FILE_ROUNDTRIP_PASS native=42/43/42 stable_consumer=1 file_ir_equal=1 negative=4 provider_sources=ABSENT")
+        print("CHECKED_INTERFACE_FILE_ROUNDTRIP_PASS native=42/43/42 clean_native=43 clean_object_equal=1 clean_exe_equal=1 stable_consumer=1 file_ir_equal=1 negative=4 provider_sources=ABSENT")
 if __name__=="__main__":
     main()
