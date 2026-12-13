@@ -92,6 +92,23 @@ static void stale_incarnation_enter(void* raw) {
     Probe* p = raw;
     (void)ores_actor_i64_heap_enter(p->heap, 7, p->inc);
 }
+/* Same-incarnation upgrade: the incarnation still admits, but a slot minted
+ * by the old heap's domain must not. */
+static void same_inc_stale_slot_read(void* raw) {
+    Probe* p = raw;
+    OresActorTurn t = ores_actor_i64_heap_enter(p->heap, 7, p->inc);
+    (void)ores_actor_i64_heap_read(p->heap, t, p->slot);
+}
+/* {a, b} -> {a, b, a + b}: a schema change that keeps the incarnation. */
+static int add_sum(void* raw, const int64_t* old_fields, uint64_t old_count,
+                   int64_t* new_fields, uint64_t new_count) {
+    (void)raw;
+    assert(old_count == 2 && new_count == 3);
+    new_fields[0] = old_fields[0];
+    new_fields[1] = old_fields[1];
+    new_fields[2] = old_fields[0] + old_fields[1];
+    return 0;
+}
 static void stale_turn_field_read(void* raw) {
     Probe* p = raw;
     OresActorTurn t = ores_actor_i64_heap_enter(p->heap, 7, 2);
@@ -156,6 +173,13 @@ int main(void) {
         assert(out == NULL && fail_next == 0);
     }
     assert(ctx.calls == 1);
+    /* Declared staging budget (CBC21 HU14): one byte short is refused before
+     * anything is allocated or the transform runs; the exact size is admitted
+     * below by migrate.ok's budgeted twin. */
+    const uint64_t staged = atto_actor_heap_migrate_staged_bytes_v1(heap, 8, 4);
+    assert(staged != 0 && atto_actor_heap_migrate_staged_bytes_v1(heap, 8, 9) == 0);
+    line("migrate.over_budget", atto_actor_heap_migrate_budgeted_v1(heap, 7, 1, 2, 8, 4, v2_mutable, to_v2, &ctx, staged - 1, &out));
+    assert(out == NULL && ctx.calls == 1);
     t = ores_actor_i64_heap_enter(heap, 7, 1);
     printf("v1.fields %lld %lld %lld\n",
            (long long) ores_actor_i64_heap_field_read(heap, t.domain, t.epoch, 0),
@@ -166,7 +190,7 @@ int main(void) {
 
     /* Schema change: v1 (3 fields) -> v2 (4 fields), new incarnation. */
     const unsigned before = outstanding();
-    line("migrate.ok", atto_actor_heap_migrate_v1(heap, 7, 1, 2, 8, 4, v2_mutable, to_v2, &ctx, &out));
+    line("migrate.ok", atto_actor_heap_migrate_budgeted_v1(heap, 7, 1, 2, 8, 4, v2_mutable, to_v2, &ctx, staged, &out));
     assert(out && out != heap && ctx.calls == 2);
     assert(outstanding() == before); /* old heap + both buffers freed, new one live */
     OresActorI64Heap* v2 = out;
@@ -199,6 +223,30 @@ int main(void) {
     ores_actor_i64_heap_field_init(out, t.domain, t.epoch, 0, 1);
     ores_actor_i64_heap_leave(out, t);
     OresActorI64Heap* fresh_v2 = out;
+
+    /* #662 §1: a code/schema upgrade keeps the incarnation (only restart
+     * changes it). new_incarnation == incarnation is allowed; the fresh
+     * domain alone fences every token minted by the old heap. */
+    static const unsigned char sum_mutable[3] = {1, 1, 0};
+    OresActorI64Heap* same = ores_actor_i64_heap_open(7, 5, 4);
+    t = ores_actor_i64_heap_enter(same, 7, 5);
+    ores_actor_i64_heap_field_init_mutable(same, t.domain, t.epoch, 0, 3);
+    ores_actor_i64_heap_field_init_mutable(same, t.domain, t.epoch, 1, 4);
+    ores_actor_i64_heap_leave(same, t);
+    const uint64_t same_old_domain = t.domain;
+    line("migrate.same_incarnation", atto_actor_heap_migrate_v1(same, 7, 5, 5, 4, 3, sum_mutable, add_sum, NULL, &out));
+    OresActorI64Heap* same_v2 = out;
+    t = ores_actor_i64_heap_enter(same_v2, 7, 5);
+    assert(t.domain != same_old_domain);
+    printf("same_incarnation.fields %lld %lld %lld\n",
+           (long long) ores_actor_i64_heap_field_read(same_v2, t.domain, t.epoch, 0),
+           (long long) ores_actor_i64_heap_field_read(same_v2, t.domain, t.epoch, 1),
+           (long long) ores_actor_i64_heap_field_read(same_v2, t.domain, t.epoch, 2));
+    ores_actor_i64_heap_leave(same_v2, t);
+    Probe same_probe = {same_v2, {same_old_domain, 0, 1}, 5};
+    printf("fence.same_incarnation_old_slot_aborts %d\n", aborts(same_inc_stale_slot_read, &same_probe));
+    ores_actor_i64_heap_retire(same_v2);
+    assert(ores_actor_i64_heap_try_destroy(same_v2));
 
     ores_actor_i64_heap_retire(v2);
     line("adopt.retired", atto_actor_heap_adopt_v1(v2, 7, 2, 4));

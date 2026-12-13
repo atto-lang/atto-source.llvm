@@ -60,9 +60,34 @@ negative() {
         echo "unexpected compiler success: $name" >&2; exit 1
     fi
     test ! -s "$tmp/$name.ll"
-    grep -F -- "$diagnostic" "$tmp/$name.err"
+    if ! grep -F -- "$diagnostic" "$tmp/$name.err"; then
+        printf 'wrong diagnostic for %s; expected %s\n' "$name" "$diagnostic" >&2
+        cat "$tmp/$name.err" >&2
+        exit 1
+    fi
     reject=$((reject+1))
 }
+# Keep binding-arrow receipts separate from the unrelated switch profile.
+if [[ ${3:-} == --binding-arrow-only ]]; then
+    positive arrow-let 42 'pub fnc main(): int { let a <- 42; return a; }'
+    positive arrow-typed 42 'pub fnc main(): int { let int a <- 42; return a; }'
+    positive arrow-set 42 'pub fnc main(): int { let a = 0; set a <- 42; return a; }'
+    positive arrow-bool 42 'pub fnc main(): int { let bool a <- true; return a ? 42 : 0; }'
+    positive arrow-bool-set 42 'pub fnc main(): int { let bool a <- false; set a <- true; return a ? 42 : 0; }'
+    negative arrow-named 'E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal' 'pub fnc main(): int { let b = 42; let a <- b; return a; }'
+    negative arrow-compound 'E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal' 'pub fnc main(): int { let a <- 21 + 21; return a; }'
+    negative arrow-missing "unknown field receiver 'missing'" 'pub fnc main(): int { set missing <- 42; return 0; }'
+    negative arrow-immutable 'E_IMMUTABLE_REBIND' 'pub fnc main(): int { const a = 0; set a <- 42; return a; }'
+    negative arrow-type 'native scalar assignment' 'pub fnc main(): int { let a = 0; set a <- true; return a; }'
+    positive arrow-scoped 42 'pub fnc main(): int { if true { let int a <- 42; return a; } else { return 0; } return 0; }'
+    positive arrow-scoped-set 42 'pub fnc main(): int { if true { let int a <- 0; set a <- 42; return a; } else { return 0; } return 0; }'
+    negative arrow-scoped-compound 'E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal' 'pub fnc main(): int { if true { let int a <- 21 + 21; return a; } else { return 0; } return 0; }'
+    test "$ok" -eq 14
+    test "$reject" -eq 6
+    echo "NATIVE_LITERAL_BINDING_ARROW positive_guest_runs=$ok diagnostic_rejections=$reject"
+    exit 0
+fi
+test "$#" -eq 2
 for pair in '7 11' '8 11' '4 22' '5 33' '9223372036854775807 33' '-9223372036854775808 22'; do
     read -r v expected <<< "$pair"
     positive "classify-$v" "$expected" "fnc classify(int v): int {

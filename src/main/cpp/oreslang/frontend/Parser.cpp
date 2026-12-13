@@ -1911,8 +1911,179 @@ public:
         return value;
     }
 
+    // Bounded declaration-only Par pilot. Reuse the production lexer and
+    // never turn a syntactically valid graph into an executable guest.
+    // The separate legacy scalar mailbox pilot is not a reply protocol.
+    std::vector<std::string> par_protocol_declaration_preflight(bool unary_rows = false) {
+        auto is_word = [&](std::string_view w) {
+            return token_.kind == Kind::Identifier && token_.text == w;
+        };
+        auto take_word = [&](std::string_view w) {
+            if (!is_word(w)) return false;
+            advance();
+            return true;
+        };
+        auto need_word = [&](std::string_view w) {
+            if (!take_word(w)) fail("E_PROTOCOL_SYNTAX: expected " + std::string(w));
+        };
+        auto take_symbol = [&](std::string_view w) {
+            if (token_.kind != Kind::Symbol || token_.text != w) return false;
+            advance();
+            return true;
+        };
+        auto name = [&]() {
+            if (token_.kind != Kind::Identifier || token_.text.empty() ||
+                    token_.text.size() > 80)
+                fail("E_PROTOCOL_SYNTAX: expected bounded identifier");
+            static const std::unordered_set<std::string_view> words{
+                "define", "protocol", "state", "initial", "terminal", "on",
+                "sends", "receives", "replies", "streams", "as", "end", "pub",
+                "fnc", "actor", "if", "return", "let", "val", "const", "true", "false"
+            };
+            const auto spelling = token_.text;
+            if (words.count(spelling) || reserved(spelling))
+                fail("E_PROTOCOL_SYNTAX: reserved protocol identifier");
+            const auto alpha = [](char c) {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+            };
+            if (!alpha(spelling.front()) ||
+                    !std::all_of(spelling.begin(), spelling.end(), [&](char c) {
+                        return alpha(c) || (c >= '0' && c <= '9');
+                    }))
+                fail("E_PROTOCOL_SYNTAX: expected ASCII nominal identifier");
+            std::string result(spelling);
+            advance();
+            return result;
+        };
+        need_word("define");
+        need_word("protocol");
+        const auto protocol = name();
+        bool has_header = false;
+        std::unordered_set<std::string> sends, receives, states, terminals;
+        while (is_word("sends") || is_word("receives")) {
+            const bool outgoing = take_word("sends");
+            if (!outgoing) need_word("receives");
+            has_header = true;
+            auto& inventory = outgoing ? sends : receives;
+            do {
+                if (!inventory.insert(name()).second)
+                    fail("E_PROTOCOL_DUPLICATE: duplicate header message");
+                if (sends.size() + receives.size() > 512)
+                    fail("E_PROTOCOL_BUDGET: header inventory exceeds limit");
+            } while (take_symbol(","));
+            (void)take_symbol(";");
+        }
+        need_word("as");
+        std::optional<std::string> initial;
+        struct Edge { std::string from, request, to, response, payload; bool unary; };
+        std::vector<Edge> edges;
+        std::unordered_set<std::string> pairs, graph_sends, graph_receives;
+        auto add_state = [&](const std::string& state) {
+            if (!states.insert(state).second)
+                fail("E_PROTOCOL_DUPLICATE: duplicate state");
+            if (states.size() > 64) fail("E_PROTOCOL_BUDGET: state limit");
+        };
+        while (!take_word("end")) {
+            if (take_word("initial")) {
+                if (initial) fail("E_PROTOCOL_DUPLICATE: duplicate initial");
+                initial = name();
+            } else if (take_word("terminal")) {
+                need_word("state");
+                const auto state = name();
+                add_state(state);
+                terminals.insert(state);
+            } else {
+                // Protocol-local states are members, not file declarations.
+                need_word("state");
+                const auto state = name();
+                add_state(state);
+                need_word("as");
+                if (take_word("terminal")) {
+                    (void)take_symbol(";");
+                    if (!take_word("end"))
+                        fail("E_PROTOCOL_STATE: terminal marker must be sole item");
+                    terminals.insert(state);
+                } else {
+                    while (!take_word("end")) {
+                        if (is_word("terminal"))
+                            fail("E_PROTOCOL_STATE: terminal marker must be sole item");
+                        need_word("on");
+                        auto request = name();
+                        std::string payload;
+                        if (take_symbol("(")) {
+                            if (!take_symbol(")")) {
+                                payload = name();
+                                if (!take_symbol(")")) fail("E_PROTOCOL_SYNTAX: expected closing parenthesis");
+                            }
+                        }
+                        if (!take_symbol("->")) fail("E_PROTOCOL_SYNTAX: expected transition arrow");
+                        auto target = name();
+                        const bool unary = take_word("replies");
+                        if (!unary && !take_word("streams"))
+                            fail("E_PROTOCOL_REPLY_REQUIRED: expected replies or streams");
+                        auto response = name();
+                        if (!pairs.insert(state + ":" + request).second)
+                            fail("E_PROTOCOL_DUPLICATE: duplicate state/message");
+                        graph_sends.insert(request);
+                        graph_receives.insert(response);
+                        edges.push_back({state, std::move(request), std::move(target), std::move(response), std::move(payload), unary});
+                        if (edges.size() > 256) fail("E_PROTOCOL_BUDGET: transition limit");
+                        (void)take_symbol(";");
+                    }
+                }
+            }
+            (void)take_symbol(";");
+        }
+        if (!initial || !states.count(*initial) || terminals.empty() ||
+                terminals.count(*initial) || edges.empty())
+            fail("E_PROTOCOL_STATE: invalid initial, terminal or empty graph");
+        for (const auto& edge : edges)
+            if (!states.count(edge.to) || terminals.count(edge.from))
+                fail("E_PROTOCOL_STATE: unknown target or terminal outgoing edge");
+        std::unordered_set<std::string> reachable{*initial}, can_finish = terminals;
+        bool changed;
+        do {
+            changed = false;
+            for (const auto& edge : edges) {
+                if (reachable.count(edge.from)) changed |= reachable.insert(edge.to).second;
+                if (can_finish.count(edge.to)) changed |= can_finish.insert(edge.from).second;
+            }
+        } while (changed);
+        if (reachable != states || can_finish != states)
+            fail("E_PROTOCOL_STATE: unreachable state or no path to terminal");
+        if (has_header && (sends != graph_sends || receives != graph_receives))
+            fail("E_PROTOCOL_HEADER_MISMATCH: inventory disagrees with client graph");
+        if (!unary_rows) return {};
+        std::unordered_map<std::string, std::pair<std::string, std::string>> signatures;
+        std::vector<std::string> rows;
+        const auto node = [&](const std::string& state) { return "state:" + protocol + ":" + state; };
+        for (const auto& edge : edges) {
+            if (!edge.unary)
+                fail("E_PROTOCOL_REPLY_MISMATCH: streaming declaration cannot be projected as unary");
+            const auto signature = std::make_pair(edge.payload, edge.response);
+            const auto inserted = signatures.emplace(edge.request, signature);
+            if (!inserted.second && inserted.first->second != signature)
+                fail("E_PROTOCOL_REPLY_MISMATCH: inconsistent request signature");
+            const auto pending = "pending:" + protocol + ":" + edge.from + ":" + edge.request;
+            rows.push_back("client\t" + node(edge.from) + "\tsend\t" + edge.request + "\t" + pending);
+            rows.push_back("client\t" + pending + "\treceive\t" + edge.response + "\t" + node(edge.to));
+            rows.push_back("server\t" + node(edge.from) + "\treceive\t" + edge.request + "\t" + pending);
+            rows.push_back("server\t" + pending + "\tsend\t" + edge.response + "\t" + node(edge.to));
+        }
+        std::sort(rows.begin(), rows.end());
+        return rows;
+    }
+
     Program parse() {
         Program program;
+        if (token_.kind == Kind::Identifier && token_.text == "define") {
+            auto lookahead = lexer_;
+            const auto kind = lookahead.next();
+            if (kind.kind == Kind::Identifier && kind.text == "protocol") {
+                (void)par_protocol_declaration_preflight();
+                fail("E_PROTOCOL_RUNTIME_UNSUPPORTED: declaration checked; payload, role, affine CFG and reply runtime not lowered");
+            }
+        }
         if (experimental_pointer_int_aot_) {
             // One canonical native scanner for both ordinary scalar programs
             // and nominal Pointer<int>. Never feed bytes through an alternate
@@ -4057,10 +4228,11 @@ private:
                 }
                 require("{");
                 // A deliberately narrow initialization-only body: direct
-                // parameter-to-uninitialized-int-field assignments are pure
-                // and total, so they can use existing constructor initializer
+                // parameter-to-blank-int or mutable-literal-default assignments
+                // are pure and total and use existing constructor initializer
                 // slots without a new effect/ownership or evaluation-order ABI.
-                // Never permit reinitialization, field reads, arithmetic,
+                // Never permit repeated assignment, final-field overwrite,
+                // nonliteral default replacement, field reads, arithmetic,
                 // calls, branches, or array/nested-owner writes here.
                 while (accept("self")) {
                     require(".");
@@ -4090,11 +4262,22 @@ private:
                     }
                     const auto source = identifier();
                     require(";");
-                    if (field == result.fields.end() || !field->constructor_argument ||
-                            field->initializer_expression || field->int_array ||
-                            !field->class_name.empty() || !field->sum_type.empty() ||
-                            field->scalar_type != ScalarType::I64)
-                        fail("E_CONSTRUCTOR_FIELD_INIT: requires an uninitialized scalar int field");
+                    // A mutable int's literal declaration default is pure and
+                    // unobservable before this restricted constructor finishes.
+                    // Folding its direct parameter assignment into the existing
+                    // initializer slot is safe; a second assignment sees a
+                    // Variable initializer and is still rejected. Do not erase
+                    // nonliteral defaults (which may trap), or overwrite finals.
+                    const bool blank_int = field != result.fields.end() &&
+                        field->constructor_argument && !field->initializer_expression;
+                    const bool mutable_literal_int = field != result.fields.end() &&
+                        !field->constructor_argument && !field->final_field &&
+                        field->initializer_expression &&
+                        field->initializer_expression->kind == Expression::Kind::Integer;
+                    if (field == result.fields.end() || (!blank_int && !mutable_literal_int) ||
+                            field->int_array || !field->class_name.empty() ||
+                            !field->sum_type.empty() || field->scalar_type != ScalarType::I64)
+                        fail("E_CONSTRUCTOR_FIELD_INIT: requires a blank scalar int field or a mutable scalar int literal default");
                     if (!params.count(source))
                         fail("E_CONSTRUCTOR_FIELD_INIT: source must be a declared int parameter");
                     field->initializer_expression = std::make_unique<Expression>();
@@ -5147,6 +5330,11 @@ private:
         if (token_.text == "gpu" || token_.text == "cpu" || token_.text == "quantum") {
             fail("native execution domain lowering unsupported");
         }
+        if (token_.text == "suspends" || token_.text == "susp" || token_.text == "suspend") {
+            Lexer lookahead = lexer_;
+            if (lookahead.next().text == "critical")
+                fail("E_CRITICAL_SUSPENDS_DECL: native critical body cannot suspend");
+        }
         if (token_.text == "suspends" || token_.text == "susp") {
             // Closed root only: lower directly to the existing checked
             // one-producer/one-observer scheduler ABI, never actor or FFI.
@@ -5210,7 +5398,11 @@ private:
             fail("native reader/writer critical declaration requires compiler-checked RW gate and scheduler-owned logical permits");
         }
         if (token_.text == "critical") {
-            fail("native critical declaration requires compiler lowering and scheduler-owned logical critical tickets");
+            Lexer lookahead = lexer_;
+            const auto next = lookahead.next().text;
+            if (next == "suspends" || next == "susp" || next == "suspend")
+                fail("E_CRITICAL_SUSPENDS_DECL: native critical body cannot suspend");
+            fail("E_CRITICAL_UNLOWERED: native critical declaration requires compiler lowering and scheduler-owned logical critical tickets");
         }
         if (token_.text == "actor" || token_.text == "async" ||
             token_.text == "generator" || token_.text == "isoactor") {
@@ -6340,6 +6532,10 @@ private:
         auto scoped_local = [&]() {
             Statement statement; statement.kind = Statement::Kind::ScopedLocal;
             statement.offset = token_.offset;
+            if (at_literal_transfer_binding()) {
+                statement.branch_local = std::make_unique<LocalBinding>(literal_transfer_binding(true));
+                return statement;
+            }
             const bool default_readonly =
                 token_.text == "int" || token_.text == "bool" ||
                 token_.text == "string" || token_.text == "String";
@@ -6695,6 +6891,10 @@ private:
                         token_.text == "int" || token_.text == "bool" ||
                         token_.text == "string" || token_.text == "String") {
                     actions.push_back(scoped_local());
+                    continue;
+                }
+                if (at_literal_transfer_set()) {
+                    actions.push_back(literal_transfer_set());
                     continue;
                 }
                 // Contextual `set name = expr` shares the existing scalar-write checks.
@@ -10201,7 +10401,7 @@ private:
             fail("E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal");
         return rhs;
     }
-    LocalBinding literal_transfer_binding() {
+    LocalBinding literal_transfer_binding(bool scoped = false) {
         LocalBinding binding;
         binding.offset = token_.offset;
         require("let");
@@ -10215,7 +10415,14 @@ private:
         binding.initializer = literal_transfer_rhs();
         require(";");
         // All ordinary local declaration checks remain authoritative.
-        class_literal_locals_.erase(binding.name);
+        if (scoped) {
+            // A scoped literal must not mutate the parser's outer nominal
+            // receiver tables or shadow an outer tracked class authority.
+            if (class_literal_locals_.count(binding.name) || class_receivers_.count(binding.name))
+                fail("E_OWNERSHIP: scoped literal transfer shadows tracked class");
+        } else {
+            class_literal_locals_.erase(binding.name);
+        }
         return binding;
     }
     Statement literal_transfer_set() {
@@ -11358,6 +11565,8 @@ private:
                     fn.name.rfind("oreslang_source_task_", 0) == 0 ||
                     fn.name.rfind("oreslang_source_continuation_", 0) == 0 ||
                     fn.name.rfind("oreslang_actor_", 0) == 0 ||
+                    fn.name.rfind("atto_actor_", 0) == 0 ||
+                    fn.name.rfind("atto_source_actor_", 0) == 0 ||
                     fn.name.rfind("oreslang_wasm_actor_", 0) == 0 ||
                     fn.name.rfind("oreslang_rt_gen_", 0) == 0 ||
                     fn.name.rfind("ores_native_telemetry_", 0) == 0;
@@ -13181,6 +13390,11 @@ void resolve_and_validate_program(Program& program) {
                 pipeline.ownership_admitted = false;
         throw;
     }
+}
+
+// Host-only declaration projection, no Program or executable authorization.
+std::vector<std::string> inspect_par_unary_graph_rows(std::string_view source) {
+    return Parser(source, false, false).par_protocol_declaration_preflight(true);
 }
 
 Program parse_program(std::string_view source, bool experimental_owned_int,
