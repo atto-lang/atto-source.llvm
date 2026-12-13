@@ -42,7 +42,7 @@ public:
     PoolRetirementRegistryV1(std::size_t max_pools,std::size_t max_storage,
                              std::size_t obligations,std::size_t io_bytes)
         : max_pools_(checked_pools(max_pools)),max_storage_(checked_storage(max_storage)),
-          ledger_(std::make_shared<Ledger>(obligations,io_bytes)){}
+          ledger_(std::make_shared<Ledger>(obligations,io_bytes)){pools_.reserve(max_pools_);}
     PoolRetirementRegistryV1(const PoolRetirementRegistryV1&)=delete;
     PoolRetirementRegistryV1& operator=(const PoolRetirementRegistryV1&)=delete;
     PoolToken register_pool(std::size_t slots,std::size_t extent){
@@ -89,12 +89,12 @@ public:
         bool closed,retired;
         std::size_t reserved_bytes;
         std::vector<Pool::Snapshot> pools;
-        Ledger::Stats ledger;
-        std::size_t io_bytes;
+        Ledger::RetirementDebt debt;
     };
     Snapshot snapshot() const {
         std::lock_guard<std::mutex> lock(gate_);
-        Snapshot result{closed_,retired_,reserved_,{},ledger_->stats(),ledger_->io_budget().used};
+        Snapshot result{closed_,retired_,reserved_,{},ledger_->retirement_debt()};
+        result.pools.reserve(pools_.size());
         for(const auto& pool:pools_)result.pools.push_back(pool->snapshot());
         return result;
     }
