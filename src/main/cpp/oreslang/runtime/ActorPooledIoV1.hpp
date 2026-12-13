@@ -60,6 +60,14 @@ public:
     ActorIoBufferPoolV1(std::size_t slots,std::size_t extent):state_(make_state(slots,extent)){}
     ActorIoBufferPoolV1(const ActorIoBufferPoolV1&)=delete;
     ActorIoBufferPoolV1& operator=(const ActorIoBufferPoolV1&)=delete;
+    // Pool-level physical storage accounting, not a joint ledger snapshot.
+    // Available storage is reusable, not deallocated heap memory.
+    struct Snapshot {std::size_t capacity,extent,available,leased,storage_bytes;};
+    Snapshot snapshot() const {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        const auto capacity=state_->free.size();
+        return {capacity,state_->extent,state_->available,capacity-state_->available,state_->storage.size()};
+    }
     std::size_t available() const {
         std::lock_guard<std::mutex> lock(state_->mutex);return state_->available;
     }
