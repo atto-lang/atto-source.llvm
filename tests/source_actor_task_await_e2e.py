@@ -45,7 +45,7 @@ def main():
     # main, then pass them unchanged to the production runtime.
     ir = ir.replace("@oreslang_source_actor_spawn_planned_task_id(", "@test_capture_compiled_task_plan(")
     sources = (
-        "ActorOwnedI64Heap", "NativeActorScheduler", "NativeOresVM", "NativeActorFuture",
+        "ActorOwnedI64Heap", "NativeActorScheduler", "NativeActorFuture",
         "SourceActorBootstrap", "NativeActorLogicalFramesV1", "NativeExecutionContextStore",
         "NativeContinuationStore", "NativeAwaitTraceBridge", "NativeLogicalTrace",
     )
@@ -56,8 +56,15 @@ def main():
         flags = ["-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined"]
         if args.profile == "release":
             flags = ["-O2"]
+        vm = Path(temp) / "vm.o"
         run([
-            args.clang, *flags, "-x", "ir", str(llvm), "-x", "c",
+            args.clang, *flags, "-c", str(runtime / "NativeOresVM.c"),
+            "-std=c11", "-pthread", "-I", str(cpp),
+            "-Dores_native_vm_actor_is_current_ready_wake=test_real_actor_is_current_ready_wake",
+            "-o", str(vm),
+        ])
+        run([
+            args.clang, *flags, str(vm), "-x", "ir", str(llvm), "-x", "c",
             str(tests / "source_actor_task_await_driver.c"),
             *(str(runtime / (name + ".c")) for name in sources),
             "-std=c11", "-pthread", "-I", str(cpp),
@@ -66,6 +73,7 @@ def main():
         output = run([str(guest)])
         assert "compiled actor TASK/WAKE verified" in output.stdout
         assert "compiled actor timer, cooperation and STOP verified" in output.stdout
+        assert "compiled actor revoked WAKE cleanup verified" in output.stdout
         assert "accepted=2 processed=0 abandoned=2" in output.stderr
         assert "accepted=2 processed=2 abandoned=0 last=42 successful=2 failed=0" in output.stderr
         print(output.stdout, end="")

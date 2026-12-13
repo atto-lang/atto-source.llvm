@@ -84,13 +84,19 @@ class Analysis {
                     need(expr.name == "size", "array field");
                     return {owner->second, owner->second};
                 }
-                need(expr.arguments.size() == 1 && expr.arguments.front(), "array operation arity");
+                const bool write = expr.name == "set";
+                need(expr.arguments.size() == (write ? 2u : 1u) && expr.arguments.front(),
+                    "array operation arity");
                 const auto argument = expression(*expr.arguments.front(), state, depth + 1);
-                if (expr.name == "get") {
+                if (write) {
+                    need(call_statement && expr.arguments[1], "set requires a checked value");
+                    (void)expression(*expr.arguments[1], state, depth + 1);
+                }
+                if (expr.name == "get" || write) {
                     sites.push_back({expr.offset, argument, owner->second});
                 } else {
                     need(call_statement && expr.name == "add" && owner->second < 65536,
-                        "array operation outside the checked get/add profile");
+                        "array operation outside the checked get/set/add profile");
                     // This is the normal continuation of the checked ABI call.
                     ++owner->second;
                 }
@@ -156,7 +162,43 @@ class Analysis {
         no.scalars.at(cond.left->name) = other;
     }
 
-    bool statements(const std::vector<Statement>& body, State& state, unsigned depth) {
+    static bool names_counter(const std::unique_ptr<Expression>& expr, const std::string& name) {
+        return expr && expr->kind == E::Variable && expr->name == name && !expr->native_box_read;
+    }
+
+    void counted_loop(const Statement& loop, const State& incoming, unsigned depth) {
+        const auto* counter = loop.branch_local.get();
+        need(counter && counter->initializer && counter->initializer->kind == E::Integer &&
+            counter->initializer->integer == 0, "counted bounds loop must initialize its counter to zero");
+        const auto& name = counter->name;
+        need(!incoming.scalars.count(name) && !incoming.array_lengths.count(name),
+            "counted loop counter shadows a tracked binding");
+        const auto* guard = loop.condition.get();
+        need(guard && guard->kind == E::Less && names_counter(guard->left, name) && guard->right,
+            "counted bounds loop requires a strict upper guard on its counter");
+        const auto* step = loop.loop_step.get();
+        need(step && step->kind == E::Add && names_counter(step->left, name) && step->right &&
+            step->right->kind == E::Integer && step->right->integer == 1,
+            "counted bounds loop requires a unit increment of the same counter");
+
+        State body = incoming;
+        const auto& limit = *guard->right;
+        need(limit.kind == E::Integer || limit.kind == E::Variable || limit.kind == E::Field,
+            "counted bounds loop requires a stable scalar or array length bound");
+        const auto upper = expression(limit, body, depth + 1);
+        if (upper.hi <= 0) return; // The zero initializer cannot enter this loop.
+
+        // Starting at zero and incrementing by one establishes a nonnegative
+        // counter. A taken edge satisfies counter < limit <= upper.hi, so the
+        // increment remains representable even when upper.hi is INT64_MAX.
+        // The body admits no scalar rebindings or length changes.
+        body.scalars.emplace(name, Range{0, upper.hi - 1});
+        need(!statements(loop.then_statements, body, depth + 1, true),
+            "counted bounds loop requires normal backedge control");
+    }
+
+    bool statements(const std::vector<Statement>& body, State& state, unsigned depth,
+                    bool fixed_lengths = false) {
         for (const auto& stmt : body) {
             tick(depth);
             switch (stmt.kind) {
@@ -167,7 +209,12 @@ class Analysis {
                 case S::Call:
                     need(stmt.expression && stmt.expression->kind == E::ArrayCall,
                         "only checked array calls are supported inside the selected callable");
+                    need(!fixed_lengths || stmt.expression->name != "add",
+                        "counted bounds loop cannot change receiver length");
                     (void)expression(*stmt.expression, state, depth + 1, true);
+                    break;
+                case S::ForIndex:
+                    counted_loop(stmt, state, depth);
                     break;
                 case S::Return:
                     need(stmt.expression && &stmt == &body.back(), "terminal integer return required");
@@ -178,8 +225,8 @@ class Analysis {
                     State yes = state;
                     State no = state;
                     condition(*stmt.condition, yes, no);
-                    const bool yes_returns = statements(stmt.then_statements, yes, depth + 1);
-                    const bool no_returns = statements(stmt.else_statements, no, depth + 1);
+                    const bool yes_returns = statements(stmt.then_statements, yes, depth + 1, fixed_lengths);
+                    const bool no_returns = statements(stmt.else_statements, no, depth + 1, fixed_lengths);
                     need(yes_returns || no_returns, "a join of two continuing branches is unsupported");
                     if (yes_returns && no_returns) {
                         need(&stmt == &body.back(), "statement after terminal branch");

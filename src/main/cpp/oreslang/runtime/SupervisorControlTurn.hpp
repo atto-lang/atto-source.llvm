@@ -29,6 +29,12 @@ public:
     // MAY have occurred; never implicitly retry or acknowledge its child.
     enum class StopReceipt : std::uint8_t { Acknowledged, Uncertain };
     enum class Admitted : std::uint8_t { None, Control, User };
+    enum class Effect : std::uint8_t { None, Stop, Restart, Escalate };
+    // Local trusted recovery evidence only, never serialized or guest-issued.
+    struct PendingEffect {
+        SupervisorFailureLane::Delivery delivery;
+        Effect kind;
+    };
 
     struct Hooks {
         virtual ~Hooks() = default;
@@ -37,7 +43,11 @@ public:
         virtual Decision on_panic(const SupervisorFailureLane::Failure&) = 0;
         virtual Decision on_cancel(const SupervisorFailureLane::Failure&) = 0;
         virtual Decision on_host_failure(const SupervisorFailureLane::Failure&) = 0;
+        // Decision hooks above must be decision-only (no lifecycle effect).
+        // Normal escalation return means applied; exception means uncertain.
         virtual void on_escalate(const SupervisorFailureLane::Failure&) = 0;
+        // False is authoritative nonapplication, not timeout or uncertainty.
+        // True means applied; any exception is uncertain and quarantined.
         virtual bool on_restart(const SupervisorFailureLane::Failure&) = 0;
         // Default fails closed for existing hosts without an authenticated
         // STOP implementation. Must only return Acknowledged after physical
@@ -72,16 +82,18 @@ public:
                        std::optional<SupervisorFailureLane::Kind> origin = std::nullopt,
                        std::uint32_t origin_code = 0) {
         using Kind = SupervisorFailureLane::Kind;
+        // Resolve the optional to a concrete, initialized value before
+        // normalizing the terminal kind; do not forward optional storage.
+        const Kind original = origin.value_or(kind);
         if (kind == Kind::Throw || kind == Kind::Raise) {
             // Mismatched supplied provenance must not be silently rewritten.
-            if (origin && *origin != kind) {
+            if (original != kind) {
                 throw std::invalid_argument("actor terminal origin contradicts effect");
             }
-            origin = kind;
             kind = Kind::Panic;
         }
         const bool admitted = child_failures_.publish_preallocated(
-            child, kind, summary, parent_id, origin, origin_code);
+            child, kind, summary, parent_id, original, origin_code);
         return admitted;
     }
 
@@ -96,31 +108,75 @@ public:
         return child_failures_.pending_count() != 0;
     }
 
-    // A stopped child remains in-flight and keeps its reserved capacity when
-    // the STOP effect is uncertain. No subsequent turns may run until the
-    // trusted owner reconciles that exact actor incarnation.
-    // Observers can run concurrently with the owner CONTROL turn. Do not
-    // read the mutable optional outside its exclusive lease (C++ data race).
+    // Observers read only the atomic effect tag; receipt access is serialized.
     bool stop_quarantined() const noexcept {
-        return stop_quarantined_.load(std::memory_order_acquire);
+        return quarantined_.load(std::memory_order_acquire) == Effect::Stop;
+    }
+    bool effect_quarantined() const noexcept {
+        return quarantined_.load(std::memory_order_acquire) != Effect::None;
     }
 
-    void confirm_stopped(const SupervisorFailureLane::ActorKey& child) {
-        if (lease_.test_and_set(std::memory_order_acquire)) {
-            throw std::logic_error("overlapping native supervisor STOP reconciliation");
-        }
+    // Trusted owner snapshot, outside the active policy callback. Merely
+    // possessing a receipt is NOT proof an external effect committed.
+    std::optional<PendingEffect> pending_effect() {
+        if (lease_.test_and_set(std::memory_order_acquire))
+            throw std::logic_error("overlapping native supervisor recovery");
         struct Release {
             std::atomic_flag& lease;
             ~Release() { lease.clear(std::memory_order_release); }
         } release{lease_};
-        if (!stop_pending_ || stop_pending_->id != child.id
-                || stop_pending_->generation != child.generation) {
+        return effect_pending_;
+    }
+
+    // Only a trusted host with authoritative applied-disposition evidence
+    // may invoke this. The exact lane, attempt and operation must match.
+    void confirm_effect(const PendingEffect& receipt) {
+        if (lease_.test_and_set(std::memory_order_acquire))
+            throw std::logic_error("overlapping native supervisor recovery");
+        struct Release {
+            std::atomic_flag& lease;
+            ~Release() { lease.clear(std::memory_order_release); }
+        } release{lease_};
+        if (!effect_pending_ || receipt.kind != effect_pending_->kind ||
+            !effect_pending_->delivery.same_attempt(receipt.delivery))
+            throw std::logic_error("unmatched native supervisor effect receipt");
+        settle_effect();
+    }
+
+    // Only a trusted host which has fenced the exact invocation and proved
+    // it did not apply may invoke this. Timeout/transport failure is NOT proof.
+    // Retire the receipt before making the original notice executable again.
+    // No restart-budget refund: repeated failures cannot bypass intensity policy.
+    void confirm_not_applied(const PendingEffect& receipt) {
+        if (lease_.test_and_set(std::memory_order_acquire))
+            throw std::logic_error("overlapping native supervisor recovery");
+        struct Release {
+            std::atomic_flag& lease;
+            ~Release() { lease.clear(std::memory_order_release); }
+        } release{lease_};
+        if (!effect_pending_ || receipt.kind != effect_pending_->kind ||
+            !effect_pending_->delivery.same_attempt(receipt.delivery))
+            throw std::logic_error("unmatched native supervisor effect receipt");
+        child_failures_.retry(effect_pending_->delivery);
+        effect_pending_.reset();
+        quarantined_.store(Effect::None, std::memory_order_release);
+    }
+
+    // Legacy trusted local STOP confirmation, first offer only. Not suitable
+    // for remote ACK; a reoffered notice requires the exact attempt receipt.
+    void confirm_stopped(const SupervisorFailureLane::ActorKey& child) {
+        if (lease_.test_and_set(std::memory_order_acquire))
+            throw std::logic_error("overlapping native supervisor STOP reconciliation");
+        struct Release {
+            std::atomic_flag& lease;
+            ~Release() { lease.clear(std::memory_order_release); }
+        } release{lease_};
+        if (!effect_pending_ || effect_pending_->kind != Effect::Stop ||
+            effect_pending_->delivery.reoffered() ||
+            effect_pending_->delivery.notice().actor.id != child.id ||
+            effect_pending_->delivery.notice().actor.generation != child.generation)
             throw std::logic_error("unmatched native supervisor STOP receipt");
-        }
-        // Only trusted host code may assert authoritative STOP acknowledgment.
-        child_failures_.ack(child);
-        stop_pending_.reset();
-        stop_quarantined_.store(false, std::memory_order_release);
+        settle_effect();
     }
 
     std::size_t pending_count() const { return child_failures_.pending_count(); }
@@ -160,66 +216,50 @@ public:
             ~Release() { lease.clear(std::memory_order_release); }
         } release{lease_};
 
-        if (stop_pending_) {
-            throw std::logic_error("native supervisor STOP uncertain; reconcile before admitting a turn");
+        if (effect_pending_) {
+            throw std::logic_error("native supervisor effect uncertain; reconcile before admitting a turn");
         }
-        const auto next = child_failures_.poll();
+        const auto next = child_failures_.poll_attempt();
         if (next) {
-            bool stop_may_have_effects = false;
             try {
-                const auto decision = dispatch(hooks, *next);
+                const auto decision = dispatch(hooks, next->notice());
                 switch (decision) {
                     case Decision::Acknowledge:
-                        break;
-                    case Decision::Escalate:
-                        hooks.on_escalate(*next);
+                        child_failures_.ack(*next);
                         break;
                     case Decision::Stop:
-                        // Save the entire generation BEFORE calling an effectful
-                        // host. If allocation fails here, the host was not called
-                        // and ordinary CONTROL retry remains safe.
-                        stop_pending_ = next->actor;
-                        // Publish quarantine before any potentially effectful
-                        // host callback, including callbacks on foreign threads.
-                        stop_quarantined_.store(true, std::memory_order_release);
-                        stop_may_have_effects = true;
-                        if (hooks.on_stop(*next) != StopReceipt::Acknowledged) {
-                            // Hold the event in-flight and the child slot
-                            // reserved. A missing/uncertain receipt must not
-                            // cause STOP re-execution or false resolution.
-                            return Admitted::Control;
-                        }
+                        begin_effect(*next, Effect::Stop);
+                        if (hooks.on_stop(next->notice()) == StopReceipt::Acknowledged)
+                            settle_effect();
                         break;
                     case Decision::Restart:
-                        // Restart admission is supervisor-scoped. With a
-                        // configured window this is an intensity bound rather
-                        // than a permanent lifetime fuse. A failed restart
-                        // attempt still consumes its slot: retry storms must
-                        // never bypass supervision policy.
-                        if (!consume_restart_slot(restart_tick)) {
-                            hooks.on_escalate(*next);
-                        } else if (!hooks.on_restart(*next)) {
-                            hooks.on_escalate(*next);
+                        // Materialize the retained receipt before consuming
+                        // restart budget or invoking the host.
+                        begin_effect(*next, Effect::Restart);
+                        if (consume_restart_slot(restart_tick) &&
+                                hooks.on_restart(next->notice())) {
+                            settle_effect();
+                        } else {
+                            // No restart admission or authoritative false:
+                            // escalation is a distinct effect on this notice.
+                            effect_pending_->kind = Effect::Escalate;
+                            quarantined_.store(Effect::Escalate, std::memory_order_release);
+                            hooks.on_escalate(next->notice());
+                            settle_effect();
                         }
                         break;
+                    case Decision::Escalate:
                     default:
-                        // Invalid FFI/hook decision must escalate in this
-                        // same CONTROL turn: endless retries would strand the
-                        // pre-reserved child failure and allow no progress.
-                        // An exception thrown by escalation itself is still
-                        // retried through the existing catch/retry boundary.
-                        hooks.on_escalate(*next);
+                        begin_effect(*next, Effect::Escalate);
+                        hooks.on_escalate(next->notice());
+                        settle_effect();
                         break;
                 }
-                child_failures_.ack(next->actor);
-                if (stop_may_have_effects) {
-                    stop_pending_.reset();
-                    stop_quarantined_.store(false, std::memory_order_release);
-                }
             } catch (...) {
-                // An effectful STOP may have succeeded before throwing:
-                // quarantine until the trusted host proves final disposition.
-                if (!stop_may_have_effects) child_failures_.retry(next->actor);
+                // Retry only a decision-only failure or receipt allocation
+                // failure before any lifecycle callback could run. An effect
+                // exception (including after commitment) retains escrow.
+                if (!effect_pending_) child_failures_.retry(*next);
                 throw;
             }
             return Admitted::Control;
@@ -230,6 +270,18 @@ public:
     }
 
 private:
+    void begin_effect(const SupervisorFailureLane::Delivery& delivery, Effect kind) {
+        // Copy may allocate. If it throws, no effect has started.
+        effect_pending_.emplace(PendingEffect{delivery, kind});
+        quarantined_.store(kind, std::memory_order_release);
+    }
+
+    void settle_effect() {
+        child_failures_.ack(effect_pending_->delivery);
+        effect_pending_.reset();
+        quarantined_.store(Effect::None, std::memory_order_release);
+    }
+
     static std::size_t checked_restart_budget(std::size_t budget) {
         // A malformed host CONTROL policy must fail before constructing an
         // unbounded restart history vector. Restart is a policy quota, not
@@ -293,9 +345,9 @@ private:
     std::atomic<std::size_t> restarts_used_{0}; // one CONTROL writer; concurrent host observers
     std::atomic_flag lease_ = ATOMIC_FLAG_INIT;
     // Supervisor logical-turn owned, not a guest ActorRef or public token.
-    // Retained on uncertain or throwing STOP effects for explicit reconciliation.
-    std::optional<SupervisorFailureLane::ActorKey> stop_pending_;
-    std::atomic<bool> stop_quarantined_{false};
+    // Retained on uncertain STOP, restart or escalation for explicit recovery.
+    std::optional<PendingEffect> effect_pending_;
+    std::atomic<Effect> quarantined_{Effect::None};
 
 };
 

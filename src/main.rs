@@ -78,6 +78,8 @@ struct FunctionEmitter<'a> {
     direct_params: Vec<bool>,
     stable_symbols: Option<&'a [String]>,
     direct_callees: std::collections::BTreeSet<String>,
+    // Innermost scalar loop's (break, continue) targets.
+    loop_targets: Vec<(String, String)>,
 }
 
 impl<'a> FunctionEmitter<'a> {
@@ -97,6 +99,7 @@ impl<'a> FunctionEmitter<'a> {
         Ok(Self {
             program, func, out: String::new(), counter: 0,
             terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None, direct_callees: Default::default(),
+            loop_targets: Vec::new(),
         })
     }
 
@@ -111,6 +114,11 @@ impl<'a> FunctionEmitter<'a> {
                     }
                 }
                 TStmt::Block(nested) => Self::scan_parameter_writes(nested, direct),
+                TStmt::Loop { body, update, .. } => {
+                    Self::scan_parameter_writes(body, direct);
+                    Self::scan_parameter_writes(update, direct);
+                }
+                TStmt::Break | TStmt::Continue => {}
                 TStmt::If(arms, fallback) => {
                     for (_, nested) in arms {
                         Self::scan_parameter_writes(nested, direct);
@@ -505,6 +513,57 @@ impl<'a> FunctionEmitter<'a> {
                 self.terminated = true;
             }
             TStmt::Block(block) => self.block(block)?,
+            TStmt::Loop { cond, body, update } => {
+                // This scalar CFG is not an actor suspension or scheduling
+                // proof. Preserve the existing fail-closed actor boundary.
+                if !self.program.actors.is_empty() {
+                    return Err("E_UNSUPPORTED_NATIVE_STMT: actor loop requires scheduling lowering".into());
+                }
+                // The checked frontend currently produces only a simple
+                // assignment in the C-style for update. Never let arbitrary
+                // control transfers or cleanup execute as an update.
+                if update.iter().any(|s| !matches!(s, TStmt::Set(_, _))) {
+                    return Err("E_UNSUPPORTED_NATIVE_STMT: non-scalar loop update".into());
+                }
+                let header = self.id("loop_cond");
+                let entry = self.id("loop_body");
+                let step = self.id("loop_update");
+                let done = self.id("loop_exit");
+                self.branch(&header);
+                self.label(&header);
+                if let Some(test) = cond {
+                    if test.ty != Type::Bool {
+                        return Err("E_INTERNAL: non-boolean checked loop condition".into());
+                    }
+                    let cv = self.expr(test)?;
+                    self.instr(format!("br i1 {cv}, label %{entry}, label %{done}"));
+                    self.terminated = true;
+                } else {
+                    self.branch(&entry);
+                }
+                self.label(&entry);
+                self.loop_targets.push((done.clone(), step.clone()));
+                let result = self.block(body);
+                self.loop_targets.pop();
+                result?;
+                if !self.terminated {
+                    self.branch(&step);
+                }
+                self.label(&step);
+                self.block(update)?;
+                if !self.terminated {
+                    self.branch(&header);
+                }
+                // An unconditional loop with no break has an unreachable
+                // exit. The existing function terminator policy remains.
+                self.label(&done);
+            }
+            TStmt::Break | TStmt::Continue => {
+                let (done, step) = self.loop_targets.last()
+                    .ok_or("E_INTERNAL: loop transfer outside scalar loop")?;
+                let target = if matches!(statement, TStmt::Break) { done } else { step }.clone();
+                self.branch(&target);
+            }
             // Exhaustive checked match/switch has a defensive impossible
             // fallback. Preserve it as a trap plus a terminator, not naked
             // LLVM unreachable (which would make an unexpected edge UB).
