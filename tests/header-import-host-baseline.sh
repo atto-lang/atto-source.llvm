@@ -5,35 +5,26 @@ export LC_ALL=C
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || exit 77
 clang=${CLANG:-clang}
 for tool in "$clang" jq mktemp; do command -v "$tool" >/dev/null; done
+fixture_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$fixture_dir/fixed-header-m1-fixture.sh"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-# Trusted synthetic header only; no package discovery or user-provided flags.
-# The AST selects the one approved declaration; the C compiler independently
-# checks its exact target function-pointer type. No source-text regex parsing.
-import_header() {
-    rm -f generated.atto
-    "$clang" --target=x86_64-linux-gnu -std=c11 -pedantic-errors -Werror -x c -fsyntax-only -Xclang -ast-dump=json api.h > ast.json 2> diagnostic || return 1
-    jq -e '[.inner[] | select(.kind == "FunctionDecl" and .name == "atto_add_i64")] | length == 1 and (.[0] | .mangledName == "atto_add_i64" and .type.qualType == "int64_t (int64_t, int64_t)" and (.storageClass // "extern") == "extern" and (.inline // false) == false and (.variadic // false) == false and (.loc | has("expansionLoc") | not) and (.loc | has("spellingLoc") | not) and (.inner | length == 2 and all(.[]; .kind == "ParmVarDecl" and .type.qualType == "int64_t")))' ast.json > /dev/null || return 1
-    cat > witness.c <<'C'
-#include <stdint.h>
-#include "api.h"
-_Static_assert(sizeof(int64_t) == 8, "width");
-_Static_assert(_Generic(&atto_add_i64, int64_t (*)(int64_t, int64_t): 1, default: 0), "signature");
-C
-    "$clang" --target=x86_64-linux-gnu -std=c11 -pedantic-errors -Werror -fsyntax-only witness.c 2> diagnostic || return 1
-    printf '%s\n' 'extern fnc atto_add_i64(int a, int b): int using ffi;' > generated.atto
-}
 count=0
 case_header() {
     local label=$1 expected=$2 declaration=$3
     printf '#include <stdint.h>\n%s\n' "$declaration" > api.h
-    if import_header; then
+    if prepare_m1_guest "$clang"; then
         [[ $expected == accept ]] || { echo "FAIL $label accepted" >&2; exit 1; }
         [[ $(cat generated.atto) == 'extern fnc atto_add_i64(int a, int b): int using ffi;' ]]
+        [[ $(head -n 1 guest.atto) == "$(cat generated.atto)" ]]
+        [[ $(tail -n +2 guest.atto) == $'pub fnc main(): int using ffi {\n    return atto_add_i64(20, 22);\n}' ]]
+        cp guest.atto expected.atto
+        prepare_m1_guest "$clang"
+        cmp -s expected.atto guest.atto
     else
         [[ $expected == reject ]] || { echo "FAIL $label rejected" >&2; cat diagnostic >&2; exit 1; }
-        [[ ! -e generated.atto ]]
+        [[ ! -e generated.atto && ! -e guest.atto ]]
     fi
     count=$((count+1))
     printf 'PASS %s %s\n' "$label" "$expected"
@@ -58,4 +49,4 @@ case_header duplicate reject $'int64_t atto_add_i64(int64_t a, int64_t b);\nint6
 case_header calling_convention reject '__attribute__((ms_abi)) int64_t atto_add_i64(int64_t a, int64_t b);'
 case_header alias_deferred reject $'typedef int64_t Word;\nWord atto_add_i64(Word a, Word b);'
 case_header malformed reject 'int64_t atto_add_i64(int64_t a, int64_t b)'
-echo "HOST_ONLY header_cases=$count PASS; automatic compiler import, guest execution and production authorization NOT_EXECUTED"
+echo "HOST_ONLY header_and_guest_preparation_cases=$count PASS; real Atto compilation, guest execution and production authorization NOT_EXECUTED"
