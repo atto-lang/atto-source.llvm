@@ -83,6 +83,15 @@ public:
         const auto capacity=state_->free.size();
         return {capacity,state_->extent,state_->available,capacity-state_->available,state_->storage.size(),state_->closed};
     }
+    // Shutdown-only reclamation. All leases must have returned, and close
+    // makes that observation stable. Keep logical capacity for diagnostics.
+    // This releases the vector allocation, not necessarily allocator OS pages.
+    bool release_storage() {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        if(!state_->closed||state_->available!=state_->free.size())return false;
+        std::vector<std::uint8_t>().swap(state_->storage);
+        return true;
+    }
     std::size_t available() const {
         std::lock_guard<std::mutex> lock(state_->mutex);return state_->available;
     }
