@@ -151,7 +151,7 @@ pub fnc main(): int {
  a.remove(1);
  return 0;
 }
-""", "supports only add(value) or set(index,value)"),
+""", "supports only add(value), set(index,value), clear() or reserve(capacity)"),
     "bad-receiver": ("""pub fnc main(): int {
  const a: int = 5;
  a.add(1);
@@ -174,7 +174,7 @@ pub fnc main(): int {
  a.get(1);
  return 0;
 }
-""", "effect supports only add(value) or set(index,value)"),
+""", "effect supports only add(value), set(index,value), clear() or reserve(capacity)"),
     "add-as-value": ("""pub fnc main(): int {
  let mut Array<int> a = new Array<int>();
  return a.add(2);
@@ -185,7 +185,7 @@ pub fnc main(): int {
  a.set(0);
  return 0;
 }
-""", "effect supports only add(value) or set(index,value)"),
+""", "effect supports only add(value), set(index,value), clear() or reserve(capacity)"),
 }
 
 

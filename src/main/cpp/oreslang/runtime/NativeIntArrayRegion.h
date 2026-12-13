@@ -115,6 +115,32 @@ int64_t oreslang_int_array_get(OresNativeIntArrayRegion* region, OresNativeIntAr
 int oreslang_int_array_try_get_copy(OresNativeIntArrayRegion* region,
     OresNativeIntArrayHandle handle, int64_t index, int64_t* out_value);
 void oreslang_int_array_set(OresNativeIntArrayRegion* region, OresNativeIntArrayHandle handle, uint64_t index, int64_t value);
+
+/* Discard every live element while retaining the backing buffer. Capacity,
+ * reserved-element accounting and the storage-admission counters are
+ * unchanged, so a later append into the retained capacity performs no
+ * allocation. Never calloc/free here: clear() is not a growth event.
+ */
+OresNativeIntArrayStatus oreslang_int_array_try_clear(
+    OresNativeIntArrayRegion* region, OresNativeIntArrayHandle handle);
+void oreslang_int_array_clear(
+    OresNativeIntArrayRegion* region, OresNativeIntArrayHandle handle);
+
+/* Capacity of one live owner. Distinct from length, and required to state
+ * the clear()-retains-capacity contract executably.
+ */
+uint64_t oreslang_int_array_capacity(
+    OresNativeIntArrayRegion* region, OresNativeIntArrayHandle handle);
+
+/* Monotonic region storage diagnostics. `buffer_admissions` counts
+ * successful element-buffer allocations (a logical handle is NOT an
+ * admission); `growth_events` counts admissions replacing a live buffer.
+ * Empty vector == (0, 0). These are host-visible evidence counters only:
+ * guest programs may not observe them, and they never affect quota.
+ */
+uint64_t oreslang_int_array_buffer_admissions(OresNativeIntArrayRegion* region);
+uint64_t oreslang_int_array_growth_events(OresNativeIntArrayRegion* region);
+uint64_t oreslang_int_array_peak_reserved_elements(OresNativeIntArrayRegion* region);
 void oreslang_int_array_drop(OresNativeIntArrayRegion* region, OresNativeIntArrayHandle handle);
 void oreslang_int_array_region_close(OresNativeIntArrayRegion* region);
 

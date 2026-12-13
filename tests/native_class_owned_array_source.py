@@ -505,7 +505,7 @@ pub fnc main(): int { return 42; }
   shelf.first.add();
   return 42;
 }
-""", "effect supports only add(value) or set(index,value)"),
+""", "effect supports only add(value), set(index,value), clear() or reserve(capacity)"),
     "forbid-handle-passing": (CLASS + """fnc id(int x): int { return x; }
 pub fnc main(): int {
   let mut Shelf shelf = new Shelf();

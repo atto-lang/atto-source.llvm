@@ -14,9 +14,19 @@ pub fnc main(): int {
 ```
 
 Only lexical `let mut Array<int>` owners are admitted, with `add(value)`,
-`get(index)`, `set(index,value)` and `.size`. Their region is private to
-the synchronous function; array handles are opaque i64 tokens used only for
-trusted ABI calls. A zero-argument `new Array<int>()` allocates a fresh array.
+`get(index)`, `set(index,value)`, `clear()`, `reserve(capacity)` and the
+read-only `.size` field.
+Their region is private to the synchronous function;
+array handles are opaque i64 tokens used only for trusted ABI calls. A
+zero-argument `new Array<int>()` acquires a handle and **no** element buffer:
+an empty owner has length 0 and capacity 0. The first append admits one
+buffer, later appends grow it geometrically, and `clear()` resets length to
+zero while retaining the buffer, so the next append inside capacity performs
+no allocation. `reserve(n)` performs the one checked, failure-atomic
+reservation that makes every later push inside `n` allocation-free; a failed
+reservation leaves the owner's handle, length, capacity and elements
+unchanged. Capacity is not exposed to guest source; the ABI accessor and
+region diagnostics exist so host fixtures can prove these decisions.
 
 The [gradual bounds fixture](../tests/fixtures/gradual-bounds/copy-prefix.atto)
 copies up to two elements into a native array. Run the ordinary compiler to
@@ -92,8 +102,11 @@ first source gate must not be described as linked-queue parity.
 operations the queue's backing arrays need:
 
 - `region_open` / `new` / `reserve` / `add`
-- `length` / `get` / `set`
+- `length` / `get` / `set` / `capacity` (capacity is host-facing only)
+- `clear` (capacity-preserving; never drop+new)
 - `drop` / `region_close`
+- diagnostics only: `buffer_admissions`, `growth_events`,
+  `peak_reserved_elements` (host-visible evidence, not guest semantics)
 
 All values are signed 64-bit integers (the current native `int` ABI). An
 array can hold **0–65,536** values. One owner region permits at most **64 live
@@ -500,6 +513,17 @@ The pre-existing `native_int_array_llvm_abi` test instead uses
 **handwritten** LLVM IR. Passing it alone does not establish source
 lowering. The same pinned sources are mirrored onto a funded private runner
 for real LLVM 18 compilation when repository Actions minutes are exhausted.
+
+`native_int_array_clear_source_execution` is the executable storage-contract
+gate (Rust-only, no interpreter): it compiles programs whose exit status
+encodes the observed descriptor state, so an implementation that frees on `clear()` or re-admits storage on
+the next append fails with a different status. It also requires exactly one
+`try_new` per program, exactly one `clear` lowering, exactly one `try_reserve`
+lowering for the reserve-then-append program, and no staged transfer or
+prepare on the clear path. Element-buffer admission counts themselves are
+proven by `native_int_array_growth_contract` and
+`native_freestanding_int_array_growth_contract`, which read the region
+diagnostics directly; a guest program cannot observe them.
 
 ## Required compiler follow-ups
 

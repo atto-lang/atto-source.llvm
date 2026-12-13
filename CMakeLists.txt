@@ -2387,6 +2387,23 @@ if(BUILD_TESTING)
     add_test(NAME native_int_array_region_security
         COMMAND oreslang-native-int-array-region-test)
 
+    # Collection-storage growth contract: empty owners admit no element
+    # buffer, reserve() is the only admission, clear() retains capacity, and
+    # growth is one replacing admission. Counters are region diagnostics,
+    # not guest semantics.
+    add_executable(oreslang-native-int-array-growth-contract-test
+        tests/native_int_array_growth_contract_test.c
+        src/main/cpp/oreslang/runtime/NativeIntArrayRegion.c)
+    target_include_directories(oreslang-native-int-array-growth-contract-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_definitions(oreslang-native-int-array-growth-contract-test PRIVATE
+        ORESLANG_NATIVE_TEST_ALLOC_FAILURE=1)
+    target_compile_options(oreslang-native-int-array-growth-contract-test PRIVATE
+        $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Werror -Wpedantic>)
+    add_test(NAME native_int_array_growth_contract
+        COMMAND oreslang-native-int-array-growth-contract-test)
+    set_tests_properties(native_int_array_growth_contract PROPERTIES TIMEOUT 20)
+
     # Compiler executable pre-admission gate only. Proves the supported
     # scalar Array.get still emits IR, while candidate get_copy/get_mut
     # cannot produce IR before typed Option/loan lowering is implemented.
@@ -2803,6 +2820,33 @@ if(BUILD_TESTING)
             --compiler "$<TARGET_FILE:oreslang-llvmc>"
             --clang "${ORE_NATIVE_ARRAY_CLANG}"
             --source-root "${CMAKE_CURRENT_SOURCE_DIR}")
+    # Collection storage contract at source level: empty == no buffer,
+    # geometric growth, and clear() retaining capacity (CS01/CS05/CS07).
+    # Rust-only by policy: the gate compiles, links and executes real guests
+    # and must not depend on an interpreter.
+    find_program(ORE_COLLECTION_SOURCE_RUSTC NAMES rustc)
+    if(ORE_COLLECTION_SOURCE_RUSTC)
+        set(ORE_COLLECTION_SOURCE_GATE
+            "${CMAKE_CURRENT_BINARY_DIR}/oreslang-collection-storage-source${CMAKE_EXECUTABLE_SUFFIX}")
+        add_custom_command(OUTPUT "${ORE_COLLECTION_SOURCE_GATE}"
+            COMMAND "${ORE_COLLECTION_SOURCE_RUSTC}" --edition=2021 -D warnings
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_int_array_clear_source.rs"
+                -o "${ORE_COLLECTION_SOURCE_GATE}"
+            DEPENDS tests/native_int_array_clear_source.rs VERBATIM)
+        add_custom_target(oreslang-collection-storage-source-build ALL
+            DEPENDS "${ORE_COLLECTION_SOURCE_GATE}")
+        add_test(NAME native_int_array_clear_source_execution
+            COMMAND "${ORE_COLLECTION_SOURCE_GATE}"
+                "$<TARGET_FILE:oreslang-llvmc>"
+                "${ORE_NATIVE_ARRAY_CLANG}"
+                "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(native_int_array_clear_source_execution
+            PROPERTIES TIMEOUT 120)
+    else()
+        message(WARNING "collection storage source gate needs rustc; registering it as a failing test")
+        add_test(NAME native_int_array_clear_source_execution
+            COMMAND "${CMAKE_COMMAND}" -E false)
+    endif()
     add_test(NAME native_int_array_source_asan_ubsan
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_int_array_source_execution.py"
@@ -4553,10 +4597,10 @@ if(BUILD_TESTING)
     # Result<void,ArrayError>. Both consumed and discarded forms fail closed.
     oreslang_contract_test(native_array_try_add_scalar_status_unavailable
         unsafe-native-array-try-add-result-reject.ores
-        --diagnostic "native Array<int> effect supports only add(value) or set(index,value); scalar expression supports only get(index)")
+        --diagnostic "native Array<int> effect supports only add(value), set(index,value), clear() or reserve(capacity)\; scalar expression supports only get(index)")
     oreslang_contract_test(native_array_try_add_discard_unavailable
         unsafe-native-array-try-add-discard-reject.ores
-        --diagnostic "native array effect supports only add(value) or set(index,value)")
+        --diagnostic "native array effect supports only add(value), set(index,value), clear() or reserve(capacity)")
 
     # Native OS ABI is i32 even though Oreslang int is represented as i64.
     oreslang_contract_test(native_exit_reject_main_arguments exit-invalid-main-args.ores
@@ -9260,6 +9304,20 @@ if(BUILD_TESTING)
     add_test(NAME native_freestanding_int_array_region
         COMMAND oreslang-freestanding-int-array-region-test)
     set_tests_properties(native_freestanding_int_array_region PROPERTIES TIMEOUT 10)
+
+    # Provider-backed parity for the same growth contract: no libc, no
+    # provider movement on clear()/append-after-clear.
+    add_executable(oreslang-freestanding-int-array-growth-contract-test
+        tests/freestanding_int_array_growth_contract_test.c
+        src/main/cpp/oreslang/runtime/AllocatorProviderV1.c
+        src/main/cpp/oreslang/runtime/FreestandingIntArrayRegion.c)
+    target_include_directories(oreslang-freestanding-int-array-growth-contract-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-freestanding-int-array-growth-contract-test PRIVATE
+        $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Werror -Wpedantic>)
+    add_test(NAME native_freestanding_int_array_growth_contract
+        COMMAND oreslang-freestanding-int-array-growth-contract-test)
+    set_tests_properties(native_freestanding_int_array_growth_contract PROPERTIES TIMEOUT 10)
 
     add_test(NAME native_freestanding_allocator_provider
         COMMAND "${Python3_EXECUTABLE}"

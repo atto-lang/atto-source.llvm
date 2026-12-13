@@ -6347,8 +6347,11 @@ private:
                 binding.name = "$effect" + std::to_string(value.locals.size());
                 binding.initializer = primary();
                 if (binding.initializer->kind != Expression::Kind::ArrayCall ||
-                        (binding.initializer->name != "add" && binding.initializer->name != "set"))
-                    fail("native array effect supports only add(value) or set(index,value)");
+                        (binding.initializer->name != "add" &&
+                         binding.initializer->name != "set" &&
+                         binding.initializer->name != "clear" &&
+                         binding.initializer->name != "reserve"))
+                    fail("native array effect supports only add(value), set(index,value), clear() or reserve(capacity)");
             } else if (token_.text == "stdio" ||
                        (token_.text == "process" && peek_next().text == ".")) {
                 // ANF: discard an effect's integer status in an unspellable
@@ -11498,10 +11501,16 @@ private:
                 const auto element_slot = variables.find(receiver + ".$element");
                 const ScalarType element = element_slot == variables.end() ? ScalarType::I64 : element_slot->second;
                 const std::size_t expected = expr.name == "get" ||
-                    expr.name == "get_copy" || expr.name == "add"
+                    expr.name == "get_copy" || expr.name == "add" ||
+                    expr.name == "reserve"
                     ? 1 : expr.name == "set" ? 2 : 0;
-                if (expected == 0 || expr.arguments.size() != expected)
-                    throw std::runtime_error("native Array<int> effect supports only add(value) or set(index,value); scalar expression supports only get(index) at byte " +
+                // clear() is a capacity-preserving length reset: a nullary
+                // effect, never an allocating scalar expression.
+                const bool clear_effect = expr.name == "clear";
+                if (clear_effect ?
+                        !expr.arguments.empty() :
+                        (expected == 0 || expr.arguments.size() != expected))
+                    throw std::runtime_error("native Array<int> effect supports only add(value), set(index,value), clear() or reserve(capacity); scalar expression supports only get(index) at byte " +
                         std::to_string(expr.offset));
                 for (std::size_t i = 0; i < expr.arguments.size(); ++i) {
                     const auto& argument = expr.arguments[i];
@@ -11509,7 +11518,10 @@ private:
                         *argument, variables, functions, depth + 1);
                     const bool index = (expr.name == "get" ||
                         expr.name == "get_copy" || expr.name == "set") && i == 0;
-                    if (actual != (index ? ScalarType::I64 : element))
+                    // reserve(capacity) takes a scalar count, not an element;
+                    // for Array<String> the count is still an int.
+                    const bool count = expr.name == "reserve" && i == 0;
+                    if (actual != (index || count ? ScalarType::I64 : element))
                         throw std::runtime_error(std::string(element == ScalarType::I64
                             ? "native Array<int> arguments require int, got "
                             : "native Array<String> argument type mismatch, got ") +
