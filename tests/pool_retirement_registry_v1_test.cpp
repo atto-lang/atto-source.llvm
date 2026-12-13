@@ -71,6 +71,21 @@ int main(){
     // Reconstruct at the same address: a retained old pool token is not authority.
     {alignas(Registry) unsigned char storage[sizeof(Registry)];auto* a=new(storage) Registry(1,8,2,8);auto stale=a->register_pool(1,8);a->~Registry();
      auto* b=new(storage) Registry(1,8,2,8);b->register_pool(1,8);auto h=b->begin_handler();deny([&]{b->launch(stale,h);});b->finish_handler(h);b->close();check(b->try_retire());b->~Registry();}
+    // Deterministic former split-tail witness: a captured worker exception
+    // has a user-defined destructor. Pause that destruction outside the
+    // registry gate, before physical storage return and logical refund.
+    {Registry r(1,8,2,8);auto p=r.register_pool(1,8);auto h=r.begin_handler();auto w=r.launch(p,h);
+     r.finish_handler(h);r.close();
+     std::promise<void> entered,resume;auto seen=entered.get_future();auto hold=resume.get_future();
+     w->run([&](auto&){throw std::shared_ptr<int>(new int(42),[&](int* value){
+         delete value;entered.set_value();hold.wait();
+     });});
+     auto settled=std::async(std::launch::async,[&]{return w->settle([](auto&,auto error){check(bool(error));});});
+     if(seen.wait_for(std::chrono::seconds(5))!=std::future_status::ready){resume.set_value();settled.wait();throw std::runtime_error("exception destruction was not reached");}
+     try{check(!r.try_retire());const auto s=r.snapshot();check(s.pools[0].storage_bytes==8&&s.pools[0].leased==1&&s.debt.used_bytes==8);}
+     catch(...){resume.set_value();settled.wait();throw;}
+     resume.set_value();check(!settled.get());check(r.try_retire());}
+    std::cout<<"NATIVE_SETTLEMENT_TAIL_PASS deterministic_exception_destruction=1\n";
     check(cases==64&&completions==128&&races==128);
     std::cout<<"NATIVE_MULTIPOOL_PASS cases=64 completions=128 admission_races=128 lifetime=1 abandoned=1 aba=1\n";
 }

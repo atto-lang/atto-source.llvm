@@ -155,6 +155,13 @@ public:
         run([&](auto&){std::rethrow_exception(error);});
     }
     template<class Callback> std::exception_ptr settle(Callback&& callback){
+        return settle_with_tail_gate(std::forward<Callback>(callback), nullptr);
+    }
+private:
+    friend class PoolRetirementRegistryV1;
+    // Trusted registry gate protects only physical return + logical refund.
+    // User callbacks and destruction of captured exceptions precede this gate.
+    template<class Callback> std::exception_ptr settle_with_tail_gate(Callback&& callback, std::mutex* gate){
         claim(Stage::Callback,Stage::Settling);
         ledger_.start_callback(ticket_);
         std::exception_ptr failure;
@@ -164,13 +171,14 @@ public:
         }
         // Release physical slot before refunding logical credit. No callback
         // may still be accessing it; no retirement gap exists before refund.
-        lease_.release();
         error_=nullptr;
+        std::unique_lock<std::mutex> tail;
+        if(gate)tail=std::unique_lock<std::mutex>(*gate);
+        lease_.release();
         ledger_.finish_handler(ticket_);
         stage_.store(Stage::Settled);
         return failure;
     }
-private:
     void claim(Stage from,Stage to){
         if(!stage_.compare_exchange_strong(from,to))throw std::logic_error("execution stage");
     }
