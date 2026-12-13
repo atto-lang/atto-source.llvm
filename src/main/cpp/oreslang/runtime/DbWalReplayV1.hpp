@@ -4,6 +4,7 @@
 // exclusive trusted recovery file lease and stage results until the entire
 // scan succeeds. Never expose a partial visitor application as committed.
 #include "oreslang/runtime/DbWalFrameV1.hpp"
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstddef>
@@ -50,10 +51,21 @@ public:
         while (result.valid_bytes < size) {
             const std::uint64_t remaining = size - result.valid_bytes;
             if (remaining < 26) {
+                // A truncated tail must still match all known header bytes.
+                read_exact(fd, bytes, 0,
+                        static_cast<std::size_t>(remaining),
+                        result.valid_bytes);
+                validate_header_prefix(bytes.data(),
+                        static_cast<std::size_t>(remaining), tenant,
+                        generation, result.last_sequence,
+                        result.last_operation);
                 result.incomplete_tail = true;
                 break;
             }
-            read_exact(fd, bytes.data(), 26, result.valid_bytes);
+            read_exact(fd, bytes, 0, 26, result.valid_bytes);
+            validate_header_prefix(bytes.data(), 26, tenant,
+                    generation, result.last_sequence,
+                    result.last_operation);
             if (bytes[0] != 79 || bytes[1] != 68 || bytes[2] != 66
                     || bytes[3] != 49 || bytes[4] != 1
                     || (bytes[5] != 1 && bytes[5] != 2))
@@ -68,7 +80,7 @@ public:
                 result.incomplete_tail = true;
                 break;
             }
-            read_exact(fd, bytes.data() + 26, frame_size - 26,
+            read_exact(fd, bytes, 26, frame_size - 26,
                     result.valid_bytes + 26);
             const std::uint32_t op = u32(bytes.data(), 18);
             DbWalFrameV1::require_matching(
@@ -95,24 +107,82 @@ public:
         return result;
     }
 private:
+    static void require_field_prefix(const std::uint8_t* bytes,
+            std::size_t length, std::size_t offset,
+            std::uint32_t expected) {
+        for (std::size_t i = 0; i < 4 && offset + i < length; ++i) {
+            if (bytes[offset + i] !=
+                    static_cast<std::uint8_t>(expected >> (8U * i)))
+                throw std::invalid_argument(
+                    "WAL truncated identity/sequence prefix mismatch");
+        }
+    }
+
+    // Reject malformed short or full headers BEFORE marking a torn tail.
+    static void validate_header_prefix(const std::uint8_t* bytes,
+            std::size_t length, std::uint32_t tenant,
+            std::uint32_t generation, std::uint32_t previous_sequence,
+            std::uint32_t previous_operation) {
+        const std::uint8_t magic[] = {79, 68, 66, 49, 1};
+        for (std::size_t i = 0; i < length && i < 5; ++i)
+            if (bytes[i] != magic[i])
+                throw std::invalid_argument("WAL truncated magic/version");
+        if (length > 5 && bytes[5] != 1 && bytes[5] != 2)
+            throw std::invalid_argument("WAL truncated kind invalid");
+        if (previous_sequence == 0x7fffffffU)
+            throw std::invalid_argument("WAL sequence exhausted");
+        require_field_prefix(bytes, length, 6, tenant);
+        require_field_prefix(bytes, length, 10, generation);
+        require_field_prefix(bytes, length, 14, previous_sequence + 1U);
+        if (length >= 22 &&
+                ((bytes[21] & 128U) != 0U ||
+                    u32(bytes, 18) <= previous_operation))
+            throw std::invalid_argument("WAL operation not increasing");
+        if (length >= 24) {
+            const auto key_length = u16(bytes, 22);
+            if (key_length == 0 || key_length > 64)
+                throw std::invalid_argument("WAL truncated key size");
+        }
+        if (length >= 26) {
+            const auto value_length = u16(bytes, 24);
+            if (value_length > 1024 ||
+                    (bytes[5] == 2 && value_length != 0))
+                throw std::invalid_argument("WAL truncated value size");
+        }
+    }
+
     static std::uint32_t u16(const std::uint8_t* p, std::size_t at) noexcept {
         return std::uint32_t(p[at]) | (std::uint32_t(p[at + 1]) << 8);
     }
     static std::uint32_t u32(const std::uint8_t* p, std::size_t at) noexcept {
         return u16(p, at) | (u16(p, at + 2) << 16);
     }
-    static void read_exact(int fd, std::uint8_t* into, std::size_t bytes,
-            std::uint64_t offset) {
+    static void read_exact(int fd, std::array<std::uint8_t, 1118>& into,
+            std::size_t start, std::size_t bytes, std::uint64_t offset) {
+        const auto max_offset =
+                static_cast<std::uint64_t>(std::numeric_limits<off_t>::max());
+        if (start > into.size() || bytes > into.size() - start
+                || offset > max_offset || bytes > max_offset - offset)
+            throw std::overflow_error("WAL replay read extent");
+        // Keep the syscall's destination and count visibly bounded even
+        // under aggressive inlining and fortified libc range analysis.
+        // Fixed stack storage; no heap allocation and no partial publication.
+        std::array<std::uint8_t, 1118> scratch{};
         std::size_t done = 0;
         while (done < bytes) {
             const auto pos = static_cast<off_t>(offset + done);
-            const ssize_t n = ::pread(fd, into + done, bytes - done, pos);
+            const auto request = std::min(bytes - done, scratch.size());
+            const ssize_t n = ::pread(fd, scratch.data(), request, pos);
             if (n < 0 && errno == EINTR) continue;
             if (n < 0) throw std::system_error(
                     errno, std::generic_category(), "WAL replay pread");
             if (n == 0) throw std::runtime_error(
                     "WAL changed during recovery; abort without publishing");
-            done += static_cast<std::size_t>(n);
+            const auto count = static_cast<std::size_t>(n);
+            if (count > request)
+                throw std::runtime_error("WAL replay invalid read count");
+            std::copy_n(scratch.data(), count, into.data() + start + done);
+            done += count;
         }
     }
 };

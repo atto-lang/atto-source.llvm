@@ -1,6 +1,13 @@
-#include "oreslang/runtime/GpuActorOpenClProviderV2.hpp"
+#include "oreslang/runtime/GpuActorOpenClRecoveryWorkerV1.hpp"
+#include "oreslang/runtime/GpuActorCompletionExecutorV1.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <future>
+#include <mutex>
+#include <thread>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -43,6 +50,11 @@ struct FakeOpenCl : oreslang::opencl::Api {
     bool throw_after_download_accept=false;
     bool delayed=false, device_loss=false, allow_loss_quiescence=false;
     bool fail_buffer_release_once=false;
+    bool block_native_finish=false;
+    bool finish_entered=false;
+    bool finish_released=false;
+    std::mutex native_mu;
+    std::condition_variable native_cv;
     std::vector<Event*> events;
 
     void validate_artifact(const oreslang::dop::OpenClArtifact& a) const override {
@@ -119,7 +131,22 @@ struct FakeOpenCl : oreslang::opencl::Api {
         delete p;++event_releases;
     }
     bool prove_device_loss_quiescence() override {
+        std::unique_lock<std::mutex> guard(native_mu);
+        if(block_native_finish) {
+            finish_entered=true;
+            native_cv.notify_all();
+            native_cv.wait(guard,[&]{return finish_released;});
+        }
         return allow_loss_quiescence;
+    }
+    void await_native_finish_entry() {
+        std::unique_lock<std::mutex> guard(native_mu);
+        native_cv.wait(guard,[&]{return finish_entered;});
+    }
+    void release_native_finish() {
+        std::lock_guard<std::mutex> guard(native_mu);
+        finish_released=true;
+        native_cv.notify_all();
     }
 };
 
@@ -207,6 +234,46 @@ void actual_provider_api_pipeline_mocked() {
     check(p->observe(result.event)==Port::Observation::Unknown,"retired provider cannot replay completion");
 }
 
+// OpenCL Api has polling only. A bounded host GPU completion worker must
+// advance upload -> kernel -> download without waking a GPU/CPU actor carrier
+// for each intermediate event. The physical API here is deliberately FAKE.
+void timed_completion_executor_advances_multistage_opencl_mock() {
+    Inputs in;
+    auto api=std::make_shared<FakeOpenCl>();
+    auto port=make_port(api,in);
+    auto registry=std::make_shared<Registry>(2);
+    auto lane=std::make_shared<Lane>(2);
+    auto actor=std::make_unique<GpuActorProviderBridgeV1>(
+        registry,port,lane,Lane::ActorKey{"actor",3},"root",
+        in.plan.byte_length(),5);
+    auto turn=actor->submit(12);
+    check(turn.sequence==1, "timed OpenCL multi-stage initial actor turn");
+    {
+        oreslang::gpu_actor::GpuActorCompletionExecutorV1 executor(
+            port->binding(), 1, std::chrono::milliseconds{2});
+        check(executor.request(registry,actor->completion_lease_id()),
+              "timed OpenCL stage work admitted");
+        executor.await_idle();
+        const auto result=executor.stats();
+        check(result.processed>=3 && result.timed_repolls>=2
+              && result.failed==0 && result.retained==0,
+              "timed completion host progressed 3 physical OpenCL stage receipts");
+    }
+    check(actor->committed_state()==17,
+          "GPU actor host state commits only after download completion");
+    check(api->uploads==1 && api->kernels==1 && api->downloads==1,
+          "upload, kernel and download all ran via OpenCL API seam");
+    numerical_oracle(in,port->verified_output());
+    check(api->buffer_releases==2 && api->event_releases==3,
+          "OpenCL buffer/event ownership retired after verified stage events");
+    actor->retire_gracefully();
+    check(api->program_releases==1,
+          "OpenCL compiled program retired exactly once after host completion");
+    actor.reset();
+    check(registry->retained_count()==0,
+          "timed GPU completion left no orphaned registry entry");
+}
+
 void actor_bridge_commits_only_after_kernel_download() {
     Inputs in;
     auto api=std::make_shared<FakeOpenCl>();
@@ -253,7 +320,13 @@ void gpu_loss_requires_native_quiescence_before_cancel_retirement() {
     check(a->committed_state()==5,"no false event completion while device is live");
     check(!a->completed(),"inflight buffer remains quarantined");
     api->allow_loss_quiescence=true;
-    reg->progress_all(); // provider proves clFinish-equivalent quiescence
+    oreslang::gpu_actor::OpenClActorRecoveryWorkerV1 worker(2);
+    check(worker.request(p,reg,{3,1},
+          oreslang::gpu_actor::OpenClActorRecoveryWorkerV1::Kind::DeviceLoss),
+          "device-loss recovery admitted on worker");
+    worker.await_idle();
+    check(worker.stats().proven==1,"native device-loss quiescence proven off scheduler");
+    reg->progress_all(); // V1 consumes the failed native completion
     check(a->committed_state()==5,"recovery never publishes failed GPU state");
     reg->progress_all(); // retire prepared OpenCL program only after proof
     check(a->completed(),"device-loss actor now physically retired");
@@ -263,6 +336,61 @@ void gpu_loss_requires_native_quiescence_before_cancel_retirement() {
     check(msg && msg->kind==Lane::Kind::HostFailure,"supervisor gets device-loss CONTROL");
     lane->ack(msg->actor);
     check(lane->reserved_count()==0,"CONTROL slot reclaimed after device loss");
+}
+
+void blocking_native_finish_does_not_park_actor_scheduler() {
+    using Worker=oreslang::gpu_actor::OpenClActorRecoveryWorkerV1;
+    Inputs in;
+    auto api=std::make_shared<FakeOpenCl>();
+    api->fail_upload=true;
+    api->block_native_finish=true;
+    api->allow_loss_quiescence=true;
+    auto p=make_port(api,in);
+    auto reg=std::make_shared<Registry>(1);
+    auto lane=std::make_shared<Lane>(1);
+    auto actor=std::make_unique<GpuActorProviderBridgeV1>(
+        reg,p,lane,Lane::ActorKey{"actor",3},"root",in.plan.byte_length(),11);
+    denied([&]{(void)actor->submit(99);},"GPU_V2_FAKE_UPLOAD_FAILED");
+    check(actor->committed_state()==11,"unknown submission not committed");
+
+    Worker worker(1);
+    check(worker.request(p,reg,{3,1},Worker::Kind::UnknownBegin),
+          "worker accepted exact generation-qualified operation");
+    api->await_native_finish_entry(); // worker is blocked inside mock clFinish
+    check(!worker.request(p,reg,{3,1},Worker::Kind::UnknownBegin),
+          "duplicate native recovery request coalesced");
+    denied([&]{
+        (void)worker.request(p,reg,{3,1},Worker::Kind::DeviceLoss);
+    },"GPU_RECOVERY_QUEUE_CAPACITY_EXHAUSTED");
+    denied([&]{
+        (void)worker.request(p,reg,{999,1},Worker::Kind::UnknownBegin);
+    },"GPU_RECOVERY_FOREIGN_OR_STALE_TURN");
+
+    // The only time bound here is an actor SCHEDULER responsiveness test.
+    // It does not assert/assume any physical device quiescence.
+    auto scheduler=std::async(std::launch::async,[&] {
+        reg->progress_all();
+        return actor->committed_state();
+    });
+    const bool scheduler_ready=scheduler.wait_for(
+            std::chrono::milliseconds(1000))==std::future_status::ready;
+    api->release_native_finish();
+    check(scheduler_ready,"actor scheduler was blocked by recovery mutex");
+    check(scheduler.get()==11,"poll cannot forge completion while worker blocked");
+    worker.await_idle();
+    check(worker.stats().proven==1,"worker received explicit native queue proof");
+    reg->progress_all();
+    reg->progress_all();
+    check(actor->committed_state()==11,"quiescent failure never publishes staged 99");
+    check(reg->retained_count()==1,"wrapper retained pending explicit program release");
+    reg->progress_all();
+    check(actor->completed(),"verified recovery and cleanup close actor");
+    actor.reset();
+    check(reg->retained_count()==0,"root slot freed only after native release");
+    auto ctrl=lane->poll();
+    check(ctrl && ctrl->kind==Lane::Kind::HostFailure,
+          "recovered host failure sent to supervisor CONTROL");
+    lane->ack(ctrl->actor);
 }
 
 void negative_authority_and_missing_gpu_fail_closed() {
@@ -302,10 +430,18 @@ void ambiguous_enqueue_is_retained_not_falsely_aborted(bool after_accept) {
     check(p->reconcile_unknown({3,1}).state==Port::EnqueueState::Unknown,
           "no fabricated preenqueue proof");
     check(api->buffer_releases==0,"enqueue error must not release live device buffers");
-    check(!p->recover_unknown_begin_on_worker(),"no queue proof means no recovery");
+    using Worker=oreslang::gpu_actor::OpenClActorRecoveryWorkerV1;
+    Worker worker(1);
+    check(worker.request(p,reg,{3,1},Worker::Kind::UnknownBegin),
+          "worker admits uncertain upload only via native capability");
+    worker.await_idle();
+    check(worker.stats().deferred==1,"no queue proof means deferred recovery");
     check(api->buffer_releases==0,"still no buffer release before native proof");
     api->allow_loss_quiescence=true;
-    check(p->recover_unknown_begin_on_worker(),"worker proves native queue quiescence");
+    check(worker.request(p,reg,{3,1},Worker::Kind::UnknownBegin),
+          "requeue exact operation after proof becomes available");
+    worker.await_idle();
+    check(worker.stats().proven==1,"worker proves native queue quiescence");
     reg->progress_all(); // provider-issued failed/quiescent local receipt
     reg->progress_all(); // cancellation after failed native operation
     reg->progress_all(); // physical kernel program release
@@ -337,10 +473,18 @@ void ambiguous_kernel_or_download_never_releases_before_proof(bool download,
     check(api->buffer_releases==0,"uncertain kernel/download retains physical buffers");
     reg->progress_all(); // acknowledge uncertain native enqueue as supervisor failure
     check(!a->completed(),"unknown physical event not an actor completion");
-    check(!p->recover_unknown_kernel_on_worker(),"worker must not invent quiescence");
+    using Worker=oreslang::gpu_actor::OpenClActorRecoveryWorkerV1;
+    Worker worker(1);
+    check(worker.request(p,reg,{3,1},Worker::Kind::UnknownKernel),
+          "worker admits uncertain kernel/download");
+    worker.await_idle();
+    check(worker.stats().deferred==1,"worker cannot invent quiescence");
     check(api->buffer_releases==0,"no buffers freed before native queue quiescence");
     api->allow_loss_quiescence=true;
-    check(p->recover_unknown_kernel_on_worker(),"trusted worker obtains queue-finish proof");
+    check(worker.request(p,reg,{3,1},Worker::Kind::UnknownKernel),
+          "worker retries exact quarantined operation");
+    worker.await_idle();
+    check(worker.stats().proven==1,"trusted worker obtains queue-finish proof");
     reg->progress_all(); // terminal failed event, no state commit
     check(a->committed_state()==17,"failed GPU operation never publishes staged value");
     reg->progress_all(); // release prepared program
@@ -358,9 +502,11 @@ void ambiguous_kernel_or_download_never_releases_before_proof(bool download,
 
 int main() {
     actual_provider_api_pipeline_mocked();
+    timed_completion_executor_advances_multistage_opencl_mock();
     event_info_query_failure_never_forges_terminal_completion();
     actor_bridge_commits_only_after_kernel_download();
     gpu_loss_requires_native_quiescence_before_cancel_retirement();
+    blocking_native_finish_does_not_park_actor_scheduler();
     negative_authority_and_missing_gpu_fail_closed();
     // Keep one unresolved ambiguous provider operation deliberately rooted:
     // a failed enqueue API call is not proof no device command was accepted.
