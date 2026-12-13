@@ -52,13 +52,12 @@ int main(){
     // Reconstruct a ledger in the same optional storage: addresses are not identities.
     for(unsigned round=0;round<64;++round){
         ActorIoBufferPoolV1 pool(1,16);
-        std::optional<ActorRetirementLedgerV1> ledger;
-        ledger.emplace(2,16);
+        std::optional<ActorRetirementLedgerV1> ledger(std::in_place,2,16);
         {
             auto h=ledger->begin_handler();once(pool,*ledger,h);
             ledger->close();ledger->finish_handler(h);check(ledger->try_retire());
         }
-        ledger.reset();ledger.emplace(2,16);ledger->close();
+        ledger.emplace(2,16);ledger->close();
         pool.close();check(pool.release_storage());
         check(!pool.try_retire_after_storage_release(*ledger)&&!ledger->stats().retired);
         check(ledger->try_retire());
