@@ -74,6 +74,7 @@ public:
      * A non-parking carrier must use a separately verified admission path. */
     [[nodiscard]] Request request() {
         std::lock_guard<std::mutex> lock(mu_);
+        if (retired_) throw std::logic_error("critical gate retired");
         const bool available = !owner_ && waiting_.empty();
         if (!available && waiting_.size() >= max_waiters) {
             throw std::overflow_error("critical waiter limit exceeded");
