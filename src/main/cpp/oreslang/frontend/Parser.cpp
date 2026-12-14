@@ -7831,11 +7831,10 @@ private:
             // The initial native finally slice admits only guarded returns
             // and a terminal return in the protected region. No potentially
             // throwing calls, nested effects or suspension can be skipped.
-            if (terminal_try_finally && token_.text != "if" &&
-                    token_.text != "ifnot" && token_.text != "unless")
             const bool protected_do_if = terminal_try_finally && token_.text == "do" &&
-                peek_next().text == "if";
-            if (terminal_try_finally && token_.text != "if" && !protected_do_if)
+                (peek_next().text == "if" || peek_next().text == "ifnot" || peek_next().text == "unless");
+            if (terminal_try_finally && token_.text != "if" && token_.text != "ifnot" &&
+                    token_.text != "unless" && !protected_do_if)
                 fail("native terminal try supports only return guards and final return");
             if (token_.text == "do") {
                 const std::string next(peek_next().text);
@@ -7888,15 +7887,6 @@ private:
                 value.statements.push_back(std::move(inverted));
                 continue;
             }
-            if (token_.text == "if" || token_.text == "ifnot" || token_.text == "unless") {
-                const auto offset = token_.offset;
-                const bool inverted = token_.text != "if";
-                advance();
-                auto condition = expression();
-                if (inverted) {
-                    auto negative = make_expression(Expression::Kind::LogicalNot, offset);
-                    negative->left = std::move(condition);
-                    condition = std::move(negative);
             const bool explicit_do_if = token_.text == "do" &&
                 (peek_next().text == "if" || peek_next().text == "ifnot" || peek_next().text == "unless");
             if (token_.text == "if" || token_.text == "ifnot" ||
@@ -7933,16 +7923,7 @@ private:
                     if (terminal_try_finally && !nonthrowing_protected_read(*guard.result))
                         fail("native protected try return requires nonthrowing scalar/field read");
                     require(";");
-                    // fi closes the final branch. Retain the old extra }
-                    // as compatibility syntax for existing native fixtures.
-                    accept("}");
-                    require("fi");
-                    value.early_returns.push_back(std::move(guard));
-                    return_guards_started = true;
                     if (!then_form) require("}");
-                    // Both braced and then/fi arms can contain an explicit
-                    // return. The brace grammar closes with '}', never fi.
-                    const bool full_conditional =
                     // Forward-port #786: braced terminal else uses the same
                     // typed structured CFG. Keep legacy single return guards
                     // and protected/class return restrictions unchanged.
@@ -7968,10 +7949,6 @@ private:
                     } else {
                         if (then_form) require("fi");
                         else if (active_keyword_if == 0) accept("fi");
-                        value.statements.push_back(std::move(conditional));
-                    } else {
-                        if (then_form) require("fi");
-                        else if (active_keyword_if == 0) accept("fi");
                         value.early_returns.push_back(std::move(guard));
                         return_guards_started = true;
                     }
@@ -7986,17 +7963,6 @@ private:
                     Statement conditional;
                     conditional.kind = Statement::Kind::Conditional;
                     conditional.offset = offset;
-                    conditional.condition_lhs = std::move(lhs);
-                    conditional.condition_rhs = std::move(rhs);
-                    conditional.then_statements = branch_arm();
-                    require("}");
-                    require("else");
-                    require("{");
-                    conditional.else_statements = branch_arm();
-                    // fi closes the final branch. Retain the old extra }
-                    // as compatibility syntax for existing native fixtures.
-                    accept("}");
-                    require("fi");
                     conditional.condition = std::move(condition);
                     conditional.then_statements = branch_arm(false, then_form);
                     if (!then_form) require("}");

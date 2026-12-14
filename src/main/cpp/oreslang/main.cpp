@@ -2224,6 +2224,7 @@ int main(int argc, char** argv) {
             // This is after the real parser, linker and type/ownership gates.
             // Never emit IR or execute guest code in the analysis path.
             return print_native_analysis_v0(ast);
+        }
         if (analyze_effects) {
             // Determine whether the whole AST effect graph is even closed
             // before attempting native codegen. Buffer findings so an IR
