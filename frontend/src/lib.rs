@@ -19,6 +19,8 @@ pub mod directed_pipe;
 pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
+/// Declaration-only architecture metadata preview; not executable admission.
+pub mod architecture_metadata_v1;
 pub mod parser;
 mod contextual_ir;
 mod contextual_specialization;

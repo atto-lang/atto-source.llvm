@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 
 mod target_native;
 mod portable_diagnostics_v1;
+mod launcher_check;
 /// Experimental compiler metadata identity, not resolver or cache authority.
 pub mod incremental_declaration_id;
 mod owned_unwind;
@@ -927,6 +928,9 @@ fn compile_ir_impl(
     }
     let mut program = if target_native::requires_target_link(&toks) {
         target_native::lower(&toks)?
+    } else if profile == LibraryProfile::FreestandingCore && effect_profile.is_none() {
+        atto_compiler::parser::Parser::parse_freestanding_named_literals(toks)
+            .map_err(|e|e.to_string())?
     } else {
         atto_compiler::parser::Parser::new(toks).parse_program()
             .map_err(|e|e.to_string())?
@@ -1331,6 +1335,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--diagnostic-format=jsonl") {
         std::process::exit(portable_diagnostics_v1::run(&args));
+    }
+    if args.first().is_some_and(|a| a == "--check" || a == "--permission-check=runtime") {
+        std::process::exit(launcher_check::run(&args));
     }
     if let Err(e) = cli() {
         eprintln!("{e}");

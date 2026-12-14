@@ -6,7 +6,7 @@ LLVM-based AttoLang compiler and native runtime for high-performance and real-ti
 
 ## Native backend design role
 
-**LLVM — precision, explicit control and native performance.** LLVM is the precision-first backend: prioritize optimized native AOT, predictable costs and fine-grained developer control, including optional strict real-time profiles.
+**Precision native engine — LLVM.** Motto: “Control every cycle.” LLVM is the precision-first backend: prioritize optimized native AOT, predictable costs and fine-grained developer control, including optional strict real-time profiles.
 
 Expose explicit allocator/arena selection, memory and allocation budgets, layout/alignment, vectorization, CPU/NUMA placement, fixed-capacity mailboxes and scheduling controls in core/alloc/std-lib where supported. Keep portable defaults usable; stricter profiles should reject unsupported or unprovable constraints rather than silently relaxing them. Hard real-time is a target, not a blanket guarantee.
 
@@ -78,3 +78,16 @@ The separate `Cargo.toml`, `frontend/`, `src/main.rs`, `src/target_native.rs`, a
 For the supported host profile, build the Rust-hosted compiler with `cargo build --offline --release --bin atto-llvm`. The source-owned smoke and actor regression scripts are `ci/test_native_aot.sh` and `ci/test_native_actors.sh`. See [native-AOT limits](docs/native-aot.md), [actor runtime scope](docs/native-actors.md) and [receiver method / sealed-state scope](docs/native-mtd-critical.md).
 
 The independent [exact-head private CI evidence](https://github.com/athlet-o/athleto-e2e/actions/runs/43669427959) covers the original isolated Rust-hosted compiler snapshot: compiled native actor scalar cases, negative compiler admissions, sanitizer checks, and protocol scalar fixtures. **That run does not certify the subsequently combined mainline tree.** In particular this slice does not implement complete actor supervision, full ownership across suspension, general FFI, QUIC/TLS/QPACK networking or five-backend parity. The HTTP/3 ABI contract is a proposed interface, not a working network engine.
+
+## AttoLang test-CLI and native LLVM parity
+
+The LLVM backend now carries a bounded Rust source-mutation regression
+for canonical `.atto` compilation and native execution, an equivalent legacy
+`.ores` guest, and independent negative parser/oracle checks. This is **source
+fuzzing of compiled scalar programs**. Separately, the new real `.atto` `fuzz_byte` function can be called from a bounded native C stdin adapter and used as a `[fuzz].command` target for the merged Rust `atto test --fuzz` runner. This adapter is not general AttoLang stdin I/O.
+Separate ASan+UBSan and TSan host-native actor lanes require positive and
+negative detector controls. Live `atto test --race` is still inconclusive
+until an authenticated, complete compiler/runtime race recorder is integrated.
+
+See [LLVM test parity and evidence matrix](docs/ATTO_TEST_LLVM_PARITY.md) and the [runnable native fuzz example](examples/atto-native-fuzz-project/README.md)
+for exact commands and explicit unverified boundaries.

@@ -232,25 +232,31 @@ inline void require_valid_source_utf8(std::string_view source) {
         if (source.size() - i <= continuation_count) {
             throw ores_invalid_source_byte("native source is not valid UTF-8", i);
         }
+        unsigned char second_continuation = 0;
+        unsigned char third_continuation = 0;
         for (std::size_t j = 1; j <= continuation_count; ++j) {
             const auto byte = static_cast<unsigned char>(source[i + j]);
             if (byte < (j == 1 ? min_first : 0x80) ||
                 byte > (j == 1 ? max_first : 0xbf)) {
                 throw ores_invalid_source_byte("native source is not valid UTF-8", i + j);
             }
+            // Preserve the already-bounds-checked bytes for the bidi test.
+            if (j == 1) second_continuation = byte;
+            else if (j == 2) third_continuation = byte;
         }
         // Trojan Source: reject bidi marks/overrides/isolates even in comments.
-        // The UTF-8 sequence is already validated above.
-        if ((lead == 0xd8 && static_cast<unsigned char>(source[i + 1]) == 0x9c) ||
+        // Use only continuation bytes captured after the length and UTF-8
+        // validation above; no later source[i+2] access can escape the guard.
+        if ((lead == 0xd8 && second_continuation == 0x9c) ||
             (lead == 0xe2 &&
-              ((static_cast<unsigned char>(source[i + 1]) == 0x80 &&
-                 (static_cast<unsigned char>(source[i + 2]) == 0x8e ||
-                  static_cast<unsigned char>(source[i + 2]) == 0x8f ||
-                  (static_cast<unsigned char>(source[i + 2]) >= 0xaa &&
-                   static_cast<unsigned char>(source[i + 2]) <= 0xae))) ||
-               (static_cast<unsigned char>(source[i + 1]) == 0x81 &&
-                static_cast<unsigned char>(source[i + 2]) >= 0xa6 &&
-                static_cast<unsigned char>(source[i + 2]) <= 0xa9))))
+              ((second_continuation == 0x80 &&
+                 (third_continuation == 0x8e ||
+                  third_continuation == 0x8f ||
+                  (third_continuation >= 0xaa &&
+                   third_continuation <= 0xae))) ||
+               (second_continuation == 0x81 &&
+                third_continuation >= 0xa6 &&
+                third_continuation <= 0xa9))))
             throw ores_invalid_source_byte("source contains bidirectional Unicode control", i);
         i += continuation_count + 1;
     }

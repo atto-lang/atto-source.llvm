@@ -192,6 +192,48 @@ mod tests {
     }
 
     #[test]
+    fn named_literal_native_objects_and_parameter_identity(){
+        let a="fnc f(int x,int y):int{return x-y;} fnc g():int{return f(y=2,x=42)+1;} pub fnc main():int{return g()+1;}";
+        let b=a.replace("return x-y;","return x-y+1;");
+        let mut s=NativeObjectSession::new(&clang()).unwrap();
+        let first=s.build(a,false).unwrap();
+        assert_eq!((first.compiled,first.reused),(4,0));
+        assert_eq!(run(&first.executable),42);
+        assert_eq!(monolithic(a),42);
+        let ordered=a.replace("y=2,x=42","x:42,y:2");
+        let hit=s.build(&ordered,false).unwrap();
+        assert_eq!((hit.compiled,hit.reused),(0,4));
+        assert_eq!(run(&hit.executable),42);
+        let reversed=a.replace("f(int x,int y)","f(int y,int x)");
+        let rebound=s.build(&reversed,false).unwrap();
+        assert_eq!((rebound.compiled,rebound.reused),(2,2));
+        assert_eq!(run(&rebound.executable),42);
+        assert_eq!(monolithic(&reversed),42);
+        let restored=s.build(a,false).unwrap();
+        assert_eq!(run(&restored.executable),42);
+        for bad in [
+            a.replace("y=2,x=42","x=2,x=42"),
+            a.replace("y=2,x=42","z=2,x=42"),
+            a.replace("y=2,x=42","x=42"),
+            a.replace("y=2,x=42","2,x=42"),
+            a.replace("y=2,x=42","y=2,42"),
+            a.replace("y=2,x=42","y=2,x=40+2"),
+            a.replace("y=2,x=42","y=true,x=42"),
+            a.replace("y=2,x=42","y=2,x=-42"),
+            a.replace("f(int x,int y)","f(int z,int y)").replace("return x-y;","return z-y;"),
+        ] {
+            assert!(s.build(&bad,false).is_err(),"{bad}");
+            assert_eq!(s.build(a,false).unwrap().reused,4);
+        }
+        let edited=s.build(&b,false).unwrap();
+        assert_eq!((edited.compiled,edited.reused),(1,3));
+        assert_eq!(run(&edited.executable),43);
+        assert_eq!(monolithic(&b),43);
+        assert_eq!(run(&s.build(&b,true).unwrap().executable),43);
+        println!("NAMED_LITERAL_INCREMENTAL_PASS guests=42/43 permutation=0/4 rebind=2/2 negatives=9");
+    }
+
+    #[test]
     fn incremental_native_objects_execute_and_relink(){
         let mut session=NativeObjectSession::new(&clang()).unwrap();
         let a=session.build(A,false).unwrap();
