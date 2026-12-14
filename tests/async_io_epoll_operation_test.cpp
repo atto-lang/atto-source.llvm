@@ -223,6 +223,7 @@ static void already_removed_retained_descriptor_can_retire() {
     check(lifecycle.ready_to_reclaim());
 }
 
+
 static void stalled_socket_does_not_block_peer_and_rearm() {
     int a[2] = {-1,-1}, b[2] = {-1,-1};
     check(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, a) == 0);
