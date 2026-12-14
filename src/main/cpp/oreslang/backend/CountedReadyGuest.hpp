@@ -149,10 +149,21 @@ public:
             if(c=='/'&&i+1<source.size()&&source[i+1]=='/'){while(i<source.size()&&source[i]!='\n')++i;continue;}
             auto start=i++;
             if(alpha(c)){while(i<source.size()&&(alpha(source[i])||digit(source[i])))++i;}
-            else if(digit(c)){while(i<source.size()&&digit(source[i]))++i;}
+            else if(digit(c)){while(i<source.size()&&(digit(source[i])||source[i]=='_'))++i;}
             else if(i<source.size()&&((c=='-'&&source[i]=='>')||((c=='='||c=='!'||c=='<'||c=='>')&&source[i]=='=')||(c=='&'&&source[i]=='&')||(c=='|'&&source[i]=='|')))++i;
             else if(std::string_view("(){}[]:;,+-*<>=.").find(c)==std::string_view::npos)bad("unsupported token");
-            if(i-start>128||tokens.size()>=8192)bad("token limit");tokens.emplace_back(source.substr(start,i-start));
+            if(i-start>128||tokens.size()>=8192)bad("token limit");
+            auto raw=source.substr(start,i-start);
+            if(digit(c)){
+                if(raw.size()>64)bad("integer literal limit");
+                std::string digits;
+                for(std::size_t j=0;j<raw.size();++j){
+                    if(raw[j]=='_'){
+                        if(j==0||j+1==raw.size()||!digit(raw[j-1])||!digit(raw[j+1]))bad("invalid integer literal separator");
+                    }else digits+=raw[j];
+                }
+                tokens.emplace_back(std::move(digits));
+            }else tokens.emplace_back(raw);
         }tokens.emplace_back("<eof>");
     }
     std::string parse(){
