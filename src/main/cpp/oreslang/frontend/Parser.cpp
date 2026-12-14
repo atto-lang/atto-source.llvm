@@ -7304,6 +7304,12 @@ private:
         bool return_guards_started = false;
         bool terminal_try_finally = false;
         std::size_t branch_count = 0;
+        while (token_.text != "return") {
+            if (token_.text == "do") {
+                Lexer next = lexer_;
+                const auto first = next.next().text;
+                if ((first == "nb" || first == "task") && next.next().text == "{")
+                    fail("native Task block lowering unsupported: capture ownership, scheduler and cancellation required");
         // Legacy guards are emitted after the statement list. When the next
         // conditional needs structured CFG, move the preceding guards into
         // that list in source order instead of allowing it to leapfrog them.
@@ -8991,6 +8997,57 @@ private:
     }
 
     std::unique_ptr<Expression> unary() {
+        if (token_.text == "suspends" || token_.text == "suspend") {
+            // Suspends lambdas execute on their caller's Task, but require
+            // typed suspension-effect call sites and heap continuation state.
+            // Never emit scalar IR as though they were ordinary functions.
+            Lexer lookahead = lexer_;
+            const auto following = lookahead.next().text;
+            if (following == "|")
+                fail("native suspends lambda effect lowering unsupported: caller continuation required");
+            if (following == "(") {
+                int nesting = 1;
+                for (int tokens = 0; nesting > 0 && tokens < 128; ++tokens) {
+                    const auto next = lookahead.next().text;
+                    if (next == "(") ++nesting;
+                    else if (next == ")") --nesting;
+                    else if (next.empty()) break;
+                }
+                if (nesting == 0 && lookahead.next().text == "->")
+                    fail("native suspends lambda effect lowering unsupported: caller continuation required");
+            }
+        }
+        if (token_.text == "async") {
+            // Java distinguishes ordinary async lambdas (Future<R>)
+            // from whole-body async task lambdas (Task<R>). Native
+            // bootstrap does not have typed closure frames, capture
+            // ownership or awaitable Task/Future continuations. Reject
+            // explicitly before emitting even partial LLVM IR.
+            Lexer lookahead = lexer_;
+            const auto next = lookahead.next().text;
+            if (next == "|") {
+                fail("native async Future lambda lowering unsupported: closure and suspension required");
+            }
+            if (next == "task" && lookahead.next().text == "|") {
+                fail("native async task lambda lowering unsupported: owned captures and scheduler required");
+            }
+        }
+        if (token_.text == "task") {
+            Lexer next = lexer_;
+            if (next.next().text == "{")
+                fail("native Task block lowering unsupported: capture ownership, scheduler and cancellation required");
+        }
+        if (token_.text == "nb") {
+            Lexer next = lexer_;
+            const auto following = next.next().text;
+            if (following == "task") {
+                // Accepted source spelling. Native Task execution remains
+                // fail-closed until ownership, quiescence and cancellation land.
+                fail("native Task block lowering unsupported: capture ownership, scheduler and cancellation required");
+            }
+            if (following == "{")
+                fail("native Task block lowering unsupported: capture ownership, scheduler and cancellation required");
+        }
         const std::size_t parser_limit = macro_const_parse_depth_ != 0
                 ? kMaxNativeExpressionDepth + 16 : kMaxNativeExpressionDepth;
         if (++expression_depth_ > parser_limit) {
