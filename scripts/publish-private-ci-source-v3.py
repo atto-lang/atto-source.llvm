@@ -64,6 +64,8 @@ MAX_MAVEN_PREFETCH_ARTIFACTS = 16
 CARRIER_REVIEW_LOGIN = INCIDENT_REVIEW_LOGIN
 CARRIER_REVIEW_USER_ID = INCIDENT_REVIEW_USER_ID
 MAX_GOVERNANCE_FILE = 1024 * 1024
+MAX_FILES = 2048  # Explicit, bounded headroom for reviewed ~1822-file LLVM PR trees.
+MAX_FILES = 2048  # REVIEW ONLY: exact-tree file-count gate; retain 40 MiB/10 MiB caps
 # Reviewed snapshot cap for full LLVM trees (1822 blobs at PR #1571).
 # Does NOT authorize transfer: source protection, incidents, carrier identity,
 # reviewed test plan and exact-tree checks remain mandatory.

@@ -71,5 +71,23 @@ int main() {
     try { (void)Wire::encode(Wire::SomeErr{std::string(257,'x')});
           throw std::logic_error("oversized Err admitted"); }
     catch (const std::invalid_argument&) { }
+    unsigned accepted=0;
+    for(unsigned a=0;a<256;++a) for(unsigned b=0;b<256;++b){
+        auto wire=hex("4154414401010202000000");
+        wire[9]=static_cast<std::uint8_t>(a);wire[10]=static_cast<std::uint8_t>(b);
+        const bool valid=(a<128&&b<128)||(a>=194&&a<=223&&b>=128&&b<=191);
+        if(valid){if(Wire::encode(Wire::decode(wire))!=wire)throw std::logic_error("UTF8 reencode");++accepted;}
+        else rejects(wire);
+    }
+    if(accepted!=18304)throw std::logic_error("UTF8 domain count");
+    for(unsigned n=0;n<65536;++n){
+        auto wire=hex("41544144010102010078");
+        wire[7]=static_cast<std::uint8_t>(n);wire[8]=static_cast<std::uint8_t>(n>>8);
+        if(n==1){if(!(Wire::decode(wire)==Wire::Value{Wire::SomeErr{"x"}}))throw std::logic_error("length 1");}
+        else rejects(wire);
+    }
+    for(unsigned t=3;t<256;++t){auto wire=hex("41544144010100");wire[6]=static_cast<std::uint8_t>(t);rejects(wire);}
+    exact(Wire::SomeErr{"\xef\xbb\xbf"},"415441440101020300efbbbf");
+    std::puts("ADT_DOMAIN_PASS|utf8=65536|accepted=18304|lengths=65536|tags=253");
     std::puts("LLVM_ADT_DATA_WIRE_V1_PASS|profiles=6|control_authority=none|guest_execution=no");
 }

@@ -50,6 +50,7 @@ class ActorSlabTemporalHeap final {
         // All state changes linearize under mutex. Payload accesses use leases.
         void reclaim(Slot& s) noexcept {
             if (s.phase != Phase::draining || s.readers || s.writer) std::terminate();
+            if (slab.free_handle(s.word) != SlabStatus::Ok) {
             if (slab.free_scoped_handle(s.scoped) != SlabStatus::Ok) {
                 s.phase = Phase::quarantined;
                 poisoned = true; open = false;
@@ -214,6 +215,11 @@ public:
     ~ActorSlabTemporalHeap() { stop(); }
     std::optional<Handle> allocate(std::size_t bytes, std::size_t align = 8) {
         std::lock_guard guard(state_->mutex);
+        if (!state_->open) return {};
+        auto h = state_->slab.allocate_handle(bytes, align);
+        if (!h) return {};
+        auto i = state_->index(h.value);
+        auto ref = state_->slab.resolve_handle(h.value);
         return allocate_locked(bytes, align, {});
     }
     // Trusted host byte source; exclusive caller access, no typed move/drop.
@@ -242,6 +248,10 @@ private:
             state_->poisoned = true; state_->stop(); return {};
         }
         auto& s = state_->slots[*i];
+        s.word = h.value; s.phase = Phase::live;
+        s.data = static_cast<std::byte*>(p.value); s.extent = bytes;
+        return Handle(state_, h.value);
+    }
         if (!input.empty()) std::memcpy(p.value, input.data(), input.size());
         s.word = word; s.scoped = h.value; s.phase = Phase::live;
         s.data = static_cast<std::byte*>(p.value); s.extent = bytes;
