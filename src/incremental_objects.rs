@@ -8,7 +8,58 @@ use std::{collections::BTreeMap, fs, io::Read, path::{Path,PathBuf},
 
 #[path = "incremental_object_store.rs"]
 mod persistent;
+pub use persistent::build_persistent;
 pub use persistent::{build_persistent,build_persistent_checked};
+
+#[path = "left_right_metadata.rs"]
+pub mod metadata;
+use std::sync::Arc;
+use metadata::{Store, Snapshot, Publish, Step};
+
+/// Read-only successful-build receipt. Generation counts successful builds
+/// (including warm hits), not distinct source edits or durable commits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildMetadata {
+    pub generation: u64,
+    pub compiled: u64,
+    pub reused: u64,
+    pub retained: u64,
+    pub partitions: u64,
+}
+#[derive(Debug, Clone)]
+pub struct BuildObservation(Arc<Store<3>>);
+impl BuildObservation {
+    /// Slots 0 and 1 are trusted observation slots; 2 is reserved for writer.
+    /// A detached receipt owns its copied data. No cache references escape.
+    pub fn read(&self, slot: usize) -> Option<BuildMetadata> {
+        if slot >= 2 { return None; }
+        let s = self.0.read(slot)?;
+        Some(BuildMetadata {
+            generation: s.revision(),
+            compiled: s.lookup(1).unwrap_or(0),
+            reused: s.lookup(2).unwrap_or(0),
+            retained: s.lookup(3).unwrap_or(0),
+            partitions: s.lookup(4).unwrap_or(0),
+        })
+    }
+    fn prepare(&self) -> Result<Snapshot,String> {
+        if !matches!(self.0.step(),Step::Idle|Step::Repaired) {
+            return Err("E_INCREMENTAL_OBJECT: observation repair pending".into());
+        }
+        let token = self.0.read(2).ok_or("E_INCREMENTAL_OBJECT: observation ticket exhausted")?;
+        if token.revision()==u64::MAX {
+            return Err("E_INCREMENTAL_OBJECT: observation revision exhausted".into());
+        }
+        Ok(token)
+    }
+    fn commit(&self, token: &Snapshot, result: &NativeBuild) {
+        // Closed partition count is bounded by 129. Only the exclusive
+        // session writer can publish or repair, so prepare reserves admission.
+        let table = [(1,result.compiled as u64),(2,result.reused as u64),
+            (3,u64::from(result.retained)),(4,(result.compiled+result.reused) as u64)];
+        assert_eq!(self.0.publish(token,table),Publish::Published,"observation invariant");
+    }
+}
 
 const MAX_RETAINED: usize=16*1024*1024;
 const MAX_OBJECT: usize=2*1024*1024;
@@ -44,6 +95,7 @@ pub struct NativeObjectSession {
     clang:PathBuf,
     version:Vec<u8>,
     previous:BTreeMap<String,Vec<u8>>,
+    observation:Option<BuildObservation>,
 }
 #[derive(Debug)]
 pub struct NativeBuild {
@@ -69,6 +121,15 @@ impl NativeObjectSession {
         Ok(Self{clang,version,previous:BTreeMap::new()})
     }
     pub fn build(&mut self,source:&str,cold:bool)->Result<NativeBuild,String>{
+        Ok(Self{clang,version,previous:BTreeMap::new(),observation:None})
+    }
+    pub fn new_observed(clang:&Path)->Result<(Self,BuildObservation),String>{
+        let mut session=Self::new(clang)?;
+        let observation=BuildObservation(Arc::new(Store::new(0,[(0,0);metadata::N]).expect("valid initial table")));
+        session.observation=Some(observation.clone());
+        Ok((session,observation))
+    }
+    pub fn build(&mut self,source:&str,cold:bool)->Result<NativeBuild,String>{
         self.build_checked(source,cold,|_|Ok(()))
     }
     /// Trusted host validation after actual linking, before replacing or
@@ -76,6 +137,7 @@ impl NativeObjectSession {
     /// A returned error preserves the prior generation; no guest authority.
     pub fn build_checked(&mut self,source:&str,cold:bool,
         validate:impl FnOnce(&NativeBuild)->Result<(),String>)->Result<NativeBuild,String>{
+        let observation=self.observation.as_ref().map(BuildObservation::prepare).transpose()?;
         let mut partitions=Vec::new();
         compile_ir_impl(source,LibraryProfile::FreestandingCore,None,Some(&mut partitions))?;
         if partitions.is_empty()||partitions.len()>129{
@@ -113,11 +175,15 @@ impl NativeObjectSession {
             .args(&paths).arg("-o").arg(&binary).status().map_err(|e|e.to_string())?;
         if !status.success(){return Err("E_INCREMENTAL_OBJECT: native link failed".into());}
         let executable=read_bounded(&binary,MAX_BINARY)?;
+        // Publication only after actual successful link and bounded read.
+        self.previous=next;
+        Ok(NativeBuild{executable,compiled,reused,retained})
         let candidate=NativeBuild{executable,compiled,reused,retained};
         validate(&candidate)?;
         // Publication only after actual successful link, bounded read and
         // trusted validation (including on non-retained candidates).
         self.previous=next;
+        if let (Some(reader),Some(token))=(&self.observation,observation){reader.commit(&token,&candidate);}
         Ok(candidate)
     }
 }
@@ -189,6 +255,39 @@ mod tests {
         assert_eq!(session.build(B,false).unwrap().reused,4);
         assert_eq!(run(&a.executable),42);
         println!("LLVM_CHECKED_MEMORY|rejected_edit=preserved|warm_hit=validated|guest=42/43");
+    }
+
+    #[test]
+    fn observed_native_build_publication(){
+        let (mut session,reader)=NativeObjectSession::new_observed(&clang()).unwrap();
+        let zero=BuildMetadata{generation:0,compiled:0,reused:0,retained:0,partitions:0};
+        assert_eq!(reader.read(0),Some(zero)); assert!(reader.read(2).is_none());
+        session.build_checked(A,false,|candidate|{
+            assert_eq!(run(&candidate.executable),42);
+            let other=reader.clone();
+            std::thread::spawn(move||assert_eq!(other.read(1),Some(zero))).join().unwrap();
+            Ok(())
+        }).unwrap();
+        let first=BuildMetadata{generation:1,compiled:4,reused:0,retained:1,partitions:4};
+        assert_eq!(reader.read(0),Some(first));
+        let refused=session.build_checked(B,false,|candidate|{
+            assert_eq!(run(&candidate.executable),43);
+            assert_eq!(reader.read(1),Some(first));
+            Err("observation reject".into())
+        });
+        assert_eq!(refused.unwrap_err(),"observation reject");
+        assert_eq!(reader.read(0),Some(first));
+        assert!(session.build("invalid source",false).is_err());
+        assert_eq!(reader.read(0),Some(first));
+        assert_eq!(session.build(A,false).unwrap().reused,4);
+        assert_eq!(reader.read(0),Some(BuildMetadata{generation:2,compiled:0,reused:4,retained:1,partitions:4}));
+        let edit=session.build_checked(B,false,|candidate|{assert_eq!(run(&candidate.executable),43);Ok(())}).unwrap();
+        assert_eq!(edit.compiled,1);
+        let last=BuildMetadata{generation:3,compiled:1,reused:3,retained:1,partitions:4};
+        assert_eq!(reader.read(0),Some(last));
+        drop(session);
+        assert_eq!(reader.read(1),Some(last));
+        println!("LLVM_LINKED_OBSERVATION_PASS guest=42/43 rejected=unchanged warm=published detached=valid");
     }
 
     #[test]
@@ -272,6 +371,7 @@ mod tests {
     }
 
     #[test]
+    fn invalid_edit_does_not_publish_and_abi_changes_are_cold(){
     fn invalid_edit_does_not_publish_and_abi_changes_are_selective(){
         let mut session=NativeObjectSession::new(&clang()).unwrap();
         session.build(A,false).unwrap();
@@ -282,6 +382,10 @@ mod tests {
         assert_eq!((warm.compiled,warm.reused),(0,4));
         let changed=A.replace("f(int x)","f(int x, int y)").replace("f(1)","f(1, 2)");
         let result=session.build(&changed,false).unwrap();
+        assert_eq!((result.compiled,result.reused),(4,0));
+        assert_eq!(run(&result.executable),monolithic(&changed));
+        assert_eq!(run(&result.executable),42);
+    }
         assert_eq!((result.compiled,result.reused),(2,2));
         assert_eq!(run(&result.executable),monolithic(&changed));
         assert_eq!(run(&result.executable),42);
