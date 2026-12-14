@@ -185,7 +185,7 @@ std::size_t template_interpolation_close(std::string_view source, std::size_t fr
         const char ch = source[at];
         if (ch == '"' || ch == '\'') {
             at = skip_template_quoted(source, at + 1, ch, origin);
-        } else if (ch == '@' && atto::pipe_template_v1::opening_pipe(source, at) != std::string_view::npos) {
+        } else if (ch == '@' && atto::pipe_template_v1::has_opener(source, at)) {
             template_error("E_PIPE_TEMPLATE_MIXED_NESTING_UNSUPPORTED", origin);
         } else if (static_cast<unsigned char>(ch) == 0x60) {
             at = template_close(source, at + 1, nesting + 1, origin) + 1;
@@ -315,7 +315,7 @@ public:
         if (channel_lexing_ == ChannelLexing::ClosedTask &&
                 (ch == '"' || ch == '\'' || static_cast<unsigned char>(ch) == 0x60))
             throw std::runtime_error("native scalar continuation forbids quoted or template tokens");
-        if (ch == '@' && atto::pipe_template_v1::opening_pipe(source_, at_) != std::string_view::npos) {
+        if (ch == '@' && atto::pipe_template_v1::has_opener(source_, at_)) {
             if (channel_lexing_ == ChannelLexing::ClosedTask)
                 throw std::runtime_error("native scalar continuation forbids quoted or template tokens");
             const auto span = atto::pipe_template_v1::scan(source_, at_);
