@@ -54,9 +54,9 @@ class Compiler {
                 auto a=check(lhs,"int"),b=check(rhs,"int");
                 auto calc=(op=="+"?"add(a,b)":op=="-"?"sub(a,b)":op=="*"?"mul(a,b)":"a"+op+"b");
                 Value result{op=="+"||op=="-"||op=="*"?"int":"bool","([&](){auto a="+a+";auto b="+b+";return "+calc+";}())"};
+                result.nodes=lhs.nodes+rhs.nodes+1;
                 if(binder=="@count" && result.type=="int" &&
                    (lhs.literal||lhs.invalid_constant) && (rhs.literal||rhs.invalid_constant)){
-                    result.nodes=lhs.nodes+rhs.nodes+1;
                     result.invalid_constant=lhs.invalid_constant||rhs.invalid_constant||result.nodes>64;
                     if(!result.invalid_constant){
                         std::int64_t v=0;
@@ -82,7 +82,7 @@ class Compiler {
                 auto v=-static_cast<std::int64_t>(magnitude);
                 return {"int","std::int64_t{"+std::to_string(v)+"}",v};
             }
-            return {"int","neg("+check(expr(7,binder),"int")+")"};
+            auto operand=expr(7,binder);return {"int","neg("+check(operand,"int")+")",std::nullopt,false,operand.nodes+1};
         }
         if(!peek().empty()&&digit(peek()[0])){
             auto v=literal();return {"int","std::int64_t{"+std::to_string(v)+"}",v};
@@ -106,7 +106,7 @@ class Compiler {
     Value counted(bool direct){
         if(!pending.empty())bad("await batch first");
         need("(");auto count=expr(0,"@count");auto n=check(count,"int");need(")");
-        if(count.invalid_constant || (count.literal && (*count.literal<0 || *count.literal>16)))bad("SelectCountInvalid: constant count expression");
+        if(count.nodes>64 || count.invalid_constant || (count.literal && (*count.literal<0 || *count.literal>16)))bad("SelectCountInvalid: constant count expression");
         bool zero=count.literal && *count.literal==0;
         bool fair=eat("fair");if(!fair)eat("first");bool over=eat("over");if(!over)need("{");
         std::vector<std::string> sources,projects;std::set<std::string> futures;
@@ -114,7 +114,8 @@ class Compiler {
             if(sources.size()==8)bad("arm quota");std::string kind=eat("readch")?"channel":eat("await")?"future":"";if(kind.empty())bad("read/Future arm required");
             auto nm=name();auto& s=get(nm,kind);if(kind=="future")futures.insert(nm);
             need(":");need("int");auto b=name();need("->");need("{");need("return");
-            projects.push_back("[](std::int64_t x){return "+check(expr(0,b),"int")+";}");need(";");need("}");sources.push_back(s.code);
+            auto projection=expr(0,b);if(projection.nodes>64)bad("counted projection budget");
+            projects.push_back("[](std::int64_t x){return "+check(projection,"int")+";}");need(";");need("}");sources.push_back(s.code);
         }
         if(sources.empty())bad("at least one arm required");need(over?"end":"}");++sites;
         if(!zero)for(auto& f:futures)slots.at(f).moved=true;
