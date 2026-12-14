@@ -98,6 +98,12 @@ size_t ores_native_vm_active_physical_turns(const OresNativeVM* vm);
 /* Host-detected snapshot, 1 minimum; not the count of exclusive CPU cores. */
 size_t ores_native_vm_effective_cpu_budget(void);
 size_t ores_native_vm_workers(const OresNativeVM* vm, enum OresNativeVMDomain domain);
+/* Trusted host bootstrap. Scheduling policy is local to a cold domain.
+ * Ready queues and carrier claims are owned by that domain's scheduler. */
+int ores_native_vm_configure_queue_policy(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeQueuePolicy policy);
+int ores_native_vm_queue_policy(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeQueuePolicy* out);
 /* Security admission probe, NOT a capability grant.
  * All four native scheduler domains are in-process host callbacks and have
  * zero independent VM heaps or OS address-space boundaries, even UNTRUSTED.
@@ -169,6 +175,9 @@ OresNativeSendStatus ores_native_vm_try_send(
 OresNativeTaskAdmissionStatus ores_native_vm_try_schedule_task(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeActorRef actor, uint64_t task_handle);
+OresNativeTaskAdmissionStatus ores_native_vm_try_schedule_cooperation(
+    OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeActorRef actor, uint64_t task_handle);
 /* Reject supervisor stop until all its registered direct children have
  * drained AND their terminal notices have been admitted to priority CONTROL.
  * VM-wide retirement still drains previously accepted actor work, but it
@@ -187,6 +196,16 @@ int ores_native_vm_actor_resource_retain(
     OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeActorRef actor);
 int ores_native_vm_actor_resource_release(
     OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeActorRef actor);
+/* A retained DATA receipt keeps mailbox credit while the actor releases
+ * its physical carrier. Install the cleanup callback before admission. */
+int ores_native_vm_configure_retained_cleanup(OresNativeVM*, enum OresNativeVMDomain,
+    OresNativeActorRetainedCleanupFn);
+int ores_native_vm_retain_current_data(OresNativeVM*, enum OresNativeVMDomain,
+    OresNativeRetainedDataTicket*);
+int ores_native_vm_is_current_retained_data(OresNativeVM*, enum OresNativeVMDomain,
+    OresNativeRetainedDataTicket);
+int ores_native_vm_complete_retained_data(OresNativeVM*, enum OresNativeVMDomain,
+    OresNativeRetainedDataTicket);
 /* Trusted runtime continuation-wake escrow. Source guest code cannot mint
  * these tickets. Reserve must happen before an external operation can suspend;
  * publish schedules the configured on_wake callback and never runs guest code
@@ -214,6 +233,25 @@ OresNativeWakePublishStatus ores_native_vm_actor_publish_wake(
 int ores_native_vm_actor_is_current_wake(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeWakeTicket ticket);
+int ores_native_vm_actor_is_current_ready_wake(
+    OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket);
+int ores_native_vm_configure_timers(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t capacity);
+int ores_native_vm_actor_arm_wake_timer(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeWakeTicket ticket, uint64_t delay_ns);
+/* Channel slots are bound to one VM scheduling domain at bootstrap. */
+int ores_native_vm_configure_channels(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t channels, uint32_t capacity_per_channel);
+int ores_native_vm_actor_arm_channel_read(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t channel, OresNativeWakeTicket ticket);
+int ores_native_vm_actor_arm_channel_write(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t channel, OresNativeWakeTicket ticket, int64_t value);
+int ores_native_vm_actor_cancel_channel_wait(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeWakeTicket ticket);
+int ores_native_vm_close_channel(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t channel);
+OresNativeChannelWakeResult ores_native_vm_actor_current_channel_result(
+    OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket, int64_t* out_value);
 size_t ores_native_vm_actor_outstanding_wake_loans(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeActorRef producer);

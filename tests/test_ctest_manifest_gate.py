@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ctest_manifest_gate import (
     CRITICAL_TESTS, GUEST_FIXTURES, ManifestFailure, NATIVE_EXECUTABLES,
-    SOURCE_ACTOR_TESTS, TIMED_TESTS, VISIBILITY_NEGATIVE_FIXTURES, VISIBILITY_POSITIVE, check_manifest,
+    SHARED_GUEST_TESTS, SOURCE_ACTOR_TESTS, TIMED_TESTS, VISIBILITY_NEGATIVE_FIXTURES, VISIBILITY_POSITIVE, check_manifest,
 )
 
 
@@ -53,6 +53,16 @@ def fixture():
                        "--clang", "/usr/bin/clang", "--root", "/work/src"]
             if name == "source_actor_compiled_native_asan_ubsan":
                 command.append("--sanitize")
+        elif name in SHARED_GUEST_TESTS:
+            command = [sys.executable, "/work/src/tests/native_guest_parity_v1_source.py",
+                       "--compiler", "/work/build/oreslang-llvmc",
+                       "--clang", "/usr/bin/clang", "--source-root", "/work/src"]
+            if name == "native_shared_guest_v1_real_compiler_asan_ubsan":
+                command.append("--sanitizers")
+        elif name == "native_shared_borrow_v2_real_compiler":
+            command = [sys.executable, "/work/src/tests/native_guest_borrow_v2_source.py",
+                       "--compiler", "/work/build/oreslang-llvmc",
+                       "--clang", "/usr/bin/clang"]
         elif name == "native_ctest_manifest_harness_adversarial":
             command = [sys.executable, "-m", "unittest", "discover",
                        "-s", "/work/src/tests", "-p", "test_ctest_manifest_gate.py", "-v"]
@@ -85,6 +95,39 @@ class ManifestAuditTests(unittest.TestCase):
         with self.assertRaisesRegex(ManifestFailure, expected):
             check_manifest(self.manifest)
 
+    def test_shared_guest_cannot_be_stubbed_or_omit_sanitizers(self):
+        for name in SHARED_GUEST_TESTS:
+            for corruption in ("wrong-script", "no-compiler", "no-sanitizer"):
+                document = fixture()
+                command = next(item["command"] for item in document["tests"]
+                               if item["name"] == name)
+                if corruption == "wrong-script":
+                    command[1] = "/work/src/tests/fake_success.py"
+                elif corruption == "no-compiler":
+                    command[command.index("--compiler") + 1] = "/bin/true"
+                else:
+                    if name != "native_shared_guest_v1_real_compiler_asan_ubsan":
+                        command.append("--sanitizers")
+                    else:
+                        command.remove("--sanitizers")
+                with self.subTest(name=name, corruption=corruption), self.assertRaises(ManifestFailure):
+                    check_manifest(document)
+
+    def test_borrow_v2_cannot_use_stub_or_wrong_compiler(self):
+        for key, value in (("script", "/work/src/tests/fake.py"),
+                           ("compiler", "/bin/true"), ("clang", None)):
+            sample = fixture()
+            command = next(item["command"] for item in sample["tests"]
+                           if item["name"] == "native_shared_borrow_v2_real_compiler")
+            if key == "script":
+                command[1] = value
+            elif key == "compiler":
+                command[command.index("--compiler") + 1] = value
+            else:
+                command.remove("--clang")
+                command.remove("/usr/bin/clang")
+            with self.subTest(key=key), self.assertRaises(ManifestFailure):
+                check_manifest(sample)
     def test_scalar_generic_source_execution_is_required(self):
         self.manifest["tests"] = [entry for entry in self.manifest["tests"]
                                   if entry["name"] != "native_scalar_generic_source_execution"]

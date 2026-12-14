@@ -2,6 +2,8 @@
 #include "llvm/Support/SHA256.h"
 #include "oreslang/frontend/CallableSelector.hpp"
 #include "oreslang/frontend/ChannelGuestGate.hpp"
+#include "oreslang/runtime/SourceContinuation.h"
+#include "oreslang/runtime/SourceActorBootstrap.h"
 #include "oreslang/frontend/Parser.hpp"
 #include "oreslang/frontend/NamedRecursiveScalarSource.hpp"
 #include "oreslang/frontend/SourceInput.hpp"
@@ -23,6 +25,7 @@
 #include <charconv>
 #include <limits>
 #include <memory>
+#include <cstring>
 #include <optional>
 #include <functional>
 #include <cctype>
@@ -68,6 +71,7 @@ inline constexpr std::size_t kMaxNativeBlockCommentNesting = 128;
 inline constexpr std::size_t kMaxNativeTemplateNesting = 32;
 inline constexpr std::size_t kMaxNativeTemplateBraceNesting = 256;
 inline constexpr std::size_t kMaxNativeTemplateInterpolations = 1024;
+inline constexpr std::size_t kMaxNativeTemplateCommentNesting = 128;
 
 bool reserved_unsafe_stdlib_import(std::string_view path) {
     // G0: lexical package identity is compared before loading native modules.
@@ -151,6 +155,8 @@ std::size_t skip_template_block_comment(std::string_view source, std::size_t at,
     std::size_t depth = 1;
     while (at < source.size()) {
         if (source.substr(at, 2) == "/*") {
+            if (++depth > kMaxNativeTemplateCommentNesting)
+                template_error("block comment nesting limit exceeded (128)", origin);
             if (depth >= kMaxNativeBlockCommentNesting)
                 template_error("block comment nesting exceeds 128", origin);
             ++depth;
@@ -182,6 +188,8 @@ std::size_t template_interpolation_close(std::string_view source, std::size_t fr
             at = template_close(source, at + 1, nesting + 1, origin) + 1;
         } else if (source.substr(at, 2) == "//") {
             at += 2;
+            // Keep template interpolation comments consistent with native
+            // line-comment lexing on both Unix LF and standalone/CRLF input.
             while (at < source.size() && source[at] != '\n' && source[at] != '\r') ++at;
         } else if (source.substr(at, 2) == "/*") {
             at = skip_template_block_comment(source, at + 2, origin);
@@ -228,6 +236,11 @@ bool reserved(std::string_view name) {
     // lexer (KeywordTaxonomyLexerExecutionTest) and the spec ch.23 taxonomy;
     // the parser recognizes them only at their declaration/modifier sites.
     static constexpr std::string_view words[] = {
+        "define", "class", "enum", "pattern", "module", "contract", "conforms", "namespace",
+        "import", "from", "as", "extends", "implements", "try", "catch",
+        "throw", "raise", "panic", "recover",
+        "finally", "end", "fi", "if", "ifnot", "unless", "guard", "do", "else", "then", "new",
+        "spawn", "stop", "done", "await", "rt", "async", "suspends", "suspend", "critical", "gen", "generator",
         "define", "class", "pattern", "module", "contract", "conforms", "namespace",
         "import", "export", "from", "as", "extends", "implements", "try", "catch",
         "throw", "raise", "panic", "recover", "unsafe",
@@ -248,12 +261,15 @@ bool reserved(std::string_view name) {
     return std::find(std::begin(words), std::end(words), name) != std::end(words);
 }
 
+enum class ChannelLexing { Reject, Probe, ClosedTask };
+
 class Lexer {
 public:
     explicit Lexer(std::string_view source, std::size_t unsafe_base_offset = 0,
-                   bool allow_pointer_int = false)
+                   bool allow_pointer_int = false,
+                   ChannelLexing channel_lexing = ChannelLexing::Reject)
         : source_(source), unsafe_base_offset_(unsafe_base_offset),
-          allow_pointer_int_(allow_pointer_int) {}
+          allow_pointer_int_(allow_pointer_int), channel_lexing_(channel_lexing) {}
 
     Token next() {
         for (;;) {
@@ -261,6 +277,7 @@ public:
             const unsigned char ch = static_cast<unsigned char>(source_[at_]);
             if (std::isspace(ch)) { ++at_; continue; }
             if (source_.substr(at_, 2) == "//") {
+                // Both CR and LF end comments; match template interpolation scanning.
                 // A CR-only source file must not hide the next line's
                 // reserved unsafe token inside a line comment.
                 const auto end = source_.find_first_of("\r\n", at_ + 2);
@@ -292,6 +309,9 @@ public:
         }
         const std::size_t start = at_;
         const char ch = source_[at_];
+        if (channel_lexing_ == ChannelLexing::ClosedTask &&
+                (ch == '"' || ch == '\'' || static_cast<unsigned char>(ch) == 0x60))
+            throw std::runtime_error("native scalar continuation forbids quoted or template tokens");
         // Exact non-letter UTF-8 aliases share the existing suspension
         // effect and native admission gates. Never rewrite source trivia.
         if (source_.substr(at_, 3) == "\xE2\xA7\x96" ||
@@ -315,6 +335,11 @@ public:
             // Existing nb-select recognition is intentionally unchanged
             // until native select lowering supports that grammar.
             const auto first = source_.substr(start, at_ - start);
+            if (first == "return" && at_ < source_.size() && source_[at_] == '?') {
+                ++at_;
+                if (at_ < source_.size() && source_[at_] == '=') ++at_;
+                return {Kind::Symbol, source_.substr(start, at_ - start), start};
+            }
             // Transfer aliases require the same complete-bang ASCII separator
             // as the Rust frontend. Comparisons and bare identifiers are inert.
             if ((first == "take" || first == "move") &&
@@ -337,7 +362,7 @@ public:
             // accidentally make a typed receive/send appear supported.
             // This is the canonical tokenizing path: quoted literals and
             // comments cannot manufacture this check.
-            if (first == "Channel" &&
+            if (channel_lexing_ == ChannelLexing::Reject && first == "Channel" &&
                     frontend::looks_like_channel_int(source_, at_)) {
                 throw std::runtime_error(
                     "CHANNEL_GUEST_UNSUPPORTED: native LLVM requires checked "
@@ -453,6 +478,16 @@ public:
             }
             return {Kind::Integer, source_.substr(start, at_ - start), start};
         }
+        // Canonical return-type arrows are a single token. A spaced "- >"
+        // must not accidentally become a valid declaration separator.
+        if (source_.substr(at_, 2) == "->") {
+            at_ += 2;
+            return {Kind::Symbol, source_.substr(start, 2), start};
+        }
+        // Contiguous '==' is one token, matching the Java/Graal lexer.
+        if (source_.substr(at_, 2) == "==") {
+            at_ += 2;
+            return {Kind::Symbol, source_.substr(start, 2), start};
         // !eq is an atomic AttoLang inequality token. Never split it into
         // unary ! and identifier eq, and never consume the prefix of !eqname.
         // Legacy != remains supported until an explicit, versioned .ores
@@ -484,13 +519,24 @@ public:
             at_ += 3;
             return {Kind::Symbol, source_.substr(start, 3), start};
         }
+        // Return-first bullet is an indivisible UTF-8 source declaration
+        // marker. Ordinary '<' and '-' stay separate for expressions.
+        if (source_.substr(at_, 3) == "\xE2\x80\xA2") {
+            at_ += 3;
+            return {Kind::Symbol, source_.substr(start, 3), start};
+        }
         // Longest contiguous caret token first; do not accept spaced ^^ =.
         if (source_.substr(at_, 3) == "^^=") {
             at_ += 3;
             return {Kind::Symbol, source_.substr(start, 3), start};
         }
+        if (source_.substr(at_, 3) == "^?=" || source_.substr(at_, 2) == "^?") {
+            at_ += source_.substr(at_, 3) == "^?=" ? 3 : 2;
+            return {Kind::Symbol, source_.substr(start, at_ - start), start};
+        }
         // Contiguous comparison/logical operators are single tokens, matching
         // the Java/Graal precedence grammar.
+        for (std::string_view op : {"->", "::", "|>", "<|", "==", "!=", "<=", ">=", "&&", "||", "^^"}) {
         for (std::string_view op : {"->", "::", "|>", "<|", "==", "!=", "<=", ">=", "&&", "||", "^^", ".(", ".{"}) {
             if (source_.substr(at_, 2) == op) {
                 at_ += 2;
@@ -557,12 +603,12 @@ public:
         // '[' / ']' are plain tokens: only the GPU launch geometry and the
         // GPU kernel body envelope consume them; anywhere else the parser
         // rejects them before IR exactly like any other unexpected symbol.
-        // '^' is the caret return marker. '&' stays an unsupported token:
-        // there is no address-of, and the lexer rejects it before parsing.
+        // '^' is the caret return marker. Bare '&' is admitted only as
+        // typed infix integer AND; unary address-of remains unsupported.
         // Single pipe is a token for explicit unsupported actor union diagnostics.
         // This does not admit union lowering or scalar bitwise OR; longest-match
         // pipeline and Boolean operators have already been handled above.
-        if (std::string_view("(){}[],:;+-*/%=.<>@?!^|").find(ch) != std::string_view::npos) {
+        if (std::string_view("(){}[],:;+-*/%=.<>@?!^|&").find(ch) != std::string_view::npos) {
             ++at_;
             return {Kind::Symbol, source_.substr(start, 1), start};
         }
@@ -580,6 +626,7 @@ private:
     std::size_t unsafe_base_offset_ = 0;
     std::size_t at_ = 0;
     bool allow_pointer_int_ = false; // only the exact opt-in closed-world profile
+    ChannelLexing channel_lexing_;
 };
 
 std::unique_ptr<Expression> make_expression(Expression::Kind kind,
@@ -677,6 +724,7 @@ bool native_pure_scalar_tree(const Expression& expr, std::size_t depth = 1) {
             expr.kind == Expression::Kind::ShiftRight ||
             expr.kind == Expression::Kind::ShiftUnsignedRight ||
             expr.kind == Expression::Kind::Modulo ||
+            expr.kind == Expression::Kind::BitAnd ||
             expr.kind == Expression::Kind::BitXor ||
             expr.kind == Expression::Kind::Equal ||
             expr.kind == Expression::Kind::NotEqual ||
@@ -938,7 +986,7 @@ bool native_constructor_scalar_tree(const Expression& expr,
             expr.kind == Kind::Multiply || expr.kind == Kind::Remainder ||
             expr.kind == Kind::ShiftLeft || expr.kind == Kind::ShiftRight ||
             expr.kind == Kind::ShiftUnsignedRight ||
-            expr.kind == Kind::Modulo || expr.kind == Kind::BitXor ||
+            expr.kind == Kind::Modulo || expr.kind == Kind::BitAnd || expr.kind == Kind::BitXor ||
             expr.kind == Kind::Equal ||
             expr.kind == Kind::NotEqual || expr.kind == Kind::Less ||
             expr.kind == Kind::LessEqual || expr.kind == Kind::Greater ||
@@ -966,7 +1014,10 @@ std::unique_ptr<Expression> clone_native_expression(const Expression& source) {
     result->cast_target = source.cast_target;
     result->resolved_class = source.resolved_class;
     result->name = source.name;
+    result->console_receiver = source.console_receiver;
+    result->console_argument_types = source.console_argument_types;
     result->argument_names = source.argument_names;
+    result->named_pun = source.named_pun;
     result->type_arguments = source.type_arguments;
     result->type_arguments_present = source.type_arguments_present;
     result->sum_type = source.sum_type;
@@ -1164,9 +1215,10 @@ public:
                     bool verified_namespace_metadata_only = false,
                     std::size_t unsafe_base_offset = 0,
                     bool experimental_pointer_int_aot = false, int language_version = 0,
-                    bool relative_import_unit = false)
+                    bool relative_import_unit = false, bool native_continuation = false)
         : source_(source),
-          lexer_(source, unsafe_base_offset, experimental_pointer_int_aot),
+          lexer_(source, unsafe_base_offset, experimental_pointer_int_aot,
+                 native_continuation ? ChannelLexing::ClosedTask : ChannelLexing::Reject),
           token_(lexer_.next()),
           unsafe_base_offset_(unsafe_base_offset),
           experimental_owned_int_(experimental_owned_int),
@@ -1260,8 +1312,807 @@ public:
         return plan;
     }
 
+    Program parse_native_continuation() {
+        if (source_.size() > 16384) fail("native continuation source budget exceeded");
+        if (token_.text == "async" || peek_next().text == "async")
+            return parse_native_iterator();
+        using Operation = NativeContinuationProgram::Operation;
+        NativeContinuationProgram task;
+        auto int_parameter = [&] { require("<"); require("int"); require(">"); };
+        auto typed_immutable_binding = [&] {
+            require("val");
+            require("int");
+            return identifier();
+        };
+        auto same_channel = [&](const std::string& name) {
+            if (identifier() != name) fail("native channel task requires its own channel endpoint");
+        };
+
+        continuation_main_header();
+        if (token_.text == "val") {
+            Lexer probe = lexer_;
+            (void)probe.next(); // binding name
+            if (probe.next().text == "=" && probe.next().text == "SharedMutex") {
+                require("val");
+                continuation_gate_ = identifier();
+                require("="); require("SharedMutex"); require("."); require("new");
+                require("("); require("0"); require(")"); require(";");
+                task.critical_gate = true;
+            }
+        }
+        const bool has_channel = token_.text == "val" && peek_next().text == "Channel";
+        const bool has_child = has_channel ||
+            (token_.text == "val" && peek_next().text == "TaskFuture");
+        if (!has_child) {
+            ContinuationLocals scalars;
+            std::unordered_set<std::string> seen{continuation_gate_};
+            parse_continuation_statements(task.root, true, scalars, seen);
+            require("return"); task.root.result = continuation_scalar(scalars); require(";");
+            return finish_continuation_program(std::move(task));
+        }
+        std::string channel;
+        if (has_channel) {
+            task.data_channel = true;
+            require("val"); require("Channel"); int_parameter();
+            channel = identifier();
+            if (channel == continuation_gate_) fail("native continuation gate cannot be shadowed");
+            require("="); require("Channel"); require("."); require("new"); int_parameter();
+            require("(");
+            if (token_.kind != Kind::Integer) fail("native channel capacity requires an integer literal");
+            const auto capacity = primary();
+            if (capacity->kind != Expression::Kind::Integer || capacity->integer < 0 ||
+                    capacity->integer > ORES_SOURCE_CONT_MAX_CAPACITY)
+                fail("native channel capacity must be an integer literal from 0 through 64");
+            task.capacity = static_cast<std::uint32_t>(capacity->integer);
+            require(")"); require(";");
+        }
+
+        require("val"); require("TaskFuture"); int_parameter();
+        const auto child = identifier();
+        if (child == channel || child == continuation_gate_)
+            fail("native task cannot shadow its channel or gate");
+        require("="); require("task"); int_parameter(); require("{");
+        if (!has_channel) {
+            continuation_join_required_ = true;
+            return parse_structured_scalar_child(std::move(task), child);
+        }
+        auto probe = lexer_;
+        for (auto token = token_; token.kind != Kind::End;) {
+            const auto next = probe.next();
+            if (token.text == "nb" && (next.text == "readch" || next.text == "writech"))
+                return parse_channel_futures(std::move(task), channel, child);
+            token = next;
+        }
+        ContinuationLocals child_scalars;
+        std::unordered_set<std::string> child_names{channel, child, continuation_gate_};
+        std::size_t writes = 0;
+        while (token_.text != "return") {
+            parse_continuation_statements(task.child, false, child_scalars, child_names);
+            if (token_.text == "return") break;
+            if (accept("writech")) { same_channel(channel); require(","); }
+            else { same_channel(channel); require_continuation_direction("<"); }
+            append_continuation_step(task.child,
+                {Operation::Write, {}, continuation_scalar(child_scalars)});
+            ++writes;
+            require(";");
+        }
+        if (writes == 0) fail("native channel task requires at least one write");
+        require("return"); task.child.result = continuation_scalar(child_scalars);
+        require(";"); require("}"); require(";");
+
+        std::unordered_set<std::string> seen{channel, child, continuation_gate_};
+        ContinuationLocals scalars;
+        for (std::size_t i = 0; i < writes; ++i) {
+            parse_continuation_statements(task.root, true, scalars, seen);
+            std::string outcome;
+            if (accept("val")) {
+                outcome = identifier();
+                if (accept("=")) {
+                    require("readch");
+                } else {
+                    require_continuation_direction("<");
+                }
+                same_channel(channel);
+            } else {
+                same_channel(channel);
+                require_continuation_direction(">");
+                require("val");
+                outcome = identifier();
+            }
+            if (!seen.insert(outcome).second) fail("duplicate native channel task binding");
+            require(";");
+            // Keep the checked result in source. In this closed scope only a
+            // committed read can reach this unwrap; a terminal wake fails.
+            auto received = typed_immutable_binding();
+            require("=");
+            if (identifier() != outcome) fail("native channel task must explicitly unwrap its read outcome");
+            for (int i = 0; i < 2; ++i) { require("."); require("unwrap"); require("("); require(")"); }
+            require(";");
+            if (!seen.insert(received).second) fail("duplicate native channel task binding");
+            scalars.emplace(received, ContinuationLocal{});
+            append_continuation_step(task.root, {Operation::Read, std::move(received), {}});
+        }
+        parse_continuation_statements(task.root, true, scalars, seen, true);
+        auto joined = typed_immutable_binding();
+        if (!seen.insert(joined).second) fail("duplicate native channel task binding");
+        scalars.emplace(joined, ContinuationLocal{});
+        require("="); require("await");
+        if (identifier() != child) fail("native channel task requires awaiting its own child");
+        require(";");
+        append_continuation_step(task.root, {Operation::Join, std::move(joined), {}});
+        parse_continuation_statements(task.root, true, scalars, seen);
+        require("return"); task.root.result = continuation_scalar(scalars); require(";");
+        return finish_continuation_program(std::move(task));
+    }
+
+    Program parse_structured_scalar_child(NativeContinuationProgram task, const std::string& child) {
+        using Operation = NativeContinuationProgram::Operation;
+        const std::unordered_set<std::string> authorities{
+            "sleep", "sleep_blocking", "readable", "std"
+        };
+        if (authorities.count(child) || authorities.count(continuation_gate_))
+            fail("native structured scope cannot shadow a runtime intrinsic");
+        auto reserved = authorities;
+        reserved.insert(child);
+        reserved.insert(continuation_gate_);
+        auto child_names = reserved;
+        ContinuationLocals child_locals;
+        parse_continuation_statements(task.child, false, child_locals, child_names);
+        require_return_marker();
+        task.child.result = continuation_scalar(child_locals);
+        require(";"); require("}"); require(";");
+
+        ContinuationLocals root_locals;
+        parse_continuation_statements(task.root, true, root_locals, reserved, true);
+        const auto join_child = [&](const std::string& binding) {
+            require("await");
+            if (identifier() != child) fail("native structured scope must join its own child");
+            require(";");
+            append_continuation_step(task.root, {Operation::Join, binding, {}});
+            continuation_join_seen_ = true;
+        };
+        if (accept("return") || accept("^")) {
+            const std::string slot = "$joined_child";
+            join_child(slot);
+            task.root.result = make_expression(Expression::Kind::Variable, token_.offset);
+            task.root.result->name = slot;
+        } else {
+            require("val"); require("int");
+            const auto binding = identifier();
+            if (!reserved.insert(binding).second) fail("duplicate native continuation binding");
+            require("=");
+            join_child(binding);
+            root_locals.emplace(binding, ContinuationLocal{});
+            parse_continuation_statements(task.root, true, root_locals, reserved, true);
+            if (token_.text == "val") fail("E_TASK_RESULT_CONSUMED: child already joined");
+            require_return_marker();
+            task.root.result = continuation_scalar(root_locals);
+            require(";");
+        }
+        return finish_continuation_program(std::move(task));
+    }
+
+    Program finish_continuation_program(NativeContinuationProgram task) {
+        require("}");
+        if (token_.kind != Kind::End) fail("native continuation requires standalone main");
+
+        Program program;
+        program.native_continuation = std::move(task);
+        return program;
+    }
+
+    // Visible names and their mutability. Nested blocks copy visibility
+    // while reserving distinct slots for the lifetime of the activation.
+    struct ContinuationLocal {
+        bool writable = false;
+        ScalarType type = ScalarType::I64;
+    };
+    using ContinuationLocals = std::unordered_map<std::string, ContinuationLocal>;
+
+    void require_continuation_direction(std::string_view angle) {
+        const auto next = peek_next();
+        if (token_.text != angle || next.text != angle || next.offset != token_.offset + 1)
+            fail("native channel I/O requires adjacent direction tokens");
+        advance(); advance();
+    }
+
+    Program parse_channel_futures(NativeContinuationProgram task,
+            const std::string& channel, const std::string& child) {
+        using Operation = NativeContinuationProgram::Operation;
+        struct Future { std::size_t id; bool write; };
+        std::size_t reads = 0, writes = 0;
+        task.channel_futures = true;
+        auto checked_read_type = [&] {
+            require("Result"); require("<"); require("Option"); require("<"); require("int");
+            require(">"); require(","); require("IoError"); require(">");
+        };
+        auto endpoint = [&] {
+            if (identifier() != channel) fail("native channel Future requires its own endpoint");
+        };
+        auto intrinsic = [](std::string_view name) {
+            return name == "sleep" || name == "readable" || name == "std" ||
+                name == "sleep_blocking";
+        };
+        if (intrinsic(channel) || intrinsic(child) || intrinsic(continuation_gate_))
+            fail("native channel Future scope cannot shadow a runtime intrinsic");
+        auto frame = [&](NativeContinuationProgram::Activation& activation, bool root) {
+            ContinuationLocals locals;
+            std::unordered_set<std::string> names{channel, child, continuation_gate_};
+            std::unordered_map<std::string, Future> futures;
+            std::size_t issued = 0;
+            bool joined = false;
+            auto bind = [&](const std::string& name) {
+                if (intrinsic(name) || !names.insert(name).second)
+                    fail("duplicate or reserved native channel Future binding");
+            };
+            auto consume = [&](bool write) {
+                const auto name = identifier();
+                const auto future = futures.find(name);
+                if (future == futures.end() || future->second.write != write)
+                    fail("E_CHANNEL_RECEIPT: expected an unconsumed Future of the required payload");
+                const auto id = future->second.id;
+                futures.erase(future);
+                return id;
+            };
+            auto read = [&](const std::string& outcome, std::size_t receipt) {
+                require(";");
+                require("val"); require("int"); auto value = identifier(); bind(value);
+                require("=");
+                if (identifier() != outcome)
+                    fail("native channel task must explicitly unwrap its read outcome");
+                for (int i = 0; i < 2; ++i) {
+                    require("."); require("unwrap"); require("("); require(")");
+                }
+                require(";");
+                locals.emplace(value, ContinuationLocal{});
+                append_continuation_step(activation,
+                    {receipt ? Operation::AwaitChannel : Operation::Read, std::move(value), {}, 0, receipt});
+            };
+
+            while (token_.text != "return") {
+                if (parse_continuation_step(activation, root)) continue;
+                if (accept("await")) {
+                    const auto receipt = consume(true);
+                    require(";");
+                    append_continuation_step(activation, {Operation::AwaitChannel, {}, {}, 0, receipt});
+                } else if (accept("val")) {
+                    if (accept("Future")) {
+                        require("<");
+                        const bool write = accept("void");
+                        if (!write) checked_read_type();
+                        require(">");
+                        const auto name = identifier(); bind(name);
+                        if (++issued > ORES_SOURCE_CONT_MAX_CHANNEL_FUTURES)
+                            fail("E_CHANNEL_RECEIPT: native frame exceeds its channel Future budget");
+                        futures.emplace(name, Future{issued, write});
+                        require("="); require("nb");
+                        require(write ? "writech" : "readch"); endpoint();
+                        std::unique_ptr<Expression> value;
+                        if (write) {
+                            require(","); value = continuation_scalar(locals); ++writes;
+                        } else {
+                            ++reads;
+                        }
+                        require(";");
+                        append_continuation_step(activation,
+                            {write ? Operation::BeginWrite : Operation::BeginRead, {}, std::move(value), 0, issued});
+                    } else if (accept("int")) {
+                        auto result = identifier(); bind(result);
+                        require("="); require("await");
+                        if (!root || joined || identifier() != child)
+                            fail("native channel scope requires one join of its own child");
+                        require(";");
+                        joined = true;
+                        locals.emplace(result, ContinuationLocal{});
+                        append_continuation_step(activation, {Operation::Join, std::move(result), {}});
+                    } else {
+                        const auto outcome = identifier(); bind(outcome);
+                        require("=");
+                        if (accept("await")) read(outcome, consume(false));
+                        else {
+                            require("readch"); endpoint(); ++reads;
+                            read(outcome, 0);
+                        }
+                    }
+                } else if (accept("writech")) {
+                    endpoint(); require(",");
+                    append_continuation_step(activation, {Operation::Write, {}, continuation_scalar(locals)});
+                    require(";"); ++writes;
+                } else {
+                    endpoint();
+                    if (token_.text == ">") {
+                        require_continuation_direction(">"); require("val");
+                        const auto outcome = identifier(); bind(outcome); ++reads;
+                        read(outcome, 0);
+                    } else {
+                        require_continuation_direction("<");
+                        append_continuation_step(activation, {Operation::Write, {}, continuation_scalar(locals)});
+                        require(";"); ++writes;
+                    }
+                }
+            }
+            if (!futures.empty())
+                fail("E_CHANNEL_RECEIPT: all submitted Futures must be awaited before return");
+            if (root && !joined) fail("native channel scope must join its child");
+            require("return"); activation.result = continuation_scalar(locals); require(";");
+        };
+
+        frame(task.child, false);
+        require("}"); require(";");
+        frame(task.root, true);
+        if (!writes || reads != writes) fail("native channel scope requires one read for each write");
+        return finish_continuation_program(std::move(task));
+    }
+
+    struct IteratorContext {
+        /* Empty for the producer. All pulls target the consumer's one owner. */
+        std::string owner;
+    };
+
+    void continuation_main_header() {
+        require("pub"); require("suspends"); require("fnc"); require("main");
+        require("("); require(")"); require(":"); require("int");
+        if (accept("using")) { require("io"); require(","); require("suspend"); }
+        require("{");
+    }
+
+    Program parse_native_iterator() {
+        NativeContinuationProgram program;
+        program.async_iterator = true;
+        native_iterator_projection_ = true;
+        accept("pub"); require("async"); require("gen"); require("*");
+        const auto generator = identifier();
+        if (types::protected_core_identity(generator))
+            fail("E_PRELUDE_SPOOF: generator cannot replace compiler-owned core identity");
+        require("("); require(")"); require(":");
+        require("AsyncIterator"); require("<"); require("int"); require(">");
+        require("{");
+        const IteratorContext producer;
+        ContinuationLocals producer_locals;
+        std::unordered_set<std::string> producer_names;
+        parse_continuation_statements(
+            program.child, false, producer_locals, producer_names, false, 0, &producer);
+        if (accept("return")) require(";");
+        require("}");
+        if (token_.kind == Kind::End)
+            fail("native async gen* requires scheduler-owned async iterator continuation lowering with a source consumer");
+        program.child.result = make_expression(Expression::Kind::Integer, token_.offset);
+
+        continuation_main_header();
+        require("val"); require("AsyncIterator"); require("<"); require("int"); require(">");
+        const IteratorContext consumer{identifier()};
+        require("=");
+        if (identifier() != generator) fail("native async iterator requires its local generator");
+        require("("); require(")"); require(";");
+        ContinuationLocals consumer_locals;
+        std::unordered_set<std::string> consumer_names{consumer.owner};
+        parse_continuation_statements(
+            program.root, true, consumer_locals, consumer_names, false, 0, &consumer);
+        require("return"); program.root.result = continuation_scalar(consumer_locals); require(";");
+        return finish_continuation_program(std::move(program));
+    }
+
+    bool parse_iterator_statement(NativeContinuationProgram::Activation& activation,
+            ContinuationLocals& locals, std::unordered_set<std::string>& reserved,
+            const IteratorContext& iterator) {
+        using Operation = NativeContinuationProgram::Operation;
+        if (iterator.owner.empty()) {
+            if (!accept("yield")) return false;
+            auto item = continuation_scalar(locals);
+            require(";");
+            append_continuation_step(activation, {Operation::Yield, {}, std::move(item)});
+            return true;
+        }
+        auto call_owner = [&](const char* method) {
+            require("await");
+            if (identifier() != iterator.owner) fail("native async iterator operation requires its owner");
+            require("."); require(method); require("("); require(")"); require(";");
+        };
+        if (token_.text == "val" && peek_next().text == "IteratorResult") {
+            require("val"); require("IteratorResult"); require("<"); require("int"); require(">");
+            auto binding = identifier();
+            if (!reserved.insert(binding).second) fail("duplicate native iterator result");
+            require("=");
+            call_owner("next");
+            locals.emplace(binding + ".value", ContinuationLocal{});
+            locals.emplace(binding + ".done", ContinuationLocal{false, ScalarType::Bool});
+            append_continuation_step(activation, {Operation::IteratorNext, std::move(binding), {}});
+            return true;
+        }
+        if (token_.text == "await" && peek_next().text == iterator.owner) {
+            call_owner("close");
+            append_continuation_step(activation, {Operation::IteratorClose, {}, {}});
+            return true;
+        }
+        return false;
+    }
+
+    void append_continuation_step(NativeContinuationProgram::Activation& activation,
+                                  NativeContinuationProgram::Step step) {
+        if (activation.steps.size() >= ORES_SOURCE_CONT_MAX_STEPS)
+            fail("native continuation exceeds its control-flow limit");
+        activation.steps.push_back(std::move(step));
+    }
+
+    void parse_continuation_statements(NativeContinuationProgram::Activation& activation,
+            bool root, ContinuationLocals& locals, std::unordered_set<std::string>& reserved,
+            bool stop_at_join = false, unsigned depth = 0,
+            const IteratorContext* iterator = nullptr, bool guarded = false) {
+        using Operation = NativeContinuationProgram::Operation;
+        if (depth == 16) fail("native continuation block nesting limit exceeded");
+        for (;;) {
+            if (parse_continuation_step(activation, root)
+                || (iterator && parse_iterator_statement(activation, locals, reserved, *iterator))) {
+                if (guarded) fail("E_CRITICAL_BODY_EFFECT: protected body cannot suspend");
+                continue;
+            }
+            if (accept("critical")) {
+                if (guarded) fail("E_CRITICAL_BODY_EFFECT: nested critical is unavailable");
+                if (continuation_gate_.empty() || identifier() != continuation_gate_)
+                    fail("E_CRITICAL_GATE_TYPE: critical requires its scoped SharedMutex<int>");
+                append_continuation_step(activation, {Operation::CriticalEnter, {}, {}});
+                require("{");
+                auto scoped = locals;
+                parse_continuation_statements(activation, root, scoped, reserved, false,
+                    depth + 1, nullptr, true);
+                require("}");
+                append_continuation_step(activation, {Operation::CriticalLeave, {}, {}});
+                continue;
+            }
+            if (guarded && accept("return")) {
+                if (!root) fail("native continuation child must preserve its terminal return");
+                if (continuation_join_required_ && !continuation_join_seen_)
+                    fail("native structured scope cannot return from a guard before joining its child");
+                auto value = continuation_scalar(locals);
+                require(";");
+                if (token_.text != "}") fail("unreachable statement after critical return");
+                append_continuation_step(activation, {Operation::CriticalReturn, {}, std::move(value)});
+                return;
+            }
+            const bool loop = token_.text == "while";
+            if (loop && guarded) fail("E_CRITICAL_BODY_EFFECT: protected body requires bounded control flow");
+            if (loop || token_.text == "if") {
+                advance();
+                require("(");
+                auto condition = continuation_scalar(locals, ScalarType::Bool);
+                require(")");
+                const std::size_t branch = activation.steps.size();
+                append_continuation_step(activation, {Operation::Branch, {}, std::move(condition)});
+                auto block = [&] {
+                    require("{");
+                    auto scoped = locals;
+                    parse_continuation_statements(
+                        activation, root, scoped, reserved, false, depth + 1, iterator, guarded);
+                    require("}");
+                };
+                block();
+                if (loop) {
+                    append_continuation_step(activation, {Operation::Backedge, {}, {}, 0, branch});
+                    activation.steps[branch].target = activation.steps.size();
+                } else {
+                    if (accept("else")) {
+                        const std::size_t jump = activation.steps.size();
+                        append_continuation_step(activation, {Operation::Jump, {}, {}});
+                        activation.steps[branch].target = activation.steps.size();
+                        block();
+                        activation.steps[jump].target = activation.steps.size();
+                    } else {
+                        activation.steps[branch].target = activation.steps.size();
+                    }
+                    require("fi");
+                }
+                continue;
+            }
+            const bool declare = (token_.text == "let" || token_.text == "val")
+                && peek_next().text == "int";
+            if (declare && stop_at_join && token_.text == "val") {
+                Lexer probe = lexer_;
+                (void)probe.next(); // int
+                (void)probe.next(); // result name
+                if (probe.next().text == "=" && probe.next().text == "await") return;
+            }
+            if (!declare && (token_.kind != Kind::Identifier || peek_next().text != "=")) return;
+            const bool mutable_local = token_.text == "let";
+            if (declare) { advance(); require("int"); }
+            auto name = identifier();
+            if (declare) {
+                if (!reserved.insert(name).second) fail("duplicate native continuation binding");
+            } else if (!locals.count(name) || !locals.at(name).writable) {
+                fail("native continuation assignment requires a mutable local");
+            }
+            require("=");
+            auto value = continuation_scalar(locals);
+            require(";");
+            if (declare) locals.emplace(name, ContinuationLocal{mutable_local});
+            append_continuation_step(activation, {Operation::Store, std::move(name), std::move(value)});
+        }
+    }
+
+    std::uint64_t duration_literal_ns() {
+        if (token_.kind != Kind::Integer)
+            fail("E_DURATION_TYPE: sleep requires an unsigned duration literal");
+        const auto number = token_;
+        advance();
+        if (token_.kind != Kind::Identifier ||
+                token_.offset != number.offset + number.text.size())
+            fail("E_DURATION_LITERAL: duration suffix must be contiguous");
+        static const std::unordered_map<std::string_view, std::uint64_t> units{
+            {"ns", 1}, {"us", 1000}, {"ms", 1000000}, {"s", 1000000000},
+            {"min", 60000000000ull}, {"h", 3600000000000ull}
+        };
+        const auto unit = units.find(token_.text);
+        if (unit == units.end()) fail("E_DURATION_LITERAL: unknown duration unit");
+        std::string digits;
+        bool previous_digit = false;
+        for (const auto ch : number.text) {
+            if (ch == '_') {
+                if (!previous_digit) fail("E_DURATION_LITERAL: invalid digit separator");
+                previous_digit = false;
+            } else {
+                digits.push_back(ch);
+                previous_digit = true;
+            }
+        }
+        if (!previous_digit) fail("E_DURATION_LITERAL: invalid digit separator");
+        std::uint64_t value = 0;
+        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+        if (parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size() ||
+                value > std::numeric_limits<std::uint64_t>::max() / unit->second)
+            fail("E_DURATION_RANGE: duration nanoseconds exceed uint64");
+        advance();
+        return value * unit->second;
+    }
+
+    bool parse_continuation_step(NativeContinuationProgram::Activation& activation, bool root) {
+        using Operation = NativeContinuationProgram::Operation;
+        const auto next = peek_next().text;
+        const bool awaits = token_.text == "await" &&
+            (next == "sleep" || next == "std" || next == "readable");
+        const bool cooperate = token_.text == "rt" && next == "cooperate";
+        if (!awaits && !cooperate && token_.text != "sleep_blocking") return false;
+        if (cooperate) {
+            require("rt"); require("cooperate"); require(";");
+            append_continuation_step(activation, {Operation::Cooperate, {}, {}});
+            return true;
+        }
+        if (awaits) require("await");
+        if (accept("readable")) {
+            if (!root) fail("native readable requires trusted root stdin");
+            require("("); require("0"); require(")"); require(";");
+            append_continuation_step(activation, {Operation::Readable, {}, {}});
+            return true;
+        }
+        if (awaits) {
+            if (accept("std")) { require("."); require("time"); require("."); }
+            require("sleep");
+        } else {
+            require("sleep_blocking");
+        }
+        require("(");
+        const auto delay = duration_literal_ns();
+        require(")"); require(";");
+        append_continuation_step(activation, {Operation::Sleep, {}, {}, delay});
+        return true;
+    }
+
+    std::unique_ptr<Expression> continuation_scalar(
+            const ContinuationLocals& locals, ScalarType result = ScalarType::I64) {
+        auto value = expression();
+        auto is_scalar = [&](auto&& self, Expression& node, unsigned depth) -> bool {
+            if (depth == 64) return false;
+            const Expression* field = &node;
+            if (node.kind == Expression::Kind::ArrayCall && node.name == "unwrap"
+                && node.arguments.empty() && node.left && node.left->name == "value")
+                field = node.left.get();
+            if (field->kind == Expression::Kind::Field &&
+                ((field == &node && field->name == "done") || field != &node) &&
+                field->left && field->left->kind == Expression::Kind::Variable) {
+                const auto slot = field->left->name + "." + field->name;
+                if (locals.count(slot)) {
+                    node.kind = Expression::Kind::Variable;
+                    node.name = slot;
+                    node.left.reset();
+                    return true;
+                }
+            }
+            switch (node.kind) {
+                case Expression::Kind::Integer: return true;
+                case Expression::Kind::Boolean: return true;
+                case Expression::Kind::Variable: return locals.count(node.name) != 0;
+                case Expression::Kind::Negate: return self(self, *node.left, depth + 1);
+                case Expression::Kind::LogicalNot: return self(self, *node.left, depth + 1);
+                case Expression::Kind::Add:
+                case Expression::Kind::Subtract:
+                case Expression::Kind::Multiply:
+                case Expression::Kind::Equal: case Expression::Kind::NotEqual:
+                case Expression::Kind::Less: case Expression::Kind::LessEqual:
+                case Expression::Kind::Greater: case Expression::Kind::GreaterEqual:
+                case Expression::Kind::LogicalAnd: case Expression::Kind::LogicalOr:
+                    return self(self, *node.left, depth + 1) && self(self, *node.right, depth + 1);
+                default: return false;
+            }
+        };
+        if (!is_scalar(is_scalar, *value, 0)) fail("native continuation requires an owned scalar expression");
+        std::unordered_map<std::string, ScalarType> types;
+        for (const auto& local : locals) types.emplace(local.first, local.second.type);
+        if (validate_scalar_expression(*value, types, {}) != result)
+            fail("native continuation scalar expression type mismatch");
+        return value;
+    }
+
+    // Bounded declaration-only Par pilot. Reuse the production lexer and
+    // never turn a syntactically valid graph into an executable guest.
+    // The separate legacy scalar mailbox pilot is not a reply protocol.
+    std::vector<std::string> par_protocol_declaration_preflight(bool unary_rows = false) {
+        auto is_word = [&](std::string_view w) {
+            return token_.kind == Kind::Identifier && token_.text == w;
+        };
+        auto take_word = [&](std::string_view w) {
+            if (!is_word(w)) return false;
+            advance();
+            return true;
+        };
+        auto need_word = [&](std::string_view w) {
+            if (!take_word(w)) fail("E_PROTOCOL_SYNTAX: expected " + std::string(w));
+        };
+        auto take_symbol = [&](std::string_view w) {
+            if (token_.kind != Kind::Symbol || token_.text != w) return false;
+            advance();
+            return true;
+        };
+        auto name = [&]() {
+            if (token_.kind != Kind::Identifier || token_.text.empty() ||
+                    token_.text.size() > 80)
+                fail("E_PROTOCOL_SYNTAX: expected bounded identifier");
+            static const std::unordered_set<std::string_view> words{
+                "define", "protocol", "state", "initial", "terminal", "on",
+                "sends", "receives", "replies", "streams", "as", "end", "pub",
+                "fnc", "actor", "if", "return", "let", "val", "const", "true", "false"
+            };
+            const auto spelling = token_.text;
+            if (words.count(spelling) || reserved(spelling))
+                fail("E_PROTOCOL_SYNTAX: reserved protocol identifier");
+            const auto alpha = [](char c) {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+            };
+            if (!alpha(spelling.front()) ||
+                    !std::all_of(spelling.begin(), spelling.end(), [&](char c) {
+                        return alpha(c) || (c >= '0' && c <= '9');
+                    }))
+                fail("E_PROTOCOL_SYNTAX: expected ASCII nominal identifier");
+            std::string result(spelling);
+            advance();
+            return result;
+        };
+        need_word("define");
+        need_word("protocol");
+        const auto protocol = name();
+        bool has_header = false;
+        std::unordered_set<std::string> sends, receives, states, terminals;
+        while (is_word("sends") || is_word("receives")) {
+            const bool outgoing = take_word("sends");
+            if (!outgoing) need_word("receives");
+            has_header = true;
+            auto& inventory = outgoing ? sends : receives;
+            do {
+                if (!inventory.insert(name()).second)
+                    fail("E_PROTOCOL_DUPLICATE: duplicate header message");
+                if (sends.size() + receives.size() > 512)
+                    fail("E_PROTOCOL_BUDGET: header inventory exceeds limit");
+            } while (take_symbol(","));
+            (void)take_symbol(";");
+        }
+        need_word("as");
+        std::optional<std::string> initial;
+        struct Edge { std::string from, request, to, response, payload; bool unary; };
+        std::vector<Edge> edges;
+        std::unordered_set<std::string> pairs, graph_sends, graph_receives;
+        auto add_state = [&](const std::string& state) {
+            if (!states.insert(state).second)
+                fail("E_PROTOCOL_DUPLICATE: duplicate state");
+            if (states.size() > 64) fail("E_PROTOCOL_BUDGET: state limit");
+        };
+        while (!take_word("end")) {
+            if (take_word("initial")) {
+                if (initial) fail("E_PROTOCOL_DUPLICATE: duplicate initial");
+                initial = name();
+            } else if (take_word("terminal")) {
+                need_word("state");
+                const auto state = name();
+                add_state(state);
+                terminals.insert(state);
+            } else {
+                // Protocol-local states are members, not file declarations.
+                need_word("state");
+                const auto state = name();
+                add_state(state);
+                need_word("as");
+                if (take_word("terminal")) {
+                    (void)take_symbol(";");
+                    if (!take_word("end"))
+                        fail("E_PROTOCOL_STATE: terminal marker must be sole item");
+                    terminals.insert(state);
+                } else {
+                    while (!take_word("end")) {
+                        if (is_word("terminal"))
+                            fail("E_PROTOCOL_STATE: terminal marker must be sole item");
+                        need_word("on");
+                        auto request = name();
+                        std::string payload;
+                        if (take_symbol("(")) {
+                            if (!take_symbol(")")) {
+                                payload = name();
+                                if (!take_symbol(")")) fail("E_PROTOCOL_SYNTAX: expected closing parenthesis");
+                            }
+                        }
+                        if (!take_symbol("->")) fail("E_PROTOCOL_SYNTAX: expected transition arrow");
+                        auto target = name();
+                        const bool unary = take_word("replies");
+                        if (!unary && !take_word("streams"))
+                            fail("E_PROTOCOL_REPLY_REQUIRED: expected replies or streams");
+                        auto response = name();
+                        if (!pairs.insert(state + ":" + request).second)
+                            fail("E_PROTOCOL_DUPLICATE: duplicate state/message");
+                        graph_sends.insert(request);
+                        graph_receives.insert(response);
+                        edges.push_back({state, std::move(request), std::move(target), std::move(response), std::move(payload), unary});
+                        if (edges.size() > 256) fail("E_PROTOCOL_BUDGET: transition limit");
+                        (void)take_symbol(";");
+                    }
+                }
+            }
+            (void)take_symbol(";");
+        }
+        if (!initial || !states.count(*initial) || terminals.empty() ||
+                terminals.count(*initial) || edges.empty())
+            fail("E_PROTOCOL_STATE: invalid initial, terminal or empty graph");
+        for (const auto& edge : edges)
+            if (!states.count(edge.to) || terminals.count(edge.from))
+                fail("E_PROTOCOL_STATE: unknown target or terminal outgoing edge");
+        std::unordered_set<std::string> reachable{*initial}, can_finish = terminals;
+        bool changed;
+        do {
+            changed = false;
+            for (const auto& edge : edges) {
+                if (reachable.count(edge.from)) changed |= reachable.insert(edge.to).second;
+                if (can_finish.count(edge.to)) changed |= can_finish.insert(edge.from).second;
+            }
+        } while (changed);
+        if (reachable != states || can_finish != states)
+            fail("E_PROTOCOL_STATE: unreachable state or no path to terminal");
+        if (has_header && (sends != graph_sends || receives != graph_receives))
+            fail("E_PROTOCOL_HEADER_MISMATCH: inventory disagrees with client graph");
+        if (!unary_rows) return {};
+        std::unordered_map<std::string, std::pair<std::string, std::string>> signatures;
+        std::vector<std::string> rows;
+        const auto node = [&](const std::string& state) { return "state:" + protocol + ":" + state; };
+        for (const auto& edge : edges) {
+            if (!edge.unary)
+                fail("E_PROTOCOL_REPLY_MISMATCH: streaming declaration cannot be projected as unary");
+            const auto signature = std::make_pair(edge.payload, edge.response);
+            const auto inserted = signatures.emplace(edge.request, signature);
+            if (!inserted.second && inserted.first->second != signature)
+                fail("E_PROTOCOL_REPLY_MISMATCH: inconsistent request signature");
+            const auto pending = "pending:" + protocol + ":" + edge.from + ":" + edge.request;
+            rows.push_back("client\t" + node(edge.from) + "\tsend\t" + edge.request + "\t" + pending);
+            rows.push_back("client\t" + pending + "\treceive\t" + edge.response + "\t" + node(edge.to));
+            rows.push_back("server\t" + node(edge.from) + "\treceive\t" + edge.request + "\t" + pending);
+            rows.push_back("server\t" + pending + "\tsend\t" + edge.response + "\t" + node(edge.to));
+        }
+        std::sort(rows.begin(), rows.end());
+        return rows;
+    }
+
     Program parse() {
         Program program;
+        if (token_.kind == Kind::Identifier && token_.text == "define") {
+            auto lookahead = lexer_;
+            const auto kind = lookahead.next();
+            if (kind.kind == Kind::Identifier && kind.text == "protocol") {
+                (void)par_protocol_declaration_preflight();
+                fail("E_PROTOCOL_RUNTIME_UNSUPPORTED: declaration checked; payload, role, affine CFG and reply runtime not lowered");
+            }
+        }
         if (experimental_pointer_int_aot_) {
             // One canonical native scanner for both ordinary scalar programs
             // and nominal Pointer<int>. Never feed bytes through an alternate
@@ -1566,6 +2417,11 @@ public:
             fail("NAMESPACE_HEADER_ORDER: namespace header must precede imports and declarations");
         }
         bool wrapped_module = false;
+        if (accept("define")) {
+            // Contextual type modifiers are recognized as unsupported syntax,
+            // never misparsed as ordinary class/actor/function declarations.
+            if (token_.text == "sealed" || token_.text == "final")
+                fail("native sealed/final/permits hierarchy unsupported");
         if (token_.text == "import")
             fail("native contract imports require a validated cross-unit linker");
         // An external mtd receive/init is an actor runtime-only entrypoint,
@@ -1719,6 +2575,9 @@ public:
         }
         while (token_.kind != Kind::End
                 && !(wrapped_module && token_.text == "end")) {
+            if (accept("define")) {
+                if (token_.text == "sealed" || token_.text == "final")
+                    fail("native sealed/final/permits hierarchy unsupported");
             if (token_.text == "export") {
                 // File-level export metadata must not be minted inside a
                 // module wrapper and treated as a root symbol capability.
@@ -1918,6 +2777,9 @@ public:
                 else if (accept_transform_pipe_modifier()) {
                     require("actor");
                     fail("native transform-pipe actor requires typed pipeline role and transport lowering");
+                } else fail("expected 'class' or 'actor'");
+            } else if (token_.text == "import") {
+                fail("native module imports unsupported until typed module/linker lowering");
                 } else fail("expected 'class', 'actor', or built-in MaxActorThreads enum");
             } else if (token_.text == "suspend") {
                 program.cooperative_loops.push_back(cooperative_scalar_loop());
@@ -1937,6 +2799,16 @@ public:
                 !program.exports.empty() || !program.classes.empty() || !program.actors.empty())
                 fail("NATIVE_TUPLE_PATTERN_SCOPE_UNSUPPORTED: standalone scalar compilation unit required");
             for (auto& helper : tuple_pattern_helpers_)
+                program.functions.push_back(std::move(helper));
+        }
+        if (!leading_scalar_helpers_.empty()) {
+            if (wrapped_module || !program.module.empty() || !program.namespace_name.empty() ||
+                !program.imports.empty() || !program.namespace_imports.empty() ||
+                !program.exports.empty() || !program.classes.empty() || !program.actors.empty() ||
+                !program.generators.empty() || program.functions.size() != 1 ||
+                program.functions.front().name != "main")
+                fail("NATIVE_LEADING_LAMBDA_SCOPE: standalone scalar main required");
+            for (auto& helper : leading_scalar_helpers_)
                 program.functions.push_back(std::move(helper));
         }
         if (wrapped_module) require("end");
@@ -2049,11 +2921,48 @@ private:
         return static_cast<std::size_t>(n);
     }
 
+    InvertedScalarLiteral inverted_source_scalar(InvertedScalarKind expected) {
+        InvertedScalarLiteral value;
+        value.type = expected;
+        switch (expected) {
+            case InvertedScalarKind::I64: {
+                const auto signed_value = signed_integer_literal();
+                value.bits = static_cast<std::uint64_t>(signed_value);
+                return value;
+            }
+            case InvertedScalarKind::Bool:
+                if (accept("true")) value.bits = 1;
+                else if (accept("false")) value.bits = 0;
+                else fail("inverted bool payload requires true or false literal");
+                return value;
+            case InvertedScalarKind::F64: {
+                // The first source ABI uses an explicit raw-bits constructor.
+                // It preserves NaN payloads, signed zero, infinities and
+                // subnormals without locale-dependent decimal conversion.
+                require("f64_bits"); require("(");
+                if (token_.kind != Kind::Integer)
+                    fail("f64_bits requires one unsigned decimal u64 payload");
+                std::string digits(token_.text);
+                if (digits.empty() || digits.front() == '_' || digits.back() == '_' ||
+                        digits.find("__") != std::string::npos)
+                    fail("malformed f64_bits payload");
+                digits.erase(std::remove(digits.begin(), digits.end(), '_'), digits.end());
+                const auto parsed = std::from_chars(
+                    digits.data(), digits.data() + digits.size(), value.bits, 10);
+                if (parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size())
+                    fail("f64_bits payload exceeds unsigned 64-bit range");
+                advance();
+                require(")");
+                return value;
+            }
+            default:
+                fail("unsupported inverted scalar literal kind");
+        }
+    }
+
     InvertedSourceMain inverted_source_main(const InvertedStructDecl& decl) {
-        if (decl.fields.size() != 2 ||
-                decl.fields[0].type != InvertedScalarKind::I64 ||
-                decl.fields[1].type != InvertedScalarKind::I64)
-            fail("production inverted main requires precisely two i64 fields");
+        if (decl.fields.empty() || decl.fields.size() > 64)
+            fail("production inverted main requires 1..64 typed scalar fields");
         InvertedSourceMain result;
         result.schema_name = decl.name;
         require("fnc"); require("main"); require("("); require(")");
@@ -2092,15 +3001,34 @@ private:
             if (accept("push")) {
                 op.kind = InvertedSourceOperation::Kind::Push;
                 require("(");
-                op.values[0] = signed_integer_literal();
-                require(",");
-                op.values[1] = signed_integer_literal();
+                op.typed_values.reserve(decl.fields.size());
+                for (std::size_t field_index = 0; field_index < decl.fields.size(); ++field_index) {
+                    if (field_index) require(",");
+                    const auto literal = inverted_source_scalar(decl.fields[field_index].type);
+                    op.typed_values.push_back(literal);
+                    if (decl.fields.size() == 2 &&
+                            decl.fields[0].type == InvertedScalarKind::I64 &&
+                            decl.fields[1].type == InvertedScalarKind::I64) {
+                        std::memcpy(&op.values[field_index], &literal.bits, sizeof(literal.bits));
+                    }
+                }
                 require(")");
             } else if (accept("set")) {
                 op.kind = InvertedSourceOperation::Kind::WriteField;
                 require("("); op.index = inverted_source_index();
                 require(","); op.field = identifier(); require(",");
-                op.value = signed_integer_literal(); require(")");
+                const auto field = std::find_if(decl.fields.begin(), decl.fields.end(),
+                    [&](const InvertedStructField& candidate) {
+                        return candidate.name == op.field;
+                    });
+                if (field == decl.fields.end())
+                    fail("inverted set references unknown field");
+                op.typed_value = inverted_source_scalar(field->type);
+                if (field->type == InvertedScalarKind::I64) {
+                    std::memcpy(&op.value, &op.typed_value->bits,
+                                sizeof(op.typed_value->bits));
+                }
+                require(")");
             } else if (accept("erase_swap")) {
                 op.kind = InvertedSourceOperation::Kind::EraseSwap;
                 require("("); op.index = inverted_source_index(); require(")");
@@ -2928,7 +3856,10 @@ private:
             if (!accept(")")) {
                 do {
                     Parameter::Mode mode = Parameter::Mode::Value;
-                    if (accept("borrow")) {
+                    if (token_.text == "borrow") {
+                        const auto marker_offset = token_.offset + token_.text.size();
+                        advance();
+                        if (token_.text == "!" && token_.offset == marker_offset) advance();
                         mode = accept("mut") ? Parameter::Mode::BorrowMut
                                              : Parameter::Mode::Borrow;
                     }
@@ -2988,7 +3919,12 @@ private:
         }
         require("as");
         const bool braced = accept("{");
-        if (token_.text == "receive") {
+        // An explicit method marker does not authorize runtime ingress.
+        // The legacy on_message ABI cannot authenticate ActorMail<T>.
+        auto explicit_receive = [&]() {
+            return token_.text == "mtd" && peek_next().text == "receive";
+        };
+        if (token_.text == "receive" || explicit_receive()) {
             fail("native actor receive/private abstract slots unsupported: ActorMail<T>, explicit/implicit Self receiver, originating-slot authority and trusted mailbox virtual dispatch lowering required; no IR may be emitted; native ActorMail<T> receive and actor outputs require typed message and mailbox lowering; unsupported");
         }
         if (token_.text == "state") {
@@ -3021,7 +3957,7 @@ private:
         // never legacy on_message(int). Reject both Self spellings before
         // attempting method lowering; never accidentally interpret a hook as
         // an actor field or untrusted callable entrypoint.
-        if (token_.text == "receive" || token_.text == "external" ||
+        if (token_.text == "receive" || explicit_receive() || token_.text == "external" ||
                 (token_.text == "pub" && peek_next().text == "receive") ||
                 (token_.text == "private" && peek_next().text == "abstract") ||
                 token_.text == "abstract")
@@ -3032,7 +3968,7 @@ private:
         Function method;
         method.offset = token_.offset;
         method.exported = accept("pub");
-        if (token_.text == "receive") {
+        if (token_.text == "receive" || explicit_receive()) {
             fail("native actor receive/private abstract slots unsupported: ActorMail<T>, explicit/implicit Self receiver, originating-slot authority and trusted mailbox virtual dispatch lowering required; no IR may be emitted; native ActorMail<T> receive and actor outputs require typed message and mailbox lowering; unsupported");
         }
         if (!method.exported) fail("native actor requires pub on_message(int)");
@@ -3064,6 +4000,8 @@ private:
         if (at_unsupported_critical_mode()) {
             fail("native reader/writer critical declaration requires compiler-checked RW gate and scheduler-owned logical permits");
         }
+        if (token_.text == "receive")
+            fail("NATIVE_ACTOR_INGRESS_UNSUPPORTED: receive requires compiler-owned mailbox dispatch; no IR emitted");
         method.name = identifier();
         if (method.name != "on_message") fail("native actor supports only on_message");
         require("(");
@@ -3073,17 +4011,17 @@ private:
         param.name = identifier();
         method.parameters.push_back(std::move(param));
         require(")");
+        require_return_type_separator();
         require_return_separator();
         require("int");
         require("{");
         actor_handler_active_ = true;
         struct HandlerScope { bool& flag; ~HandlerScope() { flag = false; } } handler_scope{actor_handler_active_};
         if (suspends_actor) {
-            // Staged grammar for ONE capture-free child and an explicit await.
+            // One capture-free child and an explicit await.
             // No actor 'self'/field, mutable borrow, method argument or guest
-            // closure can escape into the suspended frame. LLVM emission is
-            // still fail-closed until the native TASK/WAKE continuation is
-            // compiler-wired; this AST must never be interpreted synchronously.
+            // closure can escape into the suspended frame. The hosted
+            // backend emits the child and the return continuation separately.
             SourceTaskI64Binding task;
             task.offset = token_.offset;
             if (token_.text != "let" || peek_next().text != "Task")
@@ -3100,6 +4038,23 @@ private:
             require("=");
             require("task");
             require("{");
+            while (token_.text == "await" || token_.text == "rt") {
+                if (task.steps.size() == ORES_SOURCE_ACTOR_TASK_MAX_STEPS)
+                    fail("ATTO_TASK_E_ACTOR_STEP_BUDGET: too many actor child suspension steps");
+                using Step = SourceTaskI64Binding::Step;
+                if (accept("rt")) {
+                    require("cooperate");
+                    task.steps.push_back({Step::Kind::Cooperate, 0});
+                } else {
+                    require("await");
+                    if (accept("std")) { require("."); require("time"); require("."); }
+                    require("sleep");
+                    require("(");
+                    task.steps.push_back({Step::Kind::Sleep, duration_literal_ns()});
+                    require(")");
+                }
+                require(";");
+            }
             require("return");
             task.result = expression();
             require(";");
@@ -3118,8 +4073,7 @@ private:
             method.actor_task_await_name = task.name;
             method.source_tasks.push_back(std::move(task));
             // A non-null placeholder keeps existing source AST visitors safe.
-            // LLVM's explicit ACTOR_LOWERING_PENDING gate runs BEFORE IR
-            // emission and may not consume this placeholder as a result.
+            // The hosted backend uses the task plan instead of this result.
             method.result = make_expression(Expression::Kind::Integer, method.offset);
             actor.on_message = std::move(method);
             if (braced) require("}");
@@ -3216,6 +4170,15 @@ private:
 
     ClassDecl class_declaration() {
         ClassDecl result;
+        result.name = identifier();
+        // Result and Option are compiler-managed tagged sum type families.
+        // A user class with either spelling must not spoof nominal ADT
+        // identity or inherit the old scalar-only class representation.
+        if (result.name == "Result" || result.name == "Option") {
+            fail("native builtin Result/Option names cannot be redefined as classes");
+        }
+        if (token_.text == "permits" || token_.text == "from")
+            fail("native sealed/final/permits hierarchy unsupported");
         result.name = nominal_declaration_name();
         if (result.name == "Option" || result.name == "Result") fail("native sum type names are compiler-owned");
         if (callable_nominal_name(result.name))
@@ -3246,6 +4209,43 @@ private:
                 fail("native abstract class methods unsupported: virtual slot layout and override dispatch lowering required; no IR may be emitted");
             const bool publicly_visible = accept("pub");
             if (!publicly_visible) accept("private");
+            // Formatter may insert 'mtd', but method identity and receiver
+            // erasure must remain unchanged. Never consume it as a class field.
+            // The formatter canonicalizes a legacy instance 'fnc' marker
+            // to 'mtd'; both are accepted, but neither creates a static
+            // function or escapes the class's checked receiver ABI.
+            const bool method_marker = accept("mtd") || accept("fnc");
+            const bool ordinary_method = token_.kind == Kind::Identifier &&
+                token_.text != "constructor" &&
+                (!reserved(token_.text) || token_.text == "pattern") &&
+                [&] { Lexer look = lexer_; const auto next = look.next().text;
+                    return next == "(" || next == "<"; }();
+            const bool return_first_method = [&] {
+                if (token_.text != "int" && token_.text != "bool" &&
+                        token_.text != "void" && token_.text != "string" &&
+                        token_.text != "String") return false;
+                Lexer look = lexer_;
+                const Token marker = look.next();
+                if (marker.text == "<") {
+                    const Token minus = look.next();
+                    if (minus.text != "-" ||
+                            minus.offset != marker.offset + marker.text.size())
+                        return false;
+                } else if (marker.text != "•") {
+                    return false;
+                }
+                const Token name = look.next();
+                const Token opening = look.next();
+                return name.kind == Kind::Identifier &&
+                    (!reserved(name.text) || name.text == "pattern") &&
+                    opening.text == "(";
+            }();
+            const bool method_ahead = ordinary_method || return_first_method;
+            if (method_marker && !method_ahead)
+                fail("native mtd/fnc marker must precede a method signature");
+            const bool method_marker = accept("mtd");
+            const bool method_ahead = token_.kind == Kind::Identifier && token_.text != "constructor" && token_.text != "initialize" && (!reserved(token_.text) || token_.text == "pattern")
+                && [&] { Lexer look = lexer_; const auto next = look.next().text; return next == "(" || next == "<"; }();
             if (token_.text == "abstract")
                 fail("NATIVE_PRIVATE_ABSTRACT_UNSUPPORTED: abstract method slots cannot lower as scalar fields or methods; no IR emitted");
             // 'mtd' and legacy 'fnc' are contextual class
@@ -3298,9 +4298,11 @@ private:
                 methods_.push_back(std::move(method));
                 continue;
             }
-            if (accept("constructor")) {
+            if (token_.text == "constructor" || token_.text == "initialize") {
+                const bool typed_initialize = token_.text == "initialize";
+                advance();
                 if (result.explicit_constructor)
-                    fail("native class may declare only one scalar constructor");
+                    fail("native class may declare only one scalar constructor/initialize");
                 result.explicit_constructor = true;
                 result.constructor_exported = publicly_visible;
                 require("(");
@@ -3320,12 +4322,82 @@ private:
                     } while (accept(","));
                     require(")");
                 }
+                if (typed_initialize) {
+                    if (!accept("->") && !accept(":"))
+                        fail("initialize(...) requires an explicit '-> void' or ': void'");
+                    if (token_.text != "void")
+                        fail("initialize(...) must return void");
+                    const auto return_type_end = token_.offset + token_.text.size();
+                    advance();
+                    // Bare end-delimited bodies must start on a new physical
+                    // source line; otherwise a following class member can be
+                    // incorrectly consumed as an initializer statement.
+                    const bool delimited = accept("::");
+                    const bool braced = !delimited && accept("{");
+                    if (!braced && !delimited) {
+                        if (token_.text == "as")
+                            fail("callable bodies cannot use 'as'");
+                        if (source_.substr(return_type_end,
+                                token_.offset - return_type_end).find_first_of("\r\n") == std::string_view::npos)
+                            fail("initialize body requires '::', '{', or a newline after void");
+                    }
+                    const auto closer = braced ? "}" : "end";
+                    std::unordered_set<std::string> initialized;
+                    while (token_.text != closer) {
+                        if (token_.kind == Kind::End)
+                            fail("unterminated initialize body");
+                        if (accept("return")) {
+                            require(";");
+                            if (token_.text != closer)
+                                fail("initialize may return only after the complete field assignment sequence");
+                            break;
+                        }
+                        // First native subset: exactly one direct scalar
+                        // assignment per uninitialized fixed slot. Reject
+                        // aliases, calls, loops, callbacks and nested CFG
+                        // rather than claim an unproven no-self-escape check.
+                        require("self");
+                        require(".");
+                        const std::string field_name = identifier();
+                        require("=");
+                        const std::string arg_name = identifier();
+                        require(";");
+                        if (params.find(arg_name) == params.end())
+                            fail("initialize fixed-field assignment requires an int constructor parameter");
+                        if (!initialized.insert(field_name).second)
+                            fail("initialize writes a fixed field more than once");
+                        auto field = std::find_if(result.fields.begin(), result.fields.end(),
+                            [&](const ClassField& f) { return f.name == field_name; });
+                        if (field == result.fields.end())
+                            fail("initialize assigns an unknown class field");
+                        if (!field->final_field || !field->constructor_argument ||
+                                field->initializer_expression ||
+                                field->int_array || !field->class_name.empty() ||
+                                !field->sum_type.empty() || field->scalar_type != ScalarType::I64)
+                            fail("initialize may fill only uninitialized fixed int slots");
+                        field->initializer_expression = std::make_unique<Expression>();
+                        field->initializer_expression->kind = Expression::Kind::Variable;
+                        field->initializer_expression->name = arg_name;
+                        field->constructor_argument = false;
+                    }
+                    require(closer);
+                    for (const auto& field : result.fields)
+                        if (field.constructor_argument)
+                            fail("initialize must assign every uninitialized fixed class field exactly once");
+                } else {
+                    require("{");
+                    if (accept("return")) require(";");
+                    if (token_.text != "}")
+                        fail("native scalar constructor body must be empty or contain only 'return;'");
+                    require("}");
+                }
                 require("{");
                 // A deliberately narrow initialization-only body: direct
-                // parameter-to-uninitialized-int-field assignments are pure
-                // and total, so they can use existing constructor initializer
+                // parameter-to-blank-int or mutable-literal-default assignments
+                // are pure and total and use existing constructor initializer
                 // slots without a new effect/ownership or evaluation-order ABI.
-                // Never permit reinitialization, field reads, arithmetic,
+                // Never permit repeated assignment, final-field overwrite,
+                // nonliteral default replacement, field reads, arithmetic,
                 // calls, branches, or array/nested-owner writes here.
                 while (accept("self")) {
                     require(".");
@@ -3355,11 +4427,22 @@ private:
                     }
                     const auto source = identifier();
                     require(";");
-                    if (field == result.fields.end() || !field->constructor_argument ||
-                            field->initializer_expression || field->int_array ||
-                            !field->class_name.empty() || !field->sum_type.empty() ||
-                            field->scalar_type != ScalarType::I64)
-                        fail("E_CONSTRUCTOR_FIELD_INIT: requires an uninitialized scalar int field");
+                    // A mutable int's literal declaration default is pure and
+                    // unobservable before this restricted constructor finishes.
+                    // Folding its direct parameter assignment into the existing
+                    // initializer slot is safe; a second assignment sees a
+                    // Variable initializer and is still rejected. Do not erase
+                    // nonliteral defaults (which may trap), or overwrite finals.
+                    const bool blank_int = field != result.fields.end() &&
+                        field->constructor_argument && !field->initializer_expression;
+                    const bool mutable_literal_int = field != result.fields.end() &&
+                        !field->constructor_argument && !field->final_field &&
+                        field->initializer_expression &&
+                        field->initializer_expression->kind == Expression::Kind::Integer;
+                    if (field == result.fields.end() || (!blank_int && !mutable_literal_int) ||
+                            field->int_array || !field->class_name.empty() ||
+                            !field->sum_type.empty() || field->scalar_type != ScalarType::I64)
+                        fail("E_CONSTRUCTOR_FIELD_INIT: requires a blank scalar int field or a mutable scalar int literal default");
                     if (!params.count(source))
                         fail("E_CONSTRUCTOR_FIELD_INIT: source must be a declared int parameter");
                     field->initializer_expression = std::make_unique<Expression>();
@@ -3385,16 +4468,30 @@ private:
             field.public_member = publicly_visible;
             bool literal_const = false;
             bool val_alias = false;
+            bool explicit_final = false;
             if (!legacy_let) {
-                field.final_field = accept("final");
-                if (field.final_field) literal_const = accept("const");
+                explicit_final = accept("final");
+                field.final_field = explicit_final;
+                if (explicit_final) literal_const = accept("const");
                 else if (accept("const")) literal_const = field.final_field = true;
                 else field.final_field = val_alias = accept("val");
             }
             const bool explicit_mut = accept("mut");
             if (val_alias && explicit_mut) fail("duplicate mut class field qualifier");
-            const bool mutable_referent = val_alias || explicit_mut;
+            // A bare type-first class field is VAL: one fixed slot and a
+            // mutable referent. LET, CONST and FINAL retain distinct meanings.
+            const bool implicit_val = !legacy_let && !literal_const &&
+                !explicit_final && !val_alias;
+            if (implicit_val) field.final_field = true;
+            const bool mutable_referent = val_alias || implicit_val || explicit_mut;
             field.mutable_referent = mutable_referent;
+            // A List/Vector field must not fall through to nested scalar
+            // class storage. These compiler-owned collection types need
+            // their own element layout, allocation and loan retirement ABI.
+            // This is an unsupported-layout diagnostic, not a semantic
+            // rejection of a well-typed borrow.
+            if (token_.text == "List" || token_.text == "Vector")
+                fail("E_NATIVE_COLLECTION_FIELD_UNSUPPORTED: List/Vector class field layout and projected loan lowering are not implemented; no IR emitted");
             if (mutable_referent && accept("Array")) {
                 // 'mut Array<int>' is canonical: mut is the referent
                 // capability, independent of whether the slot is final.
@@ -3681,6 +4778,7 @@ private:
         require("fnc");
         loop.name = identifier();
         require("("); require(")");
+        require_return_type_separator(); require("void");
         require_return_separator(); require("void");
         require("{");
         require("val");
@@ -4377,6 +5475,10 @@ private:
         Function value;
         bool prefix_result = false;
         value.method_owner = owner;
+        // Return-first header state outlives the non-extension header block.
+        ScalarType prefix_return_type = ScalarType::I64;
+        bool prefix_returns_void = false;
+        bool return_first = false;
         const bool alias_extension = extension_header_active_;
         value.offset = alias_extension ? extension_offset_ : token_.offset;
         if (alias_extension) {
@@ -4411,6 +5513,11 @@ private:
             fail("native exception/control effect unsupported");
         if (token_.text == "gpu" || token_.text == "cpu" || token_.text == "quantum") {
             fail("native execution domain lowering unsupported");
+        }
+        if (token_.text == "suspends" || token_.text == "susp" || token_.text == "suspend") {
+            Lexer lookahead = lexer_;
+            if (lookahead.next().text == "critical")
+                fail("E_CRITICAL_SUSPENDS_DECL: native critical body cannot suspend");
         }
         if (token_.text == "suspends" || token_.text == "susp") {
             // Closed root only: lower directly to the existing checked
@@ -4475,7 +5582,11 @@ private:
             fail("native reader/writer critical declaration requires compiler-checked RW gate and scheduler-owned logical permits");
         }
         if (token_.text == "critical") {
-            fail("native critical declaration requires compiler lowering and scheduler-owned logical critical tickets");
+            Lexer lookahead = lexer_;
+            const auto next = lookahead.next().text;
+            if (next == "suspends" || next == "susp" || next == "suspend")
+                fail("E_CRITICAL_SUSPENDS_DECL: native critical body cannot suspend");
+            fail("E_CRITICAL_UNLOWERED: native critical declaration requires compiler lowering and scheduler-owned logical critical tickets");
         }
         if (token_.text == "actor" || token_.text == "async" ||
             token_.text == "generator" || token_.text == "isoactor") {
@@ -4486,6 +5597,41 @@ private:
                 fail("native async gen* requires scheduler-owned async iterator continuation lowering");
             if (!accept("fnc"))
                 fail("native first async Future<int> producer requires async fnc");
+        } else if (owner.empty()) {
+            // Both explicit fnc and unmarked return-first file/module
+            // declarations lower to the same native Function AST.
+            if (!accept("fnc") && !accept("routine") &&
+                    token_.text != "int" && token_.text != "bool" &&
+                    token_.text != "void" && token_.text != "string" &&
+                    token_.text != "String")
+                fail("expected fnc, routine or return-first callable");
+        }
+        // Only a complete type immediately followed by <- or • opens
+        // this declaration. The split < and - remain ordinary expression
+        // operators elsewhere in the language.
+        if (token_.text == "int" || token_.text == "bool" ||
+                token_.text == "void" || token_.text == "string" ||
+                token_.text == "String") {
+            const Token mark = peek_next();
+            bool bullet = mark.text == "•";
+            bool arrow = false;
+            if (mark.text == "<") {
+                Lexer look = lexer_;
+                look.next(); // <
+                const Token minus = look.next();
+                arrow = minus.text == "-" &&
+                    minus.offset == mark.offset + mark.text.size();
+            }
+            if (bullet || arrow) {
+                prefix_returns_void = token_.text == "void";
+                if (token_.text == "bool") prefix_return_type = ScalarType::Bool;
+                else if (token_.text == "string" || token_.text == "String")
+                    prefix_return_type = ScalarType::String;
+                advance();
+                if (bullet) require("•");
+                else { require("<"); require("-"); }
+                return_first = true;
+            }
         } else if (owner.empty() && !accept("fnc") && !accept("routine") &&
                    !scalar_return_prefix_ahead()) {
             fail("expected fnc, routine or a scalar return-first callable");
@@ -4614,10 +5760,20 @@ private:
                         name_first = true;
                     }
                 }
-                if (accept("borrow")) {
+                if (token_.text == "borrow") {
+                    const auto marker_offset = token_.offset + token_.text.size();
+                    advance();
+                    // Canonical attached bang is an alias for the existing
+                    // parameter ownership mode; a spaced bang is not a modifier.
+                    if (token_.text == "!" && token_.offset == marker_offset) advance();
                     parameter.mode = accept("mut") ? Parameter::Mode::BorrowMut
                                                     : Parameter::Mode::Borrow;
                 }
+                // Nominal Result is a recognized source type boundary, never
+                // an i64 overload or structurally inferred class parameter.
+                reject_unlowered_result_type();
+                if (!accept("int")) parameter.class_name = identifier();
+                parameter.name = identifier();
                 if (accept("int")) {
                     parameter.scalar_type = ScalarType::I64;
                 } else if (accept_boolean_type()) {
@@ -4656,8 +5812,16 @@ private:
             } while (accept(","));
             require(")");
         }
+        require(":");
+        reject_unlowered_result_type();
+        require_return_type_separator();
         for (const auto& parameter : value.parameters)
             if (!parameter.class_name.empty()) class_receivers_.insert(parameter.name);
+        const bool arrow_return_type = !return_first && !accept(":");
+        if (!return_first && arrow_return_type) require("->");
+        value.returns_void = return_first ? prefix_returns_void : accept("void");
+        if (return_first) value.return_type = prefix_return_type;
+        if (!value.returns_void && !return_first) {
         const bool arrow_return_type = !prefix_result && !accept(":");
         if (prefix_result && (token_.text == ":" || token_.text == "->"))
             fail("E_RETURN_ANNOTATION: native duplicate callable return annotation");
@@ -4745,6 +5909,17 @@ private:
         // Java parity: a free/module callable may omit '::' only if the first
         // body token begins on a later physical source line than its complete
         // return type; the body is then the same expression sequence.
+        // Return-first callables accept exactly the same three explicit-body
+        // spellings as the Java parser: braces, begin/end, or bare return/end.
+        // Do not interpret a brace as a compact expression sequence.
+        const bool explicit_end_body = token_.text == "::" ||
+            (return_first && token_.text != "{");
+        const bool newline_end_body = !return_first && owner.empty() && arrow_return_type &&
+            token_.text != "{" && last_token_end_ <= token_.offset &&
+            source_.substr(last_token_end_, token_.offset - last_token_end_)
+                .find_first_of("\r\n") != std::string_view::npos;
+        if (explicit_end_body || newline_end_body) {
+            if (!arrow_return_type && !return_first)
         const bool explicit_end_body = token_.text == "::";
         const bool unmarked_end_candidate = owner.empty() && arrow_return_type &&
             token_.text != "{" && token_.text != "::";
@@ -4769,14 +5944,31 @@ private:
                 (language_version_ == 1 && unmarked_end_candidate)) {
             if (!arrow_return_type)
                 fail("native '::' body requires '->' return syntax");
-            if (explicit_end_body) require("::");
+            if (return_first) {
+                if (token_.text == "::")
+                    fail("return-first callable does not take a second '::' body marker");
+                // Effects need an unambiguous boundary. A pure body can use
+                // 'begin' on the same line, a later line, or bare return/end.
+                if (value.has_declared_effects && token_.text != "begin")
+                    fail("return-first using-effects callable requires begin");
+                accept("begin");
+                // No implicit final-expression returns for named Atto functions.
+                if (token_.text != "return" && token_.text != "end" &&
+                        token_.text != "int" && token_.text != "bool" &&
+                        token_.text != "string" && token_.text != "String" &&
+                        token_.text != "const" && token_.text != "val" &&
+                        token_.text != "let")
+                    fail("return-first body requires an explicit return or checked local");
+            } else if (explicit_end_body) require("::");
             bool terminal = false;
+            bool explicit_return = false;
             while (token_.text != "end") {
                 if (token_.kind == Kind::End)
                     fail("unterminated native comma expression body");
                 if (token_.text == ",")
                     fail("native comma expression body contains an empty item");
                 if (accept_return_marker()) {
+                    explicit_return = true;
                     if (value.returns_void) {
                         if (token_.text != "end") require(";");
                     } else {
@@ -4834,14 +6026,27 @@ private:
                 if (token_.text != "end")
                     fail("native comma expression body requires a single terminal result");
             }
-            if (!value.returns_void && !terminal)
-                fail("native non-void comma expression body requires a result");
+            if (!value.returns_void && (!terminal || (return_first && !explicit_return)))
+                fail("RETURN_EXPLICIT_REQUIRED: non-void return-first callable needs explicit return");
             require("end");
+            if (return_first && !accept(".")) accept(";");
             return value;
         }
         if (owner.empty() && arrow_return_type && token_.text == "return")
             fail("native compact end-delimited callable requires '::' before same-line body");
         require("{");
+        if (leading_scalar_binding_ahead()) {
+            if (!owner.empty() || value.name != "main" || value.async_source_i64 ||
+                value.returns_void || value.return_type != ScalarType::I64 ||
+                !value.parameters.empty() || !value.generic_parameters.empty() ||
+                !value.return_class.empty() || !value.return_sum.empty() ||
+                !value.pending_return_type_alias.empty() || value.has_declared_effects ||
+                alias_extension)
+                fail("NATIVE_LEADING_LAMBDA_SCOPE: restricted synchronous scalar main");
+            parse_leading_scalar_binding(value);
+            require("}");
+            return value;
+        }
         if (aggregate_profile_ahead()) {
             if (!owner.empty() || value.name != "main" || value.async_source_i64 ||
                     value.returns_void || value.return_type != ScalarType::I64 ||
@@ -5045,6 +6250,10 @@ private:
                 token_.text == "string" || token_.text == "String" ||
                 token_.text == "mut" || token_.text == "stdio" ||
                 (token_.text == "process" && peek_next().text == ".") || array_effect_ahead()) {
+            if (at_literal_transfer_binding()) {
+                value.locals.push_back(literal_transfer_binding());
+                continue;
+            }
             if (native_box_local()) continue;
             // Typed Future<void> is admitted ONLY as a linear lexical alias
             // for one already-spawned ActorRef.get_ready() lifecycle promise.
@@ -5095,9 +6304,10 @@ private:
                         Lexer right = sum_look;
                         const auto separator = right.next();
                         if (separator.text == ":" && token_.text == "const") {
-                            // Preserve the independently gated owned and ActorRef capability paths.
+                            // Owned values, actor refs and Future wrappers have
+                            // independent admission and diagnostics.
                             const auto type = right.next().text;
-                            return type != "owned" && type != "ActorRef";
+                            return type != "owned" && type != "ActorRef" && type != "Future";
                         }
                         if (separator.text != "as") return false;
                         const auto type = right.next();
@@ -5329,6 +6539,7 @@ private:
                 // Preserve the Java/Graal distinction between immutable
                 // let Class and exclusively borrowable let mut Class.
                 binding.owner_mutable = accept("mut");
+                reject_unlowered_result_type();
                 // Class construction is stack-only. No reference to an
                 // uninitialized, moved, or temporary class can escape.
                 if (token_.text == "bool") {
@@ -5429,6 +6640,7 @@ private:
                 binding.assignable = token_.text == "let";
                 binding.owner_mutable = binding.owner_mutable || binding.assignable;
                 advance();
+                reject_unlowered_result_type();
                 binding.name = identifier();
                 // Distinguish actor capabilities from scalar data before IR.
                 // Unsupported generic futures never become fake blocking calls.
@@ -5437,6 +6649,7 @@ private:
                 SourceType declared_type;
                 bool typed_actor_ref = false;
                 if (explicit_type) {
+                    reject_unlowered_result_type();
                     if (accept("ActorRef")) {
                         require("<");
                         declared_type.kind = SourceType::Kind::ActorRef;
@@ -5536,6 +6749,9 @@ private:
                     // atomic connections, bounded DATA, distinct supervisor
                     // CONTROL, and physical shutdown barriers. Never lower
                     // a partial chain as an ordinary actor spawn.
+                    if (token_.text == "pipe" || token_.text == "rpipe")
+                        fail("NATIVE_ACTOR_PIPE_UNSUPPORTED: typed continuous pipe/rpipe requires "
+                             "guest port, mailbox, checked error completion and supervisor lowering");
                     if (token_.text == "pipe")
                         fail("NATIVE_ACTOR_PIPE_UNSUPPORTED: typed actor pipe requires guest port, mailbox and supervisor lowering");
                     if (token_.text == "rpipe")
@@ -5583,6 +6799,10 @@ private:
         auto scoped_local = [&]() {
             Statement statement; statement.kind = Statement::Kind::ScopedLocal;
             statement.offset = token_.offset;
+            if (at_literal_transfer_binding()) {
+                statement.branch_local = std::make_unique<LocalBinding>(literal_transfer_binding(true));
+                return statement;
+            }
             const bool default_readonly =
                 token_.text == "int" || token_.text == "bool" ||
                 token_.text == "string" || token_.text == "String";
@@ -5596,22 +6816,26 @@ private:
             // Canonical AttoNATS validates early before creating token
             // arrays. This ordered, scoped lexical owner must share the
             // same checked String/Array region semantics as an initial val.
-            // Do not generalize inferred val to untyped scalars/classes.
+            // Preserve the exact split_literal owner shape; all other inferred
+            // initializers must pass the existing checked scalar inference.
             if (!mutable_slot && mutable_referent &&
                     token_.kind == Kind::Identifier &&
                     [&] { Lexer look = lexer_; return look.next().text == "="; }()) {
                 local->name = identifier();
                 require("=");
                 local->initializer = expression();
-                if (!local->initializer ||
-                        local->initializer->kind != Expression::Kind::ArrayCall ||
-                        local->initializer->name != "split_literal" ||
-                        !local->initializer->left ||
-                        local->initializer->arguments.size() != 1)
-                    fail("inferred ordered val requires String.split_literal(String)");
-                local->int_array = true;
-                local->array_element_type = ScalarType::String;
-                local->owner_mutable = true;
+                if (local->initializer &&
+                        local->initializer->kind == Expression::Kind::ArrayCall &&
+                        local->initializer->name == "split_literal" &&
+                        local->initializer->left &&
+                        local->initializer->arguments.size() == 1) {
+                    local->int_array = true;
+                    local->array_element_type = ScalarType::String;
+                    local->owner_mutable = true;
+                } else {
+                    local->inferred_scalar = true;
+                    local->owner_mutable = false;
+                }
                 require(";");
                 statement.branch_local = std::move(local);
                 return statement;
@@ -5782,6 +7006,7 @@ private:
             struct Receivers { std::unordered_set<std::string>& target; std::unordered_set<std::string> saved;
                 ~Receivers() { target = std::move(saved); } } receivers{class_receivers_, class_receivers_};
             std::vector<Statement> actions;
+            while (token_.text != "}" && token_.text != "fi") {
             while (token_.text != "}" && (!then_scope || (token_.text != "fi" && token_.text != "else" && token_.text != "elif"))) {
                 if (token_.kind == Kind::End || actions.size() == 16)
                     fail("native conditional arm limit exceeded (16)");
@@ -5857,6 +7082,18 @@ private:
                     actions.push_back(std::move(inverted));
                     continue;
                 }
+                if ((token_.text == "if" || token_.text == "ifnot" ||
+                        token_.text == "unless") && !finally_scope) {
+                    const bool inverted = token_.text != "if";
+                    const auto condition_offset = token_.offset;
+                    advance(); statement.kind = Statement::Kind::Conditional;
+                    statement.condition = expression();
+                    if (inverted) {
+                        auto negative = make_expression(Expression::Kind::LogicalNot, condition_offset);
+                        negative->left = std::move(statement.condition);
+                        statement.condition = std::move(negative);
+                    }
+                    if (accept_keyword_if_header()) {
                 const bool explicit_do_if = token_.text == "do" &&
                     (peek_next().text == "if" || peek_next().text == "ifnot" || peek_next().text == "unless");
                 if ((token_.text == "if" || token_.text == "ifnot" || token_.text == "unless" || explicit_do_if)
@@ -5866,6 +7103,11 @@ private:
                     advance();
                     statement.kind = Statement::Kind::Conditional;
                     statement.condition = expression();
+                    const bool then_form = accept_keyword_if_header();
+                    if (then_form) {
+                        statement.then_statements = branch_arm(false, true);
+                        if (accept("else")) statement.else_statements = branch_arm(false, true);
+                        require("fi");
                     if (negated) {
                         auto inverted = make_expression(Expression::Kind::LogicalNot, statement.offset);
                         inverted->left = std::move(statement.condition);
@@ -5936,6 +7178,22 @@ private:
                     actions.push_back(scoped_local());
                     continue;
                 }
+                if (at_literal_transfer_set()) {
+                    actions.push_back(literal_transfer_set());
+                    continue;
+                }
+                // Contextual `set name = expr` shares the existing scalar-write checks.
+                // A callable named set(...) and legacy statement forms are unchanged.
+                if (token_.text == "set" && peek_next().kind == Kind::Identifier) {
+                    advance();
+                    statement.kind = Statement::Kind::ScalarWrite;
+                    statement.receiver = identifier();
+                    require("=");
+                    statement.expression = expression();
+                    require(";");
+                    actions.push_back(std::move(statement));
+                    continue;
+                }
                 auto target = primary();
                 Expression::Kind compound_kind = Expression::Kind::ShiftLeft;
                 if (target->kind == Expression::Kind::Variable && token_.text == "^^=") {
@@ -5988,6 +7246,8 @@ private:
 
             const bool delimited = accept("|");
             auto subject = expression();
+            const std::string scalar_subject_name = subject->kind == Expression::Kind::Variable
+                ? subject->name : std::string{};
             if (delimited) require("|");
             if (!native_pure_scalar_tree(*subject))
                 fail("native procedural dispatch subject must be a replay-safe scalar expression");
@@ -6035,6 +7295,38 @@ private:
             bool has_fallback = false;
             std::unordered_set<std::string> seen;
             std::string structural_field;
+            // Initial colon profile: delimited scalar switch with one explicit
+            // return per arm. Reuse ordinary checked Return and Conditional AST.
+            // Keep existing arrow suites and the match path unchanged.
+            int switch_arm_style = 0;
+            auto switch_body = [&](bool predicate) -> std::vector<Statement> {
+                const bool colon = accept(":");
+                const int style = colon ? 2 : 1;
+                if (switch_arm_style && switch_arm_style != style)
+                    fail("native scalar switch cannot mix colon and arrow suites");
+                switch_arm_style = style;
+                if (!colon) {
+                    if (predicate) fail("native scalar predicate case requires a colon suite");
+                    require("->"); require("{");
+                    auto body = branch_arm(false, false); require("}");
+                    return body;
+                }
+                if (!delimited) fail("native colon switch requires a delimited scalar subject");
+                Statement statement;
+                statement.offset = token_.offset;
+                if (!accept_return_marker())
+                    fail("native colon switch currently requires one explicit return per case");
+                if (!value.return_class.empty())
+                    fail("structured class return requires ownership-aware exit lowering");
+                statement.kind = Statement::Kind::Return;
+                if (!value.returns_void) statement.expression = expression();
+                require(";");
+                if (token_.text != "case" && token_.text != "default" && token_.text != "end")
+                    fail("native colon switch currently requires one explicit return per case");
+                std::vector<Statement> body;
+                body.push_back(std::move(statement));
+                return body;
+            };
 
             while (token_.text != "end") {
                 if (arms.size() + (has_fallback ? 1u : 0u) >= 32)
@@ -6101,11 +7393,31 @@ private:
                     if (has_fallback)
                         fail("native do switch case cannot appear after default");
                     std::unique_ptr<Expression> condition;
+                    bool predicate = false;
                     do {
                         auto constant = expression();
                         const std::string key = native_dispatch_constant_key(*constant);
-                        if (key.empty())
-                            fail("native do switch case must be a scalar compile-time constant");
+                        if (key.empty()) {
+                            using K = Expression::Kind;
+                            const auto kind = constant->kind;
+                            const bool relational = kind == K::Less || kind == K::LessEqual
+                                || kind == K::Greater || kind == K::GreaterEqual;
+                            // Only a single direct named subject compared with a
+                            // signed integer literal. Replace the source read by
+                            // the existing once-initialized snapshot; never infer
+                            // predicate mode from an arbitrary boolean expression.
+                            if (!delimited || condition || scalar_subject_name.empty()
+                                || !relational || !constant->left || !constant->right
+                                || constant->left->kind != K::Variable
+                                || constant->left->name != scalar_subject_name
+                                || native_dispatch_constant_key(*constant->right).rfind("int:", 0) != 0
+                                || token_.text != ":")
+                                fail("native do switch case must be a scalar compile-time constant or direct colon subject comparison");
+                            constant->left = clone_native_expression(*subject);
+                            condition = std::move(constant);
+                            predicate = true;
+                            break;
+                        }
                         if (!seen.insert(key).second)
                             fail("duplicate native do switch case");
                         condition = native_dispatch_or(
@@ -6113,18 +7425,16 @@ private:
                             native_dispatch_equal(*subject, *constant),
                             constant->offset);
                     } while (accept(","));
-                    require("->"); require("{");
                     Arm arm;
                     arm.condition = std::move(condition);
-                    arm.body = branch_arm(false, false); require("}");
+                    arm.body = switch_body(predicate);
                     arms.push_back(std::move(arm));
                     continue;
                 }
                 if (accept("default")) {
                     if (has_fallback)
                         fail("native do switch can contain only one default arm");
-                    require("->"); require("{");
-                    fallback = branch_arm(false, false); require("}");
+                    fallback = switch_body(false);
                     has_fallback = true;
                     continue;
                 }
@@ -6240,7 +7550,254 @@ private:
         bool return_guards_started = false;
         bool terminal_try_finally = false;
         std::size_t branch_count = 0;
+        while (token_.text != "return") {
+            if (token_.text == "do") {
+                Lexer next = lexer_;
+                const auto first = next.next().text;
+                if ((first == "nb" || first == "task") && next.next().text == "{")
+                    fail("native Task block lowering unsupported: capture ownership, scheduler and cancellation required");
+        // Legacy guards are emitted after the statement list. When the next
+        // conditional needs structured CFG, move the preceding guards into
+        // that list in source order instead of allowing it to leapfrog them.
+        // Restrict this bridge to closed, non-owning scalar free functions.
+        auto promote_scalar_return_guards = [&]() {
+            if (!return_guards_started) return;
+            if (!owner.empty() || value.returns_void ||
+                    value.return_type != ScalarType::I64 || !value.return_class.empty() ||
+                    !value.return_sum.empty() || !value.pending_return_type_alias.empty() ||
+                    !value.generic_parameters.empty() || value.has_declared_effects ||
+                    value.async_source_i64 || terminal_try_finally || value.scalar_while ||
+                    value.bounded_actor_churn || !value.locals.empty() ||
+                    !value.statements.empty() || !value.actor_actions.empty() ||
+                    !value.actor_spawns.empty() || !value.actor_sends.empty() ||
+                    !value.actor_stops.empty() || !value.actor_field_writes.empty() ||
+                    !value.source_tasks.empty() || !value.future_pipelines.empty() ||
+                    !value.actor_task_await_name.empty() || !value.ready_future_actor.empty() ||
+                    value.ready_await_form != NativeAwaitForm::None || value.caught_throw_value ||
+                    !value.caught_throw_defers.empty() || !value.catch_binding.empty() ||
+                    value.foreign_import || value.native_internal || !value.c_export_u32_symbol.empty() ||
+                    !value.ready_future_name.empty() || !value.ready_await_actor.empty() ||
+                    !value.done_await_actor.empty() ||
+                    !std::all_of(value.parameters.begin(), value.parameters.end(),
+                        [](const Parameter& p) {
+                            return p.mode == Parameter::Mode::Value &&
+                                p.class_name.empty() && p.sum_type.empty() &&
+                                p.generic_type.empty() && p.pending_type_alias.empty() &&
+                                (p.scalar_type == ScalarType::I64 ||
+                                 p.scalar_type == ScalarType::Bool);
+                        }))
+                fail("native conditional statements cannot follow return guards in this context");
+            for (const auto& g : value.early_returns)
+                if (!g.condition || !g.result || g.return_on_false || g.lhs || g.rhs)
+                    fail("native mixed conditional requires ordinary true-arm return guards");
+            if (value.early_returns.size() > 128 - branch_count)
+                fail("native conditional CFG limit exceeded (128)");
+            for (auto& g : value.early_returns) {
+                Statement conditional;
+                conditional.kind = Statement::Kind::Conditional;
+                conditional.offset = g.offset;
+                conditional.condition = std::move(g.condition);
+                Statement terminal;
+                terminal.kind = Statement::Kind::Return;
+                terminal.offset = g.offset;
+                terminal.expression = std::move(g.result);
+                conditional.then_statements.push_back(std::move(terminal));
+                value.statements.push_back(std::move(conditional));
+                ++branch_count;
+            }
+            value.early_returns.clear();
+            return_guards_started = false;
+        };
         while ((token_.text != "return" && token_.text != "^")) {
+            if (token_.text == "^?" || token_.text == "return?" ||
+                    token_.text == "^?=" || token_.text == "return?=") {
+                // Closed i64/bool lexical callable slice only. Never reinterpret
+                // tagged/owned/effectful or local-result control as scalar return.
+                if (!owner.empty() || value.returns_void || !value.return_class.empty() ||
+                        !value.return_sum.empty() || !value.pending_return_type_alias.empty() ||
+                        !value.generic_parameters.empty() || (value.return_type != ScalarType::I64 &&
+                        value.return_type != ScalarType::Bool) ||
+                        value.has_declared_effects || terminal_try_finally ||
+                        return_guards_started || value.scalar_while)
+                    fail("conditional return requires closed scalar lexical callable lowering");
+                if (++branch_count > 128) fail("native conditional return branch limit exceeded");
+                const auto offset = token_.offset;
+                const bool explicit_selector = token_.text.back() == '=';
+                advance();
+                const bool returns_bool = value.return_type == ScalarType::Bool;
+                std::vector<std::int64_t> selectors;
+                if (explicit_selector) {
+                    const bool list = accept("[");
+                    do {
+                        std::int64_t selector;
+                        if (returns_bool) {
+                            if (accept("true")) selector = 1;
+                            else if (accept("false")) selector = 0;
+                            else fail("conditional return bool selector requires a bool literal");
+                        } else selector = signed_integer_literal();
+                        if (selectors.size() >= 64 ||
+                                std::find(selectors.begin(), selectors.end(), selector) != selectors.end())
+                            fail("conditional return duplicate selector or selector limit");
+                        selectors.push_back(selector);
+                    } while (list && accept(","));
+                    if (list) require("]");
+                }
+                auto operand = expression();
+                require(";");
+                // A typed source-inaccessible branch-local captures exactly
+                // one operand evaluation. All comparisons and success return
+                // read that slot; rejection exits the lexical scope normally.
+                const std::string slot = "$conditional-return." + std::to_string(offset);
+                auto read_slot = [&]() {
+                    auto e = make_expression(Expression::Kind::Variable, offset);
+                    e->name = slot;
+                    return e;
+                };
+                auto literal = [&](std::int64_t v) {
+                    auto e = make_expression(returns_bool ? Expression::Kind::Boolean :
+                        Expression::Kind::Integer, offset);
+                    if (returns_bool) e->boolean = v != 0;
+                    else e->integer = v;
+                    return e;
+                };
+                auto compare = [&](Expression::Kind kind, std::int64_t v) {
+                    auto e = make_expression(kind, offset);
+                    e->left = read_slot();
+                    e->right = literal(v);
+                    return e;
+                };
+                Statement scope;
+                scope.kind = Statement::Kind::Conditional;
+                scope.offset = offset;
+                scope.condition = make_expression(Expression::Kind::Boolean, offset);
+                scope.condition->boolean = true;
+                Statement binding;
+                binding.kind = Statement::Kind::ScopedLocal;
+                binding.offset = offset;
+                binding.branch_local = std::make_unique<LocalBinding>();
+                binding.branch_local->name = slot;
+                binding.branch_local->offset = offset;
+                binding.branch_local->scalar_type = value.return_type;
+                binding.branch_local->initializer = std::move(operand);
+                scope.then_statements.push_back(std::move(binding));
+                Statement conditional;
+                conditional.kind = Statement::Kind::Conditional;
+                conditional.offset = offset;
+                if (!explicit_selector) {
+                    conditional.condition = returns_bool ? read_slot() : compare(Expression::Kind::NotEqual, 0);
+                } else {
+                    // Balanced tree bounds membership depth at 64 selectors.
+                    // Leaves compare only a single typed saved operand.
+                    auto membership = [&](auto&& self, std::size_t start, std::size_t count)
+                            -> std::unique_ptr<Expression> {
+                        if (count == 1) return compare(Expression::Kind::Equal, selectors[start]);
+                        const auto left = count / 2;
+                        auto combined = make_expression(Expression::Kind::LogicalOr, offset);
+                        combined->left = self(self, start, left);
+                        combined->right = self(self, start + left, count - left);
+                        return combined;
+                    };
+                    conditional.condition = membership(membership, 0, selectors.size());
+                }
+                Statement terminal;
+                terminal.kind = Statement::Kind::Return;
+                terminal.offset = offset;
+                terminal.expression = read_slot();
+                conditional.then_statements.push_back(std::move(terminal));
+                scope.then_statements.push_back(std::move(conditional));
+                value.statements.push_back(std::move(scope));
+                continue;
+            }
+            if (token_.text == "while" && !experimental_rt_scalar_loop_ && [&] {
+                Lexer look = lexer_;
+                auto first = look.next();
+                if (first.text == "(") first = look.next();
+                if (first.kind != Kind::Identifier || look.next().text != "<") return false;
+                (void)look.next();
+                auto delimiter = look.next().text;
+                if (delimiter == ")") delimiter = look.next().text;
+                if (delimiter != "{" && delimiter != "do") return false;
+                const auto binding = look.next().text;
+                if (binding != "const" && binding != "val" && binding != "let") return false;
+                return look.next().kind == Kind::Identifier && look.next().text == "=" && look.next().text == "spawn";
+            }()) {
+                // A narrow native CFG vertical slice: one scoped actor lifetime
+                // per iteration, closed by a synchronous physical stop/join.
+                // This deliberately does not permit actor refs, loans or
+                // continuations to cross an asynchronous loop back-edge.
+                if (!owner.empty() || relative_import_unit_ || terminal_try_finally || return_guards_started ||
+                        value.bounded_actor_churn || value.scalar_while ||
+                        value.name != "main" || !value.exported ||
+                        !value.parameters.empty() || value.returns_void ||
+                        value.return_type != ScalarType::I64 ||
+                        value.locals.size() != 1 ||
+                        !value.statements.empty() || !value.early_returns.empty() ||
+                        !value.actor_spawns.empty() || !value.actor_actions.empty() ||
+                        !value.actor_field_writes.empty() ||
+                        !value.source_tasks.empty() || !value.future_pipelines.empty() ||
+                        !value.ready_await_actor.empty() ||
+                        !value.done_await_actor.empty() ||
+                        value.has_declared_effects)
+                    fail("bounded actor churn requires isolated zero-argument pub int main");
+                const LocalBinding& local = value.locals.front();
+                if (!(local.assignable || local.owner_mutable) ||
+                        local.heap_owned || local.int_array ||
+                        !local.class_name.empty() || local.scalar_type != ScalarType::I64 ||
+                        !local.initializer ||
+                        local.initializer->kind != Expression::Kind::Integer)
+                    fail("bounded actor churn requires one mutable scalar int counter");
+                auto loop = std::make_unique<BoundedActorChurnLoop>();
+                loop->counter = local.name;
+                loop->initial = local.initializer->integer;
+                require("while");
+                const bool parenthesized = accept("(");
+                if (identifier() != loop->counter)
+                    fail("bounded actor churn condition must use the unique counter");
+                require("<");
+                loop->upper_bound = integer_literal();
+                if (parenthesized) require(")");
+                const bool braced = accept("{");
+                if (!braced) require("do");
+                if (!(accept("const") || accept("val") || accept("let")))
+                    fail("bounded actor churn requires a fresh scoped actor binding");
+                loop->worker.offset = token_.offset;
+                loop->worker.name = identifier();
+                if (loop->worker.name == loop->counter)
+                    fail("bounded actor churn actor ref shadows the loop counter");
+                require("=");
+                require("spawn");
+                loop->worker.actor_type = identifier();
+                require("(");
+                require(")");
+                require(";");
+                loop->worker.declared_type.kind = SourceType::Kind::ActorRef;
+                loop->worker.declared_type.argument = loop->worker.actor_type;
+                // Terminal stop is the only admitted actor effect in this v1
+                // block; it waits for the actual actor VM and heap to retire.
+                // Send/await/throw/return/escape cannot be silently lowered.
+                require("stop");
+                if (identifier() != loop->worker.name)
+                    fail("bounded actor churn must stop its exact scoped actor");
+                require(";");
+                if (identifier() != loop->counter)
+                    fail("bounded actor churn must increment its unique counter");
+                require("=");
+                if (identifier() != loop->counter)
+                    fail("bounded actor churn increment must read its unique counter");
+                require("+");
+                if (integer_literal() != 1)
+                    fail("bounded actor churn increment must be exactly one");
+                require(";");
+                if (braced) require("}");
+                else if (!accept("done")) require("end");
+                if (loop->initial < 0 || loop->upper_bound < loop->initial ||
+                        loop->upper_bound > 1024)
+                    fail("bounded actor churn count must be within 0..1024");
+                value.bounded_actor_churn = std::move(loop);
+                if (token_.text != "return" && token_.text != "^")
+                    fail("bounded actor churn must be followed by one scalar return");
+                continue;
+            }
             if (token_.text == "while" && experimental_rt_scalar_loop_) {
                 if (value.scalar_while || value.locals.size() != 1 ||
                         !value.statements.empty() || !value.early_returns.empty() ||
@@ -6364,7 +7921,11 @@ private:
             // The initial native finally slice admits only guarded returns
             // and a terminal return in the protected region. No potentially
             // throwing calls, nested effects or suspension can be skipped.
-            if (terminal_try_finally && token_.text != "if")
+            if (terminal_try_finally && token_.text != "if" &&
+                    token_.text != "ifnot" && token_.text != "unless")
+            const bool protected_do_if = terminal_try_finally && token_.text == "do" &&
+                peek_next().text == "if";
+            if (terminal_try_finally && token_.text != "if" && !protected_do_if)
                 fail("native terminal try supports only return guards and final return");
             if (token_.text == "do") {
                 const std::string next(peek_next().text);
@@ -6417,6 +7978,15 @@ private:
                 value.statements.push_back(std::move(inverted));
                 continue;
             }
+            if (token_.text == "if" || token_.text == "ifnot" || token_.text == "unless") {
+                const auto offset = token_.offset;
+                const bool inverted = token_.text != "if";
+                advance();
+                auto condition = expression();
+                if (inverted) {
+                    auto negative = make_expression(Expression::Kind::LogicalNot, offset);
+                    negative->left = std::move(condition);
+                    condition = std::move(negative);
             const bool explicit_do_if = token_.text == "do" &&
                 (peek_next().text == "if" || peek_next().text == "ifnot" || peek_next().text == "unless");
             if (token_.text == "if" || token_.text == "ifnot" ||
@@ -6453,7 +8023,16 @@ private:
                     if (terminal_try_finally && !nonthrowing_protected_read(*guard.result))
                         fail("native protected try return requires nonthrowing scalar/field read");
                     require(";");
+                    // fi closes the final branch. Retain the old extra }
+                    // as compatibility syntax for existing native fixtures.
+                    accept("}");
+                    require("fi");
+                    value.early_returns.push_back(std::move(guard));
+                    return_guards_started = true;
                     if (!then_form) require("}");
+                    // Both braced and then/fi arms can contain an explicit
+                    // return. The brace grammar closes with '}', never fi.
+                    const bool full_conditional =
                     // Forward-port #786: braced terminal else uses the same
                     // typed structured CFG. Keep legacy single return guards
                     // and protected/class return restrictions unchanged.
@@ -6463,8 +8042,7 @@ private:
                     if (!full_conditional && token_.text == "else")
                         fail("native guarded return cannot take an else branch in this context");
                     if (full_conditional) {
-                        if (return_guards_started)
-                            fail("native structured statements cannot follow guarded returns");
+                        promote_scalar_return_guards();
                         if (++branch_count > 128) fail("native structured return branch limit exceeded (128)");
                         Statement conditional; conditional.kind = Statement::Kind::Conditional; conditional.offset = offset;
                         conditional.condition = std::move(guard.condition);
@@ -6475,6 +8053,9 @@ private:
                             conditional.else_statements = branch_arm(false, then_form);
                             if (!then_form) require("}");
                         }
+                        if (then_form) require("fi");
+                        value.statements.push_back(std::move(conditional));
+                    } else {
                         if (then_form) require("fi");
                         else if (active_keyword_if == 0) accept("fi");
                         value.statements.push_back(std::move(conditional));
@@ -6487,13 +8068,25 @@ private:
                 } else {
                     if (terminal_try_finally)
                         fail("native terminal try supports only guarded return branches");
-                    if (return_guards_started)
-                        fail("native conditional statements cannot follow return guards");
-                    if (++branch_count > 8)
-                        fail("native conditional CFG limit exceeded (8)");
+                    promote_scalar_return_guards();
+                    // Match the existing finite structured-return/guard budget.
+                    // The separate nested-arm depth and size limits remain unchanged.
+                    if (++branch_count > 128)
+                        fail("native conditional CFG limit exceeded (128)");
                     Statement conditional;
                     conditional.kind = Statement::Kind::Conditional;
                     conditional.offset = offset;
+                    conditional.condition_lhs = std::move(lhs);
+                    conditional.condition_rhs = std::move(rhs);
+                    conditional.then_statements = branch_arm();
+                    require("}");
+                    require("else");
+                    require("{");
+                    conditional.else_statements = branch_arm();
+                    // fi closes the final branch. Retain the old extra }
+                    // as compatibility syntax for existing native fixtures.
+                    accept("}");
+                    require("fi");
                     conditional.condition = std::move(condition);
                     conditional.then_statements = branch_arm(false, then_form);
                     if (!then_form) require("}");
@@ -6778,6 +8371,24 @@ private:
                                                value.actor_stops.size() - 1});
                 continue;
             }
+            // Contextual literal transfer is admitted only in the existing
+            // top-level scalar statement path. Plain assignment is unchanged.
+            if (at_literal_transfer_set()) {
+                value.statements.push_back(literal_transfer_set());
+                continue;
+            }
+            // Contextual `set name = expr` shares the existing scalar-write checks.
+            // A callable named set(...) and legacy statement forms are unchanged.
+            if (token_.text == "set" && peek_next().kind == Kind::Identifier) {
+                advance();
+                statement.kind = Statement::Kind::ScalarWrite;
+                statement.receiver = identifier();
+                require("=");
+                statement.expression = expression();
+                require(";");
+                value.statements.push_back(std::move(statement));
+                continue;
+            }
             auto action = primary();
             if (action->kind == Expression::Kind::Field && action->name == "send"
                     && accept("(")) {
@@ -6849,6 +8460,8 @@ private:
                     (value.result->kind != Expression::Kind::Variable ||
                      value.result->name != value.scalar_while->counter))
                 fail("experimental scalar loop must return the counter");
+            if (value.bounded_actor_churn && !valid_bounded_actor_churn(value))
+                fail("bounded actor churn requires the exact scoped actor and final counter");
             if (terminal_try_finally && !nonthrowing_protected_read(*value.result))
                 fail("native protected try return requires nonthrowing scalar/field read");
         }
@@ -6897,6 +8510,8 @@ private:
         return value;
     }
 
+    // Eager scalar |> / <| pipelines are one-value callable application.
+    // The reverse form is right-associative; neither is an actor/stream pipe.
     // Eager scalar |> and reverse <| lower to the SAME checked call AST.
     // Reverse stages are right-associative: f <| g <| x means f(g(x)).
     // Continuous actor pipe/rpipe remain distinct, fail-closed operations.
@@ -6952,6 +8567,252 @@ private:
                 return true;
             default: return false;
         }
+    }
+
+    std::unique_ptr<Expression> leading_scalar_body(
+            const std::unordered_set<std::string>& bindings,
+            std::size_t& budget, unsigned depth = 0, unsigned precedence = 0) {
+        using K = Expression::Kind;
+        if (depth > 32 || budget == 0)
+            fail("NATIVE_LEADING_LAMBDA_PROFILE: body limit");
+        --budget;
+        const auto offset = token_.offset;
+        const auto sym = [&](std::string_view spelling) {
+            return token_.kind == Kind::Symbol && token_.text == spelling;
+        };
+        std::unique_ptr<Expression> left;
+        if (sym("-")) {
+            advance();
+            // The signed minimum is an atomic literal: its positive
+            // magnitude is not a valid signed i64 operand.
+            if (token_.kind == Kind::Integer) {
+                std::string digits(token_.text);
+                if (!digits.empty() && digits.front() != '_' &&
+                    digits.back() != '_' && digits.find("__") == std::string::npos) {
+                    digits.erase(std::remove(digits.begin(), digits.end(), '_'), digits.end());
+                    digits.erase(0, digits.find_first_not_of('0'));
+                    if (digits == "9223372036854775808") {
+                        left = make_expression(K::Integer, offset);
+                        left->integer = std::numeric_limits<std::int64_t>::min();
+                        advance();
+                    }
+                }
+            }
+            if (!left) {
+                left = make_expression(K::Negate, offset);
+                left->left = leading_scalar_body(bindings, budget, depth + 1, 3);
+            }
+        } else if (sym("(")) {
+            advance();
+            left = leading_scalar_body(bindings, budget, depth + 1);
+            if (!sym(")")) fail("NATIVE_LEADING_LAMBDA_PROFILE: expected grouped operand close");
+            advance();
+        } else if (token_.kind == Kind::Integer) {
+            left = make_expression(K::Integer, offset);
+            left->integer = integer_literal();
+        } else if (token_.kind == Kind::Identifier &&
+                   bindings.count(std::string(token_.text))) {
+            left = make_expression(K::Variable, offset);
+            left->name = std::string(token_.text);
+            advance();
+        } else {
+            fail("NATIVE_LEADING_LAMBDA_PROFILE: expected integer or bound parameter");
+        }
+        for (;;) {
+            const unsigned binding = sym("*") ? 2u : (sym("+") || sym("-")) ? 1u : 0u;
+            if (binding == 0 || binding < precedence) return left;
+            if (budget == 0) fail("NATIVE_LEADING_LAMBDA_PROFILE: body limit");
+            --budget;
+            const auto kind = sym("*") ? K::Multiply : sym("+") ? K::Add : K::Subtract;
+            const auto op_offset = token_.offset;
+            advance();
+            auto op = make_expression(kind, op_offset);
+            op->left = std::move(left);
+            op->right = leading_scalar_body(bindings, budget, depth + 1, binding + 1);
+            left = std::move(op);
+        }
+    }
+
+    // Token-only lookahead. Recognize a leading result declaration after
+    // at most eight preceding plain const integer literal bindings.
+    bool leading_scalar_binding_ahead() {
+        if (token_.kind != Kind::Identifier || token_.text != "const") return false;
+        Lexer look = lexer_;
+        Token t = token_;
+        for (unsigned n = 0; n <= 8; ++n) {
+            if (t.kind != Kind::Identifier || t.text != "const") return false;
+            t = look.next();
+            if (t.kind != Kind::Identifier) return false;
+            t = look.next();
+            if (t.kind != Kind::Symbol || t.text != "=") return false;
+            t = look.next();
+            if (t.kind == Kind::Symbol && t.text == "<") return true;
+            if (t.kind == Kind::Identifier)
+                return look.next().text == "\xE2\x80\xA2";
+            if (t.kind == Kind::Symbol && t.text == "-") t = look.next();
+            if (t.kind != Kind::Integer || look.next().text != ";") return false;
+            t = look.next();
+        }
+        return false;
+    }
+
+    void parse_leading_scalar_binding(Function& value) {
+        std::unordered_set<std::string> locals;
+        std::string callable;
+        for (;;) {
+            require("const");
+            const auto offset = token_.offset;
+            auto name = identifier();
+            if (name == "_" || name == "self" || name == "arguments" ||
+                locals.count(name))
+                fail("NATIVE_LEADING_LAMBDA_PROFILE: invalid or duplicate binding");
+            require("=");
+            if (token_.text == "<" || token_.kind == Kind::Identifier) {
+                callable = std::move(name);
+                if (accept("<")) { require("int"); require(">"); }
+                else { require("int"); require("\xE2\x80\xA2"); }
+                break;
+            }
+            if (locals.size() >= 8)
+                fail("NATIVE_LEADING_LAMBDA_PROFILE: capture binding limit");
+            LocalBinding local;
+            local.offset = offset;
+            local.name = name;
+            local.scalar_type = ScalarType::I64;
+            local.initializer = make_expression(Expression::Kind::Integer, token_.offset);
+            local.initializer->integer = signed_integer_literal();
+            require(";");
+            locals.insert(name);
+            value.locals.push_back(std::move(local));
+        }
+        Function helper;
+        helper.offset = token_.offset;
+        helper.native_internal = true;
+        helper.return_type = ScalarType::I64;
+        std::unordered_set<std::string> formals;
+        if (!accept("||")) {
+            require("|");
+            do {
+                if (helper.parameters.size() >= 8)
+                    fail("NATIVE_LEADING_LAMBDA_PROFILE: arity limit");
+                std::string name;
+                if (accept("int")) name = identifier();
+                else { name = identifier(); require(":"); require("int"); }
+                if (name == "_" || name == "self" || name == "arguments" ||
+                    !formals.insert(name).second)
+                    fail("NATIVE_LEADING_LAMBDA_PROFILE: invalid or duplicate formal");
+                Parameter param;
+                param.name = std::move(name);
+                param.scalar_type = ScalarType::I64;
+                helper.parameters.push_back(std::move(param));
+            } while (accept(","));
+            require("|");
+        }
+        require("->");
+        const bool block = accept("{");
+        if (block) require("return");
+        auto scope = formals;
+        scope.insert(locals.begin(), locals.end());
+        std::size_t body_budget = 64;
+        helper.result = leading_scalar_body(scope, body_budget);
+        if (block) { require(";"); require("}"); }
+        require(";");
+        require_return_marker();
+        const auto explicit_arity = helper.parameters.size();
+        std::unordered_set<std::string> captured;
+        std::vector<std::string> capture_order;
+        std::function<void(const Expression&)> collect = [&](const Expression& e) {
+            if (e.kind == Expression::Kind::Variable &&
+                !formals.count(e.name) && captured.insert(e.name).second)
+                capture_order.push_back(e.name);
+            if (e.left) collect(*e.left);
+            if (e.right) collect(*e.right);
+        };
+        collect(*helper.result);
+        if (explicit_arity + capture_order.size() > 8)
+            fail("NATIVE_LEADING_LAMBDA_PROFILE: total scalar slots exceed eight");
+        for (const auto& name : capture_order) {
+            Parameter param;
+            param.name = name;
+            param.scalar_type = ScalarType::I64;
+            helper.parameters.push_back(std::move(param));
+        }
+        helper.name = "$atto_leading_scalar$" + std::to_string(leading_scalar_helpers_.size());
+        std::size_t budget = 128;
+        unsigned calls = 0;
+        std::function<std::unique_ptr<Expression>(unsigned, unsigned, bool)> terminal;
+        terminal = [&](unsigned depth, unsigned precedence, bool argument) -> std::unique_ptr<Expression> {
+            using K = Expression::Kind;
+            if (depth > 16 || budget == 0)
+                fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal budget");
+            --budget;
+            const auto offset = token_.offset;
+            std::unique_ptr<Expression> left;
+            if (accept("(")) {
+                left = terminal(depth + 1, 0, argument);
+                require(")");
+            } else if (argument && token_.kind == Kind::Symbol && token_.text == "-") {
+                advance();
+                if (token_.kind == Kind::Integer) {
+                    std::string digits(token_.text);
+                    if (!digits.empty() && digits.front() != '_' &&
+                        digits.back() != '_' && digits.find("__") == std::string::npos) {
+                        digits.erase(std::remove(digits.begin(), digits.end(), '_'), digits.end());
+                        digits.erase(0, digits.find_first_not_of('0'));
+                        if (digits == "9223372036854775808") {
+                            left = make_expression(K::Integer, offset);
+                            left->integer = std::numeric_limits<std::int64_t>::min();
+                            advance();
+                        }
+                    }
+                }
+                if (!left) {
+                    left = make_expression(K::Negate, offset);
+                    left->left = terminal(depth + 1, 3, true);
+                }
+            } else if (argument && token_.kind == Kind::Integer) {
+                left = make_expression(K::Integer, offset);
+                left->integer = integer_literal();
+            } else {
+                if (identifier() != callable || ++calls > 16)
+                    fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal call must target local callable");
+                require("(");
+                auto call = make_expression(K::Call, offset);
+                call->name = helper.name;
+                for (std::size_t i = 0; i < explicit_arity; ++i) {
+                    if (i) require(",");
+                    // All nested arguments share the caller's depth, node and call limits.
+                    call->arguments.push_back(terminal(depth + 1, 0, true));
+                }
+                require(")");
+                for (const auto& name : capture_order) {
+                    auto read = make_expression(K::Variable, offset);
+                    read->name = name;
+                    call->arguments.push_back(std::move(read));
+                }
+                call->argument_names.resize(call->arguments.size());
+                left = std::move(call);
+            }
+            for (;;) {
+                const auto sym = [&](std::string_view spelling) {
+                    return token_.kind == Kind::Symbol && token_.text == spelling;
+                };
+                const unsigned binding = sym("*") ? 2u : (sym("+") || sym("-")) ? 1u : 0u;
+                if (binding == 0 || binding < precedence) return left;
+                if (budget == 0) fail("NATIVE_LEADING_LAMBDA_PROFILE: terminal budget");
+                --budget;
+                const auto kind = sym("*") ? K::Multiply : sym("+") ? K::Add : K::Subtract;
+                const auto op_offset = token_.offset;
+                advance();
+                auto op = make_expression(kind, op_offset);
+                op->left = std::move(left);
+                op->right = terminal(depth + 1, binding + 1, argument);
+                left = std::move(op);
+            }
+        };
+        value.result = terminal(0, 0, false);
+        require(";");
+        leading_scalar_helpers_.push_back(std::move(helper));
     }
 
     std::unique_ptr<Expression> unary_tuple_pattern() {
@@ -7087,6 +8948,40 @@ private:
             if (token_.text == "<|")
                 fail("E_VALUE_PIPE_DIRECTION: parenthesize mixed |> and <| applications");
         }
+        if (token_.text == "<|" && stages != 0)
+            fail("E_PIPE_DIRECTION: mixed |> and <| need explicit grouping");
+        if (accept("<|")) {
+            std::vector<std::unique_ptr<Expression>> reverse_stages;
+            reverse_stages.push_back(std::move(value));
+            for (;;) {
+                if (reverse_stages.size() > kMaxNativeExpressionDepth)
+                    fail("native reverse functional pipeline exceeds 64 stages");
+                auto right = conditional();
+                if (accept("<|")) {
+                    reverse_stages.push_back(std::move(right));
+                    continue;
+                }
+                if (token_.text == "|>")
+                    fail("E_PIPE_DIRECTION: mixed <| and |> need explicit grouping");
+                for (auto it = reverse_stages.rbegin(); it != reverse_stages.rend(); ++it) {
+                    auto stage = std::move(*it);
+                    if (stage->kind != Expression::Kind::Variable &&
+                            stage->kind != Expression::Kind::Call)
+                        fail("native reverse pipeline stage must be a named function");
+                    stage->kind = Expression::Kind::Call;
+                    stage->arguments.insert(stage->arguments.begin(), std::move(right));
+                    stage->argument_names.insert(stage->argument_names.begin(), "");
+                    right = std::move(stage);
+                }
+                value = std::move(right);
+                break;
+            }
+        }
+        if (token_.text == "pipe" || token_.text == "rpipe")
+            fail("NATIVE_ACTOR_PIPE_UNSUPPORTED: pipe flows left-to-right, "
+                 "rpipe right-to-left; typed source/sink roles, owned bounded "
+                 "stream transport, checked completion, supervisor control "
+                 "and native guest lowering are required");
         if (token_.text == "pipe")
             fail("actor pipe expressions require typed roles, supervisor "
                  "exclusion, bounded edge transport and ownership lowering");
@@ -7194,8 +9089,21 @@ private:
         return left;
     }
 
-    std::unique_ptr<Expression> integer_xor() {
+    std::unique_ptr<Expression> integer_and() {
         auto left = equality();
+        while (token_.text == "&") {
+            const auto offset = token_.offset;
+            advance();
+            auto expr = make_expression(Expression::Kind::BitAnd, offset);
+            expr->left = std::move(left);
+            expr->right = equality();
+            left = std::move(expr);
+        }
+        return left;
+    }
+
+    std::unique_ptr<Expression> integer_xor() {
+        auto left = integer_and();
         // Adjacent ^^ is signed-i64 XOR. Equality binds more tightly,
         // as in the current Java grammar; named Xor remains Boolean.
         while (token_.text == "^^") {
@@ -7203,7 +9111,7 @@ private:
             advance();
             auto expr = make_expression(Expression::Kind::BitXor, offset);
             expr->left = std::move(left);
-            expr->right = equality();
+            expr->right = integer_and();
             left = std::move(expr);
         }
         return left;
@@ -7360,9 +9268,8 @@ private:
     std::unique_ptr<Expression> product() {
         auto left = unary();
         while (token_.text == "*" || token_.text == "/" || token_.text == "%") {
-            // The merged Atto contract defines signed int/int as truncating
-            // integer division. Admit only operands proven literal and safe
-            // before emission; dynamic typed error lowering is a separate gate.
+            // Signed int/int truncates toward zero. Preserve literal diagnostics;
+            // ordinary dynamic scalar division has a checked terminal fault edge.
             if (token_.text == "%")
                 fail("'%' is reserved and is not AttoLang source syntax; "
                      "use Integer.rem(a, b) or Integer.mod(a, b)");
@@ -7383,18 +9290,21 @@ private:
                 };
                 const auto a = signed_literal(*left);
                 const auto b = signed_literal(*right);
-                if (!a || !b)
-                    fail("E_DIVISION_PROFILE_UNSUPPORTED: dynamic signed division requires checked typed error lowering");
-                if (*b == 0)
-                    fail("E_DIVISION_BY_ZERO: signed integer divisor is zero");
-                if (*a == std::numeric_limits<std::int64_t>::min() && *b == -1)
-                    fail("E_DIVISION_OVERFLOW: signed integer quotient exceeds i64");
-                auto quotient = make_expression(Expression::Kind::Integer, offset);
-                quotient->integer = *a / *b;
-                left = std::move(quotient);
-                continue;
+                if (a && b) {
+                    if (*b == 0)
+                        fail("E_DIVISION_BY_ZERO: signed integer divisor is zero");
+                    if (*a == std::numeric_limits<std::int64_t>::min() && *b == -1)
+                        fail("E_DIVISION_OVERFLOW: signed integer quotient exceeds i64");
+                    auto quotient = make_expression(Expression::Kind::Integer, offset);
+                    quotient->integer = *a / *b;
+                    left = std::move(quotient);
+                    continue;
+                }
+                if (left->kind == Expression::Kind::Boolean || right->kind == Expression::Kind::Boolean ||
+                    left->kind == Expression::Kind::String || right->kind == Expression::Kind::String)
+                    fail("E_DIVISION_PROFILE_UNSUPPORTED: signed division requires integer operands");
             }
-            auto expr = make_expression(Expression::Kind::Multiply, offset);
+            auto expr = make_expression(division ? Expression::Kind::Divide : Expression::Kind::Multiply, offset);
             expr->left = std::move(left);
             expr->right = std::move(right);
             left = std::move(expr);
@@ -7403,6 +9313,57 @@ private:
     }
 
     std::unique_ptr<Expression> unary() {
+        if (token_.text == "suspends" || token_.text == "suspend") {
+            // Suspends lambdas execute on their caller's Task, but require
+            // typed suspension-effect call sites and heap continuation state.
+            // Never emit scalar IR as though they were ordinary functions.
+            Lexer lookahead = lexer_;
+            const auto following = lookahead.next().text;
+            if (following == "|")
+                fail("native suspends lambda effect lowering unsupported: caller continuation required");
+            if (following == "(") {
+                int nesting = 1;
+                for (int tokens = 0; nesting > 0 && tokens < 128; ++tokens) {
+                    const auto next = lookahead.next().text;
+                    if (next == "(") ++nesting;
+                    else if (next == ")") --nesting;
+                    else if (next.empty()) break;
+                }
+                if (nesting == 0 && lookahead.next().text == "->")
+                    fail("native suspends lambda effect lowering unsupported: caller continuation required");
+            }
+        }
+        if (token_.text == "async") {
+            // Java distinguishes ordinary async lambdas (Future<R>)
+            // from whole-body async task lambdas (Task<R>). Native
+            // bootstrap does not have typed closure frames, capture
+            // ownership or awaitable Task/Future continuations. Reject
+            // explicitly before emitting even partial LLVM IR.
+            Lexer lookahead = lexer_;
+            const auto next = lookahead.next().text;
+            if (next == "|") {
+                fail("native async Future lambda lowering unsupported: closure and suspension required");
+            }
+            if (next == "task" && lookahead.next().text == "|") {
+                fail("native async task lambda lowering unsupported: owned captures and scheduler required");
+            }
+        }
+        if (token_.text == "task") {
+            Lexer next = lexer_;
+            if (next.next().text == "{")
+                fail("native Task block lowering unsupported: capture ownership, scheduler and cancellation required");
+        }
+        if (token_.text == "nb") {
+            Lexer next = lexer_;
+            const auto following = next.next().text;
+            if (following == "task") {
+                // Accepted source spelling. Native Task execution remains
+                // fail-closed until ownership, quiescence and cancellation land.
+                fail("native Task block lowering unsupported: capture ownership, scheduler and cancellation required");
+            }
+            if (following == "{")
+                fail("native Task block lowering unsupported: capture ownership, scheduler and cancellation required");
+        }
         const std::size_t parser_limit = macro_const_parse_depth_ != 0
                 ? kMaxNativeExpressionDepth + 16 : kMaxNativeExpressionDepth;
         if (++expression_depth_ > parser_limit) {
@@ -7615,12 +9576,32 @@ private:
         return value;
     }
 
-    void consume_optional_value_match_result_type() {
-        if (!accept("<")) return;
-        if (!accept("int") && !accept("bool") &&
-                !accept("string") && !accept("String"))
-            fail("native value match result annotation supports int, bool or String");
+    ScalarType parse_dispatch_scalar_result_type() {
+        if (token_.kind != Kind::Identifier)
+            fail("native value dispatch requires a scalar result type");
+        if (accept("int")) return ScalarType::I64;
+        if (accept("bool")) return ScalarType::Bool;
+        if (accept("string") || accept("String")) return ScalarType::String;
+        fail("native value match result annotation supports int, bool or String");
+    }
+
+    std::optional<ScalarType> consume_optional_value_match_result_type() {
+        if (!accept("<")) return std::nullopt;
+        const auto type = parse_dispatch_scalar_result_type();
         require(">");
+        return type;
+    }
+
+    // Reuse the existing checked identity-only scalar typing expression.
+    // Its validator requires the exact operand type; no runtime conversion
+    // is admitted. Apply to each arm before lowering the conditional join.
+    std::unique_ptr<Expression> constrain_dispatch_result(
+            std::unique_ptr<Expression> value, std::optional<ScalarType> type) {
+        if (!type) return value;
+        auto proof = make_expression(Expression::Kind::Cast, value->offset);
+        proof->cast_target = *type;
+        proof->left = std::move(value);
+        return proof;
     }
 
     std::unique_ptr<Expression> value_switch_expression() {
@@ -7743,6 +9724,7 @@ private:
         const auto offset = token_.offset;
         require("match");
         consume_optional_value_match_result_type();
+        const auto declared_result = consume_optional_value_match_result_type();
         const bool pipeline = static_cast<bool>(injected);
         auto subject = pipeline ? std::move(injected) : expression();
         // Conditional lowering clones its subject. Until a dedicated match
@@ -7762,6 +9744,14 @@ private:
                 ? dispatch_value_arm("native value match") : expression();
             if (!accept(",")) accept(";");
             return result;
+            const auto leading = consume_optional_value_match_result_type();
+            if (leading && declared_result && *leading != *declared_result)
+                fail("native value match arm result annotation conflicts with declared match result");
+            auto result = token_.text == "{"
+                ? dispatch_value_arm("native value match") : expression();
+            if (!accept(",")) accept(";");
+            return constrain_dispatch_result(std::move(result),
+                leading ? leading : declared_result);
         };
 
         struct Arm {
@@ -7782,6 +9772,10 @@ private:
             // All three spellings designate one fallback, evaluated after concrete arms.
             const bool bare_default = accept("default");
             if (!bare_default && token_.text != "is") require("on");
+            if (!bare_default && token_.text == "default")
+                fail("native value match fallback must use 'default ->' without 'on'");
+            const bool wildcard = !bare_default && accept("_");
+            if (bare_default || wildcard) {
             // Keep established ordinary value-match fallback spelling and
             // precedence. The restricted new pipeline profile keeps its
             // explicitly tested final-fallback syntax.
@@ -7799,6 +9793,7 @@ private:
                 fallback = arm_value();
                 continue;
             }
+            if (fallback)
             if (fallback && (pipeline || exhaustive_type_fallback || token_.text == "is"))
                 fail(wildcard_fallback ? "native value match wildcard arm must be last"
                                        : "native value match default arm must be last");
@@ -8237,7 +10232,7 @@ private:
                 case K::Integer: case K::Boolean: case K::String:
                 case K::Negate: case K::Abs: case K::LogicalNot:
                 case K::Add: case K::Subtract: case K::Multiply:
-                case K::Remainder: case K::Modulo: case K::BitXor:
+                case K::Remainder: case K::Modulo: case K::BitAnd: case K::BitXor:
                 case K::Equal: case K::NotEqual: case K::Less:
                 case K::LessEqual: case K::Greater: case K::GreaterEqual:
                 case K::LogicalAnd: case K::LogicalOr: case K::LogicalXor:
@@ -8356,24 +10351,108 @@ private:
                 require(")");
                 return expr;
             }
-            if (receiver != "stdio" || (expr->name != "print" && expr->name != "println"))
+            if (receiver != "stdio" || (expr->name != "print" && expr->name != "println" && expr->name != "log"))
                 fail("unsupported native stdio operation");
-            // Java stdio.print/println concatenate arguments without an
-            // inserted separator and append at most one newline. Lower all
-            // string arguments to the existing checked string-concat AST so
-            // evaluation order, type admission, effects and region ownership
-            // are identical to ordinary string concatenation.
             require("(");
-            expr->left = expression();
-            std::size_t argc = 1;
-            while (accept(",")) {
-                if (++argc > 32) fail("native stdio argument count exceeds 32");
+            std::vector<std::unique_ptr<Expression>> values;
+            if (!accept(")")) {
+                do {
+                    if (values.size() == 32) fail("native stdio argument count exceeds 32");
+                    values.push_back(expression());
+                } while (accept(","));
+                require(")");
+            }
+            // Existing one-value print/println retains ordinary typed lowering.
+            if (values.size() == 1 && expr->name != "log") {
+                expr->left = std::move(values.front());
+                return expr;
+            }
+            // Fold only closed scalar literals. No guest evaluation is erased.
+            // Newline is part of the immutable record, not a separate host call.
+            const bool spaced = expr->name == "log";
+            const bool newline = expr->name != "print";
+            std::string record;
+            constexpr std::size_t max_bytes = 65536;
+            auto append = [&](std::string_view part) {
+                if (part.size() > max_bytes - record.size())
+                    fail("E_STDOUT_RECORD_LIMIT: native static stdio exceeds 65536 bytes");
+                record.append(part);
+            };
+            bool literals = true;
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                const auto& v = *values[i];
+                std::string text;
+                if (v.kind == Expression::Kind::String) text = v.name;
+                else if (v.kind == Expression::Kind::Integer) text = std::to_string(v.integer);
+                else if (v.kind == Expression::Kind::Boolean) text = v.boolean ? "true" : "false";
+                else if (v.kind == Expression::Kind::Negate && v.left &&
+                         v.left->kind == Expression::Kind::Integer &&
+                         v.left->integer >= 0)
+                    text = std::to_string(-v.left->integer);
+                else { literals = false; break; }
+                if (spaced && i != 0) append(" ");
+                append(text);
+            }
+            if (literals) {
+                if (newline) append("\n");
+                expr->left = make_expression(Expression::Kind::String, offset);
+                expr->left->name = std::move(record);
+                expr->name = "print";
+                return expr;
+            }
+            if (spaced) fail("E_STDOUT_LITERAL: native log requires scalar literals in this profile");
+            // Preserve existing dynamic string concatenation and evaluation order.
+            expr->left = std::move(values.front());
+            for (std::size_t i = 1; i < values.size(); ++i) {
                 auto joined = make_expression(Expression::Kind::Add, offset);
                 joined->left = std::move(expr->left);
-                joined->right = expression();
+                joined->right = std::move(values[i]);
                 expr->left = std::move(joined);
             }
-            require(")");
+            }
+            // Existing one-value print/println retains ordinary typed lowering.
+            if (values.size() == 1 && expr->name != "log") {
+                expr->left = std::move(values.front());
+                return expr;
+            }
+            // Fold only closed scalar literals. No guest evaluation is erased.
+            // Newline is part of the immutable record, not a separate host call.
+            const bool spaced = expr->name == "log";
+            const bool newline = expr->name != "print";
+            std::string record;
+            constexpr std::size_t max_bytes = 65536;
+            auto append = [&](std::string_view part) {
+                if (part.size() > max_bytes - record.size())
+                    fail("E_STDOUT_RECORD_LIMIT: native static stdio exceeds 65536 bytes");
+                record.append(part);
+            };
+            bool literals = true;
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                const auto& v = *values[i];
+                std::string text;
+                if (v.kind == Expression::Kind::String) text = v.name;
+                else if (v.kind == Expression::Kind::Integer) text = std::to_string(v.integer);
+                else if (v.kind == Expression::Kind::Boolean) text = v.boolean ? "true" : "false";
+                else if (v.kind == Expression::Kind::Negate && v.left &&
+                         v.left->kind == Expression::Kind::Integer &&
+                         v.left->integer >= 0)
+                    text = std::to_string(-v.left->integer);
+                else { literals = false; break; }
+                if (spaced && i != 0) append(" ");
+                append(text);
+            }
+            if (literals) {
+                if (newline) append("\n");
+                expr->left = make_expression(Expression::Kind::String, offset);
+                expr->left->name = std::move(record);
+                expr->name = "print";
+                return expr;
+            }
+            // Dynamic display is not arithmetic/string addition. Retain the
+            // original operand order for independent scalar and ownership checks.
+            expr->left = std::move(values.front());
+            for (std::size_t i = 1; i < values.size(); ++i)
+                expr->arguments.push_back(std::move(values[i]));
             return expr;
         }
         if (accept("(")) {
@@ -8655,6 +10734,15 @@ private:
             std::unordered_set<std::string> labels;
             if (!accept(")")) {
                 do {
+                    if (token_.kind == Kind::Symbol && accept(":")) {
+                        const std::string label = std::string(token_.text);
+                        auto value = parse_named_argument_pun();
+                        // Do not compare lexical names before Pair-key resolution.
+                        named_seen = true;
+                        expr->argument_names.push_back(label);
+                        expr->arguments.push_back(std::move(value));
+                        continue;
+                    }
                     if (named_argument_ahead()) {
                         std::string label = identifier();
                         if (!accept(":")) require("=");
@@ -8684,7 +10772,10 @@ private:
         while (accept(".")) {
             auto field = make_expression(Expression::Kind::Field, offset);
             field->left = std::move(expr);
-            field->name = identifier();
+            if (native_iterator_projection_ && accept("done"))
+                field->name = "done";
+            else
+                field->name = identifier();
             if (field->left && field->left->kind == Expression::Kind::Variable &&
                     box_receivers_.count(field->left->name)) {
                 if (field->left->native_box_read || field->name != "get")
@@ -8711,6 +10802,14 @@ private:
                 std::unordered_set<std::string> member_labels;
                 if (!accept(")")) {
                     do {
+                        if (token_.kind == Kind::Symbol && accept(":")) {
+                            const std::string label = std::string(token_.text);
+                            auto value = parse_named_argument_pun();
+                            member_named_seen = true;
+                            field->argument_names.push_back(label);
+                            field->arguments.push_back(std::move(value));
+                            continue;
+                        }
                         if (named_argument_ahead()) {
                             std::string label = identifier();
                             if (!accept(":")) require("=");
@@ -8769,6 +10868,20 @@ private:
         return false;
     }
 
+    std::unique_ptr<Expression> parse_named_argument_pun() {
+        if (token_.kind != Kind::Identifier || reserved(token_.text))
+            fail("named argument shorthand requires an identifier");
+        const Token next = peek_next();
+        if (next.kind != Kind::Symbol || (next.text != "," && next.text != ")"))
+            fail("named argument shorthand requires a single identifier");
+        const std::string name(token_.text);
+        auto value = expression();
+        if (value->kind != Expression::Kind::Variable || value->name != name)
+            fail("named argument shorthand requires a lexical variable");
+        value->named_pun = true;
+        return value;
+    }
+
     bool named_argument_ahead() const {
         if (token_.kind != Kind::Identifier || reserved(token_.text)) return false;
         Lexer lookahead = lexer_;
@@ -8802,6 +10915,77 @@ private:
         if (token_.text != "private") return false;
         Lexer lookahead = lexer_;
         return lookahead.next().text == "abstract";
+    }
+
+    // Contiguous arrow recognition is limited to declaration/statement
+    // boundaries. Comparisons and callable punctuation keep their grammar.
+    static bool binding_arrow_pair(const Token& first, const Token& second) {
+        return first.text == "<" && second.text == "-" && first.offset + 1 == second.offset;
+    }
+    bool at_literal_transfer_binding() const {
+        if (token_.text != "let") return false;
+        Lexer probe = lexer_;
+        auto name = probe.next();
+        if (name.text == "int" || name.text == "bool") name = probe.next();
+        if (name.kind != Kind::Identifier) return false;
+        const auto first = probe.next();
+        const auto second = probe.next();
+        return binding_arrow_pair(first, second);
+    }
+    bool at_literal_transfer_set() const {
+        if (token_.text != "set") return false;
+        Lexer probe = lexer_;
+        if (probe.next().kind != Kind::Identifier) return false;
+        const auto first = probe.next();
+        const auto second = probe.next();
+        return binding_arrow_pair(first, second);
+    }
+    void require_binding_arrow() {
+        if (!binding_arrow_pair(token_, peek_next()))
+            fail("E_OWNERSHIP: expected contiguous binding transfer arrow");
+        require("<"); require("-");
+    }
+    std::unique_ptr<Expression> literal_transfer_rhs() {
+        auto rhs = expression();
+        if (!rhs || (rhs->kind != Expression::Kind::Integer &&
+                     rhs->kind != Expression::Kind::Boolean))
+            fail("E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal");
+        return rhs;
+    }
+    LocalBinding literal_transfer_binding(bool scoped = false) {
+        LocalBinding binding;
+        binding.offset = token_.offset;
+        require("let");
+        binding.assignable = true;
+        binding.owner_mutable = true;
+        if (accept("int")) binding.scalar_type = ScalarType::I64;
+        else if (accept("bool")) binding.scalar_type = ScalarType::Bool;
+        else binding.inferred_scalar = true;
+        binding.name = identifier();
+        require_binding_arrow();
+        binding.initializer = literal_transfer_rhs();
+        require(";");
+        // All ordinary local declaration checks remain authoritative.
+        if (scoped) {
+            // A scoped literal must not mutate the parser's outer nominal
+            // receiver tables or shadow an outer tracked class authority.
+            if (class_literal_locals_.count(binding.name) || class_receivers_.count(binding.name))
+                fail("E_OWNERSHIP: scoped literal transfer shadows tracked class");
+        } else {
+            class_literal_locals_.erase(binding.name);
+        }
+        return binding;
+    }
+    Statement literal_transfer_set() {
+        Statement statement;
+        statement.offset = token_.offset;
+        statement.kind = Statement::Kind::ScalarWrite;
+        require("set");
+        statement.receiver = identifier();
+        require_binding_arrow();
+        statement.expression = literal_transfer_rhs();
+        require(";");
+        return statement;
     }
 
     bool accept(std::string_view text) {
@@ -8862,6 +11046,28 @@ private:
         if (!accept(text)) fail("expected '" + std::string(text) + "'");
     }
 
+    // Parse the first closed nominal Result specialization before rejecting
+    // its lowering. No Result<void,ArrayError> value can become an i64 by
+    // falling through the older scalar/class parser. This is an explicit
+    // no-IR gate, NOT implementation of a guest Result ABI.
+    void reject_unlowered_result_type() {
+        if (!accept("Result")) return;
+        require("<");
+        if (!accept("void")) {
+            fail("native generic Result<T,E> requires source tagged-value lowering");
+        }
+        require(",");
+        if (!accept("ArrayError")) {
+            fail("native Result<void,E> requires nominal ArrayError specialization and tagged lowering");
+        }
+        require(">");
+        fail("native Result<void, ArrayError> requires tagged construction, must-use proof and match lowering; no LLVM IR");
+    // Preserve legacy ': int' while admitting the canonical '-> int'.
+    // Only return-type positions use this helper; class fields and named
+    // parameter syntax retain their existing ':' grammar.
+    void require_return_type_separator() {
+        if (!accept(":") && !accept("->"))
+            fail("expected return type separator ':' or '->'");
     // Caret is a lexical return statement, never an expression operator.
     // Reuse the checked CFG/cleanup lowering of the return keyword.
     bool accept_return_marker() {
@@ -9105,6 +11311,8 @@ private:
                                     const NativeSignatures& functions,
                                     std::size_t depth = 1) {
         require_expression_depth(depth, expr);
+        if (expr.named_pun)
+            throw std::runtime_error("E_NAMED_PUN_TYPE_UNSUPPORTED: unresolved nominal Pair/key proof before native lowering");
         switch (expr.kind) {
             case Expression::Kind::ClosedRecur:
                 if (!valid_closed_recur(expr)) throw std::runtime_error("E_VALUE_LOOP_PROFILE: invalid closed recur AST");
@@ -9118,6 +11326,8 @@ private:
                     (parameters.count(expr.console_receiver) || functions.count(expr.console_receiver)))
                     throw std::runtime_error("E_STDOUT_SHADOW: native stdout requires an unshadowed endpoint");
                 validate_expression(*expr.left, parameters, functions, depth + 1);
+                for (const auto& arg : expr.arguments)
+                    validate_expression(*arg, parameters, functions, depth + 1);
                 return;
             case Expression::Kind::Variable:
                 if (parameters.count(expr.name) == 0) {
@@ -9265,11 +11475,13 @@ private:
             case Expression::Kind::Add:
             case Expression::Kind::Subtract:
             case Expression::Kind::Multiply:
+            case Expression::Kind::Divide:
             case Expression::Kind::Remainder:
             case Expression::Kind::ShiftLeft:
             case Expression::Kind::ShiftRight:
             case Expression::Kind::ShiftUnsignedRight:
             case Expression::Kind::Modulo:
+            case Expression::Kind::BitAnd:
             case Expression::Kind::BitXor:
             case Expression::Kind::Equal:
             case Expression::Kind::NotEqual:
@@ -9307,6 +11519,8 @@ private:
             const NativeSignatures& functions,
             std::size_t depth = 1) {
         require_expression_depth(depth, expr);
+        if (expr.named_pun)
+            throw std::runtime_error("E_NAMED_PUN_TYPE_UNSUPPORTED: unresolved nominal Pair/key proof before native lowering");
         auto require_type = [&](ScalarType actual, ScalarType expected, std::string_view where) {
             if (actual != expected)
                 throw std::runtime_error(std::string(where) + " requires " +
@@ -9338,6 +11552,15 @@ private:
                 if (argument != ScalarType::I64 && argument != ScalarType::Bool)
                     require_type(argument, ScalarType::String, "stdio");
                 expr.resolved_type = argument;
+                expr.console_argument_types.clear();
+                if (expr.arguments.size() > 31)
+                    throw std::runtime_error("native stdio argument count exceeds 32");
+                for (const auto& arg : expr.arguments) {
+                    const auto type = validate_scalar_expression(*arg, variables, functions, depth + 1);
+                    if (type != ScalarType::I64 && type != ScalarType::Bool)
+                        require_type(type, ScalarType::String, "stdio");
+                    expr.console_argument_types.push_back(type);
+                }
                 return ScalarType::I64;
             }
             case Expression::Kind::Variable: {
@@ -9552,16 +11775,22 @@ private:
             }
             case Expression::Kind::Subtract:
             case Expression::Kind::Multiply:
+            case Expression::Kind::Divide:
             case Expression::Kind::Remainder:
             case Expression::Kind::ShiftLeft:
             case Expression::Kind::ShiftRight:
             case Expression::Kind::ShiftUnsignedRight:
             case Expression::Kind::Modulo:
+            case Expression::Kind::BitAnd:
             case Expression::Kind::BitXor: {
                 ScalarType left = validate_scalar_expression(
                     *expr.left, variables, functions, depth + 1);
                 ScalarType right = validate_scalar_expression(
                     *expr.right, variables, functions, depth + 1);
+                if (expr.kind == Expression::Kind::BitXor &&
+                    (left == ScalarType::Bool || right == ScalarType::Bool))
+                    throw std::runtime_error(
+                        "boolean '^^' operator is not allowed: '^^' is integer XOR; use Xor(bool, bool)");
                 require_type(left, ScalarType::I64, "arithmetic");
                 require_type(right, ScalarType::I64, "arithmetic");
                 return ScalarType::I64;
@@ -9915,7 +12144,10 @@ private:
                     fn.name.rfind("ores_actor_i64_heap_", 0) == 0 ||
                     fn.name.rfind("oreslang_source_actor_", 0) == 0 ||
                     fn.name.rfind("oreslang_source_task_", 0) == 0 ||
+                    fn.name.rfind("oreslang_source_continuation_", 0) == 0 ||
                     fn.name.rfind("oreslang_actor_", 0) == 0 ||
+                    fn.name.rfind("atto_actor_", 0) == 0 ||
+                    fn.name.rfind("atto_source_actor_", 0) == 0 ||
                     fn.name.rfind("oreslang_wasm_actor_", 0) == 0 ||
                     fn.name.rfind("oreslang_rt_gen_", 0) == 0 ||
                     fn.name.rfind("ores_native_telemetry_", 0) == 0;
@@ -10093,6 +12325,8 @@ private:
                     throw std::runtime_error(
                         "source actor bootstrap requires zero-argument int main without early returns");
             }
+            if (fn.bounded_actor_churn && !valid_bounded_actor_churn_program(program, fn))
+                throw std::runtime_error("bounded actor churn failed native ownership admission");
             for (const auto& spawn : fn.actor_spawns) {
                 const auto it = actor_types.find(spawn.actor_type);
                 if (it == actor_types.end())
@@ -10693,10 +12927,14 @@ private:
                 scalar_types.emplace(binding.name, binding.scalar_type);
             }
 
-            std::function<void(const Statement&, TypeMap&, AssignableMap&)> check_statement_types;
-            check_statement_types = [&](const Statement& stmt, TypeMap& env, AssignableMap& assignable) {
+            using ScopedNominals = std::unordered_set<std::string>;
+            std::function<void(const Statement&, TypeMap&, AssignableMap&, ScopedNominals&)> check_statement_types;
+            check_statement_types = [&](const Statement& stmt, TypeMap& env, AssignableMap& assignable,
+                                        ScopedNominals& nominals) {
                 auto scoped_type = [&](const LocalBinding& local, TypeMap& scope,
-                                       AssignableMap& permissions) {
+                                       AssignableMap& permissions, ScopedNominals& scoped_nominals) {
+                    if (local.int_array || local.heap_owned || !local.class_name.empty() || !local.sum_type.empty())
+                        scoped_nominals.insert(local.name);
                     scope.emplace(local.name, local.scalar_type);
                     permissions.emplace(local.name, local.assignable);
                     if (local.int_array) scope.emplace(local.name + ".$element", local.array_element_type);
@@ -10707,24 +12945,27 @@ private:
                 };
                 if (stmt.kind == Statement::Kind::UsingTelemetrySpan) {
                     TypeMap body = env; AssignableMap body_assignable = assignable;
+                    ScopedNominals body_nominals = nominals;
                     for (const auto& action : stmt.then_statements)
-                        check_statement_types(action, body, body_assignable);
+                        check_statement_types(action, body, body_assignable, body_nominals);
                     return;
                 }
                 if (stmt.kind == Statement::Kind::ForIndex) {
                     require_scalar(*stmt.branch_local->initializer, ScalarType::I64, "index initializer", env);
                     TypeMap body = env; AssignableMap body_assignable = assignable;
-                    scoped_type(*stmt.branch_local, body, body_assignable);
+                    ScopedNominals body_nominals = nominals;
+                    scoped_type(*stmt.branch_local, body, body_assignable, body_nominals);
                     require_scalar(*stmt.condition, ScalarType::Bool, "index condition", body);
                     require_scalar(*stmt.loop_step, ScalarType::I64, "index update", body);
                     for (const auto& action : stmt.then_statements)
-                        check_statement_types(action, body, body_assignable);
+                        check_statement_types(action, body, body_assignable, body_nominals);
                     return;
                 }
                 if (stmt.kind == Statement::Kind::Loop) {
                     TypeMap body = env; AssignableMap body_assignable = assignable;
+                    ScopedNominals body_nominals = nominals;
                     for (const auto& action : stmt.then_statements)
-                        check_statement_types(action, body, body_assignable);
+                        check_statement_types(action, body, body_assignable, body_nominals);
                     return;
                 }
                 if (stmt.kind == Statement::Kind::Break ||
@@ -10736,9 +12977,10 @@ private:
                 if (stmt.kind == Statement::Kind::ForEach) {
                     (void)validate_scalar_expression(*stmt.expression, env, functions);
                     TypeMap body = env; AssignableMap body_assignable = assignable;
-                    scoped_type(*stmt.branch_local, body, body_assignable);
+                    ScopedNominals body_nominals = nominals;
+                    scoped_type(*stmt.branch_local, body, body_assignable, body_nominals);
                     for (const auto& action : stmt.then_statements)
-                        check_statement_types(action, body, body_assignable);
+                        check_statement_types(action, body, body_assignable, body_nominals);
                     return;
                 }
                 if (stmt.kind == Statement::Kind::Conditional) {
@@ -10755,10 +12997,11 @@ private:
                     TypeMap else_env = env;
                     AssignableMap then_assignable = assignable;
                     AssignableMap else_assignable = assignable;
+                    ScopedNominals then_nominals = nominals, else_nominals = nominals;
                     for (const auto& action : stmt.then_statements)
-                        check_statement_types(action, then_env, then_assignable);
+                        check_statement_types(action, then_env, then_assignable, then_nominals);
                     for (const auto& action : stmt.else_statements)
-                        check_statement_types(action, else_env, else_assignable);
+                        check_statement_types(action, else_env, else_assignable, else_nominals);
                     return;
                 }
                 if (stmt.kind == Statement::Kind::ArrayCommitFilled) {
@@ -10775,13 +13018,25 @@ private:
                         if (local.inferred_scalar) {
                             check_scalar_cast_sources(*local.initializer, 1);
                             check_inferred_scalar_shape(*local.initializer, 1);
+                            // Root inference already rejects owner/nominal handles.
+                            // Ordered locals need the same check in their lexical scope.
+                            const auto check_scope = [&](const auto& self, const Expression& expr) -> void {
+                                if (expr.kind == Expression::Kind::Variable && nominals.count(expr.name))
+                                    throw std::runtime_error("native inferred scalar cannot erase scoped nominal type of '" + expr.name + "'");
+                                const auto child = [&](const auto& ptr) { if (ptr) self(self, *ptr); };
+                                child(expr.left); child(expr.right); child(expr.condition);
+                                child(expr.condition_lhs); child(expr.condition_rhs);
+                                child(expr.when_true); child(expr.when_false);
+                                for (const auto& arg : expr.arguments) child(arg);
+                            };
+                            check_scope(check_scope, *local.initializer);
                             local.scalar_type = validate_scalar_expression(
                                 *local.initializer, env, functions);
                         } else
                             require_scalar(*local.initializer, local.scalar_type,
                                 "native branch-local initializer", env);
                     }
-                    scoped_type(local, env, assignable);
+                    scoped_type(local, env, assignable, nominals);
                     return;
                 }
                 if (stmt.kind == Statement::Kind::FieldWrite ||
@@ -10818,8 +13073,9 @@ private:
                 if (stmt.expression)
                     (void)validate_scalar_expression(*stmt.expression, env, functions);
             };
+            ScopedNominals root_ordered_nominals;
             for (const auto& stmt : fn.statements)
-                check_statement_types(stmt, scalar_types, scalar_assignable);
+                check_statement_types(stmt, scalar_types, scalar_assignable, root_ordered_nominals);
 
             for (const auto& action : fn.actor_actions) {
                 if (action.kind == ActorAction::Kind::Send)
@@ -11271,6 +13527,7 @@ private:
         std::unordered_map<std::string, ScalarType>> public_class_fields_;
     std::vector<Function> methods_;
     std::vector<Function> tuple_pattern_helpers_;
+    std::vector<Function> leading_scalar_helpers_;
     std::size_t tuple_pattern_depth_ = 0;
     bool experimental_owned_int_;
     bool experimental_rt_scalar_loop_;
@@ -11295,6 +13552,10 @@ private:
     bool external_class_receiver_mutable_ = false;
     // Inside a native actor on_message body: `self.field` names the actor field.
     bool actor_handler_active_ = false;
+    bool native_iterator_projection_ = false;
+    bool continuation_join_required_ = false;
+    bool continuation_join_seen_ = false;
+    std::string continuation_gate_;
     std::string extension_receiver_alias_;
     std::string extension_method_name_;
     std::size_t extension_offset_ = 0;
@@ -11492,6 +13753,61 @@ void reject_unlowered_mutex_constructor(std::string_view source,
     }
 }
 
+// The general lexer continues rejecting Channel<int>. Only the exact
+// standalone root header can reach the closed task-scope parser.
+bool native_continuation_ahead(std::string_view source) {
+    Lexer scan(source, 0, false, ChannelLexing::Probe);
+    auto matches = [](Token token, std::string_view word) {
+        return (token.kind == Kind::Identifier || token.kind == Kind::Symbol) && token.text == word;
+    };
+    const bool exported = matches(scan.next(), "pub");
+    if (!exported) scan = Lexer(source, 0, false, ChannelLexing::Probe);
+    const auto effect = scan.next();
+    if (matches(effect, "async"))
+        return matches(scan.next(), "gen") && matches(scan.next(), "*");
+    if (!exported || !matches(effect, "suspends")) return false;
+    for (auto word : {"fnc", "main", "(", ")", ":", "int"})
+        if (!matches(scan.next(), word)) return false;
+    auto token = scan.next();
+    if (matches(token, "using")) {
+        for (auto word : {"io", ",", "suspend"})
+            if (!matches(scan.next(), word)) return false;
+        token = scan.next();
+    }
+    if (!matches(token, "{")) return false;
+    token = scan.next();
+    if (matches(token, "sleep_blocking")) return true;
+    if (matches(token, "while") || matches(token, "if")) return true;
+    if (matches(token, "rt")) return matches(scan.next(), "cooperate");
+    if (matches(token, "await")) {
+        const auto target = scan.next();
+        return matches(target, "sleep") || matches(target, "std") || matches(target, "readable");
+    }
+    const bool immutable = matches(token, "val");
+    if (!immutable && !matches(token, "let")) return false;
+    const auto type = scan.next();
+    if (matches(type, "int")) return true;
+    if (immutable && matches(type, "TaskFuture")) {
+        for (auto word : {"<", "int", ">"})
+            if (!matches(scan.next(), word)) return false;
+        if (scan.next().kind != Kind::Identifier) return false;
+        for (auto word : {"=", "task", "<", "int", ">", "{"})
+            if (!matches(scan.next(), word)) return false;
+        const auto body = scan.next();
+        // Keep legacy return-only producers on their existing ABI. Bodies
+        // containing continuation steps previously had no executable path.
+        return matches(body, "await") || matches(body, "sleep_blocking") ||
+            matches(body, "rt") || matches(body, "let") || matches(body, "val") ||
+            matches(body, "while") || matches(body, "if");
+    }
+    if (immutable && type.kind == Kind::Identifier && !matches(type, "Channel"))
+        return matches(scan.next(), "=") && matches(scan.next(), "SharedMutex");
+    if (!immutable || !matches(type, "Channel")) return false;
+    for (auto word : {"<", "int", ">"})
+        if (!matches(scan.next(), word)) return false;
+    return true;
+}
+
 // Narrow current-main forward port of the alias-only Ensemble admission
 // case from #575. Do not reserve ordinary user methods named try_publish.
 void reject_unlowered_ensemble_publication(std::string_view source,
@@ -11540,6 +13856,12 @@ Program parse_verified_namespace_source_unresolved(
 Program parse_unresolved_program(std::string_view source, bool experimental_owned_int,
                       bool experimental_rt_scalar_loop, bool experimental_pointer_int_aot,
                       int language_version, bool relative_import_unit) {
+    if (!relative_import_unit && !experimental_pointer_int_aot &&
+            !experimental_owned_int && !experimental_rt_scalar_loop &&
+            native_continuation_ahead(source)) {
+        return Parser(source, false, false, false, 0, false, language_version,
+                      false, true).parse_native_continuation();
+    }
     reject_unlowered_mutex_constructor(source, experimental_pointer_int_aot);
     reject_unlowered_ensemble_publication(source, experimental_pointer_int_aot);
     Program program = Parser(source, experimental_owned_int,
@@ -11555,6 +13877,9 @@ Program parse_unresolved_program(std::string_view source, bool experimental_owne
 }
 
 void resolve_and_validate_program(Program& program) {
+    // parse_native_continuation verifies scalar ownership, endpoint identity,
+    // single observation and matched sends/receives before admitting the plan.
+    if (program.native_continuation) return;
     if (program.pointer_int_plan) {
         if (!program.functions.empty() || !program.actors.empty() ||
                 !program.classes.empty() || !program.imports.empty() ||
@@ -11646,6 +13971,11 @@ void resolve_and_validate_program(Program& program) {
                 pipeline.ownership_admitted = false;
         throw;
     }
+}
+
+// Host-only declaration projection, no Program or executable authorization.
+std::vector<std::string> inspect_par_unary_graph_rows(std::string_view source) {
+    return Parser(source, false, false).par_protocol_declaration_preflight(true);
 }
 
 Program parse_program(std::string_view source, bool experimental_owned_int,

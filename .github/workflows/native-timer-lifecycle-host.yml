@@ -7,9 +7,27 @@ on:
       - 'src/main/cpp/oreslang/runtime/NativeTimerWheelImpl.inc'
       - 'tests/native_timer_wheel_noalloc_test.c'
       - 'tests/native_timer_wheel_lifecycle_test.c'
+      - 'tests/native_timer_wheel_storage_test.c'
+      - 'tests/native_timer_wheel_refinement_test.c'
+      - 'src/main/cpp/oreslang/runtime/NativeActorScheduler.c'
+      - 'src/main/cpp/oreslang/runtime/NativeActorScheduler.h'
+      - 'tests/native_actor_scheduler_timer_test.c'
       - '.github/workflows/native-timer-lifecycle-host.yml'
   push:
-    branches: ['test/native-timer-lifecycle-parity-20261130']
+    branches: [main]
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeTimerWheel.c'
+      - 'src/main/cpp/oreslang/runtime/NativeTimerWheel.h'
+      - 'src/main/cpp/oreslang/runtime/NativeTimerWheelImpl.inc'
+      - 'tests/native_timer_wheel_noalloc_test.c'
+      - 'tests/native_timer_wheel_lifecycle_test.c'
+      - 'tests/native_timer_wheel_storage_test.c'
+      - 'tests/native_timer_wheel_refinement_test.c'
+      - 'src/main/cpp/oreslang/runtime/NativeActorScheduler.c'
+      - 'src/main/cpp/oreslang/runtime/NativeActorScheduler.h'
+      - 'tests/native_actor_scheduler_timer_test.c'
+      - '.github/workflows/native-timer-lifecycle-host.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -24,23 +42,47 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Verify and test timer components
         env:
           CONFIG: ${{ matrix.config }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          git rev-parse HEAD 'HEAD^{tree}'
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheel.c)" = 63868d8dd42e2410a2b9eed73e9cad1ab5f77392
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheel.h)" = 47b79d6633563ac969e8c99f20c5c99527054f0e
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheelImpl.inc)" = ce5b38352e76e63f66e31ad5519439af57c4a586
-          test "$(git hash-object tests/native_timer_wheel_noalloc_test.c)" = d8d745c399c9f6eaa345561cd7bb8d5af80d9816
-          test "$(git hash-object tests/native_timer_wheel_lifecycle_test.c)" = d2bb6b939df1da7268afbf83f679f385d0511262
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheel.c)" = "$(git rev-parse HEAD:src/main/cpp/oreslang/runtime/NativeTimerWheel.c)"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheel.h)" = "$(git rev-parse HEAD:src/main/cpp/oreslang/runtime/NativeTimerWheel.h)"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeTimerWheelImpl.inc)" = "$(git rev-parse HEAD:src/main/cpp/oreslang/runtime/NativeTimerWheelImpl.inc)"
+          test "$(git hash-object tests/native_timer_wheel_noalloc_test.c)" = "$(git rev-parse HEAD:tests/native_timer_wheel_noalloc_test.c)"
+          test "$(git hash-object tests/native_timer_wheel_lifecycle_test.c)" = "$(git rev-parse HEAD:tests/native_timer_wheel_lifecycle_test.c)"
           case "$CONFIG" in
             gcc) cc=gcc; flags=(-O2);;
             clang-sanitized) cc=clang; flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all);;
             *) exit 1;;
           esac
           "$cc" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -pedantic -fno-builtin -Isrc/main/cpp tests/native_timer_wheel_lifecycle_test.c src/main/cpp/oreslang/runtime/NativeTimerWheel.c -Wl,--wrap=calloc -Wl,--wrap=free -o "$RUNNER_TEMP/lifecycle"
-          "$RUNNER_TEMP/lifecycle"
+          timeout 90s "$RUNNER_TEMP/lifecycle" | tee "$RUNNER_TEMP/lifecycle.log"
+          test "$(grep -Fxc 'TIMER_LIFECYCLE_PASS fault_cases=6 cycles=100000 live_allocations=0 post_init_calloc_free=0' "$RUNNER_TEMP/lifecycle.log")" = 1
           "$cc" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -pedantic -fno-builtin -Isrc/main/cpp tests/native_timer_wheel_noalloc_test.c src/main/cpp/oreslang/runtime/NativeTimerWheel.c -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=aligned_alloc -Wl,--wrap=free -o "$RUNNER_TEMP/noalloc"
-          "$RUNNER_TEMP/noalloc"
+          timeout 90s "$RUNNER_TEMP/noalloc" | tee "$RUNNER_TEMP/noalloc.log"
+          test "$(grep -Fxc 'TIMER_NOALLOC_PASS cycles=10000 post_init_allocations=0 post_init_frees=0' "$RUNNER_TEMP/noalloc.log")" = 1
+          test "$(git hash-object tests/native_timer_wheel_storage_test.c)" = "$(git rev-parse HEAD:tests/native_timer_wheel_storage_test.c)"
+          "$cc" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -pedantic -fno-builtin -Isrc/main/cpp tests/native_timer_wheel_storage_test.c src/main/cpp/oreslang/runtime/NativeTimerWheel.c -Wl,--wrap=calloc -Wl,--wrap=free -o "$RUNNER_TEMP/storage"
+          timeout 90s "$RUNNER_TEMP/storage" | tee "$RUNNER_TEMP/storage.log"
+          test "$(grep -Fxc 'TIMER_STORAGE_PASS borrowed_cycles=10000 invalid_descriptors=4 borrowed_calloc_free=0 owned_allocations=6 owned_frees=6' "$RUNNER_TEMP/storage.log")" = 1
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.c)" = "$(git rev-parse HEAD:src/main/cpp/oreslang/runtime/NativeActorScheduler.c)"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.h)" = "$(git rev-parse HEAD:src/main/cpp/oreslang/runtime/NativeActorScheduler.h)"
+          test "$(git hash-object tests/native_actor_scheduler_timer_test.c)" = "$(git rev-parse HEAD:tests/native_actor_scheduler_timer_test.c)"
+          "$cc" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -pedantic -pthread -Isrc/main/cpp tests/native_actor_scheduler_timer_test.c src/main/cpp/oreslang/runtime/NativeActorScheduler.c -o "$RUNNER_TEMP/scheduler"
+          timeout 90 "$RUNNER_TEMP/scheduler" | tee "$RUNNER_TEMP/scheduler.log"
+          test "$(grep -xc 'NATIVE_SCHEDULER_TIMER_STORAGE_PASS mode=owned' "$RUNNER_TEMP/scheduler.log")" = 1
+          test "$(grep -xc 'NATIVE_SCHEDULER_TIMER_STORAGE_PASS mode=borrowed' "$RUNNER_TEMP/scheduler.log")" = 1
+          test "$(git hash-object tests/native_timer_wheel_refinement_test.c)" = "$(git rev-parse HEAD:tests/native_timer_wheel_refinement_test.c)"
+          "$cc" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -pedantic -Isrc/main/cpp tests/native_timer_wheel_refinement_test.c src/main/cpp/oreslang/runtime/NativeTimerWheel.c -o "$RUNNER_TEMP/refinement"
+          timeout 90s "$RUNNER_TEMP/refinement" | tee "$RUNNER_TEMP/refinement.log"
+          test "$(grep -Fxc 'TIMER_RECORD_REFINEMENT_PASS transitions=597870 leaves=531441 generation_boundaries=2' "$RUNNER_TEMP/refinement.log")" = 1
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
