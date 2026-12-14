@@ -1,5 +1,6 @@
 #include "oreslang/runtime/SourceActorBootstrap.h"
 #include "oreslang/runtime/NativeOresVM.h"
+#include "oreslang/runtime/NativeSelectArbiter.h"
 #include "oreslang/runtime/NativeAwaitTraceBridge.h"
 #include <pthread.h>
 #include <sched.h>
