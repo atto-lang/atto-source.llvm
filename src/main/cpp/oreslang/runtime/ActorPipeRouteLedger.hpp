@@ -238,6 +238,7 @@ public:
     void advance_generation(std::uint64_t next) {
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_successor(next);
+        if (!active_.empty()) throw std::logic_error("nonquiescent route generation");
         if (!active_.empty() || any_claimed_publication())
             throw std::logic_error("nonquiescent route generation");
         // Retain the trusted graph selector table; reset only the epoch.

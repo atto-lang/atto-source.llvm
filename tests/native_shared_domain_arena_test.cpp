@@ -51,6 +51,7 @@ int main() {
                 for (std::size_t i = 0; i < PerThread; ++i) {
                     SharedDomainArena domain;
                     auto grant = domain.grant(1000 + t, 1, true, false);
+                    issued[t][i] = grant.domain;
                     issued[t][i] = grant.domain_id();
                     require(domain.try_retire());
                 }

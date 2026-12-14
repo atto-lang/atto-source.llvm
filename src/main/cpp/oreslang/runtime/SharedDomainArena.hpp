@@ -173,6 +173,7 @@ public:
         std::unique_lock lock(mutex_, std::try_to_lock);
         if (!lock.owns_lock()) return false;
         validate_grant(grant, 0, 0, false);
+        auto& m = members_[grant.member];
         auto& m = members_[grant.member_];
         m.active = false;
         m.actor = 0;
@@ -245,6 +246,8 @@ private:
         if (closing_.load(std::memory_order_acquire) ||
             grant.domain_ != identity_ || grant.member_ >= Members)
             throw std::logic_error("foreign or retired shared region grant");
+        const auto& m = members_[grant.member];
+        if (!m.active || m.generation != grant.generation || !m.actor ||
         const auto& m = members_[grant.member_];
         if (!m.active || m.generation != grant.generation_ || !m.actor ||
             !m.read || (actor != 0 && (m.actor != actor || m.incarnation != incarnation)) || (writer && !m.write))
