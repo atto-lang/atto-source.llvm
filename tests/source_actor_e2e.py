@@ -235,7 +235,7 @@ def main():
         "source-actor-late-spawn-duplicate-reject.atto": "duplicate actor reference",
         "source-actor-late-spawn-await-reject.atto": "late actor spawn requires straight-line synchronous root actor bootstrap",
         "source-actor-pipe-unlowered-reject.ores":
-            "NATIVE_ACTOR_PIPE_UNSUPPORTED: typed actor pipe requires guest port, mailbox and supervisor lowering",
+            "NATIVE_ACTOR_PIPE_UNSUPPORTED: typed continuous pipe/rpipe requires guest port, mailbox, checked error completion and supervisor lowering",
         "source-actor-transform-pipe-unlowered-reject.ores":
             "native transform-pipe actor requires typed pipeline role and transport lowering",
         "source-actor-pipeline-bidirectional.ores":
