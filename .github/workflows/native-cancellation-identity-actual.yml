@@ -1,10 +1,10 @@
 name: Actual native cancellation identity and retirement
 on:
   pull_request:
-    paths: ['src/main/cpp/oreslang/runtime/TaskCancellation.hpp', 'tests/native_task_cancellation_test.cpp', '.github/workflows/native-cancellation-identity-actual.yml']
+    paths: ['src/main/cpp/oreslang/runtime/TaskCancellation.hpp', 'src/main/cpp/oreslang/runtime/TaskCancellationPoll.hpp', 'tests/native_task_cancellation_test.cpp', 'tests/native_task_cancellation_poll_test.cpp', '.github/workflows/native-cancellation-identity-actual.yml']
   push:
     branches: [main]
-    paths: ['src/main/cpp/oreslang/runtime/TaskCancellation.hpp', 'tests/native_task_cancellation_test.cpp', '.github/workflows/native-cancellation-identity-actual.yml']
+    paths: ['src/main/cpp/oreslang/runtime/TaskCancellation.hpp', 'src/main/cpp/oreslang/runtime/TaskCancellationPoll.hpp', 'tests/native_task_cancellation_test.cpp', 'tests/native_task_cancellation_poll_test.cpp', '.github/workflows/native-cancellation-identity-actual.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          for f in src/main/cpp/oreslang/runtime/TaskCancellation.hpp tests/native_task_cancellation_test.cpp; do test "$(git hash-object "$f")" = "$(git rev-parse "HEAD:$f")"; done
+          for f in src/main/cpp/oreslang/runtime/TaskCancellation.hpp src/main/cpp/oreslang/runtime/TaskCancellationPoll.hpp tests/native_task_cancellation_test.cpp tests/native_task_cancellation_poll_test.cpp; do test "$(git hash-object "$f")" = "$(git rev-parse "HEAD:$f")"; done
           grep -F 'registration_identity_exhaustion();' tests/native_task_cancellation_test.cpp
           grep -F 'captured_callback_lifetime_retirement_barrier();' tests/native_task_cancellation_test.cpp
           grep -F 'immediate_callback_lifetime_retirement_barrier();' tests/native_task_cancellation_test.cpp
@@ -42,6 +42,13 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           echo "ACTUAL_NATIVE_CANCELLATION_PASS CC=$CC"
+          for opt in 0 2; do
+            "$CC" -std=c++17 -O"$opt" -Wall -Wextra -Werror -pthread -Isrc/main/cpp/oreslang/runtime tests/native_task_cancellation_poll_test.cpp -o "$RUNNER_TEMP/poll"
+            timeout 90s "$RUNNER_TEMP/poll"
+          done
+          "$CC" -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc/main/cpp/oreslang/runtime tests/native_task_cancellation_poll_test.cpp -o "$RUNNER_TEMP/poll-sanitize"
+          timeout 90s "$RUNNER_TEMP/poll-sanitize"
+          echo "NATIVE_CANCELLATION_POLL_PASS CC=$CC"
       - name: Actual GCC ThreadSanitizer suite
         if: matrix.cc == 'g++'
         run: |
@@ -50,3 +57,6 @@ jobs:
           TSAN_OPTIONS=halt_on_error=1 timeout 90s "$RUNNER_TEMP/cancellation-tsan"
           git diff --exit-code HEAD --
           echo 'ACTUAL_NATIVE_CANCELLATION_TSAN_PASS'
+          g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=thread -fno-pie -no-pie -Isrc/main/cpp/oreslang/runtime tests/native_task_cancellation_poll_test.cpp -o "$RUNNER_TEMP/poll-tsan"
+          TSAN_OPTIONS=halt_on_error=1 timeout 90s "$RUNNER_TEMP/poll-tsan"
+          echo 'NATIVE_CANCELLATION_POLL_TSAN_PASS'
