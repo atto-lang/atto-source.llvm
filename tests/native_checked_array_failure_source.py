@@ -15,10 +15,10 @@ import sys
 import tempfile
 
 BATCH_FULL_QUOTA = """define class Four as
-  let mut Array<int> previous = new Array<int>();
-  let mut Array<int> following = new Array<int>();
-  let mut Array<int> values = new Array<int>();
-  let mut Array<int> occupied = new Array<int>();
+  pub let mut Array<int> previous = new Array<int>();
+  pub let mut Array<int> following = new Array<int>();
+  pub let mut Array<int> values = new Array<int>();
+  pub let mut Array<int> occupied = new Array<int>();
 end
 pub fnc main(): int {
   let mut Four q = new Four();
@@ -28,10 +28,10 @@ pub fnc main(): int {
 }
 """
 BATCH_COMMIT = """define class Four as
-  let mut Array<int> previous = new Array<int>();
-  let mut Array<int> following = new Array<int>();
-  let mut Array<int> values = new Array<int>();
-  let mut Array<int> occupied = new Array<int>();
+  pub let mut Array<int> previous = new Array<int>();
+  pub let mut Array<int> following = new Array<int>();
+  pub let mut Array<int> values = new Array<int>();
+  pub let mut Array<int> occupied = new Array<int>();
 end
 pub fnc main(): int {
   let mut Four q = new Four();
@@ -48,8 +48,8 @@ LEXICAL = """pub fnc main(): int {
 }
 """
 REPLACED_FIELD = """define class Pair as
-  let mut Array<int> first = new Array<int>();
-  let mut Array<int> second = new Array<int>();
+  pub let mut Array<int> first = new Array<int>();
+  pub let mut Array<int> second = new Array<int>();
 end
 pub fnc main(): int {
   let mut Pair pair = new Pair();
@@ -61,8 +61,8 @@ pub fnc main(): int {
 }
 """
 MOVED_CLASS = """define class Pair as
-  let mut Array<int> first = new Array<int>();
-  let mut Array<int> second = new Array<int>();
+  pub let mut Array<int> first = new Array<int>();
+  pub let mut Array<int> second = new Array<int>();
 end
 pub fnc main(): int {
   let mut Pair original = new Pair();
@@ -79,11 +79,26 @@ MIXED = """pub fnc main(): int {
   return box + a.get(0);
 }
 """
+EXPLICIT_ARRAY_CTOR = """define class Pair as
+  pub final mut Array<int> first;
+  pub final mut Array<int> second;
+  constructor() {
+    self.first = new Array<int>();
+    self.second = new Array<int>();
+  }
+end
+pub fnc main(): int {
+  let mut Pair p = new Pair();
+  p.first.add(7);
+  p.second.add(35);
+  return p.first.get(0) + p.second.get(0);
+}
+"""
 CLASS = """define class Four as
-  let mut Array<int> a = new Array<int>();
-  let mut Array<int> b = new Array<int>();
-  let mut Array<int> c = new Array<int>();
-  let mut Array<int> d = new Array<int>();
+  pub let mut Array<int> a = new Array<int>();
+  pub let mut Array<int> b = new Array<int>();
+  pub let mut Array<int> c = new Array<int>();
+  pub let mut Array<int> d = new Array<int>();
 end
 pub fnc main(): int {
   let mut Four f = new Four();
@@ -208,6 +223,7 @@ def verify(compiler, clang, root, sanitizers):
         for label, src, owned, growing, heap in (
             ("lexical", LEXICAL, 2, 2, 0),
             ("class", CLASS, 4, 4, 0),
+            ("explicit-array-ctor", EXPLICIT_ARRAY_CTOR, 2, 2, 0),
             ("moved-class", MOVED_CLASS, 2, 2, 0),
             ("replaced-field", REPLACED_FIELD, 3, 2, 0),
             ("mixed", MIXED, 1, 1, 1),

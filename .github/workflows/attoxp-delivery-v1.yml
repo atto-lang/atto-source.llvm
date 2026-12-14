@@ -1,0 +1,45 @@
+name: AttoXP shared scalar delivery admission
+on:
+  pull_request:
+    paths: ['contracts/attoxp-delivery-v1/**', '.github/workflows/attoxp-delivery-v1.yml', 'tests/attoxp-delivery-v1.test.mjs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Bind source and fixture to exact commit
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object --no-filters contracts/attoxp-delivery-v1/admission.atto
+          sha256sum contracts/attoxp-delivery-v1/admission.atto
+      - name: Build production LLVM compiler
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang llvm-dev
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build --parallel 2 --target oreslang-llvmc
+          sha256sum build/oreslang-llvmc
+      - name: Compile and execute shared Atto source at O0 and O2
+        run: |
+          set -euo pipefail
+          build/oreslang-llvmc contracts/attoxp-delivery-v1/admission.atto > "$RUNNER_TEMP/admission.ll"
+          test -s "$RUNNER_TEMP/admission.ll"
+          for opt in O0 O2; do
+            clang "-$opt" -Werror -Wno-override-module -x ir "$RUNNER_TEMP/admission.ll" -o "$RUNNER_TEMP/admission-$opt"
+            code=0
+            timeout 10 "$RUNNER_TEMP/admission-$opt" || code=$?
+            test "$code" -eq 42
+            echo "ATTOXP_DELIVERY_LLVM_PASS opt=$opt cases=42"
+          done
