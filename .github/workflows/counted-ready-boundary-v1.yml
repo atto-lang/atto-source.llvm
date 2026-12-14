@@ -1,10 +1,10 @@
 name: Counted-ready exact signed and ownership boundary guests
 on:
   pull_request:
-    paths: ['src/main/cpp/oreslang/backend/CountedReadyGuest.hpp','src/main/cpp/oreslang/runtime/**','tests/fixtures/counted-ready-boundary-v1.json','scripts/test-counted-ready-boundary-v1.sh','scripts/test-counted-constant-fold-v1.sh','scripts/test-counted-expression-budget-v1.sh','scripts/test-counted-decimal-separators-v1.sh','scripts/test-counted-checked-negation-v1.sh','scripts/test-counted-generated-overflow-v1.sh','scripts/test-counted-dynamic-overflow-v1.sh','tests/fixtures/counted-generated-overflow-v1.json','tests/fixtures/counted-dynamic-overflow-v1.json','tests/fixtures/counted-checked-negation-v1.json','tests/fixtures/counted-decimal-separators-v1.json','tests/fixtures/counted-expression-budget-v1.json','tests/fixtures/counted-constant-fold-v1.json','.github/workflows/counted-ready-boundary-v1.yml']
+    paths: ['src/main/cpp/oreslang/backend/CountedReadyGuest.hpp','src/main/cpp/oreslang/runtime/**','tests/fixtures/counted-ready-boundary-v1.json','scripts/test-counted-ready-boundary-v1.sh','scripts/test-counted-constant-fold-v1.sh','scripts/test-counted-expression-budget-v1.sh','scripts/test-counted-decimal-separators-v1.sh','scripts/test-counted-checked-negation-v1.sh','scripts/test-counted-parse-depth-v1.sh','tests/fixtures/counted-parse-depth-v1.json','scripts/test-counted-generated-overflow-v1.sh','scripts/test-counted-dynamic-overflow-v1.sh','tests/fixtures/counted-generated-overflow-v1.json','tests/fixtures/counted-dynamic-overflow-v1.json','tests/fixtures/counted-checked-negation-v1.json','tests/fixtures/counted-decimal-separators-v1.json','tests/fixtures/counted-expression-budget-v1.json','tests/fixtures/counted-constant-fold-v1.json','.github/workflows/counted-ready-boundary-v1.yml']
   push:
     branches: [main]
-    paths: ['src/main/cpp/oreslang/backend/CountedReadyGuest.hpp','src/main/cpp/oreslang/runtime/**','tests/fixtures/counted-ready-boundary-v1.json','scripts/test-counted-ready-boundary-v1.sh','scripts/test-counted-constant-fold-v1.sh','scripts/test-counted-expression-budget-v1.sh','scripts/test-counted-decimal-separators-v1.sh','scripts/test-counted-checked-negation-v1.sh','scripts/test-counted-generated-overflow-v1.sh','scripts/test-counted-dynamic-overflow-v1.sh','tests/fixtures/counted-generated-overflow-v1.json','tests/fixtures/counted-dynamic-overflow-v1.json','tests/fixtures/counted-checked-negation-v1.json','tests/fixtures/counted-decimal-separators-v1.json','tests/fixtures/counted-expression-budget-v1.json','tests/fixtures/counted-constant-fold-v1.json','.github/workflows/counted-ready-boundary-v1.yml']
+    paths: ['src/main/cpp/oreslang/backend/CountedReadyGuest.hpp','src/main/cpp/oreslang/runtime/**','tests/fixtures/counted-ready-boundary-v1.json','scripts/test-counted-ready-boundary-v1.sh','scripts/test-counted-constant-fold-v1.sh','scripts/test-counted-expression-budget-v1.sh','scripts/test-counted-decimal-separators-v1.sh','scripts/test-counted-checked-negation-v1.sh','scripts/test-counted-parse-depth-v1.sh','tests/fixtures/counted-parse-depth-v1.json','scripts/test-counted-generated-overflow-v1.sh','scripts/test-counted-dynamic-overflow-v1.sh','tests/fixtures/counted-generated-overflow-v1.json','tests/fixtures/counted-dynamic-overflow-v1.json','tests/fixtures/counted-checked-negation-v1.json','tests/fixtures/counted-decimal-separators-v1.json','tests/fixtures/counted-expression-budget-v1.json','tests/fixtures/counted-constant-fold-v1.json','.github/workflows/counted-ready-boundary-v1.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -53,5 +53,11 @@ jobs:
           test "$(grep -c '^COUNTED_DYNAMIC_OVERFLOW_PASS ' "$RUNNER_TEMP/dynamic.log")" = 11
           for id in dynamic-add-overflow dynamic-subtract-overflow dynamic-multiply-overflow dynamic-negation-overflow dynamic-intermediate-overflow dynamic-negative dynamic-seventeen mixed-child-overflow dynamic-success dynamic-zero-preserves-channel projection-overflow-distinct; do
             test "$(grep -Fxc "COUNTED_DYNAMIC_OVERFLOW_PASS $id" "$RUNNER_TEMP/dynamic.log")" = 1
+          done
+          test "$(git hash-object tests/fixtures/counted-parse-depth-v1.json)" = f9aa4c8cbb41f331b335eb2e6b630e3952a3d0bf
+          bash scripts/test-counted-parse-depth-v1.sh | tee "$RUNNER_TEMP/depth.log"
+          test "$(grep -c '^COUNTED_PARSE_DEPTH_PASS ' "$RUNNER_TEMP/depth.log")" = 6
+          for id in count-group-depth-64 projection-group-depth-64 count-group-depth-65 projection-group-depth-65 count-group-depth-257 projection-group-depth-257; do
+            test "$(grep -Fxc "COUNTED_PARSE_DEPTH_PASS $id" "$RUNNER_TEMP/depth.log")" = 1
           done
           test -z "$(git status --porcelain --untracked-files=no)"
