@@ -39,6 +39,26 @@ static void actual_pipe(){
     std::abort();
 }
 
+static void level_wake(){
+    using G=atto::io::NativeStdinReadContinuation<Host>;
+    for(bool retire_first:{false,true})for(int outcome:{0,1,2,3}){
+        G g(8,8);auto a=g.begin();auto p=g.drive();assert(!g.wake_token());
+        if(retire_first){assert(g.retire(a.token)&&!g.wake_token());}
+        if(outcome==0){assert(g.complete_chunk(p.ticket,"x\n")==C::Accepted);assert(!g.wake_token());assert(g.drive().action==A::Published);}
+        if(outcome==1){assert(g.complete_chunk(p.ticket,std::nullopt)==C::Accepted);assert(!g.wake_token());assert(g.drive().action==A::Published);}
+        if(outcome==2){assert(g.complete_chunk(p.ticket,std::nullopt,true)==C::Accepted);}
+        if(outcome==3){assert(g.complete_chunk(p.ticket,"\xff\n")==C::Accepted);assert(g.drive().action==A::Published);}
+        if(!retire_first){assert(!g.wake_token());assert(g.retire(a.token));}
+        assert(g.wake_token()&&g.wake_token()->id==a.token.id);
+        assert(g.complete_chunk(p.ticket,"stale")==C::Stale&&g.wake_token()->id==a.token.id);
+        auto r=g.dispatch(a.token);assert(r.status==(outcome==0?S::Record:outcome==1?S::Eof:outcome==2?S::SourceFailure:S::InvalidRecord));
+        assert(!g.wake_token()&&g.dispatch(a.token).status==S::StaleLease);
+    }
+    G g(8,8);auto a=g.begin();auto p=g.drive();assert(g.retire(a.token));
+    assert(g.complete_chunk(p.ticket,"x\n")==C::Accepted&&g.drive().action==A::Published&&g.wake_token());
+    assert(g.abandon(a.token)&&!g.wake_token());auto b=g.begin();assert(b.result.status==S::Record&&b.result.record=="x");
+    std::cout<<"PASS level wake token: terminal callbacks, repeated observation, abandonment\n";
+}
 static void continuation_gate(){
     using G=atto::io::NativeStdinReadContinuation<Host>;
     for(bool retired_first:{false,true}){
@@ -88,6 +108,7 @@ static void continuation_gate(){
 int main(int argc,char**){
     if(argc>1){actual_pipe();return 0;}
     continuation_gate();
+    level_wake();
     for(unsigned cut=1;cut<6;++cut){
         B b(8,16); const std::string bytes="\xf0\x9f\x98\x80\r\n\nlast";
         auto a=b.claim(Host::Kind::Stream).token;
