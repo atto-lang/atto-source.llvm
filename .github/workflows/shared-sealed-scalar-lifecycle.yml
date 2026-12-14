@@ -1,0 +1,71 @@
+name: Shared sealed scalar lifecycle native host corpus
+on:
+  pull_request:
+    paths:
+      - 'contracts/sealed-scalar-lifecycle-traces-v1.json'
+      - 'src/main/cpp/oreslang/runtime/ActorStateReadWriteGate.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorOwnedScalarState.hpp'
+      - 'src/main/cpp/oreslang/runtime/CriticalStateLoan.hpp'
+      - 'tests/shared_sealed_scalar_lifecycle_test.cpp'
+      - '.github/workflows/shared-sealed-scalar-lifecycle.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute shared native host cases
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters contracts/sealed-scalar-lifecycle-traces-v1.json)" = f0af94eb072fa148bbf6db4780f05bd0c567ef5f
+          out="$(mktemp -d)"
+          trap 'rm -rf "$out"' EXIT
+          node --input-type=module - "$out/corpus.tsv" <<'JS'
+          import fs from 'node:fs';
+          const c=JSON.parse(fs.readFileSync('contracts/sealed-scalar-lifecycle-traces-v1.json','utf8'));
+          if (c.schemaVersion!==1||c.cases.length!==9) throw Error('corpus inventory');
+          const ids=new Set();
+          const rows=c.cases.map(({id,operations,expected})=>{
+            if(!/^[a-z_]+$/.test(id)||ids.has(id)||!operations.length||operations.length!==expected.length||
+              !operations.every(x=>/^[A-Za-z0-9]+$/.test(x))||
+              !expected.every(x=>['ALLOW','DENY','TRUE','FALSE'].includes(x))) throw Error('malformed case');
+            ids.add(id);
+            return [id,operations.join(','),expected.join(',')].join('\t');
+          });
+          fs.writeFileSync(process.argv[2],rows.join('\n')+'\n');
+          JS
+          verify() {
+            "$out/trace" "$out/corpus.tsv" | tee "$out/receipt"
+            grep -Fx 'SHARED_SEALED_TOTAL executed=4 unsupported=5' "$out/receipt"
+            for id in rw_readers writer_exclusion; do
+              test "$(grep -c "^SHARED_SEALED_TRACE $id HOST_FIFO_TRY_CANCEL PASS " "$out/receipt")" -eq 1
+            done
+            for id in immutable_int_bool readonly_mutation; do
+              test "$(grep -c "^SHARED_SEALED_TRACE $id HOST_SCALAR PASS " "$out/receipt")" -eq 1
+            done
+            for id in stale_segment foreign_actor stop_revokes quiescence_waits_loan empty_stop_not_reclaim; do
+              grep -Fx "SHARED_SEALED_TRACE $id HOST UNSUPPORTED_PROFILE" "$out/receipt"
+            done
+          }
+          for cxx in g++ clang++; do
+            for opt in 0 2; do
+              "$cxx" -std=c++17 "-O$opt" -Wall -Wextra -Werror -pthread -Isrc/main/cpp tests/shared_sealed_scalar_lifecycle_test.cpp -o "$out/trace"
+              verify
+              echo "SHARED_CORPUS_EXECUTED $cxx O$opt"
+            done
+          done
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Isrc/main/cpp tests/shared_sealed_scalar_lifecycle_test.cpp -o "$out/trace"
+          verify
+          echo 'SHARED_CORPUS_EXECUTED clang++ ASan+UBSan'
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
