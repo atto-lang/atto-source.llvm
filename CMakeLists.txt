@@ -3411,16 +3411,18 @@ if(BUILD_TESTING)
             # normal CTest discovery and yield a false-positive CI result.
             message(FATAL_ERROR "Experimental scalar-loop AOT security tests require rustc")
         endif()
-    # default compiler-negative RT admission contracts.
+    else()
+        message(WARNING "Experimental scalar-loop AOT trap gate requires Linux and clang")
+    endif()
     if(ORE_CLANG)
-        add_test(NAME native_rt_scalar_frame_aot_two_tasks
+        add_test(NAME native_rt_scalar_frame_aot_two_tasks_legacy
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_rt_scalar_step_aot.py"
                 --compiler "$<TARGET_FILE:oreslang-llvmc>"
                 --clang "${ORE_CLANG}"
                 --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-rt-scalar-step-positive.ores"
                 --harness "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_rt_scalar_step_harness.c")
-        set_tests_properties(native_rt_scalar_frame_aot_two_tasks PROPERTIES TIMEOUT 120)
+        set_tests_properties(native_rt_scalar_frame_aot_two_tasks_legacy PROPERTIES TIMEOUT 120)
         # Frame-integrity gate (forward-port of #1570 onto #1569's batching):
         # O0/O2/O3 + sanitizer guest matrix, child-signal trap suite and
         # adversarial mutations of the compiler-emitted LLVM IR. Set
@@ -3440,10 +3442,6 @@ if(BUILD_TESTING)
         set_tests_properties(native_rt_scalar_frame_integrity_aot PROPERTIES TIMEOUT 600)
     else()
         message(WARNING "Experimental scalar-loop AOT gate requires clang")
-    endif()
-    find_program(ORE_NODE NAMES node nodejs)
-    if(ORE_CLANG AND ORE_NODE)
-        message(WARNING "Experimental scalar-loop AOT trap gate requires Linux and clang")
     endif()
     find_program(ORE_NODE NAMES node nodejs)
     if(ORE_CLANG AND ORE_NODE)
@@ -4671,7 +4669,6 @@ if(BUILD_TESTING)
           "$<TARGET_FILE:oreslang-llvmc>"
           "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/named-call-source-order.ores")
     set_tests_properties(native_named_call_lexical_ir_order PROPERTIES TIMEOUT 30)
-    if(ORE_CLANG)
     oreslang_contract_test(native_named_call_pun_duplicate named-call-pun-duplicate-reject.ores
         --diagnostic "E_NAMED_PUN_TYPE_UNSUPPORTED")
     oreslang_contract_test(native_named_call_pun_typed_gate named-call-pun-main.ores
@@ -9304,6 +9301,7 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(elm_composition_unsupported_source_admission
         PROPERTIES TIMEOUT 90)
+endif()
 
 # Shared-source v1 parity snapshot: executable LLVM IR + linked native guests
 # from byte-identical, SHA-pinned common-source #92 fixtures. These are
@@ -9342,6 +9340,7 @@ if(BUILD_TESTING)
           --compiler "$<TARGET_FILE:oreslang-llvmc>"
           --clang "${ORE_NATIVE_GUEST_V1_CLANG}")
     set_tests_properties(native_shared_borrow_v2_real_compiler PROPERTIES TIMEOUT 120)
+endif()
 # HOST-ONLY Option<T> recursive flatten substrate. Source-language admission,
 # Future<T> scheduler integration, and guest execution remain independent gates.
 if(BUILD_TESTING)
@@ -9869,7 +9868,6 @@ if(BUILD_TESTING)
 
         # In addition to legacy .ores, run the three exact shared .atto
         # compiler-plus-Clang guest vectors. All must return native i64 42.
-        foreach(macro_case IN ITEMS literal-42 identity-42 nested-42)
         foreach(macro_case IN ITEMS literal-42 identity-42 nested-42 arithmetic-42)
             set(macro_fixture
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-macro-scalar-v1/${macro_case}.atto")
