@@ -129,6 +129,19 @@ public:
     }
 #endif
 
+#if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
+    // Build-time test seam only. Cannot be invoked from production binaries
+    // or from guest Oreslang code; the native scheduler remains authoritative.
+    void fail_next_writer_promotion_for_test() noexcept {
+        fail_next_promotion_.store(true, std::memory_order_release);
+    }
+    // Inject one allocation failure after admission credits have been
+    // reserved but before an outgoing payload becomes publicly queued.
+    void fail_next_buffered_enqueue_for_test() noexcept {
+        fail_next_enqueue_.store(true, std::memory_order_release);
+    }
+#endif
+
     /** Write acknowledgement means mailbox admission, NOT actor execution. */
     std::shared_future<void> write_async(std::size_t edge, std::string payload) {
         // Shared admission and exclusive closure share one barrier. Writes
@@ -141,6 +154,10 @@ public:
             return failed_void("native actor pipe is closed");
         if (payload.size() > max_payload_bytes)
             return failed_void("native actor pipe payload exceeds byte budget");
+        // A failed writer promotion can leave an empty buffer slot while
+        // older writers remain pending. Preserve their admission order and
+        // enforce the writer bound regardless of buffer occupancy.
+        if (link.readers.empty() && link.writers.size() >= link.capacity)
         // Byte credit covers queued payloads AND pending writers. Even with
         // the 16 MiB per-edge limit, a 4096-edge graph could otherwise retain
         // up to 64 GiB. Reserve a second 64 MiB graph-wide payload credit.
@@ -212,9 +229,108 @@ public:
             buffered_message_count_.fetch_sub(1, std::memory_order_acq_rel);
             throw;
         }
+        if (link.messages.size() == link.capacity && buffered
+                && link.writers.size() >= link.capacity)
+            return failed_void("native actor pipe pending-write budget exceeded");
+        auto pending = std::make_shared<PendingWrite>(std::move(payload));
+        auto future = pending->promise.get_future().share();
+        if (!buffered) {
+            auto recipient = std::move(link.readers.front());
+            link.readers.pop_front();
+            recipient->set_value(std::move(pending->payload));
+            pending->promise.set_value();
+            return future;
+        }
+        const auto bytes = pending->payload.size();
+        if (!reserve_graph_buffered_message())
+            return failed_void("native actor pipe graph message budget exhausted");
+        if (!reserve_graph_buffered_bytes(bytes)) {
+            buffered_message_count_.fetch_sub(1, std::memory_order_acq_rel);
+            return failed_void("native actor pipe graph byte credit exhausted");
+        }
+        // Queued payloads and pending writers both own one reservation.
+        // A deque allocation failure must not leak credit or a hidden Future.
+        const bool queued = link.messages.size() < link.capacity;
+        try {
+            if (!buffered) {
+                auto recipient = std::move(link.readers.front());
+                link.readers.pop_front();
+                // Direct handoff has fulfilled an outstanding read. Release
+                // its global promise slot before publication of the result.
+                pending_reader_count_.fetch_sub(1, std::memory_order_acq_rel);
+                recipient->set_value(std::move(pending->payload));
+                pending->promise.set_value();
+            } else if (link.writers.empty() && link.messages.size() < link.capacity) {
+                // Never let a new write leapfrog an older pending writer
+                // after allocation failure created a temporary buffer gap.
+#if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
+            if (fail_next_enqueue_.exchange(
+                    false, std::memory_order_acq_rel))
+                throw std::bad_alloc();
+#endif
+            if (queued)
+                link.messages.push_back(std::move(pending->payload));
+            else
+                link.writers.push_back(std::move(pending));
+        } catch (...) {
+            graph_buffered_bytes_.fetch_sub(bytes, std::memory_order_acq_rel);
+            buffered_message_count_.fetch_sub(1, std::memory_order_acq_rel);
+            throw;
+        }
         link.buffered_bytes += bytes;
         if (queued) pending->promise.set_value();
         return future;
+    }
+
+    /**
+     * Host-only, all-or-nothing emission from ONE receive turn to ONE
+     * bounded downstream edge. This is not cross-edge forward_all: the DAG
+     * fan-out contract reports per-edge partial admission independently.
+     *
+     * This strict nonblocking path refuses a reader-waiter or pending writer
+     * rather than bypassing FIFO or settling a Future before publication.
+     * The caller may suspend/retry on a later authorized scheduler turn.
+     */
+    bool try_write_turn_atomic(
+            std::size_t edge, const std::vector<std::string>& payloads) {
+        std::shared_lock<std::shared_mutex> publication(publication_mutex_);
+        auto& link = at(edge);
+        std::lock_guard<std::mutex> lock(link.mutex);
+        if (closed_.load(std::memory_order_acquire) || link.closed)
+            throw std::logic_error("native actor pipe is closed");
+        if (payloads.empty()) return true;
+        if (!link.writers.empty() || !link.readers.empty())
+            return false; // no admission may pass earlier waiting work
+        if (payloads.size() > link.capacity - link.messages.size())
+            return false;
+        std::size_t bytes = 0;
+        for (const auto& payload : payloads) {
+            if (payload.size() > max_payload_bytes)
+                throw std::invalid_argument("native actor pipe payload exceeds byte budget");
+            if (payload.size() >
+                    max_edge_buffered_bytes - link.buffered_bytes - bytes)
+                return false;
+            bytes += payload.size();
+        }
+
+        // All potentially throwing copies/allocations finish before any
+        // mailbox DATA or message/byte credit becomes publicly visible.
+        std::deque<std::string> prepared(link.messages);
+        for (const auto& payload : payloads) prepared.push_back(payload);
+        if (!reserve_graph_buffered_messages(payloads.size()))
+            return false;
+        if (!reserve_graph_buffered_bytes(bytes)) {
+            buffered_message_count_.fetch_sub(
+                payloads.size(), std::memory_order_acq_rel);
+            return false;
+        }
+
+        // std::deque::swap with equal std::allocator is noexcept. Under
+        // the edge lock + close publication barrier this is one commit:
+        // no reader observes a prefix and no STOP interleaves with it.
+        link.messages.swap(prepared);
+        link.buffered_bytes += bytes;
+        return true;
     }
 
     std::shared_future<std::string> read_async(std::size_t edge) {
@@ -248,12 +364,26 @@ public:
                 // receives its previously-admitted message.
                 try {
 #if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS) || defined(ORES_ACTOR_PIPE_TEST_FAULT_INJECTION)
+#ifdef ORES_ACTOR_PIPE_TEST_FAULT_INJECTION
+                    if (fail_next_writer_promotion_.exchange(
+                // A failed deque allocation during promotion must not leak
+                // this pending writer's already-reserved byte credits or
+                // strand its admission Future. The consumed reader still
+                // receives its previously-admitted message.
+                try {
+#if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
                     if (fail_next_promotion_.exchange(
                             false, std::memory_order_acq_rel))
                         throw std::bad_alloc();
 #endif
                     link.messages.push_back(std::move(waiting->payload));
                 } catch (...) {
+                    link.buffered_bytes -= bytes;
+                    graph_buffered_bytes_.fetch_sub(
+                        bytes, std::memory_order_acq_rel);
+                    buffered_message_count_.fetch_sub(1, std::memory_order_acq_rel);
+                    try { waiting->promise.set_exception(std::current_exception()); }
+                    catch (...) { }
                     link.buffered_bytes -= bytes;
                     graph_buffered_bytes_.fetch_sub(
                         bytes, std::memory_order_acq_rel);
@@ -474,6 +604,7 @@ private:
             throw std::invalid_argument("native pipeline graph message budget invalid");
         if (max_pending_readers_ == 0 || max_pending_readers_ > 65536)
             throw std::invalid_argument("native pipeline pending reader capacity outside 1..65536");
+            throw std::invalid_argument("native pipeline graph message budget invalid");
         // Allocate all independently bounded edges before publishing the
         // supervised group. Outbound order is caller-defined graph order.
         edges_.reserve(schema_.size());
@@ -518,6 +649,27 @@ private:
                     std::memory_order_relaxed)) return true;
         }
         return false;
+    }
+
+    /** The subtraction form avoids unsigned size_t overflow. */
+    bool try_reserve_buffered_bytes(std::size_t bytes) noexcept {
+        auto used = buffered_payload_bytes_.load(std::memory_order_relaxed);
+        while (used <= max_buffered_bytes_
+                && bytes <= max_buffered_bytes_ - used) {
+            if (buffered_payload_bytes_.compare_exchange_weak(
+                    used, used + bytes, std::memory_order_acq_rel,
+                    std::memory_order_relaxed))
+                return true;
+    bool reserve_graph_buffered_messages(std::size_t count) noexcept {
+        auto current = buffered_message_count_.load(std::memory_order_relaxed);
+        do {
+            if (current > max_buffered_messages_ ||
+                    count > max_buffered_messages_ - current)
+                return false;
+        } while (!buffered_message_count_.compare_exchange_weak(
+            current, current + count, std::memory_order_acq_rel,
+            std::memory_order_relaxed));
+        return true;
     }
 
     bool reserve_graph_buffered_message() noexcept {
@@ -614,6 +766,12 @@ private:
     std::atomic<bool> fail_next_enqueue_{false};
     std::atomic<bool> fail_next_pending_allocation_{false};
     std::atomic<bool> fail_next_reader_enqueue_{false};
+#ifdef ORES_ACTOR_PIPE_TEST_FAULT_INJECTION
+    std::atomic<bool> fail_next_writer_promotion_{false};
+    std::atomic<std::size_t> graph_buffered_bytes_{0};
+#if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
+    std::atomic<bool> fail_next_promotion_{false};
+    std::atomic<bool> fail_next_enqueue_{false};
 #endif
 };
 
