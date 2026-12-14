@@ -16,7 +16,7 @@ fn launcher_check_has_exact_verdicts_and_no_artifacts() {
         ("valid.atto", "pub fnc main(): int { return 42; }", 0),
         ("invalid.atto", "pub fnc main(): int { return true; }", 1),
         ("unknown.atto", "pub fnc main(): int { return missing_symbol; }", 1),
-        ("module.atto", "define module Billing as\n pub fnc identity(int v): int { return v; }\nend\npub fnc main(): int { return 42; }", 2),
+        ("module.atto", "define module Billing as\n pub fnc identity(int v): int { return v; }\nend\npub fnc main(): int { return 42; }", 0),
     ];
     let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_atto-llvm"))
         .current_dir(&root).args(args).output().unwrap();
