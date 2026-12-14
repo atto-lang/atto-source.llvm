@@ -1,5 +1,7 @@
 #include "oreslang/runtime/NativePolicyReadProbe.hpp"
+#include <atomic>
 #include <cassert>
+#include <thread>
 #include <deque>
 #include <iostream>
 #include <limits>
@@ -56,6 +58,38 @@ int main() {
         try { (void)p.try_read(0); } catch(const std::invalid_argument&) { backward=true; }
         assert(overflow&&backward&&a.size()==1);
     }
+    // Each thread owns its own activation, but both contend on one real channel.
+    // A losing probe must preserve its one-shot credit for the next message.
+    for (int race=0; race<128; ++race) {
+        Channel a;
+        assert(a.try_write(41));
+        std::atomic<int> ready{0}, finished{0};
+        std::atomic<bool> start{false}, again{false};
+        std::array<One::Outcome,2> first{}, second{};
+        auto drive=[&](std::size_t i){
+            const ReadyPolicyConfig cfg{0,0,0,0,1};
+            One p({{{&a,cfg}}});
+            ready.fetch_add(1,std::memory_order_release);
+            while(!start.load(std::memory_order_acquire)) std::this_thread::yield();
+            first[i]=p.try_read(0);
+            finished.fetch_add(1,std::memory_order_release);
+            while(!again.load(std::memory_order_acquire)) std::this_thread::yield();
+            second[i]=p.try_read(1);
+        };
+        std::thread x(drive,0), y(drive,1);
+        while(ready.load(std::memory_order_acquire)!=2) std::this_thread::yield();
+        start.store(true,std::memory_order_release);
+        while(finished.load(std::memory_order_acquire)!=2) std::this_thread::yield();
+        assert(a.size()==0&&a.try_write(42));
+        again.store(true,std::memory_order_release);
+        x.join();y.join();
+        std::size_t winner=first[0].kind==One::Kind::value?0:1, loser=1-winner;
+        assert(first[winner].kind==One::Kind::value&&first[winner].value==41);
+        assert(first[loser].kind==One::Kind::miss);
+        assert(second[winner].kind==One::Kind::exhausted);
+        assert(second[loser].kind==One::Kind::value&&second[loser].value==42);
+        assert(a.size()==0&&a.pending_readers()==0);
+    }
     std::uint64_t edges=0;
     for(int seq=0;seq<7776;seq++){
         Channel a,b;
@@ -95,5 +129,5 @@ int main() {
         }
     }
     assert(edges==38880);
-    std::cout<<"NATIVE_POLICY_READ_PROBE_PASS traces=7776 transitions="<<edges<<'\n';
+    std::cout<<"NATIVE_POLICY_READ_PROBE_PASS traces=7776 races=128 transitions="<<edges<<'\n';
 }
