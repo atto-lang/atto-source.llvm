@@ -2588,6 +2588,8 @@ impl Parser {
             self.expect(Tok::Arrow, "'->' in a return match arm")?;
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
+                let body = self.parse_block()?;
+                if !Self::return_match_arm_has_result(&body) {
                 if result_type.is_some() {
                     return Err(unsupported(apos, "braced typed match requires checked result-flow lowering"));
                 }
