@@ -3,7 +3,6 @@
 #include "OwnedVersionedLeftRightSnapshotV1.h"
 #include <array>
 #include <memory>
-#include <thread>
 #include <stdexcept>
 
 namespace oreslang {
@@ -13,11 +12,17 @@ namespace oreslang {
 class NativeMetadataMaintenanceV1 final {
     struct Entry { std::shared_ptr<void> store; void(*step)(void*) noexcept=nullptr; };
     std::array<Entry,4> entries_{};
-    const std::thread::id owner_=std::this_thread::get_id();
+    struct Identity {};
+    static inline thread_local std::shared_ptr<const Identity> carrier_;
+    static std::shared_ptr<const Identity> bind(){
+        if(!carrier_)carrier_=std::make_shared<Identity>();
+        return carrier_;
+    }
+    const std::shared_ptr<const Identity> owner_=bind();
     std::size_t cursor_=0;
     bool running_=false;
     void require_owner() const {
-        if(owner_!=std::this_thread::get_id()||running_)
+        if(owner_!=carrier_||running_)
             throw std::logic_error("maintenance owner or active driver");
     }
     void step() noexcept {
