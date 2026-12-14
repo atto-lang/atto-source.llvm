@@ -143,6 +143,10 @@ inline SourceCheckedLaunch verify(const Request& input) {
             v.length > v.allocation_bytes ||
             v.offset > v.allocation_bytes - v.length)
             deny("GPU-LAUNCH-005", "invalid generation, alignment, byte range or overflow");
+        // Reject an unrecognized enum value before interpreting it as a write loan.
+        if (v.access != Access::Read && v.access != Access::Write &&
+                v.access != Access::ReadWrite)
+            deny("GPU-LAUNCH-005", "invalid device-buffer access mode");
         if (kind == Parameter::ReadF32 && v.access != Access::Read)
             deny("GPU-LAUNCH-005", "read parameter requires immutable read view");
         if (kind == Parameter::WriteF32 && v.access == Access::Read)

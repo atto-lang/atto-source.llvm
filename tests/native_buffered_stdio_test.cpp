@@ -115,4 +115,37 @@ int main(){
     assert(out.finish_sink(blocked->ticket,true)==R::Failed);
     assert(out.drained() && out.accepted_bytes()==0 && out.shutdown_drain_status()==R::Failed);
     std::cout<<"PASS: independent diagnostic delivery and physical retirement\n";
+
+    // Differential check against owned admission. Rejected fast attempts
+    // are not replayed into the reference, so record IDs expose any hidden
+    // allocation of an identity or queue slot on the pressure path.
+    const std::array<std::string_view,7> vectors={"","a","é","€","😀","a😀","abcdefgh"};
+    std::size_t histories=0,probes=0;
+    for(std::size_t cap=1;cap<=8;++cap)for(std::size_t slots=1;slots<=3;++slots)
+    for(auto v1:vectors)for(auto v2:vectors)for(auto v3:vectors){
+        Q candidate(slots,cap,2,cap),reference(slots,cap,2,cap);
+        for(auto v:{v1,v2,v3}){
+            auto bytes=candidate.accepted_bytes(),count=candidate.accepted_records();
+            auto result=candidate.try_admit_immediate(a,v);
+            if(v.size()>cap)assert(result==R::Oversize);
+            else if(count<slots && v.size()<=cap-bytes){
+                assert(result==R::Accepted && reference.admit(a,v).result==R::Accepted);
+            }else assert(!result);
+            assert(candidate.accepted_bytes()==reference.accepted_bytes());
+            assert(candidate.accepted_records()==reference.accepted_records());
+            assert(candidate.pending_records()==0 && candidate.pending_bytes()==0);
+            ++probes;
+        }
+        candidate.seal();reference.seal();
+        while(auto lhs=candidate.take_sink()){
+            auto rhs=reference.take_sink();
+            assert(rhs && lhs->ticket.id==rhs->ticket.id && lhs->payload==rhs->payload);
+            assert(candidate.finish_sink(lhs->ticket,true)==R::Accepted);
+            assert(reference.finish_sink(rhs->ticket,true)==R::Accepted);
+        }
+        assert(candidate.shutdown_drain_status()==R::Accepted && reference.shutdown_drain_status()==R::Accepted);
+        ++histories;
+    }
+    assert(histories==8232 && probes==24696);
+    std::cout<<"LLVM_STDIO_IMMEDIATE_DIFFERENTIAL_PASS histories="<<histories<<" probes="<<probes<<"\n";
 }
