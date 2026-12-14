@@ -12009,3 +12009,17 @@ if(BUILD_TESTING)
     add_test(NAME atto_native_ready_policy_host_only COMMAND atto-native-ready-policy-host-test)
     set_tests_properties(atto_native_ready_policy_host_only PROPERTIES TIMEOUT 180)
 endif()
+
+# Native host-only immediate policy read composition.
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    add_executable(atto-native-policy-read-probe-test tests/native_policy_read_probe_test.cpp)
+    target_include_directories(atto-native-policy-read-probe-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-native-policy-read-probe-test PRIVATE cxx_std_17)
+    target_compile_options(atto-native-policy-read-probe-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(atto-native-policy-read-probe-test PRIVATE Threads::Threads)
+    add_test(NAME atto_native_policy_read_probe_host_only COMMAND atto-native-policy-read-probe-test)
+    set_tests_properties(atto_native_policy_read_probe_host_only PROPERTIES TIMEOUT 60)
+endif()
