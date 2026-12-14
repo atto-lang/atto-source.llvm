@@ -6694,6 +6694,17 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_reserved_java_keywords.py"
             "$<TARGET_FILE:oreslang-llvmc>")
+    # Do not accept sealed declarations until native class/interface metadata,
+    # admission and typed exhaustive matching are implemented.
+    add_test(NAME native_sealed_permits_fail_closed
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_sealed_permits_fail_closed.py"
+            "$<TARGET_FILE:oreslang-llvmc>")
+    set_tests_properties(native_sealed_permits_fail_closed PROPERTIES TIMEOUT 60)
+    add_test(NAME native_sealed_permits_harness_selftest
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_sealed_permits_harness.py")
+    set_tests_properties(native_sealed_permits_harness_selftest PROPERTIES TIMEOUT 60)
     # Focused unsafe admission is independently reportable. The full keyword
     # parity suite remains registered and mandatory; no failure is hidden.
     add_test(NAME native_unsafe_g0_admission

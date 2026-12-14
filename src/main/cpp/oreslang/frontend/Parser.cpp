@@ -2389,6 +2389,11 @@ public:
             fail("NAMESPACE_HEADER_ORDER: namespace header must precede imports and declarations");
         }
         bool wrapped_module = false;
+        if (accept("define")) {
+            // Contextual type modifiers are recognized as unsupported syntax,
+            // never misparsed as ordinary class/actor/function declarations.
+            if (token_.text == "sealed" || token_.text == "final")
+                fail("native sealed/final/permits hierarchy unsupported");
         if (token_.text == "import")
             fail("native contract imports require a validated cross-unit linker");
         // An external mtd receive/init is an actor runtime-only entrypoint,
@@ -2542,6 +2547,9 @@ public:
         }
         while (token_.kind != Kind::End
                 && !(wrapped_module && token_.text == "end")) {
+            if (accept("define")) {
+                if (token_.text == "sealed" || token_.text == "final")
+                    fail("native sealed/final/permits hierarchy unsupported");
             if (token_.text == "export") {
                 // File-level export metadata must not be minted inside a
                 // module wrapper and treated as a root symbol capability.
@@ -4130,6 +4138,9 @@ private:
 
     ClassDecl class_declaration() {
         ClassDecl result;
+        result.name = identifier();
+        if (token_.text == "permits" || token_.text == "from")
+            fail("native sealed/final/permits hierarchy unsupported");
         result.name = nominal_declaration_name();
         if (result.name == "Option" || result.name == "Result") fail("native sum type names are compiler-owned");
         if (callable_nominal_name(result.name))
