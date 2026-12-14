@@ -61,6 +61,9 @@ struct Expression {
     // Minted ONLY by the parser for a compiler-owned Box<int>.get() call.
     // The raw Box owner is non-Copy and must never lower as an i64 value.
     bool native_box_read = false;
+    // Source-only unresolved name-bearing argument. Pair-aware binding must
+    // prove the effective key/type before any native scalar emission.
+    bool named_pun = false;
     mutable ScalarType resolved_type = ScalarType::I64;
     ScalarType cast_target = ScalarType::I64; // checked, identity-only native scalar cast
     mutable std::string resolved_class;
@@ -106,7 +109,7 @@ struct Expression {
 inline std::optional<ScalarType> closed_recur_operand(
         const Expression& e, const std::vector<std::string>& scope, unsigned depth = 0) {
     using K = Expression::Kind;
-    if (depth > 32 || e.native_box_read || !e.resolved_class.empty() ||
+    if (depth > 32 || e.native_box_read || e.named_pun || !e.resolved_class.empty() ||
         !e.sum_type.empty() || !e.arguments.empty() || !e.argument_names.empty() ||
         !e.type_arguments.empty() || e.type_arguments_present || e.trap_origin ||
         e.pipeline_stage || e.condition || e.condition_lhs || e.condition_rhs ||
