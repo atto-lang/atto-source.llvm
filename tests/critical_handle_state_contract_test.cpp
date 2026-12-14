@@ -9,6 +9,8 @@ static constexpr std::uint32_t READ = static_cast<std::uint32_t>(FunctionEffect:
 static constexpr std::uint32_t WRITE = static_cast<std::uint32_t>(FunctionEffect::StateWrite);
 static constexpr std::uint32_t SUSPEND = static_cast<std::uint32_t>(FunctionEffect::Suspend);
 static constexpr std::uint32_t IO = static_cast<std::uint32_t>(FunctionEffect::Io);
+static constexpr std::uint32_t BLOCK = static_cast<std::uint32_t>(FunctionEffect::Block);
+static constexpr std::uint32_t FFI = static_cast<std::uint32_t>(FunctionEffect::Ffi);
 
 int main() {
     CriticalStateCallback c{};
@@ -108,19 +110,33 @@ int main() {
     CHECK(admit_critical_handle_state(c, row(READ))
             == CriticalStateAdmission::EffectExceedsWith);
     CHECK(admit_critical_handle_state(c, row(READ | IO))
+            == CriticalStateAdmission::CriticalBodyIo);
+    c.inferred = row(READ | BLOCK);
+    CHECK(admit_critical_handle_state(c, row(READ | BLOCK))
+            == CriticalStateAdmission::CriticalBodyBlocking);
+    c.inferred = row(READ | FFI);
+    CHECK(admit_critical_handle_state(c, row(READ | FFI))
+            == CriticalStateAdmission::CriticalBodyForeign);
+    c.inferred = row(READ | WRITE);
+    CHECK(admit_critical_handle_state(c, row(READ | WRITE | IO | BLOCK | FFI | SUSPEND))
             == CriticalStateAdmission::Accept);
 
+    // Even a generation-fenced continuation cannot suspend WITH a live
+    // sealed-state callback loan. The loan must retire before handoff.
     c.inferred = row(READ | SUSPEND);
     CHECK(admit_critical_handle_state(c, row(READ | SUSPEND))
-            == CriticalStateAdmission::MissingContinuationFence);
+            == CriticalStateAdmission::LoanAcrossSuspension);
     c.continuation_generation_fenced = true;
     CHECK(admit_critical_handle_state(c, row(READ | SUSPEND))
-            == CriticalStateAdmission::Accept);
+            == CriticalStateAdmission::LoanAcrossSuspension);
     c.state_loan_live_across_suspend = true;
     CHECK(admit_critical_handle_state(c, row(READ | SUSPEND))
             == CriticalStateAdmission::LoanAcrossSuspension);
+    c.inferred = row(READ);
+    CHECK(admit_critical_handle_state(c, row(READ))
+            == CriticalStateAdmission::LoanAcrossSuspension);
     c.state_loan_live_across_suspend = false;
-    CHECK(admit_critical_handle_state(c, row(READ | SUSPEND))
+    CHECK(admit_critical_handle_state(c, row(READ))
             == CriticalStateAdmission::Accept);
 
     // Trusted admission must not accept forged/reserved bits in either the

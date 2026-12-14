@@ -1,0 +1,46 @@
+name: Native DOP capacity-copy parity
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/DopLayout.hpp'
+      - 'tests/dop_capacity_copy_parity_test.cpp'
+      - 'tests/dop_alignment_parity_test.cpp'
+      - '.github/workflows/dop-capacity-copy-parity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        optimization: [-O0, -O2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute native layout planner against independent oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          for p in src/main/cpp/oreslang/runtime/DopLayout.hpp tests/dop_capacity_copy_parity_test.cpp tests/dop_alignment_parity_test.cpp; do
+            test "$(git rev-parse "HEAD:$p")" = "$(git hash-object --no-filters "$p")"
+          done
+          "$CXX" -std=c++17 "$OPT" -Wall -Wextra -Wpedantic -Werror \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp \
+            tests/dop_capacity_copy_parity_test.cpp -o "$RUNNER_TEMP/dop-capacity-copy-parity"
+          timeout 60s "$RUNNER_TEMP/dop-capacity-copy-parity"
+          "$CXX" -std=c++17 "$OPT" -Wall -Wextra -Wpedantic -Werror \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp \
+            tests/dop_alignment_parity_test.cpp -o "$RUNNER_TEMP/dop-alignment-parity"
+          timeout 60s "$RUNNER_TEMP/dop-alignment-parity"

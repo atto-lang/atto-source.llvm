@@ -25,6 +25,20 @@ static bool rejected(const std::function<void()>& fn) {
 }
 
 int main() {
+    // Unicode is a spelling change, not a new alias or projection authority.
+    Graph unicode;
+    unicode.entry = {{"Φ", cell(kOwned)}, {"φ", cell(kOwned)}, {"数量.𠮷", cell(kOwned)}};
+    unicode.blocks = {{{op(Kind::Read, "Φ"), op(Kind::Read, "φ"),
+                        op(Kind::Read, "数量.𠮷")}, {}}};
+    verify(unicode);
+    unicode.entry = {{"数量", cell(kOwned)}, {"数量.𠮷", cell(kOwned)}};
+    unicode.blocks = {{{}, {}}};
+    assert(rejected([&] { verify(unicode); }));
+    for (const char* invalid : {"数量[0]", "数量.$a", "数量.¬", "\xed\xa0\x80", "数量.\xe2\x80\xae"}) {
+        unicode.entry = {{invalid, cell(kOwned)}};
+        assert(rejected([&] { verify(unicode); }));
+    }
+
     // Both incoming paths initialize the owner before the join.
     Graph both;
     both.entry = {{"x", cell(kUninitialized)}};
@@ -616,6 +630,30 @@ int main() {
     bounded_graph.entry = {{"x", cell(kOwned)}};
     bounded_graph.blocks = {{{op(Kind::Read, "x")}, {}}};
     verify(bounded_graph);
+
+
+    // Suspension must reject all live lexical loans, including field loans.
+    Graph suspension_guard;
+    suspension_guard.entry = {{"x", cell(kOwned)}};
+    suspension_guard.blocks = {{{op(Kind::BorrowShared, "x"),
+                                 op(Kind::Suspend, ""),
+                                 op(Kind::ReleaseShared, "x")}, {}}};
+    assert(rejected([&] { verify(suspension_guard); }));
+    suspension_guard.blocks[0].operations = {
+        op(Kind::BorrowShared, "x"),
+        op(Kind::ReleaseShared, "x"),
+        op(Kind::Suspend, "")};
+    verify(suspension_guard);
+    suspension_guard.blocks[0].operations = {
+        op(Kind::BorrowExclusive, "x"), op(Kind::Suspend, "")};
+    assert(rejected([&] { verify(suspension_guard); }));
+    suspension_guard.entry = {{"x.field", cell(kOwned)}, {"x.other", cell(kOwned)}};
+    suspension_guard.blocks[0].operations = {
+        op(Kind::BorrowShared, "x.field"), op(Kind::Suspend, "")};
+    assert(rejected([&] { verify(suspension_guard); }));
+    suspension_guard.blocks[0].operations = {op(Kind::Suspend, ""),
+                                            op(Kind::Read, "x.other")};
+    verify(suspension_guard);
 
     return 0;
 }
