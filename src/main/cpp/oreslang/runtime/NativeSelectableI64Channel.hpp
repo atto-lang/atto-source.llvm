@@ -318,6 +318,74 @@ public:
         return WriteStatus::Written;
     }
 
+    enum class CombinationStatus { Miss, Value, Exhausted };
+    template <std::size_t N>
+    struct CombinationReadResult {
+        CombinationStatus status = CombinationStatus::Miss;
+        std::size_t count = 0;
+        std::array<std::size_t, N> indices{};
+        std::array<std::int64_t, N> values{};
+    };
+
+    // Trusted immediate combination. Stable state-identity lock order, no
+    // callbacks dispatched under channel locks. Caller must publish every
+    // nonempty batch after its private policy/selection commit.
+    template <std::size_t N>
+    static CombinationReadResult<N> try_read_combination_deferred(
+            const std::array<NativeSelectableI64Channel*, N>& channels,
+            std::size_t quorum, std::array<NotificationBatch, N>& notifications) {
+        static_assert(N >= 2 && N <= 64, "bounded combination arity");
+        if (!quorum || quorum > N) throw std::invalid_argument("invalid read quorum");
+        std::array<State*, N> order{};
+        for (std::size_t i = 0; i < N; ++i) {
+            if (!channels[i]) throw std::invalid_argument("null read channel");
+            require_empty_batch(notifications[i]);
+            order[i] = channels[i]->state_.get();
+        }
+        std::sort(order.begin(), order.end(), std::less<State*>{});
+        if (std::adjacent_find(order.begin(), order.end()) != order.end())
+            throw std::invalid_argument("aliased combination channel");
+        std::array<std::unique_lock<std::mutex>, N> locks;
+        for (std::size_t i = 0; i < N; ++i)
+            locks[i] = std::unique_lock<std::mutex>(order[i]->mutex);
+        CombinationReadResult<N> result;
+        std::size_t possible = 0;
+        for (std::size_t i = 0; i < N; ++i) {
+            const auto& s = *channels[i]->state_;
+            if (s.count || !s.closed) ++possible;
+            if (s.count && result.count < quorum) {
+                result.indices[result.count] = i;
+                result.values[result.count++] = s.values[s.head];
+            }
+        }
+        if (result.count != quorum) {
+            result = {};
+            if (possible < quorum) result.status = CombinationStatus::Exhausted;
+            return result;
+        }
+        // Snapshot every selected endpoint before consuming even one value.
+        // Capture failure cannot publish a partial group.
+        try {
+            for (std::size_t k = 0; k < quorum; ++k) {
+                auto& c = *channels[result.indices[k]];
+                const auto& s = *c.state_;
+                if (s.closed && s.count == 1)
+                    c.capture_locked(s.readers, notifications[k]);
+                else c.capture_locked(s.writers, notifications[k]);
+            }
+        } catch (...) {
+            for (auto& batch : notifications) batch.reset();
+            throw;
+        }
+        for (std::size_t k = 0; k < quorum; ++k) {
+            auto& s = *channels[result.indices[k]]->state_;
+            s.head = (s.head + 1) % Capacity;
+            --s.count;
+        }
+        result.status = CombinationStatus::Value;
+        return result;
+    }
+
     // Trusted immediate read with notification publication deferred to caller.
     // Caller must dispatch the batch after its own commit effects settle.
     ReadResult try_read_result_deferred(NotificationBatch& notifications) {

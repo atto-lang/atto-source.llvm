@@ -12017,3 +12017,17 @@ if(BUILD_TESTING)
     add_test(NAME atto_native_policy_read_probe_host_only COMMAND atto-native-policy-read-probe-test)
     set_tests_properties(atto_native_policy_read_probe_host_only PROPERTIES TIMEOUT 60)
 endif()
+
+# Native host-only transactional immediate combination.
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    add_executable(atto-native-policy-combination-test tests/native_policy_combination_test.cpp)
+    target_include_directories(atto-native-policy-combination-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-native-policy-combination-test PRIVATE cxx_std_17)
+    target_compile_options(atto-native-policy-combination-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(atto-native-policy-combination-test PRIVATE Threads::Threads)
+    add_test(NAME atto_native_policy_combination_host_only COMMAND atto-native-policy-combination-test)
+    set_tests_properties(atto_native_policy_combination_host_only PROPERTIES TIMEOUT 120)
+endif()
