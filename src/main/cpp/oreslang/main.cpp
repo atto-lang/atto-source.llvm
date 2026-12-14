@@ -570,6 +570,8 @@ static int run_native_effect_analysis(const oreslang::Program& program,
            << " shown=" << std::min(shown, std::size_t{100})
            << "; no full-language effect, guest execution, or runtime proof\n";
     return 0;
+}
+
 // This deliberately narrow strict AOT admission path proves *static scalar
 // call graph closure* before LLVM IR emission. It is not proof of actor heaps,
 // complete guest AOT, whole-program no-GC, WCET, or linker/FFI reachability.
@@ -1728,6 +1730,8 @@ int main(int argc, char** argv) {
         wasm32_target || cortex_m_target || experimental_owned_int ||
         experimental_rt_scalar_loop || bounded_allocator_provider)) {
         std::cerr << "--analyze currently requires the plain host native subset; incompatible options\n";
+        return 2;
+    }
     // The versioned scalar ABI is deliberately isolated from other experimental
     // selectors and cannot silently fall back to the legacy or multi-kind ABI.
     if (atto_scalar_actor_abi) {
@@ -1892,6 +1896,8 @@ int main(int argc, char** argv) {
              experimental_rt_scalar_loop || tree_shake || !tree_shake_roots.empty() ||
              target_seen || bounded_allocator_provider || allocator_provider_seen)) {
         std::cerr << "--analyze is a host no-codegen source-admission mode; cannot combine with codegen, RT or target flags\n";
+        return 2;
+    }
     if ((sealed_scalar_aot || sealed_class_fields_aot || actor_region_v1_aot) &&
         (wasm32_target || cortex_m_target || experimental_owned_int ||
          experimental_rt_scalar_loop || native_hard_rt_profile || rt_check_only ||
@@ -1944,7 +1950,6 @@ int main(int argc, char** argv) {
     if (admittedLevel != oreslang::CoreLog::Level::Off)
         coreLog.reset(new (std::nothrow) oreslang::CoreLog(admittedLevel));
     if (path == nullptr) {
-        std::cerr << "usage: oreslang-llvmc [--analyze] [--allocator-provider=bounded-arena] [--library-profile=core|std] [--constraint-descriptors] [--tree-shake] [--tree-shake-root=name ...] [--profile=native-hard-rt] [--rt-check] [--rt-entry=name/arity] [--rt-report=path] [--target=host|wasm32|wasm32-unknown-unknown|thumbv7m-none-eabi] [--experimental-owned-int] [--experimental-rt-scalar-loop] [--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] <source.atto|source.ores>\n"
         std::cerr << "usage: oreslang-llvmc [--guest-abi=tenant-vm|atto-wasm-actor-v1] [--experimental-pointer-int-aot] [--experimental-static-ffi-i64-aot] [--ffi-grant=atto.math.i64.v1] [--release|--strict-aot|--hard-rt] [--freestanding] [--deployment-profile=ebpf-xdp|ebpf-tc|carrier-linux|fpga-hls|asic-rtl (not yet certified)] [--allocator-provider=bounded-arena] [--library-profile=core|std] [--constraint-descriptors] [--aot-profile=sealed-scalar-v1|sealed-class-fields-v1|actor-region-v1] [--tree-shake] [--tree-shake-root=name ...] [--profile=native-hard-rt] [--check|--analyze] [--rt-check] [--rt-entry=name/arity] [--rt-report=path] [--target=host|wasm32|wasm32-unknown-unknown|thumbv7m-none-eabi|x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|i686-unknown-linux-gnu|armv7-unknown-linux-gnueabihf] [--experimental-owned-int] [--experimental-rt-scalar-loop] [--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] <source.atto|source.ores>\n"
                   << "Supported: int functions/parameters, return arithmetic, and same-module calls.\n";
         return 2;
@@ -2219,6 +2224,7 @@ int main(int argc, char** argv) {
             // This is after the real parser, linker and type/ownership gates.
             // Never emit IR or execute guest code in the analysis path.
             return print_native_analysis_v0(ast);
+        }
         if (analyze_effects) {
             // Determine whether the whole AST effect graph is even closed
             // before attempting native codegen. Buffer findings so an IR
