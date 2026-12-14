@@ -1,0 +1,70 @@
+; ActorArena.c scratch allocation arithmetic, 64-bit size_t.
+; Scope: one monotonic reservation, valid aligned offsets, not pointer base alignment.
+; The C implementation caps alignment at 64 and guards both additions.
+(set-logic QF_BV)
+(declare-const top (_ BitVec 64))
+(declare-const cap (_ BitVec 64))
+(declare-const bytes (_ BitVec 64))
+(declare-const alignment (_ BitVec 64))
+(define-fun zero () (_ BitVec 64) #x0000000000000000)
+(define-fun one () (_ BitVec 64) #x0000000000000001)
+(define-fun mask () (_ BitVec 64) (bvsub alignment one))
+(define-fun at () (_ BitVec 64) (bvand (bvadd top mask) (bvnot mask)))
+(define-fun end () (_ BitVec 64) (bvadd at bytes))
+(define-fun valid-alignment () Bool
+  (and (distinct alignment zero) (bvule alignment #x0000000000000040)
+       (= (bvand alignment mask) zero)))
+(define-fun round-guard () Bool (bvule top (bvsub #xffffffffffffffff mask)))
+(define-fun admitted () Bool
+  (and valid-alignment (distinct bytes zero) (bvule top cap) round-guard
+       (bvule at cap) (bvule bytes (bvsub cap at))))
+; Rounded offset is aligned.
+(push)
+(assert admitted)
+(assert (distinct (bvand at mask) zero))
+(check-sat)
+(pop)
+; New region cannot begin before the preceding high-water mark.
+(push)
+(assert admitted)
+(assert (bvult at top))
+(check-sat)
+(pop)
+; Alignment padding is bounded by alignment-1.
+(push)
+(assert admitted)
+(assert (bvugt (bvsub at top) mask))
+(check-sat)
+(pop)
+; End does not wrap or exceed capacity.
+(push)
+(assert admitted)
+(assert (or (bvule end at) (bvugt end cap)))
+(check-sat)
+(pop)
+; The high-water mark strictly increases on each successful allocation.
+(push)
+(assert admitted)
+(assert (bvule end top))
+(check-sat)
+(pop)
+; Removing the rounding overflow guard permits an overlapping offset.
+(push)
+(assert valid-alignment)
+(assert (distinct bytes zero))
+(assert (bvule top cap))
+(assert (bvule at cap))
+(assert (bvule bytes (bvsub cap at)))
+(assert (bvult at top))
+(check-sat)
+(pop)
+; Removing capacity check on bytes permits wrap or out-of-capacity end.
+(push)
+(assert valid-alignment)
+(assert (distinct bytes zero))
+(assert (bvule top cap))
+(assert round-guard)
+(assert (bvule at cap))
+(assert (or (bvule end at) (bvugt end cap)))
+(check-sat)
+(pop)
