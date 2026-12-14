@@ -198,6 +198,14 @@ int ores_native_actor_scheduler_reserve_wake(
     OresNativeActorRef target, uint64_t continuation_slot,
     uint64_t continuation_generation, uint64_t code_generation,
     uint64_t descriptor_generation, OresNativeWakeTicket* out);
+/* Verifies a ticket is currently RESERVED in this scheduler's own wake
+ * credit table and was reserved during the current authenticated DATA-mail
+ * turn with this original mail ordinal. False for copied/old tickets,
+ * foreign producers, generic callbacks, other mails or STOP. This is
+ * trusted-host capture-only; it does not grant authority at resume. */
+int ores_native_actor_scheduler_current_data_issued_wake(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket,
+    uint64_t expected_original_mail);
 int ores_native_actor_scheduler_transfer_wake(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 /* Cancellation succeeds only while still RESERVED (not transferred). */
@@ -214,6 +222,13 @@ OresNativeWakePublishStatus ores_native_actor_scheduler_publish_wake(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket,
     OresNativeWakeOutcome outcome);
 int ores_native_actor_scheduler_is_current_wake(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
+/* Exact scheduler-issued WAKE ticket, READY outcome, current physical
+ * producer claim and RUNNING phase are all required. CANCELLED/FAILED wakes
+ * and STOPPING cleanup return 0. Does not confer request identity by itself:
+ * trusted source admission must snapshot the originating DATA-mail receipt
+ * into an owned continuation before suspension. */
+int ores_native_actor_scheduler_is_current_ready_wake(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 size_t ores_native_actor_scheduler_outstanding_wake_loans(
     OresNativeActorScheduler* scheduler, OresNativeActorRef producer);
@@ -246,9 +261,84 @@ int ores_native_actor_scheduler_drain(OresNativeActorScheduler* scheduler);
 /* Whether this OS thread is currently executing a callback from scheduler.
  * Only intended for immediate deadlock prevention in VM teardown. */
 int ores_native_actor_scheduler_is_current_carrier(OresNativeActorScheduler* scheduler);
+/* Nonblocking global native carrier check for trusted CONTROL-only APIs.
+ * A carrier from ANY native scheduler (not just the supplied domain) must
+ * never call blocking request retirement or quiescence barriers. */
+int ores_native_actor_scheduler_is_any_current_carrier_v1(void);
+
+// Trusted-host ONLY callback gate. The scheduler serializes this bounded
+// nonallocating C operation against stop(), stop_sealed(), and retire() using
+// its lifecycle mutex. A STOP winning first never runs callback; a callback
+// winning first commits before STOP can acquire that same mutex.
+// CRITICAL: callback must not allocate, invoke guest code, call scheduler
+// APIs, suspend, block, acquire external mutexes, or run destructors.
+// This is NOT a guest-callable API or a generic executor.
+typedef int (*OresNativeActorBoundedCommitV1)(void* opaque);
+int ores_native_actor_scheduler_commit_if_live_v1(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+    OresNativeActorBoundedCommitV1 commit, void* opaque);
+
+// Trusted-host two-incarnation commit gate for DATA-only handoff ticket
+// publication. Both sender and recipient must still be live under the SAME
+// scheduler lock, excluding STOP/retire on either side. No guest callbacks,
+// dynamic allocation, blocking or scheduler reentrancy in commit.
+int ores_native_actor_scheduler_commit_if_both_live_v1(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef sender,
+    OresNativeActorRef recipient, OresNativeActorBoundedCommitV1 commit,
+    void* opaque);
+
+// Exact-incarnation STOP/retire readback for host CONTROL reconciliation.
+// Unlike !poll_ready, 0 here also denies forged/stale handles and a live
+// actor. A true result does not by itself prove DONE or quiescence.
+int ores_native_actor_scheduler_is_stopping_v1(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor);
+
+/*
+ * Host CONTROL lifecycle notification. One observer per exact actor
+ * generation, pre-registered before request ingress. Called ONCE under the
+ * scheduler lifecycle mutex when ordinary STOP, sealed STOP or runtime retire
+ * wins. The callback MUST do ONLY an atomic flag store; no locks, allocation,
+ * guest code, destructor, scheduler call, blocking or condition-variable work.
+ * It cannot close RequestLocal directly. An external CONTROL worker must
+ * handle subsequent closure/quiescence outside the scheduler mutex.
+ *
+ * unregister waits for any in-progress callback via the scheduler mutex,
+ * so caller may then free its notice storage. The scheduler MUST outlive the
+ * observer, and must not be destroyed before unregister returns.
+ */
+typedef void (*OresNativeActorStopNoticeV1)(void* opaque);
+int ores_native_actor_scheduler_register_stop_notice_v1(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+    OresNativeActorStopNoticeV1 notice, void* opaque);
+int ores_native_actor_scheduler_unregister_stop_notice_v1(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+    OresNativeActorStopNoticeV1 notice, void* opaque);
+
+
+
 /* Exact live actor identity for trusted callback/FFI bridges only. */
 int ores_native_actor_scheduler_is_current_actor(
     OresNativeActorScheduler* scheduler, OresNativeActorRef actor);
+/* Original DATA-mail admission sequence for the current authenticated
+ * physical actor carrier only. Returns 0 (without modifying *out_sequence)
+ * on any non-DATA, STOP, foreign actor/thread or nonexecuting context.
+ * The sequence is minted and stored alongside the DATA mailbox payload at
+ * successful admission; WAKE/SourceTask resume requires a separate issuance
+ * path and is intentionally unbound here. This is a trusted-host API, not
+ * a guest-callable source of HTTP request authority. */
+int ores_native_actor_scheduler_current_data_mail_sequence(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+    uint64_t* out_sequence);
+
+/* Read back the exact immutable DATA payload currently being dispatched.
+ * Only an authenticated physical actor DATA callback can read it; WAKE,
+ * CONTROL, STOP, other actors, detached Tasks and foreign threads cannot.
+ * The host-only mailbox-to-handoff bridge uses this to prove a redemption
+ * ticket is actually the envelope delivered in the current DATA turn.
+ * On denial the caller-provided output is not modified. No guest ABI. */
+int ores_native_actor_scheduler_current_data_payload(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor,
+    uint64_t* out_payload);
 /* Logical execution identity for the current guest turn. The execution id is
  * not a heap id and is not a carrier/thread id. For actor turns the allocation
  * domain names the actor-owned domain independently. Returns zero outside an

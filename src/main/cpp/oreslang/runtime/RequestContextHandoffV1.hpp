@@ -30,10 +30,13 @@
 // burn the ticket, so a wrong actor cannot destroy B's envelope.
 
 #include "oreslang/runtime/RequestLocalSchedulerTurnV1.hpp"
+#include "oreslang/runtime/NativeRequestLifecycleRegistryV1.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <exception>
+#include <stdexcept>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -114,12 +117,12 @@ private:
 class RequestContextHandoffTableV1 final {
     struct EntryBase {
         virtual ~EntryBase() = default;
-        virtual bool apply(RequestContextLocalV1& target) const = 0;
+        virtual bool apply(RequestContextLocalV1& target, OresNativeActorScheduler* scheduler) const = 0;
     };
     template <typename T>
     struct Entry final : EntryBase {
         Entry(const RequestLocalKeyV1<T>& k, T v) : key(k), value(std::move(v)) {}
-        bool apply(RequestContextLocalV1& target) const override { return target.set(key, value); }
+        bool apply(RequestContextLocalV1& target, OresNativeActorScheduler* scheduler) const override { return target.set(key, value, scheduler); }
         RequestLocalKeyV1<T> key;
         T value;
     };
@@ -134,6 +137,13 @@ public:
             // &key here would cause use-after-scope during seal().
             if (keys_.size() < RequestContextLocalV1::max_slots)
                 keys_.push_back(std::make_shared<KeyPick<T>>(key));
+                // Own the typed key identity: callers may pass temporary
+                // aliases and their stack frame may end before seal().
+                keys_.push_back({
+                    std::static_pointer_cast<const void>(
+                        std::make_shared<RequestLocalKeyV1<T>>(key)),
+                    &pick<T>
+                });
             else
                 overflow_ = true;
             return *this;
@@ -157,13 +167,64 @@ public:
             const RequestLocalKeyV1<T> key;
         };
         std::vector<std::shared_ptr<const KeyPickBase>> keys_;
+        static std::unique_ptr<EntryBase> pick(const void* key, const RequestContextLocalV1& source) {
+            const auto& typed = *static_cast<const RequestLocalKeyV1<T>*>(key);
+            auto value = source.get_copy(typed);  // copy runs outside source mutex
+            if (!value) return nullptr;
+            return std::make_unique<Entry<T>>(typed, std::move(*value));
+        }
+        // Immutable owned key identities; never retain caller stack
+        // addresses across a mailbox handoff or asynchronous selection.
+        struct BoundPicker {
+            std::shared_ptr<const void> key;
+            Picker pick;
+        };
+        std::vector<BoundPicker> keys_;
         bool overflow_ = false;
     };
 
     static constexpr std::size_t max_capacity = 1u << 16;
 
-    RequestContextHandoffTableV1(OresNativeActorScheduler* scheduler, std::size_t capacity)
-        : scheduler_(scheduler), slots_(capacity > max_capacity ? max_capacity : capacity) {}
+    // Legacy host characterization is deliberately NOT the default:
+    // it requires a conspicuous explicit opt-in. No guest/source compiler
+    // must construct this path, because its derived contexts are untracked.
+    struct UnregisteredHostOnly {
+        explicit UnregisteredHostOnly() = default;
+    };
+    RequestContextHandoffTableV1(OresNativeActorScheduler* scheduler,
+                                 std::size_t capacity,
+                                 UnregisteredHostOnly)
+        : scheduler_(scheduler),
+          state_(std::make_shared<State>(
+              capacity > max_capacity ? max_capacity : capacity)) {}
+
+    // Trusted ingress variant: redeemed recipients are registered with the
+    // exact-generation lifecycle owner BEFORE their context can be returned.
+    // The registry must outlive this table and the native scheduler must
+    // outlive both. A missing actor attachment fails closed.
+    RequestContextHandoffTableV1(OresNativeActorScheduler* scheduler,
+                                 std::size_t capacity,
+                                 NativeRequestLifecycleRegistryV1& lifecycle)
+        : scheduler_(scheduler), lifecycle_registry_(&lifecycle),
+          state_(std::make_shared<State>(
+              capacity > max_capacity ? max_capacity : capacity)) {
+        // Never register a raw 'this' callback: the CONTROL reactor might
+        // process STOP while the table is being destroyed. Its weak State
+        // snapshot is independently refcounted and has no table pointer.
+        std::weak_ptr<State> weak = state_;
+        if (!lifecycle.register_stop_cleanup([weak](OresNativeActorRef actor) {
+                if (auto state = weak.lock())
+                    (void)revoke_state_recipient(*state, actor);
+            }, &stop_cleanup_token_))
+            throw std::invalid_argument(
+                "handoff lifecycle cleanup registration denied");
+    }
+    ~RequestContextHandoffTableV1() {
+        if (lifecycle_registry_ && stop_cleanup_token_ &&
+            !lifecycle_registry_->unregister_stop_cleanup(
+                stop_cleanup_token_))
+            std::terminate(); // lifetime/CONTROL-only destruction violated
+    }
     RequestContextHandoffTableV1(const RequestContextHandoffTableV1&) = delete;
     RequestContextHandoffTableV1& operator=(const RequestContextHandoffTableV1&) = delete;
 
@@ -176,6 +237,13 @@ public:
         if (selection.overflow_ || !recipient.generation ||
             recipient.scheduler_domain != sender.scheduler_domain ||
             !request_local_current_actor_turn_v1(scheduler_, sender, source))
+            return std::nullopt;
+        // Unattached recipient cannot be cleaned by the lifecycle STOP
+        // registry. Deny its ticket BEFORE value snapshots or slot charge.
+        // This check is lock-free even on an actor carrier; final scheduler
+        // commit still arbitrates STOP against BOTH actor generations.
+        if (lifecycle_registry_ &&
+            !lifecycle_registry_->attached_generation(recipient))
             return std::nullopt;
         Envelope env;
         env.identity = source.identity();
@@ -201,25 +269,71 @@ public:
             s.envelope = std::make_unique<Envelope>(std::move(env));
             ++pending_;
             return (s.generation << kSlotBits) | static_cast<std::uint64_t>(i);
+        for (const auto& bound : selection.keys_)
+            if (auto entry = bound.pick(bound.key.get(), source))
+                env.entries.push_back(std::move(entry));
+        // Copy constructors can run arbitrary host code, including STOP,
+        // cancellation and actor turnover. Check original mail again rather
+        // than accepting an unrelated later turn on the same pooled actor.
+        if (!request_local_current_actor_turn_v1(
+                scheduler_, sender, source)) return std::nullopt;
+
+        // Allocate envelope outside both cancellation and scheduler locks.
+        // The final table insertion is bounded: no heap allocation, no
+        // guest callback and no value destruction under the lifecycle gate.
+        auto prepared = std::make_unique<Envelope>(std::move(env));
+        std::optional<std::uint64_t> published;
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            source.cancellation_->with_active_authority([&] {
+                auto commit = [&]() -> bool {
+                    for (std::size_t i = 0; i < state_->slots.size(); ++i) {
+                        Slot& slot = state_->slots[i];
+                        if (slot.envelope) continue;
+                        if (++slot.generation > kMaxGeneration)
+                            slot.generation = 1;
+                        slot.envelope = std::move(prepared);
+                        ++state_->pending;
+                        published = (slot.generation << kSlotBits) |
+                                    static_cast<std::uint64_t>(i);
+                        return true;
+                    }
+                    return false;
+                };
+                return ores_native_actor_scheduler_commit_if_both_live_v1(
+                    scheduler_, sender, recipient,
+                    [](void* p) -> int {
+                        return (*static_cast<decltype(commit)*>(p))() ? 1 : 0;
+                    }, &commit) != 0;
+            });
         }
-        return std::nullopt;  // bounded: table full
+        return published; // no ticket if STOP or cancellation won
     }
 
     // Recipient side. Must run on `recipient`'s authenticated turn.
     std::optional<RedeemedRequestContextV1> redeem(OresNativeActorRef recipient, std::uint64_t ticket) {
         if (!actor_turn_authenticated_v1(scheduler_, recipient)) return std::nullopt;
+        // The ticket is NOT a bearer capability. Redeem only when the actual
+        // scheduler-delivered DATA envelope has exactly this ticket payload,
+        // not when another message on the same actor happens to know it.
+        std::uint64_t current_payload = 0, current_mail = 0;
+        if (!ores_native_actor_scheduler_current_data_payload(
+                scheduler_, recipient, &current_payload) ||
+            !ores_native_actor_scheduler_current_data_mail_sequence(
+                scheduler_, recipient, &current_mail) ||
+            !current_mail || current_payload != ticket) return std::nullopt;
         std::unique_ptr<Envelope> env;
         {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::mutex> lock(state_->mutex);
             const std::size_t index = static_cast<std::size_t>(ticket & kSlotMask);
             const std::uint64_t generation = ticket >> kSlotBits;
-            if (index >= slots_.size() || generation == 0) return std::nullopt;
-            Slot& s = slots_[index];
+            if (index >= state_->slots.size() || generation == 0) return std::nullopt;
+            Slot& s = state_->slots[index];
             if (!s.envelope || s.generation != generation) return std::nullopt;
             if (!same_actor_incarnation_v1(s.envelope->recipient, recipient))
                 return std::nullopt;  // misdirected: do NOT burn it
             env = std::move(s.envelope);  // one-shot
-            --pending_;
+            --state_->pending;
         }
         // Everything below runs outside the table lock (user copy/dtors).
         auto parent = env->request_cancellation.lock();
@@ -229,40 +343,78 @@ public:
         (void)link;  // retained by `derived` until it retires
         RequestIdentityV1 identity = env->identity;
         identity.actor = recipient;
-        auto context = RequestContextLocalV1::open(identity, derived);
+        // The lifecycle-aware path closes the prior hole: a derived scope
+        // cannot escape if the recipient actor was never attached, or STOP
+        // won registry admission. On failed registration the context is
+        // closed and the one-shot ticket remains consumed (no replay).
+        auto context = lifecycle_registry_
+            ? lifecycle_registry_->open_registered(identity, derived)
+            : RequestContextLocalV1::open(identity, derived);
         RedeemedRequestContextV1 out(context, derived);
-        if (!context || derived->is_cancelled()) return std::nullopt;
+        if (!context || derived->is_cancelled() ||
+            !context->bind_original_mail_once(current_mail, scheduler_)) return std::nullopt;
         for (const auto& entry : env->entries)
-            if (!entry->apply(*context)) return std::nullopt;  // cancelled mid-copy
+            if (!entry->apply(*context, scheduler_)) return std::nullopt;
+        // Do not publish a snapshot after STOP, actor handoff, or a
+        // request-cancellation race during the selected-entry copy.
+        std::uint64_t final_payload = 0, final_mail = 0;
+        if (!ores_native_actor_scheduler_current_data_payload(
+                scheduler_, recipient, &final_payload) ||
+            !ores_native_actor_scheduler_current_data_mail_sequence(
+                scheduler_, recipient, &final_mail) ||
+            final_payload != ticket || final_mail != current_mail ||
+            !request_local_current_actor_turn_v1(
+                scheduler_, recipient, *context))
+            return std::nullopt;
         return out;
     }
 
-    // Scheduler calls this when an actor incarnation ends: envelopes sealed
-    // for it can never be redeemed and are dropped now.
+    // CONTROL-only, automatic when constructed with a lifecycle registry.
+    // Pending envelopes are detached while holding their table mutex, then
+    // released outside it, so user destructors cannot deadlock the table.
     std::size_t revoke_recipient(OresNativeActorRef recipient) {
-        std::vector<std::unique_ptr<Envelope>> dropped;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            for (auto& s : slots_)
-                if (s.envelope && same_actor_incarnation_v1(s.envelope->recipient, recipient)) {
-                    dropped.push_back(std::move(s.envelope));
-                    --pending_;
-                }
-        }
-        return dropped.size();  // values destroyed outside the lock
+        return revoke_state_recipient(*state_, recipient);
     }
 
-    // Drops envelopes whose request has ended or been cancelled.
+    // Cancellation graph inspection must NOT occur under the table lock:
+    // seal() takes the table lock before cancellation authority. Reversing
+    // that order in sweep() would deadlock a racing cancellation/seal.
+    // Snapshot {slot,generation,weak_parent} first, check graph authority
+    // outside the table lock, then revalidate the slot generation before
+    // detaching. Never destroy guest value objects under either mutex.
     std::size_t sweep() {
+        struct Candidate {
+            std::size_t index;
+            std::uint64_t generation;
+            std::weak_ptr<TaskCancellation> parent;
+        };
+        std::vector<Candidate> observed;
+        std::vector<std::size_t> cancelled;
         std::vector<std::unique_ptr<Envelope>> dropped;
+        observed.reserve(state_->slots.size());
+        cancelled.reserve(state_->slots.size());
+        dropped.reserve(state_->slots.size());
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            for (auto& s : slots_) {
-                if (!s.envelope) continue;
-                auto parent = s.envelope->request_cancellation.lock();
-                if (!parent || parent->is_cancelled()) {
-                    dropped.push_back(std::move(s.envelope));
-                    --pending_;
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            for (std::size_t i = 0; i < state_->slots.size(); ++i) {
+                const auto& slot = state_->slots[i];
+                if (slot.envelope)
+                    observed.push_back({i, slot.generation,
+                                        slot.envelope->request_cancellation});
+            }
+        }
+        for (std::size_t i = 0; i < observed.size(); ++i) {
+            auto parent = observed[i].parent.lock();
+            if (!parent || parent->is_cancelled()) cancelled.push_back(i);
+        }
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            for (const std::size_t i : cancelled) {
+                const auto& candidate = observed[i];
+                Slot& slot = state_->slots[candidate.index];
+                if (slot.envelope && slot.generation == candidate.generation) {
+                    dropped.push_back(std::move(slot.envelope));
+                    --state_->pending;
                 }
             }
         }
@@ -270,8 +422,8 @@ public:
     }
 
     std::size_t pending() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return pending_;
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        return state_->pending;
     }
 
 private:
@@ -290,10 +442,37 @@ private:
         std::unique_ptr<Envelope> envelope;
     };
 
+    struct State final {
+        explicit State(std::size_t capacity) : slots(capacity) {}
+        mutable std::mutex mutex;
+        std::vector<Slot> slots;
+        std::size_t pending = 0;
+    };
+
+    // Registry callback holds a shared State, not a table pointer. Its
+    // strong lease prevents teardown UAF, and the detached vector drops
+    // envelope payloads outside both registry and table mutexes.
+    static std::size_t revoke_state_recipient(
+            State& state, OresNativeActorRef recipient) {
+        std::vector<std::unique_ptr<Envelope>> dropped;
+        dropped.reserve(state.slots.size()); // allocate before table mutex
+        {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            for (auto& slot : state.slots)
+                if (slot.envelope &&
+                    same_actor_incarnation_v1(
+                        slot.envelope->recipient, recipient)) {
+                    dropped.push_back(std::move(slot.envelope));
+                    --state.pending;
+                }
+        }
+        return dropped.size();
+    }
+
     OresNativeActorScheduler* const scheduler_;
-    mutable std::mutex mutex_;
-    std::vector<Slot> slots_;
-    std::size_t pending_ = 0;
+    NativeRequestLifecycleRegistryV1* const lifecycle_registry_ = nullptr;
+    std::shared_ptr<State> state_;
+    NativeRequestLifecycleRegistryV1::StopCleanupTokenV1 stop_cleanup_token_;
 };
 
 } // namespace oreslang::runtime

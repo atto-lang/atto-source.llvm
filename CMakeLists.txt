@@ -4796,6 +4796,23 @@ if(BUILD_TESTING AND UNIX)
         COMMAND oreslang-request-context-local-v1-test)
     set_tests_properties(native_request_context_local_host_only
         PROPERTIES TIMEOUT 30)
+
+    # Lifecycle registry teardown/STOP races, cancellation, and CONTROL
+    # reentrancy. Host-only; separate from compiler-backed .atto execution.
+    add_executable(oreslang-request-lifecycle-registry-v1-test
+        tests/native_request_lifecycle_registry_v1_test.cpp
+        src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
+    target_include_directories(oreslang-request-lifecycle-registry-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-request-lifecycle-registry-v1-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-request-lifecycle-registry-v1-test PRIVATE
+        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror;-UNDEBUG>"
+        "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror;-UNDEBUG>")
+    target_link_libraries(oreslang-request-lifecycle-registry-v1-test PRIVATE Threads::Threads)
+    add_test(NAME native_request_lifecycle_registry_v1_host_only
+        COMMAND oreslang-request-lifecycle-registry-v1-test)
+    set_tests_properties(native_request_lifecycle_registry_v1_host_only
+        PROPERTIES TIMEOUT 60)
 endif()
 
 
@@ -4814,6 +4831,22 @@ if(BUILD_TESTING)
     add_test(NAME native_local_context_domains_host_only
         COMMAND oreslang-local-context-domains-v1-test)
     set_tests_properties(native_local_context_domains_host_only PROPERTIES TIMEOUT 35)
+
+    # The merged #1391 ScopedLocalStorageV1 remains canonical; the older
+    # LocalContextDomainsV1 compatibility substrate must coexist without
+    # C++ alias collisions or implicit key identity conversion.
+    add_executable(oreslang-scoped-local-coexistence-v1-test
+        tests/native_scoped_local_coexistence_v1_test.cpp)
+    target_include_directories(oreslang-scoped-local-coexistence-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-scoped-local-coexistence-v1-test PRIVATE cxx_std_17)
+    target_compile_options(oreslang-scoped-local-coexistence-v1-test PRIVATE
+        "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror;-UNDEBUG>")
+    target_link_libraries(oreslang-scoped-local-coexistence-v1-test PRIVATE Threads::Threads)
+    add_test(NAME native_scoped_local_canonical_legacy_coexistence
+        COMMAND oreslang-scoped-local-coexistence-v1-test)
+    set_tests_properties(native_scoped_local_canonical_legacy_coexistence
+        PROPERTIES TIMEOUT 35)
 endif()
 
 
@@ -4851,4 +4884,20 @@ if(BUILD_TESTING AND UNIX)
         COMMAND oreslang-request-context-handoff-v1-test)
     set_tests_properties(native_request_context_cross_actor_handoff
         PROPERTIES TIMEOUT 60)
+
+    # Atomic source+recipient ticket admission must reject STOP, retire,
+    # stale generations and foreign scheduler domains at the native C ABI.
+    add_executable(oreslang-dual-actor-handoff-commit-v1-test
+        tests/native_dual_actor_handoff_commit_v1_test.c
+        src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
+    target_include_directories(oreslang-dual-actor-handoff-commit-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-dual-actor-handoff-commit-v1-test PRIVATE c_std_11)
+    target_compile_options(oreslang-dual-actor-handoff-commit-v1-test PRIVATE
+        "$<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror;-UNDEBUG>")
+    target_link_libraries(oreslang-dual-actor-handoff-commit-v1-test PRIVATE Threads::Threads)
+    add_test(NAME native_dual_actor_handoff_stop_commit
+        COMMAND oreslang-dual-actor-handoff-commit-v1-test)
+    set_tests_properties(native_dual_actor_handoff_stop_commit
+        PROPERTIES TIMEOUT 30)
 endif()

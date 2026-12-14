@@ -4,10 +4,24 @@ on:
     paths:
       - "src/main/cpp/oreslang/runtime/RequestContextLocalV1.hpp"
       - "src/main/cpp/oreslang/runtime/LocalValueAdmissionV1.hpp"
+      - "src/main/cpp/oreslang/runtime/LocalPayloadBudgetV1.hpp"
+      - "src/main/cpp/oreslang/runtime/NativeActorScheduler.c"
+      - "src/main/cpp/oreslang/runtime/NativeActorScheduler.h"
+      - "src/main/cpp/oreslang/runtime/NativeExecutionAuthority.h"
       - "src/main/cpp/oreslang/runtime/RequestLocalSchedulerTurnV1.hpp"
       - "tests/native_request_context_local_v1_test.cpp"
       - "src/main/cpp/oreslang/runtime/RequestContextHandoffV1.hpp"
+      - "src/main/cpp/oreslang/runtime/RequestLocalStopGroupV1.hpp"
+      - "tests/native_request_stop_cancel_v1_test.cpp"
       - "tests/native_request_context_handoff_v1_test.cpp"
+      - "src/main/cpp/oreslang/runtime/NativeRequestDataMailGateV1.hpp"
+      - "src/main/cpp/oreslang/runtime/NativeRequestWakeGateV1.hpp"
+      - "tests/native_request_actor_lifecycle_guard_v1_test.cpp"
+      - "src/main/cpp/oreslang/runtime/NativeRequestLifecycleRegistryV1.hpp"
+      - "CMakeLists.txt"
+      - "tests/native_request_lifecycle_registry_v1_test.cpp"
+      - "tests/native_actor_stop_notice_v1_test.c"
+      - "tests/native_dual_actor_handoff_commit_v1_test.c"
       - ".github/workflows/native-request-context-local-v1.yml"
   workflow_dispatch:
 permissions:
@@ -38,15 +52,26 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/RequestContextLocalV1.hpp)" = "8fdfc22ea14b751d477fabebd9b86ee4ff1dfea2"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/RequestContextLocalV1.hpp)" = "ecd834a667830221a732753b254b7bca2658731d"
           test "$(git hash-object src/main/cpp/oreslang/runtime/LocalValueAdmissionV1.hpp)" = "7b79138951aa878fe2ee43cfcef21277cb68b256"
-          test "$(git hash-object tests/native_request_context_local_v1_test.cpp)" = "39c1c043de30f0b75aafa8d61cc21a1bc66f3cbd"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/RequestLocalSchedulerTurnV1.hpp)" = "48125664994126787a0dcc27fdc9923189e37fcc"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.c)" = "76f8160873c6af0df0dbb13741183600c16550bf"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.h)" = "9cf2a76ac30fd0d9b8620facfb1b887475ee1e90"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/LocalPayloadBudgetV1.hpp)" = "bcecb54e7750fca7ef84010a2fa3f66e6bf61902"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeExecutionAuthority.h)" = "cfd0e7f1d8fbd125a0ca20c7907432fc0407635c"
+          test "$(git hash-object tests/native_request_context_local_v1_test.cpp)" = "05f071f911650a53b7158135d07f22b2650ea64b"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/RequestLocalSchedulerTurnV1.hpp)" = "813d1f3be2ab90825e6bee4deb31b7a7f74e3796"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.c)" = "e48757ee0d3b68de4998a7917efe5c9fc4c3f102"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeActorScheduler.h)" = "6052cc8d1d219564da12b8a8f7a17b9f362da27b"
           test "$(git hash-object src/main/cpp/oreslang/runtime/TaskCancellation.hpp)" = "7eafa420e92ba10e552dade1846f3862cb79aec7"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/RequestContextHandoffV1.hpp)" = "dd7250cff4ab0a1f4c598e264b9786d5635f6b4b"
-          test "$(git hash-object tests/native_request_context_handoff_v1_test.cpp)" = "e44887a5fc125cd64961065bc172f84dd487c436"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/RequestContextHandoffV1.hpp)" = "533ad2299b6f5edf91396509fb64bdcb80bc28ba"
+          test "$(git hash-object tests/native_request_context_handoff_v1_test.cpp)" = "b684e8064b554d29559a2f96575d0bf6c9a756f3"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/RequestLocalStopGroupV1.hpp)" = "eb888ee35cefb09710723faa50ac23c47e8924d8"
+          test "$(git hash-object tests/native_request_stop_cancel_v1_test.cpp)" = "d41874ea2adb7d69c47a855ae4f1a7cce51ee775"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeRequestDataMailGateV1.hpp)" = "6affba5e1b021bf9f4e5b54584241d873f245451"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeRequestWakeGateV1.hpp)" = "03c6978398bde37ab5260aabb93697dabb60740a"
+          test "$(git hash-object tests/native_request_actor_lifecycle_guard_v1_test.cpp)" = "ebba397307a27451492d0c3aa20d8b259807d80f"
+          test "$(git hash-object tests/native_request_lifecycle_registry_v1_test.cpp)" = "69a1ca1e849aade0e430a8e70d4b9bb163b6def5"
+          test "$(git hash-object tests/native_actor_stop_notice_v1_test.c)" = "467c31db374b55c4ed43ca590bb2ca0cdea01019"
+          test "$(git hash-object tests/native_dual_actor_handoff_commit_v1_test.c)" = "5af3174f3df18a36ed827f697aae22c86a8b41a8"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeRequestLifecycleRegistryV1.hpp)" = "33742e776bd1929de30b70e076307bbee123102f"
       - name: Compile and execute real actor two-request isolation
         shell: bash
         env:
@@ -76,5 +101,159 @@ jobs:
           "$CXX" -std=c++17 "${flags[@]}" -Wall -Wextra -Wpedantic -Werror -pthread \
             -Isrc/main/cpp tests/native_request_context_handoff_v1_test.cpp \
             "$tmp/scheduler.o" -o "$tmp/request-handoff"
-          "$tmp/request-handoff"
+          "$tmp/request-handoff" | tee "$tmp/request-handoff-registry.log"
+          test "$(grep -c '^HANDOFF_REGISTRY_CASE_PASS ' "$tmp/request-handoff-registry.log")" = "100"
+          grep -qx 'HANDOFF_REGISTRY_100_HOST_CASES_PASS' "$tmp/request-handoff-registry.log"
+          grep -qx 'REQUEST_CONTEXT_HANDOFF_V1_ALL_PASS' "$tmp/request-handoff-registry.log"
+          # Negative mutation: bypass derived registration. An unattached
+          # recipient must no longer be rejectable; the regression MUST fail.
+          if [[ "$MODE" == optimized ]]; then
+            header=src/main/cpp/oreslang/runtime/RequestContextHandoffV1.hpp
+            test "$(grep -Fc 'lifecycle_registry_->open_registered(identity, derived)' "$header")" = 1
+            mkdir -p "$tmp/mutated/oreslang/runtime"
+            sed 's/lifecycle_registry_->open_registered(identity, derived)/RequestContextLocalV1::open(identity, derived)/g' \
+              "$header" > "$tmp/mutated/oreslang/runtime/RequestContextHandoffV1.hpp"
+            "$CXX" -std=c++17 "${flags[@]}" -Wall -Wextra -Wpedantic -Werror -pthread \
+              -I"$tmp/mutated" -Isrc/main/cpp \
+              tests/native_request_context_handoff_v1_test.cpp \
+              "$tmp/scheduler.o" -o "$tmp/handoff-no-registry-mutant"
+            set +e
+            timeout 90s "$tmp/handoff-no-registry-mutant" > "$tmp/handoff-mutant.log" 2>&1
+            mutation_status=$?
+            set -e
+            test "$mutation_status" -ne 0
+            grep -Fq 'HANDOFF_REGISTRY_CASE_FAIL 09_derived_scope_closed_and_quota_reclaimed' \
+              "$tmp/handoff-mutant.log"
+            printf 'HANDOFF_DERIVED_ADMISSION_MUTATION_DETECTED compiler=%s\n' "$CXX"
+            # Distinct negative mutation: allow issuing tickets to a
+            # recipient without a lifecycle STOP observer. Case 13 MUST fail.
+            test "$(grep -Fc '!lifecycle_registry_->attached_generation(recipient)' "$header")" = 1
+            mkdir -p "$tmp/no-attachment/oreslang/runtime"
+            sed 's/!lifecycle_registry_->attached_generation(recipient)/false/g' \
+              "$header" > "$tmp/no-attachment/oreslang/runtime/RequestContextHandoffV1.hpp"
+            "$CXX" -std=c++17 -O2 -UNDEBUG -Wall -Wextra -Wpedantic -Werror -pthread \
+              -I"$tmp/no-attachment" -Isrc/main/cpp \
+              tests/native_request_context_handoff_v1_test.cpp \
+              "$tmp/scheduler.o" -o "$tmp/no-attachment-mutant"
+            set +e
+            timeout 90s "$tmp/no-attachment-mutant" > "$tmp/no-attachment.log" 2>&1
+            attachment_mutation_status=$?
+            set -e
+            test "$attachment_mutation_status" -ne 0
+            grep -Fq 'HANDOFF_REGISTRY_CASE_FAIL 13_unattached_B_ticket_denied_before_slot_charge' \
+              "$tmp/no-attachment.log"
+            printf 'HANDOFF_UNATTACHED_RECIPIENT_MUTATION_DETECTED compiler=%s\n' "$CXX"
+            # Mutation A: suppress CONTROL-plane STOP ticket cleanup.
+            # A valid native run MUST reject it at named case 36.
+            hook=src/main/cpp/oreslang/runtime/NativeRequestLifecycleRegistryV1.hpp
+            test "$(grep -Fc '(*hook)(selected->actor);' "$hook")" = 1
+            mkdir -p "$tmp/no-stop-hook/oreslang/runtime"
+            sed 's/(\*hook)(selected->actor);/(void)hook;/g' \
+              "$hook" > "$tmp/no-stop-hook/oreslang/runtime/NativeRequestLifecycleRegistryV1.hpp"
+            "$CXX" -std=c++17 -O2 -UNDEBUG -Wall -Wextra -Wpedantic -Werror -pthread \
+              -I"$tmp/no-stop-hook" -Isrc/main/cpp \
+              tests/native_request_context_handoff_v1_test.cpp \
+              "$tmp/scheduler.o" -o "$tmp/no-stop-hook-mutant"
+            set +e
+            timeout 90s "$tmp/no-stop-hook-mutant" > "$tmp/no-stop-hook.log" 2>&1
+            mutation_status=$?
+            set -e
+            test "$mutation_status" -ne 0
+            grep -Fq 'HANDOFF_REGISTRY_CASE_FAIL 36_pending_B_ticket_auto_reclaimed' \
+              "$tmp/no-stop-hook.log"
+            printf 'HANDOFF_PENDING_REVOKE_MUTATION_DETECTED compiler=%s\n' "$CXX"
+
+            # Mutation B: discard the recipient half of atomic STOP fencing.
+            # It MUST reject at named case 42 if the gate is effective.
+            test "$(grep -Fc 'ores_native_actor_scheduler_commit_if_both_live_v1(' "$header")" = 1
+            test "$(grep -Fc 'scheduler_, sender, recipient,' "$header")" = 1
+            mkdir -p "$tmp/sender-only/oreslang/runtime"
+            sed -e 's/ores_native_actor_scheduler_commit_if_both_live_v1(/ores_native_actor_scheduler_commit_if_live_v1(/g' \
+                -e 's/scheduler_, sender, recipient,/scheduler_, sender,/g' \
+                "$header" > "$tmp/sender-only/oreslang/runtime/RequestContextHandoffV1.hpp"
+            "$CXX" -std=c++17 -O2 -UNDEBUG -Wall -Wextra -Wpedantic -Werror -pthread \
+              -I"$tmp/sender-only" -Isrc/main/cpp \
+              tests/native_request_context_handoff_v1_test.cpp \
+              "$tmp/scheduler.o" -o "$tmp/sender-only-mutant"
+            set +e
+            timeout 90s "$tmp/sender-only-mutant" > "$tmp/sender-only.log" 2>&1
+            mutation_status=$?
+            set -e
+            test "$mutation_status" -ne 0
+            grep -Fq 'HANDOFF_REGISTRY_CASE_FAIL 42_stopped_B_cannot_receive_new_ticket' \
+              "$tmp/sender-only.log"
+            printf 'HANDOFF_TWO_ACTOR_STOP_MUTATION_DETECTED compiler=%s\n' "$CXX"
+          fi
+          "$CXX" -std=c++17 "${flags[@]}" -Wall -Wextra -Wpedantic -Werror -pthread \
+            -Isrc/main/cpp tests/native_request_actor_lifecycle_guard_v1_test.cpp \
+            "$tmp/scheduler.o" -o "$tmp/request-lifecycle"
+          "$tmp/request-lifecycle" | tee "$tmp/request-lifecycle-cases.log"
+          test "$(grep -c '^ACTOR_LIFECYCLE_PASS ' "$tmp/request-lifecycle-cases.log")" = "49"
+          grep -qx 'ACTOR_LIFECYCLE_GUARD_49_HOST_CASES_PASS' "$tmp/request-lifecycle-cases.log"
+          "$CXX" -std=c++17 "${flags[@]}" -Wall -Wextra -Wpedantic -Werror -pthread \
+            -Isrc/main/cpp tests/native_request_stop_cancel_v1_test.cpp \
+            "$tmp/scheduler.o" -o "$tmp/request-stop-cancel"
+          "$CXX" -std=c++17 "${flags[@]}" -Wall -Wextra -Wpedantic -Werror -pthread \
+            -Isrc/main/cpp tests/native_request_lifecycle_registry_v1_test.cpp \
+            "$tmp/scheduler.o" -o "$tmp/request-lifecycle-registry"
+          "$CC" -std=c11 "${flags[@]}" -Wall -Wextra -Wpedantic -Werror -pthread \
+            -Isrc/main/cpp tests/native_actor_stop_notice_v1_test.c \
+            "$tmp/scheduler.o" -o "$tmp/stop-notice-contract"
+          "$CC" -std=c11 "${flags[@]}" -Wall -Wextra -Wpedantic -Werror -pthread \
+            -Isrc/main/cpp tests/native_dual_actor_handoff_commit_v1_test.c \
+            "$tmp/scheduler.o" -o "$tmp/dual-actor-commit"
+          "$tmp/dual-actor-commit" | tee "$tmp/dual-actor-commit.log"
+          test "$(grep -c '^DUAL_ACTOR_COMMIT_PASS ' "$tmp/dual-actor-commit.log")" = "16"
+          grep -qx 'NATIVE_DUAL_ACTOR_COMMIT_16_C_CASES_PASS' "$tmp/dual-actor-commit.log"
+          "$tmp/stop-notice-contract" | tee "$tmp/stop-notice-contract.log"
+          test "$(grep -c '^STOP_NOTICE_CASE_PASS ' "$tmp/stop-notice-contract.log")" = "17"
+          grep -qx 'NATIVE_ACTOR_STOP_NOTICE_17_C_CASES_PASS' "$tmp/stop-notice-contract.log"
+          if [[ "$MODE" == optimized ]]; then
+            test "$(grep -Fc 'lane->stop_notice(lane->stop_notice_opaque);' src/main/cpp/oreslang/runtime/NativeActorScheduler.c)" = 2
+            sed 's/lane->stop_notice(lane->stop_notice_opaque);/(void)0;/g' \
+              src/main/cpp/oreslang/runtime/NativeActorScheduler.c > "$tmp/mutated-scheduler.c"
+            "$CC" -std=c11 "${flags[@]}" -Wall -Wextra -Wpedantic -Werror -pthread \
+              -Isrc/main/cpp -c "$tmp/mutated-scheduler.c" -o "$tmp/mutated-scheduler.o"
+            "$CC" -std=c11 "${flags[@]}" -Wall -Wextra -Wpedantic -Werror -pthread \
+              -Isrc/main/cpp tests/native_actor_stop_notice_v1_test.c \
+              "$tmp/mutated-scheduler.o" -o "$tmp/mutated-stop-notice"
+            set +e
+            "$tmp/mutated-stop-notice" > "$tmp/mutation-receipt.log" 2>&1
+            mutation_status=$?
+            set -e
+            test "$mutation_status" -ne 0
+            grep -q '^STOP_NOTICE_CASE_FAIL 08_exactly_once_notification_on_STOP' \
+              "$tmp/mutation-receipt.log"
+            printf 'STOP_NOTICE_MUTATION_DETECTED compiler=%s\n' "$CC"
+          fi
+          "$tmp/request-lifecycle-registry" | tee "$tmp/request-lifecycle-registry-cases.log"
+          test "$(grep -c '^LIFECYCLE_REGISTRY_PASS ' "$tmp/request-lifecycle-registry-cases.log")" = "70"
+          grep -qx 'NATIVE_REQUEST_LIFECYCLE_REGISTRY_70_HOST_CASES_PASS' "$tmp/request-lifecycle-registry-cases.log"
+
+          # Security mutation: remove the CONTROL self-wait denial. The
+          # reentrant RequestLocal value destructor must then produce an
+          # observed failing assertion, not a quietly green no-op test.
+          if [[ "$MODE" == optimized ]]; then
+            header=src/main/cpp/oreslang/runtime/NativeRequestLifecycleRegistryV1.hpp
+            test "$(grep -Fc 'std::this_thread::get_id() == control_.get_id()' "$header")" = 2
+            mkdir -p "$tmp/mutated/oreslang/runtime"
+            sed 's/std::this_thread::get_id() == control_\.get_id()/false/g' \
+              "$header" > "$tmp/mutated/oreslang/runtime/NativeRequestLifecycleRegistryV1.hpp"
+            "$CXX" -std=c++17 "${flags[@]}" -Wall -Wextra -Wpedantic -Werror -pthread \
+              -I"$tmp/mutated" -Isrc/main/cpp \
+              tests/native_request_lifecycle_registry_v1_test.cpp \
+              "$tmp/scheduler.o" -o "$tmp/reentrant-mutant"
+            ulimit -c 0
+            set +e
+            "$tmp/reentrant-mutant" > "$tmp/reentrant-mutant.log" 2>&1
+            mutation_status=$?
+            set -e
+            test "$mutation_status" -ne 0
+            grep -Fq 'LIFECYCLE_REGISTRY_FAILED 62_reentrant_wait_denied_without_worker_deadlock' \
+              "$tmp/reentrant-mutant.log"
+            printf 'REQUEST_CONTROL_SELF_WAIT_MUTATION_DETECTED compiler=%s\\n' "$CXX"
+          fi
+          "$tmp/request-stop-cancel" | tee "$tmp/request-stop-cases.log"
+          test "$(grep -c '^REQUEST_STOP_CASE_PASS ' "$tmp/request-stop-cases.log")" = "38"
+          grep -qx 'REQUEST_STOP_CANCEL_38_HOST_CASES_PASS' "$tmp/request-stop-cases.log"
           printf 'REQUEST_CONTEXT_LOCAL_EXACT_SOURCE_HOST_PASS compiler=%s mode=%s\n' "$CC" "$MODE"
