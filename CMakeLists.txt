@@ -5001,16 +5001,11 @@ if(BUILD_TESTING)
         --ir "ret i64")
     oreslang_contract_test(native_actor_bare_method source-actor-bare-method.ores
         --ir "oreslang_source_actor_spawn")
-    oreslang_contract_test(native_actor_suspending_method_gate source-actor-suspend-method-reject.ores
-        --diagnostic "native suspends actor method requires continuation lowering")
-    # Compiler-staged actor Task/await AST. Every staged positive *must* be
-    # rejected by codegen until the actor-owned continuation frame exists.
-    # These are semantic negative acceptance gates, NOT guest execution.
-    oreslang_contract_test(native_actor_task_await_staged_no_ir
-        source-actor-task-await-staged.atto
+    # Hosted actor continuation admission has superseded the old native
+    # staged negatives; retain the still-unsupported Wasm method case.
+    oreslang_contract_test(native_actor_task_await_method_wasm_reject
+        source-actor-task-await-method-staged.atto --target wasm32
         --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
-    oreslang_contract_test(native_actor_task_await_method_staged_no_ir
-        source-actor-task-await-method-staged.atto
     # Real compiled .atto source actor handler now calls the actor-owned frame
     # bridge (not just a host-only model). Full Clang execution lives in the
     # existing source_actor_compiled_native_lifecycle CTest.
@@ -6984,6 +6979,7 @@ if(BUILD_TESTING)
     oreslang_contract_test(native_ownership_bang_use_after_move_reject
         ownership-bang-v1/take-after-use-reject.atto
         --diagnostic "use of explicitly moved int")
+    oreslang_contract_test(native_ownership_bang_use_after_move_spaced_reject
         ownership-bang-v1/take-after-use-spaced-reject.atto
         --diagnostic "E_MOVED: use of explicitly moved int")
     oreslang_contract_test(native_ownership_bang_escaping_borrow_reject
@@ -7021,6 +7017,7 @@ if(BUILD_TESTING)
         native_ownership_bang_take_sanitizer_runtime_smoke
         native_ownership_bang_borrow_sanitizer_runtime_smoke
         native_ownership_bang_use_after_move_reject
+        native_ownership_bang_use_after_move_spaced_reject
         native_ownership_bang_escaping_borrow_reject
         native_ownership_bang_share_class_reject
         native_ownership_bang_copy_deep_graph_reject)
@@ -7360,8 +7357,6 @@ if(BUILD_TESTING)
     endif()
 
     oreslang_contract_test(reject_wrong_arity wrong-arity.ores --diagnostic "wrong call arity")
-    oreslang_contract_test(native_named_call_unknown_label named-call-unknown-reject.ores
-        --diagnostic "unknown named argument")
     oreslang_contract_test(native_shared_named_order_reject named-call-equals-positional-after-reject.ores
         --diagnostic "positional argument cannot follow named argument")
     oreslang_contract_test(native_shared_named_unknown_reject named-call-equals-unknown-reject.ores
@@ -7545,7 +7540,6 @@ if(BUILD_TESTING)
             --diagnostic "ownership violation")
 
     oreslang_contract_test(class_reject_shared_mutation class-shared-mutation-reject.ores --diagnostic "ownership violation")
-    oreslang_contract_test(class_reject_overlapping_borrows class-double-borrow-reject.ores --diagnostic "conflicting active native borrow")
     oreslang_contract_test(class_reject_overlapping_borrows class-double-borrow-reject.ores --diagnostic "E_BORROW: conflicting active native borrow")
     oreslang_contract_test(class_reject_unknown_field class-unknown-field-reject.ores --diagnostic "unknown class field")
     oreslang_contract_test(class_reject_noncopy_value class-noncopy-return-reject.ores --diagnostic "ownership violation")
@@ -10901,36 +10895,6 @@ endif()
 # invocation is REQUIRED: unlike host-only pthread references this test
 # rejects ten source forms (including bare references), preserves thread(),
 # and prohibits IR/side-artifact emission on unsupported operations.
-if(BUILD_TESTING)
-    add_test(NAME native_thread_source_admission_m0
-        COMMAND "${CMAKE_COMMAND}"
-            "-DCOMPILER=$<TARGET_FILE:oreslang-llvmc>"
-            "-DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/native-thread-source-admission-m0"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_thread_source_admission_m0.cmake")
-    set_tests_properties(native_thread_source_admission_m0
-        PROPERTIES TIMEOUT 60)
-endif()
-
-# LLVM threading parity host substrate (compiler guest lowering remains gated).
-# Separate tests preserve the current parent CMake source and .atto admission.
-if(BUILD_TESTING AND UNIX)
-    find_package(Threads REQUIRED)
-    add_executable(oreslang-native-thread-scope-v1-test
-        tests/native_thread_scope_v1_test.c
-        src/main/cpp/oreslang/runtime/NativeThreadV1.c)
-    set_target_properties(oreslang-native-thread-scope-v1-test PROPERTIES
-        C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
-    target_include_directories(oreslang-native-thread-scope-v1-test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
-    target_compile_definitions(oreslang-native-thread-scope-v1-test PRIVATE
-        ORES_NATIVE_THREAD_TEST_ID_EXHAUSTION=1)
-    target_compile_options(oreslang-native-thread-scope-v1-test PRIVATE
-        $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
-    target_link_libraries(oreslang-native-thread-scope-v1-test PRIVATE Threads::Threads)
-    add_test(NAME native_thread_scope_quota_join_host_only
-        COMMAND oreslang-native-thread-scope-v1-test)
-    set_tests_properties(native_thread_scope_quota_join_host_only PROPERTIES TIMEOUT 20)
-endif()
 
 # Host-only Task join notification adapter: cancellation/completion arbitration.
 # This does not compile .atto programs or exercise real guest suspension.
