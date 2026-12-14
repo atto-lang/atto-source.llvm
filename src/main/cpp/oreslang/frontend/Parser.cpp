@@ -4228,10 +4228,11 @@ private:
                 }
                 require("{");
                 // A deliberately narrow initialization-only body: direct
-                // parameter-to-uninitialized-int-field assignments are pure
-                // and total, so they can use existing constructor initializer
+                // parameter-to-blank-int or mutable-literal-default assignments
+                // are pure and total and use existing constructor initializer
                 // slots without a new effect/ownership or evaluation-order ABI.
-                // Never permit reinitialization, field reads, arithmetic,
+                // Never permit repeated assignment, final-field overwrite,
+                // nonliteral default replacement, field reads, arithmetic,
                 // calls, branches, or array/nested-owner writes here.
                 while (accept("self")) {
                     require(".");
@@ -4261,11 +4262,22 @@ private:
                     }
                     const auto source = identifier();
                     require(";");
-                    if (field == result.fields.end() || !field->constructor_argument ||
-                            field->initializer_expression || field->int_array ||
-                            !field->class_name.empty() || !field->sum_type.empty() ||
-                            field->scalar_type != ScalarType::I64)
-                        fail("E_CONSTRUCTOR_FIELD_INIT: requires an uninitialized scalar int field");
+                    // A mutable int's literal declaration default is pure and
+                    // unobservable before this restricted constructor finishes.
+                    // Folding its direct parameter assignment into the existing
+                    // initializer slot is safe; a second assignment sees a
+                    // Variable initializer and is still rejected. Do not erase
+                    // nonliteral defaults (which may trap), or overwrite finals.
+                    const bool blank_int = field != result.fields.end() &&
+                        field->constructor_argument && !field->initializer_expression;
+                    const bool mutable_literal_int = field != result.fields.end() &&
+                        !field->constructor_argument && !field->final_field &&
+                        field->initializer_expression &&
+                        field->initializer_expression->kind == Expression::Kind::Integer;
+                    if (field == result.fields.end() || (!blank_int && !mutable_literal_int) ||
+                            field->int_array || !field->class_name.empty() ||
+                            !field->sum_type.empty() || field->scalar_type != ScalarType::I64)
+                        fail("E_CONSTRUCTOR_FIELD_INIT: requires a blank scalar int field or a mutable scalar int literal default");
                     if (!params.count(source))
                         fail("E_CONSTRUCTOR_FIELD_INIT: source must be a declared int parameter");
                     field->initializer_expression = std::make_unique<Expression>();
@@ -4301,6 +4313,13 @@ private:
             if (val_alias && explicit_mut) fail("duplicate mut class field qualifier");
             const bool mutable_referent = val_alias || explicit_mut;
             field.mutable_referent = mutable_referent;
+            // A List/Vector field must not fall through to nested scalar
+            // class storage. These compiler-owned collection types need
+            // their own element layout, allocation and loan retirement ABI.
+            // This is an unsupported-layout diagnostic, not a semantic
+            // rejection of a well-typed borrow.
+            if (token_.text == "List" || token_.text == "Vector")
+                fail("E_NATIVE_COLLECTION_FIELD_UNSUPPORTED: List/Vector class field layout and projected loan lowering are not implemented; no IR emitted");
             if (mutable_referent && accept("Array")) {
                 // 'mut Array<int>' is canonical: mut is the referent
                 // capability, independent of whether the slot is final.
@@ -5318,6 +5337,11 @@ private:
         if (token_.text == "gpu" || token_.text == "cpu" || token_.text == "quantum") {
             fail("native execution domain lowering unsupported");
         }
+        if (token_.text == "suspends" || token_.text == "susp" || token_.text == "suspend") {
+            Lexer lookahead = lexer_;
+            if (lookahead.next().text == "critical")
+                fail("E_CRITICAL_SUSPENDS_DECL: native critical body cannot suspend");
+        }
         if (token_.text == "suspends" || token_.text == "susp") {
             // Closed root only: lower directly to the existing checked
             // one-producer/one-observer scheduler ABI, never actor or FFI.
@@ -5381,7 +5405,11 @@ private:
             fail("native reader/writer critical declaration requires compiler-checked RW gate and scheduler-owned logical permits");
         }
         if (token_.text == "critical") {
-            fail("native critical declaration requires compiler lowering and scheduler-owned logical critical tickets");
+            Lexer lookahead = lexer_;
+            const auto next = lookahead.next().text;
+            if (next == "suspends" || next == "susp" || next == "suspend")
+                fail("E_CRITICAL_SUSPENDS_DECL: native critical body cannot suspend");
+            fail("E_CRITICAL_UNLOWERED: native critical declaration requires compiler lowering and scheduler-owned logical critical tickets");
         }
         if (token_.text == "actor" || token_.text == "async" ||
             token_.text == "generator" || token_.text == "isoactor") {
@@ -6511,6 +6539,10 @@ private:
         auto scoped_local = [&]() {
             Statement statement; statement.kind = Statement::Kind::ScopedLocal;
             statement.offset = token_.offset;
+            if (at_literal_transfer_binding()) {
+                statement.branch_local = std::make_unique<LocalBinding>(literal_transfer_binding(true));
+                return statement;
+            }
             const bool default_readonly =
                 token_.text == "int" || token_.text == "bool" ||
                 token_.text == "string" || token_.text == "String";
@@ -6866,6 +6898,10 @@ private:
                         token_.text == "int" || token_.text == "bool" ||
                         token_.text == "string" || token_.text == "String") {
                     actions.push_back(scoped_local());
+                    continue;
+                }
+                if (at_literal_transfer_set()) {
+                    actions.push_back(literal_transfer_set());
                     continue;
                 }
                 // Contextual `set name = expr` shares the existing scalar-write checks.
@@ -7236,6 +7272,58 @@ private:
         bool return_guards_started = false;
         bool terminal_try_finally = false;
         std::size_t branch_count = 0;
+        // Legacy guards are emitted after the statement list. When the next
+        // conditional needs structured CFG, move the preceding guards into
+        // that list in source order instead of allowing it to leapfrog them.
+        // Restrict this bridge to closed, non-owning scalar free functions.
+        auto promote_scalar_return_guards = [&]() {
+            if (!return_guards_started) return;
+            if (!owner.empty() || value.returns_void ||
+                    value.return_type != ScalarType::I64 || !value.return_class.empty() ||
+                    !value.return_sum.empty() || !value.pending_return_type_alias.empty() ||
+                    !value.generic_parameters.empty() || value.has_declared_effects ||
+                    value.async_source_i64 || terminal_try_finally || value.scalar_while ||
+                    value.bounded_actor_churn || !value.locals.empty() ||
+                    !value.statements.empty() || !value.actor_actions.empty() ||
+                    !value.actor_spawns.empty() || !value.actor_sends.empty() ||
+                    !value.actor_stops.empty() || !value.actor_field_writes.empty() ||
+                    !value.source_tasks.empty() || !value.future_pipelines.empty() ||
+                    !value.actor_task_await_name.empty() || !value.ready_future_actor.empty() ||
+                    value.ready_await_form != NativeAwaitForm::None || value.caught_throw_value ||
+                    !value.caught_throw_defers.empty() || !value.catch_binding.empty() ||
+                    value.foreign_import || value.native_internal || !value.c_export_u32_symbol.empty() ||
+                    !value.ready_future_name.empty() || !value.ready_await_actor.empty() ||
+                    !value.done_await_actor.empty() ||
+                    !std::all_of(value.parameters.begin(), value.parameters.end(),
+                        [](const Parameter& p) {
+                            return p.mode == Parameter::Mode::Value &&
+                                p.class_name.empty() && p.sum_type.empty() &&
+                                p.generic_type.empty() && p.pending_type_alias.empty() &&
+                                (p.scalar_type == ScalarType::I64 ||
+                                 p.scalar_type == ScalarType::Bool);
+                        }))
+                fail("native conditional statements cannot follow return guards in this context");
+            for (const auto& g : value.early_returns)
+                if (!g.condition || !g.result || g.return_on_false || g.lhs || g.rhs)
+                    fail("native mixed conditional requires ordinary true-arm return guards");
+            if (value.early_returns.size() > 128 - branch_count)
+                fail("native conditional CFG limit exceeded (128)");
+            for (auto& g : value.early_returns) {
+                Statement conditional;
+                conditional.kind = Statement::Kind::Conditional;
+                conditional.offset = g.offset;
+                conditional.condition = std::move(g.condition);
+                Statement terminal;
+                terminal.kind = Statement::Kind::Return;
+                terminal.offset = g.offset;
+                terminal.expression = std::move(g.result);
+                conditional.then_statements.push_back(std::move(terminal));
+                value.statements.push_back(std::move(conditional));
+                ++branch_count;
+            }
+            value.early_returns.clear();
+            return_guards_started = false;
+        };
         while ((token_.text != "return" && token_.text != "^")) {
             if (token_.text == "^?" || token_.text == "return?" ||
                     token_.text == "^?=" || token_.text == "return?=") {
@@ -7650,8 +7738,7 @@ private:
                     if (!full_conditional && token_.text == "else")
                         fail("native guarded return cannot take an else branch in this context");
                     if (full_conditional) {
-                        if (return_guards_started)
-                            fail("native structured statements cannot follow guarded returns");
+                        promote_scalar_return_guards();
                         if (++branch_count > 128) fail("native structured return branch limit exceeded (128)");
                         Statement conditional; conditional.kind = Statement::Kind::Conditional; conditional.offset = offset;
                         conditional.condition = std::move(guard.condition);
@@ -7674,8 +7761,7 @@ private:
                 } else {
                     if (terminal_try_finally)
                         fail("native terminal try supports only guarded return branches");
-                    if (return_guards_started)
-                        fail("native conditional statements cannot follow return guards");
+                    promote_scalar_return_guards();
                     // Match the existing finite structured-return/guard budget.
                     // The separate nested-arm depth and size limits remain unchanged.
                     if (++branch_count > 128)
@@ -10372,7 +10458,7 @@ private:
             fail("E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal");
         return rhs;
     }
-    LocalBinding literal_transfer_binding() {
+    LocalBinding literal_transfer_binding(bool scoped = false) {
         LocalBinding binding;
         binding.offset = token_.offset;
         require("let");
@@ -10386,7 +10472,14 @@ private:
         binding.initializer = literal_transfer_rhs();
         require(";");
         // All ordinary local declaration checks remain authoritative.
-        class_literal_locals_.erase(binding.name);
+        if (scoped) {
+            // A scoped literal must not mutate the parser's outer nominal
+            // receiver tables or shadow an outer tracked class authority.
+            if (class_literal_locals_.count(binding.name) || class_receivers_.count(binding.name))
+                fail("E_OWNERSHIP: scoped literal transfer shadows tracked class");
+        } else {
+            class_literal_locals_.erase(binding.name);
+        }
         return binding;
     }
     Statement literal_transfer_set() {
