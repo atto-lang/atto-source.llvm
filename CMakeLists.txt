@@ -4487,7 +4487,13 @@ if(BUILD_TESTING)
           "$<TARGET_FILE:oreslang-llvmc>"
           "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/named-call-source-order.ores")
     set_tests_properties(native_named_call_lexical_ir_order PROPERTIES TIMEOUT 30)
+    oreslang_contract_test(native_named_call_pun_duplicate named-call-pun-duplicate-reject.ores
+        --diagnostic "duplicate named argument")
+    oreslang_contract_test(native_named_call_pun_expression named-call-pun-expression-reject.ores
+        --diagnostic "named argument shorthand requires a single identifier")
     if(ORE_CLANG)
+        oreslang_contract_test(native_named_call_pun_guest named-call-pun-main.ores
+            --run 42 --clang "${ORE_CLANG}")
         oreslang_contract_test(native_shared_named_equals named-call-equals-main.ores
             --run 42 --clang "${ORE_CLANG}")
         oreslang_contract_test(native_shared_named_mixed named-call-mixed-separator-main.ores
