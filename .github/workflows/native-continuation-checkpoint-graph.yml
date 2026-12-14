@@ -1,0 +1,38 @@
+name: Native continuation checkpoint graph oracle (host only)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/backend/ContinuationCheckpointGraphV1.hpp'
+      - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
+      - 'tests/native_continuation_checkpoint_graph_test.cpp'
+      - 'tests/native_continuation_checkpoint_graph_four_test.cpp'
+      - '.github/workflows/native-continuation-checkpoint-graph.yml'
+permissions:
+  contents: read
+jobs:
+  graph:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check immutable source and execute exhaustive graph oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git hash-object src/main/cpp/oreslang/backend/ContinuationCheckpointGraphV1.hpp tests/native_continuation_checkpoint_graph_test.cpp
+          "$CXX" -std=c++17 -O2 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp tests/native_continuation_checkpoint_graph_test.cpp -o "$RUNNER_TEMP/checkpoint-graph"
+          timeout 90 "$RUNNER_TEMP/checkpoint-graph"
+          git hash-object tests/native_continuation_checkpoint_graph_four_test.cpp
+          "$CXX" -std=c++17 -O2 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp tests/native_continuation_checkpoint_graph_four_test.cpp -o "$RUNNER_TEMP/checkpoint-graph-four"
+          timeout 90 "$RUNNER_TEMP/checkpoint-graph-four"
