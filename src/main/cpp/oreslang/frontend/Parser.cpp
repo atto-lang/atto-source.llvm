@@ -5,6 +5,7 @@
 #include "oreslang/runtime/SourceContinuation.h"
 #include "oreslang/runtime/SourceActorBootstrap.h"
 #include "oreslang/frontend/Parser.hpp"
+#include "pipe_template_text_v1.hpp"
 #include "oreslang/frontend/NamedRecursiveScalarSource.hpp"
 #include "oreslang/frontend/SourceInput.hpp"
 #include "oreslang/frontend/PortableUnicodeIdentifier.hpp"
@@ -40,7 +41,7 @@
 namespace oreslang {
 namespace {
 
-enum class Kind { Identifier, Integer, String, Template, Symbol, End };
+enum class Kind { Identifier, Integer, String, Template, PipeString, Symbol, End };
 struct Token {
     Kind kind;
     std::string_view text;
@@ -184,6 +185,8 @@ std::size_t template_interpolation_close(std::string_view source, std::size_t fr
         const char ch = source[at];
         if (ch == '"' || ch == '\'') {
             at = skip_template_quoted(source, at + 1, ch, origin);
+        } else if (ch == '@' && atto::pipe_template_v1::opening_pipe(source, at) != std::string_view::npos) {
+            template_error("E_PIPE_TEMPLATE_MIXED_NESTING_UNSUPPORTED", origin);
         } else if (static_cast<unsigned char>(ch) == 0x60) {
             at = template_close(source, at + 1, nesting + 1, origin) + 1;
         } else if (source.substr(at, 2) == "//") {
@@ -312,6 +315,14 @@ public:
         if (channel_lexing_ == ChannelLexing::ClosedTask &&
                 (ch == '"' || ch == '\'' || static_cast<unsigned char>(ch) == 0x60))
             throw std::runtime_error("native scalar continuation forbids quoted or template tokens");
+        if (ch == '@' && atto::pipe_template_v1::opening_pipe(source_, at_) != std::string_view::npos) {
+            if (channel_lexing_ == ChannelLexing::ClosedTask)
+                throw std::runtime_error("native scalar continuation forbids quoted or template tokens");
+            const auto span = atto::pipe_template_v1::scan(source_, at_);
+            at_ = span.end;
+            // Keep the complete source spelling opaque in the token stream.
+            return {Kind::PipeString, source_.substr(start, at_ - start), start};
+        }
         // Exact non-letter UTF-8 aliases share the existing suspension
         // effect and native admission gates. Never rewrite source trivia.
         if (source_.substr(at_, 3) == "\xE2\xA7\x96" ||
@@ -1240,7 +1251,7 @@ public:
         auto item=token_;
         std::size_t count=0;
         while(item.kind!=Kind::End){
-            if(++count>2048||item.kind==Kind::String||item.kind==Kind::Template)
+            if(++count>2048||item.kind==Kind::String||item.kind==Kind::Template||item.kind==Kind::PipeString)
                 fail("E_NAMED_STAGE_PROFILE: token budget or quoted token");
             item=probe.next();
         }
@@ -2122,7 +2133,7 @@ public:
                 if (tokens.size() >= 2048)
                     pointer_int_aot::reject("token budget exceeded", token_.offset);
                 if (token_.kind == Kind::String ||
-                        token_.kind == Kind::Template)
+                        token_.kind == Kind::Template || token_.kind == Kind::PipeString)
                     pointer_int_aot::reject("quoted string/template not admitted as a pointer token",
                                             token_.offset);
                 if (token_.text == "&")
@@ -9377,7 +9388,7 @@ private:
         } depth_guard{expression_depth_};
 
         // A quoted operator or keyword is a literal, not a prefix operator.
-        if (token_.kind == Kind::String || token_.kind == Kind::Template)
+        if (token_.kind == Kind::String || token_.kind == Kind::Template || token_.kind == Kind::PipeString)
             return primary();
 
         if (token_.text == "trap" || token_.text == "trap!") {
@@ -10032,7 +10043,7 @@ private:
                 gpu_launch_parse_error("GPU-LAUNCH-001", "GPU kernel body token/depth budget", token_.offset);
             // GPU device subset excludes strings/templates; their contents
             // are not structural braces and cannot bypass the body envelope.
-            if (token_.kind == Kind::String || token_.kind == Kind::Template)
+            if (token_.kind == Kind::String || token_.kind == Kind::Template || token_.kind == Kind::PipeString)
                 gpu_launch_parse_error("GPU-LAUNCH-006",
                     "string/template is not a GPU device value", token_.offset);
             if (token_.kind == Kind::Identifier &&
@@ -10146,6 +10157,12 @@ private:
         if (token_.kind == Kind::String) {
             auto expr = make_expression(Expression::Kind::String, offset);
             expr->name = string_literal(token_.text);
+            advance();
+            return expr;
+        }
+        if (token_.kind == Kind::PipeString) {
+            auto expr = make_expression(Expression::Kind::String, offset);
+            expr->name = atto::pipe_template_v1::scan(token_.text, 0).value;
             advance();
             return expr;
         }
