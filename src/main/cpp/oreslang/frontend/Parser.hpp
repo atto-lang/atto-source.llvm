@@ -1,9 +1,11 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -44,22 +46,32 @@ struct GenericParameter {
 struct Expression {
     enum class Kind {
         Integer, Boolean, String, Console, Variable,
-        Negate, LogicalNot,
-        Add, Subtract, Multiply, Remainder, Modulo, BitXor,
+        Negate, Abs, LogicalNot,
+        Add, Subtract, Multiply, Remainder, Modulo, BitAnd, BitXor,
         Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual,
         LogicalAnd, LogicalOr, LogicalXor,
-        Conditional, Cast,
-        Call, ArrayCall, RecordConstruct, SumConstruct, SumAccess, Copy, Take, Share, Borrow, BorrowMut, Field,
-        ShiftLeft, ShiftRight, ShiftUnsignedRight
+        Conditional, Cast, ClosedRecur,
+        Call, ArrayCall, RecordConstruct, SumConstruct, SumAccess, Copy, DeepCopy, Take, Share, Borrow, BorrowMut, Field,
+        ShiftLeft, ShiftRight, ShiftUnsignedRight, Divide
     };
     Kind kind;
     std::size_t offset = 0;
     std::int64_t integer = 0;
     bool boolean = false;
+    // Minted ONLY by the parser for a compiler-owned Box<int>.get() call.
+    // The raw Box owner is non-Copy and must never lower as an i64 value.
+    bool native_box_read = false;
+    // Source-only unresolved name-bearing argument. Pair-aware binding must
+    // prove the effective key/type before any native scalar emission.
+    bool named_pun = false;
     mutable ScalarType resolved_type = ScalarType::I64;
     ScalarType cast_target = ScalarType::I64; // checked, identity-only native scalar cast
     mutable std::string resolved_class;
     std::string name;
+    // Preserve source receiver through native endpoint admission, before lowering.
+    std::string console_receiver;
+    // Checked scalar types of the remaining variadic operands, in lexical order.
+    mutable std::vector<ScalarType> console_argument_types;
     std::unique_ptr<Expression> left;
     std::unique_ptr<Expression> right;
     // Conditional is the native scalar form of Oreslang's lazy `? :`.
@@ -82,7 +94,73 @@ struct Expression {
     // A Call produced by an eager `|>` stage (java CallOrigin.VALUE_PIPE_ARGUMENT):
     // arguments[0] is the piped value. Pipeline edges have their own depth budget.
     bool pipeline_stage = false;
+    // Private lexical scalar-loop plan. Ordinary visitors must not resolve
+    // these state names against the surrounding callable's ownership scope.
+    std::vector<std::string> recur_names;
+    std::vector<std::unique_ptr<Expression>> recur_initializers;
+    std::vector<std::unique_ptr<Expression>> recur_predicates;
+    std::vector<std::unique_ptr<Expression>> recur_results;
+    std::vector<std::unique_ptr<Expression>> recur_updates;
 };
+
+// Independent structural and typed check, replayed at parser validation,
+// ownership admission and LLVM lowering. No call, external capture, owned
+// value, nested state loop or runtime effect can enter the closed operands.
+inline std::optional<ScalarType> closed_recur_operand(
+        const Expression& e, const std::vector<std::string>& scope, unsigned depth = 0) {
+    using K = Expression::Kind;
+    if (depth > 32 || e.native_box_read || e.named_pun || !e.resolved_class.empty() ||
+        !e.sum_type.empty() || !e.arguments.empty() || !e.argument_names.empty() ||
+        !e.type_arguments.empty() || e.type_arguments_present || e.trap_origin ||
+        e.pipeline_stage || e.condition || e.condition_lhs || e.condition_rhs ||
+        e.when_true || e.when_false || !e.recur_names.empty() ||
+        !e.recur_initializers.empty() || !e.recur_predicates.empty() ||
+        !e.recur_results.empty() || !e.recur_updates.empty()) return std::nullopt;
+    if (e.kind == K::Integer || e.kind == K::Boolean)
+        return !e.left && !e.right && e.name.empty()
+            ? std::optional<ScalarType>(e.kind == K::Integer ? ScalarType::I64 : ScalarType::Bool)
+            : std::nullopt;
+    if (e.kind == K::Variable)
+        return !e.left && !e.right && std::find(scope.begin(), scope.end(), e.name) != scope.end()
+            ? std::optional<ScalarType>(ScalarType::I64) : std::nullopt;
+    if (!e.name.empty() || !e.left) return std::nullopt;
+    const auto lhs = closed_recur_operand(*e.left, scope, depth + 1);
+    if (e.kind == K::Negate)
+        return !e.right && lhs == ScalarType::I64 ? lhs : std::nullopt;
+    if (!e.right || lhs != ScalarType::I64 ||
+        closed_recur_operand(*e.right, scope, depth + 1) != ScalarType::I64) return std::nullopt;
+    switch (e.kind) {
+        case K::Add: case K::Subtract: case K::Multiply: return ScalarType::I64;
+        case K::Equal: case K::NotEqual: case K::Less: case K::LessEqual:
+        case K::Greater: case K::GreaterEqual: return ScalarType::Bool;
+        default: return std::nullopt;
+    }
+}
+inline bool valid_closed_recur(const Expression& e) {
+    if (e.kind != Expression::Kind::ClosedRecur || e.recur_names.empty() ||
+        e.recur_names.size() > 8 || e.recur_initializers.size() != e.recur_names.size() ||
+        e.recur_updates.size() != e.recur_names.size() || e.recur_predicates.empty() ||
+        e.recur_predicates.size() > 32 || e.recur_results.size() != e.recur_predicates.size() ||
+        e.left || e.right || e.condition || e.condition_lhs || e.condition_rhs ||
+        e.when_true || e.when_false || !e.arguments.empty() || !e.argument_names.empty() ||
+        !e.name.empty() || e.native_box_read || !e.resolved_class.empty() || !e.sum_type.empty() ||
+        !e.type_arguments.empty() || e.type_arguments_present || e.trap_origin || e.pipeline_stage) return false;
+    std::vector<std::string> scope;
+    for (std::size_t i = 0; i < e.recur_names.size(); ++i) {
+        const auto& name = e.recur_names[i];
+        if (name.empty() || std::find(scope.begin(), scope.end(), name) != scope.end() ||
+            !e.recur_initializers[i] ||
+            closed_recur_operand(*e.recur_initializers[i], scope) != ScalarType::I64) return false;
+        scope.push_back(name);
+    }
+    for (std::size_t i = 0; i < e.recur_predicates.size(); ++i)
+        if (!e.recur_predicates[i] || !e.recur_results[i] ||
+            closed_recur_operand(*e.recur_predicates[i], scope) != ScalarType::Bool ||
+            closed_recur_operand(*e.recur_results[i], scope) != ScalarType::I64) return false;
+    for (const auto& update : e.recur_updates)
+        if (!update || closed_recur_operand(*update, scope) != ScalarType::I64) return false;
+    return true;
+}
 
 // Phase-one native trap supports only total integer-expression structure.
 // Arithmetic overflow remains a terminal panic. This predicate deliberately
@@ -105,6 +183,13 @@ inline bool native_trap_pure_integer(const Expression& e, std::size_t depth = 0)
 }
 
 
+// Compile-time readonly structural projection metadata. The parser and
+// lowering must explicitly resolve/admit this before it can affect the ABI.
+struct StructuralField {
+    std::string name;
+    ScalarType scalar_type = ScalarType::I64;
+};
+
 struct Parameter {
     enum class Mode { Value, Borrow, BorrowMut };
     std::string name;
@@ -114,6 +199,9 @@ struct Parameter {
     ScalarType scalar_type = ScalarType::I64;
     Mode mode = Mode::Value;
     std::string sum_type;
+    // Append to preserve the existing positional aggregate member order.
+    std::string structural_contract{};
+    std::vector<StructuralField> structural_fields{};
 };
 
 // Immutable, lexical i64 slot with initializer-before-publication semantics.
@@ -121,6 +209,7 @@ struct LocalBinding {
     std::string name;
     std::unique_ptr<Expression> initializer;
     bool heap_owned = false;
+    bool native_box_i64 = false; // non-Copy Box<int> backed by native owned region
     bool int_array = false; // non-Copy owned i64-slot array local, no escape
     ScalarType array_element_type = ScalarType::I64; // int value or checked immutable String handle
     std::string array_record_class;
@@ -146,6 +235,7 @@ struct LocalBinding {
     // binding receives the result of exactly one scheduler-owned Future await.
     std::string future_await_name;
     bool assignable = false; // mutable lexical slot, distinct from referent capability
+    bool explicit_factory_take = false; // direct owned class result, not a place move or record view loan
 };
 
 struct ClassField {
@@ -204,11 +294,18 @@ struct ActorSpawnBinding {
     std::string actor_type;
     SourceType declared_type;
     std::size_t offset = 0;
+    bool after_actor_effect = false;
 };
 
 struct SourceTaskI64Binding {
+    struct Step {
+        enum class Kind { Sleep, Cooperate };
+        Kind kind;
+        std::uint64_t delay_ns;
+    };
     std::string name;
     std::unique_ptr<Expression> result;
+    std::vector<Step> steps;
     std::size_t offset = 0;
     bool awaited = false;
 };
@@ -299,7 +396,7 @@ struct ActorSend {
 // Preserve the sequence of source-visible actor effects. Separating sends
 // from stops changes program behavior and can hide use-after-stop errors.
 struct ActorAction {
-    enum class Kind { Send, Stop };
+    enum class Kind { Send, Stop, Spawn };
     Kind kind;
     std::size_t index = 0;
 };
@@ -339,6 +436,9 @@ struct Statement {
     std::unique_ptr<Expression> condition_rhs;
     std::vector<Statement> then_statements;
     std::vector<Statement> else_statements;
+    // Only statically lowered factory callbacks carry this marker.
+    // Ordinary delayed direct calls retain their legacy contract.
+    bool static_defer_factory = false;
 };
 
 // Side-effect-free equality guard with return-only taken branch.
@@ -365,10 +465,20 @@ struct ScalarWhileLoop {
     std::int64_t upper_bound = 0;
 };
 
+// Hosted trusted-main only: fresh actor, checked READY, physical stop/join,
+ // then increment a bounded scalar counter. The actor ID is never a guest slot.
+struct BoundedActorChurnLoop {
+    std::string counter;
+    std::int64_t initial = 0;
+    std::int64_t upper_bound = 0;
+    ActorSpawnBinding worker;
+};
+
 struct Function {
     std::string name;
     std::vector<GenericParameter> generic_parameters;
     std::unique_ptr<ScalarWhileLoop> scalar_while;
+    std::unique_ptr<BoundedActorChurnLoop> bounded_actor_churn;
     std::vector<Parameter> parameters;
     std::vector<LocalBinding> locals;
     std::vector<Statement> statements;
@@ -400,7 +510,7 @@ struct Function {
     std::string ready_future_actor;
     std::vector<ActorSend> actor_sends;
     std::vector<std::string> actor_stops;
-    std::vector<ActorAction> actor_actions; // source order of send/stop
+    std::vector<ActorAction> actor_actions; // source order of send/stop/late spawn
     std::vector<ActorFieldWrite> actor_field_writes;
     bool returns_void = false;
     ScalarType return_type = ScalarType::I64;
@@ -423,6 +533,48 @@ struct Function {
     bool has_declared_effects = false;
     std::string return_sum;
 };
+
+// Rechecked by both parser admission and LLVM codegen, including forged ASTs.
+inline bool valid_bounded_actor_churn(const Function& fn) {
+    if (!fn.bounded_actor_churn) return false;
+    const auto& loop = *fn.bounded_actor_churn;
+    if (fn.name != "main" || !fn.exported || fn.foreign_import ||
+            fn.native_internal || fn.async_source_i64 || fn.returns_void ||
+            fn.return_type != ScalarType::I64 || !fn.return_class.empty() ||
+            !fn.return_sum.empty() || !fn.pending_return_type_alias.empty() ||
+            !fn.method_owner.empty() || !fn.c_export_u32_symbol.empty() ||
+            !fn.parameters.empty() || !fn.generic_parameters.empty() ||
+            fn.has_declared_effects || fn.scalar_while || fn.locals.size() != 1 ||
+            !fn.statements.empty() || !fn.early_returns.empty() ||
+            !fn.actor_spawns.empty() || !fn.actor_actions.empty() ||
+            !fn.actor_sends.empty() || !fn.actor_stops.empty() ||
+            !fn.actor_field_writes.empty() || !fn.source_tasks.empty() ||
+            !fn.actor_task_await_name.empty() || !fn.future_pipelines.empty() ||
+            !fn.ready_await_actor.empty() || !fn.done_await_actor.empty() ||
+            !fn.ready_future_name.empty() || !fn.ready_future_actor.empty() ||
+            fn.ready_await_form != NativeAwaitForm::None ||
+            fn.caught_throw_value || !fn.caught_throw_defers.empty() ||
+            !fn.catch_binding.empty() || loop.initial < 0 ||
+            loop.upper_bound < loop.initial || loop.upper_bound > 1024)
+        return false;
+    const auto& local = fn.locals.front();
+    return !loop.counter.empty() && local.name == loop.counter &&
+        (local.assignable || local.owner_mutable) && !local.heap_owned &&
+        !local.native_box_i64 && !local.int_array && !local.record_view &&
+        !local.new_class && !local.move_class && local.move_source.empty() &&
+        local.class_name.empty() && local.sum_type.empty() &&
+        local.pending_type_alias.empty() && local.task_await_name.empty() &&
+        local.future_await_name.empty() && local.constructor_arguments.empty() &&
+        local.scalar_type == ScalarType::I64 && local.initializer &&
+        local.initializer->kind == Expression::Kind::Integer &&
+        local.initializer->integer == loop.initial && fn.result &&
+        fn.result->kind == Expression::Kind::Variable &&
+        fn.result->name == loop.counter && !loop.worker.name.empty() &&
+        loop.worker.name != loop.counter && !loop.worker.actor_type.empty() &&
+        !loop.worker.after_actor_effect &&
+        loop.worker.declared_type.kind == SourceType::Kind::ActorRef &&
+        loop.worker.declared_type.argument == loop.worker.actor_type;
+}
 
 /** Frozen scheduler tier, distinct from ActorGroup-wide parallelism. */
 enum class MaxActorThreads : std::uint8_t { LOW = 1, MEDIUM = 2, HIGH = 3 };
@@ -456,6 +608,10 @@ struct ModuleContract {
 // without claiming full generic/typeclass or cross-unit linker support.
 struct TypeOnlyDecl {
     enum class Kind { Alias, Trait, Interface };
+    struct Field {
+        std::string name;
+        std::string type_name; // scalar or transparent scalar alias; unresolved
+    };
     struct Constraint {
         enum class Kind { MinInclusive, MaxInclusive };
         Kind kind = Kind::MinInclusive;
@@ -474,6 +630,8 @@ struct TypeOnlyDecl {
     std::vector<Constraint> constraints; // canonical min then max, compiler-only
     std::vector<std::string> parents;
     std::vector<Method> methods;
+    // Declaration-only slots; no implicit runtime shape or nominal ABI cast.
+    std::vector<Field> fields{};
 };
 
 // First AOT-only resumable source slice. No owned borrows, calls, FFI,
@@ -566,13 +724,24 @@ struct InvertedStructDecl {
 // One strictly local and bounded source-to-MIR slice. These are parsed
 // production source operations, NOT LLVM IR or a compiler authorization;
 // an independent typed HIR/MIR verifier must admit the complete stream.
+// Exact typed scalar payload carried from production parsing into typed MIR.
+// F64 is represented by its IEEE-754 binary64 bit pattern; no host float
+// conversion is permitted in the frontend or in schema admission.
+struct InvertedScalarLiteral {
+    InvertedScalarKind type = InvertedScalarKind::I64;
+    std::uint64_t bits = 0;
+};
 struct InvertedSourceOperation {
     enum class Kind { Push, WriteField, EraseSwap, ReturnRead };
     Kind kind = Kind::Push;
     std::size_t index = 0;
     std::string field;
+    // Legacy two-i64 bridge fields retained until its guest emitter is retired.
     std::array<std::int64_t, 2> values{};
     std::int64_t value = 0;
+    // Authoritative typed representation for heterogeneous source operations.
+    std::vector<InvertedScalarLiteral> typed_values;
+    std::optional<InvertedScalarLiteral> typed_value;
 };
 struct InvertedSourceMain {
     std::string schema_name;
@@ -581,7 +750,34 @@ struct InvertedSourceMain {
     std::vector<InvertedSourceOperation> operations;
 };
 
+// Closed scalar task scope. Both activations store only owned i64 values.
+struct NativeContinuationProgram {
+    enum class Operation { Read, Write, Join, Sleep, Readable, Cooperate,
+                           Store, Branch, Jump, Backedge, IteratorNext, IteratorClose, Yield,
+                           CriticalEnter, CriticalLeave, CriticalReturn,
+                           BeginRead, BeginWrite, AwaitChannel };
+    struct Step {
+        Operation operation;
+        std::string binding;
+        std::unique_ptr<Expression> value;
+        std::uint64_t delay_ns = 0;
+        std::size_t target = 0; // branch destination or frame-local channel receipt
+    };
+    struct Activation {
+        std::vector<Step> steps;
+        std::unique_ptr<Expression> result;
+    };
+    std::uint32_t capacity = 0;
+    bool data_channel = false;
+    bool async_iterator = false;
+    bool critical_gate = false;
+    bool channel_futures = false;
+    Activation root;
+    Activation child;
+};
+
 struct Program {
+    std::optional<NativeContinuationProgram> native_continuation;
     // Host compilation authority, injected by the trusted CLI/loader only.
     // Source code cannot forge this bit; parsed programs default denied.
     bool foreign_i64_granted = false;
@@ -610,20 +806,51 @@ struct Program {
     std::optional<InvertedSourceMain> inverted_main;
 };
 
+// Reject unqualified imports, other source profiles and forged handler layouts.
+inline bool valid_bounded_actor_churn_program(const Program& source, const Function& fn) {
+    if (!valid_bounded_actor_churn(fn) || source.functions.size() != 1 ||
+            source.actors.size() != 1 || !source.imports.empty() ||
+            !source.namespace_imports.empty() || !source.exports.empty() ||
+            !source.module.empty() || !source.namespace_name.empty() ||
+            !source.classes.empty() || !source.generators.empty() ||
+            !source.cooperative_loops.empty() || !source.sum_types.empty() ||
+            !source.contracts.empty() || !source.conforms.empty() ||
+            !source.type_only_declarations.empty() ||
+            !source.type_constraint_descriptors.empty() ||
+            source.native_continuation || source.pointer_int_plan ||
+            source.inverted_main || !source.inverted_structs.empty())
+        return false;
+    const auto& actor = source.actors.front();
+    const auto& handler = actor.on_message;
+    return actor.name == fn.bounded_actor_churn->worker.actor_type &&
+        !actor.fields.empty() && actor.fields.size() <= 4096 &&
+        handler.locals.size() <= 4096 - actor.fields.size() &&
+        !handler.async_source_i64 && !handler.bounded_actor_churn &&
+        handler.actor_task_await_name.empty() && handler.source_tasks.empty() &&
+        handler.future_pipelines.empty() && handler.ready_await_actor.empty() &&
+        handler.done_await_actor.empty();
+}
+
 // Parse a constrained native subset: i64 expressions, call-scoped borrows and
 // bounded multi-field i64 classes and trusted, synchronous actor send/stop.
 // Actors remain incompatible with wasm32. The only admitted source suspension
 // is one zero-local actor lifecycle await in trusted zero-argument main:
 // direct/typed get_ready readiness or explicit ActorRef.get_done().
+// Host-only first declaration inspection; never returns a Program or validates callable bodies.
+std::vector<std::string> inspect_par_unary_graph_rows(std::string_view source);
+
 Program parse_program(std::string_view source, bool experimental_owned_int = false,
                       bool experimental_rt_scalar_loop = false,
-                      bool experimental_pointer_int_aot = false);
+                      bool experimental_pointer_int_aot = false,
+                      int language_version = 0);
 
 // Internal module-linking stages: syntax trees are NOT admitted for codegen.
 // resolve_and_validate_program must run after all module names are resolved.
 Program parse_unresolved_program(std::string_view source, bool experimental_owned_int = false,
                                  bool experimental_rt_scalar_loop = false,
-                                 bool experimental_pointer_int_aot = false);
+                                 bool experimental_pointer_int_aot = false,
+                                 int language_version = 0,
+                                 bool relative_import_unit = false);
 // HOST-ONLY preparatory AST: caller must supply already authenticated frozen
 // source bytes, and only the verified package graph may consume the result.
 // Unlike parse_program(), this must never authorize IR or guest execution.
