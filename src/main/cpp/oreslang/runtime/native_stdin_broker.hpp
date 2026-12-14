@@ -103,4 +103,55 @@ public:
         if (physical_ && !chunk_) finish_record(std::nullopt,true);
     }
 };
+
+// Serialized one-shot read gate. Scheduler authenticates carrier retirement;
+// dispatch is tried on retirement and every accepted transport completion or
+// Published drive (a failed transport can settle without a Published drive).
+template<class Host> class NativeStdinReadContinuation final {
+    using Broker=NativeStdinBroker<Host>;
+public:
+    using Lease=typename Host::Lease;
+    using Status=typename Host::Status;
+    using Read=typename Host::Read;
+    struct Begin { Read result; Lease token{}; };
+private:
+    Broker broker_;
+    Lease wait_{};
+    bool retired_=false, abandoned_=false;
+    void clear() noexcept { wait_={};retired_=abandoned_=false; }
+    bool owns(Lease l) const noexcept { return wait_.id && wait_.id==l.id; }
+public:
+    explicit NativeStdinReadContinuation(std::size_t record=65536,std::size_t chunk=65536):broker_(record,chunk){}
+    Begin begin() {
+        if(wait_.id)return {{Status::ReadBusy},{}};
+        auto claim=broker_.claim(Host::Kind::Read);
+        if(claim.status!=Status::Ok)return {{claim.status},{}};
+        auto result=broker_.request(claim.token);
+        if(result.status==Status::Pending){wait_=claim.token;return {std::move(result),wait_};}
+        return {std::move(result),{}};
+    }
+    bool retire(Lease l) noexcept {
+        if(!owns(l)||retired_)return false;
+        retired_=true;if(abandoned_)clear();return true;
+    }
+    bool abandon(Lease l) noexcept {
+        if(!owns(l)||abandoned_||!broker_.cancel(l))return false;
+        abandoned_=true;if(retired_)clear();return true;
+    }
+    Read dispatch(Lease l) {
+        if(!owns(l)||abandoned_)return {Status::StaleLease};
+        if(!retired_)return {Status::Pending};
+        auto result=broker_.poll(l);
+        if(result.status!=Status::Pending)clear();
+        return result;
+    }
+    auto drive() noexcept {return broker_.drive();}
+    auto complete_chunk(std::uint64_t ticket,std::optional<std::string_view> bytes,bool failed=false) noexcept {
+        return broker_.complete_chunk(ticket,bytes,failed);
+    }
+    void revoke() noexcept {
+        broker_.revoke();if(wait_.id){abandoned_=true;if(retired_)clear();}
+    }
+    bool quiescent() const noexcept {return !wait_.id&&broker_.quiescent();}
+};
 }
