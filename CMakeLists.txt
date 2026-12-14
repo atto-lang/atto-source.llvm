@@ -1291,8 +1291,6 @@ if(BUILD_TESTING)
     # has NO AST/IR/actor execution authority. Node only materializes the
     # already-sha-pinned canonical fixture and is not a guest interpreter.
     find_program(ORE_COUNTER_NODE NAMES node nodejs)
-    # The symlink-negative source-set test requires POSIX symlink semantics.
-    if(ORE_COUNTER_NODE AND UNIX)
     find_program(ORE_COUNTER_GIT NAMES git)
     # The symlink-negative source-set test requires POSIX symlink semantics.
     if(ORE_COUNTER_NODE AND ORE_COUNTER_GIT AND UNIX)
@@ -1307,7 +1305,6 @@ if(BUILD_TESTING)
                 "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/actor-source-set-admission"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/native_actor_source_set_integrity_only.cmake")
         set_tests_properties(native_actor_counter_source_set_integrity_only
-            PROPERTIES TIMEOUT 60)
             PROPERTIES TIMEOUT 120)
     endif()
 
@@ -3414,16 +3411,19 @@ if(BUILD_TESTING)
             # normal CTest discovery and yield a false-positive CI result.
             message(FATAL_ERROR "Experimental scalar-loop AOT security tests require rustc")
         endif()
-    # default compiler-negative RT admission contracts.
+    else()
+        message(WARNING "Experimental scalar-loop AOT trap gate requires Linux and clang")
+    endif()
+    # Preserve the independent legacy integrity matrix under a distinct test name.
     if(ORE_CLANG)
-        add_test(NAME native_rt_scalar_frame_aot_two_tasks
+        add_test(NAME native_rt_scalar_frame_aot_two_tasks_legacy
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_rt_scalar_step_aot.py"
                 --compiler "$<TARGET_FILE:oreslang-llvmc>"
                 --clang "${ORE_CLANG}"
                 --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-rt-scalar-step-positive.ores"
                 --harness "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_rt_scalar_step_harness.c")
-        set_tests_properties(native_rt_scalar_frame_aot_two_tasks PROPERTIES TIMEOUT 120)
+        set_tests_properties(native_rt_scalar_frame_aot_two_tasks_legacy PROPERTIES TIMEOUT 120)
         # Frame-integrity gate (forward-port of #1570 onto #1569's batching):
         # O0/O2/O3 + sanitizer guest matrix, child-signal trap suite and
         # adversarial mutations of the compiler-emitted LLVM IR. Set
@@ -3443,10 +3443,6 @@ if(BUILD_TESTING)
         set_tests_properties(native_rt_scalar_frame_integrity_aot PROPERTIES TIMEOUT 600)
     else()
         message(WARNING "Experimental scalar-loop AOT gate requires clang")
-    endif()
-    find_program(ORE_NODE NAMES node nodejs)
-    if(ORE_CLANG AND ORE_NODE)
-        message(WARNING "Experimental scalar-loop AOT trap gate requires Linux and clang")
     endif()
     find_program(ORE_NODE NAMES node nodejs)
     if(ORE_CLANG AND ORE_NODE)
@@ -4281,10 +4277,6 @@ if(BUILD_TESTING)
         --diagnostic "native value match wildcard arm must be last")
     oreslang_contract_test(native_match_fallback_hardening_2
         dispatch-do-match-wildcard-then-default-reject.ores
-        --diagnostic "native do match wildcard arm must be last")
-        --diagnostic "native value match can contain only one default arm")
-    oreslang_contract_test(native_match_fallback_hardening_2
-        dispatch-do-match-wildcard-then-default-reject.ores
         --diagnostic "native do match can contain only one default arm")
     oreslang_contract_test(native_match_fallback_hardening_3
         dispatch-value-match-duplicate-case-reject.ores
@@ -4461,7 +4453,6 @@ if(BUILD_TESTING)
         --diagnostic "duplicate native value switch case")
     oreslang_contract_test(native_value_dispatch_type_mismatch_rejected
         dispatch-value-arm-type-mismatch.ores
-        --diagnostic "ternary arms require a common scalar type")
         --diagnostic "impossible native cast")
     oreslang_contract_test(native_dispatch_result_whole_default_mismatch
         dispatch-result-whole-default-mismatch.ores
@@ -4576,10 +4567,6 @@ if(BUILD_TESTING)
         --diagnostic "native Array<int> effect supports only add(value) or set(index,value); scalar expression supports only get(index)")
     oreslang_contract_test(native_array_try_add_discard_unavailable
         unsafe-native-array-try-add-discard-reject.ores
-        --diagnostic "native Array<int> effect supports only add(value) or set(index,value)")
-        --diagnostic "native Array<int> effect supports only add(value) or set(index,value)\; scalar expression supports only get(index)")
-    oreslang_contract_test(native_array_try_add_discard_unavailable
-        unsafe-native-array-try-add-discard-reject.ores
         --diagnostic "native array effect supports only add(value) or set(index,value)")
 
     # Native OS ABI is i32 even though Oreslang int is represented as i64.
@@ -4683,7 +4670,6 @@ if(BUILD_TESTING)
           "$<TARGET_FILE:oreslang-llvmc>"
           "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/named-call-source-order.ores")
     set_tests_properties(native_named_call_lexical_ir_order PROPERTIES TIMEOUT 30)
-    if(ORE_CLANG)
     oreslang_contract_test(native_named_call_pun_duplicate named-call-pun-duplicate-reject.ores
         --diagnostic "E_NAMED_PUN_TYPE_UNSUPPORTED")
     oreslang_contract_test(native_named_call_pun_typed_gate named-call-pun-main.ores
@@ -7030,16 +7016,12 @@ if(BUILD_TESTING)
         native_ownership_bang_share_guest
         native_ownership_bang_borrow_call_guest
         native_ownership_bang_copy_deep_scalars_guest
-        native_ownership_bang_take_guest
-        native_ownership_bang_share_guest
-        native_ownership_bang_borrow_call_guest
         native_ownership_bang_borrow_mut_canonical_guest
         native_ownership_bang_borrow_mut_compatible_guest
         native_ownership_bang_take_sanitizer_runtime_smoke
         native_ownership_bang_borrow_sanitizer_runtime_smoke
         native_ownership_bang_use_after_move_reject
         native_ownership_bang_escaping_borrow_reject
-        native_ownership_bang_share_class_reject)
         native_ownership_bang_share_class_reject
         native_ownership_bang_copy_deep_graph_reject)
     foreach(mode IN ITEMS 0 2)
@@ -7048,7 +7030,6 @@ if(BUILD_TESTING)
             native_ownership_bang_copy_spaced_O${mode}
             native_ownership_bang_take_O${mode}
             native_ownership_bang_share_O${mode}
-            native_ownership_bang_borrow_call_O${mode})
             native_ownership_bang_borrow_call_O${mode}
             native_ownership_bang_borrow_mut_canonical_O${mode}
             native_ownership_bang_borrow_mut_compatible_O${mode})
@@ -9321,6 +9302,7 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(elm_composition_unsupported_source_admission
         PROPERTIES TIMEOUT 90)
+endif()
 
 # Shared-source v1 parity snapshot: executable LLVM IR + linked native guests
 # from byte-identical, SHA-pinned common-source #92 fixtures. These are
@@ -9359,6 +9341,8 @@ if(BUILD_TESTING)
           --compiler "$<TARGET_FILE:oreslang-llvmc>"
           --clang "${ORE_NATIVE_GUEST_V1_CLANG}")
     set_tests_properties(native_shared_borrow_v2_real_compiler PROPERTIES TIMEOUT 120)
+endif()
+
 # HOST-ONLY Option<T> recursive flatten substrate. Source-language admission,
 # Future<T> scheduler integration, and guest execution remain independent gates.
 if(BUILD_TESTING)
@@ -9886,7 +9870,6 @@ if(BUILD_TESTING)
 
         # In addition to legacy .ores, run the three exact shared .atto
         # compiler-plus-Clang guest vectors. All must return native i64 42.
-        foreach(macro_case IN ITEMS literal-42 identity-42 nested-42)
         foreach(macro_case IN ITEMS literal-42 identity-42 nested-42 arithmetic-42)
             set(macro_fixture
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-macro-scalar-v1/${macro_case}.atto")
