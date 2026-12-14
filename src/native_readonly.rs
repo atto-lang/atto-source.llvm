@@ -12,7 +12,6 @@ pub fn admit_source(p: &Program) -> Result<(), String> {
     if p.classes.is_empty() || p.classes.len() > 32 || p.funcs.len() > 64
         || !p.actors.is_empty() || p.actor_interface.is_some() || !p.enums.is_empty()
         || p.funcs.iter().any(|f| f.is_generator || f.ret != Type::Int
-            || f.params.iter().any(|a| a.mutable))
             || f.params.iter().any(|a| a.mutable || a.omittable))
         || p.classes.iter().any(|c| c.ctor.is_some() || !c.methods.is_empty()
             || c.fields.is_empty() || c.fields.len() > 32
