@@ -13,7 +13,7 @@
 #include <vector>
 namespace oreslang::counted_ready {
 class Compiler {
-    struct Value { std::string type, code; std::optional<std::int64_t> literal = std::nullopt; };
+    struct Value { std::string type, code; std::optional<std::int64_t> literal = std::nullopt; bool invalid_constant = false; unsigned nodes = 1; };
     struct Slot { std::string type, code; int cap=0; bool moved=false, mut=false; };
     std::vector<std::string> tokens;
     std::map<std::string,Slot> slots;
@@ -53,7 +53,19 @@ class Compiler {
             else{
                 auto a=check(lhs,"int"),b=check(rhs,"int");
                 auto calc=(op=="+"?"add(a,b)":op=="-"?"sub(a,b)":op=="*"?"mul(a,b)":"a"+op+"b");
-                lhs={op=="+"||op=="-"||op=="*"?"int":"bool","([&](){auto a="+a+";auto b="+b+";return "+calc+";}())"};
+                Value result{op=="+"||op=="-"||op=="*"?"int":"bool","([&](){auto a="+a+";auto b="+b+";return "+calc+";}())"};
+                if(binder=="@count" && result.type=="int" &&
+                   (lhs.literal||lhs.invalid_constant) && (rhs.literal||rhs.invalid_constant)){
+                    result.nodes=lhs.nodes+rhs.nodes+1;
+                    result.invalid_constant=lhs.invalid_constant||rhs.invalid_constant||result.nodes>64;
+                    if(!result.invalid_constant){
+                        std::int64_t v=0;
+                        result.invalid_constant=op=="+"?__builtin_add_overflow(*lhs.literal,*rhs.literal,&v):
+                            op=="-"?__builtin_sub_overflow(*lhs.literal,*rhs.literal,&v):__builtin_mul_overflow(*lhs.literal,*rhs.literal,&v);
+                        if(!result.invalid_constant)result.literal=v;
+                    }
+                }
+                lhs=std::move(result);
             }
         }--depth;return lhs;
     }
@@ -94,7 +106,7 @@ class Compiler {
     Value counted(bool direct){
         if(!pending.empty())bad("await batch first");
         need("(");auto count=expr(0,"@count");auto n=check(count,"int");need(")");
-        if(count.literal && (*count.literal<0 || *count.literal>16))bad("SelectCountInvalid");
+        if(count.invalid_constant || (count.literal && (*count.literal<0 || *count.literal>16)))bad("SelectCountInvalid: constant count expression");
         bool zero=count.literal && *count.literal==0;
         bool fair=eat("fair");if(!fair)eat("first");bool over=eat("over");if(!over)need("{");
         std::vector<std::string> sources,projects;std::set<std::string> futures;
