@@ -2231,8 +2231,21 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             llvm::FunctionType::get(i64, {i64, native_ptr, i64}, false));
         for (const auto& actor : source.actors) {
             const std::string prefix = "oreslang_actor_" + actor.name + "_";
-            actorInits.emplace(actor.name, llvm::Function::Create(
+            auto* actorInit = llvm::Function::Create(
                 llvm::FunctionType::get(voidTy, {native_ptr, i64, i64}, false),
+                llvm::Function::ExternalLinkage, prefix + "init", module);
+            auto* actorHandler = llvm::Function::Create(
+                llvm::FunctionType::get(i64, {native_ptr, i64, i64, i64}, false),
+                llvm::Function::ExternalLinkage, prefix + "on_message", module);
+            if (cortex_m_target) {
+                /* Freestanding Cortex-M has no LLVM exception-unwind runtime.
+                 * Mark generated functions explicitly so ARM codegen emits
+                 * CANTUNWIND exidx entries instead of __aeabi_unwind_cpp_pr0. */
+                actorInit->addFnAttr(llvm::Attribute::NoUnwind);
+                actorHandler->addFnAttr(llvm::Attribute::NoUnwind);
+            }
+            actorInits.emplace(actor.name, actorInit);
+            actorHandlers.emplace(actor.name, actorHandler);
                 llvm::Function::ExternalLinkage, prefix + "init", module));
             if (actor.on_message.actor_task_await_name.empty()) {
                 actorHandlers.emplace(actor.name, llvm::Function::Create(
@@ -2384,6 +2397,9 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             }
         }
         llvm::Function* declaration = llvm::Function::Create(
+            signature, llvm::Function::ExternalLinkage, symbol, module);
+        if (cortex_m_target)
+            declaration->addFnAttr(llvm::Attribute::NoUnwind);
             signature,
             (fn.native_internal || fn.async_source_i64 ||
              !fn.c_export_u32_symbol.empty() ||

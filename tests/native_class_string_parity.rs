@@ -700,6 +700,9 @@ fn main() {
     let native_only = [
         ("constructor-mutable-literal-default-overwrite", "define class Counter as pub let mut int value=0; pub let mut int untouched=7; constructor(int n){self.value=n;} end pub fnc main():int{let Counter c=new Counter(42);return c.value==42&&c.untouched==7?0:1;}", ""),
         ("canonical-code-image-lease-v1", include_str!("fixtures/native-class-string/code-lease-v1.atto"), "ATTO_CODE_LEASE_V1=42\n"),
+        // The static scalar literal profile already accepts heterogeneous literals.
+        ("variadic-console-mixed-literals", r#"pub fnc main():int{stdio.println("a", 2);stdio.print("b", true, -3);return 0;}"#, "a2\nbtrue-3"),
+        ("variadic-console-literal-signed-boundaries", r#"pub fnc main():int{stdio.println(-9223372036854775808, ":", 9223372036854775807);return 0;}"#, "-9223372036854775808:9223372036854775807\n"),
         // The pinned Java reference predates declare-type source syntax.
         ("ordered-transparent-alias-and-extension", "declare type Count = int;define mtd double on Count():int{return self+self;}fnc touch():void{return;}pub fnc main():int{touch();let value:Count=21;value=value.double();return value==42?0:1;}", ""),
         // Java currently treats variant calls in field defaults as unproven

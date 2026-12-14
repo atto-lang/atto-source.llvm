@@ -19,10 +19,13 @@ pub mod directed_pipe;
 pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
+/// Declaration-only architecture metadata preview; not executable admission.
+pub mod architecture_metadata_v1;
 pub mod parser;
 mod contextual_ir;
 mod contextual_specialization;
 mod struct_value_guest;
+mod contextual_specialization;
 pub mod constructor_delegation_rank;
 mod array_slot_guest;
 mod native_scalar_c;
@@ -78,6 +81,11 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
         ));
     }
     let toks = lexer::lex(source)?;
+    // Context binding is a bounded source-local scalar Wasm candidate only.
+    // Keep the explicit native-C profile closed until it has an independent guest gate.
+    let toks = if !native_c && contextual_specialization::present(&toks) {
+        contextual_specialization::lower(toks)?
+    } else { toks };
     if contextual_specialization::present(&toks) && (native_c || isolated) {
         return Err(Diagnostic::new(toks[0].pos, "E_CONTEXT_PROFILE", "contextual specialization is only implemented in the browser Wasm frontend profile"));
     }

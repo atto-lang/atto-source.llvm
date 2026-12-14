@@ -102,9 +102,74 @@ static void detached_batch_records_failure_and_releases_state() {
     assert(batch.empty() && !reader.active() && capture.expired());
 }
 
+// A captured callback is advisory, not ownership of its slot. Reuse of the
+// slot must never allow the old token to consume data or revoke the new waiter.
+static void revoked_token_cannot_commit_or_close_reused_slot() {
+    Channel channel;
+    int stale_notifications = 0;
+    auto old = channel.subscribe_readable([&](const Channel::Subscription& token) {
+        ++stale_notifications;
+        Channel::ReadResult result;
+        Channel::NotificationBatch batch;
+        assert(!channel.try_commit_read(token, result, batch));
+        assert(!token.close() && batch.empty());
+    });
+    auto writer = channel.subscribe_writable([](const Channel::Subscription&) {});
+    Channel::NotificationBatch pending;
+    Channel::WriteStatus status;
+    assert(channel.try_commit_write(writer, 42, status, pending));
+    assert(status == Channel::WriteStatus::Written && pending.size() == 1);
+    assert(old.close());
+    auto replacement = channel.subscribe_readable([](const Channel::Subscription&) {});
+    assert(replacement.active());
+    pending.dispatch();
+    assert(stale_notifications == 1 && replacement.active() && channel.size() == 1);
+    Channel::ReadResult result;
+    Channel::NotificationBatch batch;
+    assert(channel.try_commit_read(replacement, result, batch));
+    assert(result.status == Channel::ReadStatus::Value && result.value == 42);
+    batch.dispatch();
+    assert(!replacement.active() && channel.pending_readers() == 0);
+}
+
+static void advisory_terminal_retains_exact_token_until_commit() {
+    Channel channel;
+    int notified = 0;
+    auto reader = channel.subscribe_readable_advisory([&](const Channel::Subscription& token) {
+        assert(token.active());
+        ++notified;
+    });
+    assert(channel.close());
+    assert(notified == 1 && reader.active());
+    Channel::ReadResult result;
+    Channel::NotificationBatch batch;
+    assert(channel.try_commit_read(reader, result, batch));
+    assert(result.status == Channel::ReadStatus::Eof && batch.empty());
+    assert(!reader.active() && channel.pending_readers() == 0);
+    assert(!channel.try_commit_read(reader, result, batch));
+}
+
+static void foreign_channel_token_cannot_consume_or_publish() {
+    Channel a, b;
+    auto reader = a.subscribe_readable([](const Channel::Subscription&) {});
+    auto writer = a.subscribe_writable([](const Channel::Subscription&) {});
+    assert(b.try_write(9));
+    Channel::ReadResult read;
+    Channel::WriteStatus write;
+    Channel::NotificationBatch batch;
+    assert(!b.try_commit_read(reader, read, batch));
+    assert(!b.try_commit_write(writer, 42, write, batch));
+    assert(batch.empty() && reader.active() && writer.active());
+    assert(b.try_read() == 9 && a.size() == 0);
+    assert(reader.close() && writer.close());
+}
+
 int main() {
     outstanding_waiter_does_not_keep_channel_alive();
     moved_batch_transfers_notification_ownership();
     detached_batch_retains_state_only_until_dispatch();
     detached_batch_records_failure_and_releases_state();
+    revoked_token_cannot_commit_or_close_reused_slot();
+    advisory_terminal_retains_exact_token_until_commit();
+    foreign_channel_token_cannot_consume_or_publish();
 }
