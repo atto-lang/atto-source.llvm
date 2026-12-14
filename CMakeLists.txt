@@ -2395,6 +2395,20 @@ if(BUILD_TESTING)
     set_tests_properties(native_int_array_model_differential PROPERTIES TIMEOUT 90)
 
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME native_structural_fail_closed
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_structural_fail_closed.py"
+            "$<TARGET_FILE:oreslang-llvmc>")
+    set_tests_properties(native_structural_fail_closed PROPERTIES TIMEOUT 65)
+    # Canonical formatter emits '->' returns; the native compiler must
+    # admit both that spelling and its legacy ':' form, without accepting
+    # split/malformed arrows or widening supported return types.
+    add_test(NAME native_return_arrow_signature_parity
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_return_arrow_signatures.py"
+            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+    set_tests_properties(native_return_arrow_signature_parity PROPERTIES TIMEOUT 120)
+
     # Bounded abstract ownership model, separate from compiler-native proof.
     add_test(NAME formal_native_ownership_loan_safety
         COMMAND "${Python3_EXECUTABLE}"
@@ -5141,6 +5155,14 @@ if(BUILD_TESTING)
         ORESLANG_NATIVE_TEST_REGISTRY_DOMAIN_EXHAUSTION=1)
     target_compile_options(oreslang-actor-resource-registry-exhaustion-test PRIVATE
         -Wall -Wextra -Wpedantic -Werror)
+    # Allocation seams exist only in test executables, not in production.
+    target_compile_definitions(oreslang-native-actor-pipeline-routing-test PRIVATE
+        ORESLANG_ACTOR_PIPE_FAULT_TESTS=1 ORES_ACTOR_PIPE_TEST_FAULT_INJECTION=1)
+    target_link_libraries(oreslang-native-actor-pipeline-routing-test PRIVATE Threads::Threads)
+    add_test(NAME native_actor_pipeline_multiconsumer_host_routing
+        COMMAND oreslang-native-actor-pipeline-routing-test)
+    set_tests_properties(native_actor_pipeline_multiconsumer_host_routing
+        PROPERTIES TIMEOUT 25)
     target_link_libraries(oreslang-actor-resource-registry-exhaustion-test PRIVATE Threads::Threads)
     add_test(NAME native_actor_resource_registry_domain_exhaustion
         COMMAND oreslang-actor-resource-registry-exhaustion-test)
@@ -5160,6 +5182,20 @@ if(BUILD_TESTING)
         COMMAND oreslang-native-actor-pipe-route-ledger-test)
     set_tests_properties(native_actor_pipeline_correlation_host_ledger
         PROPERTIES TIMEOUT 25)
+
+    # Independent deterministic 32x pending-writer promotion regression.
+    add_executable(oreslang-native-actor-writer-promotion-fault-test
+        tests/native_actor_pipe_writer_promotion_fault_test.cpp)
+    target_include_directories(oreslang-native-actor-writer-promotion-fault-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-actor-writer-promotion-fault-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    target_compile_definitions(oreslang-native-actor-writer-promotion-fault-test PRIVATE
+        ORES_ACTOR_PIPE_TEST_FAULT_INJECTION=1)
+    target_link_libraries(oreslang-native-actor-writer-promotion-fault-test PRIVATE Threads::Threads)
+    add_test(NAME native_actor_writer_promotion_fault_injection
+        COMMAND oreslang-native-actor-writer-promotion-fault-test)
+    set_tests_properties(native_actor_writer_promotion_fault_injection PROPERTIES TIMEOUT 25)
 
     add_executable(oreslang-actor-group-lifecycle-test tests/actor_group_lifecycle_test.cpp)
     target_include_directories(oreslang-actor-group-lifecycle-test PRIVATE
@@ -6709,6 +6745,17 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_reserved_java_keywords.py"
             "$<TARGET_FILE:oreslang-llvmc>")
+    # Do not accept sealed declarations until native class/interface metadata,
+    # admission and typed exhaustive matching are implemented.
+    add_test(NAME native_sealed_permits_fail_closed
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_sealed_permits_fail_closed.py"
+            "$<TARGET_FILE:oreslang-llvmc>")
+    set_tests_properties(native_sealed_permits_fail_closed PROPERTIES TIMEOUT 60)
+    add_test(NAME native_sealed_permits_harness_selftest
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_sealed_permits_harness.py")
+    set_tests_properties(native_sealed_permits_harness_selftest PROPERTIES TIMEOUT 60)
     # Focused unsafe admission is independently reportable. The full keyword
     # parity suite remains registered and mandatory; no failure is hidden.
     add_test(NAME native_unsafe_g0_admission
