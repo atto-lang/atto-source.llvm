@@ -749,7 +749,8 @@ static void concurrent_arms_have_exactly_one_winner(void) {
         CHECK(ores_native_select_register(&select, 0, &a));
         CHECK(ores_native_select_register(&select, 1, &b));
 
-        atomic_int go = ATOMIC_VAR_INIT(0);
+        atomic_int go;
+        atomic_init(&go, 0);
         CommitRace left = {a, &go, ORES_NATIVE_SELECT_INVALID};
         CommitRace right = {b, &go, ORES_NATIVE_SELECT_INVALID};
         pthread_t ta, tb;
@@ -797,8 +798,9 @@ static void concurrent_rearm_and_registration_use_atomic_arm_bound(void) {
     OresNativeSelectArbiter select = {0};
     CHECK(ores_native_select_arbiter_init(&select, 400, 64));
 
-    atomic_int stop = ATOMIC_VAR_INIT(0);
-    atomic_uint successes = ATOMIC_VAR_INIT(0);
+    atomic_int stop;
+    atomic_init(&stop, 0);
+    atomic_uint successes;    atomic_init(&successes, 0);
     RearmRegisterRace race = {&select, &stop, &successes};
     pthread_t registrar;
     CHECK(pthread_create(
