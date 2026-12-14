@@ -16,6 +16,7 @@
 #include "oreslang/frontend/GpuLaunchSourceMir.hpp"
 #include "oreslang/frontend/GpuKernelSourceLink.hpp"
 #include "oreslang/frontend/GpuKernelBodyHir.hpp"
+#include "oreslang/frontend/GpuKernelOpenClSource.hpp"
 #include "oreslang/frontend/MethodResolver.hpp"
 #include "oreslang/types/NativeScalarTypes.hpp"
 #include "oreslang/types/InvertedProductionSourceMir.hpp"
@@ -9678,6 +9679,16 @@ private:
                     typed_body.provider_loans_verified())
                 gpu_launch_parse_error("GPU-LAUNCH-008",
                     "forged GPU typed-body execution authority", token_.offset);
+            // Validate the restricted source-to-preview lowering against the
+            // same lexer tokens, without retaining duplicate source or granting
+            // any executable authority. Full GPU declarations still fail closed.
+            if (typed_body.guard != gpu::body_hir::Guard::NoOp) {
+                const auto preview = gpu::opencl_source::emit_saxpy(body_params, body_tokens);
+                if (preview.compiler_device_binary() || preview.executable() ||
+                        preview.authenticated_device())
+                    gpu_launch_parse_error("GPU-LAUNCH-008",
+                        "forged OpenCL preview runtime authority", token_.offset);
+            }
             gpu_kernel_typed_body_hirs_.push_back({sig.symbol, std::move(typed_body)});
         } catch (const std::invalid_argument& malformed) {
             throw std::runtime_error(std::string(malformed.what()) +
