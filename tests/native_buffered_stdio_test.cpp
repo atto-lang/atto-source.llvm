@@ -46,4 +46,35 @@ int main(){
     auto empty=z.take_sink();assert(empty && empty->payload.empty());
     assert(z.finish_sink(empty->ticket,true)==R::Accepted && z.drained());
     std::cout<<"PASS: strict UTF-8, empty records, seal and quotas\n";
+    Q fast(2,8,1,8);
+    assert(fast.try_admit_immediate(a,"")==R::Accepted);
+    auto active=fast.take_sink();assert(active && active->payload.empty());
+    assert(fast.try_admit_immediate(a,"")==R::Accepted);
+    for(int attempt=0;attempt<128;++attempt)
+        assert(!fast.try_admit_immediate(b,"B"));
+    assert(fast.accepted_records()==2 && fast.pending_records()==0);
+    auto pending=fast.admit(b,"B");
+    assert(pending.result==R::Pending && pending.ticket.id==active->ticket.id+2);
+    assert(!fast.try_admit_immediate(a,"C"));
+    assert(fast.finish_sink(active->ticket,true)==R::Accepted);
+    assert(fast.take_ready(b,pending.ticket)==R::Accepted);
+    auto second=fast.take_sink();assert(second && second->payload.empty());
+    assert(fast.finish_sink(second->ticket,true)==R::Accepted);
+    auto third=fast.take_sink();assert(third && third->payload=="B");
+    assert(fast.finish_sink(third->ticket,true)==R::Accepted && fast.drained());
+    assert(fast.try_admit_immediate({0,1},"x")==R::Invalid);
+    assert(fast.try_admit_immediate(a,"\xed\xa0\x80")==R::Invalid);
+    assert(fast.try_admit_immediate(a,"\xf0\x9f\x98\x80\xf0\x9f\x98\x80x")==R::Oversize);
+    assert(fast.try_admit_immediate(a,"\xc3\xa9")==R::Accepted);
+    auto held=fast.take_sink();assert(held && held->payload.size()==2);
+    fast.abort();
+    assert(fast.accepted_bytes()==2 && !fast.drained());
+    assert(fast.try_admit_immediate(b,"C")==R::Failed);
+    assert(fast.finish_sink(held->ticket,true)==R::Failed && fast.drained());
+    assert(fast.accepted_bytes()==0);
+    Q closed;
+    closed.seal();
+    assert(closed.try_admit_immediate(a,"")==R::Closed);
+    std::cout<<"PASS: immediate admission, no receipt or ID on pressure, FIFO and physical charge\n";
+
 }

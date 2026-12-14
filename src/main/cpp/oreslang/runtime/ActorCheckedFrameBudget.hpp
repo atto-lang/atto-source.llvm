@@ -1,5 +1,5 @@
 #pragma once
-#include <atomic>
+#include "MonotonicDomainV1.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -54,7 +54,7 @@ class ActorCheckedFrameBudget final {
       : max_bytes_(max_bytes), max_frames_(max_frames) {
     if (max_bytes == 0 || max_frames == 0 || max_frames > 1024)
       throw std::invalid_argument("invalid actor checked frame budget");
-    const auto epoch = next_incarnation_.fetch_add(1, std::memory_order_relaxed);
+    const auto epoch = next_incarnation_.try_issue();
     if (epoch == 0 || epoch == std::numeric_limits<std::uint64_t>::max())
       throw std::overflow_error("actor frame budget incarnation exhausted");
     incarnation_ = epoch;
@@ -108,7 +108,7 @@ class ActorCheckedFrameBudget final {
   }
   // Different actor budget instances MUST have different generations even
   // if native storage is destroyed and reconstructed at the same address.
-  static inline std::atomic<std::uint64_t> next_incarnation_{1};
+  static inline MonotonicDomainV1 next_incarnation_{};
   std::uint64_t incarnation_ = 0;
   const std::size_t max_bytes_;
   const std::uint32_t max_frames_;

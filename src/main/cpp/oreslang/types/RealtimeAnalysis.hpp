@@ -109,6 +109,39 @@ inline void add_effect(DirectFacts& facts, FunctionEffect effect) {
     facts.effects.bits |= static_cast<std::uint32_t>(effect);
 }
 
+// Narrow structural proof for a positive divisor, not general flow analysis.
+// Both reads are the same scalar binding with no intervening effectful node.
+// The ordinary type/ownership checker and recursive effect scan still run.
+inline bool proven_positive_remainder_divisor(const Expression* expr) {
+    using K = Expression::Kind;
+    const auto scalar = [](const Expression* e, K kind) {
+        return e && e->kind == kind && e->resolved_type == ScalarType::I64 &&
+            e->resolved_class.empty() && e->sum_type.empty() &&
+            !e->left && !e->right && !e->condition && !e->condition_lhs &&
+            !e->condition_rhs && !e->when_true && !e->when_false &&
+            e->arguments.empty() && e->argument_names.empty() &&
+            e->type_arguments.empty() && !e->type_arguments_present &&
+            !e->native_box_read;
+    };
+    if (!expr || expr->kind != K::Conditional ||
+        expr->resolved_type != ScalarType::I64 ||
+        !expr->resolved_class.empty() || !expr->sum_type.empty() ||
+        expr->left || expr->right || expr->condition_lhs || expr->condition_rhs ||
+        !expr->arguments.empty() || !expr->condition ||
+        expr->condition->kind != K::Greater ||
+        expr->condition->resolved_type != ScalarType::Bool)
+        return false;
+    const auto* condition = expr->condition.get();
+    const auto* variable = condition->left.get();
+    const auto* zero = condition->right.get();
+    const auto* selected = expr->when_true.get();
+    const auto* fallback = expr->when_false.get();
+    return scalar(variable, K::Variable) && scalar(zero, K::Integer) &&
+        zero->integer == 0 && scalar(selected, K::Variable) &&
+        !variable->name.empty() && variable->name == selected->name &&
+        scalar(fallback, K::Integer) && fallback->integer > 0;
+}
+
 inline void scan_expression(const Expression* expr, DirectFacts& facts) {
     if (!expr || facts.call_budget_exceeded) return;
     scan_expression(expr->left.get(), facts);
@@ -179,6 +212,10 @@ inline void scan_expression(const Expression* expr, DirectFacts& facts) {
             break;
         case Expression::Kind::BitXor:
             break;
+        case Expression::Kind::Divide:
+            // General dynamic division may terminate. No sealed/RT admission.
+            add_effect(facts, FunctionEffect::Panic);
+            break;
         case Expression::Kind::Modulo:
         case Expression::Kind::Remainder: {
             // Qualify only a proven literal divisor. Keep the analyzer's
@@ -191,7 +228,8 @@ inline void scan_expression(const Expression* expr, DirectFacts& facts) {
                 (rhs->integer != -1 ||
                  (lhs && lhs->kind == Expression::Kind::Integer &&
                   lhs->integer != std::numeric_limits<std::int64_t>::min()));
-            if (!safe_literal_divisor) add_effect(facts, FunctionEffect::Panic);
+            if (!safe_literal_divisor && !proven_positive_remainder_divisor(rhs))
+                add_effect(facts, FunctionEffect::Panic);
             break;
         }
         case Expression::Kind::Subtract:

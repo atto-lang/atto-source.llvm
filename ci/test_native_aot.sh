@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_NET_OFFLINE=true
-test "$(git hash-object frontend/src/check.rs)" = "07634eb1445c35ee523d649cdcef4ddbd1a2e241"
-test "$(git hash-object frontend/src/parser.rs)" = "13a3261355b088d1b4fc6a976f5ddf45ac302cd7"
+test "$(git hash-object frontend/src/check.rs)" = "31276d4b9c47e417d06511a74d01ea4d99a823a8"
+test "$(git hash-object frontend/src/parser.rs)" = "36fe937b2a76a69bdf98c49c771f969a44bf3738"
 test "$(git hash-object frontend/src/lexer.rs)" = "f12cc53cf4d59f9ee4c0918ef708673e3d2031d8"
 
 cargo test --locked --offline
