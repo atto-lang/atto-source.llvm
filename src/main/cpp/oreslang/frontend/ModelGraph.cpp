@@ -1,13 +1,16 @@
 #include "oreslang/frontend/ModelGraph.hpp"
 
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/SHA256.h"
+
 #include <algorithm>
-#include <array>
+#include <cmath>
 #include <cstdint>
-#include <iomanip>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <memory>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -24,6 +27,9 @@ constexpr std::size_t kMaxModelNodes = 4096;
 constexpr std::size_t kMaxStaticArgsPerNode = 32;
 constexpr std::size_t kMaxTotalStaticArgs = 16384;
 constexpr std::size_t kMaxIdentifier = 128;
+// Each operation becomes one ordinary native call around the model input.
+// Bound the generated chain before materializing it, including nested runs.
+constexpr std::size_t kMaxLoweredOperationsPerPath = 63;
 
 [[noreturn]] void model_fail(std::string_view code, const std::string& detail) {
     throw std::runtime_error(std::string(code) + ": " + detail);
@@ -46,31 +52,31 @@ void validate_identifier(const std::string& name, std::string_view label) {
     }
 }
 
-std::uint32_t rotate_right(std::uint32_t value, unsigned bits) {
-    return (value >> bits) | (value << (32U - bits));
+bool is_model_scalar(ScalarType type) {
+    return type == ScalarType::I64 || type == ScalarType::F64;
 }
 
-const std::array<std::uint32_t, 64> sha256_k{{
-    0x428a2f98U,0x71374491U,0xb5c0fbcfU,0xe9b5dba5U,
-    0x3956c25bU,0x59f111f1U,0x923f82a4U,0xab1c5ed5U,
-    0xd807aa98U,0x12835b01U,0x243185beU,0x550c7dc3U,
-    0x72be5d74U,0x80deb1feU,0x9bdc06a7U,0xc19bf174U,
-    0xe49b69c1U,0xefbe4786U,0x0fc19dc6U,0x240ca1ccU,
-    0x2de92c6fU,0x4a7484aaU,0x5cb0a9dcU,0x76f988daU,
-    0x983e5152U,0xa831c66dU,0xb00327c8U,0xbf597fc7U,
-    0xc6e00bf3U,0xd5a79147U,0x06ca6351U,0x14292967U,
-    0x27b70a85U,0x2e1b2138U,0x4d2c6dfcU,0x53380d13U,
-    0x650a7354U,0x766a0abbU,0x81c2c92eU,0x92722c85U,
-    0xa2bfe8a1U,0xa81a664bU,0xc24b8b70U,0xc76c51a3U,
-    0xd192e819U,0xd6990624U,0xf40e3585U,0x106aa070U,
-    0x19a4c116U,0x1e376c08U,0x2748774cU,0x34b0bcb5U,
-    0x391c0cb3U,0x4ed8aa4aU,0x5b9cca4fU,0x682e6ff3U,
-    0x748f82eeU,0x78a5636fU,0x84c87814U,0x8cc70208U,
-    0x90befffaU,0xa4506cebU,0xbef9a3f7U,0xc67178f2U
-}};
+ScalarType model_scalar_type(const ModelScalar& value) {
+    return std::holds_alternative<double>(value) ? ScalarType::F64 : ScalarType::I64;
+}
 
-std::string canonical_constant(std::int64_t value) {
-    return "i64:" + std::to_string(value);
+const char* model_scalar_name(ScalarType type) {
+    if (!is_model_scalar(type))
+        model_fail("MODEL_INVALID_OP_SIGNATURE", "model scalar must be int or float");
+    return type == ScalarType::F64 ? "float" : "int";
+}
+
+std::string canonical_constant(const ModelScalar& value) {
+    if (const auto* integer = std::get_if<std::int64_t>(&value))
+        return "i64:" + std::to_string(*integer);
+
+    const double number = std::get<double>(value);
+    if (!std::isfinite(number))
+        model_fail("MODEL_NONFINITE_CONST", "model float literal must be finite");
+    std::uint64_t bits;
+    static_assert(sizeof(bits) == sizeof(number));
+    std::memcpy(&bits, &number, sizeof(bits));
+    return "f64bits:" + llvm::utohexstr(bits, /*LowerCase=*/true, /*Width=*/16);
 }
 
 std::string canonical_expression(
@@ -80,6 +86,8 @@ std::string canonical_expression(
     switch (expr.kind) {
         case Kind::Integer:
             return canonical_constant(expr.integer);
+        case Kind::Floating:
+            return canonical_constant(expr.floating);
         case Kind::Variable: {
             const auto found = parameter_indexes.find(expr.name);
             if (found == parameter_indexes.end())
@@ -93,11 +101,13 @@ std::string canonical_expression(
             return "unary:-(" + canonical_expression(*expr.left, parameter_indexes) + ")";
         case Kind::Add:
         case Kind::Subtract:
-        case Kind::Multiply: {
+        case Kind::Multiply:
+        case Kind::Divide: {
             if (!expr.left || !expr.right)
                 model_fail("MODEL_EFFECTFUL_BODY", "malformed binary model expression");
             const char op = expr.kind == Kind::Add ? '+' :
-                            expr.kind == Kind::Subtract ? '-' : '*';
+                            expr.kind == Kind::Subtract ? '-' :
+                            expr.kind == Kind::Multiply ? '*' : '/';
             return std::string("binary:") + op + "(" +
                 canonical_expression(*expr.left, parameter_indexes) + "," +
                 canonical_expression(*expr.right, parameter_indexes) + ")";
@@ -108,13 +118,14 @@ std::string canonical_expression(
     }
 }
 
-std::string operation_abi(std::size_t arity) {
+std::string operation_abi(const Function& fn) {
     std::string out = "ores-model-op-v1(";
-    for (std::size_t i = 0; i < arity; ++i) {
+    for (std::size_t i = 0; i < fn.parameters.size(); ++i) {
         if (i) out += ",";
-        out += "int";
+        out += model_scalar_name(fn.parameters[i].scalar_type);
     }
-    out += ")->int";
+    out += ")->";
+    out += model_scalar_name(fn.return_type);
     return out;
 }
 
@@ -130,13 +141,20 @@ std::string operation_impl_digest(const Function& fn) {
                        fn.parameters[i].name + "'");
     }
     const std::string canonical =
-        operation_abi(fn.parameters.size()) + "|return=" +
+        operation_abi(fn) + "|return=" +
         canonical_expression(*fn.result, parameter_indexes);
     return model_sha256(canonical);
 }
 
 bool is_plain_scalar_operation(const Function& fn) {
-    if (fn.returns_void || !fn.result || fn.parameters.empty() ||
+    if (fn.returns_void || !is_model_scalar(fn.return_type) ||
+        !fn.return_class.empty() || !fn.return_sum.empty() ||
+        !fn.pending_return_type_alias.empty() || !fn.result || fn.parameters.empty() ||
+        !fn.method_owner.empty() || fn.async_source_i64 || fn.foreign_import ||
+        !fn.c_export_u32_symbol.empty() || !fn.source_tasks.empty() ||
+        !fn.future_pipelines.empty() || !fn.actor_task_await_name.empty() ||
+        !fn.ready_await_actor.empty() || !fn.done_await_actor.empty() ||
+        !fn.ready_future_name.empty() || !fn.ready_future_actor.empty() ||
         !fn.generic_parameters.empty() || fn.scalar_while ||
         !fn.locals.empty() || !fn.statements.empty() ||
         !fn.early_returns.empty() || !fn.actor_spawns.empty() ||
@@ -147,7 +165,9 @@ bool is_plain_scalar_operation(const Function& fn) {
         return false;
     for (const auto& parameter : fn.parameters) {
         if (parameter.mode != Parameter::Mode::Value ||
-            !parameter.class_name.empty() || !parameter.generic_type.empty())
+            !is_model_scalar(parameter.scalar_type) ||
+            !parameter.class_name.empty() || !parameter.generic_type.empty() ||
+            !parameter.pending_type_alias.empty() || !parameter.sum_type.empty())
             return false;
     }
     return true;
@@ -157,44 +177,48 @@ std::string qualified_model_name(const Program& program, const ModelDecl& model)
     return program.module.empty() ? model.name : program.module + "." + model.name;
 }
 
-std::string static_arg_canonical(const ModelStaticArg& arg) {
-    if (arg.kind == ModelStaticArg::Kind::Parameter)
-        return "param:" + arg.parameter + ":int";
-    return "lit:" + canonical_constant(arg.integer) + ":int";
+using ModelParameterTypes = std::unordered_map<std::string, ScalarType>;
+
+ScalarType static_arg_type(const ModelStaticArg& arg, const ModelParameterTypes& types) {
+    if (const auto* name = std::get_if<std::string>(&arg.value))
+        return types.at(*name);
+    return model_scalar_type(std::get<ModelScalar>(arg.value));
+}
+
+std::string static_arg_canonical(const ModelStaticArg& arg,
+                                 const ModelParameterTypes& types) {
+    const char* type = model_scalar_name(static_arg_type(arg, types));
+    if (const auto* name = std::get_if<std::string>(&arg.value))
+        return "param:" + *name + ":" + type;
+    return "lit:" + canonical_constant(std::get<ModelScalar>(arg.value)) + ":" + type;
 }
 
 std::string graph_digest(const Program& program,
                          const ModelDecl& model,
-                         const std::unordered_map<std::string,
-                             std::unordered_map<std::size_t, const Function*>>& functions) {
+                         const ModelParameterTypes& types,
+                         const std::vector<const Function*>& functions) {
     std::string canonical = "ores-model-graph-v1|" +
         qualified_model_name(program, model) + "|";
     for (const auto& parameter : model.parameters) {
-        canonical += "p:" + parameter.name + ":int:";
-        canonical += parameter.has_default ?
-            canonical_constant(parameter.default_value) : "required";
+        canonical += "p:" + parameter.name + ":" + model_scalar_name(parameter.type) + ":";
+        canonical += parameter.default_value ?
+            canonical_constant(*parameter.default_value) : "required";
         canonical += "|";
     }
     for (std::size_t i = 0; i < model.operations.size(); ++i) {
         const auto& operation = model.operations[i];
-        const std::size_t arity = operation.static_arguments.size() + 1;
-        const auto family = functions.find(operation.name);
-        if (family == functions.end() || !family->second.count(arity))
-            model_fail("MODEL_UNKNOWN_OP",
-                       "no native model operation '" + operation.name +
-                       "' with arity " + std::to_string(arity));
-        const Function& fn = *family->second.at(arity);
+        const Function& fn = *functions.at(i);
         canonical += "n" + std::to_string(i) + ":" + operation.name + ":" +
-            operation_abi(arity) + ":" + operation_impl_digest(fn) + ":";
+            operation_abi(fn) + ":" + operation_impl_digest(fn) + ":";
         for (const auto& arg : operation.static_arguments)
-            canonical += static_arg_canonical(arg) + ",";
+            canonical += static_arg_canonical(arg, types) + ",";
         canonical += "|";
     }
     return model_sha256(canonical);
 }
 
 std::string configured_digest(const ModelDecl& model,
-                              const std::vector<std::int64_t>& configuration) {
+                              const std::vector<ModelScalar>& configuration) {
     if (configuration.size() != model.parameters.size())
         model_fail("MODEL_CONFIG_SHAPE",
                    "configured model has wrong parameter cardinality");
@@ -206,32 +230,41 @@ std::string configured_digest(const ModelDecl& model,
     return model_sha256(canonical);
 }
 
-std::unique_ptr<Expression> integer_expression(std::int64_t value,
-                                               std::size_t offset) {
+std::unique_ptr<Expression> scalar_expression(const ModelScalar& value,
+                                              std::size_t offset) {
     auto result = std::make_unique<Expression>();
-    result->kind = Expression::Kind::Integer;
-    result->integer = value;
     result->offset = offset;
+    if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+        result->kind = Expression::Kind::Integer;
+        result->integer = *integer;
+    } else {
+        result->kind = Expression::Kind::Floating;
+        result->floating = std::get<double>(value);
+    }
     return result;
 }
 
-std::int64_t constant_integer(const Expression& expr) {
+ModelScalar constant_scalar(const Expression& expr) {
     if (expr.kind == Expression::Kind::Integer) return expr.integer;
-    if (expr.kind == Expression::Kind::Negate && expr.left &&
-        expr.left->kind == Expression::Kind::Integer) {
-        if (expr.left->integer == std::numeric_limits<std::int64_t>::min())
-            model_fail("MODEL_CONST_OVERFLOW", "negated model constant overflows i64");
-        return -expr.left->integer;
+    if (expr.kind == Expression::Kind::Floating) return expr.floating;
+    if (expr.kind == Expression::Kind::Negate && expr.left) {
+        if (expr.left->kind == Expression::Kind::Floating) return -expr.left->floating;
+        if (expr.left->kind == Expression::Kind::Integer) {
+            if (expr.left->integer == std::numeric_limits<std::int64_t>::min())
+                model_fail("MODEL_CONST_OVERFLOW", "negated model constant overflows i64");
+            return -expr.left->integer;
+        }
     }
     model_fail("MODEL_NONCONSTANT_CONFIG",
-               "native model constructor arguments must be integer literals");
+               "native model constructor arguments must be numeric literals");
 }
 
 using ModelMap = std::unordered_map<std::string, ModelDecl*>;
 
 void rewrite_model_expression(std::unique_ptr<Expression>& expr,
                               Program& program,
-                              const ModelMap& models);
+                              const ModelMap& models,
+                              std::size_t remaining_operations = kMaxLoweredOperationsPerPath);
 
 void rewrite_statement(Statement& stmt, Program& program,
                        const ModelMap& models) {
@@ -244,6 +277,8 @@ void rewrite_statement(Statement& stmt, Program& program,
     rewrite_model_expression(stmt.array_commit_length, program, models);
     for (auto& item : stmt.array_commit_values)
         rewrite_model_expression(item, program, models);
+    rewrite_model_expression(stmt.loop_step, program, models);
+    rewrite_model_expression(stmt.condition, program, models);
     rewrite_model_expression(stmt.condition_lhs, program, models);
     rewrite_model_expression(stmt.condition_rhs, program, models);
     for (auto& nested : stmt.then_statements)
@@ -261,6 +296,7 @@ void rewrite_function(Function& fn, Program& program, const ModelMap& models) {
     for (auto& stmt : fn.statements)
         rewrite_statement(stmt, program, models);
     for (auto& guard : fn.early_returns) {
+        rewrite_model_expression(guard.condition, program, models);
         rewrite_model_expression(guard.lhs, program, models);
         rewrite_model_expression(guard.rhs, program, models);
         rewrite_model_expression(guard.result, program, models);
@@ -273,7 +309,8 @@ void rewrite_function(Function& fn, Program& program, const ModelMap& models) {
 
 void rewrite_model_expression(std::unique_ptr<Expression>& expr,
                               Program& program,
-                              const ModelMap& models) {
+                              const ModelMap& models,
+                              std::size_t remaining_operations) {
     if (!expr) return;
 
     // The existing parser represents Foo(...).run(x) as ArrayCall(name=run)
@@ -282,7 +319,7 @@ void rewrite_model_expression(std::unique_ptr<Expression>& expr,
     if (expr->kind == Expression::Kind::ArrayCall && expr->name == "run" &&
         expr->left && expr->left->kind == Expression::Kind::Call) {
         const auto found = models.find(expr->left->name);
-        if (found != models.end()) {
+        if (found != models.end() && !expr->left->pipeline_stage) {
             ModelDecl& model = *found->second;
             if (expr->left->type_arguments_present)
                 model_fail("MODEL_CONFIG_TYPE_ARGUMENTS",
@@ -295,26 +332,38 @@ void rewrite_model_expression(std::unique_ptr<Expression>& expr,
             if (expr->arguments.size() != 1)
                 model_fail("MODEL_RUN_ARITY",
                            "native model.run expects exactly one input");
+            if (std::any_of(expr->argument_names.begin(), expr->argument_names.end(),
+                            [](const std::string& label) { return !label.empty(); }))
+                model_fail("MODEL_RUN_NAMED_UNSUPPORTED",
+                           "native model.run requires a positional input");
 
-            std::vector<std::int64_t> config;
+            std::vector<ModelScalar> config;
             config.reserve(model.parameters.size());
             if (expr->left->arguments.size() > model.parameters.size())
                 model_fail("MODEL_CONFIG_ARITY",
                            "too many native model configuration arguments");
             for (std::size_t i = 0; i < model.parameters.size(); ++i) {
+                const auto& parameter = model.parameters[i];
                 if (i < expr->left->arguments.size())
-                    config.push_back(constant_integer(*expr->left->arguments[i]));
-                else if (model.parameters[i].has_default)
-                    config.push_back(model.parameters[i].default_value);
+                    config.push_back(constant_scalar(*expr->left->arguments[i]));
+                else if (parameter.default_value)
+                    config.push_back(*parameter.default_value);
                 else
                     model_fail("MODEL_CONFIG_ARITY",
-                               "missing native model parameter '" +
-                               model.parameters[i].name + "'");
+                               "missing native model parameter '" + parameter.name + "'");
+                if (model_scalar_type(config.back()) != parameter.type)
+                    model_fail("MODEL_CONFIG_TYPE_MISMATCH",
+                               "native model parameter '" + parameter.name + "' requires " +
+                               model_scalar_name(parameter.type));
             }
 
+            if (model.operations.size() > remaining_operations)
+                model_fail("MODEL_LOWERING_DEPTH",
+                           "native model runs exceed 63 lowered operations on one expression path");
             auto current = std::move(expr->arguments.front());
-            rewrite_model_expression(current, program, models);
-            std::unordered_map<std::string, std::int64_t> bound;
+            rewrite_model_expression(current, program, models,
+                                     remaining_operations - model.operations.size());
+            std::unordered_map<std::string, ModelScalar> bound;
             for (std::size_t i = 0; i < model.parameters.size(); ++i)
                 bound.emplace(model.parameters[i].name, config[i]);
 
@@ -324,18 +373,10 @@ void rewrite_model_expression(std::unique_ptr<Expression>& expr,
                 call->name = operation.name;
                 call->offset = operation.offset;
                 for (const auto& argument : operation.static_arguments) {
-                    if (argument.kind == ModelStaticArg::Kind::Integer) {
-                        call->arguments.push_back(
-                            integer_expression(argument.integer, operation.offset));
-                    } else {
-                        const auto value = bound.find(argument.parameter);
-                        if (value == bound.end())
-                            model_fail("MODEL_UNKNOWN_FORMAL",
-                                       "unknown model parameter '" +
-                                       argument.parameter + "'");
-                        call->arguments.push_back(
-                            integer_expression(value->second, operation.offset));
-                    }
+                    const auto* parameter = std::get_if<std::string>(&argument.value);
+                    const ModelScalar& value = parameter ? bound.at(*parameter) :
+                        std::get<ModelScalar>(argument.value);
+                    call->arguments.push_back(scalar_expression(value, operation.offset));
                 }
                 call->arguments.push_back(std::move(current));
                 current = std::move(call);
@@ -352,10 +393,15 @@ void rewrite_model_expression(std::unique_ptr<Expression>& expr,
         }
     }
 
-    rewrite_model_expression(expr->left, program, models);
-    rewrite_model_expression(expr->right, program, models);
+    rewrite_model_expression(expr->left, program, models, remaining_operations);
+    rewrite_model_expression(expr->right, program, models, remaining_operations);
+    rewrite_model_expression(expr->condition, program, models, remaining_operations);
+    rewrite_model_expression(expr->condition_lhs, program, models, remaining_operations);
+    rewrite_model_expression(expr->condition_rhs, program, models, remaining_operations);
+    rewrite_model_expression(expr->when_true, program, models, remaining_operations);
+    rewrite_model_expression(expr->when_false, program, models, remaining_operations);
     for (auto& argument : expr->arguments)
-        rewrite_model_expression(argument, program, models);
+        rewrite_model_expression(argument, program, models, remaining_operations);
 
     if (expr->kind == Expression::Kind::Call && models.count(expr->name))
         model_fail("MODEL_VALUE_STORAGE_UNSUPPORTED",
@@ -383,64 +429,16 @@ void detect_cycles(const ModelMap& models) {
 } // namespace
 
 std::string model_sha256(std::string_view input) {
-    std::array<std::uint32_t, 8> state{{
-        0x6a09e667U,0xbb67ae85U,0x3c6ef372U,0xa54ff53aU,
-        0x510e527fU,0x9b05688cU,0x1f83d9abU,0x5be0cd19U
-    }};
-
-    std::vector<std::uint8_t> bytes(input.begin(), input.end());
-    const std::uint64_t bit_length =
-        static_cast<std::uint64_t>(bytes.size()) * 8ULL;
-    bytes.push_back(0x80U);
-    while ((bytes.size() % 64U) != 56U) bytes.push_back(0U);
-    for (int shift = 56; shift >= 0; shift -= 8)
-        bytes.push_back(static_cast<std::uint8_t>((bit_length >> shift) & 0xffU));
-
-    for (std::size_t block = 0; block < bytes.size(); block += 64U) {
-        std::array<std::uint32_t, 64> words{};
-        for (std::size_t i = 0; i < 16; ++i) {
-            const std::size_t at = block + i * 4U;
-            words[i] =
-                (static_cast<std::uint32_t>(bytes[at]) << 24U) |
-                (static_cast<std::uint32_t>(bytes[at + 1]) << 16U) |
-                (static_cast<std::uint32_t>(bytes[at + 2]) << 8U) |
-                static_cast<std::uint32_t>(bytes[at + 3]);
-        }
-        for (std::size_t i = 16; i < 64; ++i) {
-            const std::uint32_t s0 =
-                rotate_right(words[i - 15], 7) ^
-                rotate_right(words[i - 15], 18) ^
-                (words[i - 15] >> 3U);
-            const std::uint32_t s1 =
-                rotate_right(words[i - 2], 17) ^
-                rotate_right(words[i - 2], 19) ^
-                (words[i - 2] >> 10U);
-            words[i] = words[i - 16] + s0 + words[i - 7] + s1;
-        }
-
-        std::uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
-        std::uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
-        for (std::size_t i = 0; i < 64; ++i) {
-            const std::uint32_t sum1 =
-                rotate_right(e, 6) ^ rotate_right(e, 11) ^ rotate_right(e, 25);
-            const std::uint32_t choice = (e & f) ^ ((~e) & g);
-            const std::uint32_t temp1 =
-                h + sum1 + choice + sha256_k[i] + words[i];
-            const std::uint32_t sum0 =
-                rotate_right(a, 2) ^ rotate_right(a, 13) ^ rotate_right(a, 22);
-            const std::uint32_t majority = (a & b) ^ (a & c) ^ (b & c);
-            const std::uint32_t temp2 = sum0 + majority;
-            h = g; g = f; f = e; e = d + temp1;
-            d = c; c = b; b = a; a = temp1 + temp2;
-        }
-        state[0] += a; state[1] += b; state[2] += c; state[3] += d;
-        state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+    llvm::SHA256 sha;
+    sha.update(llvm::StringRef(input.data(), input.size()));
+    constexpr std::string_view hex = "0123456789abcdef";
+    std::string digest;
+    digest.reserve(64);
+    for (const auto byte : sha.final()) {
+        digest.push_back(hex[byte >> 4]);
+        digest.push_back(hex[byte & 0xf]);
     }
-
-    std::ostringstream out;
-    out << std::hex << std::setfill('0');
-    for (const auto word : state) out << std::setw(8) << word;
-    return out.str();
+    return digest;
 }
 
 void admit_and_lower_models(Program& program) {
@@ -469,10 +467,18 @@ void admit_and_lower_models(Program& program) {
             if (!parameter_names.insert(parameter.name).second)
                 model_fail("MODEL_DUPLICATE_PARAMETER",
                            "duplicate model parameter '" + parameter.name + "'");
-            if (parameter.has_default) default_seen = true;
-            else if (default_seen)
+            if (!is_model_scalar(parameter.type))
+                model_fail("MODEL_CONFIG_TYPE_MISMATCH", "model configuration must be int or float");
+            if (parameter.default_value) {
+                if (model_scalar_type(*parameter.default_value) != parameter.type)
+                    model_fail("MODEL_CONFIG_TYPE_MISMATCH",
+                               "default for model parameter '" + parameter.name + "' requires " +
+                               model_scalar_name(parameter.type));
+                default_seen = true;
+            } else if (default_seen) {
                 model_fail("MODEL_CONFIG_DEFAULT_ORDER",
                            "required model parameters cannot follow defaults");
+            }
         }
         for (const auto& operation : model.operations) {
             validate_identifier(operation.name, "model operation");
@@ -484,11 +490,12 @@ void admit_and_lower_models(Program& program) {
                 model_fail("MODEL_STATIC_ARG_BUDGET",
                            "native model exceeds static argument budget");
             static_total += operation.static_arguments.size();
-            for (const auto& argument : operation.static_arguments)
-                if (argument.kind == ModelStaticArg::Kind::Parameter &&
-                    !parameter_names.count(argument.parameter))
+            for (const auto& argument : operation.static_arguments) {
+                const auto* parameter = std::get_if<std::string>(&argument.value);
+                if (parameter && !parameter_names.count(*parameter))
                     model_fail("MODEL_UNKNOWN_FORMAL",
-                               "unknown model parameter '" + argument.parameter + "'");
+                               "unknown model parameter '" + *parameter + "'");
+            }
         }
     }
 
@@ -509,6 +516,14 @@ void admit_and_lower_models(Program& program) {
         if (models.count(actor.name))
             model_fail("MODEL_TYPE_NAME_COLLISION",
                        "model '" + actor.name + "' conflicts with actor");
+    for (const auto& type : program.type_only_declarations)
+        if (models.count(type.name))
+            model_fail("MODEL_TYPE_NAME_COLLISION",
+                       "model '" + type.name + "' conflicts with a type-only declaration");
+    for (const auto& type : program.sum_types)
+        if (models.count(type.name))
+            model_fail("MODEL_TYPE_NAME_COLLISION",
+                       "model '" + type.name + "' conflicts with a sum type");
     for (const auto& fn : program.functions)
         if (models.count(fn.name))
             model_fail("MODEL_VALUE_NAME_COLLISION",
@@ -516,6 +531,14 @@ void admit_and_lower_models(Program& program) {
 
     detect_cycles(models);
     for (auto& model : program.models) {
+        ModelParameterTypes types;
+        bool portable_i64 = true;
+        for (const auto& parameter : model.parameters) {
+            types.emplace(parameter.name, parameter.type);
+            portable_i64 &= parameter.type == ScalarType::I64;
+        }
+
+        std::vector<const Function*> resolved;
         for (const auto& operation : model.operations) {
             if (models.count(operation.name))
                 model_fail("MODEL_COMPOSITION_NOT_ENABLED",
@@ -527,17 +550,29 @@ void admit_and_lower_models(Program& program) {
                            "no native model operation '" + operation.name +
                            "' with arity " + std::to_string(arity));
             const Function& fn = *family->second.at(arity);
+            if (fn.source_routine || fn.source_signature_has_scalar_alias)
+                model_fail("MODEL_INVALID_OP_SIGNATURE",
+                           "operation '" + operation.name +
+                           "' must use fnc with a direct numeric signature");
             if (!is_plain_scalar_operation(fn))
                 model_fail("MODEL_EFFECTFUL_BODY",
                            "operation '" + operation.name +
                            "' is not a verified pure scalar function");
-            (void)operation_impl_digest(fn); // validates the return expression.
+
+            for (std::size_t i = 0; i < operation.static_arguments.size(); ++i)
+                if (static_arg_type(operation.static_arguments[i], types) != fn.parameters[i].scalar_type)
+                    model_fail("MODEL_CONFIG_TYPE_MISMATCH",
+                               "static argument of '" + operation.name + "' requires " +
+                               model_scalar_name(fn.parameters[i].scalar_type));
+            if (!resolved.empty() && resolved.back()->return_type != fn.parameters.back().scalar_type)
+                model_fail("MODEL_PORT_TYPE_MISMATCH",
+                           "model output from '" + resolved.back()->name +
+                           "' does not match the input to '" + operation.name + "'");
+            portable_i64 &= !fn.has_f64_signature();
+            resolved.push_back(&fn);
         }
-        model.graph_digest = graph_digest(program, model, functions);
-        // Native executable-v1 is deliberately the exact portable i64 subset:
-        // ordered linear topology, i64 configuration, and verified
-        // literal/parameter/negate/add/subtract/multiply operation expressions.
-        model.portable_profile = "model-core-i64-v1";
+        model.graph_digest = graph_digest(program, model, types, resolved);
+        model.portable_profile = portable_i64 ? "model-core-i64-v1" : "";
     }
 
     for (auto& function : program.functions)

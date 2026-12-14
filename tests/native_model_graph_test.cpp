@@ -2,6 +2,7 @@
 #include "oreslang/frontend/Parser.hpp"
 
 #include <cassert>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -139,6 +140,8 @@ void expect_error(const std::string& code, const std::string& source) {
                       << " actual=" << error.what()
                       << " source=" << source.substr(0, 180) << "\\n";
             throw;
+            std::cerr << "expected " << code << ", got: " << error.what() << '\n';
+            assert(false && "unexpected native model admission diagnostic");
         }
     }
 }
@@ -176,7 +179,7 @@ int main() {
             assert(accepted.model_runs.front().configured_graph_digest ==
                    item.configured_digest);
             assert(accepted.model_runs.front().configuration.size() == 1);
-            assert(std::to_string(accepted.model_runs.front().configuration.front()) ==
+            assert(std::to_string(std::get<std::int64_t>(accepted.model_runs.front().configuration.front())) ==
                    item.configuration_i64);
         }
     }
@@ -238,6 +241,20 @@ int main() {
     assert(canonical_program.model_runs.size() == 1);
     assert(canonical_program.model_runs.front().configured_graph_digest ==
            program.model_runs.front().configured_graph_digest);
+    // The native lexer must terminate line comments at CR as well as LF.
+    // Source-formatting comments must not alter the model graph or receipt.
+    for (const std::string separator : {"\r", "\r\n", "\n"}) {
+        std::string with_comment = source;
+        with_comment.insert(visibility_at,
+                            "// ignored before the model declaration" + separator);
+        const auto parsed = oreslang::parse_program(with_comment);
+        assert(parsed.models.size() == 1);
+        assert(parsed.model_runs.size() == 1);
+        assert(parsed.models.front().graph_digest ==
+               program.models.front().graph_digest);
+        assert(parsed.model_runs.front().configured_graph_digest ==
+               program.model_runs.front().configured_graph_digest);
+    }
     assert(program.models.front().name == "PriceAdjust");
     assert(program.models.front().graph_digest ==
            "6c5e66eb67149e59c7d4d2d962b5671850ee3298f729214127d1452cb8d5ca21");
@@ -246,7 +263,7 @@ int main() {
     assert(program.model_runs.front().configured_graph_digest ==
            "3975a5571cb2fddcc6206ee0b3f0f893dcb3fa9bfbe591b8c5b9f5ab8ff539e1");
     assert(program.model_runs.front().configuration.size() == 1);
-    assert(program.model_runs.front().configuration.front() == 2);
+    assert(std::get<std::int64_t>(program.model_runs.front().configuration.front()) == 2);
 
     const auto& main_fn = program.functions.back();
     assert(main_fn.name == "main");
@@ -338,7 +355,7 @@ int main() {
     assert(negative.model_runs.front().configured_graph_digest ==
            "15ca34acbdc5478bc2971ae7895d708aca2d324be418819a2e60b3c04bc20a5c");
     assert(negative.model_runs.front().configuration.size() == 1);
-    assert(negative.model_runs.front().configuration.front() == -2);
+    assert(std::get<std::int64_t>(negative.model_runs.front().configuration.front()) == -2);
 
     const std::string min_source = R"ores(
         fnc Identity(int input): int {
@@ -377,8 +394,55 @@ int main() {
     assert(min_run.model_runs.front().configured_graph_digest ==
            "27ed4d26451fa960a8271495ee8ac96bbb67bc3369ca45cf2205222a962de5a3");
     assert(min_run.model_runs.front().configuration.size() == 1);
-    assert(min_run.model_runs.front().configuration.front() ==
+    assert(std::get<std::int64_t>(min_run.model_runs.front().configuration.front()) ==
            std::numeric_limits<std::int64_t>::min());
+
+    // No-formal shorthand is canonical syntax, with the same portable
+    // non-ML pure scalar chain admitted by the Java guest regression.
+    const std::string zero_formal_source = R"ores(
+        fnc Identity(int input): int { return input; }
+        fnc AddDelta(int delta, int input): int { return input + delta; }
+        define model x as
+            Identity()
+            AddDelta(2)
+        end
+        pub fnc main(): int { return x().run(40); }
+    )ores";
+    auto zero_formal = oreslang::parse_program(zero_formal_source);
+    assert(zero_formal.models.size() == 1);
+    assert(zero_formal.models.front().name == "x");
+    assert(zero_formal.models.front().parameters.empty());
+    assert(zero_formal.models.front().operations.size() == 2);
+    assert(zero_formal.models.front().portable_profile == "model-core-i64-v1");
+    assert(zero_formal.model_runs.size() == 1);
+    assert(zero_formal.model_runs.front().configuration.empty());
+    assert(zero_formal.model_runs.front().configured_graph_digest.size() == 64);
+    assert(zero_formal.functions.back().result);
+    assert(zero_formal.functions.back().result->kind ==
+           oreslang::Expression::Kind::Call);
+    assert(zero_formal.functions.back().result->name == "AddDelta");
+
+    // A nominal model type must not alias a second type with the same graph.
+    const std::string distinct_nominal_models = R"ores(
+        fnc Identity(int input): int { return input; }
+        define model x as
+            Identity()
+        end
+        define model y as
+            Identity()
+        end
+        pub fnc main(): int { return x().run(42); }
+    )ores";
+    const auto two_models = oreslang::parse_program(distinct_nominal_models);
+    assert(two_models.models.size() == 2);
+    assert(two_models.models[0].name == "x");
+    assert(two_models.models[1].name == "y");
+    assert(two_models.models[0].portable_profile == "model-core-i64-v1");
+    assert(two_models.models[1].portable_profile == "model-core-i64-v1");
+    assert(two_models.models[0].graph_digest != two_models.models[1].graph_digest);
+    assert(two_models.model_runs.size() == 1);
+    assert(two_models.model_runs.front().blueprint_graph_digest ==
+           two_models.models[0].graph_digest);
 
     const std::string negative_literal_source = R"ores(
         fnc AddDelta(int delta, int input): int {
@@ -469,6 +533,43 @@ int main() {
             return Stored();
         }
     )ores");
+
+    expect_error("MODEL_EFFECTFUL_BODY", R"ores(
+        fnc Truth(bool input): bool { return input; }
+        define model Bad as Truth() end
+    )ores");
+    expect_error("MODEL_TYPE_NAME_COLLISION", R"ores(
+        declare type Adjust = int;
+        fnc Identity(int input): int { return input; }
+        define model Adjust as Identity() end
+    )ores");
+    expect_error("MODEL_SOURCE_PROFILE_UNSUPPORTED", R"ores(
+        namespace pricing;
+        fnc Identity(int input): int { return input; }
+        define model Adjust as Identity() end
+    )ores");
+
+    const auto float_model = oreslang::parse_program(R"atto(
+        fnc Scale(float factor, float value): float { return factor * value; }
+        define model Adjust(factor: float = -0.0) as Scale(factor) end
+        fnc use(): float { return Adjust().run(42.0) + Adjust(0.0).run(42.0); }
+    )atto");
+    assert(float_model.models.size() == 1);
+    assert(float_model.models.front().portable_profile.empty());
+    assert(float_model.model_runs.size() == 2);
+    const auto& default_run = float_model.model_runs.front();
+    const auto& explicit_run = float_model.model_runs.back();
+    assert(std::signbit(std::get<double>(default_run.configuration.front())));
+    assert(!std::signbit(std::get<double>(explicit_run.configuration.front())));
+    assert(default_run.blueprint_graph_digest == explicit_run.blueprint_graph_digest);
+    assert(default_run.configured_graph_digest != explicit_run.configured_graph_digest);
+
+    std::string long_chain =
+        "fnc Identity(int input): int { return input; }\n"
+        "define model Many as\n";
+    for (int node = 0; node < 32; ++node) long_chain += "Identity()\n";
+    long_chain += "end\nfnc use(): int { return Many().run(Many().run(42)); }";
+    expect_error("MODEL_LOWERING_DEPTH", long_chain);
 
     return 0;
 }
