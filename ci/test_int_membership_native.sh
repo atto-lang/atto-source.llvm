@@ -2,7 +2,7 @@
 # Rust-hosted native LLVM compiler lane; real ELF execution, not a host oracle.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-compiler=target/release/atto-llvm
+compiler="${ATTO_LLVM_COMPILER:-target/release/atto-llvm}"
 test -x "$compiler"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -133,6 +133,10 @@ reject 'const Pattern[] ps = [on 5]; pub fnc main(): int { return match 5 over p
 pass 'const Pattern[] ps = [on 5,on 7]; pub fnc main(): int { return match<int> 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
 reject 'pub fnc main(): int { return match<int> 5 over on 5 -> 42, _ -> false end; }' E_TYPE
 reject 'pub fnc main(): int { return match<bool> 5 over on 5 -> true, _ -> false end; }' E_TYPE
+pass 'const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }'
+pass 'const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(1); }'
+reject 'const Pattern[] ps = [on 5,on 5]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'const Pattern[] ps = [on 5,on 7]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
 pass 'const Pattern p = match |x| -> x eq 5 || x eq 4294967301; pub fnc main(): int { return match<int> 4294967301 over p -> 42, _ -> 0 end; }'
 pass 'const Pattern p = match |x| -> x eq 5 || x eq 4294967301; pub fnc main(): int { return match<int> 6 over p -> 0, _ -> 42 end; }'
 pass 'const Pattern[] ps = [on 1,match |x| -> x eq -9223372036854775808 || x eq 7]; pub fnc main(): int { return match<int> 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
@@ -159,6 +163,8 @@ reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, in [5,7] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_UNSUPPORTED
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(bool x): int { return match<int> x over P.Five -> 42, _ -> 0 end; } pub fnc main(): int { return classify(true); }' E_TYPE
 reject 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, _ -> false end; } pub fnc main(): int { return classify(5); }' E_TYPE
+test "$positive" = 55
+test "$negative" = 63
 # Exercise the exact 64-alternative limit, with signed endpoints and a miss.
 pred=''
 for n in $(seq 0 61) -9223372036854775808 9223372036854775807; do

@@ -55,6 +55,8 @@ public:
                 // A truncated tail must still match all known header bytes.
                 read_exact(fd, std::span<std::uint8_t>(bytes).first(
                         static_cast<std::size_t>(remaining)),
+                read_exact(fd, bytes, 0,
+                        static_cast<std::size_t>(remaining),
                         result.valid_bytes);
                 validate_header_prefix(bytes.data(),
                         static_cast<std::size_t>(remaining), tenant,
@@ -65,6 +67,7 @@ public:
             }
             read_exact(fd, std::span<std::uint8_t>(bytes).first(26),
                     result.valid_bytes);
+            read_exact(fd, bytes, 0, 26, result.valid_bytes);
             validate_header_prefix(bytes.data(), 26, tenant,
                     generation, result.last_sequence,
                     result.last_operation);
@@ -85,6 +88,7 @@ public:
                 break;
             }
             read_exact(fd, std::span<std::uint8_t>(bytes).subspan(26, frame_size - 26),
+            read_exact(fd, bytes, 26, frame_size - 26,
                     result.valid_bytes + 26);
             const std::uint32_t op = u32(bytes.data(), 18);
             DbWalFrameV1::require_matching(
@@ -170,11 +174,24 @@ private:
         if (into.size() > scratch.size() || offset > max_offset
                 || into.size() > max_offset - offset)
             throw std::overflow_error("WAL replay read bounds");
+    static void read_exact(int fd, std::array<std::uint8_t, 1118>& into,
+            std::size_t start, std::size_t bytes, std::uint64_t offset) {
+        const auto max_offset =
+                static_cast<std::uint64_t>(std::numeric_limits<off_t>::max());
+        if (start > into.size() || bytes > into.size() - start
+                || offset > max_offset || bytes > max_offset - offset)
+            throw std::overflow_error("WAL replay read extent");
+        // Keep the syscall's destination and count visibly bounded even
+        // under aggressive inlining and fortified libc range analysis.
+        // Fixed stack storage; no heap allocation and no partial publication.
+        std::array<std::uint8_t, 1118> scratch{};
         std::size_t done = 0;
         while (done < into.size()) {
             const auto count = std::min(into.size() - done, scratch.size());
             const auto pos = static_cast<off_t>(offset + done);
             const ssize_t n = ::pread(fd, scratch.data(), count, pos);
+            const auto request = std::min(bytes - done, scratch.size());
+            const ssize_t n = ::pread(fd, scratch.data(), request, pos);
             if (n < 0 && errno == EINTR) continue;
             if (n < 0) throw std::system_error(
                     errno, std::generic_category(), "WAL replay pread");
@@ -185,6 +202,11 @@ private:
                 throw std::runtime_error("WAL replay invalid read count");
             std::copy_n(scratch.data(), received, into.data() + done);
             done += received;
+            const auto count = static_cast<std::size_t>(n);
+            if (count > request)
+                throw std::runtime_error("WAL replay invalid read count");
+            std::copy_n(scratch.data(), count, into.data() + start + done);
+            done += count;
         }
     }
 };

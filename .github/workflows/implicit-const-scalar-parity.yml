@@ -5,6 +5,7 @@ on:
       - 'contracts/implicit-const-scalar-v1/**'
       - 'src/main/cpp/oreslang/frontend/Parser.cpp'
       - 'tests/implicit_const_scalar_execution.mjs'
+      - 'tests/branch_const_scalar_execution.mjs'
       - '.github/workflows/implicit-const-scalar-parity.yml'
   workflow_dispatch:
 permissions:
@@ -49,3 +50,11 @@ jobs:
         run: |
           set -euo pipefail
           node tests/implicit_const_scalar_execution.mjs
+      - name: Execute branch-local const forward-port at O0 and O2
+        env:
+          ORESLANG_LLVMC: ${{ runner.temp }}/implicit-const-build/oreslang-llvmc
+          CLANG: clang
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/branch_const_scalar_execution.mjs)" = "$(git rev-parse HEAD:tests/branch_const_scalar_execution.mjs)"
+          node tests/branch_const_scalar_execution.mjs
