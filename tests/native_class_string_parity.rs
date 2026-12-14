@@ -698,6 +698,7 @@ fn main() {
     );
     // The pinned Java parser still requires an initializer for final class fields.
     let native_only = [
+        ("canonical-code-image-lease-v1", include_str!("fixtures/native-class-string/code-lease-v1.atto"), "ATTO_CODE_LEASE_V1=42\n"),
         ("constructor-mutable-literal-default-overwrite", "define class Counter as pub let mut int value=0; pub let mut int untouched=7; constructor(int n){self.value=n;} end pub fnc main():int{let Counter c=new Counter(42);return c.value==42&&c.untouched==7?0:1;}", ""),
         ("canonical-code-image-lease-v1", include_str!("fixtures/native-class-string/code-lease-v1.atto"), "ATTO_CODE_LEASE_V1=42\n"),
         // The static scalar literal profile already accepts heterogeneous literals.
