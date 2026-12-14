@@ -27,6 +27,11 @@ export ATTO_CORE_FOUR_RUN_ARGV_JSON='["{artifact}"]'
 failed=0
 for level in 0 2; do
   export ORESLANG_LLVM_AOT_OPT_LEVEL="$level"
+  status=0
+  node scripts/run-core-four-guest.mjs > "$tmp/receipt-O$level.json" || status=$?
+  if [[ "$status" != 0 ]]; then
+    cat "$tmp/receipt-O$level.json"
+    echo "core-four: O$level guest execution failed (exit $status)" >&2
   if ! node scripts/run-core-four-guest.mjs > "$tmp/receipt-O$level.json"; then
     cat "$tmp/receipt-O$level.json"
     echo "core-four: O$level guest execution failed" >&2
@@ -47,7 +52,11 @@ for level in 0 2; do
     const x=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
     if(x.failed!==0 || x.passed!==2 || x.certified_guest_passes!==0)
       process.exit(1);
-    if(x.observations.some(o=>o.status!=="local-executed-observation"))
+    if(!Array.isArray(x.observations) || x.observations.length!==2 ||
+       x.observations.some(o=>o.status!=="local-executed-observation") ||
+       new Set(x.observations.map(o=>o.name)).size!==2 ||
+       !x.observations.some(o=>o.name==="smoke") ||
+       !x.observations.some(o=>o.name==="contract_failure"))
       process.exit(1);
   ' "$tmp/receipt-O$level.json"; then
     echo "core-four: O$level compiled guest receipts incomplete" >&2
