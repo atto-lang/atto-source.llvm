@@ -179,7 +179,6 @@ fn build(c:Closed)->String {
                     for j in 0..n-pass {
                         let right = j+1;
                         let s = format!("sort{k}_{pass}_{j}");
-                        let _=writeln!(out,"  %{s}_a = load i64, ptr %cell{j}, align 8\n  %{s}_b = load i64, ptr %cell{right}, align 8\n  %{s}_swap = icmp {pred} i64 %{s}_a, %{s}_b\n  %{s}_left = select i1 %{s}_swap, i64 %{s}_b, i64 %{s}_a\n  %{s}_right = select i1 %{s}_swap, i64 %{s}_a, i64 %{s}_b\n  store i64 %{s}_left, ptr %cell{j}, align 8\n  store i64 %{s}_right, ptr %cell{right}, align 8");
                         let _=writeln!(out,"  %{s}_a = load {ty}, ptr %cell{j}, align {align}\n  %{s}_b = load {ty}, ptr %cell{right}, align {align}\n  %{s}_swap = icmp {pred} {ty} %{s}_a, %{s}_b\n  %{s}_left = select i1 %{s}_swap, {ty} %{s}_b, {ty} %{s}_a\n  %{s}_right = select i1 %{s}_swap, {ty} %{s}_a, {ty} %{s}_b\n  store {ty} %{s}_left, ptr %cell{j}, align {align}\n  store {ty} %{s}_right, ptr %cell{right}, align {align}");
                     }
                 }
