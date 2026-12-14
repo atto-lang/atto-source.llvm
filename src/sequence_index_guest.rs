@@ -127,7 +127,6 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
             let i = p.index(&index)?;
             p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
             ops.push(Op::Read(i));
-        } else if array && selector != "Integer" && root != "Integer" && index != "Integer" && p.word("Integer") {
         } else if array && selector != namespace && root != namespace && index != namespace && p.word(namespace) {
             p.expect(Tok::Dot)?; p.need("sort")?;
             p.expect(Tok::LParen)?; p.need(&root)?;
@@ -143,7 +142,6 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
             } else {
                 let i = p.index(&index)?;
                 p.expect(Tok::Assign)?;
-                let v = p.integer()?;
                 let v = p.cell(boolean_cells)?;
                 p.expect(Tok::Semi)?;
                 ops.push(Op::Write(i,v));
