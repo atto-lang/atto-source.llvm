@@ -125,6 +125,11 @@ public:
         std::copy(record->begin(),record->end(),buffer_.begin());staged_=record->size();
         return Status::Ok;
     }
+    // Cancel one stream demand, not the stream lease or physical ticket.
+    bool cancel_pending(Lease l) noexcept {
+        if(!owns(l)||kind_!=Kind::Stream||!pending_)return false;
+        pending_=false;return true;
+    }
     bool cancel(Lease l) noexcept {
         if(!owns(l))return false;
         lease_=0;pending_=false;return true;

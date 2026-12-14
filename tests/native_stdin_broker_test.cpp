@@ -163,6 +163,65 @@ static void queued_wake_authority(){
 }
 
 
+
+static void stream_demand_cancellation(){
+    using G=atto::io::NativeStdinStreamContinuation<Host>;
+    // Cancel before transport completion, after staging, and after the wake
+    // has been observed. The same stream, not a new lease, owns the replay.
+    for(int order:{0,1,2})for(int outcome:{0,1,2,3}){
+        G g(8,16),other(8,8);
+        auto l=g.open();auto op=g.next(l.token);auto ticket=g.drive();
+        auto foreign=other.next(other.open().token);
+        assert(!g.abandon(foreign.token)&&!g.abandon({}));
+        const auto complete=[&](){
+            if(outcome==0)assert(g.complete_chunk(ticket.ticket,"x\ny\n")==C::Accepted);
+            if(outcome==1)assert(g.complete_chunk(ticket.ticket,std::nullopt)==C::Accepted);
+            if(outcome==2)assert(g.complete_chunk(ticket.ticket,std::nullopt,true)==C::Accepted);
+            if(outcome==3)assert(g.complete_chunk(ticket.ticket,"\xff\n")==C::Accepted);
+        };
+        if(order!=0){complete();if(outcome!=2)assert(g.drive().action==A::Published);}
+        if(order==2){assert(g.retire(op.token)&&g.wake_token()==op.token);}
+        assert(g.abandon(op.token)&&!g.abandon(op.token)&&!g.wake_token());
+        assert(g.dispatch(op.token).status==S::StaleLease);
+        if(order!=2){assert(g.next(l.token).result.status==S::ReadBusy);assert(g.retire(op.token));}
+        assert(g.open().status==S::ConsumerBusy);
+        if(order==0){assert(g.drive().action==A::Idle);complete();}
+        auto next=g.next(l.token);
+        auto result=next.result;
+        if(result.status==S::Pending){
+            assert(next.token!=op.token&&g.retire(next.token));
+            assert(g.drive().action==A::Published);
+            assert(g.wake_token()==next.token&&!g.abandon(op.token));
+            result=g.dispatch(next.token);
+            assert(!g.abandon(next.token));
+        }
+        assert(result.status==(outcome==0?S::Record:outcome==1?S::Eof:outcome==2?S::SourceFailure:S::InvalidRecord));
+        if(outcome==0){
+            assert(result.record=="x");
+            auto tail=g.next(l.token);assert(tail.result.status==S::Pending&&g.retire(tail.token));
+            assert(g.drive().action==A::Published&&g.dispatch(tail.token).record=="y");
+            assert(g.close(l.token));
+        }else assert(g.next(l.token).result.status==S::StaleLease);
+        assert(g.complete_chunk(ticket.ticket,"bad\n")==C::Stale);
+        g.revoke();assert(g.quiescent());
+        other.revoke();assert(other.retire(foreign.token)&&other.quiescent());
+    }
+    // A stream close or context revoke after a canceled demand still waits
+    // for the old carrier and outstanding physical transport.
+    for(bool revoke:{false,true}){
+        G g(8,8);auto l=g.open();auto op=g.next(l.token);auto p=g.drive();
+        assert(g.abandon(op.token));
+        if(revoke)g.revoke();else assert(g.close(l.token));
+        assert(!g.quiescent()&&g.open().status==S::ReadBusy);
+        assert(g.retire(op.token));
+        assert(g.complete_chunk(p.ticket,"x\n")==C::Accepted);
+        if(!revoke){auto n=g.open();auto read=g.next(n.token);assert(read.result.status==S::Pending&&g.retire(read.token));
+            assert(g.drive().action==A::Published&&g.dispatch(read.token).record=="x");g.revoke();}
+        assert(g.quiescent());
+    }
+    std::cout<<"PASS per-demand stream cancellation: 12 outcome/order cases and close/revoke fences\n";
+}
+
 static void persistent_stream_gate(){
     using G=atto::io::NativeStdinStreamContinuation<Host>;
     G g(8,16),other(8,16);
@@ -215,6 +274,7 @@ int main(int argc,char**){
     continuation_gate();
     level_wake();
     queued_wake_authority();
+    stream_demand_cancellation();
     persistent_stream_gate();
     for(unsigned cut=1;cut<6;++cut){
         B b(8,16); const std::string bytes="\xf0\x9f\x98\x80\r\n\nlast";

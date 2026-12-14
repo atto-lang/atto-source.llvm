@@ -65,6 +65,7 @@ public:
     auto request(Lease l) { return host_.request(l); }
     auto poll(Lease l) { return host_.poll(l); }
     bool cancel(Lease l) noexcept { return host_.cancel(l); }
+    bool cancel_pending(Lease l) noexcept {return host_.cancel_pending(l);}
     bool ready(Lease l) const noexcept {return host_.ready(l);}
     auto accounting() const noexcept { return host_.accounting(); }
     std::size_t retained_bytes() const noexcept { return end_-pos_; }
@@ -221,6 +222,12 @@ public:
         auto r=broker_.poll(stream_);
         if(r.status!=Status::Pending){if(r.status!=Status::Record)stream_={};clear();}
         return r;
+    }
+    // A losing select arm abandons only this operation. The carrier still
+    // owns its slot until retirement and the descriptor retains input.
+    bool abandon(Op op) noexcept {
+        if(!owns(op)||abandoned_||!broker_.cancel_pending(stream_))return false;
+        abandoned_=true;if(retired_)clear();return true;
     }
     bool close(Lease lease) noexcept {
         if(!stream_.id||stream_.id!=lease.id||!broker_.cancel(lease))return false;
