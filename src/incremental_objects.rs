@@ -6,6 +6,10 @@ use crate::{compile_ir_impl, LibraryProfile};
 use std::{collections::BTreeMap, fs, io::Read, path::{Path,PathBuf},
     process::Command, sync::atomic::{AtomicU64,Ordering}};
 
+#[path = "incremental_object_store.rs"]
+mod persistent;
+pub use persistent::build_persistent;
+
 const MAX_RETAINED: usize=16*1024*1024;
 const MAX_OBJECT: usize=2*1024*1024;
 const MAX_BINARY: usize=16*1024*1024;
@@ -155,6 +159,25 @@ mod tests {
         assert_eq!((cold.compiled,cold.reused),(4,0));
         assert_eq!(run(&cold.executable),43);
     }
+    #[test]
+    fn declaration_permutations_reuse_native_objects(){
+        let declarations=[
+            "fnc f(int x): int { return x + 39; }",
+            "fnc g(): int { return f(1) + 1; }",
+            "pub fnc main(): int { return g() + 1; }",
+        ];
+        let mut session=NativeObjectSession::new(&clang()).unwrap();
+        session.build(A,false).unwrap();
+        for order in [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]]{
+            let source=order.map(|i|declarations[i]).join(" ");
+            let r=session.build(&source,false).unwrap();
+            assert_eq!((r.compiled,r.reused,r.retained),(0,4,true),"{order:?}");
+            assert_eq!(run(&r.executable),monolithic(&source));
+            assert_eq!(run(&r.executable),42);
+        }
+        println!("LLVM_NATIVE_SYMBOL_PERMUTATIONS=6|compiled=0|reused=4");
+    }
+
     #[test]
     fn invalid_edit_does_not_publish_and_abi_changes_are_cold(){
         let mut session=NativeObjectSession::new(&clang()).unwrap();
