@@ -698,6 +698,9 @@ fn main() {
     );
     // The pinned Java parser still requires an initializer for final class fields.
     let native_only = [
+        // The static scalar literal profile already accepts heterogeneous literals.
+        ("variadic-console-mixed-literals", r#"pub fnc main():int{stdio.println("a", 2);stdio.print("b", true, -3);return 0;}"#, "a2\nbtrue-3"),
+        ("variadic-console-literal-signed-boundaries", r#"pub fnc main():int{stdio.println(-9223372036854775808, ":", 9223372036854775807);return 0;}"#, "-9223372036854775808:9223372036854775807\n"),
         // The pinned Java reference predates declare-type source syntax.
         ("ordered-transparent-alias-and-extension", "declare type Count = int;define mtd double on Count():int{return self+self;}fnc touch():void{return;}pub fnc main():int{touch();let value:Count=21;value=value.double();return value==42?0:1;}", ""),
         // Java currently treats variant calls in field defaults as unproven

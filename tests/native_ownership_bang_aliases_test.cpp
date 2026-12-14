@@ -400,5 +400,13 @@ int main(int argc, char** argv) {
         semantic_reject(std::string("pub fnc main(): int { ") + body + " }",
                         "E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal");
     }
+    // Scoped arrows retain ordinary branch-local type and ownership checks.
+    for (const auto* body : {
+            "if true { let int a <- 42; return a; } else { return 0; } return 0;",
+            "if true { let int a <- 0; set a <- 42; return a; } else { return 0; } return 0;"}) {
+        (void)oreslang::parse_program(std::string("pub fnc main(): int { ") + body + " }");
+    }
+    semantic_reject("pub fnc main(): int { if true { let int a <- 21 + 21; return a; } else { return 0; } return 0; }",
+                    "E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal");
     return 0;
 }
