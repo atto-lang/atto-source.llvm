@@ -86,6 +86,25 @@ int main(int argc,char** argv) {
         {body_hir::TokenKind::Symbol,";"}};
         (void)opencl_source::emit_saxpy(params(),t);},"GPU-LAUNCH-008");
 
+    // Exhaust every token position and every noncanonical token kind across
+    // signed/unsigned, inside-guard/early-return source shapes.
+    using TK = body_hir::TokenKind;
+    for (bool signed_count : {false, true}) {
+        for (bool early : {false, true}) {
+            const auto canonical = body(signed_count, early);
+            const auto good = opencl_source::emit_saxpy(params(signed_count), canonical);
+            require(good.source == (signed_count ? s.source : u.source), "guard shape equivalence");
+            for (std::size_t pos = 0; pos < canonical.size(); ++pos) {
+                for (TK kind : {TK::Identifier, TK::Integer, TK::Symbol, static_cast<TK>(99)}) {
+                    if (kind == canonical[pos].kind) continue;
+                    auto mutated = canonical;
+                    mutated[pos].kind = kind;
+                    denied([&]{(void)opencl_source::emit_saxpy(params(signed_count),mutated);},"GPU-LAUNCH-008");
+                }
+            }
+        }
+    }
+
     std::mt19937_64 rng{0xA7700C1ULL};
     constexpr int n=2048;
     for(int i=0;i<n;++i){
