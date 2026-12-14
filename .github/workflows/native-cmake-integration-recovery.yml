@@ -1,0 +1,36 @@
+name: Native CMake integration recovery
+on:
+  pull_request:
+    paths: ['CMakeLists.txt','src/main/cpp/**','tests/**','.github/workflows/native-cmake-integration-recovery.yml']
+  push:
+    branches: [main]
+    paths: ['CMakeLists.txt','src/main/cpp/**','tests/**','.github/workflows/native-cmake-integration-recovery.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  configure-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Configure full and GPU host-only trees; execute real host regressions
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='EXECUTED_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-dev clang cmake libssl-dev
+          cmake -S . -B "$RUNNER_TEMP/full" -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/full" --target oreslang-native-suspension-effect-aliases-test oreslang-native-ipc-authenticated-session-failpoint-test -j2
+          ctest --test-dir "$RUNNER_TEMP/full" -R '^(native_suspension_effect_aliases_parser|native_ipc_authenticated_session_retire_failpoint)$' --output-on-failure --no-tests=error
+          cmake -S . -B "$RUNNER_TEMP/gpu" -DBUILD_TESTING=ON -DORESLANG_GPU_ACTOR_HOST_ONLY=ON
+          cmake --build "$RUNNER_TEMP/gpu" -j2
+          ctest --test-dir "$RUNNER_TEMP/gpu" --output-on-failure --no-tests=error
+          git diff --exit-code
+          echo 'NATIVE_CMAKE_INTEGRATION_RECOVERY_PASS'
