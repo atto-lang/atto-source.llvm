@@ -1,0 +1,58 @@
+; Mathematical abstraction of native Integer.rem/mod adjustment in LlvmCodegen.cpp.
+; Trust truncating srem's signed remainder range for nonzero, non-poison divisors.
+; All source values are signed i64; b is nonzero; r is the signed remainder.
+(set-logic QF_LIA)
+(declare-const b Int)
+(declare-const r Int)
+(define-fun min64 () Int (- 9223372036854775808))
+(define-fun max64 () Int 9223372036854775807)
+(define-fun magnitude () Int (ite (> b 0) b (- b)))
+(define-fun domain () Bool (and (<= min64 b) (<= b max64) (distinct b 0) (< (- magnitude) r) (< r magnitude)))
+(define-fun adjusted () Int (ite (< r 0) (ite (> b 0) (+ r b) (- r b)) r))
+; Euclidean result is nonnegative and strictly below |b|.
+(push)
+(assert domain)
+(assert (or (< adjusted 0) (>= adjusted magnitude)))
+(check-sat)
+(pop)
+; Even |MIN| = 2^63 cannot force the result outside signed i64.
+(push)
+(assert domain)
+(assert (or (< adjusted min64) (> adjusted max64)))
+(check-sat)
+(pop)
+; The correction changes the result by exactly one signed divisor if needed.
+(push)
+(assert domain)
+(assert (not (or (= adjusted r) (= adjusted (+ r b)) (= adjusted (- r b)))))
+(check-sat)
+(pop)
+; The no-adjustment case is preserved.
+(push)
+(assert domain)
+(assert (>= r 0))
+(assert (distinct adjusted r))
+(check-sat)
+(pop)
+; MIN divisor with remainder -1 reaches MAX.
+(push)
+(assert domain)
+(assert (= b min64))
+(assert (= r (- 1)))
+(assert (= adjusted max64))
+(check-sat)
+(pop)
+; Negative mutation: use addition even for a negative divisor.
+(push)
+(assert domain)
+(assert (< b 0))
+(assert (< r 0))
+(assert (< (+ r b) 0))
+(check-sat)
+(pop)
+; Negative mutation: no adjustment for negative remainder.
+(push)
+(assert domain)
+(assert (< r 0))
+(check-sat)
+(pop)
