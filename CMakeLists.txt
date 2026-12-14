@@ -12068,3 +12068,15 @@ if(BUILD_TESTING)
   add_test(NAME continuation_lifetime_and_release_rank_model_ndebug COMMAND continuation_lifetime_reference_ndebug both)
   set_tests_properties(continuation_lifetime_and_release_rank_model_ndebug PROPERTIES TIMEOUT 60 LABELS "host-only;formal")
 endif()
+
+# Bounded Ready policy arithmetic substrate, not guest selection support.
+if(BUILD_TESTING)
+    add_executable(atto-native-ready-policy-host-test tests/native_ready_policy_test.cpp)
+    target_include_directories(atto-native-ready-policy-host-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime")
+    target_compile_features(atto-native-ready-policy-host-test PRIVATE cxx_std_17)
+    target_compile_options(atto-native-ready-policy-host-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    add_test(NAME atto_native_ready_policy_host_only COMMAND atto-native-ready-policy-host-test)
+    set_tests_properties(atto_native_ready_policy_host_only PROPERTIES TIMEOUT 180)
+endif()
