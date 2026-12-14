@@ -452,6 +452,53 @@ void actor_churn_reuses_slots_and_scrubs_memory() {
     CHECK(snapshot.committed_bytes <= start_committed + (std::uint64_t{2} << 20)); // no growth from churn
 }
 
+// Native host-side proof of tenant memory-budget recycling, not compiled
+// AttoLang guest zero-GC or untrusted code isolation. Exercise one tenant
+// for >100 reincarnations while a second tenant stays alive.
+void tenant_recycling_restores_heap_quota_and_fences_aliases() {
+    HostLimits limits;
+    limits.max_vms = 2;
+    limits.max_admitted_heap_bytes = std::uint64_t{128} << 20;
+    TenantVmHost host(limits);
+    auto survivor = host.open(spec("healthy"));
+    REQUIRE_OK(survivor);
+    auto survivor_actor = host.spawn_actor(survivor.handle, KIND_MEMORY);
+    REQUIRE_OK(survivor_actor);
+    constexpr std::int64_t kSentinel = 0x5EC12E7;
+    CHECK_STATUS(host.call(survivor_actor.actor, words({MEM_WRITE_STATE, kSentinel, 0})).get().status, Status::Ok);
+    const auto retained_heap_charge = host.stats().admitted_heap_bytes;
+    CHECK(retained_heap_charge != 0);
+    std::uint64_t previous_generation = 0;
+    VmActor stale_actor;
+    bool have_stale = false;
+    for (int round = 0; round < 128; ++round) {
+        auto cycle = host.open(spec("churn"));
+        REQUIRE_OK(cycle);
+        CHECK(cycle.handle.generation() > previous_generation);
+        previous_generation = cycle.handle.generation();
+        auto current = host.spawn_actor(cycle.handle, KIND_MEMORY);
+        REQUIRE_OK(current);
+        CHECK_EQ(word(host.call(current.actor, words({MEM_READ_STATE, 0, 0})).get().payload), 0);
+        CHECK_STATUS(host.call(current.actor, words({MEM_WRITE_STATE, kSentinel + round, 0})).get().status, Status::Ok);
+        CHECK_EQ(word(host.call(current.actor, words({MEM_READ_STATE, 0, 0})).get().payload), kSentinel + round);
+        if (have_stale)
+            CHECK_STATUS(host.call(stale_actor, words({MEM_READ_STATE, 0, 0})).get().status, Status::StaleHandle);
+        stale_actor = current.actor;
+        have_stale = true;
+        CHECK_STATUS(host.kill(cycle.handle), Status::Ok);
+        host.wait_closed(cycle.handle); // physical unmap/retirement must precede quota return
+        CHECK_STATUS(host.call(current.actor, words({MEM_READ_STATE, 0, 0})).get().status, Status::StaleHandle);
+        CHECK_EQ(host.stats().live_vms, std::size_t{1});
+        CHECK_EQ(host.stats().admitted_heap_bytes, retained_heap_charge);
+        CHECK_EQ(word(host.call(survivor_actor.actor, words({MEM_READ_STATE, 0, 0})).get().payload), kSentinel);
+    }
+    CHECK_EQ(host.stats().live_vms, std::size_t{1});
+    CHECK_STATUS(host.kill(survivor.handle), Status::Ok);
+    host.wait_closed(survivor.handle);
+    CHECK_EQ(host.stats().admitted_heap_bytes, std::uint64_t{0});
+    CHECK_EQ(host.stats().live_vms, std::size_t{0});
+}
+
 void guests_can_spawn_within_their_vm() {
     TenantVmHost host;
     auto s = spec("spawning");
@@ -520,6 +567,17 @@ void authority_is_bound_to_host_and_generation() {
         bad.tenant_id = id;
         CHECK_STATUS(one.open(bad).status, Status::InvalidArgument);
     }
+    // v2 tenant IDs are ASCII, <=128 bytes; embedded NUL/non-ASCII must not be
+    // silently normalized or accepted as alternate host-root identities.
+    for (const std::string& id : {std::string(129, 'x'), std::string("x\0y", 3),
+                                  std::string(1, static_cast<char>(0x80))}) {
+        auto bad = spec(id);
+        CHECK_STATUS(one.open(bad).status, Status::InvalidArgument);
+    }
+    auto edge = one.open(spec(std::string(128, 'x')));
+    REQUIRE_OK(edge);
+    CHECK_STATUS(one.kill(edge.handle), Status::Ok);
+    one.wait_closed(edge.handle);
     auto no_module = spec("x");
     no_module.module = nullptr;
     CHECK_STATUS(one.open(no_module).status, Status::InvalidArgument);
@@ -1224,6 +1282,44 @@ void repeated_failures_end_only_that_actor() {
     CHECK_EQ(terminal.mail_abandoned, std::uint64_t{1});
 }
 
+// A zero-length window would discard each failure before the next one, so the
+// restart budget would never be exhausted. Reject it at VM admission. A zero
+// restart *budget*, however, is valid: the first failed turn ends only its actor.
+void zero_restart_window_is_rejected_and_zero_budget_is_bounded() {
+    TenantVmHost host;
+    VmSpec invalid = spec("zero-window");
+    invalid.limits.restart_window_ms = 0;
+    CHECK_STATUS(host.open(invalid).status, Status::InvalidArgument);
+    CHECK_EQ(host.stats().live_vms, std::size_t{0});
+
+    VmSpec no_restarts = spec("zero-budget");
+    no_restarts.limits.restart_budget = 0;
+    no_restarts.limits.restart_backoff_ms = 0;
+    auto vm = host.open(no_restarts);
+    REQUIRE_OK(vm);
+    auto failing = host.spawn_actor(vm.handle, KIND_RESTARTABLE);
+    auto sibling = host.spawn_actor(vm.handle, KIND_RESTARTABLE);
+    REQUIRE_OK(failing);
+    REQUIRE_OK(sibling);
+
+    const TurnResult failed = host.call(failing.actor, words({RESTART_ADD_THEN_TRAP, 1})).get();
+    CHECK_STATUS(failed.status, Status::ActorTerminated);
+    CHECK_REASON(failed.failure, FailReason::Trap);
+    CHECK_STATUS(host.call(failing.actor, words({RESTART_ADD, 1})).get().status, Status::ActorTerminated);
+    CHECK_EQ(word(host.call(sibling.actor, words({RESTART_ADD, 7})).get().payload), std::int64_t{7});
+    const VmSnapshot snapshot = host.snapshot(vm.handle);
+    CHECK(snapshot.phase == Phase::Running);
+    CHECK_EQ(snapshot.live_actors, std::size_t{1});
+    CHECK_EQ(snapshot.actor_restarts, std::uint64_t{0});
+    CHECK_EQ(snapshot.actors_terminated, std::uint64_t{1});
+
+    CHECK_STATUS(host.begin_shutdown(vm.handle), Status::Ok);
+    const VmTerminal terminal = host.wait_closed(vm.handle);
+    CHECK(terminal.phase == Phase::Stopped);
+    CHECK_EQ(terminal.actor_restarts, std::uint64_t{0});
+    CHECK_EQ(terminal.actors_terminated, std::uint64_t{1});
+}
+
 // The budget counts failures in a window, so old failures stop counting.
 void the_restart_budget_refills_with_time() {
     TenantVmHost host;
@@ -1231,6 +1327,7 @@ void the_restart_budget_refills_with_time() {
     s.limits.restart_budget = 1;
     s.limits.restart_window_ms = 50;
     s.limits.restart_backoff_ms = 0;
+    s.limits.turn_deadline_ms = 30000;
     auto v = host.open(s);
     REQUIRE_OK(v);
     auto a = host.spawn_actor(v.handle, KIND_RESTARTABLE);
@@ -1331,6 +1428,127 @@ void a_clean_stop_still_reports_failures() {
     CHECK_EQ(host.snapshot(w.handle).live_actors, std::size_t{0});
 }
 
+// One turn's state and sends happen together, or not at all, and a kill cannot split them.
+void a_commit_is_all_or_nothing() {
+    TenantVmHost host;
+    VmSpec s = spec("t");
+    s.limits.max_parallel_turns = 1;
+    s.limits.mailbox_capacity = 4;
+    auto v = host.open(s);
+    REQUIRE_OK(v);
+    auto a = host.spawn_actor(v.handle, KIND_RESTARTABLE);
+    REQUIRE_OK(a);
+    const auto child = word(host.call(a.actor, words({RESTART_SPAWN, KIND_COUNTER})).get().payload);
+    CHECK(child != 0);
+    const auto turns_before = host.snapshot(v.handle).turns;
+    // Three sends to a mailbox with room: state moves, and all three arrive.
+    CHECK_EQ(word(host.call(a.actor, words({RESTART_COMMIT, 10, child})).get().payload), 10);
+    for (int i = 0; i < 2000 && host.snapshot(v.handle).inflight != 0; ++i) std::this_thread::sleep_for(Ms(1));
+    CHECK_EQ(host.snapshot(v.handle).turns, turns_before + 4);
+    // A target that does not exist: nothing is sent, the version does not move, and the turn fails.
+    auto refused = host.call(a.actor, words({RESTART_COMMIT, 1000, 0x7FFFFFF0})).get();
+    CHECK_STATUS(refused.status, Status::ActorRestarted);
+    CHECK_EQ(host.snapshot(v.handle).inflight, std::size_t{0});
+    // Not enough room for all three is refused as a whole: a mailbox of 4 holding 2, with the child's
+    // turns held up behind this one, because only one turn runs at a time.
+    VmSpec tight = spec("tight");
+    tight.limits.max_parallel_turns = 1;
+    tight.limits.mailbox_capacity = 2;
+    auto w = host.open(tight);
+    REQUIRE_OK(w);
+    auto b = host.spawn_actor(w.handle, KIND_RESTARTABLE);
+    REQUIRE_OK(b);
+    const auto small = word(host.call(b.actor, words({RESTART_SPAWN, KIND_COUNTER})).get().payload);
+    auto full = host.call(b.actor, words({RESTART_COMMIT, 5, small})).get();
+    CHECK_STATUS(full.status, Status::ActorRestarted);
+    CHECK_EQ(host.snapshot(w.handle).inflight, std::size_t{0}); // not even the two that fit
+    // Under a mail quota too. It gives back what it charged.
+    CHECK_EQ(host.stats().queued_bytes, std::uint64_t{0});
+}
+
+// A chain as deep as a guest cares to make it, stopped from the front. This runs on a carrier's stack,
+// so recursion here would be a way for a tenant to end the process.
+void stopping_an_owner_stops_what_it_owns() {
+    TenantVmHost host;
+    VmSpec s = spec("chain");
+    s.limits.max_actors = 30000;
+    s.limits.heap_bytes = std::uint64_t{64} << 20;
+    auto v = host.open(s);
+    REQUIRE_OK(v);
+    auto head = host.spawn_actor(v.handle, KIND_CHAIN);
+    REQUIRE_OK(head);
+    constexpr int kDepth = 25000;
+    CHECK_STATUS(host.call(head.actor, words({kDepth})).get().status, Status::Ok);
+    for (int i = 0; i < 20000 && (host.snapshot(v.handle).live_actors != kDepth + 1 || host.snapshot(v.handle).inflight != 0); ++i)
+        std::this_thread::sleep_for(Ms(1));
+    CHECK_EQ(host.snapshot(v.handle).live_actors, std::size_t{kDepth + 1});
+    CHECK_STATUS(host.stop_actor(head.actor), Status::Ok);
+    for (int i = 0; i < 20000 && host.snapshot(v.handle).live_actors != 0; ++i) std::this_thread::sleep_for(Ms(1));
+    CHECK_EQ(host.snapshot(v.handle).live_actors, std::size_t{0});
+
+    // A guest that spawns and stops in a loop must not grow its list of children for ever. Each of these
+    // is a host call in one turn, so memory would show it: run far more than any bound on live actors.
+    VmSpec churn = spec("churn");
+    churn.limits.max_actors = 4;
+    auto w = host.open(churn);
+    REQUIRE_OK(w);
+    auto parent = host.spawn_actor(w.handle, KIND_HOSTILE);
+    REQUIRE_OK(parent);
+    for (int i = 0; i < 20000; ++i) {
+        const auto child = word(host.call(parent.actor, words({HOSTILE_SPAWN, KIND_COUNTER})).get().payload);
+        CHECK(child != 0);
+        CHECK_EQ(word(host.call(parent.actor, words({HOSTILE_STOP, child})).get().payload), 1);
+    }
+    CHECK_EQ(host.snapshot(w.handle).live_actors, std::size_t{1});
+    CHECK_STATUS(host.stop_actor(parent.actor), Status::Ok);
+}
+
+// The abort barrier, upstream: an owner whose child ends still has mail queued. That mail would only be
+// forwarded into a stage that is gone, so it is reported, and the owner stops. Its caller is told why.
+void an_owner_stops_when_its_child_ends() {
+    TenantVmHost host;
+    VmSpec s = spec("t");
+    s.limits.max_parallel_turns = 1; // owner and child take turns, so the owner still has mail queued
+    s.limits.restart_budget = 2;
+    s.limits.restart_backoff_ms = 0;
+    auto v = host.open(s);
+    REQUIRE_OK(v);
+    auto owner = host.spawn_actor(v.handle, KIND_RESTARTABLE);
+    auto bystander = host.spawn_actor(v.handle, KIND_RESTARTABLE);
+    REQUIRE_OK(owner);
+    REQUIRE_OK(bystander);
+    const auto child = word(host.call(owner.actor, words({RESTART_SPAWN, KIND_RESTARTABLE})).get().payload);
+    CHECK(child != 0);
+    // Hold the VM's one turn while every call queues, so all of them are admitted before the child runs,
+    // however slowly this thread submits them (as under a sanitizer).
+    auto burner = host.spawn_actor(v.handle, KIND_BURN);
+    REQUIRE_OK(burner);
+    auto holding = host.call(burner.actor, words({300000000}));
+    std::this_thread::sleep_for(Ms(20));
+    // Three sends the child will fail on, which spends a budget of 2, then plenty queued behind them.
+    std::vector<std::future<TurnResult>> calls;
+    calls.push_back(host.call(owner.actor, words({RESTART_COMMIT, 1, child})));
+    for (int i = 0; i < 20; ++i) calls.push_back(host.call(owner.actor, words({RESTART_ADD, 1})));
+    CHECK_STATUS(holding.get().status, Status::Ok);
+    int ok = 0, aborted = 0;
+    for (auto& f : calls) {
+        const Status status = f.get().status;
+        if (status == Status::Ok) ++ok;
+        else if (status == Status::PipelineAborted) ++aborted;
+        else CHECK_STATUS(status, Status::Ok);
+    }
+    CHECK(aborted > 0);
+    const auto snapshot = host.snapshot(v.handle);
+    CHECK_EQ(snapshot.actors_terminated, std::uint64_t{1});
+    CHECK_EQ(snapshot.pipelines_aborted, std::uint64_t{1});
+    CHECK_EQ(snapshot.actors_aborted, std::uint64_t{1});
+    CHECK(snapshot.mail_abandoned >= static_cast<std::uint64_t>(aborted));
+    CHECK(snapshot.phase == Phase::Running);
+    CHECK_STATUS(host.call(owner.actor, words({RESTART_ADD, 1})).get().status, Status::ActorTerminated);
+    CHECK_EQ(word(host.call(bystander.actor, words({RESTART_ADD, 5})).get().payload), 5); // the rest of the tenant goes on
+    std::printf("  owner served %d calls, then %d were reported as aborted when its child ended\n", ok, aborted);
+}
+
 // Many actors failing, stopping and being killed at once, for the sanitizers to look at.
 void restart_stress() {
     TenantVmHost host;
@@ -1375,6 +1593,257 @@ void restart_stress() {
     std::printf("  %llu turns failed and restarted, across 240 VMs ended in every way\n", static_cast<unsigned long long>(restarted.load()));
 }
 
+// ---------------------------------------------------------------------------
+// Hot upgrade: new guest code for a running VM, keeping actor state. The same mechanism installs an
+// instrumented (tracing) build of a VM's code and takes it out again.
+
+// A copy of the test module whose layout is identical, with some kinds' code replaced.
+struct TestModule {
+    std::vector<OresVmGuestKind> kinds;
+    OresVmGuestModule module{};
+};
+std::shared_ptr<TestModule> module_with(std::initializer_list<std::pair<std::uint32_t, OresVmGuestTurn>> turns) {
+    auto m = std::make_shared<TestModule>();
+    m->kinds.assign(ores_vm_test_module.kinds, ores_vm_test_module.kinds + ores_vm_test_module.kind_count);
+    for (const auto& [kind, turn] : turns) m->kinds[kind].turn = turn;
+    m->module = {ORES_VM_GUEST_ABI_VERSION, static_cast<std::uint32_t>(m->kinds.size()), m->kinds.data()};
+    return m;
+}
+VmSpec spec_with(const std::string& id, std::shared_ptr<TestModule> m) {
+    VmSpec s = spec(id);
+    s.module = &m->module;
+    s.module_owner = std::move(m);
+    return s;
+}
+VmUpgradeResult upgrade_to(TenantVmHost& host, const VmHandle& vm, std::shared_ptr<TestModule> m) {
+    const OresVmGuestModule* module = &m->module;
+    return host.upgrade(vm, module, std::move(m));
+}
+
+// Version 2 of three test kinds. Same layout, different behaviour, so a reply shows which code ran.
+std::int64_t counter_x1000(const OresVmHostApi*, void*, std::uint8_t* cage, std::uint64_t, std::uint32_t state,
+                           std::uint32_t in, std::uint32_t in_len, std::uint32_t out, std::uint32_t) {
+    if (in_len != 8) return -2;
+    const std::int64_t total = *ORES_VM_AT(std::int64_t, cage, state) + 1000 * *ORES_VM_AT(std::int64_t, cage, in);
+    *ORES_VM_AT(std::int64_t, cage, state) = total;
+    *ORES_VM_AT(std::int64_t, cage, out) = total;
+    return 8;
+}
+std::int64_t instance_v2(const OresVmHostApi*, void* inst, std::uint8_t* cage, std::uint64_t, std::uint32_t,
+                         std::uint32_t, std::uint32_t, std::uint32_t out, std::uint32_t) {
+    *ORES_VM_AT(std::int64_t, cage, out) = 100 + ++*static_cast<std::int64_t*>(inst);
+    return 8;
+}
+std::int64_t burn_v2(const OresVmHostApi*, void*, std::uint8_t* cage, std::uint64_t, std::uint32_t,
+                     std::uint32_t in, std::uint32_t, std::uint32_t out, std::uint32_t) {
+    volatile std::uint64_t i = 0;
+    const auto n = static_cast<std::uint64_t>(*ORES_VM_AT(std::int64_t, cage, in));
+    while (i < n) i = i + 1;
+    *ORES_VM_AT(std::int64_t, cage, out) = 2;
+    return 8;
+}
+
+void hot_upgrade_switches_code_and_keeps_state() {
+    TenantVmHost host;
+    auto base = module_with({});
+    std::weak_ptr<TestModule> base_alive = base;
+    auto v = host.open(spec_with("up", std::move(base)));
+    auto other = host.open(spec("other"));
+    REQUIRE_OK(v);
+    REQUIRE_OK(other);
+    auto counter = host.spawn_actor(v.handle, KIND_COUNTER);
+    auto inst = host.spawn_actor(v.handle, KIND_INSTANCE);
+    auto stored = host.spawn_actor(v.handle, KIND_RESTARTABLE);
+    auto neighbour = host.spawn_actor(other.handle, KIND_COUNTER);
+    REQUIRE_OK(counter); REQUIRE_OK(inst); REQUIRE_OK(stored); REQUIRE_OK(neighbour);
+    CHECK_EQ(word(host.call(counter.actor, words({5})).get().payload), 5);
+    CHECK_EQ(word(host.call(inst.actor, {}).get().payload), 1);
+    CHECK_EQ(word(host.call(inst.actor, {}).get().payload), 2);
+    CHECK_EQ(word(host.call(stored.actor, words({RESTART_ADD, 5})).get().payload), 5);
+    CHECK_EQ(host.snapshot(v.handle).code_version, 1u);
+
+    auto v2 = module_with({{KIND_COUNTER, counter_x1000}, {KIND_INSTANCE, instance_v2}});
+    std::weak_ptr<TestModule> v2_alive = v2;
+    auto up = upgrade_to(host, v.handle, std::move(v2));
+    CHECK_STATUS(up.status, Status::Ok);
+    CHECK_EQ(up.code_version, 2u);
+    CHECK_EQ(host.snapshot(v.handle).actors_on_old_code, 0u);
+    CHECK(base_alive.expired()); // nothing is in a turn, so the old code is released at once
+
+    CHECK_EQ(word(host.call(counter.actor, words({1})).get().payload), 1005);    // new code, same state
+    CHECK_EQ(word(host.call(inst.actor, {}).get().payload), 101);                // instance cleared, new code
+    CHECK_EQ(word(host.call(stored.actor, words({RESTART_ADD, 1})).get().payload), 6); // resumed from stored
+    CHECK_EQ(word(host.call(neighbour.actor, words({1})).get().payload), 1);     // another tenant untouched
+    auto fresh = host.spawn_actor(v.handle, KIND_COUNTER);
+    REQUIRE_OK(fresh);
+    CHECK_EQ(word(host.call(fresh.actor, words({1})).get().payload), 1000);      // new actors get new code
+
+    // Taking an instrumented build out again is the same operation in the other direction.
+    auto back = upgrade_to(host, v.handle, module_with({}));
+    CHECK_STATUS(back.status, Status::Ok);
+    CHECK_EQ(back.code_version, 3u);
+    CHECK(v2_alive.expired());
+    CHECK_EQ(word(host.call(counter.actor, words({1})).get().payload), 1006);
+    CHECK_EQ(host.snapshot(v.handle).phase, Phase::Running);
+    CHECK_EQ(host.stats().traps_contained, 0u);
+}
+
+void an_inflight_turn_finishes_on_the_old_code() {
+    TenantVmHost host;
+    auto v1 = module_with({});
+    std::weak_ptr<TestModule> v1_alive = v1;
+    auto v = host.open(spec_with("inflight", std::move(v1)));
+    REQUIRE_OK(v);
+    auto burner = host.spawn_actor(v.handle, KIND_BURN);
+    REQUIRE_OK(burner);
+    // Calibrate a turn of about 600 ms, well inside the 2 s deadline.
+    std::int64_t n = 20'000'000;
+    for (;;) {
+        const auto t = std::chrono::steady_clock::now();
+        CHECK_STATUS(host.call(burner.actor, words({n})).get().status, Status::Ok);
+        const long long ms = ms_since(t);
+        if (ms >= 60 || n > (std::int64_t{1} << 40)) { n = n * 600 / std::max<long long>(ms, 1); break; }
+        n *= 4;
+    }
+    auto slow = host.call(burner.actor, words({n}));
+    std::this_thread::sleep_for(Ms(150));
+    auto up = upgrade_to(host, v.handle, module_with({{KIND_BURN, burn_v2}}));
+    CHECK_STATUS(up.status, Status::Ok);
+    CHECK_EQ(host.snapshot(v.handle).actors_on_old_code, 1u); // still in its turn
+    CHECK(!v1_alive.expired());                               // so its code stays mapped
+    TurnResult r = slow.get();
+    CHECK_STATUS(r.status, Status::Ok);
+    CHECK(r.payload.empty()); // the old code's reply: it ran to the end on the version it started on
+    CHECK_EQ(host.snapshot(v.handle).actors_on_old_code, 0u);
+    CHECK(v1_alive.expired()); // released once the last turn on it ended
+    CHECK_EQ(word(host.call(burner.actor, words({1})).get().payload), 2); // next turn: new code
+}
+
+void upgrade_refuses_unsafe_changes() {
+    TenantVmHost host;
+    auto v = host.open(spec("refuse"));
+    REQUIRE_OK(v);
+    auto counter = host.spawn_actor(v.handle, KIND_COUNTER);
+    REQUIRE_OK(counter);
+    CHECK_EQ(word(host.call(counter.actor, words({7})).get().payload), 7);
+
+    auto bigger_state = module_with({});
+    bigger_state->kinds[KIND_COUNTER].state_bytes += 16;
+    CHECK_STATUS(upgrade_to(host, v.handle, bigger_state).status, Status::IncompatibleCode);
+    auto new_flags = module_with({});
+    new_flags->kinds[KIND_COUNTER].flags = ORES_VM_KIND_RESTARTABLE;
+    CHECK_STATUS(upgrade_to(host, v.handle, new_flags).status, Status::IncompatibleCode);
+    auto more_instance = module_with({});
+    more_instance->kinds[KIND_INSTANCE].instance_bytes += 8;
+    CHECK_STATUS(upgrade_to(host, v.handle, more_instance).status, Status::IncompatibleCode);
+    auto fewer = module_with({});
+    fewer->kinds.pop_back();
+    fewer->module.kind_count = static_cast<std::uint32_t>(fewer->kinds.size());
+    CHECK_STATUS(upgrade_to(host, v.handle, fewer).status, Status::IncompatibleCode);
+    auto wrong_abi = module_with({});
+    wrong_abi->module.abi_version = ORES_VM_GUEST_ABI_VERSION + 1;
+    CHECK_STATUS(upgrade_to(host, v.handle, wrong_abi).status, Status::InvalidArgument);
+    CHECK_STATUS(host.upgrade(v.handle, nullptr, nullptr).status, Status::InvalidArgument);
+    CHECK_EQ(host.snapshot(v.handle).code_version, 1u); // nothing changed
+    CHECK_EQ(word(host.call(counter.actor, words({1})).get().payload), 8);
+
+    // Appending a kind is allowed, and the new kind can then be spawned.
+    auto appended = module_with({{KIND_COUNTER, counter_x1000}});
+    appended->kinds.push_back(appended->kinds[KIND_COUNTER]);
+    appended->module.kinds = appended->kinds.data();
+    appended->module.kind_count = static_cast<std::uint32_t>(appended->kinds.size());
+    const std::uint32_t new_kind = appended->module.kind_count - 1;
+    CHECK_STATUS(upgrade_to(host, v.handle, appended).status, Status::Ok);
+    auto added = host.spawn_actor(v.handle, new_kind);
+    REQUIRE_OK(added);
+    CHECK_EQ(word(host.call(added.actor, words({2})).get().payload), 2000);
+
+    // Authority: another host's handle, a quiescing VM and a retired VM are all refused.
+    TenantVmHost other;
+    auto foreign = other.open(spec("refuse"));
+    REQUIRE_OK(foreign);
+    CHECK(upgrade_to(host, foreign.handle, module_with({})).status != Status::Ok);
+    CHECK_STATUS(host.begin_shutdown(v.handle), Status::Ok);
+    const Status late = upgrade_to(host, v.handle, module_with({})).status;
+    CHECK(late == Status::NotRunning || late == Status::StaleHandle);
+    host.wait_closed(v.handle);
+    CHECK(upgrade_to(host, v.handle, module_with({})).status != Status::Ok);
+}
+
+void upgrade_under_load_stress() {
+    TenantVmHost host;
+    std::vector<std::weak_ptr<TestModule>> versions;
+    auto first = module_with({});
+    versions.push_back(first);
+    auto v = host.open(spec_with("stress", std::move(first)));
+    REQUIRE_OK(v);
+    constexpr int Actors = 4, Calls = 2000, Upgrades = 200;
+    std::vector<VmActor> actors;
+    for (int i = 0; i < Actors; ++i) {
+        auto a = host.spawn_actor(v.handle, KIND_COUNTER);
+        REQUIRE_OK(a);
+        actors.push_back(a.actor);
+    }
+    std::atomic<int> bad{0};
+    std::vector<std::thread> callers;
+    for (int i = 0; i < Actors; ++i) {
+        callers.emplace_back([&, i] {
+            std::int64_t prev = 0;
+            for (int c = 0; c < Calls; ++c) {
+                TurnResult r = host.call(actors[i], words({1})).get();
+                const std::int64_t total = word(r.payload);
+                // Each turn ran entirely on one version: it added exactly 1 or exactly 1000.
+                if (r.status != Status::Ok || (total - prev != 1 && total - prev != 1000)) bad.fetch_add(1);
+                prev = total;
+            }
+        });
+    }
+    for (int u = 0; u < Upgrades; ++u) {
+        auto next = u % 2 == 0 ? module_with({{KIND_COUNTER, counter_x1000}}) : module_with({});
+        versions.push_back(next);
+        if (upgrade_to(host, v.handle, std::move(next)).status != Status::Ok) bad.fetch_add(1);
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    for (auto& t : callers) t.join();
+    CHECK_EQ(bad.load(), 0);
+    CHECK_EQ(host.snapshot(v.handle).code_version, std::uint64_t{Upgrades} + 1);
+    CHECK_EQ(host.snapshot(v.handle).actors_on_old_code, 0u);
+    for (std::size_t i = 0; i + 1 < versions.size(); ++i) CHECK(versions[i].expired()); // all superseded code released
+    CHECK(!versions.back().expired());
+    CHECK_EQ(host.snapshot(v.handle).phase, Phase::Running);
+}
+
+// Direct guest sends (raw ABI, not commit) carry the sending turn's span as the parent.
+void direct_sends_carry_trace_context() {
+    TenantVmHost host;
+    auto v = host.open(spec("direct"));
+    REQUIRE_OK(v);
+    auto relay = host.spawn_actor(v.handle, KIND_RELAY);
+    auto counter = host.spawn_actor(v.handle, KIND_COUNTER);
+    REQUIRE_OK(relay); REQUIRE_OK(counter);
+    CHECK_STATUS(host.set_tracing(v.handle, TraceSettings{true, 64}), Status::Ok);
+    TraceContext incoming;
+    CHECK(parse_traceparent("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", incoming));
+    const auto target = static_cast<std::int64_t>(counter.actor.ref());
+    CHECK_EQ(word(host.call(relay.actor, words({target, 5}), incoming).get().payload), 1);
+    for (int i = 0; i < 2000 && host.snapshot(v.handle).spans_recorded < 2; ++i) std::this_thread::sleep_for(Ms(1));
+    auto spans = host.drain_spans(v.handle, 10);
+    CHECK_EQ(spans.size(), 2u);
+    if (spans.size() != 2) return;
+    const SpanRecord& r = spans[0].kind == KIND_RELAY ? spans[0] : spans[1];
+    const SpanRecord& c = spans[0].kind == KIND_RELAY ? spans[1] : spans[0];
+    CHECK(r.parent_span_id == incoming.span_id);
+    CHECK(c.trace_id == incoming.trace_id);
+    CHECK(c.has_parent && c.parent_span_id == r.span_id);
+    // Untraced again, the next turn's mail must not inherit the previous turn's context.
+    CHECK_STATUS(host.set_tracing(v.handle, TraceSettings{false, 64}), Status::Ok);
+    CHECK_EQ(word(host.call(relay.actor, words({target, 1})).get().payload), 1);
+    CHECK_STATUS(host.set_tracing(v.handle, TraceSettings{true, 64}), Status::Ok);
+    for (int i = 0; i < 2000 && word(host.call(counter.actor, words({0})).get().payload) != 6; ++i) std::this_thread::sleep_for(Ms(1));
+    spans = host.drain_spans(v.handle, 10);
+    for (const auto& s : spans) CHECK(s.trace_id != incoming.trace_id); // fresh roots only
+}
+
 struct Case { const char* name; void (*run)(); };
 const Case cases[] = {
     {"equal_offsets_are_different_memory", equal_offsets_are_different_memory},
@@ -1387,6 +1856,7 @@ const Case cases[] = {
     {"memory_is_bounded_per_vm", memory_is_bounded_per_vm},
     {"cpu_budget_is_enforced", cpu_budget_is_enforced},
     {"actor_churn_reuses_slots_and_scrubs_memory", actor_churn_reuses_slots_and_scrubs_memory},
+    {"tenant_recycling_restores_heap_quota_and_fences_aliases", tenant_recycling_restores_heap_quota_and_fences_aliases},
     {"guests_can_spawn_within_their_vm", guests_can_spawn_within_their_vm},
     {"shutdown_drains_then_retires", shutdown_drains_then_retires},
     {"authority_is_bound_to_host_and_generation", authority_is_bound_to_host_and_generation},
@@ -1410,11 +1880,20 @@ const Case cases[] = {
     {"a_confined_fault_restarts_only_that_actor", a_confined_fault_restarts_only_that_actor},
     {"a_deadline_stops_one_turn_not_its_siblings", a_deadline_stops_one_turn_not_its_siblings},
     {"repeated_failures_end_only_that_actor", repeated_failures_end_only_that_actor},
+    {"zero_restart_window_is_rejected_and_zero_budget_is_bounded", zero_restart_window_is_rejected_and_zero_budget_is_bounded},
     {"the_restart_budget_refills_with_time", the_restart_budget_refills_with_time},
     {"a_restart_waits_before_the_next_turn", a_restart_waits_before_the_next_turn},
     {"an_unconfined_fault_still_fails_the_vm", an_unconfined_fault_still_fails_the_vm},
     {"a_clean_stop_still_reports_failures", a_clean_stop_still_reports_failures},
+    {"a_commit_is_all_or_nothing", a_commit_is_all_or_nothing},
+    {"stopping_an_owner_stops_what_it_owns", stopping_an_owner_stops_what_it_owns},
+    {"an_owner_stops_when_its_child_ends", an_owner_stops_when_its_child_ends},
     {"restart_stress", restart_stress},
+    {"hot_upgrade_switches_code_and_keeps_state", hot_upgrade_switches_code_and_keeps_state},
+    {"an_inflight_turn_finishes_on_the_old_code", an_inflight_turn_finishes_on_the_old_code},
+    {"upgrade_refuses_unsafe_changes", upgrade_refuses_unsafe_changes},
+    {"upgrade_under_load_stress", upgrade_under_load_stress},
+    {"direct_sends_carry_trace_context", direct_sends_carry_trace_context},
     {"thousand_vms_in_one_process", thousand_vms_in_one_process},
 };
 } // namespace

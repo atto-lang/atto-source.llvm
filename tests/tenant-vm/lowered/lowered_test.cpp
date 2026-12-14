@@ -150,7 +150,7 @@ void attack_matrix(const char* library, bool bounded) {
     // Host calls with references it made up. Each is refused, and a refusal ends only this VM.
     for (const std::int64_t bad : {std::int64_t{-1}, std::int64_t{1} << 40, std::int64_t{999},
                                    static_cast<std::int64_t>(secret_address)}) {
-        for (const std::int64_t op : {std::int64_t{OP_VM_SEND}, std::int64_t{OP_VM_STOP}, std::int64_t{OP_VM_SPAWN}}) {
+        for (const std::int64_t op : {std::int64_t{OP_VM_SEND}, std::int64_t{OP_VM_STOP}, std::int64_t{OP_VM_SPAWN}, std::int64_t{OP_VM_SEND_ON_COMMIT}}) {
             auto v = host.open(spec("forger", guest));
             REQUIRE_OK(v);
             auto a = host.spawn_actor(v.handle, 0);
@@ -365,6 +365,209 @@ void atto_actor_state_is_private_and_durable() {
     REQUIRE_OK(a3);
     CHECK(word(host.call(a3.actor, one(1)).get().payload) == 1);
     std::printf("  1000 durable turns; state private per actor, tenant and program\n");
+}
+
+// Hot upgrade of real compiled AttoLang: counter.atto v1 to v2 and back, in a running VM. Actor state
+// crosses through the adapter's resume path (instance cleared, fields restored from stored state),
+// and each library is released once no actor runs it.
+void atto_hot_upgrade_keeps_actor_state() {
+    std::weak_ptr<const void> v1_alive, v2_alive;
+    TenantVmHost host;
+    VmOpenResult vm;
+    VmActor a, b;
+    {
+        const LoadedGuest v1 = load("atto_counter");
+        if (!v1.module) return;
+        v1_alive = v1.owner;
+        vm = host.open(spec("upgrade", v1));
+    }
+    REQUIRE_OK(vm);
+    auto sa = host.spawn_actor(vm.handle, 0);
+    auto sb = host.spawn_actor(vm.handle, 0);
+    REQUIRE_OK(sa);
+    REQUIRE_OK(sb);
+    a = sa.actor;
+    b = sb.actor;
+    CHECK(word(host.call(a, one(10)).get().payload) == 10);
+    CHECK(word(host.call(a, one(5)).get().payload) == 15);
+    CHECK(word(host.call(b, one(7)).get().payload) == 7);
+    {
+        const LoadedGuest v2 = load("atto_counter_v2");
+        if (!v2.module) return;
+        v2_alive = v2.owner;
+        auto up = host.upgrade(vm.handle, v2.module, v2.owner);
+        CHECK_STATUS(up.status, Status::Ok);
+        CHECK(up.code_version == 2);
+    }
+    CHECK(v1_alive.expired()); // no actor runs v1 any more
+    CHECK(word(host.call(a, one(1)).get().payload) == 15 + 1 + 1000); // v2 code, v1 state
+    CHECK(word(host.call(b, one(1)).get().payload) == 7 + 1 + 1000);
+    auto fresh = host.spawn_actor(vm.handle, 0);
+    REQUIRE_OK(fresh);
+    CHECK(word(host.call(fresh.actor, one(1)).get().payload) == 1001); // initializer of v2
+    {
+        const LoadedGuest back = load("atto_counter");
+        if (!back.module) return;
+        CHECK_STATUS(host.upgrade(vm.handle, back.module, back.owner).status, Status::Ok);
+    }
+    CHECK(v2_alive.expired());
+    CHECK(word(host.call(a, one(1)).get().payload) == 1016 + 1); // v1 again, state kept throughout
+    const VmSnapshot s = host.snapshot(vm.handle);
+    CHECK(s.code_version == 3);
+    CHECK(s.actor_restarts == 0);
+    CHECK(s.phase == Phase::Running);
+    std::printf("  counter.atto v1 -> v2 -> v1 in a running VM; actor state kept, old libraries released\n");
+}
+
+// Runtime tracing of real compiled AttoLang: one request through Head -> Middle -> Sink becomes one
+// W3C trace, switched on and off per VM while it runs, with no restart and no code change.
+bool wait_for_spans(TenantVmHost& host, const VmHandle& vm, std::uint64_t recorded) {
+    for (int i = 0; i < 5000; ++i) {
+        if (host.snapshot(vm).spans_recorded >= recorded) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+bool wait_for_turns(TenantVmHost& host, const VmHandle& vm, std::uint64_t turns) {
+    for (int i = 0; i < 5000; ++i) {
+        if (host.snapshot(vm).turns >= turns) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+const SpanRecord* span_of_kind(const std::vector<SpanRecord>& spans, std::uint32_t kind) {
+    for (const auto& s : spans) if (s.kind == kind) return &s;
+    return nullptr;
+}
+
+void atto_pipeline_traces_one_request() {
+    const LoadedGuest pipeline = load("atto_pipeline");
+    if (!pipeline.module) return;
+    enum { SINK = 0, MIDDLE = 1, HEAD = 2 };
+    TenantVmHost host;
+    auto vm = host.open(spec("traced", pipeline));
+    auto quiet = host.open(spec("untraced", pipeline)); // another tenant, tracing never on
+    REQUIRE_OK(vm);
+    REQUIRE_OK(quiet);
+    auto head = host.spawn_actor(vm.handle, HEAD);
+    auto quiet_head = host.spawn_actor(quiet.handle, HEAD);
+    REQUIRE_OK(head);
+    REQUIRE_OK(quiet_head);
+    CHECK_STATUS(host.set_tracing(vm.handle, TraceSettings{true, 1024}), Status::Ok);
+
+    // 1. An incoming request with W3C context: three spans, one trace, parent to child.
+    TraceContext incoming;
+    CHECK(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", incoming));
+    CHECK(host.call(head.actor, one(1), incoming).get().status == Status::Ok);
+    CHECK(host.call(quiet_head.actor, one(1), incoming).get().status == Status::Ok);
+    CHECK(wait_for_spans(host, vm.handle, 3));
+    auto spans = host.drain_spans(vm.handle, 100);
+    CHECK(spans.size() == 3);
+    const SpanRecord* h = span_of_kind(spans, HEAD);
+    const SpanRecord* m = span_of_kind(spans, MIDDLE);
+    const SpanRecord* s = span_of_kind(spans, SINK);
+    CHECK(h && m && s);
+    if (!h || !m || !s) return;
+    for (const SpanRecord* x : {h, m, s}) {
+        CHECK(x->trace_id == incoming.trace_id);
+        CHECK(x->has_parent);
+        CHECK(x->status == Status::Ok);
+        CHECK(x->code_version == 1);
+        CHECK(x->end_unix_ns >= x->start_unix_ns);
+    }
+    CHECK(h->parent_span_id == incoming.span_id);
+    CHECK(m->parent_span_id == h->span_id);
+    CHECK(s->parent_span_id == m->span_id);
+    CHECK(h->span_id != m->span_id && m->span_id != s->span_id);
+    CHECK(host.snapshot(quiet.handle).spans_recorded == 0); // tracing is per tenant
+    CHECK(host.drain_spans(quiet.handle, 100).empty());
+
+    // 2. Off: turns still run, nothing is recorded.
+    CHECK_STATUS(host.set_tracing(vm.handle, TraceSettings{false, 1024}), Status::Ok);
+    const std::uint64_t turns = host.snapshot(vm.handle).turns;
+    CHECK(host.call(head.actor, one(2), incoming).get().status == Status::Ok);
+    CHECK(wait_for_turns(host, vm.handle, turns + 3));
+    CHECK(host.snapshot(vm.handle).spans_recorded == 3);
+
+    // 3. On again, no incoming context: a fresh root trace shared by all three stages.
+    CHECK_STATUS(host.set_tracing(vm.handle, TraceSettings{true, 1024}), Status::Ok);
+    CHECK(host.call(head.actor, one(3)).get().status == Status::Ok);
+    CHECK(wait_for_spans(host, vm.handle, 6));
+    spans = host.drain_spans(vm.handle, 100);
+    CHECK(spans.size() == 3);
+    h = span_of_kind(spans, HEAD);
+    if (!h) return;
+    CHECK(!h->has_parent);
+    CHECK(h->trace_id != incoming.trace_id);
+    for (const auto& x : spans) CHECK(x.trace_id == h->trace_id);
+
+    // 4. After a hot upgrade, spans name the code they ran on.
+    {
+        const LoadedGuest again = load("atto_pipeline");
+        CHECK_STATUS(host.upgrade(vm.handle, again.module, again.owner).status, Status::Ok);
+    }
+    CHECK(host.call(head.actor, one(4)).get().status == Status::Ok);
+    CHECK(wait_for_spans(host, vm.handle, 9));
+    spans = host.drain_spans(vm.handle, 100);
+    CHECK(spans.size() == 3);
+    for (const auto& x : spans) CHECK(x.code_version == 2);
+
+    // 5. A full buffer drops and counts; it never blocks or grows.
+    CHECK_STATUS(host.set_tracing(vm.handle, TraceSettings{true, 2}), Status::Ok);
+    CHECK(host.call(head.actor, one(5)).get().status == Status::Ok);
+    CHECK(wait_for_spans(host, vm.handle, 12));
+    const VmSnapshot snap = host.snapshot(vm.handle);
+    CHECK(snap.spans_buffered == 2);
+    CHECK(snap.spans_dropped == 1);
+    CHECK_STATUS(host.set_tracing(vm.handle, TraceSettings{true, 0}), Status::InvalidArgument);
+    CHECK(host.snapshot(vm.handle).actor_restarts == 0); // Sink saw 1..5 in order throughout
+    std::printf("  head -> middle -> sink: one trace per request, per-tenant on/off, upgrade visible, bounded\n");
+}
+
+void traceparent_is_validated() {
+    TraceContext c;
+    CHECK(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", c) && c.sampled);
+    CHECK(format_traceparent(c) == "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    CHECK(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00", c) && !c.sampled);
+    for (const char* bad : {"", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",
+                            "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+                            "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+                            "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
+                            "00-4bf92f3577b34da6a3ce929d0e0e473g-00f067aa0ba902b7-01",
+                            "00_4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra"}) {
+        TraceContext untouched;
+        CHECK(!parse_traceparent(bad, untouched));
+    }
+}
+
+// What tracing costs: turns per second on one actor with tracing off, then on.
+void tracing_overhead_is_measured() {
+    const LoadedGuest counter = load("atto_counter");
+    if (!counter.module) return;
+    TenantVmHost host;
+    auto vm = host.open(spec("overhead", counter));
+    REQUIRE_OK(vm);
+    auto a = host.spawn_actor(vm.handle, 0);
+    REQUIRE_OK(a);
+    const auto run = [&](int n) {
+        const auto t = std::chrono::steady_clock::now();
+        for (int i = 0; i < n; ++i) host.call(a.actor, one(1)).get();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+    };
+    run(5000); // warm
+    double off = 0, on = 0;
+    for (int round = 0; round < 3; ++round) {
+        CHECK_STATUS(host.set_tracing(vm.handle, TraceSettings{false, 1024}), Status::Ok);
+        off += run(50000);
+        CHECK_STATUS(host.set_tracing(vm.handle, TraceSettings{true, 1 << 20}), Status::Ok);
+        on += run(50000);
+        host.drain_spans(vm.handle, 1 << 20);
+    }
+    std::printf("  150000 turns each: tracing off %.0f turns/s, on %.0f turns/s (%.1f%% slower on)\n",
+                150000 / off, 150000 / on, (on / off - 1) * 100);
+    CHECK(host.snapshot(vm.handle).spans_dropped == 0);
 }
 
 // A trap in source restarts that actor from its last finished turn. Everything else carries on.
@@ -629,6 +832,140 @@ void atto_thousand_tenants_run_programs() {
     CHECK(host.stats().wild_accesses == 0);
 }
 
+// Actors messaging actors, in source. Sink traps on anything out of order, so a lost or reordered message
+// shows up as a restart. Stopping the head has to drain and stop the stages behind it.
+void atto_pipeline_of_actors() {
+    const LoadedGuest pipeline = load("atto_pipeline");
+    if (!pipeline.module) return;
+    CHECK(pipeline.module->kind_count == 4); // Sink, Middle, Head, main
+    TenantVmHost host;
+    for (int round = 0; round < 100; ++round) {
+        auto v = host.open(spec("pipeline", pipeline));
+        REQUIRE_OK(v);
+        run_main(host, v.handle, 3, 43);
+        for (int i = 0; i < 5000 && host.snapshot(v.handle).live_actors != 1; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const auto s = host.snapshot(v.handle);
+        CHECK(s.live_actors == 1); // only main's actor: all three stages stopped themselves down the line
+        CHECK(s.inflight == 0);
+        CHECK(s.turns == 1 + 1 + 30); // main, main again, and 10 turns in each stage
+        CHECK_STATUS(host.begin_shutdown(v.handle), Status::Ok);
+        const VmTerminal terminal = host.wait_closed(v.handle);
+        CHECK(terminal.phase == Phase::Stopped);
+        CHECK(terminal.actor_restarts == 0);
+        CHECK(terminal.mail_lost == 0);
+    }
+    std::printf("  head to middle to sink: 10 messages in order through each, 100 rounds, stages stop in turn\n");
+}
+
+// Shutdown is a promise to finish the work already admitted, including what that work sends on.
+void atto_shutdown_drains_the_whole_pipeline() {
+    const LoadedGuest pipeline = load("atto_pipeline");
+    if (!pipeline.module) return;
+    TenantVmHost host;
+    auto v = host.open(spec("draining", pipeline));
+    REQUIRE_OK(v);
+    auto head = host.spawn_actor(v.handle, 2);
+    REQUIRE_OK(head);
+    std::vector<std::future<TurnResult>> pending;
+    for (int i = 1; i <= 40; ++i) pending.push_back(host.call(head.actor, one(i)));
+    CHECK_STATUS(host.begin_shutdown(v.handle), Status::Ok); // with mail still moving down the line
+    for (auto& f : pending) CHECK_STATUS(f.get().status, Status::Ok);
+    const VmTerminal terminal = host.wait_closed(v.handle);
+    CHECK(terminal.phase == Phase::Stopped);
+    CHECK(terminal.actor_restarts == 0); // Sink would have trapped on any gap
+}
+
+// A turn's state and its sends happen together. A failing turn sent nothing, and its child, restored from
+// stored state rather than spawned again, carries on. Then the same in a build that sends straight away.
+void atto_a_failed_turn_sent_nothing() {
+    const LoadedGuest atomic = load("atto_atomic");
+    const LoadedGuest eager = load("atto_atomic_eager");
+    if (!atomic.module || !eager.module) return;
+    TenantVmHost host;
+    auto v = host.open(spec("atomic", atomic));
+    REQUIRE_OK(v);
+    auto stage = host.spawn_actor(v.handle, 1);
+    REQUIRE_OK(stage);
+    CHECK(word(host.call(stage.actor, one(1)).get().payload) == 1);
+    CHECK(host.snapshot(v.handle).live_actors == 2); // the stage, and the sink it spawned
+    CHECK(word(host.call(stage.actor, one(2)).get().payload) == 3);
+    CHECK_STATUS(host.call(stage.actor, one(3)).get().status, Status::ActorRestarted);
+    CHECK(host.snapshot(v.handle).live_actors == 2); // not a second sink
+    CHECK(word(host.call(stage.actor, one(4)).get().payload) == 7);
+    CHECK_STATUS(host.begin_shutdown(v.handle), Status::Ok);
+    VmTerminal terminal = host.wait_closed(v.handle);
+    CHECK(terminal.actor_restarts == 1); // the stage. The sink never heard about 3.
+    CHECK(terminal.mail_lost == 0);
+
+    const auto run_main_of = [&](const LoadedGuest& guest, const char* id) {
+        auto w = host.open(spec(id, guest));
+        auto entry = host.spawn_actor(w.handle, 2);
+        CHECK(word(host.call(entry.actor, {}).get().payload) == 43);
+        for (int i = 0; i < 5000 && host.snapshot(w.handle).live_actors != 1; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK_STATUS(host.begin_shutdown(w.handle), Status::Ok);
+        return host.wait_closed(w.handle);
+    };
+    terminal = run_main_of(atomic, "whole");
+    CHECK(terminal.actor_restarts == 1);
+    CHECK(terminal.mail_lost == 1);
+    terminal = run_main_of(eager, "eager");
+    CHECK(terminal.actor_restarts == 2); // the send escaped the failed turn, so the sink trapped as well
+    std::printf("  a failed turn reaches no one; with sends made straight away, it reaches the next actor\n");
+}
+
+// A stage that spends its restart budget ends, and its pipeline stops around it: the stage after it finishes
+// what it had accepted, and the one feeding it stops with its queued mail reported. Another pipeline in the
+// same tenant carries on, in order. Kinds: Sink 0, Fragile 1, Healthy 2, FragileHead 3, HealthyHead 4.
+void atto_a_stage_that_ends_stops_its_pipeline_only() {
+    const LoadedGuest guest = load("atto_abort");
+    if (!guest.module) return;
+    TenantVmHost host;
+    VmSpec s = spec("two-pipelines", guest);
+    s.limits.restart_backoff_ms = 1;
+    auto v = host.open(s);
+    REQUIRE_OK(v);
+    auto fragile = host.spawn_actor(v.handle, 3);
+    auto healthy = host.spawn_actor(v.handle, 4);
+    REQUIRE_OK(fragile);
+    REQUIRE_OK(healthy);
+    std::vector<std::future<TurnResult>> fragile_calls, healthy_calls;
+    for (int i = 1; i <= 40; ++i) {
+        fragile_calls.push_back(host.call(fragile.actor, one(i)));
+        healthy_calls.push_back(host.call(healthy.actor, one(i)));
+    }
+    int fragile_ok = 0, fragile_aborted = 0;
+    for (auto& f : fragile_calls) {
+        const Status status = f.get().status;
+        if (status == Status::Ok) ++fragile_ok;
+        else if (status == Status::PipelineAborted) ++fragile_aborted;
+        else CHECK_STATUS(status, Status::Ok);
+    }
+    for (auto& f : healthy_calls) CHECK_STATUS(f.get().status, Status::Ok);
+    for (int i = 0; i < 5000 && host.snapshot(v.handle).live_actors != 3; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto snapshot = host.snapshot(v.handle);
+    CHECK(snapshot.phase == Phase::Running);          // the rest of the tenant goes on
+    CHECK(snapshot.live_actors == 3);                  // HealthyHead, Healthy and its Sink; all of the other pipeline gone
+    CHECK(snapshot.actors_terminated == 1);            // Fragile
+    CHECK(snapshot.pipelines_aborted == 1);
+    CHECK(snapshot.actors_aborted == 1);               // FragileHead
+    CHECK(snapshot.actor_restarts == 3);               // Fragile's budget, and no one else's
+    CHECK(fragile_ok + fragile_aborted == 40); // the head may have forwarded everything before the stage ended
+    CHECK(snapshot.mail_abandoned > 0);        // then the stage's own queued mail is what gets reported
+    // Later calls to the stopped head are refused, not queued.
+    CHECK_STATUS(host.call(fragile.actor, one(1)).get().status, Status::ActorTerminated);
+    // The healthy pipeline still works, in order, after all of that.
+    CHECK(word(host.call(healthy.actor, one(41)).get().payload) == 41);
+    CHECK_STATUS(host.begin_shutdown(v.handle), Status::Ok);
+    const VmTerminal terminal = host.wait_closed(v.handle);
+    CHECK(terminal.phase == Phase::Stopped);
+    CHECK(terminal.pipelines_aborted == 1); // a clean stop still says so
+    std::printf("  a stage ended: %d calls to its pipeline served, %d aborted; the other pipeline delivered all 41 in order\n",
+                fragile_ok, fragile_aborted);
+}
+
 // The stated requirement, with real compiled source instead of test guests.
 void atto_thousand_tenants_in_one_process() {
     const LoadedGuest counter = load("atto_counter");
@@ -696,7 +1033,7 @@ int run_accepted_guest(const std::string& name) {
         auto a = host.spawn_actor(v.handle, 0);
         if (a.status != Status::Ok) return 6;
         for (int turn = 0; turn < 4; ++turn) {
-            auto r = host.call(a.actor, msg(static_cast<std::int64_t>(next() % 13), static_cast<std::int64_t>(next() >> (next() % 64)),
+            auto r = host.call(a.actor, msg(static_cast<std::int64_t>(next() % 14), static_cast<std::int64_t>(next() >> (next() % 64)),
                                             static_cast<std::int64_t>(next()))).get();
             if (r.status == Status::TenantFailed || r.status == Status::NotRunning) break;
         }
@@ -721,6 +1058,10 @@ const Case cases[] = {
     {"loader_admits_only_exact_bytes", loader_admits_only_exact_bytes},
 #if defined(TENANT_VM_HAVE_ATTO)
     {"atto_actor_state_is_private_and_durable", atto_actor_state_is_private_and_durable},
+    {"atto_hot_upgrade_keeps_actor_state", atto_hot_upgrade_keeps_actor_state},
+    {"atto_pipeline_traces_one_request", atto_pipeline_traces_one_request},
+    {"traceparent_is_validated", traceparent_is_validated},
+    {"tracing_overhead_is_measured", tracing_overhead_is_measured},
     {"atto_failed_actor_restarts_from_stored_state", atto_failed_actor_restarts_from_stored_state},
     {"atto_without_bounds_checks_no_restart", atto_without_bounds_checks_no_restart},
     {"atto_runaway_source_ends_only_its_turn", atto_runaway_source_ends_only_its_turn},
@@ -731,6 +1072,10 @@ const Case cases[] = {
     {"atto_main_spawns_sends_and_stops", atto_main_spawns_sends_and_stops},
     {"atto_misordered_mail_is_detected", atto_misordered_mail_is_detected},
     {"atto_refused_send_ends_the_vm", atto_refused_send_ends_the_vm},
+    {"atto_pipeline_of_actors", atto_pipeline_of_actors},
+    {"atto_shutdown_drains_the_whole_pipeline", atto_shutdown_drains_the_whole_pipeline},
+    {"atto_a_failed_turn_sent_nothing", atto_a_failed_turn_sent_nothing},
+    {"atto_a_stage_that_ends_stops_its_pipeline_only", atto_a_stage_that_ends_stops_its_pipeline_only},
     {"atto_thousand_tenants_run_programs", atto_thousand_tenants_run_programs},
 #endif
 };
