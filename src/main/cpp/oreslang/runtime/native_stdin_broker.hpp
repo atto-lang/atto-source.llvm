@@ -1,0 +1,104 @@
+#pragma once
+#include "native_stdin_framer.hpp"
+#include <atomic>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <string_view>
+#include <vector>
+
+namespace atto::io {
+// Serialized trusted owner lane. The transport must return each issued chunk
+// ticket once and keep this broker alive until revoke + quiescent. No OS call,
+// scheduler, or guest authority is embedded here. Empty chunks are errors;
+// null means EOF. A physical record ticket can span several transport reads.
+template<class Host> class NativeStdinBroker final {
+public:
+    using Lease = typename Host::Lease;
+    using Status = typename Host::Status;
+    enum class Action { Idle, ReadChunk, Published };
+    struct Drive { Action action; std::uint64_t ticket = 0; };
+    enum class Completion { Accepted, Stale };
+private:
+    inline static std::atomic<std::uint64_t> next_{1};
+    static std::uint64_t issue() noexcept {
+        auto n = next_.load(std::memory_order_relaxed);
+        for (;;) {
+            if (n == std::numeric_limits<std::uint64_t>::max()) return 0;
+            if (next_.compare_exchange_weak(n,n+1,std::memory_order_relaxed)) return n;
+        }
+    }
+    static std::size_t checked(std::size_t n) {
+        if (!n || n>65536) throw std::invalid_argument("stdin chunk quota");
+        return n;
+    }
+    Host host_;
+    std::optional<NativeStdinFramer> frame_;
+    std::vector<char> tail_;
+    std::size_t pos_=0, end_=0;
+    std::optional<typename Host::Physical> physical_;
+    std::uint64_t chunk_=0;
+    bool eof_=false, revoked_=false;
+    void clear_tail() noexcept {
+        std::fill_n(tail_.begin(),end_,char{0}); pos_=end_=0;
+    }
+    void finish_record(std::optional<std::string_view> record, bool failed=false) noexcept {
+        // Only the broker holds the physical ticket; it cannot be stale here.
+        host_.complete(*physical_,record,failed); physical_.reset();
+    }
+    Drive publish(NativeStdinFramer::Status s) noexcept {
+        using F=NativeStdinFramer::Status;
+        if (s==F::Record) {
+            finish_record(frame_->record()); frame_->acknowledge();
+        } else if (s==F::Eof) finish_record(std::nullopt);
+        else { clear_tail(); finish_record(std::nullopt,true); frame_.reset(); }
+        return {Action::Published};
+    }
+public:
+    explicit NativeStdinBroker(std::size_t record_limit=65536,std::size_t chunk_limit=65536)
+      :host_(record_limit),frame_(std::in_place,record_limit),tail_(checked(chunk_limit)){}
+    NativeStdinBroker(const NativeStdinBroker&)=delete;
+    NativeStdinBroker& operator=(const NativeStdinBroker&)=delete;
+    auto claim(typename Host::Kind k) { return host_.claim(k); }
+    auto request(Lease l) { return host_.request(l); }
+    auto poll(Lease l) { return host_.poll(l); }
+    bool cancel(Lease l) noexcept { return host_.cancel(l); }
+    auto accounting() const noexcept { return host_.accounting(); }
+    std::size_t retained_bytes() const noexcept { return end_-pos_; }
+    bool quiescent() const noexcept { return host_.quiescent() && !chunk_; }
+    Drive drive() noexcept {
+        if (revoked_ || chunk_ || !host_.accounting().pending) return {Action::Idle};
+        if (!physical_) {
+            auto [s,p]=host_.start();
+            if (s!=Status::Ok) return {Action::Idle};
+            physical_=p;
+        }
+        using F=NativeStdinFramer::Status;
+        if (pos_<end_) {
+            auto step=frame_->feed(std::string_view(tail_.data()+pos_,end_-pos_));
+            std::fill_n(tail_.begin()+pos_,step.consumed,char{0}); pos_+=step.consumed;
+            if (pos_==end_) clear_tail();
+            if (step.status!=F::NeedInput) return publish(step.status);
+        }
+        if (eof_) return publish(frame_->finish());
+        chunk_=issue();
+        if (!chunk_) return publish(F::Quota);
+        return {Action::ReadChunk,chunk_};
+    }
+    Completion complete_chunk(std::uint64_t ticket,std::optional<std::string_view> bytes,bool failed=false) noexcept {
+        if (!chunk_ || chunk_!=ticket) return Completion::Stale;
+        chunk_=0;
+        if (revoked_) { finish_record(std::nullopt,true); return Completion::Accepted; }
+        if (failed || (bytes && (bytes->empty() || bytes->size()>tail_.size()))) {
+            publish(NativeStdinFramer::Status::Quota); return Completion::Accepted;
+        }
+        if (!bytes) eof_=true;
+        else { std::copy(bytes->begin(),bytes->end(),tail_.begin()); pos_=0;end_=bytes->size(); }
+        return Completion::Accepted;
+    }
+    void revoke() noexcept {
+        revoked_=true; host_.revoke(); clear_tail(); frame_.reset();
+        if (physical_ && !chunk_) finish_record(std::nullopt,true);
+    }
+};
+}
