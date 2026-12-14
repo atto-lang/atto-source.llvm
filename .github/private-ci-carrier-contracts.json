@@ -20,6 +20,27 @@
           ]
         }
       }
+    },
+    "ores-otel-test/next-loggers-runtime-conformance": {
+      "repository_id": 1328290859,
+      "base_sha": "382a22db99bcbfe6faa05e4ac9d40308963f04fb",
+      "review_pr": 13,
+      "workflow_path": ".github/workflows/oreslang-exact-tree-carrier.yml",
+      "workflow_blob_sha": "d3eea9b01d18927c3840ecb20d78bf30d919ba9d",
+      "test_plans": {
+        "ci/test-plans/llvm-pr931.json": {
+          "blob_sha": "fcb3133cc19ce29a09ae2e17562863744d4ea818",
+          "allowed_prs": [
+            931
+          ]
+        },
+        "ci/test-plans/llvm-pr1603-checked-copy.json": {
+          "blob_sha": "a8c542967ddc983a0a28a7187c329b72506d7afe",
+          "allowed_prs": [
+            1603
+          ]
+        }
+      }
     }
   }
 }

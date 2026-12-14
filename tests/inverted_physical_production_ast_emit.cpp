@@ -203,8 +203,10 @@ fnc main(): int {
                 layout == "soaos"
                     ? std::vector<std::vector<std::uint32_t>>{{0, 2}, {1}}
                     : std::vector<std::vector<std::uint32_t>>{};
-            const auto ir = oreslang::dop::mir::emit_inverted_typed_source_native_ir_v1(
-                verified, kind, layout == "aosoa" ? 4u : 1u, groups);
+            const auto ir = argc == 2
+                ? oreslang::dop::mir::emit_inverted_typed_source_native_ir_v1(verified)
+                : oreslang::dop::mir::emit_inverted_typed_source_native_ir_v1(
+                    verified, kind, layout == "aosoa" ? 4u : 1u, groups);
             if (ir.find("store i64 7") == std::string::npos ||
                 ir.find("store i8 0") == std::string::npos ||
                 ir.find("store double 0x7FF8000000000042") == std::string::npos ||

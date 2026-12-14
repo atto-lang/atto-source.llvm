@@ -70,6 +70,15 @@ typedef struct OresNativeCrashLogSnapshot {
 } OresNativeCrashLogSnapshot;
 int ores_native_telemetry_crash_log_snapshot(OresNativeCrashLogSnapshot* out);
 
+/* Exact when the corresponding lower_bound flag is zero; otherwise the
+ * count is only a lower bound. Separate accessor preserves the v1 struct ABI.
+ * Same carrier only. Does not imply end-to-end capture completeness. */
+typedef struct OresNativeTelemetryLossSnapshot {
+    uint64_t span_dropped, log_dropped;
+    int span_lower_bound, log_lower_bound;
+} OresNativeTelemetryLossSnapshot;
+OresNativeTelemetryLossSnapshot ores_native_telemetry_loss_snapshot(void);
+
 /* Caller-owned, thread-local snapshot; no pointers or active frames returned. */
 OresNativeTelemetrySnapshot ores_native_telemetry_snapshot(void);
 

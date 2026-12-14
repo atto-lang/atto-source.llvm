@@ -1,0 +1,38 @@
+name: Shared checked i64 native corpus LLVM
+on:
+  pull_request:
+    paths:
+      - 'contracts/checked-i64-all-backends-v1/**'
+      - 'tests/shared_checked_i64_native.mjs'
+      - 'src/main/cpp/oreslang/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/shared-checked-i64-native.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install compiler dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build nodejs binutils
+      - name: Verify pinned corpus and build actual compiler
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node tests/shared_checked_i64_native.mjs --reference-only
+          cmake -G Ninja -S . -B "$RUNNER_TEMP/shared-i64-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/shared-i64-build" --target oreslang-llvmc --parallel 2
+          ulimit -c 0
+          node tests/shared_checked_i64_native.mjs "$RUNNER_TEMP/shared-i64-build/oreslang-llvmc" clang | tee "$RUNNER_TEMP/shared-i64.log"
+          grep -Fx 'SHARED_I64_LLVM_NATIVE_PASS values=14 terminal_traps=16 modes=O0,O2' "$RUNNER_TEMP/shared-i64.log"
+          test -z "$(git status --porcelain)"

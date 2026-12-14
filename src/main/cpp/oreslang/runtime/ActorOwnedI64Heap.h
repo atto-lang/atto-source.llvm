@@ -162,6 +162,23 @@ int atto_actor_heap_migrate_v1(OresActorI64Heap* old_heap, uint64_t actor_id,
                                const unsigned char* new_field_mutable,
                                AttoActorStateMigrateV1 migrate_fn, void* context,
                                OresActorI64Heap** out_heap);
+
+/* Bytes a migration would stage: the fresh heap plus its two scrubbed value
+ * buffers. 0 for invalid arguments. Platform-dependent (slot layout), so
+ * callers derive budgets from it rather than hard-coding sizes. */
+uint64_t atto_actor_heap_migrate_staged_bytes_v1(const OresActorI64Heap* old_heap,
+                                                 uint64_t new_slot_capacity,
+                                                 uint64_t new_field_count);
+
+/* atto_actor_heap_migrate_v1 with a declared staging budget (CBC05, CBC21
+ * HU14). If the staged bytes exceed budget_bytes, returns NO_MEMORY before
+ * allocating or touching the old heap. migrate_v1 is this with no limit. */
+int atto_actor_heap_migrate_budgeted_v1(OresActorI64Heap* old_heap, uint64_t actor_id,
+                               uint64_t incarnation, uint64_t new_incarnation,
+                               uint64_t new_slot_capacity, uint64_t new_field_count,
+                               const unsigned char* new_field_mutable,
+                               AttoActorStateMigrateV1 migrate_fn, void* context,
+                               uint64_t budget_bytes, OresActorI64Heap** out_heap);
 #ifdef __cplusplus
 }
 #endif
