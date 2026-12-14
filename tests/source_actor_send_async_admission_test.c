@@ -247,8 +247,10 @@ static void pending_future_double_await_has_single_consumer(void) {
     CHECK(future != NULL);
     CHECK(oreslang_source_actor_test_pending_async_sends(actor) == 1);
 
-    atomic_int go = ATOMIC_VAR_INIT(0);
-    atomic_int ready = ATOMIC_VAR_INIT(0);
+    atomic_int go;
+    atomic_init(&go, 0);
+    atomic_int ready;
+    atomic_init(&ready, 0);
     FutureRaceThread first = {future, &go, &ready, -1};
     FutureRaceThread second = {future, &go, &ready, -1};
     pthread_t a, b;
