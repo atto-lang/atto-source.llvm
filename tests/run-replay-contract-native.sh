@@ -86,13 +86,18 @@ REPLAY-PASS|single-expired
 REPLAY-PASS|single-value
 REPLAY-CONTRACT-DONE
 RECEIPTS
+status=0
 for opt in 0 2; do
   binary="$tmp/guest-O$opt"
   if ! ORESLANG_LLVM_AOT_OPT_LEVEL="$opt" ORESLANG_LLVM_AOT_PROFILE=off ORESLANG_AOT_LTO=off ORESLANG_AOT_OBJECT_PIPELINE=direct bash scripts/compile-aot.sh contracts/replay_stream_v1/native-replay-stream-contract.atto "$binary" >"$tmp/build.log" 2>&1; then
     cat "$tmp/build.log" >&2
-    test ! -e "$binary" || { echo 'FAILED_BUILD_PUBLISHED_ARTIFACT' >&2; exit 1; }
+    if [[ -e "$binary" || -L "$binary" ]]; then
+      echo "FAILED_BUILD_PUBLISHED_ARTIFACT O$opt" >&2
+      exit 1
+    fi
     echo "REPLAY_NATIVE_NOT_QUALIFIED O$opt" >&2
-    exit 1
+    status=1
+    continue
   fi
   test -x "$binary"
   file "$binary"
@@ -104,3 +109,4 @@ for opt in 0 2; do
   diff -u "$tmp/expected" "$tmp/observed"
   echo "LLVM_REPLAY_NATIVE_PASS O$opt receipts=80"
 done
+exit "$status"
