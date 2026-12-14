@@ -297,7 +297,7 @@ public:
             }
             // Transfer aliases require the same complete-bang ASCII separator
             // as the Rust frontend. Comparisons and bare identifiers are inert.
-            if ((first == "take" || first == "move") &&
+            if ((first == "take" || first == "move" || first == "mut") &&
                     at_ < source_.size() && source_[at_] == '!' &&
                     source_.substr(at_, 2) != "!=" &&
                     !(source_.substr(at_, 3) == "!eq" &&
@@ -306,8 +306,18 @@ public:
                 if (after == source_.size() ||
                         std::string_view(" \t\r\n\v\f").find(source_[after]) == std::string_view::npos)
                     throw std::runtime_error(
-                        "E_BANG_KEYWORD_WHITESPACE: whitespace required after complete transfer bang at byte " +
+                        "E_BANG_KEYWORD_WHITESPACE: whitespace required after complete ownership bang at byte " +
                         std::to_string(start));
+            }
+            // Normalize only the attached, validated single-bang qualifier.
+            // Keep its source offset and consume the bang, but return the
+            // existing mut spelling so no new ownership operation is created.
+            if (first == "mut" && at_ < source_.size() && source_[at_] == '!' &&
+                    source_.substr(at_, 2) != "!=" &&
+                    !(source_.substr(at_, 3) == "!eq" &&
+                      (at_ + 3 == source_.size() || !identifier_part_at(source_, at_ + 3)))) {
+                ++at_;
+                return {Kind::Identifier, first, start};
             }
             if (first == "susp")
                 return {Kind::Identifier, "suspends", start};
