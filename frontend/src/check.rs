@@ -679,6 +679,7 @@ pub fn check(p: &Program) -> R<TProgram> {
     check_impl(p, false)
 }
 
+/// Candidate typed tree only; whole-tree native admission must follow.
 /// Candidate typed tree only. The native backend must subsequently prove
 /// the closed readonly stack-object profile before emitting any artifact.
 /// Never select this candidate checker for ordinary browser or native code.
