@@ -1,0 +1,41 @@
+name: Partial write delivery host reference
+on:
+  pull_request:
+    paths: ['experiments/park-retire-gate-v1/**', '.github/workflows/stdio-partial-write.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head kernel partial-write test
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          d=experiments/park-retire-gate-v1
+          scratch=$(mktemp -d "$RUNNER_TEMP/stdio-partial.XXXXXX")
+          cp "$d/ready_table.hpp" "$scratch/ready_table.hpp"
+          cp "$d/partial_write.cpp" "$scratch/"
+          test "$(git hash-object "$scratch/ready_table.hpp")" = 5399c18934aa899913b2c9ed7c1002c3c1480038
+          test "$(git hash-object "$scratch/partial_write.cpp")" = 793c2a38eb0058987dd440d371b75dddb9d1eb92
+          test "$(git hash-object "$d/partial_write_invariants.smt2")" = 1bb19769f1ed15ca3e46f947b3661ac824118f07
+          for opt in O0 O3; do
+            g++ -std=c++20 -Wall -Wextra -Werror -pedantic -pthread "-$opt" "$scratch/partial_write.cpp" -o "$scratch/test"
+            timeout 30 "$scratch/test"
+          done
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -pthread -O1 -g -fsanitize=address,undefined "$scratch/partial_write.cpp" -o "$scratch/san"
+          timeout 30 "$scratch/san"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          timeout 60 z3 "$d/partial_write_invariants.smt2" > "$RUNNER_TEMP/proof"
+          printf "%s\n" unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/proof"
+          test -z "$(git status --porcelain --untracked-files=all)"

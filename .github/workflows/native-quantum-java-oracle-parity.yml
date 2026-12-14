@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/SourceCooperationQuantum.h'
       - 'tests/native_quantum_java_oracle_parity.cpp'
+      - 'formal/QuantumCadence.smt2'
       - '.github/workflows/native-quantum-java-oracle-parity.yml'
 permissions:
   contents: read
@@ -35,6 +36,18 @@ jobs:
           "$CXX" -std=c++20 "$OPT" -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -Isrc/main/cpp tests/native_quantum_java_oracle_parity.cpp -o "$RUNNER_TEMP/quantum"
           actual="$(timeout 120s "$RUNNER_TEMP/quantum")"
           test "$actual" = 'SOURCE_QUANTUM_PUBLIC_API_REFINEMENT transitions=2197544 tickets=15387 requests=757 clock_reads=81813'
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+      - name: Shared committed-edge cadence proof
+        if: matrix.compiler == 'g++' && matrix.optimization == '-O2'
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/QuantumCadence.smt2)" = 897b2a997e3543c79eeac391114662190594c7a2
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          actual="$(timeout 30s z3 -smt2 formal/QuantumCadence.smt2)"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat)"
           printf '%s\n' "$actual"
           git diff --exit-code HEAD --
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
