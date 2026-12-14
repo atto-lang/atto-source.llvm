@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <type_traits>
 
 namespace oreslang::runtime {
@@ -34,8 +35,8 @@ std::uint64_t elapsedClockTicksOrMax(
     const rep baseline = started.time_since_epoch().count();
     if (current < baseline) return std::numeric_limits<std::uint64_t>::max();
     return static_cast<std::uint64_t>(
-        static_cast<unsigned_rep>(current) -
-        static_cast<unsigned_rep>(baseline));
+        static_cast<unsigned_rep>(static_cast<unsigned_rep>(current) -
+                                  static_cast<unsigned_rep>(baseline)));
 }
 }  // namespace detail
 
@@ -53,8 +54,20 @@ public:
     static constexpr std::uint32_t kMaxBackedgesPerDispatch = 512;
     static constexpr auto kSoftDispatchQuantum = std::chrono::milliseconds(2);
 
+    static constexpr std::uint32_t kMinConfiguredBackedges = kLoopCheckInterval;
+    static constexpr std::uint32_t kMaxConfiguredBackedges = 65'536;
+
     BasicSourceCooperationQuantum()
-        : lastCooperate_(Clock::now()), dispatchStarted_(lastCooperate_) {}
+        : BasicSourceCooperationQuantum(kMaxBackedgesPerDispatch,
+              std::chrono::ceil<typename Clock::duration>(kSoftDispatchQuantum)) {}
+
+    // Trusted host settings. Duration uses the injected clock's native ticks;
+    // the launcher must perform its own checked unit conversion.
+    BasicSourceCooperationQuantum(std::uint32_t maxBackedges,
+                                  typename Clock::duration softQuantum)
+        : maxBackedges_(validateBackedges(maxBackedges)),
+          softQuantumTicks_(validateDuration(softQuantum)),
+          lastCooperate_(Clock::now()), dispatchStarted_(lastCooperate_) {}
 
     // A budget belongs to one logical task: copying or moving would split
     // its reduction history from the saved heap continuation. Carrier
@@ -66,6 +79,9 @@ public:
 
     // Calling this after await restarts *only* the fairness quantum.
     void beginDispatch() noexcept {
+        if (!acknowledgedCooperate_ && backedges_ >= maxBackedges_)
+            pendingHandoff_ = true;
+        acknowledgedCooperate_ = false;
         dispatchStarted_ = Clock::now();
         backedges_ = 0;
         // Polling phase belongs to the task, not this dispatch.
@@ -95,17 +111,31 @@ public:
         if (!checkDue_)
             return false;
         checkDue_ = false;
-        if (watchdogRequested || backedges_ >= kMaxBackedgesPerDispatch)
+        if (pendingHandoff_ || watchdogRequested || backedges_ >= maxBackedges_) {
+            pendingHandoff_ = true;
             return true;
+        }
         const auto elapsed = detail::elapsedClockTicksOrMax<Clock>(
             Clock::now(), dispatchStarted_);
-        const auto threshold = std::chrono::duration_cast<
-            typename Clock::duration>(kSoftDispatchQuantum).count();
-        return threshold <= 0 || elapsed >= static_cast<std::uint64_t>(threshold);
+        if (elapsed >= softQuantumTicks_) pendingHandoff_ = true;
+        return pendingHandoff_;
     }
 
     // Must only be called for an actual logical cooperate handoff.
-    void recordedCooperate() noexcept { lastCooperate_ = Clock::now(); }
+    void recordedCooperate() noexcept {
+        lastCooperate_ = Clock::now();
+        pendingHandoff_ = false;
+        checkDue_ = false;
+        acknowledgedCooperate_ = true;
+    }
+
+    // Clock-free observation at a compiler-proven committed boundary. This
+    // does not authorize a handoff or consume a poll ticket.
+    bool hasPendingHandoff() const noexcept { return pendingHandoff_; }
+
+    bool pendingHandoffOnNoYieldExit() const noexcept {
+        return pendingHandoff_ || (!acknowledgedCooperate_ && backedges_ >= maxBackedges_);
+    }
 
     // Generator 'yield value' is NOT a scheduler cooperation.
     std::chrono::nanoseconds timeSinceLastCooperate() const noexcept {
@@ -128,11 +158,27 @@ public:
     std::uint64_t completedBackedgesThisDispatch() const noexcept { return backedges_; }
 
 private:
+    static std::uint32_t validateBackedges(std::uint32_t n) {
+        if (n < kMinConfiguredBackedges || n > kMaxConfiguredBackedges)
+            throw std::invalid_argument("invalid cooperation backedge threshold");
+        return n;
+    }
+
+    static std::uint64_t validateDuration(typename Clock::duration d) {
+        if (d.count() <= 0)
+            throw std::invalid_argument("invalid cooperation duration");
+        return static_cast<std::uint64_t>(d.count());
+    }
+
+    const std::uint32_t maxBackedges_;
+    const std::uint64_t softQuantumTicks_;
     time_point lastCooperate_;
     time_point dispatchStarted_;
     std::uint64_t backedges_ = 0;
     std::uint32_t checkPhase_ = 0;
     bool checkDue_ = false;
+    bool pendingHandoff_ = false;
+    bool acknowledgedCooperate_ = false;
 };
 
 using SourceCooperationQuantum = BasicSourceCooperationQuantum<>;

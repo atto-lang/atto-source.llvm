@@ -3,6 +3,8 @@
 // Grants bind both actor identity and incarnation: numeric actor ID reuse never
 // transfers shared-region authority to a replacement actor.
 // SHARED actors keep their own ActorArena; this is an explicitly shared region.
+#include "oreslang/runtime/MonotonicDomainV1.hpp"
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -16,6 +18,14 @@
 #include <thread>
 
 namespace oreslang::runtime {
+namespace detail {
+inline std::uint64_t allocateSharedDomainIdentity(oreslang::MonotonicDomainV1& ids) {
+    const auto id = ids.try_issue();
+    if (id == 0) throw std::overflow_error("shared region identity exhausted");
+    return id;
+}
+} // namespace detail
+
 class SharedDomainArena final {
 public:
     static constexpr std::size_t Slots = 16;
@@ -120,10 +130,7 @@ public:
     };
 
     SharedDomainArena()
-        : identity_(next_identity_.fetch_add(1, std::memory_order_relaxed)) {
-        if (!identity_ || identity_ == std::numeric_limits<std::uint64_t>::max())
-            throw std::overflow_error("shared region identity exhausted");
-    }
+        : identity_(detail::allocateSharedDomainIdentity(domain_ids_)) {}
     SharedDomainArena(const SharedDomainArena&) = delete;
     SharedDomainArena& operator=(const SharedDomainArena&) = delete;
     ~SharedDomainArena() noexcept {
@@ -213,7 +220,7 @@ private:
         std::uint64_t actor = 0, incarnation = 0, generation = 1;
         bool active = false, read = false, write = false;
     };
-    inline static std::atomic<std::uint64_t> next_identity_{1};
+    inline static oreslang::MonotonicDomainV1 domain_ids_{};
     const std::uint64_t identity_;
     std::shared_mutex mutex_;
     std::atomic<bool> closing_{false};

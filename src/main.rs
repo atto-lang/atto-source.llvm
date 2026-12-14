@@ -1,16 +1,28 @@
-//! AOT lowering for a closed, scalar Atto subset: checked typed frontend -> LLVM IR.
-//! Unsupported guest constructs are explicit errors, never silently stubbed.
+// AOT lowering for a closed, scalar Atto subset: checked typed frontend -> LLVM IR.
+// Unsupported guest constructs are explicit errors, never silently stubbed.
 use std::fmt::Write as _;
 use std::io::{Read as IoRead, Write as IoWrite};
 use std::process::{Command, Stdio};
 
 mod target_native;
+mod portable_diagnostics_v1;
+mod launcher_check;
+mod closed_module;
+/// Experimental compiler metadata identity, not resolver or cache authority.
+pub mod incremental_declaration_id;
 mod owned_unwind;
 mod effect_check;
 mod native_readonly;
 // Experimental host-only native object cache; not enabled by the CLI.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod incremental_objects;
+mod sequence_index_guest;
+// Explicit host-side experimental API; no default CLI activation.
+pub mod incremental_core;
+// Experimental host-only native object cache; not enabled by the CLI.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod incremental_objects;
+mod qualified_provider;
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
@@ -73,6 +85,9 @@ struct FunctionEmitter<'a> {
     // Only copied scalar parameters whose slots are never written use incoming SSA.
     direct_params: Vec<bool>,
     stable_symbols: Option<&'a [String]>,
+    direct_callees: std::collections::BTreeSet<String>,
+    // Innermost scalar loop's (break, continue) targets.
+    loop_targets: Vec<(String, String)>,
 }
 
 impl<'a> FunctionEmitter<'a> {
@@ -92,6 +107,8 @@ impl<'a> FunctionEmitter<'a> {
         Ok(Self {
             program, func, out: String::new(), counter: 0,
             terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None,
+            terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None, direct_callees: Default::default(),
+            loop_targets: Vec::new(),
         })
     }
 
@@ -106,6 +123,11 @@ impl<'a> FunctionEmitter<'a> {
                     }
                 }
                 TStmt::Block(nested) => Self::scan_parameter_writes(nested, direct),
+                TStmt::Loop { body, update, .. } => {
+                    Self::scan_parameter_writes(body, direct);
+                    Self::scan_parameter_writes(update, direct);
+                }
+                TStmt::Break | TStmt::Continue => {}
                 TStmt::If(arms, fallback) => {
                     for (_, nested) in arms {
                         Self::scan_parameter_writes(nested, direct);
@@ -290,6 +312,7 @@ impl<'a> FunctionEmitter<'a> {
                 }
                 let rty = scalar_type(fun.ret)?;
                 let symbol = self.symbol(*index as usize)?;
+                if self.stable_symbols.is_some() { self.direct_callees.insert(symbol.clone()); }
                 if rty == "void" {
                     self.instr(format!("call void @{symbol}({})", pieces.join(", ")));
                     Ok(String::new())
@@ -499,6 +522,57 @@ impl<'a> FunctionEmitter<'a> {
                 self.terminated = true;
             }
             TStmt::Block(block) => self.block(block)?,
+            TStmt::Loop { cond, body, update } => {
+                // This scalar CFG is not an actor suspension or scheduling
+                // proof. Preserve the existing fail-closed actor boundary.
+                if !self.program.actors.is_empty() {
+                    return Err("E_UNSUPPORTED_NATIVE_STMT: actor loop requires scheduling lowering".into());
+                }
+                // The checked frontend currently produces only a simple
+                // assignment in the C-style for update. Never let arbitrary
+                // control transfers or cleanup execute as an update.
+                if update.iter().any(|s| !matches!(s, TStmt::Set(_, _))) {
+                    return Err("E_UNSUPPORTED_NATIVE_STMT: non-scalar loop update".into());
+                }
+                let header = self.id("loop_cond");
+                let entry = self.id("loop_body");
+                let step = self.id("loop_update");
+                let done = self.id("loop_exit");
+                self.branch(&header);
+                self.label(&header);
+                if let Some(test) = cond {
+                    if test.ty != Type::Bool {
+                        return Err("E_INTERNAL: non-boolean checked loop condition".into());
+                    }
+                    let cv = self.expr(test)?;
+                    self.instr(format!("br i1 {cv}, label %{entry}, label %{done}"));
+                    self.terminated = true;
+                } else {
+                    self.branch(&entry);
+                }
+                self.label(&entry);
+                self.loop_targets.push((done.clone(), step.clone()));
+                let result = self.block(body);
+                self.loop_targets.pop();
+                result?;
+                if !self.terminated {
+                    self.branch(&step);
+                }
+                self.label(&step);
+                self.block(update)?;
+                if !self.terminated {
+                    self.branch(&header);
+                }
+                // An unconditional loop with no break has an unreachable
+                // exit. The existing function terminator policy remains.
+                self.label(&done);
+            }
+            TStmt::Break | TStmt::Continue => {
+                let (done, step) = self.loop_targets.last()
+                    .ok_or("E_INTERNAL: loop transfer outside scalar loop")?;
+                let target = if matches!(statement, TStmt::Break) { done } else { step }.clone();
+                self.branch(&target);
+            }
             // Exhaustive checked match/switch has a defensive impossible
             // fallback. Preserve it as a trap plus a terminator, not naked
             // LLVM unreachable (which would make an unexpected edge UB).
@@ -535,7 +609,11 @@ impl<'a> FunctionEmitter<'a> {
         Ok(())
     }
 
-    fn emit(mut self, index: usize) -> Result<String, String> {
+    fn emit(self, index: usize) -> Result<String, String> {
+        self.emit_with_callees(index).map(|(body, _)| body)
+    }
+
+    fn emit_with_callees(mut self, index: usize) -> Result<(String, std::collections::BTreeSet<String>), String> {
         let return_ty = scalar_type(self.func.ret)?;
         let mut args = Vec::new();
         for (i, t) in self.func.params.iter().enumerate() {
@@ -568,7 +646,7 @@ impl<'a> FunctionEmitter<'a> {
             self.terminated = true;
         }
         let _ = writeln!(self.out, "}}");
-        Ok(self.out)
+        Ok((self.out, self.direct_callees))
     }
 }
 
@@ -800,6 +878,20 @@ fn compile_ir_impl(
     effect_profile: Option<effect_check::Profile>,
     mut partitions: Option<&mut Vec<String>>,
 ) -> Result<String, String> {
+    partitions: Option<&mut Vec<String>>,
+) -> Result<String, String> {
+    compile_ir_impl_export(source, profile, effect_profile, partitions, None)
+}
+
+fn compile_ir_impl_export(
+    source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>,
+    mut partitions: Option<&mut Vec<String>>,
+    qualified_export: Option<&str>,
+) -> Result<String, String> {
+    if qualified_export.is_some() && (partitions.is_some() || profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
+        return Err("E_QUALIFIED_PROVIDER: closed core export required".into());
+    }
     if partitions.is_some() && (profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
         return Err("E_INCREMENTAL_OBJECT: closed core profile required".into());
     }
@@ -831,6 +923,14 @@ fn compile_ir_impl(
     if profile == LibraryProfile::FreestandingCore {
         admit_freestanding_tokens(&toks)?;
     }
+    // The closed hosted sequence profile must never bypass strict effect or
+    // freestanding/partition gates. Other source retains the normal path.
+    if profile == LibraryProfile::Hosted && effect_profile.is_none() && partitions.is_none()
+        && source.lines().next() != Some("// atto-ownership: borrow-default-v1") {
+        if let Some(ir) = sequence_index_guest::try_lower(&toks).map_err(|e| e.to_string())? {
+            return Ok(ir);
+        }
+    }
     let (toks, linked_http) = link_registered_http_import(toks, profile)?;
     // The explicit source profile selects a separate closed native proof.
     // Never alter the legacy checker or freestanding/effect admission.
@@ -838,6 +938,10 @@ fn compile_ir_impl(
         if profile != LibraryProfile::Hosted || effect_profile.is_some() || linked_http.is_some() {
             return Err("E_NATIVE_READONLY: incompatible library/effect profile".into());
         }
+        // Parse the original tokens directly; target-link rewrites must not
+        // erase declarations before the closed profile's admission proof.
+        let program = atto_compiler::parser::Parser::new(toks).parse_program()
+            .map_err(|e|e.to_string())?;
         // Check original parsed declarations; target-link rewrites must not
         // remove unsupported declarations before whole-profile admission.
         let program = atto_compiler::parser::Parser::new(toks).parse_program()
@@ -847,7 +951,16 @@ fn compile_ir_impl(
         return native_readonly::emit(&program, &candidate);
     }
     let mut program = if target_native::requires_target_link(&toks) {
+    let mut program = if closed_module::present(&toks) {
+        if profile != LibraryProfile::Hosted || effect_profile.is_some() || linked_http.is_some() || partitions.is_some() {
+            return Err("E_UNSUPPORTED_NATIVE_MODULE: incompatible profile".into());
+        }
+        closed_module::lower(&toks)?
+    } else if target_native::requires_target_link(&toks) {
         target_native::lower(&toks)?
+    } else if profile == LibraryProfile::FreestandingCore && effect_profile.is_none() {
+        atto_compiler::parser::Parser::parse_freestanding_named_literals(toks)
+            .map_err(|e|e.to_string())?
     } else {
         atto_compiler::parser::Parser::new(toks).parse_program()
             .map_err(|e|e.to_string())?
@@ -929,6 +1042,7 @@ fn compile_ir_impl(
     }
     let core_prelude = if partitions.is_some() { out.clone() } else { String::new() };
     let mut declarations = Vec::new();
+    let mut declarations = std::collections::BTreeMap::new();
     let mut symbols = Vec::new();
     if partitions.is_some() {
         if typed.funcs.len() > 128 {
@@ -949,6 +1063,10 @@ fn compile_ir_impl(
             symbols.push(symbol);
         }
         declarations.sort_by(|a,b|a.0.cmp(&b.0));
+            declarations.insert(symbol.clone(),format!("declare hidden {} @{symbol}({})\n",
+                scalar_type(func.ret)?, args.join(", ")));
+            symbols.push(symbol);
+        }
     }
     for (idx, func) in typed.funcs.iter().enumerate() {
         let mut emitter = FunctionEmitter::new(&typed, func)?;
@@ -958,6 +1076,18 @@ fn compile_ir_impl(
             let mut part = core_prelude.clone();
             for (other, decl) in &declarations {
                 if other != &symbols[idx] { part.push_str(decl); }
+        let (body, direct_callees) = emitter.emit_with_callees(idx)?;
+        if let Some(parts) = partitions.as_deref_mut() {
+            let mut part = core_prelude.clone();
+            // The checked call-emission path records every emitted direct
+            // function reference, including calls inside arguments/branches.
+            // A self-call uses the definition; unrelated declarations cannot
+            // affect exact partition bytes. No textual IR scanning.
+            for callee in &direct_callees {
+                if callee != &symbols[idx] {
+                    part.push_str(declarations.get(callee)
+                        .ok_or("E_INCREMENTAL_OBJECT: missing direct callee ABI")?);
+                }
             }
             parts.push(part + &body);
         }
@@ -1025,6 +1155,18 @@ fn compile_ir_impl(
     if let Some(parts) = partitions {
         let mut wrapper = core_prelude;
         for (_,decl) in &declarations { wrapper.push_str(decl); }
+    if let Some(export) = qualified_export {
+        let _ = writeln!(out, "define i64 @{export}() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n  ret i64 %answer\n}}\n");
+    } else {
+        let _ = writeln!(out,
+            "define i32 @main() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
+            finish
+        );
+    }
+    if let Some(parts) = partitions {
+        let mut wrapper = core_prelude;
+        wrapper.push_str(declarations.get(&entry_symbol)
+            .ok_or("E_INCREMENTAL_OBJECT: missing entry ABI")?);
         wrapper.push_str(&out[wrapper_start..]);
         parts.push(wrapper);
     }
@@ -1137,12 +1279,48 @@ fn validate_native_artifact(path: &std::path::Path) -> Result<(), String> {
 
 fn cli() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Diagnostic-only compiler facts. Never reflect requested lock values as
+    // measured capabilities; a separate trusted receipt must bind the binary.
+    if args.iter().any(|a| a == "--venv-compiler-facts-v1") {
+        if args.len() != 1 { return Err("E_ARGS: --venv-compiler-facts-v1 must be used alone".into()); }
+        use std::io::Write as _;
+        let mut out = std::io::stdout().lock();
+        let result = writeln!(out, "atto-compiler-facts-v1\nbackend=llvm\nversion={}\ncompiler_host_arch={}\ncompiler_host_os={}\noutput_family=llvm-native-aot-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized",
+            env!("CARGO_PKG_VERSION"), std::env::consts::ARCH, std::env::consts::OS).and_then(|_| out.flush());
+        return result.map_err(|e| e.to_string());
+    }
+
+    // Restricted trusted-host provider export. Explicit IR only, no executable main.
+    if args.first().is_some_and(|v| v == "--emit-qualified-provider-ir-v1") {
+        if let [_, package, version, namespace, symbol, src, flag, out] = args.as_slice() {
+            if flag != "-o" || !src.ends_with(".atto") {
+                return Err("E_QUALIFIED_PROVIDER: expected source.atto -o output.ll".into());
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(src).map_err(|e|e.to_string())?
+                .take(4097).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+            let source = std::str::from_utf8(&bytes).map_err(|_|"E_QUALIFIED_PROVIDER: invalid UTF-8")?;
+            let ir = qualified_provider::compile(source, package, version, namespace, symbol)?;
+            let (stage, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
+            file.write_all(ir.as_bytes()).map_err(|e|e.to_string())?;
+            file.flush().map_err(|e|e.to_string())?;
+            drop(file);
+            return stage.publish();
+        }
+        return Err("E_QUALIFIED_PROVIDER: expected package version namespace symbol source.atto -o output.ll".into());
+    }
+
     // Isolated library ABI: explicit IR only, never an executable main.
     if let [src, flag, out, mode] = args.as_slice() {
-        if flag == "-o" && mode == "--owned-unwind-v1" {
+        if flag == "-o" && (mode == "--owned-unwind-v1" || mode == "--growing-array-host-backed-v1") {
             if !src.ends_with(".atto") { return Err("E_SOURCE: input must have the .atto extension".into()); }
             let content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
-            let ir = owned_unwind::compile(&content)?;
+            let ir = if mode == "--growing-array-host-backed-v1" {
+                if content.len()>65536 || content.starts_with('\u{feff}') || content.contains('\0') {return Err("E_SEQUENCE_SOURCE".into());}
+                let tokens=atto_compiler::lexer::lex(&content).map_err(|d|d.to_string())?;
+                sequence_index_guest::lower_growing_host(&tokens).map_err(|d|d.to_string())?
+            } else {owned_unwind::compile(&content)?};
             let (staged, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
             file.write_all(ir.as_bytes()).map_err(|e|format!("E_OUTPUT: {e}"))?;
             file.flush().map_err(|e|format!("E_OUTPUT: {e}"))?;
@@ -1226,6 +1404,13 @@ fn cli() -> Result<(), String> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--diagnostic-format=jsonl") {
+        std::process::exit(portable_diagnostics_v1::run(&args));
+    }
+    if args.first().is_some_and(|a| a == "--check" || a == "--permission-check=runtime") {
+        std::process::exit(launcher_check::run(&args));
+    }
     if let Err(e) = cli() {
         eprintln!("{e}");
         std::process::exit(1);
@@ -1494,6 +1679,20 @@ mod native_readonly_tests {
         assert!(!ir.contains("alloca ptr") && !ir.contains("store ptr") && !ir.contains("load ptr"));
         assert!(!ir.contains("noalias"));
         assert!(compile_ir(&SOURCE.replace("// atto-ownership: borrow-default-v1\n", "")).is_err());
+    }
+
+    #[test]
+    fn native_readonly_receipt_tracks_typed_objects_and_direct_calls() {
+        let ir = compile_ir(SOURCE).expect("readonly source");
+        assert!(ir.contains("; ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=16 guest_call_depth=3 heap_ops=0"));
+        let leaf = SOURCE.replace("return forward(p) + get(p);", "return get(p) + get(p);");
+        let ir = compile_ir(&leaf).expect("shallower reachable call graph");
+        assert!(ir.contains("; ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=16 guest_call_depth=2 heap_ops=0"));
+        let wider = SOURCE.replace("pub let int value = 21;", "pub let int value = 21; pub let int extra = 0;");
+        let ir = compile_ir(&wider).expect("wider readonly object");
+        assert!(ir.contains("; ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=24 guest_call_depth=3 heap_ops=0"));
+        let denied = SOURCE.replace("return p.value;", "return p.unknown;");
+        assert!(compile_ir(&denied).is_err());
     }
 
     #[test]
