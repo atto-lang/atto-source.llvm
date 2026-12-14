@@ -222,6 +222,41 @@ static void stream_demand_cancellation(){
     std::cout<<"PASS per-demand stream cancellation: 12 outcome/order cases and close/revoke fences\n";
 }
 
+
+static void held_stream_selection(){
+    using G=atto::io::NativeStdinStreamContinuation<Host>;
+    for(int outcome:{0,1,2,3}){
+        G g(8,16);auto l=g.open();
+        auto a=g.reserve_next(l.token);assert(a.result.status==S::Pending&&a.token.id);
+        auto p=g.drive();assert(p.action==A::ReadChunk);
+        if(outcome==0)assert(g.complete_chunk(p.ticket,"x\ny\n")==C::Accepted);
+        if(outcome==1)assert(g.complete_chunk(p.ticket,std::nullopt)==C::Accepted);
+        if(outcome==2)assert(g.complete_chunk(p.ticket,std::nullopt,true)==C::Accepted);
+        if(outcome==3)assert(g.complete_chunk(p.ticket,"\xff\n")==C::Accepted);
+        if(outcome!=2)assert(g.drive().action==A::Published);
+        assert(g.retire(a.token)&&g.wake_token()==a.token&&g.abandon(a.token));
+        // Even already staged terminal outcomes must not be consumed at admission.
+        auto b=g.reserve_next(l.token);
+        assert(b.result.status==S::Pending&&b.token!=a.token&&!g.wake_token());
+        assert(g.dispatch(b.token).status==S::Pending&&g.drive().action==A::Idle);
+        assert(g.next(l.token).result.status==S::ReadBusy);
+        assert(g.reserve_next(l.token).result.status==S::ReadBusy);
+        assert(g.retire(b.token)&&g.wake_token()==b.token);
+        assert(g.abandon(b.token)&&g.dispatch(b.token).status==S::StaleLease);
+        auto c=g.reserve_next(l.token);assert(c.result.status==S::Pending&&c.token!=b.token);
+        assert(!g.abandon(a.token)&&!g.retire(b.token)&&g.retire(c.token));
+        assert(g.wake_token()==c.token&&g.dispatch(b.token).status==S::StaleLease);
+        auto r=g.dispatch(c.token);
+        assert(r.status==(outcome==0?S::Record:outcome==1?S::Eof:outcome==2?S::SourceFailure:S::InvalidRecord));
+        assert(g.dispatch(c.token).status==S::StaleLease);
+        if(outcome==0){assert(r.record=="x");auto d=g.next(l.token);assert(d.result.status==S::Pending);
+            assert(g.retire(d.token)&&g.drive().action==A::Published&&g.dispatch(d.token).record=="y");assert(g.close(l.token));}
+        else assert(g.reserve_next(l.token).result.status==S::StaleLease);
+        g.revoke();assert(g.quiescent());
+    }
+    std::cout<<"PASS held stream selection: staged record and terminal outcomes remain unconsumed until commit\n";
+}
+
 static void persistent_stream_gate(){
     using G=atto::io::NativeStdinStreamContinuation<Host>;
     G g(8,16),other(8,16);
@@ -274,6 +309,7 @@ int main(int argc,char**){
     continuation_gate();
     level_wake();
     queued_wake_authority();
+    held_stream_selection();
     stream_demand_cancellation();
     persistent_stream_gate();
     for(unsigned cut=1;cut<6;++cut){
