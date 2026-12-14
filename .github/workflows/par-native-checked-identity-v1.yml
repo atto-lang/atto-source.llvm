@@ -1,0 +1,45 @@
+name: Par native checked identity (host only)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/CheckedProtocolIdentity.hpp'
+      - 'tests/native_checked_protocol_identity_test.cpp'
+      - 'src/main/cpp/oreslang/runtime/NativeGenerationalReplySlots.hpp'
+      - '.github/workflows/par-native-checked-identity-v1.yml'
+      - 'tests/native_generational_reply_slots_test.cpp'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/cpp/oreslang/runtime/CheckedProtocolIdentity.hpp'
+      - 'tests/native_checked_protocol_identity_test.cpp'
+      - 'src/main/cpp/oreslang/runtime/NativeGenerationalReplySlots.hpp'
+      - '.github/workflows/par-native-checked-identity-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        opt: [1, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact source and run native counter and reply-slot tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          for source in tests/native_checked_protocol_identity_test.cpp tests/native_generational_reply_slots_test.cpp; do
+            "$CXX" -std=c++17 -O"$OPT" -g -Wall -Wextra -Wpedantic -Werror -UNDEBUG -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp "$source" -o /tmp/native-test
+            /tmp/native-test
+          done
+          echo 'HOST_ONLY; GUEST_NOT_EXECUTED'

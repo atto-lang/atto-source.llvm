@@ -51,11 +51,18 @@ struct PipeStage {
     PipeRole role;
     std::string inbound;
     std::string outbound;
+    // Logical instance ID in this graph; different consumers may use the
+    // same actor class. Empty retains actor_type as the legacy shorthand.
+    std::string node_id{};
     // Optional supervisor-assigned instance identity for a graph. This is
     // NOT a capability. Legacy 4-field stages use actor_type as their ID.
     // Multiple instances can share one nominal actor_type but not an ID.
     std::string instance_id{};
 };
+
+inline const std::string& pipe_node_id(const PipeStage& stage) noexcept {
+    return stage.node_id.empty() ? stage.actor_type : stage.node_id;
+}
 
 struct PipeConnection {
     std::string source;
@@ -67,6 +74,7 @@ inline std::vector<PipeConnection> check_actor_pipeline(
         const std::vector<PipeStage>& stages) {
     if (stages.size() < 2)
         throw std::invalid_argument("actor pipeline requires at least two stages");
+    std::unordered_set<std::string> node_ids;
     if (stages.size() > 1024)
         throw std::invalid_argument("actor pipeline exceeds stage budget");
     std::unordered_set<std::string> instance_ids;
@@ -74,6 +82,8 @@ inline std::vector<PipeConnection> check_actor_pipeline(
         const auto& stage = stages[i];
         if (stage.actor_type.empty())
             throw std::invalid_argument("pipeline actor type cannot be blank");
+        if (!node_ids.insert(pipe_node_id(stage)).second)
+            throw std::invalid_argument("pipeline node ids must be unique");
         if (stage.role == PipeRole::supervisor_actor)
             throw std::invalid_argument("supervisor actors cannot be pipeline stages");
         if (stage.role == PipeRole::ordinary_actor)
@@ -129,6 +139,7 @@ inline std::vector<PipeConnection> check_actor_pipeline(
             throw std::invalid_argument("actor pipe payload mismatch: "
                     + source.actor_type + " emits " + source.outbound
                     + " but " + target.actor_type + " requires " + target.inbound);
+        connections.push_back({pipe_node_id(source), pipe_node_id(target), source.outbound});
         connections.push_back({
                 source.instance_id.empty() ? source.actor_type : source.instance_id,
                 target.instance_id.empty() ? target.actor_type : target.instance_id,
@@ -137,6 +148,33 @@ inline std::vector<PipeConnection> check_actor_pipeline(
     return connections;
 }
 
+
+/**
+ * Restricted, interoperable integer-only source guest admission.
+ * Keep the native host-only 1024-stage DAG contract intact; this separate
+ * 2..16-stage gate matches the Java integer guest profile and the first
+ * Wasm pipe extension. It proves only nominal topology, NEVER source
+ * actor codegen, private heaps or authenticated message delivery.
+ */
+inline std::vector<PipeConnection> check_actor_pipeline_guest_integer_v1(
+        const std::vector<PipeStage>& stages) {
+    if (stages.size() < 2 || stages.size() > 16)
+        throw std::invalid_argument(
+            "integer actor pipe guest requires between 2 and 16 stages");
+    auto links = check_actor_pipeline(stages);
+    for (const auto& link : links) {
+        if (link.payload != "int")
+            throw std::invalid_argument(
+                "integer actor pipe guest requires int-to-int edges");
+    }
+    if (stages.front().role == PipeRole::duplex
+            && stages.front().inbound != "int")
+        throw std::invalid_argument("integer actor pipe guest ingress must be int");
+    if (stages.back().role == PipeRole::duplex
+            && stages.back().outbound != "int")
+        throw std::invalid_argument("integer actor pipe guest sink output must be int");
+    return links;
+}
 
 /**
  * Checked, acyclic, multi-consumer graph. The runtime still owns edge
@@ -153,6 +191,8 @@ inline std::vector<PipeConnection> check_actor_pipeline_graph(
     ids.reserve(stages.size());
     for (std::size_t i = 0; i < stages.size(); ++i) {
         const auto& s = stages[i];
+        if (s.actor_type.empty() || !ids.emplace(pipe_node_id(s), i).second)
+            throw std::invalid_argument("pipeline graph node ids must be unique and actor types nonempty");
         const auto& actor_id = s.instance_id.empty() ? s.actor_type : s.instance_id;
         if (!valid_pipe_component(s.actor_type)
                 || !valid_pipe_component(actor_id)
