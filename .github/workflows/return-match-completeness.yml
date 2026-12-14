@@ -1,0 +1,33 @@
+name: LLVM browser frontend return-match completeness
+on:
+  pull_request:
+    paths:
+      - 'frontend/src/parser.rs'
+      - 'frontend/tests/return_match_completion.rs'
+      - '.github/workflows/return-match-completeness.yml'
+permissions:
+  contents: read
+concurrency:
+  group: return-match-completeness-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  exact-head:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse 'HEAD^{tree}'
+          rustc --version
+          cargo --version
+      - name: Real compiler admission and Wasm emission tests
+        run: cargo test --manifest-path frontend/Cargo.toml --test return_match_completion

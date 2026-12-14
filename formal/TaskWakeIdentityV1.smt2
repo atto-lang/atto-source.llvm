@@ -1,0 +1,61 @@
+; MODEL_ONLY: one actor, two reusable wake slots, serialized transitions.
+; Current VM wake/READY authorization is abstracted as trusted predicates.
+; No implementation refinement, scheduler fairness or memory-ordering proof.
+(set-logic QF_LIA)
+(declare-const stopped Bool)
+(declare-const parked Bool)
+(declare-const slot Int)
+(declare-const ticket Int)
+(declare-const last0 Int)
+(declare-const last1 Int)
+(declare-const adopted Int)
+(declare-const published Int)
+(declare-const frame Int)
+(declare-const selected Int)
+(declare-const wake_slot Int)
+(declare-const wake_ticket Int)
+(declare-const wake_code Int)
+(declare-const authority Bool)
+(declare-const ready Bool)
+(declare-const expected Int)
+(declare-const op Int) ; publish, admit, ready settle, stop, cleanup, no-op
+(define-fun max () Int 18446744073709551614)
+(define-fun inv ((s Bool) (p Bool) (i Int) (t Int) (a Int) (b Int) (g Int) (r Int) (f Int)) Bool
+ (and (<= 0 a) (<= a max) (<= 0 b) (<= b max) (<= 1 g) (<= g r) (<= r max)
+      (ite p (and (or (= i 0) (= i 1)) (> t 0) (= t (ite (= i 0) a b)) (= f g))
+             (and (= i -1) (= t 0) (= f 0)))))
+(define-fun pub () Bool (and (= op 0) (not stopped) (= expected published) (< published max)))
+(define-fun admit () Bool (and (= op 1) (not stopped) (not parked) (< (ite (= selected 0) last0 last1) max)))
+(define-fun settle () Bool (and (= op 2) (not stopped) parked authority ready
+                                 (= wake_slot slot) (= wake_ticket ticket) (= wake_code frame)))
+(define-fun stop () Bool (= op 3))
+(define-fun cleanup () Bool (and (= op 4) stopped parked))
+(define-fun S () Bool (or stopped stop))
+(define-fun P () Bool (or admit (and parked (not (or settle cleanup)))))
+(define-fun I () Int (ite admit selected (ite (or settle cleanup) -1 slot)))
+(define-fun T () Int (ite admit (+ 1 (ite (= selected 0) last0 last1)) (ite (or settle cleanup) 0 ticket)))
+(define-fun A () Int (+ last0 (ite (and admit (= selected 0)) 1 0)))
+(define-fun B () Int (+ last1 (ite (and admit (= selected 1)) 1 0)))
+(define-fun G () Int (ite admit published adopted))
+(define-fun R () Int (ite pub (+ published 1) published))
+(define-fun F () Int (ite admit published (ite (or settle cleanup) 0 frame)))
+(assert (inv stopped parked slot ticket last0 last1 adopted published frame))
+(assert (and (<= 0 op) (<= op 5) (or (= selected 0) (= selected 1))))
+(push) (assert (not (inv false false -1 0 0 0 1 1 0))) (check-sat) (pop)
+(push) (assert (not (inv S P I T A B G R F))) (check-sat) (pop)
+; Cross-slot, stale slot-generation and stale code identity are independently refused.
+(push) (assert (distinct wake_slot slot)) (assert settle) (check-sat) (pop)
+(push) (assert (distinct wake_ticket ticket)) (assert settle) (check-sat) (pop)
+(push) (assert (distinct wake_code frame)) (assert settle) (check-sat) (pop)
+(push) (assert (or (not authority) (not ready) stopped)) (assert settle) (check-sat) (pop)
+; New admission never repeats an already issued identity in its slot.
+(push) (assert admit) (assert (<= T (ite (= selected 0) last0 last1))) (check-sat) (pop)
+; Publication and STOP cannot change a live frame's token or release its pin.
+(push) (assert parked) (assert (or pub stop)) (assert (or (not P) (distinct I slot) (distinct T ticket) (distinct F frame))) (check-sat) (pop)
+(push) (assert cleanup) (assert (or P (distinct T 0) (distinct F 0))) (check-sat) (pop)
+; Exhaustion of the selected slot refuses admission without changing counters.
+(push) (assert (= op 1)) (assert (= (ite (= selected 0) last0 last1) max)) (assert (or admit (distinct A last0) (distinct B last1))) (check-sat) (pop)
+; Feasible negative-control preconditions (not implementation counterexamples).
+(push) (assert parked) (assert (= op 2)) (assert authority) (assert ready) (assert (not stopped)) (assert (= wake_code frame)) (assert (= wake_slot slot)) (assert (< 0 wake_ticket)) (assert (< wake_ticket ticket)) (check-sat) (pop)
+(push) (assert parked) (assert (= op 2)) (assert (= wake_code frame)) (assert (= wake_ticket ticket)) (assert (distinct wake_slot slot)) (check-sat) (pop)
+(push) (assert parked) (assert (= op 2)) (assert (= wake_code frame)) (assert (= wake_ticket ticket)) (assert (= wake_slot slot)) (assert (not ready)) (check-sat) (pop)
