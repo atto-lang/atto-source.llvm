@@ -4096,16 +4096,12 @@ private:
 
     ClassDecl class_declaration() {
         ClassDecl result;
-        result.name = identifier();
-        // Result and Option are compiler-managed tagged sum type families.
-        // A user class with either spelling must not spoof nominal ADT
-        // identity or inherit the old scalar-only class representation.
-        if (result.name == "Result" || result.name == "Option") {
+        // Consume the nominal exactly once, retaining all protected-name gates.
+        if (token_.text == "Result" || token_.text == "Option")
             fail("native builtin Result/Option names cannot be redefined as classes");
-        }
-        if (token_.text == "permits" || token_.text == "from")
-            fail("native sealed/final/permits hierarchy unsupported");
         result.name = nominal_declaration_name();
+        if (token_.text == "permits")
+            fail("native sealed/final/permits hierarchy unsupported");
         if (result.name == "Option" || result.name == "Result") fail("native sum type names are compiler-owned");
         if (callable_nominal_name(result.name))
             fail("callable signatures cannot be declared as nominal class types");
@@ -5621,8 +5617,8 @@ private:
                 // Nominal Result is a recognized source type boundary, never
                 // an i64 overload or structurally inferred class parameter.
                 reject_unlowered_result_type();
-                if (!accept("int")) parameter.class_name = identifier();
-                parameter.name = identifier();
+                // One type/name pass after the optional ownership marker.
+                // The name-first spelling already consumed the name above.
                 if (accept("int")) {
                     parameter.scalar_type = ScalarType::I64;
                 } else if (accept_boolean_type()) {
