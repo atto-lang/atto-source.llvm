@@ -1,0 +1,29 @@
+name: Theatre transaction binding LLVM wire witness (HOST ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/theatre-durable/transaction_binding_v1.c'
+      - '.github/workflows/theatre-transaction-binding.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact checkout, emitted LLVM IR and sanitized host witness
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          src=verification/theatre-durable/transaction_binding_v1.c
+          clang -std=c17 -O2 -Wall -Wextra -Wpedantic -Werror -S -emit-llvm "$src" -o "$RUNNER_TEMP/tx.ll"
+          clang -O2 "$RUNNER_TEMP/tx.ll" -lcrypto -o "$RUNNER_TEMP/tx"
+          "$RUNNER_TEMP/tx"
+          clang -std=c17 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie "$src" -lcrypto -o "$RUNNER_TEMP/tx-san"
+          ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/tx-san"

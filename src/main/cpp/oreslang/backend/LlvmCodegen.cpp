@@ -383,6 +383,17 @@ llvm::Value* lower(const Expression& expr,
         case Expression::Kind::Console: {
             auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             auto* module = builder.GetInsertBlock()->getModule();
+            if (expr.console_target != Expression::ConsoleTarget::Stdout) {
+                if (expr.left->kind != Expression::Kind::String || !expr.arguments.empty() ||
+                    (expr.name != "print" && expr.name != "println") ||
+                    expr.left->name.size() > 65536 - static_cast<std::size_t>(expr.name == "println"))
+                    throw std::runtime_error("E_STDIO_LITERAL: invalid native diagnostic lowering");
+                auto runtime = module->getOrInsertFunction(
+                    expr.console_target == Expression::ConsoleTarget::Metadata
+                        ? "ores_string_print_metadata" : "ores_string_print_error",
+                    llvm::FunctionType::get(i64, {i64, i64}, false));
+                return builder.CreateCall(runtime, {value, llvm::ConstantInt::get(i64, expr.name == "println")}, "diagnostic.status");
+            }
             if (!expr.arguments.empty() || expr.name == "log") {
                 if (expr.arguments.size() > 31 ||
                         expr.console_argument_types.size() != expr.arguments.size())
@@ -1773,7 +1784,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         [](const Function& fn) { return fn.name == "main"; });
     const bool native_main = !wasm32_target && !cortex_m_target &&
         main_it != source.functions.end();
-    bool string_runtime = false, console_runtime = false, record_runtime = !source.sum_types.empty(), iteration_runtime = false;
+    bool string_runtime = false, record_runtime = !source.sum_types.empty(), iteration_runtime = false;
+    unsigned console_mask = 0;
     const NativeClassLayouts layouts(source);
     std::unordered_map<std::string, ClassDecl> flat_classes;
     for (const auto& cls : source.classes) flat_classes.emplace(cls.name, native_flat_class(cls, layouts));
@@ -1788,7 +1800,10 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         if (!e) return;
         if (e->kind == Expression::Kind::RecordConstruct && !class_owns_arrays(e->name)) record_runtime = true;
         if (e->kind == Expression::Kind::String || e->resolved_type == ScalarType::String) string_runtime = true;
-        if (e->kind == Expression::Kind::Console) console_runtime = string_runtime = true;
+        if (e->kind == Expression::Kind::Console) {
+            string_runtime = true;
+            console_mask |= e->console_target == Expression::ConsoleTarget::Stdout ? 1u : 2u;
+        }
         scan_string(e->left.get()); scan_string(e->right.get()); scan_string(e->condition.get());
         scan_string(e->condition_lhs.get()); scan_string(e->condition_rhs.get());
         scan_string(e->when_true.get()); scan_string(e->when_false.get());
@@ -4810,11 +4825,12 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         llvm::FunctionCallee string_end;
         llvm::FunctionCallee record_end;
         if (string_runtime) {
-            auto begin = module.getOrInsertFunction("ores_string_region_begin",
+            auto begin = module.getOrInsertFunction(
+                (console_mask & 2u) ? "ores_string_region_begin_outputs" : "ores_string_region_begin",
                 llvm::FunctionType::get(i64, {i64}, false));
             string_end = module.getOrInsertFunction("ores_string_region_end",
                 llvm::FunctionType::get(i64, {}, false));
-            auto* status = builder.CreateCall(begin, {llvm::ConstantInt::get(i64, console_runtime)});
+            auto* status = builder.CreateCall(begin, {llvm::ConstantInt::get(i64, console_mask)});
             auto* ready = llvm::BasicBlock::Create(context, "string.region.ready", host_main);
             auto* failed = llvm::BasicBlock::Create(context, "string.region.error", host_main);
             builder.CreateCondBr(builder.CreateICmpEQ(status, llvm::ConstantInt::get(i64, 0)), ready, failed);
