@@ -6,7 +6,42 @@ using Mask=std::vector<std::uint64_t>;
 using Status=SharedReturnStatusV1;
 static void require(bool x){if(!x)std::abort();}
 static bool bit(int v,int i){return (v&(1<<i))!=0;}
+
+static void full_width(){
+    std::vector<int> slots;
+    std::vector<LifetimeEdgeV1> chain,reverse,cut,dense;
+    for(int i=0;i<64;i++)slots.push_back(i);
+    for(int i=0;i<63;i++){chain.push_back({i,i+1});if(i!=31)cut.push_back({i,i+1});}
+    reverse.assign(chain.rbegin(),chain.rend());
+    const std::uint64_t full=~std::uint64_t{0};
+    const Mask zero(64,0);
+    Mask allowed(64,full);
+    int cases=0;
+    for(int p=0;p<64;p++){
+        const auto uses=std::uint64_t{1}<<p;
+        for(const auto* edges:{&chain,&reverse}){
+            const auto a=instantiate_shared_return_v1(64,64,slots,63,slots,*edges,zero,allowed,uses);
+            require(a.status==Status::accepted&&a.origin_slots==full&&a.regions==Mask(64,uses));++cases;
+        }
+        const auto b=instantiate_shared_return_v1(64,64,slots,63,slots,cut,zero,allowed,uses);
+        require(b.status==Status::unproven_origin&&b.origin_slots==0&&b.regions.empty());++cases;
+        allowed[0]=full^uses;
+        const auto c=instantiate_shared_return_v1(64,64,slots,63,slots,chain,zero,allowed,uses);
+        require(c.status==Status::infeasible&&c.origin_slots==0&&c.regions.empty());++cases;
+        allowed[0]=full;
+    }
+    for(int i=0;i<64;i++)for(int j=0;j<64;j++)dense.push_back({i,j});
+    require(dense.size()==4096);
+    const auto a=instantiate_shared_return_v1(64,64,slots,63,slots,dense,zero,allowed,full);
+    require(a.status==Status::accepted&&a.origin_slots==full&&a.regions==allowed);++cases;
+    dense.push_back({0,0});auto duplicate=slots;duplicate[63]=0;
+    try{(void)instantiate_shared_return_v1(64,64,slots,63,slots,dense,zero,allowed,full);std::abort();}catch(const std::invalid_argument&){++cases;}
+    try{(void)instantiate_shared_return_v1(64,64,slots,63,duplicate,chain,zero,allowed,full);std::abort();}catch(const std::invalid_argument&){++cases;}
+    require(cases==259);
+    std::cout<<"SHARED_RETURN_FULL_WIDTH_PASS cases=259 accepted=129 unproven=64 infeasible=64 malformed=2\n";
+}
 int main(){
+    full_width();
     const std::vector<LifetimeEdgeV1> pairs{{0,1},{0,2},{1,0},{1,2},{2,0},{2,1}};
     const std::vector<std::vector<int>> origin_sets{{0},{1},{0,1}};
     std::uint64_t cases=0,accepted=0,infeasible=0,unproven=0,coincident=0;

@@ -47,7 +47,7 @@ struct Expression {
     enum class Kind {
         Integer, Boolean, String, Console, Variable,
         Negate, Abs, LogicalNot,
-        Add, Subtract, Multiply, Remainder, Modulo, BitXor,
+        Add, Subtract, Multiply, Remainder, Modulo, BitAnd, BitXor,
         Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual,
         LogicalAnd, LogicalOr, LogicalXor,
         Conditional, Cast, ClosedRecur,
@@ -61,12 +61,17 @@ struct Expression {
     // Minted ONLY by the parser for a compiler-owned Box<int>.get() call.
     // The raw Box owner is non-Copy and must never lower as an i64 value.
     bool native_box_read = false;
+    // Source-only unresolved name-bearing argument. Pair-aware binding must
+    // prove the effective key/type before any native scalar emission.
+    bool named_pun = false;
     mutable ScalarType resolved_type = ScalarType::I64;
     ScalarType cast_target = ScalarType::I64; // checked, identity-only native scalar cast
     mutable std::string resolved_class;
     std::string name;
     // Preserve source receiver through native endpoint admission, before lowering.
     std::string console_receiver;
+    // Checked scalar types of the remaining variadic operands, in lexical order.
+    mutable std::vector<ScalarType> console_argument_types;
     std::unique_ptr<Expression> left;
     std::unique_ptr<Expression> right;
     // Conditional is the native scalar form of Oreslang's lazy `? :`.
@@ -104,7 +109,7 @@ struct Expression {
 inline std::optional<ScalarType> closed_recur_operand(
         const Expression& e, const std::vector<std::string>& scope, unsigned depth = 0) {
     using K = Expression::Kind;
-    if (depth > 32 || e.native_box_read || !e.resolved_class.empty() ||
+    if (depth > 32 || e.native_box_read || e.named_pun || !e.resolved_class.empty() ||
         !e.sum_type.empty() || !e.arguments.empty() || !e.argument_names.empty() ||
         !e.type_arguments.empty() || e.type_arguments_present || e.trap_origin ||
         e.pipeline_stage || e.condition || e.condition_lhs || e.condition_rhs ||
@@ -178,6 +183,13 @@ inline bool native_trap_pure_integer(const Expression& e, std::size_t depth = 0)
 }
 
 
+// Compile-time readonly structural projection metadata. The parser and
+// lowering must explicitly resolve/admit this before it can affect the ABI.
+struct StructuralField {
+    std::string name;
+    ScalarType scalar_type = ScalarType::I64;
+};
+
 struct Parameter {
     enum class Mode { Value, Borrow, BorrowMut };
     std::string name;
@@ -187,6 +199,9 @@ struct Parameter {
     ScalarType scalar_type = ScalarType::I64;
     Mode mode = Mode::Value;
     std::string sum_type;
+    // Append to preserve the existing positional aggregate member order.
+    std::string structural_contract{};
+    std::vector<StructuralField> structural_fields{};
 };
 
 // Immutable, lexical i64 slot with initializer-before-publication semantics.
@@ -450,10 +465,20 @@ struct ScalarWhileLoop {
     std::int64_t upper_bound = 0;
 };
 
+// Hosted trusted-main only: fresh actor, checked READY, physical stop/join,
+ // then increment a bounded scalar counter. The actor ID is never a guest slot.
+struct BoundedActorChurnLoop {
+    std::string counter;
+    std::int64_t initial = 0;
+    std::int64_t upper_bound = 0;
+    ActorSpawnBinding worker;
+};
+
 struct Function {
     std::string name;
     std::vector<GenericParameter> generic_parameters;
     std::unique_ptr<ScalarWhileLoop> scalar_while;
+    std::unique_ptr<BoundedActorChurnLoop> bounded_actor_churn;
     std::vector<Parameter> parameters;
     std::vector<LocalBinding> locals;
     std::vector<Statement> statements;
@@ -509,6 +534,48 @@ struct Function {
     std::string return_sum;
 };
 
+// Rechecked by both parser admission and LLVM codegen, including forged ASTs.
+inline bool valid_bounded_actor_churn(const Function& fn) {
+    if (!fn.bounded_actor_churn) return false;
+    const auto& loop = *fn.bounded_actor_churn;
+    if (fn.name != "main" || !fn.exported || fn.foreign_import ||
+            fn.native_internal || fn.async_source_i64 || fn.returns_void ||
+            fn.return_type != ScalarType::I64 || !fn.return_class.empty() ||
+            !fn.return_sum.empty() || !fn.pending_return_type_alias.empty() ||
+            !fn.method_owner.empty() || !fn.c_export_u32_symbol.empty() ||
+            !fn.parameters.empty() || !fn.generic_parameters.empty() ||
+            fn.has_declared_effects || fn.scalar_while || fn.locals.size() != 1 ||
+            !fn.statements.empty() || !fn.early_returns.empty() ||
+            !fn.actor_spawns.empty() || !fn.actor_actions.empty() ||
+            !fn.actor_sends.empty() || !fn.actor_stops.empty() ||
+            !fn.actor_field_writes.empty() || !fn.source_tasks.empty() ||
+            !fn.actor_task_await_name.empty() || !fn.future_pipelines.empty() ||
+            !fn.ready_await_actor.empty() || !fn.done_await_actor.empty() ||
+            !fn.ready_future_name.empty() || !fn.ready_future_actor.empty() ||
+            fn.ready_await_form != NativeAwaitForm::None ||
+            fn.caught_throw_value || !fn.caught_throw_defers.empty() ||
+            !fn.catch_binding.empty() || loop.initial < 0 ||
+            loop.upper_bound < loop.initial || loop.upper_bound > 1024)
+        return false;
+    const auto& local = fn.locals.front();
+    return !loop.counter.empty() && local.name == loop.counter &&
+        (local.assignable || local.owner_mutable) && !local.heap_owned &&
+        !local.native_box_i64 && !local.int_array && !local.record_view &&
+        !local.new_class && !local.move_class && local.move_source.empty() &&
+        local.class_name.empty() && local.sum_type.empty() &&
+        local.pending_type_alias.empty() && local.task_await_name.empty() &&
+        local.future_await_name.empty() && local.constructor_arguments.empty() &&
+        local.scalar_type == ScalarType::I64 && local.initializer &&
+        local.initializer->kind == Expression::Kind::Integer &&
+        local.initializer->integer == loop.initial && fn.result &&
+        fn.result->kind == Expression::Kind::Variable &&
+        fn.result->name == loop.counter && !loop.worker.name.empty() &&
+        loop.worker.name != loop.counter && !loop.worker.actor_type.empty() &&
+        !loop.worker.after_actor_effect &&
+        loop.worker.declared_type.kind == SourceType::Kind::ActorRef &&
+        loop.worker.declared_type.argument == loop.worker.actor_type;
+}
+
 /** Frozen scheduler tier, distinct from ActorGroup-wide parallelism. */
 enum class MaxActorThreads : std::uint8_t { LOW = 1, MEDIUM = 2, HIGH = 3 };
 
@@ -541,6 +608,10 @@ struct ModuleContract {
 // without claiming full generic/typeclass or cross-unit linker support.
 struct TypeOnlyDecl {
     enum class Kind { Alias, Trait, Interface };
+    struct Field {
+        std::string name;
+        std::string type_name; // scalar or transparent scalar alias; unresolved
+    };
     struct Constraint {
         enum class Kind { MinInclusive, MaxInclusive };
         Kind kind = Kind::MinInclusive;
@@ -559,6 +630,8 @@ struct TypeOnlyDecl {
     std::vector<Constraint> constraints; // canonical min then max, compiler-only
     std::vector<std::string> parents;
     std::vector<Method> methods;
+    // Declaration-only slots; no implicit runtime shape or nominal ABI cast.
+    std::vector<Field> fields{};
 };
 
 // First AOT-only resumable source slice. No owned borrows, calls, FFI,
@@ -651,13 +724,24 @@ struct InvertedStructDecl {
 // One strictly local and bounded source-to-MIR slice. These are parsed
 // production source operations, NOT LLVM IR or a compiler authorization;
 // an independent typed HIR/MIR verifier must admit the complete stream.
+// Exact typed scalar payload carried from production parsing into typed MIR.
+// F64 is represented by its IEEE-754 binary64 bit pattern; no host float
+// conversion is permitted in the frontend or in schema admission.
+struct InvertedScalarLiteral {
+    InvertedScalarKind type = InvertedScalarKind::I64;
+    std::uint64_t bits = 0;
+};
 struct InvertedSourceOperation {
     enum class Kind { Push, WriteField, EraseSwap, ReturnRead };
     Kind kind = Kind::Push;
     std::size_t index = 0;
     std::string field;
+    // Legacy two-i64 bridge fields retained until its guest emitter is retired.
     std::array<std::int64_t, 2> values{};
     std::int64_t value = 0;
+    // Authoritative typed representation for heterogeneous source operations.
+    std::vector<InvertedScalarLiteral> typed_values;
+    std::optional<InvertedScalarLiteral> typed_value;
 };
 struct InvertedSourceMain {
     std::string schema_name;
@@ -722,11 +806,39 @@ struct Program {
     std::optional<InvertedSourceMain> inverted_main;
 };
 
+// Reject unqualified imports, other source profiles and forged handler layouts.
+inline bool valid_bounded_actor_churn_program(const Program& source, const Function& fn) {
+    if (!valid_bounded_actor_churn(fn) || source.functions.size() != 1 ||
+            source.actors.size() != 1 || !source.imports.empty() ||
+            !source.namespace_imports.empty() || !source.exports.empty() ||
+            !source.module.empty() || !source.namespace_name.empty() ||
+            !source.classes.empty() || !source.generators.empty() ||
+            !source.cooperative_loops.empty() || !source.sum_types.empty() ||
+            !source.contracts.empty() || !source.conforms.empty() ||
+            !source.type_only_declarations.empty() ||
+            !source.type_constraint_descriptors.empty() ||
+            source.native_continuation || source.pointer_int_plan ||
+            source.inverted_main || !source.inverted_structs.empty())
+        return false;
+    const auto& actor = source.actors.front();
+    const auto& handler = actor.on_message;
+    return actor.name == fn.bounded_actor_churn->worker.actor_type &&
+        !actor.fields.empty() && actor.fields.size() <= 4096 &&
+        handler.locals.size() <= 4096 - actor.fields.size() &&
+        !handler.async_source_i64 && !handler.bounded_actor_churn &&
+        handler.actor_task_await_name.empty() && handler.source_tasks.empty() &&
+        handler.future_pipelines.empty() && handler.ready_await_actor.empty() &&
+        handler.done_await_actor.empty();
+}
+
 // Parse a constrained native subset: i64 expressions, call-scoped borrows and
 // bounded multi-field i64 classes and trusted, synchronous actor send/stop.
 // Actors remain incompatible with wasm32. The only admitted source suspension
 // is one zero-local actor lifecycle await in trusted zero-argument main:
 // direct/typed get_ready readiness or explicit ActorRef.get_done().
+// Host-only first declaration inspection; never returns a Program or validates callable bodies.
+std::vector<std::string> inspect_par_unary_graph_rows(std::string_view source);
+
 Program parse_program(std::string_view source, bool experimental_owned_int = false,
                       bool experimental_rt_scalar_loop = false,
                       bool experimental_pointer_int_aot = false,
