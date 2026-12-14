@@ -66,6 +66,10 @@ printf 'pub fnc main():int{try{return true;%s\n' "$handler" > bad-type.atto
 printf 'pub fnc main():int{try{return missing(1);%s\n' "$handler" > bad-callee.atto
 printf 'fnc f(int a):int{return f(a);}\npub fnc main():int{try{return f(1);%s\n' "$handler" > bad-recursion.atto
 printf 'pub fnc main():int{try{return 9223372036854775808;%s\n' "$handler" > bad-literal.atto
+printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if wrong is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{}}' > bad-binding.atto
+printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if e is type Error{return 73;}else{return 99;}fi}finally{}}' > bad-category.atto
+printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{return 0;}}' > bad-cleanup.atto
+printf 'pub fnc main(int a,int b,int c,int d,int e):int{try{return a+1;%s\n' "$handler" > bad-entry.atto
 printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if wrong is type ArithmeticOverflowError{return 73;}else{throw err;}}finally{}}' > bad-binding.atto
 printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if e is type Error{return 73;}else{throw err;}}finally{}}' > bad-category.atto
 printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw e;}}finally{return 0;}}' > bad-cleanup.atto

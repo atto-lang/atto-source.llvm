@@ -1,0 +1,50 @@
+name: LLVM typed overflow generated Wasm runtime parity
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/backend/TypedOverflowRecoveryV1.hpp'
+      - 'src/main/cpp/oreslang/main.cpp'
+      - 'tests/typed_overflow_wasm*'
+      - '.github/workflows/typed-overflow-wasm-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build actual LLVM compiler with exact head
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-18-dev clang-18 lld-18 libclang-rt-18-dev-wasm32 cmake ninja-build jq xz-utils
+          cmake -S . -B "$RUNNER_TEMP/build" -G Ninja -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config-18 --cmakedir)"
+          cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc --parallel 2
+          sha256sum "$RUNNER_TEMP/build/oreslang-llvmc"
+      - name: Verify pinned upstream Wasmtime runtime asset
+        run: |
+          set -euo pipefail
+          tag=v36.0.24
+          asset="wasmtime-$tag-x86_64-linux.tar.xz"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location "https://api.github.com/repos/bytecodealliance/wasmtime/releases/tags/$tag" -o wasmtime-release.json
+          digest=$(jq -er --arg name "$asset" --arg tag "$tag" 'select(.tag_name==$tag) | .assets[] | select(.name==$name) | .digest | select(test("^sha256:[a-f0-9]{64}$"))' wasmtime-release.json)
+          curl --fail --silent --show-error --location "https://github.com/bytecodealliance/wasmtime/releases/download/$tag/$asset" -o "$asset"
+          printf '%s  %s\n' "${digest#sha256:}" "$asset" | sha256sum -c -
+          tar -xJf "$asset"
+          "$RUNNER_TEMP/wasmtime-$tag-x86_64-linux/wasmtime" --version
+      - name: Execute actual compiler-generated Wasm recovery matrix
+        run: |
+          set -euo pipefail
+          bash tests/typed_overflow_wasm_v1.sh "$RUNNER_TEMP/build/oreslang-llvmc" tests "$RUNNER_TEMP/wasmtime-v36.0.24-x86_64-linux/wasmtime"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
