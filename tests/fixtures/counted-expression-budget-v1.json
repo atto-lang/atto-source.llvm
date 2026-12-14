@@ -1,0 +1,42 @@
+{
+  "schema": "atto.counted-expression-budget-v1",
+  "scope": "64 AST nodes for pure binary lexical counts and scalar projections; zero still checks projection",
+  "cases": [
+    {
+      "id": "lexical-63",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  val int k = 1;\n  writech a, 42;\n  val Array[int] values = await select<int>(k + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0) { when readch a: int n -> { return n; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "projection-63",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  val int k = 1;\n  writech a, 42;\n  val Array[int] values = await select<int>(1) { when readch a: int n -> { return n + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "lexical-65",
+      "mode": "reject",
+      "diagnostic": "count",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  val int k = 1;\n  writech a, 42;\n  val Array[int] values = await select<int>(k + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0) { when readch a: int n -> { return n; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "projection-65",
+      "mode": "reject",
+      "diagnostic": "count",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  val int k = 1;\n  writech a, 42;\n  val Array[int] values = await select<int>(1) { when readch a: int n -> { return n + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "zero-projection-65",
+      "mode": "reject",
+      "diagnostic": "count",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  val int k = 1;\n  writech a, 42;\n  val Array[int] values = await select<int>(0) { when readch a: int n -> { return n + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "mixed-65",
+      "mode": "reject",
+      "diagnostic": "count",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  val int k = 1;\n  writech a, 42;\n  val Array[int] values = await select<int>(0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + k) { when readch a: int n -> { return n; } };\n  return values[0];\n}\n"
+    }
+  ]
+}
