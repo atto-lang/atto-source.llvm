@@ -144,6 +144,12 @@ reject 'const Pattern p = match |x| -> y eq 5; pub fnc main(): int { return 42; 
 reject 'const Pattern p = match |x| -> x eq y; pub fnc main(): int { return 42; }' E_PATTERN_TYPE
 reject 'const Pattern p = match |x| -> x eq 5 || x eq 5; pub fnc main(): int { return 42; }' E_MATCH
 reject 'const Pattern p = match |x| -> x eq true; pub fnc main(): int { return 42; }' E_PATTERN_TYPE
+test "$positive" = 49
+test "$negative" = 53
+pass 'const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }'
+pass 'const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(1); }'
+reject 'const Pattern[] ps = [on 5,on 5]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
+reject 'const Pattern[] ps = [on 5,on 7]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0 end; } pub fnc main(): int { return classify(5); }' E_MATCH
 pass 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }'
 pass 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Alias -> 42, _ -> 0 end; } pub fnc main(): int { return classify(5); }'
 pass 'define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(-7) -> 42, _ -> 0 end; } pub fnc main(): int { return classify(-7); }'
