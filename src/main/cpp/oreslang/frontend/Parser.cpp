@@ -467,6 +467,16 @@ public:
             }
             return {Kind::Integer, source_.substr(start, at_ - start), start};
         }
+        // Canonical return-type arrows are a single token. A spaced "- >"
+        // must not accidentally become a valid declaration separator.
+        if (source_.substr(at_, 2) == "->") {
+            at_ += 2;
+            return {Kind::Symbol, source_.substr(start, 2), start};
+        }
+        // Contiguous '==' is one token, matching the Java/Graal lexer.
+        if (source_.substr(at_, 2) == "==") {
+            at_ += 2;
+            return {Kind::Symbol, source_.substr(start, 2), start};
         // !eq is an atomic AttoLang inequality token. Never split it into
         // unary ! and identifier eq, and never consume the prefix of !eqname.
         // Legacy != remains supported until an explicit, versioned .ores
@@ -3980,6 +3990,7 @@ private:
         param.name = identifier();
         method.parameters.push_back(std::move(param));
         require(")");
+        require_return_type_separator();
         require_return_separator();
         require("int");
         require("{");
@@ -4625,6 +4636,7 @@ private:
         require("fnc");
         loop.name = identifier();
         require("("); require(")");
+        require_return_type_separator(); require("void");
         require_return_separator(); require("void");
         require("{");
         require("val");
@@ -5614,6 +5626,7 @@ private:
             } while (accept(","));
             require(")");
         }
+        require_return_type_separator();
         for (const auto& parameter : value.parameters)
             if (!parameter.class_name.empty()) class_receivers_.insert(parameter.name);
         const bool arrow_return_type = !prefix_result && !accept(":");
@@ -10602,6 +10615,12 @@ private:
         if (!accept(text)) fail("expected '" + std::string(text) + "'");
     }
 
+    // Preserve legacy ': int' while admitting the canonical '-> int'.
+    // Only return-type positions use this helper; class fields and named
+    // parameter syntax retain their existing ':' grammar.
+    void require_return_type_separator() {
+        if (!accept(":") && !accept("->"))
+            fail("expected return type separator ':' or '->'");
     // Caret is a lexical return statement, never an expression operator.
     // Reuse the checked CFG/cleanup lowering of the return keyword.
     bool accept_return_marker() {
