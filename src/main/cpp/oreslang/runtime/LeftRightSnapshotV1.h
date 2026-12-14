@@ -29,6 +29,7 @@ template<class T, std::size_t N> class LeftRightSnapshotV1 final {
 public:
     enum class Publish { published, repair_pending, busy };
     enum class Step { idle, waiting, repaired, busy };
+    enum class BudgetStep { idle, waiting, pending, repaired, busy };
     explicit LeftRightSnapshotV1(const T& initial) noexcept : replicas_{initial,initial} {}
     LeftRightSnapshotV1(const LeftRightSnapshotV1&) = delete;
     LeftRightSnapshotV1& operator=(const LeftRightSnapshotV1&) = delete;
@@ -56,18 +57,34 @@ public:
         return Publish::published;
     }
     Step try_step() noexcept {
-        if (writer_.test_and_set()) return Step::busy;
+        switch (try_step_budgeted(N)) {
+            case BudgetStep::idle: return Step::idle;
+            case BudgetStep::waiting: return Step::waiting;
+            case BudgetStep::repaired: return Step::repaired;
+            case BudgetStep::busy: return Step::busy;
+            case BudgetStep::pending: return Step::waiting; // unreachable with N
+        }
+        return Step::waiting;
+    }
+    // At most max_slots observations and one fixed-size replica copy.
+    // A zero budget performs no scan or copy. Not a wall-clock bound.
+    BudgetStep try_step_budgeted(std::size_t max_slots) noexcept {
+        if (writer_.test_and_set()) return BudgetStep::busy;
         Unlock unlock{writer_};
-        if (!pending_) return Step::idle;
-        while (cursor_ < N) {
+        if (!pending_) return BudgetStep::idle;
+        if (!max_slots) return BudgetStep::pending;
+        std::size_t scanned = 0;
+        while (cursor_ < N && scanned < max_slots) {
+            ++scanned;
             if (!watching_) { observed_ = slots_[cursor_].ticket.load(); watching_ = true; }
-            if ((observed_ & 1U) && slots_[cursor_].ticket.load() == observed_) return Step::waiting;
+            if ((observed_ & 1U) && slots_[cursor_].ticket.load() == observed_) return BudgetStep::waiting;
             ++cursor_; watching_ = false;
         }
+        if (cursor_ < N) return BudgetStep::pending;
         // The active replica is immutable during repair, so full copy is safe.
         replicas_[old_] = replicas_[1U-old_];
         pending_ = false;
-        return Step::repaired;
+        return BudgetStep::repaired;
     }
 };
 } // namespace oreslang
