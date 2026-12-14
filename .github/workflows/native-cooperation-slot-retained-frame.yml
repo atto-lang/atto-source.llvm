@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/**'
       - 'tests/native_cooperation_slot_retained_frame_test.c'
+      - 'tests/native_callback_receipt.mjs'
       - '.github/workflows/native-cooperation-slot-retained-frame.yml'
 permissions:
   contents: read
@@ -31,4 +32,6 @@ jobs:
           git log -1 --format='%H %T'
           "$CC" -std=c11 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -DORESLANG_NATIVE_SCHED_VALIDATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -I src/main/cpp tests/native_cooperation_slot_retained_frame_test.c src/main/cpp/oreslang/runtime/NativeActorScheduler.c src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.c -o "$RUNNER_TEMP/coop"
           timeout 90 "$RUNNER_TEMP/coop"
+          node tests/native_callback_receipt.mjs "$RUNNER_TEMP/coop" "$EXPECTED_HEAD" "$(git rev-parse HEAD^{tree})" | tee "$RUNNER_TEMP/callback-receipts.log"
+          grep -Fx 'NATIVE_CALLBACK_RECEIPT_PASS events=153 controls=18' "$RUNNER_TEMP/callback-receipts.log"
           test -z "$(git status --porcelain)"

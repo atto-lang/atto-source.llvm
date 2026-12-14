@@ -7,6 +7,8 @@ typedef struct OresNativePhysicalTurnGate OresNativePhysicalTurnGate;
 extern "C" {
 #endif
 typedef struct OresNativeActorScheduler OresNativeActorScheduler;
+struct OresTimerWheel;
+struct OresTimerWheelStorage;
 /* uint32_t intrusive queue indices support bounded million-slot schedulers. */
 enum { ORES_NATIVE_SCHEDULER_MAX_ACTORS = 1 << 20 };
 typedef struct {
@@ -416,6 +418,14 @@ int ores_native_actor_scheduler_is_current_ready_wake(
  * retire releases timer-owned wake loans immediately (no guest callback). */
 int ores_native_actor_scheduler_configure_timers(
     OresNativeActorScheduler* scheduler, uint32_t capacity);
+/* Trusted bootstrap alternative: borrows both the wheel object and its arrays.
+ * The caller must exclusively retain all storage until successful scheduler
+ * destruction. No direct wheel access while configured. Fresh or destroyed
+ * wheel only; no handles survive reuse. Does not claim pthread internals are
+ * allocation-free. Failed configuration does not transfer ownership. */
+int ores_native_actor_scheduler_configure_timers_with_storage(
+    OresNativeActorScheduler* scheduler, struct OresTimerWheel* wheel,
+    const struct OresTimerWheelStorage* storage);
 int ores_native_actor_scheduler_arm_wake_timer(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, uint64_t delay_ns);
 /* Trusted host monotonic time since this scheduler's timer configuration.
@@ -428,6 +438,12 @@ int ores_native_actor_scheduler_timer_clock(
 int ores_native_actor_scheduler_arm_periodic_wake(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket,
     uint64_t epoch_ns, uint64_t period_ns, uint64_t last_index,
+    uint64_t* out_index, uint64_t* out_skipped);
+/* Latest due index at exact successful timer WAKE claim, stable in callback.
+ * Arm outputs retain original plan. Generic READY, I/O, cancellation and stale
+ * tickets cannot authorize this observation. Output unchanged on denial. */
+int ores_native_actor_scheduler_current_periodic_release(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket,
     uint64_t* out_index, uint64_t* out_skipped);
 int ores_native_actor_scheduler_cancel_wake_timer(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);

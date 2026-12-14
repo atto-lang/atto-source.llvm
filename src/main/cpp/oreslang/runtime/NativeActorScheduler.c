@@ -10,6 +10,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "oreslang/runtime/NativeActorScheduler.h"
+#include "oreslang/runtime/NativeCallerIdentity.h"
 #include "oreslang/runtime/NativePeriodicRelease.h"
 #include "oreslang/runtime/NativeExecutionAuthority.h"
 #include "oreslang/runtime/NativeExecutionContext.h"
@@ -105,6 +106,8 @@ struct WakeCredit {
     /* Scheduler timer wheel handle while a monotonic deadline owns this
      * TRANSFERRED wake (contracts/v1/TIMER_ENGINE_V1.md), else 0. */
     uint64_t timer;
+    uint64_t periodic_epoch, periodic_period, periodic_last, periodic_deadline;
+    unsigned periodic_timer_won;
     /* I/O readiness watch (index + 1) owning this TRANSFERRED wake, else 0,
      * and the readiness mask delivered with its READY publication. */
     uint32_t io_watch;
@@ -219,7 +222,7 @@ struct OresNativeActorScheduler {
     CarrierSlot* carrier_slots;
     size_t actor_count, per_actor_capacity, worker_count, started_workers;
     CarrierDriverState caller_state; /* protected by the scheduler lock */
-    pthread_t caller_thread;        /* fixed at caller-driven open */
+    uint64_t caller_identity;      /* nonrecycling thread-lifetime identity */
     size_t outstanding, runnable_lanes;
     ReadyQueue queues[TURN_CLASSES];
     size_t ready_counts[TURN_CLASSES];
@@ -277,6 +280,7 @@ struct OresNativeActorScheduler {
      * equal to the next deadline; every dispatch iteration also polls due
      * timers so expiry is not starved while all carriers are busy. */
     OresTimerWheel* timer_wheel;
+    int timer_wheel_owned;
     pthread_cond_t timer_cv;
     uint64_t timer_origin;
     uint64_t timer_next;        /* cached lower bound on the next deadline */
@@ -743,6 +747,8 @@ static void drop_lane_waits_locked(OresNativeActorScheduler* s, size_t i) {
         detach_channel_wait_locked(w);
         if (w == s->scalar_join.waiter) s->scalar_join.waiter = NULL;
         w->timer = 0;
+        w->periodic_epoch = w->periodic_period = w->periodic_last = w->periodic_deadline = 0;
+        w->periodic_timer_won = 0;
         w->io_watch = 0;
         --s->reserved_wakes;
         --lane->wake_live;
@@ -1193,10 +1199,12 @@ OresNativeActorScheduler* ores_native_actor_scheduler_open_on_caller(
         const OresNativeActorSchedulerOptions* options) {
     if (!options || options->workers != 1 || executing || running_caller_driver)
         return NULL;
+    const uint64_t identity = ores_native_caller_identity_bind();
+    if (!identity) return NULL;
     OresNativeActorScheduler* s = ores_native_actor_scheduler_open_with_options(options);
     if (s) {
         s->caller_state = CARRIER_CALLER_READY;
-        s->caller_thread = pthread_self();
+        s->caller_identity = identity;
     }
     return s;
 }
@@ -1206,7 +1214,7 @@ int ores_native_actor_scheduler_run_on_caller(
     if (!s || executing || running_caller_driver) return 0;
     lock(s);
     const int owns = s->caller_state == CARRIER_CALLER_READY
-        && pthread_equal(s->caller_thread, pthread_self());
+        && ores_native_caller_identity_matches(s->caller_identity);
     if (owns) s->caller_state = CARRIER_CALLER_RUNNING;
     unlock(s);
     if (!owns) return 0;
@@ -2606,6 +2614,7 @@ static size_t poll_timers_locked(OresNativeActorScheduler* s) {
             if (w->timer != due[k].handle || w->state != WAKE_TRANSFERRED) abort();
             w->timer = 0;
             ++s->timers_fired;
+            w->periodic_timer_won = w->periodic_period != 0;
             (void)publish_wake_locked(s, w, ORES_NATIVE_WAKE_READY);
             ++published;
         }
@@ -2626,6 +2635,29 @@ static void timer_keeper_wait_locked(OresNativeActorScheduler* s, uint64_t wait_
 #endif
     if (rc != 0 && rc != ETIMEDOUT) abort();
 }
+/* Caller holds the scheduler lock. Publish the wheel only after both
+ * storage and timer condition variable initialization succeed. */
+static int init_timer_condition_locked(OresNativeActorScheduler* s) {
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr) != 0) return 0;
+#if !defined(__APPLE__)
+    if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) != 0) {
+        pthread_condattr_destroy(&attr);
+        return 0;
+    }
+#endif
+    const int ok = pthread_cond_init(&s->timer_cv, &attr) == 0;
+    pthread_condattr_destroy(&attr);
+    return ok;
+}
+static void publish_timer_wheel_locked(OresNativeActorScheduler* s,
+                                       OresTimerWheel* wheel, int owns_wheel) {
+    s->timer_origin = monotonic_ns();
+    s->timer_next = UINT64_MAX;
+    s->timer_wait_until = UINT64_MAX;
+    s->timer_wheel_owned = owns_wheel;
+    s->timer_wheel = wheel;
+}
 int ores_native_actor_scheduler_configure_timers(
         OresNativeActorScheduler* s, uint32_t capacity) {
     if (!s || !capacity || capacity > UINT32_MAX / 2) return 0;
@@ -2636,24 +2668,27 @@ int ores_native_actor_scheduler_configure_timers(
         wheel = (OresTimerWheel*)malloc(sizeof(*wheel));
         ok = wheel && ores_timer_wheel_init(wheel, capacity, 1000000ull, 0);
     }
-    if (ok) {
-        pthread_condattr_t attr;
-        if (pthread_condattr_init(&attr) != 0) abort();
-#if !defined(__APPLE__)
-        if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) != 0) abort();
-#endif
-        ok = pthread_cond_init(&s->timer_cv, &attr) == 0;
-        pthread_condattr_destroy(&attr);
-        if (!ok) ores_timer_wheel_destroy(wheel);
+    if (ok && !init_timer_condition_locked(s)) {
+        ores_timer_wheel_destroy(wheel);
+        ok = 0;
     }
-    if (ok) {
-        s->timer_origin = monotonic_ns();
-        s->timer_next = UINT64_MAX;
-        s->timer_wait_until = UINT64_MAX;
-        s->timer_wheel = wheel;
-    } else {
-        free(wheel);
+    if (ok) publish_timer_wheel_locked(s, wheel, 1);
+    else free(wheel);
+    unlock(s);
+    return ok;
+}
+int ores_native_actor_scheduler_configure_timers_with_storage(
+        OresNativeActorScheduler* s, OresTimerWheel* wheel,
+        const OresTimerWheelStorage* storage) {
+    if (!s || !wheel || !storage) return 0;
+    lock(s);
+    int ok = !s->timer_wheel && !s->retired && s->wake_callback;
+    if (ok) ok = init_timer_condition_locked(s);
+    if (ok && !ores_timer_wheel_init_with_storage(wheel, *storage, 1000000ull, 0)) {
+        if (pthread_cond_destroy(&s->timer_cv) != 0) abort();
+        ok = 0;
     }
+    if (ok) publish_timer_wheel_locked(s, wheel, 0);
     unlock(s);
     return ok;
 }
@@ -2726,6 +2761,34 @@ int ores_native_actor_scheduler_arm_periodic_wake(
         timer_now_locked(s), &release);
     if (ok) {
         ok = arm_timer_at_locked(s, ticket, w, release.release_ns);
+        if (ok) {
+            w->periodic_epoch = epoch_ns;
+            w->periodic_period = period_ns;
+            w->periodic_last = last_index;
+            w->periodic_deadline = release.release_ns;
+            *out_index = release.index;
+            *out_skipped = release.skipped;
+        }
+    }
+    unlock(s);
+    return ok;
+}
+int ores_native_actor_scheduler_current_periodic_release(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket,
+        uint64_t* out_index, uint64_t* out_skipped) {
+    if (!s || !out_index || !out_skipped || out_index == out_skipped
+            || !ores_native_actor_scheduler_is_current_ready_wake(s, ticket)) return 0;
+    lock(s);
+    WakeCredit* w = matching_wake_locked(s, ticket);
+    OresNativePeriodicRelease release;
+    int ok = 0;
+    if (w && w->state == WAKE_EXECUTING && w->periodic_timer_won
+            && w->claimed_clock_valid && w->claimed_ns >= s->timer_origin) {
+        const uint64_t now = w->claimed_ns - s->timer_origin;
+        ok = now >= w->periodic_deadline
+            && ores_native_periodic_next(w->periodic_epoch, w->periodic_period,
+                    w->periodic_last, now, &release)
+            && release.release_ns <= now;
         if (ok) {
             *out_index = release.index;
             *out_skipped = release.skipped;
@@ -3494,7 +3557,7 @@ int ores_native_actor_scheduler_terminal_state(
     return available;
 }
 static int is_caller_driver_locked(const OresNativeActorScheduler* s) {
-    return s->caller_state != CARRIER_THREADS && pthread_equal(s->caller_thread, pthread_self());
+    return s->caller_state != CARRIER_THREADS && ores_native_caller_identity_matches(s->caller_identity);
 }
 
 int ores_native_actor_scheduler_wait_done(OresNativeActorScheduler* s,
@@ -3906,7 +3969,7 @@ int ores_native_actor_scheduler_try_destroy(OresNativeActorScheduler* s) {
     if (s->timer_wheel) {
         if (pthread_cond_destroy(&s->timer_cv) != 0) abort();
         ores_timer_wheel_destroy(s->timer_wheel);
-        free(s->timer_wheel);
+        if (s->timer_wheel_owned) free(s->timer_wheel);
     }
     if (s->io_enabled) {
         close(s->io_poll_fd);

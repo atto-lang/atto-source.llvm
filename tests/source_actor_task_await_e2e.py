@@ -2,6 +2,7 @@
 """Compile Atto actor child/resume entries and execute their scheduler turns."""
 
 import argparse
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -45,7 +46,7 @@ def main():
     # main, then pass them unchanged to the production runtime.
     ir = ir.replace("@oreslang_source_actor_spawn_planned_task_id(", "@test_capture_compiled_task_plan(")
     sources = (
-        "ActorOwnedI64Heap", "NativeActorScheduler", "NativeOresVM", "NativeActorFuture",
+        "ActorOwnedI64Heap", "NativeActorScheduler", "NativeActorFuture",
         "SourceActorBootstrap", "NativeActorLogicalFramesV1", "NativeExecutionContextStore",
         "NativeContinuationStore", "NativeAwaitTraceBridge", "NativeLogicalTrace",
     )
@@ -56,16 +57,43 @@ def main():
         flags = ["-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined"]
         if args.profile == "release":
             flags = ["-O2"]
+        vm = Path(temp) / "vm.o"
         run([
-            args.clang, *flags, "-x", "ir", str(llvm), "-x", "c",
+            args.clang, *flags, "-c", str(runtime / "NativeOresVM.c"),
+            "-std=c11", "-pthread", "-I", str(cpp),
+            "-Dores_native_vm_actor_is_current_ready_wake=test_real_actor_is_current_ready_wake",
+            "-o", str(vm),
+        ])
+        run([
+            args.clang, *flags, str(vm), "-x", "ir", str(llvm), "-x", "c",
             str(tests / "source_actor_task_await_driver.c"),
             *(str(runtime / (name + ".c")) for name in sources),
             "-std=c11", "-pthread", "-I", str(cpp),
-            "-DORESLANG_SOURCE_ACTOR_TESTING", "-o", str(guest),
+            "-DORESLANG_SOURCE_ACTOR_TESTING",
+            "-Wl,--wrap=ores_logical_frames_v1_begin",
+            "-Wl,--wrap=ores_logical_frames_v1_push",
+            "-Wl,--wrap=ores_logical_frames_v1_retain",
+            "-Wl,--wrap=ores_logical_frames_v1_release",
+            "-Wl,--wrap=ores_native_vm_actor_reserve_wake",
+            "-Wl,--wrap=ores_native_vm_try_schedule_task",
+            "-Wl,--wrap=ores_native_vm_retain_current_data", "-o", str(guest),
         ])
         output = run([str(guest)])
+        assert "COMPILED_TASK_ROLLBACK_PASS stages=6" in output.stdout
+        assert output.stdout.count("COMPILED_TASK_COHORT_REUSE_PASS actors=24 pins=48") == 1
+        aggregate = re.findall(
+            r"^COMPILED_TASK_FRAME_PIN_PASS acquired=([1-9][0-9]*) released=([1-9][0-9]*)$",
+            output.stdout, re.M,
+        )
+        identity = re.findall(
+            r"^COMPILED_TASK_AFFINE_PIN_PASS unique=([1-9][0-9]*) settled=([1-9][0-9]*) outstanding=0$",
+            output.stdout, re.M,
+        )
+        assert len(aggregate) == 1 and identity == aggregate, (aggregate, identity)
+        assert aggregate[0][0] == aggregate[0][1]
         assert "compiled actor TASK/WAKE verified" in output.stdout
         assert "compiled actor timer, cooperation and STOP verified" in output.stdout
+        assert "compiled actor revoked WAKE cleanup verified" in output.stdout
         assert "accepted=2 processed=0 abandoned=2" in output.stderr
         assert "accepted=2 processed=2 abandoned=0 last=42 successful=2 failed=0" in output.stderr
         print(output.stdout, end="")

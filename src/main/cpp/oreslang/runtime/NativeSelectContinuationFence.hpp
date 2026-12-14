@@ -229,6 +229,27 @@ public:
         return state_->executing;
     }
 
+    // Coherent resource observation: never combine separately sampled counters.
+    // This does not report allocator bytes or weak control-block references.
+    // It conveys no authority to access or free actor-owned storage.
+    struct ResourceSnapshot final {
+        std::uint64_t generation;
+        std::size_t pending;
+        std::size_t executing;
+        std::size_t available;
+        bool closed;
+        bool retirement_ready;
+    };
+
+    [[nodiscard]] ResourceSnapshot resource_snapshot() const {
+        std::lock_guard<std::mutex> guard(state_->mutex);
+        const auto pending = MaxTickets - state_->free_count;
+        const auto executing = state_->executing;
+        return {state_->generation, pending, executing,
+                state_->free_count - executing, state_->closed,
+                state_->closed && pending == 0 && executing == 0};
+    }
+
     bool retirement_ready() const {
         std::lock_guard<std::mutex> guard(state_->mutex);
         return state_->closed && state_->executing == 0 &&
@@ -305,6 +326,17 @@ public:
         clear_slot(*state_, ticket.index_);
         ++state_->executing;
         return Execution(state_, ticket.generation_);
+    }
+
+    // Trusted host: retain before starting physical I/O, not at completion.
+    // The move-only lease must survive observer cancellation until the actual
+    // operation is terminal. Shares capacity and STOP/advance fence with claims.
+    [[nodiscard]] Execution try_retain_external(std::uint64_t expected_generation) {
+        std::lock_guard<std::mutex> guard(state_->mutex);
+        if (state_->closed || state_->generation != expected_generation ||
+            state_->executing >= state_->free_count) return {};
+        ++state_->executing;
+        return Execution(state_, expected_generation);
     }
 
     enum class AdvanceStatus { advanced, closed, stale_generation, execution_retained, generation_exhausted };
