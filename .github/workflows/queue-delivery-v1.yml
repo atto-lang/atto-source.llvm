@@ -103,3 +103,14 @@ jobs:
           z3 -smt2 "$model" > "$tmp/actual"
           diff -u "$tmp/expected" "$tmp/actual"
           echo 'MODEL_ONLY queue_lease_guard_partition checks=12 unsat=7 sat=5'
+      - name: Prove signed-i64 nested and flat predicate equivalence (MODEL_ONLY)
+        run: |
+          set -euo pipefail
+          model=contracts/queue-delivery-v1/queue-nested-flat-equivalence-v1.smt2
+          test "$(git hash-object --no-filters "$model")" = 986bc7997c4dd60e02db2631cfa428af2958a4a1
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          printf '%s\n' unsat unsat sat sat sat sat > "$tmp/expected"
+          z3 -smt2 "$model" > "$tmp/actual"
+          diff -u "$tmp/expected" "$tmp/actual"
+          echo 'MODEL_ONLY nested_flat_equivalence checks=6 unsat=2 sat=4'
