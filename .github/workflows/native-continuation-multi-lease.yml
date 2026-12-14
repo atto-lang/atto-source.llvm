@@ -29,7 +29,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object tests/native_continuation_multi_lease_model.cpp)" = 9e6e60b86465398ba185689553e7e10960700b6d
-          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = bcebf672c7c7c1bdc2a9dff5b96b51179c7f0ec5
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = 480dab87102aaf7ca422f80f017a2fcd294652a5
           for mode in optimized sanitized; do
             flags=(-O2)
             if [ "$mode" = sanitized ]; then flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all); fi

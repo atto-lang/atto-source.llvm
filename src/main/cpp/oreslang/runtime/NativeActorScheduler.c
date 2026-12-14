@@ -10,6 +10,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "oreslang/runtime/NativeActorScheduler.h"
+#include "oreslang/runtime/NativeCallerIdentity.h"
 #include "oreslang/runtime/NativePeriodicRelease.h"
 #include "oreslang/runtime/NativeExecutionAuthority.h"
 #include "oreslang/runtime/NativeExecutionContext.h"
@@ -221,7 +222,7 @@ struct OresNativeActorScheduler {
     CarrierSlot* carrier_slots;
     size_t actor_count, per_actor_capacity, worker_count, started_workers;
     CarrierDriverState caller_state; /* protected by the scheduler lock */
-    pthread_t caller_thread;        /* fixed at caller-driven open */
+    uint64_t caller_identity;      /* nonrecycling thread-lifetime identity */
     size_t outstanding, runnable_lanes;
     ReadyQueue queues[TURN_CLASSES];
     size_t ready_counts[TURN_CLASSES];
@@ -1198,10 +1199,12 @@ OresNativeActorScheduler* ores_native_actor_scheduler_open_on_caller(
         const OresNativeActorSchedulerOptions* options) {
     if (!options || options->workers != 1 || executing || running_caller_driver)
         return NULL;
+    const uint64_t identity = ores_native_caller_identity_bind();
+    if (!identity) return NULL;
     OresNativeActorScheduler* s = ores_native_actor_scheduler_open_with_options(options);
     if (s) {
         s->caller_state = CARRIER_CALLER_READY;
-        s->caller_thread = pthread_self();
+        s->caller_identity = identity;
     }
     return s;
 }
@@ -1211,7 +1214,7 @@ int ores_native_actor_scheduler_run_on_caller(
     if (!s || executing || running_caller_driver) return 0;
     lock(s);
     const int owns = s->caller_state == CARRIER_CALLER_READY
-        && pthread_equal(s->caller_thread, pthread_self());
+        && ores_native_caller_identity_matches(s->caller_identity);
     if (owns) s->caller_state = CARRIER_CALLER_RUNNING;
     unlock(s);
     if (!owns) return 0;
@@ -3554,7 +3557,7 @@ int ores_native_actor_scheduler_terminal_state(
     return available;
 }
 static int is_caller_driver_locked(const OresNativeActorScheduler* s) {
-    return s->caller_state != CARRIER_THREADS && pthread_equal(s->caller_thread, pthread_self());
+    return s->caller_state != CARRIER_THREADS && ores_native_caller_identity_matches(s->caller_identity);
 }
 
 int ores_native_actor_scheduler_wait_done(OresNativeActorScheduler* s,

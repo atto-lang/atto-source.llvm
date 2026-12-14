@@ -23,7 +23,10 @@ enum class CriticalStateAdmission : std::uint8_t {
     ScopeDenied,
     // Appended to keep the previously published native enum ordinals stable.
     // Sealed actor callback loans must not nest, even on the same turn.
-    NestedStateLoan
+    NestedStateLoan,
+    CriticalBodyIo,
+    CriticalBodyBlocking,
+    CriticalBodyForeign
 };
 
 struct CriticalStateCallback {
@@ -71,6 +74,15 @@ inline CriticalStateAdmission admit_critical_handle_state(
             callback.state_loan_live_across_suspend) {
         return CriticalStateAdmission::LoanAcrossSuspension;
     }
+    // The current host effect row cannot prove an I/O operation is nonblocking.
+    // Preserve the explicit no-suspend rule above and forbid carrier parking
+    // or foreign effects while the ordinary protected-state loan is live.
+    if (callback.inferred.has(FunctionEffect::Block))
+        return CriticalStateAdmission::CriticalBodyBlocking;
+    if (callback.inferred.has(FunctionEffect::Ffi))
+        return CriticalStateAdmission::CriticalBodyForeign;
+    if (callback.inferred.has(FunctionEffect::Io))
+        return CriticalStateAdmission::CriticalBodyIo;
     return CriticalStateAdmission::Accept;
 }
 
