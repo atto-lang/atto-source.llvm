@@ -1,0 +1,45 @@
+name: GPU SAXPY offline source-only gate
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/frontend/GpuKernelBodyHir.hpp'
+      - 'src/main/cpp/oreslang/frontend/GpuKernelOpenClSource.hpp'
+      - 'tests/gpu_kernel_opencl_source_test.cpp'
+      - 'tests/gpu_kernel_body_hir_test.cpp'
+      - '.github/workflows/gpu-saxpy-offline-current-main.yml'
+permissions:
+  contents: read
+jobs:
+  host-offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bind source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Strict C++20 and sanitizer checks
+        run: |
+          set -euo pipefail
+          for compiler in g++ clang++; do
+            "$compiler" -std=c++20 -O2 -Wall -Wextra -Werror -Isrc/main/cpp tests/gpu_kernel_opencl_source_test.cpp -o "$RUNNER_TEMP/preview"
+            "$RUNNER_TEMP/preview" "$RUNNER_TEMP/${compiler}.cl"
+            "$compiler" -std=c++20 -O2 -Wall -Wextra -Werror -Isrc/main/cpp tests/gpu_kernel_body_hir_test.cpp -o "$RUNNER_TEMP/body"
+            "$RUNNER_TEMP/body"
+          done
+          cmp "$RUNNER_TEMP/g++.cl" "$RUNNER_TEMP/clang++.cl"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp tests/gpu_kernel_opencl_source_test.cpp -o "$RUNNER_TEMP/preview-san"
+          "$RUNNER_TEMP/preview-san" "$RUNNER_TEMP/saxpy.cl"
+      - name: Offline SPIR64 generation
+        run: |
+          set -euo pipefail
+          clang --target=spir64-unknown-unknown -x cl -cl-std=CL1.2 -S -emit-llvm "$RUNNER_TEMP/saxpy.cl" -o "$RUNNER_TEMP/saxpy.ll"
+          grep -Eq 'target triple = "spir64-' "$RUNNER_TEMP/saxpy.ll"
+          grep -Eq 'define .*spir_kernel .*@atto_saxpy_v0' "$RUNNER_TEMP/saxpy.ll"
+          grep -Eq 'fmul float' "$RUNNER_TEMP/saxpy.ll"
+          grep -Eq 'fadd float' "$RUNNER_TEMP/saxpy.ll"
+          echo 'OFFLINE_ONLY: no Atto guest, device binary or physical GPU execution'
