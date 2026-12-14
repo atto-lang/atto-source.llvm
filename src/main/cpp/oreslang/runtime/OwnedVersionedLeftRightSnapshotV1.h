@@ -28,12 +28,17 @@ public:
     enum class Publish { published, foreign, stale, exhausted, repair_pending, busy };
     using Step=typename Inner::Step;
     using BudgetStep = typename Inner::BudgetStep;
+    using ReadStatus = typename Inner::ReadStatus;
     explicit OwnedVersionedLeftRightSnapshotV1(const T& initial,std::uint64_t revision=0)
         : inner_(initial,revision) {}
     OwnedVersionedLeftRightSnapshotV1(const OwnedVersionedLeftRightSnapshotV1&)=delete;
     OwnedVersionedLeftRightSnapshotV1& operator=(const OwnedVersionedLeftRightSnapshotV1&)=delete;
     std::optional<Snapshot> try_read(std::size_t id) noexcept {
-        const auto data=inner_.try_read(id);
+        ReadStatus status;
+        return try_read_detailed(id,status);
+    }
+    std::optional<Snapshot> try_read_detailed(std::size_t id,ReadStatus& status) noexcept {
+        const auto data=inner_.try_read_detailed(id,status);
         if(!data)return std::nullopt;
         return Snapshot(identity_,*data);
     }
