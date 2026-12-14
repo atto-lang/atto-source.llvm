@@ -46,10 +46,12 @@ void disarm(){tracker.armed=false;}
 }
 void operator delete(void* p,std::size_t) noexcept {::operator delete(p);}
 int main(){
-    unsigned failures=0,launch_failures=0,successes=0;
-    for(std::size_t fail=0;fail<4;++fail){
+    unsigned failures=0,launch_failures=0,successes=0,joined=0,quarantined=0;
+    for(bool quarantine:{false,true})for(std::size_t fail=0;fail<4;++fail){
         {
-            R r(2,extent*slots+8,5,extent*slots+8);
+            R r(2,extent*slots+8,5,extent*slots+8,1);
+            auto ticket=r.enroll_physical().value();
+            check(r.cancel_physical(ticket));
             auto peer=r.register_pool(1,8);auto h=r.begin_handler();
             auto peer_work=r.launch(peer,h);peer_work->run([](auto& b){b[0]=73;});
             arm(fail);
@@ -82,11 +84,24 @@ int main(){
             check(!peer_work->settle([](auto& b,auto e){check(!e&&b[0]==73);}));
             check(!r.try_retire()&&tracker.payload_live==1);
             check(!w->settle([&](auto& b,auto e){check(!e&&b[0]==19&&!r.try_retire()&&tracker.payload_live==1);}));
-            check(r.try_retire()&&tracker.payload_live==0);
-            check(r.try_retire()&&tracker.payload_live==0);
+            // Real allocator release is not sufficient authority to retire the registry.
+            check(!r.try_retire()&&tracker.payload_live==0);
+            auto tail=r.snapshot();
+            check(!tail.retired&&tail.debt.used_bytes==0&&tail.physical_cancelled==1&&tail.pools[1].storage_bytes==0);
+            if(quarantine){
+                check(r.quarantine_physical(ticket));
+                check(!r.settle_physical(ticket)&&!r.try_retire());
+                tail=r.snapshot();check(tail.physical_failed&&tail.physical_quarantine==1&&!tail.retired);
+                ++quarantined;
+            }else{
+                check(r.settle_physical(ticket)&&!r.settle_physical(ticket));
+                check(!r.quarantine_physical(ticket)&&r.try_retire());
+                check(r.try_retire()&&tracker.payload_live==0);
+                ++joined;
+            }
         }
         check(tracker.live==0&&tracker.payload_live==0);
     }
-    check(failures==4&&launch_failures==4&&successes==4);
-    std::cout<<"POOL_ALLOC_ROLLBACK_PASS registration_failpoints=4 launch_failpoints=4 reclaimed_payloads=4\n";
+    check(failures==8&&launch_failures==8&&successes==8&&joined==4&&quarantined==4);
+    std::cout<<"POOL_ALLOC_ROLLBACK_PASS registration_failpoints=8 launch_failpoints=8 reclaimed_payloads=8 physical_settled=4 quarantined=4\n";
 }
