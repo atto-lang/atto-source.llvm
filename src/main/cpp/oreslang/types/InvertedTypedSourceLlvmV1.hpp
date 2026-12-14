@@ -35,6 +35,7 @@ inline std::string emit_inverted_typed_source_native_ir_v1(
         const VerifiedInvertedSourceTyped& source,
         physical_v1::LayoutKind layout_kind = physical_v1::LayoutKind::soa,
         std::uint32_t lanes = 4,
+        std::uint32_t lanes = 1,
         std::vector<std::vector<std::uint32_t>> groups = {}) {
     if (!source.mir)
         throw std::invalid_argument("typed inverted native emitter requires verified MIR");
