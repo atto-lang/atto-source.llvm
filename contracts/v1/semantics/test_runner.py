@@ -21,6 +21,21 @@ class DiagnosticProof(unittest.TestCase):
         self.assertFalse(run.check_diagnostic(1, "partial IR", "unknown parameter", "unknown_name", "llvm"))
         self.assertTrue(run.check_diagnostic(1, "", "duplicate function", "duplicate_declaration", "llvm"))
 
+    def test_llvm_duplicate_arity_diagnostic_is_specific(self):
+        message = ("oreslang-llvmc: function 'f' already has arity 0; "
+                   "parameter and return types do not select overloads at byte 27 "
+                   "[file: duplicate.ores]")
+        self.assertTrue(run.check_diagnostic(1, "", message, "duplicate_declaration", "llvm"))
+        for status, stdout, stderr in (
+                (1, "", "wrong call arity"),
+                (1, "", "function 'f' already has arity 0"),
+                (1, "", "parameter and return types do not select overloads"),
+                (1, "partial IR", message),
+                (0, "", message), (2, "", message), (-11, "", message)):
+            with self.subTest(status=status, stdout=stdout, stderr=stderr):
+                self.assertFalse(run.check_diagnostic(
+                    status, stdout, stderr, "duplicate_declaration", "llvm"))
+
     def test_command_requires_one_placeholder(self):
         for command in ("", "clang foo", "tool {source} {source}"):
             with self.subTest(command=command):

@@ -118,6 +118,13 @@ public:
     std::size_t pending_records() const noexcept {return waiting_.size();}
     std::size_t pending_bytes() const noexcept {return pending_bytes_;}
     bool drained() const noexcept {return accepted_records()==0;}
+    // Owner-lane observation: queue delivery only, not a host flush receipt.
+    // Failure is visible even while a physical sink still owns bytes.
+    std::optional<Result> shutdown_drain_status() const noexcept {
+        if(failed_) return Result::Failed;
+        if(sealed_ && drained()) return Result::Accepted;
+        return std::nullopt;
+    }
     // Trusted owner fast path. nullopt means temporary pressure; no ID,
     // receipt, payload copy or record is consumed. The owner must register
     // an owned admission on that path, not spin or block a carrier.

@@ -127,6 +127,7 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
             let i = p.index(&index)?;
             p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
             ops.push(Op::Read(i));
+        } else if array && selector != "Integer" && root != "Integer" && index != "Integer" && p.word("Integer") {
         } else if array && selector != namespace && root != namespace && index != namespace && p.word(namespace) {
             p.expect(Tok::Dot)?; p.need("sort")?;
             p.expect(Tok::LParen)?; p.need(&root)?;
@@ -142,6 +143,7 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
             } else {
                 let i = p.index(&index)?;
                 p.expect(Tok::Assign)?;
+                let v = p.integer()?;
                 let v = p.cell(boolean_cells)?;
                 p.expect(Tok::Semi)?;
                 ops.push(Op::Write(i,v));
@@ -179,6 +181,7 @@ fn build(c:Closed)->String {
                     for j in 0..n-pass {
                         let right = j+1;
                         let s = format!("sort{k}_{pass}_{j}");
+                        let _=writeln!(out,"  %{s}_a = load i64, ptr %cell{j}, align 8\n  %{s}_b = load i64, ptr %cell{right}, align 8\n  %{s}_swap = icmp {pred} i64 %{s}_a, %{s}_b\n  %{s}_left = select i1 %{s}_swap, i64 %{s}_b, i64 %{s}_a\n  %{s}_right = select i1 %{s}_swap, i64 %{s}_a, i64 %{s}_b\n  store i64 %{s}_left, ptr %cell{j}, align 8\n  store i64 %{s}_right, ptr %cell{right}, align 8");
                         let _=writeln!(out,"  %{s}_a = load {ty}, ptr %cell{j}, align {align}\n  %{s}_b = load {ty}, ptr %cell{right}, align {align}\n  %{s}_swap = icmp {pred} {ty} %{s}_a, %{s}_b\n  %{s}_left = select i1 %{s}_swap, {ty} %{s}_b, {ty} %{s}_a\n  %{s}_right = select i1 %{s}_swap, {ty} %{s}_a, {ty} %{s}_b\n  store {ty} %{s}_left, ptr %cell{j}, align {align}\n  store {ty} %{s}_right, ptr %cell{right}, align {align}");
                     }
                 }
@@ -246,7 +249,7 @@ fn parse_growing(p:&mut Cursor<'_>)->R<(i64,Vec<GrowOp>)>{
 
 
 
-fn build_growing(selected:i64,ops:Vec<GrowOp>)->String{
+fn build_growing(selected:i64,ops:Vec<GrowOp>,host:bool)->String{
     // No source names enter the emitted IR. Fixed backing, runtime metadata;
     // no malloc or external allocator. This synchronous profile owns each frame.
     let mut out=String::from(r#"@.fmt = private unnamed_addr constant [6 x i8] c"%lld\0A\00"
@@ -293,8 +296,20 @@ append:
 deny:
   ret i1 false
 }
-define hidden i32 @atto_growing_array_run(i64 %selected, i32 %budget) {
+"#);
+    if host {out.push_str(r#"define i32 @atto_growing_array_host_run(i64 %selected, i32 %budget, ptr %cells, i64 %extent) {
 entry:
+  %null = icmp eq ptr %cells, null
+  %wrong_size = icmp ne i64 %extent, 248
+  %bits = ptrtoint ptr %cells to i64
+  %low = and i64 %bits, 7
+  %unaligned = icmp ne i64 %low, 0
+  %bad_pointer = or i1 %null, %unaligned
+  %bad_extent = or i1 %wrong_size, %bad_pointer
+  br i1 %bad_extent, label %bad_budget, label %check_budget
+check_budget:
+"#);} else {out.push_str("define hidden i32 @atto_growing_array_run(i64 %selected, i32 %budget) {\nentry:\n");}
+    out.push_str(r#"
   %small = icmp slt i32 %budget, 8
   %large = icmp sgt i32 %budget, 248
   %bad = or i1 %small, %large
@@ -302,8 +317,9 @@ entry:
 bad_budget:
   ret i32 12
 init:
-  %cells = alloca [31 x i64], align 8
-  %len = alloca i32, align 4
+"#);
+    if !host {out.push_str("  %cells = alloca [31 x i64], align 8\n");}
+    out.push_str(r#"  %len = alloca i32, align 4
   %cap = alloca i32, align 4
   %base = alloca i32, align 4
   %used = alloca i32, align 4
@@ -333,7 +349,7 @@ init:
         }
     }
     out.push_str("  call void @llvm.memset.p0.i64(ptr %cells, i8 0, i64 248, i1 false)\n  ret i32 0\nindex_denied:\n  call void @llvm.memset.p0.i64(ptr %cells, i8 0, i64 248, i1 false)\n  ret i32 10\nbudget_denied:\n  call void @llvm.memset.p0.i64(ptr %cells, i8 0, i64 248, i1 false)\n  ret i32 12\n}\n");
-    let _=writeln!(out,"define i32 @main() {{\nentry:\n  %status = call i32 @atto_growing_array_run(i64 {selected}, i32 248)\n  ret i32 %status\n}}");
+    if !host {let _=writeln!(out,"define i32 @main() {{\nentry:\n  %status = call i32 @atto_growing_array_run(i64 {selected}, i32 248)\n  ret i32 %status\n}}");}
     out
 }
 
@@ -348,7 +364,7 @@ pub fn try_lower(tokens:&[Token])->R<Option<String>> {
         && matches!(tokens.first().map(|x|&x.tok),Some(Tok::Ident(w)) if w=="fnc");
     if empty{
         let (selected,ops)=parse_growing(&mut Cursor{tokens,at:0})?;
-        return Ok(Some(build_growing(selected,ops)));
+        return Ok(Some(build_growing(selected,ops,false)));
     }
 
     let has_index=tokens.windows(2).any(|w|matches!((&w[0].tok,&w[1].tok),
@@ -364,4 +380,10 @@ pub fn try_lower(tokens:&[Token])->R<Option<String>> {
         if a=="fnc"&&b=="main"&&c=="void"));
     if !has_index||!has_sequence||!void_main { return Ok(None); }
     Ok(Some(build(parse(&mut Cursor{tokens,at:0})?)))
+}
+
+/// Explicit trusted host backing profile. Caller owns a live aligned 248-byte extent.
+pub fn lower_growing_host(tokens:&[Token])->R<String>{
+    let (selected,ops)=parse_growing(&mut Cursor{tokens,at:0})?;
+    Ok(build_growing(selected,ops,true))
 }

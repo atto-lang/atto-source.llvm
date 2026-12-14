@@ -100,13 +100,20 @@ public:
         }
         void release() noexcept {
             if (!active_) return;
-            std::lock_guard<std::mutex> guard(state_->mutex);
-            const auto it = slot_->reader_pins.find({reader_.id, reader_.incarnation});
-            if (it != slot_->reader_pins.end()) {
-                if (--it->second == 0) slot_->reader_pins.erase(it);
+            {
+                std::lock_guard<std::mutex> guard(state_->mutex);
+                const auto it = slot_->reader_pins.find({reader_.id, reader_.incarnation});
+                if (it != slot_->reader_pins.end()) {
+                    if (--it->second == 0) slot_->reader_pins.erase(it);
+                }
+                --slot_->read_loans;
+                active_ = false;
+                // Drop the backing reference before exposing the removed pin
+                // to a competing reclaim operation.
+                slot_.reset();
             }
-            --slot_->read_loans;
-            active_ = false;
+            // The last state reference must not destroy a locked mutex.
+            state_.reset();
         }
     };
 
@@ -164,6 +171,17 @@ public:
         if (slot->read_loans) throw std::logic_error("active immutable read loans");
         if (offset >= slot->data.size()) throw std::out_of_range("buffer offset");
         slot->data[offset] = value;
+    }
+
+    // Snapshot a bounded owned allocation under one pool lock. The caller
+    // is an authenticated host actor; no borrowed pointer escapes.
+    std::vector<std::uint8_t> snapshot_bounded(const Handle& h, TrustedBufferActor actor,
+                                               std::size_t limit) const {
+        validate_actor(actor);
+        std::lock_guard<std::mutex> guard(state_->mutex);
+        const auto slot = checked(h, actor);
+        if (slot->data.size() > limit) throw std::length_error("snapshot bound");
+        return slot->data;
     }
 
     // This is a metadata-only ownership move: no payload copying or allocating.

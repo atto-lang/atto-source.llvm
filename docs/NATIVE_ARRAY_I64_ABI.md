@@ -37,6 +37,14 @@ against a stable scalar or receiver length. The verifier binds each access to
 its own receiver. The loop body supports length-preserving operations and
 normal backedge control. A statically zero-trip loop contributes no bounds
 obligations.
+
+The [borrowed fixture](../tests/fixtures/gradual-bounds/copy-prefix-borrowed.atto)
+uses arrays stored in public fixed fields of caller-owned classes. The
+callee checks `count` against both live lengths and copies through a shared
+source loan and an exclusive destination loan. A length guard applies to
+the exact receiver it names. The report uses `length: null` for a dynamic
+length and `length_guard: true` when a guard establishes a strict upper
+bound. Required compilation retains the ordinary access checks.
 Arrays are dropped in reverse lexical order on ordinary/guarded returns,
 followed by region close. No guest reference or element pointer escapes.
 
