@@ -320,6 +320,10 @@ int main() {
               static_cast<unsigned char>(accented_key[3]) == 0xc3,
               "Unicode accent fixture accidentally escaped as ASCII");
         pipe.write_by_key_async("Producer", accented_key, "slot-one").get();
+        pipe.write_by_key_async("Producer", "partition-\\xf0\\x9f\\x8c\\x8d", "slot-zero").get();
+        check(pipe.read_async(0).get() == "slot-zero",
+              "UTF-8 partition fixture drifted from Java slot zero");
+        pipe.write_by_key_async("Producer", "caf\\xc3\\xa9", "slot-one").get();
         check(pipe.read_async(1).get() == "slot-one",
               "accented UTF-8 partition fixture drifted from Java slot one");
         pipe.write_by_key_async("Producer", "device-42", "ascii-zero").get();
@@ -644,6 +648,149 @@ int main() {
         pipe.close();
     }
 
+
+#if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
+    // The second of three recipients fails after the first is already
+    // admitted by direct handoff. The third must still succeed and the
+    // caller must retain every receipt; no Future may be missing.
+    {
+        const std::vector<PipeStage> stages = {
+            {"Producer", PipeRole::readable, "", "Payload", "producer"},
+            {"Worker", PipeRole::writable, "Payload", "", "worker-a"},
+            {"Worker", PipeRole::writable, "Payload", "", "worker-b"},
+            {"Worker", PipeRole::writable, "Payload", "", "worker-c"}
+        };
+        const std::vector<PipeConnection> links = {
+            {"producer", "worker-a", "Payload"},
+            {"producer", "worker-b", "Payload"},
+            {"producer", "worker-c", "Payload"}
+        };
+        NativeActorPipeTransport pipe(
+            registry, supervisor, stages, links, 2, 4, 16, 2);
+        auto first_reader = pipe.read_async(0);
+        check(pipe.pending_reader_count() == 1,
+              "fanout OOM fixture failed to reserve first direct reader");
+        pipe.fail_next_buffered_enqueue_for_test();
+        auto report = pipe.write_all_report_async("producer", "xyz");
+        check(report.size() == 3 &&
+              report[0].target == "worker-a" &&
+              report[1].target == "worker-b" &&
+              report[2].target == "worker-c",
+              "three-way fault fanout discarded or reordered receipt slots");
+        report[0].admission.get();
+        bool rejected_second = false;
+        try { report[1].admission.get(); }
+        catch (const std::bad_alloc&) { rejected_second = true; }
+        check(rejected_second, "second branch allocation fault lost its exception");
+        report[2].admission.get();
+        check(first_reader.get() == "xyz" &&
+              pipe.pending_reader_count() == 0 &&
+              pipe.read_async(2).get() == "xyz",
+              "partial fanout lost prior direct delivery or later healthy branch");
+        check(pipe.buffered_payload_bytes() == 0 &&
+              pipe.buffered_message_count() == 0,
+              "three-way fanout OOM leaked graph credits");
+    // Allocation failure at FIRST admission: both graph-wide byte and
+    // message reservations must roll back before any payload is published.
+    {
+        NativeActorPipeTransport pipe(
+            registry, supervisor, graph_stages(), graph_edges(), 2, 4, 12, 2);
+        pipe.fail_next_buffered_enqueue_for_test();
+        bool failed = false;
+        try { (void)pipe.write_to_async("Producer", "ConsumerA", "payload"); }
+        catch (const std::bad_alloc&) { failed = true; }
+        check(failed, "enqueue allocation fault was not surfaced");
+        check(pipe.buffered_payload_bytes() == 0 &&
+              pipe.buffered_message_count() == 0,
+              "failed initial enqueue leaked payload or message credits");
+        pipe.write_to_async("Producer", "ConsumerB", "normal").get();
+        check(pipe.buffered_payload_bytes() == 6 &&
+              pipe.buffered_message_count() == 1,
+              "failed enqueue corrupted later admissions");
+        check(pipe.read_async(1).get() == "normal",
+              "reused graph lost admitted payload after enqueue fault");
+        check(pipe.buffered_payload_bytes() == 0 &&
+              pipe.buffered_message_count() == 0,
+              "post-fault drain leaked reservations");
+        pipe.close();
+    }
+
+    // Non-transactional fanout must preserve BOTH target-labelled receipts
+    // when the first branch throws during its reserved enqueue. Subsequent
+    // healthy edges still admit, and the first edge stays completely unused.
+    {
+        NativeActorPipeTransport pipe(
+            registry, supervisor, graph_stages(), graph_edges(), 2, 4, 12, 2);
+        pipe.fail_next_buffered_enqueue_for_test();
+        auto report = pipe.write_all_report_async("Producer", "abc");
+        check(report.size() == 2 &&
+              report[0].target == "ConsumerA" &&
+              report[1].target == "ConsumerB",
+              "OOM fanout discarded or mislabelled destination receipts");
+        bool failed = false;
+        try { report[0].admission.get(); }
+        catch (const std::bad_alloc&) { failed = true; }
+        check(failed, "OOM was not represented by first admission future");
+        report[1].admission.get();
+        check(pipe.buffered_payload_bytes() == 3 &&
+              pipe.buffered_message_count() == 1,
+              "partial fanout overcharged or undercharged graph credits");
+        check(pipe.read_async(1).get() == "abc",
+              "healthy fanout branch lost delivery after peer allocation fault");
+        check(pipe.buffered_payload_bytes() == 0 &&
+              pipe.buffered_message_count() == 0,
+              "partial fanout allocation fault leaked graph credits");
+        pipe.close();
+    }
+
+    // Compatibility vector API must likewise preserve stable outcome slots
+    // despite allocation fault on the first edge.
+    {
+        NativeActorPipeTransport pipe(
+            registry, supervisor, graph_stages(), graph_edges(), 2, 4, 12, 2);
+        pipe.fail_next_buffered_enqueue_for_test();
+        auto futures = pipe.write_all_async("Producer", "compat");
+        check(futures.size() == 2, "legacy fanout lost the first failure slot");
+        bool failed = false;
+        try { futures[0].get(); }
+        catch (const std::bad_alloc&) { failed = true; }
+        check(failed, "legacy fanout swallowed first branch allocation failure");
+        futures[1].get();
+        check(pipe.read_async(1).get() == "compat",
+              "legacy fanout lost healthy branch following OOM");
+        check(pipe.buffered_payload_bytes() == 0 &&
+              pipe.buffered_message_count() == 0,
+              "legacy partial-failure compatibility leaked graph credits");
+        pipe.close();
+    }
+
+    // When a mailbox is full, the same rollback guarantees apply to
+    // *pending-writer* deque insertion rather than only queued messages.
+    {
+        NativeActorPipeTransport pipe(
+            registry, supervisor, graph_stages(), graph_edges(), 1, 4, 12, 2);
+        pipe.write_to_async("Producer", "ConsumerB", "one").get();
+        pipe.fail_next_buffered_enqueue_for_test();
+        bool failed = false;
+        try { (void)pipe.write_to_async("Producer", "ConsumerB", "two"); }
+        catch (const std::bad_alloc&) { failed = true; }
+        check(failed && pipe.buffered_payload_bytes() == 3 &&
+              pipe.buffered_message_count() == 1,
+              "failed pending-writer insertion leaked credits");
+        auto pending = pipe.write_to_async("Producer", "ConsumerB", "two");
+        check(pending.wait_for(0ms) == std::future_status::timeout,
+              "pending admission unexpectedly completed");
+        check(pipe.read_async(1).get() == "one",
+              "pending writer fault corrupted already admitted FIFO");
+        pending.get();
+        check(pipe.read_async(1).get() == "two",
+              "subsequent pending write never promoted");
+        check(pipe.buffered_payload_bytes() == 0 &&
+              pipe.buffered_message_count() == 0,
+              "pending writer insertion rollback failed to recover");
+        pipe.close();
+    }
+#endif
 
 #if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
     // Partial fan-out must preserve a successfully delivered first branch
