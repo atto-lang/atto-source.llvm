@@ -2505,6 +2505,16 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_source_budget.py"
             "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_compiler_source_budget PROPERTIES TIMEOUT 25)
+    # Exact portable 128/129 nested template-comment budget, exercised via
+    # production oreslang-llvmc rather than an independent scanner.
+    # Source lexical admission is not a String guest runtime execution proof.
+    add_test(NAME native_template_comment_nesting_admission
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_template_comment_budget.py"
+            "$<TARGET_FILE:oreslang-llvmc>")
+    set_tests_properties(native_template_comment_nesting_admission
+        PROPERTIES TIMEOUT 60)
+
     add_test(NAME native_private_abstract_slot_capability_boundary
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/private_abstract_slot_admission.py"

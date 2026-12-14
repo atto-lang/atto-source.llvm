@@ -71,6 +71,7 @@ inline constexpr std::size_t kMaxNativeBlockCommentNesting = 128;
 inline constexpr std::size_t kMaxNativeTemplateNesting = 32;
 inline constexpr std::size_t kMaxNativeTemplateBraceNesting = 256;
 inline constexpr std::size_t kMaxNativeTemplateInterpolations = 1024;
+inline constexpr std::size_t kMaxNativeTemplateCommentNesting = 128;
 
 bool reserved_unsafe_stdlib_import(std::string_view path) {
     // G0: lexical package identity is compared before loading native modules.
@@ -154,6 +155,8 @@ std::size_t skip_template_block_comment(std::string_view source, std::size_t at,
     std::size_t depth = 1;
     while (at < source.size()) {
         if (source.substr(at, 2) == "/*") {
+            if (++depth > kMaxNativeTemplateCommentNesting)
+                template_error("block comment nesting limit exceeded (128)", origin);
             if (depth >= kMaxNativeBlockCommentNesting)
                 template_error("block comment nesting exceeds 128", origin);
             ++depth;
@@ -185,6 +188,8 @@ std::size_t template_interpolation_close(std::string_view source, std::size_t fr
             at = template_close(source, at + 1, nesting + 1, origin) + 1;
         } else if (source.substr(at, 2) == "//") {
             at += 2;
+            // Keep template interpolation comments consistent with native
+            // line-comment lexing on both Unix LF and standalone/CRLF input.
             while (at < source.size() && source[at] != '\n' && source[at] != '\r') ++at;
         } else if (source.substr(at, 2) == "/*") {
             at = skip_template_block_comment(source, at + 2, origin);
@@ -267,6 +272,7 @@ public:
             const unsigned char ch = static_cast<unsigned char>(source_[at_]);
             if (std::isspace(ch)) { ++at_; continue; }
             if (source_.substr(at_, 2) == "//") {
+                // Both CR and LF end comments; match template interpolation scanning.
                 // A CR-only source file must not hide the next line's
                 // reserved unsafe token inside a line comment.
                 const auto end = source_.find_first_of("\r\n", at_ + 2);
