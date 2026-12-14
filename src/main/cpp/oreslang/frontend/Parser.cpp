@@ -989,6 +989,7 @@ std::unique_ptr<Expression> clone_native_expression(const Expression& source) {
     result->console_receiver = source.console_receiver;
     result->console_argument_types = source.console_argument_types;
     result->argument_names = source.argument_names;
+    result->named_pun = source.named_pun;
     result->type_arguments = source.type_arguments;
     result->type_arguments_present = source.type_arguments_present;
     result->sum_type = source.sum_type;
@@ -10274,8 +10275,7 @@ private:
                     if (token_.kind == Kind::Symbol && accept(":")) {
                         const std::string label = std::string(token_.text);
                         auto value = parse_named_argument_pun();
-                        if (!labels.insert(label).second)
-                            fail("duplicate named argument '" + label + "'");
+                        // Do not compare lexical names before Pair-key resolution.
                         named_seen = true;
                         expr->argument_names.push_back(label);
                         expr->arguments.push_back(std::move(value));
@@ -10343,8 +10343,6 @@ private:
                         if (token_.kind == Kind::Symbol && accept(":")) {
                             const std::string label = std::string(token_.text);
                             auto value = parse_named_argument_pun();
-                            if (!member_labels.insert(label).second)
-                                fail("duplicate named argument '" + label + "'");
                             member_named_seen = true;
                             field->argument_names.push_back(label);
                             field->arguments.push_back(std::move(value));
@@ -10418,6 +10416,7 @@ private:
         auto value = expression();
         if (value->kind != Expression::Kind::Variable || value->name != name)
             fail("named argument shorthand requires a lexical variable");
+        value->named_pun = true;
         return value;
     }
 
@@ -10828,6 +10827,8 @@ private:
                                     const NativeSignatures& functions,
                                     std::size_t depth = 1) {
         require_expression_depth(depth, expr);
+        if (expr.named_pun)
+            throw std::runtime_error("E_NAMED_PUN_TYPE_UNSUPPORTED: unresolved nominal Pair/key proof before native lowering");
         switch (expr.kind) {
             case Expression::Kind::ClosedRecur:
                 if (!valid_closed_recur(expr)) throw std::runtime_error("E_VALUE_LOOP_PROFILE: invalid closed recur AST");
@@ -11034,6 +11035,8 @@ private:
             const NativeSignatures& functions,
             std::size_t depth = 1) {
         require_expression_depth(depth, expr);
+        if (expr.named_pun)
+            throw std::runtime_error("E_NAMED_PUN_TYPE_UNSUPPORTED: unresolved nominal Pair/key proof before native lowering");
         auto require_type = [&](ScalarType actual, ScalarType expected, std::string_view where) {
             if (actual != expected)
                 throw std::runtime_error(std::string(where) + " requires " +
