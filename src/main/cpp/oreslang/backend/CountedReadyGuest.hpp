@@ -17,7 +17,7 @@ class Compiler {
     struct Slot { std::string type, code; int cap=0; bool moved=false, mut=false; };
     std::vector<std::string> tokens;
     std::map<std::string,Slot> slots;
-    std::size_t pos=0,budget=4096,depth=0,sites=0;
+    std::size_t pos=0,budget=4096,depth=0,depth_limit=64,sites=0;
     std::string pending;
     bool pure=false;
     [[noreturn]] static void bad(std::string s){throw std::runtime_error("E_COUNTED_READY_PROFILE: "+s);}
@@ -45,7 +45,7 @@ class Compiler {
     }
     static int prec(const std::string& s){if(s=="||")return 1;if(s=="&&")return 2;if(s=="=="||s=="!=")return 3;if(s=="<"||s==">"||s=="<="||s==">=")return 4;if(s=="+"||s=="-")return 5;if(s=="*")return 6;return -1;}
     Value expr(int min=0,std::string binder=""){
-        if(!budget--||++depth>64)bad("expression budget");
+        if(!budget--||++depth>depth_limit)bad("expression budget");
         auto lhs=primary(binder);
         while(prec(peek())>=min){
             auto op=peek();++pos;auto rhs=expr(prec(op)+1,binder);
@@ -110,9 +110,16 @@ class Compiler {
         bad("capability escape");
     }
     static std::string join(const std::vector<std::string>& v){std::string r;for(auto& s:v){if(!r.empty())r+=",";r+=s;}return r;}
+    // Scalar grammar cannot recurse into select; bound inner and total depth.
+    Value counted_scalar(const std::string& binder){
+        const auto previous=depth_limit;
+        struct Restore{std::size_t& value;std::size_t prior;~Restore(){value=prior;}} restore{depth_limit,previous};
+        depth_limit=depth+64; // outer expression is already bounded by 64
+        return expr(0,binder);
+    }
     Value counted(bool direct){
         if(!pending.empty())bad("await batch first");
-        need("(");auto count=expr(0,"@count");auto n=check(count,"int");need(")");
+        need("(");auto count=counted_scalar("@count");auto n=check(count,"int");need(")");
         if(count.nodes>64 || count.invalid_constant || (count.literal && (*count.literal<0 || *count.literal>16)))bad("SelectCountInvalid: constant count expression");
         bool zero=count.literal && *count.literal==0;
         bool fair=eat("fair");if(!fair)eat("first");bool over=eat("over");if(!over)need("{");
@@ -121,7 +128,7 @@ class Compiler {
             if(sources.size()==8)bad("arm quota");std::string kind=eat("readch")?"channel":eat("await")?"future":"";if(kind.empty())bad("read/Future arm required");
             auto nm=name();auto& s=get(nm,kind);if(kind=="future")futures.insert(nm);
             need(":");need("int");auto b=name();need("->");need("{");need("return");
-            auto projection=expr(0,b);if(projection.nodes>64)bad("counted projection budget");
+            auto projection=counted_scalar(b);if(projection.nodes>64)bad("counted projection budget");
             projects.push_back("[](std::int64_t x){return "+check(projection,"int")+";}");need(";");need("}");sources.push_back(s.code);
         }
         if(sources.empty())bad("at least one arm required");need(over?"end":"}");++sites;
