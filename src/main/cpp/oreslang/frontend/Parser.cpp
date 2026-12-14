@@ -467,6 +467,16 @@ public:
             }
             return {Kind::Integer, source_.substr(start, at_ - start), start};
         }
+        // Canonical return-type arrows are a single token. A spaced "- >"
+        // must not accidentally become a valid declaration separator.
+        if (source_.substr(at_, 2) == "->") {
+            at_ += 2;
+            return {Kind::Symbol, source_.substr(start, 2), start};
+        }
+        // Contiguous '==' is one token, matching the Java/Graal lexer.
+        if (source_.substr(at_, 2) == "==") {
+            at_ += 2;
+            return {Kind::Symbol, source_.substr(start, 2), start};
         // !eq is an atomic AttoLang inequality token. Never split it into
         // unary ! and identifier eq, and never consume the prefix of !eqname.
         // Legacy != remains supported until an explicit, versioned .ores
@@ -2389,6 +2399,11 @@ public:
             fail("NAMESPACE_HEADER_ORDER: namespace header must precede imports and declarations");
         }
         bool wrapped_module = false;
+        if (accept("define")) {
+            // Contextual type modifiers are recognized as unsupported syntax,
+            // never misparsed as ordinary class/actor/function declarations.
+            if (token_.text == "sealed" || token_.text == "final")
+                fail("native sealed/final/permits hierarchy unsupported");
         if (token_.text == "import")
             fail("native contract imports require a validated cross-unit linker");
         // An external mtd receive/init is an actor runtime-only entrypoint,
@@ -2542,6 +2557,9 @@ public:
         }
         while (token_.kind != Kind::End
                 && !(wrapped_module && token_.text == "end")) {
+            if (accept("define")) {
+                if (token_.text == "sealed" || token_.text == "final")
+                    fail("native sealed/final/permits hierarchy unsupported");
             if (token_.text == "export") {
                 // File-level export metadata must not be minted inside a
                 // module wrapper and treated as a root symbol capability.
@@ -3972,6 +3990,7 @@ private:
         param.name = identifier();
         method.parameters.push_back(std::move(param));
         require(")");
+        require_return_type_separator();
         require_return_separator();
         require("int");
         require("{");
@@ -4130,6 +4149,9 @@ private:
 
     ClassDecl class_declaration() {
         ClassDecl result;
+        result.name = identifier();
+        if (token_.text == "permits" || token_.text == "from")
+            fail("native sealed/final/permits hierarchy unsupported");
         result.name = nominal_declaration_name();
         if (result.name == "Option" || result.name == "Result") fail("native sum type names are compiler-owned");
         if (callable_nominal_name(result.name))
@@ -4614,6 +4636,7 @@ private:
         require("fnc");
         loop.name = identifier();
         require("("); require(")");
+        require_return_type_separator(); require("void");
         require_return_separator(); require("void");
         require("{");
         require("val");
@@ -5603,6 +5626,7 @@ private:
             } while (accept(","));
             require(")");
         }
+        require_return_type_separator();
         for (const auto& parameter : value.parameters)
             if (!parameter.class_name.empty()) class_receivers_.insert(parameter.name);
         const bool arrow_return_type = !prefix_result && !accept(":");
@@ -10591,6 +10615,12 @@ private:
         if (!accept(text)) fail("expected '" + std::string(text) + "'");
     }
 
+    // Preserve legacy ': int' while admitting the canonical '-> int'.
+    // Only return-type positions use this helper; class fields and named
+    // parameter syntax retain their existing ':' grammar.
+    void require_return_type_separator() {
+        if (!accept(":") && !accept("->"))
+            fail("expected return type separator ':' or '->'");
     // Caret is a lexical return statement, never an expression operator.
     // Reuse the checked CFG/cleanup lowering of the return keyword.
     bool accept_return_marker() {

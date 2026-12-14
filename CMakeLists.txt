@@ -2395,6 +2395,20 @@ if(BUILD_TESTING)
     set_tests_properties(native_int_array_model_differential PROPERTIES TIMEOUT 90)
 
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME native_structural_fail_closed
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_structural_fail_closed.py"
+            "$<TARGET_FILE:oreslang-llvmc>")
+    set_tests_properties(native_structural_fail_closed PROPERTIES TIMEOUT 65)
+    # Canonical formatter emits '->' returns; the native compiler must
+    # admit both that spelling and its legacy ':' form, without accepting
+    # split/malformed arrows or widening supported return types.
+    add_test(NAME native_return_arrow_signature_parity
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_return_arrow_signatures.py"
+            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+    set_tests_properties(native_return_arrow_signature_parity PROPERTIES TIMEOUT 120)
+
     # Bounded abstract ownership model, separate from compiler-native proof.
     add_test(NAME formal_native_ownership_loan_safety
         COMMAND "${Python3_EXECUTABLE}"
@@ -6731,6 +6745,17 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_reserved_java_keywords.py"
             "$<TARGET_FILE:oreslang-llvmc>")
+    # Do not accept sealed declarations until native class/interface metadata,
+    # admission and typed exhaustive matching are implemented.
+    add_test(NAME native_sealed_permits_fail_closed
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_sealed_permits_fail_closed.py"
+            "$<TARGET_FILE:oreslang-llvmc>")
+    set_tests_properties(native_sealed_permits_fail_closed PROPERTIES TIMEOUT 60)
+    add_test(NAME native_sealed_permits_harness_selftest
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_sealed_permits_harness.py")
+    set_tests_properties(native_sealed_permits_harness_selftest PROPERTIES TIMEOUT 60)
     # Focused unsafe admission is independently reportable. The full keyword
     # parity suite remains registered and mandatory; no failure is hidden.
     add_test(NAME native_unsafe_g0_admission
