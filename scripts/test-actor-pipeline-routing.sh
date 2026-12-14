@@ -21,6 +21,10 @@ for compiler in g++ clang++; do
         set -- -DORESLANG_ACTOR_PIPE_FAULT_TESTS=1
       else
         set --
+    for test in native_actor_pipe_contract_test native_actor_pipe_graph_contract_test native_actor_pipeline_routing_test native_actor_pipe_route_ledger_test native_actor_pipe_writer_promotion_fault_test; do
+      set --
+      if [ "$test" = native_actor_pipeline_routing_test ]; then
+        set -- -DORESLANG_ACTOR_PIPE_FAULT_TESTS=1 -DORES_ACTOR_PIPE_TEST_FAULT_INJECTION=1
       fi
       "$compiler" -std=c++17 "-O$opt" -g -Wall -Wextra -Wpedantic -Werror \
         -pthread "$@" -Isrc/main/cpp "tests/$test.cpp" -o "$work/$test-$compiler-O$opt"
@@ -38,6 +42,10 @@ if [ "${ORES_ACTOR_PIPELINE_SANITIZE:-1}" = 1 ]; then
         set -- -DORESLANG_ACTOR_PIPE_FAULT_TESTS=1
       else
         set --
+    for test in native_actor_pipe_contract_test native_actor_pipe_graph_contract_test native_actor_pipeline_routing_test native_actor_pipe_route_ledger_test native_actor_pipe_writer_promotion_fault_test; do
+      set --
+      if [ "$test" = native_actor_pipeline_routing_test ]; then
+        set -- -DORESLANG_ACTOR_PIPE_FAULT_TESTS=1 -DORES_ACTOR_PIPE_TEST_FAULT_INJECTION=1
       fi
       "$compiler" -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror \
         -fsanitize=address,undefined -fno-omit-frame-pointer \
@@ -47,5 +55,15 @@ if [ "${ORES_ACTOR_PIPELINE_SANITIZE:-1}" = 1 ]; then
     done
   done
 fi
+
+for compiler in g++ clang++; do
+  "$compiler" -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror \
+    -pthread -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -DORES_ACTOR_PIPE_TEST_FAULT_INJECTION -Isrc/main/cpp \
+    tests/native_actor_pipe_writer_promotion_fault_test.cpp \
+    -o "$work/writer-promotion-injected-$compiler"
+  "$work/writer-promotion-injected-$compiler"
+  echo "ORES_WRITER_PROMOTION_FAULT_PASS compiler=$compiler"
+done
 
 echo "ORES_ACTOR_PIPELINE_HOST_MATRIX_PASS"

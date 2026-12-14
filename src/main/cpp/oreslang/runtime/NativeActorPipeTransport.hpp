@@ -96,11 +96,19 @@ public:
     }
 
 #if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
+#if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS) || defined(ORES_ACTOR_PIPE_TEST_FAULT_INJECTION)
     // Build-time test seam only. Cannot be invoked from production binaries
     // or from guest Oreslang code; the native scheduler remains authoritative.
     void fail_next_writer_promotion_for_test() noexcept {
         fail_next_promotion_.store(true, std::memory_order_release);
     }
+#ifdef ORES_ACTOR_PIPE_TEST_FAULT_INJECTION
+    // Compatibility with the parent's isolated promotion fault regression.
+    // Both macro names remain restricted to native test executables.
+    void test_fail_next_writer_promotion() noexcept {
+        fail_next_promotion_.store(true, std::memory_order_release);
+    }
+#endif
 
     // Exercise the reservation rollback on both initial queued admission
     // and pending-writer insertion, without modifying production builds.
@@ -137,6 +145,10 @@ public:
             return failed_void("native actor pipe edge byte credit exhausted");
         if (link.messages.size() == link.capacity && buffered
                 && link.writers.size() >= link.capacity)
+        // Promotion OOM may free a buffered slot while older writers
+        // remain queued. Enforce pending-writer capacity independently of
+        // buffer occupancy; a new write must not bypass old reservations.
+        if (buffered && link.writers.size() >= link.capacity)
             return failed_void("native actor pipe pending-write budget exceeded");
         auto pending = std::make_shared<PendingWrite>(std::move(payload));
         auto future = pending->promise.get_future().share();
@@ -161,6 +173,11 @@ public:
         const bool queued = link.messages.size() < link.capacity;
         try {
 #if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
+        // Preserve FIFO after a failed promotion created a queue gap.
+        const bool queued = link.writers.empty()
+            && link.messages.size() < link.capacity;
+        try {
+#if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS) || defined(ORES_ACTOR_PIPE_TEST_FAULT_INJECTION)
             if (fail_next_enqueue_.exchange(false, std::memory_order_acq_rel))
                 throw std::bad_alloc();
 #endif
@@ -209,6 +226,7 @@ public:
                 // receives its previously-admitted message.
                 try {
 #if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
+#if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS) || defined(ORES_ACTOR_PIPE_TEST_FAULT_INJECTION)
                     if (fail_next_promotion_.exchange(
                             false, std::memory_order_acq_rel))
                         throw std::bad_alloc();
@@ -229,6 +247,18 @@ public:
         } else if (closed_.load(std::memory_order_acquire) || link.closed) {
             receiver->set_exception(std::make_exception_ptr(
                     std::logic_error("native actor pipe is closed")));
+        } else if (!link.writers.empty()) {
+            // Multiple failed promotions can leave zero buffered DATA
+            // with charged older writers. Deliver the oldest directly:
+            // registering a reader would otherwise strand both.
+            auto waiting = std::move(link.writers.front());
+            link.writers.pop_front();
+            const auto bytes = waiting->payload.size();
+            link.buffered_bytes -= bytes;
+            graph_buffered_bytes_.fetch_sub(bytes, std::memory_order_acq_rel);
+            buffered_message_count_.fetch_sub(1, std::memory_order_acq_rel);
+            receiver->set_value(std::move(waiting->payload));
+            waiting->promise.set_value();
         } else if (link.readers.size() >= link.capacity) {
             receiver->set_exception(std::make_exception_ptr(
                     std::logic_error("native actor pipe pending-read budget exceeded")));
@@ -239,6 +269,7 @@ public:
             } else {
                 try {
 #if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
+#if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS) || defined(ORES_ACTOR_PIPE_TEST_FAULT_INJECTION)
                     if (fail_next_reader_enqueue_.exchange(
                             false, std::memory_order_acq_rel))
                         throw std::bad_alloc();
@@ -561,6 +592,7 @@ private:
     std::atomic<bool> closed_{false};
     std::atomic<std::size_t> graph_buffered_bytes_{0};
 #if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
+#if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS) || defined(ORES_ACTOR_PIPE_TEST_FAULT_INJECTION)
     std::atomic<bool> fail_next_promotion_{false};
     std::atomic<bool> fail_next_enqueue_{false};
     std::atomic<bool> fail_next_reader_enqueue_{false};
