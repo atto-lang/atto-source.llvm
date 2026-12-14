@@ -4313,6 +4313,13 @@ private:
             if (val_alias && explicit_mut) fail("duplicate mut class field qualifier");
             const bool mutable_referent = val_alias || explicit_mut;
             field.mutable_referent = mutable_referent;
+            // A List/Vector field must not fall through to nested scalar
+            // class storage. These compiler-owned collection types need
+            // their own element layout, allocation and loan retirement ABI.
+            // This is an unsupported-layout diagnostic, not a semantic
+            // rejection of a well-typed borrow.
+            if (token_.text == "List" || token_.text == "Vector")
+                fail("E_NATIVE_COLLECTION_FIELD_UNSUPPORTED: List/Vector class field layout and projected loan lowering are not implemented; no IR emitted");
             if (mutable_referent && accept("Array")) {
                 // 'mut Array<int>' is canonical: mut is the referent
                 // capability, independent of whether the slot is final.

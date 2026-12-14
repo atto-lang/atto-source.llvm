@@ -6877,6 +6877,25 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}" -E false)
     endif()
     set_tests_properties(native_structural_shape_failclosed PROPERTIES TIMEOUT 180)
+    if(ORE_STRUCTURAL_RUSTC AND ORE_CLANG)
+        add_custom_command(
+            OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/atto-native-typed-collection-admission"
+            COMMAND "${ORE_STRUCTURAL_RUSTC}" --edition=2021 -D warnings
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_typed_collection_field_admission.rs"
+                -o "${CMAKE_CURRENT_BINARY_DIR}/atto-native-typed-collection-admission"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_typed_collection_field_admission.rs"
+            VERBATIM)
+        add_custom_target(atto-native-typed-collection-admission-build ALL
+            DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/atto-native-typed-collection-admission")
+        add_test(NAME native_typed_collection_field_admission
+            COMMAND "${CMAKE_CURRENT_BINARY_DIR}/atto-native-typed-collection-admission"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
+    else()
+        add_test(NAME native_typed_collection_field_admission
+            COMMAND "${CMAKE_COMMAND}" -E false)
+    endif()
+    set_tests_properties(native_typed_collection_field_admission PROPERTIES TIMEOUT 180)
+
     # Bounded exhaustive shared/exclusive loan and alias partitions. Keep both
     # registrations even without rustc/clang: unavailable tooling must fail.
     if(ORE_STRUCTURAL_RUSTC AND ORE_CLANG)
