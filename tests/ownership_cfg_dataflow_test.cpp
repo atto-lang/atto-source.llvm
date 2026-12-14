@@ -123,6 +123,25 @@ int main() {
         bad_generated.blocks = {{{op(Kind::Read, bad)}, {}}};
         assert(rejected([&] { verify(bad_generated); }));
     }
+    // Generated closure snapshots must remain distinct flat private roots.
+    // Exercise the exact spelling used by Parser.cpp; never widen projection syntax.
+    Graph snapshots;
+    snapshots.entry = {{"atto_snapshot_0", cell(kOwned)}};
+    for (int i = 0; i < 8; ++i) {
+        const std::string name = "$atto_snapshot_" + std::to_string(i);
+        assert(snapshots.entry.emplace(name, cell(kOwned)).second);
+    }
+    snapshots.blocks = {{{op(Kind::BorrowExclusive, "$atto_snapshot_0"),
+                          op(Kind::Read, "$atto_snapshot_1"),
+                          op(Kind::Read, "atto_snapshot_0"),
+                          op(Kind::ReleaseExclusive, "$atto_snapshot_0")}, {}}};
+    verify(snapshots);
+    for (const char* bad : {"$atto_snapshot$0", "x.$atto_snapshot_0", "$atto_snapshot_0[0]"}) {
+        Graph malformed;
+        malformed.entry = {{bad, cell(kOwned)}};
+        malformed.blocks = {{{op(Kind::Read, bad)}, {}}};
+        assert(rejected([&] { verify(malformed); }));
+    }
     // A fieldless object's compiler-owned identity slot is a flat leaf place
     // (OwnershipChecker emits "<owner>.$identity"); nothing may project
     // through it and no other '$' leaf is admitted.
