@@ -73,6 +73,9 @@ public:
         if (revoked_ || chunk_ || !host_.accounting().pending) return {Action::Idle};
         if (!physical_) {
             auto [s,p]=host_.start();
+            if (s==Status::IdentityExhausted) {
+                clear_tail();frame_.reset();return {Action::Published};
+            }
             if (s!=Status::Ok) return {Action::Idle};
             physical_=p;
         }

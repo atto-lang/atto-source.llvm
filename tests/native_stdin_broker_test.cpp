@@ -1,3 +1,4 @@
+#define ATTO_STDIN_EXHAUSTION_PROBE
 #include "native_stdin_broker.hpp"
 #ifdef ATTO_FORGE
 #include "native_stdin_lease.hpp"
@@ -105,6 +106,38 @@ static void continuation_gate(){
     std::cout<<"PASS continuation gate: both orders, cross/stale token, abandonment, EOF, transport failure, revoke\n";
 }
 
+static void physical_identity_exhaustion(){
+    using G=atto::io::NativeStdinReadContinuation<Host>;
+    G first(8,8),second(8,8);
+    B buffered(8,8);
+    auto old=buffered.claim(Host::Kind::Read).token;
+    assert(buffered.request(old).status==S::Pending);
+    auto p=buffered.drive();assert(p.action==A::ReadChunk);
+    assert(buffered.complete_chunk(p.ticket,"a\nsecret")==C::Accepted);
+    assert(buffered.drive().action==A::Published);
+    assert(buffered.poll(old).record=="a"&&buffered.retained_bytes()==6);
+    auto l=buffered.claim(Host::Kind::Read).token;
+    assert(buffered.request(l).status==S::Pending);
+    auto a=first.begin(),b=second.begin();
+    assert(a.result.status==S::Pending&&b.result.status==S::Pending);
+    assert(first.retire(a.token));
+    // Last operation in this standalone process: no reset or wrap.
+    Host::exhaust_ids_for_probe();
+    assert(first.drive().action==A::Published);
+    assert(first.wake_token()&&first.wake_token()->id==a.token.id);
+    assert(first.dispatch(a.token).status==S::IdentityExhausted);
+    assert(first.dispatch(a.token).status==S::StaleLease);
+    assert(first.begin().result.status==S::IdentityExhausted);
+    assert(second.drive().action==A::Published&&!second.wake_token());
+    assert(second.retire(b.token)&&second.wake_token()->id==b.token.id);
+    assert(second.dispatch(b.token).status==S::IdentityExhausted);
+    assert(buffered.drive().action==A::Published&&buffered.retained_bytes()==0);
+    assert(buffered.ready(l)&&buffered.poll(l).status==S::IdentityExhausted);
+    first.revoke();second.revoke();buffered.revoke();
+    assert(first.quiescent()&&second.quiescent()&&buffered.quiescent());
+    std::cout<<"PASS physical identity exhaustion wakes exact pending read, purges tail, never wraps\n";
+}
+
 int main(int argc,char**){
     if(argc>1){actual_pipe();return 0;}
     continuation_gate();
@@ -142,4 +175,5 @@ int main(int argc,char**){
     assert(bad.complete_chunk(w.ticket,"\xff\nsecret")==C::Accepted);assert(bad.drive().action==A::Published);assert(bad.retained_bytes()==0);assert(bad.poll(k).status==S::InvalidRecord);
     auto next=bad.claim(Host::Kind::Read).token;assert(bad.request(next).status==S::InvalidRecord);assert(bad.drive().action==A::Idle);
     std::cout<<"PASS 5 split/cancel histories; tail replay, stale/cross tickets, EOF, revocation, quota and UTF-8\n";
+    physical_identity_exhaustion();
 }
