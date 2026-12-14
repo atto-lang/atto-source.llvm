@@ -1,0 +1,22 @@
+name: Supervisor observation host reference
+on:
+  pull_request:
+    paths:
+      - 'verification/supervisor-observation/**'
+      - '.github/workflows/supervisor-observation-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: |
+          cd verification/supervisor-observation
+          g++ -std=c++17 -Wall -Wextra -Werror -pedantic supervisor_observation_reference.cpp -o /tmp/atto-observation
+          /tmp/atto-observation
+          g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all supervisor_observation_reference.cpp -o /tmp/atto-observation-ubsan
+          /tmp/atto-observation-ubsan

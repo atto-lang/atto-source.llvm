@@ -17,6 +17,26 @@ Only lexical `let mut Array<int>` owners are admitted, with `add(value)`,
 `get(index)`, `set(index,value)` and `.size`. Their region is private to
 the synchronous function; array handles are opaque i64 tokens used only for
 trusted ABI calls. A zero-argument `new Array<int>()` allocates a fresh array.
+
+The [gradual bounds fixture](../tests/fixtures/gradual-bounds/copy-prefix.atto)
+copies up to two elements into a native array. Run the ordinary compiler to
+emit checked IR, or select the callable explicitly:
+
+```sh
+oreslang-llvmc --verify-bounds-v1 report tests/fixtures/gradual-bounds/copy-prefix.atto copy_prefix
+oreslang-llvmc --verify-bounds-v1 require tests/fixtures/gradual-bounds/copy-prefix.atto copy_prefix > required.ll
+```
+
+The report lists source locations, index intervals and the length of each
+accessed receiver. The required build emits the ordinary checked IR only
+after all selected bounds obligations are proved. The runtime ABI still checks
+every access. The [counted fixture](../tests/fixtures/gradual-bounds/copy-prefix-counted.atto)
+proves both the source `get` and destination `set` in a real copy loop.
+The counter starts at zero, advances by one, and uses a strict comparison
+against a stable scalar or receiver length. The verifier binds each access to
+its own receiver. The loop body supports length-preserving operations and
+normal backedge control. A statically zero-trip loop contributes no bounds
+obligations.
 Arrays are dropped in reverse lexical order on ordinary/guarded returns,
 followed by region close. No guest reference or element pointer escapes.
 

@@ -1,0 +1,36 @@
+name: Mixed scalar stdio contract (MODEL_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'tests/native_class_string_parity.rs'
+      - 'tests/formal/mixed-stdio-length-v1.smt2'
+      - 'tests/formal/mixed-stdio-u64-v1.smt2'
+      - '.github/workflows/mixed-stdio-contract.yml'
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact source and abstract bounded output proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/native_class_string_parity.rs)" = 0a9099632c31ec937ec6246e56c16c272045c23c
+          test "$(git hash-object tests/formal/mixed-stdio-length-v1.smt2)" = b731a06ba506b68bca3108747bf18eee089d551f
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 tests/formal/mixed-stdio-length-v1.smt2 > /tmp/stdio-proof
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > /tmp/stdio-expected
+          diff -u /tmp/stdio-expected /tmp/stdio-proof
+          test "$(git hash-object tests/formal/mixed-stdio-u64-v1.smt2)" = 017a5012a88315dd68838de6a62ae1427f8176b0
+          z3 tests/formal/mixed-stdio-u64-v1.smt2 > "$RUNNER_TEMP/stdio-u64-proof"
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/stdio-u64-expected"
+          diff -u "$RUNNER_TEMP/stdio-u64-expected" "$RUNNER_TEMP/stdio-u64-proof"

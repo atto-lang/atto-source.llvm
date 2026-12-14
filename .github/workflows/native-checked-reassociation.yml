@@ -1,0 +1,30 @@
+name: LLVM native checked reassociation differential
+on:
+  pull_request:
+    paths: ['src/**', 'CMakeLists.txt', 'tests/checked_i64_reassociation.mjs', '.github/workflows/native-checked-reassociation.yml']
+  push:
+    branches: [main]
+    paths: ['src/**', 'CMakeLists.txt', 'tests/checked_i64_reassociation.mjs', '.github/workflows/native-checked-reassociation.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build nodejs
+      - name: Build actual LLVM compiler and compare emitted native results
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/checked_i64_reassociation.mjs)" = 17b54db3b7784417a66f9f55dde18418d35ae130
+          cmake -G Ninja -S . -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc --parallel 2
+          ORESLANG_LLVMC="$RUNNER_TEMP/build/oreslang-llvmc" CLANG=clang node tests/checked_i64_reassociation.mjs | tee "$RUNNER_TEMP/llvm.log"
+          grep -Fx 'LLVM_REASSOCIATION_PASS O0 cases=250 returns=150 traps=100 distinct=18' "$RUNNER_TEMP/llvm.log"
+          grep -Fx 'LLVM_REASSOCIATION_PASS O2 cases=250 returns=150 traps=100 distinct=18' "$RUNNER_TEMP/llvm.log"
+          git diff --exit-code HEAD --

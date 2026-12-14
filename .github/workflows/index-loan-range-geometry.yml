@@ -1,0 +1,31 @@
+name: Index loan range geometry
+on:
+  pull_request:
+    paths:
+      - 'native/include/atto/index_loan_ranges_v1.hpp'
+      - 'verification/index_loan_ranges_v1_test.cpp'
+      - 'verification/index_loan_field_lanes_v1_test.cpp'
+      - '.github/workflows/index-loan-range-geometry.yml'
+permissions:
+  contents: read
+jobs:
+  geometry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Werror -Inative/include verification/index_loan_ranges_v1_test.cpp -o "$RUNNER_TEMP/index-gcc"
+          "$RUNNER_TEMP/index-gcc"
+          clang++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -Inative/include verification/index_loan_ranges_v1_test.cpp -o "$RUNNER_TEMP/index-clang"
+          "$RUNNER_TEMP/index-clang"
+          for compiler in g++ clang++; do
+            for opt in 0 2; do
+              "$compiler" -std=c++17 -O"$opt" -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Inative/include verification/index_loan_field_lanes_v1_test.cpp -o "$RUNNER_TEMP/field-lane"
+              "$RUNNER_TEMP/field-lane"
+            done
+          done

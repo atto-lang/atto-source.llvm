@@ -1,0 +1,45 @@
+name: Native continuation generation reuse bounded refinement
+on:
+  pull_request:
+    paths: ['tests/native_continuation_generation_model.cpp', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-generation-model.yml']
+  push:
+    paths: ['tests/native_continuation_generation_model.cpp', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-generation-model.yml']
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compare actual fence to bounded model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/native_continuation_generation_model.cpp)" = 026ce90e8c5d2e3d904cea86233cabcf64ff6d28
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = bcebf672c7c7c1bdc2a9dff5b96b51179c7f0ec5
+          for mode in optimized sanitized; do
+            flags=(-O2)
+            if [ "$mode" = sanitized ]; then flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all); fi
+            "$CXX" -std=c++20 -pthread -Wall -Wextra -Wpedantic -Werror "${flags[@]}" -Isrc/main/cpp tests/native_continuation_generation_model.cpp -o "$RUNNER_TEMP/generation"
+            timeout 120 "$RUNNER_TEMP/generation" > "$RUNNER_TEMP/$mode.out" 2> "$RUNNER_TEMP/$mode.err"
+            test ! -s "$RUNNER_TEMP/$mode.err"
+            cat "$RUNNER_TEMP/$mode.out"
+            grep -Ex 'GENERATION_MODEL_PASS initial=one words=161051 transitions=805255 reused=[1-9][0-9]* stale_claims=[1-9][0-9]* exhausted=0 retained=[1-9][0-9]*' "$RUNNER_TEMP/$mode.out"
+            grep -Ex 'GENERATION_MODEL_PASS initial=near_max words=161051 transitions=805255 reused=[1-9][0-9]* stale_claims=[1-9][0-9]* exhausted=[1-9][0-9]* retained=[1-9][0-9]*' "$RUNNER_TEMP/$mode.out"
+            grep -Fx 'GENERATION_DIRECTED_PASS cases=3' "$RUNNER_TEMP/$mode.out"
+          done
+          diff "$RUNNER_TEMP/optimized.out" "$RUNNER_TEMP/sanitized.out"
+          git diff --exit-code HEAD --

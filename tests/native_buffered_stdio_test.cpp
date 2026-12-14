@@ -1,0 +1,80 @@
+#include "oreslang/runtime/NativeBufferedStdio.hpp"
+#include <cassert>
+#include <iostream>
+using Q=oreslang::runtime::NativeBufferedStdio;
+using R=Q::Result;
+int main(){
+    Q::Owner a{1,1},b{1,2};
+    Q q(4,4,4,8);
+    assert(q.admit(a,"123").result==R::Accepted);
+    auto first=q.take_sink();assert(first && first->payload=="123");
+    auto head=q.admit(a,"XX"),tail=q.admit(b,"Y");
+    assert(head.result==R::Pending && tail.result==R::Pending);
+    assert(q.take_ready(b,tail.ticket)==R::Pending);
+    assert(!q.cancel(b,head.ticket) && q.cancel(a,head.ticket));
+    assert(q.take_ready(a,tail.ticket)==R::Stale);
+    assert(q.take_ready(b,tail.ticket)==R::Accepted);
+    assert(q.take_ready(b,tail.ticket)==R::Stale && !q.cancel(b,tail.ticket));
+    assert(q.accepted_bytes()==4 && q.finish_sink(first->ticket,true)==R::Accepted);
+    auto last=q.take_sink();assert(last && last->payload=="Y");
+    assert(q.finish_sink(last->ticket,true)==R::Accepted && q.drained());
+    std::cout<<"PASS: FIFO, cancellation, byte cap and generation\n";
+    Q x(1,4,1,4),y(1,4,1,4);
+    assert(x.admit(a,"1234").result==R::Accepted && y.admit(a,"1234").result==R::Accepted);
+    auto tx=x.admit(a,"a"),ty=y.admit(a,"b");
+    assert(tx.result==R::Pending && ty.result==R::Pending);
+    assert(!y.cancel(a,tx.ticket) && y.take_ready(a,tx.ticket)==R::Stale);
+    auto sx=x.take_sink(),sy=y.take_sink();assert(sx && sy);
+    assert(y.finish_sink(sx->ticket,true)==R::Stale && y.finish_sink(sy->ticket,true)==R::Accepted);
+    assert(y.admit(b,"z").result==R::Quota);
+    y.retire(a);assert(y.take_ready(a,ty.ticket)==R::Stale);
+    auto next=y.admit(b,"z");assert(next.result==R::Pending);
+    y.retire(a);assert(y.take_ready(b,next.ticket)==R::Pending);
+    sy=y.take_sink();assert(sy && y.finish_sink(sy->ticket,true)==R::Accepted);
+    assert(y.take_ready(b,next.ticket)==R::Accepted);
+    x.abort();assert(x.take_ready(a,tx.ticket)==R::Failed && x.accepted_bytes()==4 && !x.drained());
+    assert(x.finish_sink(sx->ticket,true)==R::Failed && x.drained() && x.accepted_bytes()==0);
+    std::cout<<"PASS: descriptor fences, ready quotas, retirement and abort\n";
+    Q z(1,4,2,2);
+    for(auto bad:{"\xc0\x80","\xed\xa0\x80","\xf4\x90\x80\x80","\xe2\x82","\x80"})
+        assert(z.admit(a,bad).result==R::Invalid);
+    assert(z.admit(a,"\xf0\x9f\x98\x80x").result==R::Oversize);
+    assert(z.admit(a,"").result==R::Accepted);
+    auto p=z.admit(a,"yy");assert(p.result==R::Pending);
+    assert(z.admit(b,"z").result==R::Quota);
+    z.seal();assert(z.take_ready(a,p.ticket)==R::Closed && z.admit(b,"z").result==R::Closed);
+    auto empty=z.take_sink();assert(empty && empty->payload.empty());
+    assert(z.finish_sink(empty->ticket,true)==R::Accepted && z.drained());
+    std::cout<<"PASS: strict UTF-8, empty records, seal and quotas\n";
+    Q fast(2,8,1,8);
+    assert(fast.try_admit_immediate(a,"")==R::Accepted);
+    auto active=fast.take_sink();assert(active && active->payload.empty());
+    assert(fast.try_admit_immediate(a,"")==R::Accepted);
+    for(int attempt=0;attempt<128;++attempt)
+        assert(!fast.try_admit_immediate(b,"B"));
+    assert(fast.accepted_records()==2 && fast.pending_records()==0);
+    auto pending=fast.admit(b,"B");
+    assert(pending.result==R::Pending && pending.ticket.id==active->ticket.id+2);
+    assert(!fast.try_admit_immediate(a,"C"));
+    assert(fast.finish_sink(active->ticket,true)==R::Accepted);
+    assert(fast.take_ready(b,pending.ticket)==R::Accepted);
+    auto second=fast.take_sink();assert(second && second->payload.empty());
+    assert(fast.finish_sink(second->ticket,true)==R::Accepted);
+    auto third=fast.take_sink();assert(third && third->payload=="B");
+    assert(fast.finish_sink(third->ticket,true)==R::Accepted && fast.drained());
+    assert(fast.try_admit_immediate({0,1},"x")==R::Invalid);
+    assert(fast.try_admit_immediate(a,"\xed\xa0\x80")==R::Invalid);
+    assert(fast.try_admit_immediate(a,"\xf0\x9f\x98\x80\xf0\x9f\x98\x80x")==R::Oversize);
+    assert(fast.try_admit_immediate(a,"\xc3\xa9")==R::Accepted);
+    auto held=fast.take_sink();assert(held && held->payload.size()==2);
+    fast.abort();
+    assert(fast.accepted_bytes()==2 && !fast.drained());
+    assert(fast.try_admit_immediate(b,"C")==R::Failed);
+    assert(fast.finish_sink(held->ticket,true)==R::Failed && fast.drained());
+    assert(fast.accepted_bytes()==0);
+    Q closed;
+    closed.seal();
+    assert(closed.try_admit_immediate(a,"")==R::Closed);
+    std::cout<<"PASS: immediate admission, no receipt or ID on pressure, FIFO and physical charge\n";
+
+}

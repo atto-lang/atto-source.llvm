@@ -1,0 +1,32 @@
+define class Data as
+  pub let int value = 0;
+end
+fnc set_value(borrow! mut Data data, int value) -> int {
+  data.value = value;
+  return data.value;
+}
+fnc difference(borrow! Data a, borrow! Data b) -> int {
+  return a.value - b.value;
+}
+fnc forward_two(borrow! Data a, borrow! Data b) -> int {
+  return difference(a, b);
+}
+fnc swapped(borrow! Data a, borrow! Data b) -> int {
+  return difference(b, a);
+}
+fnc duplicated(borrow! Data a, borrow! Data b) -> int {
+  return difference(a, a);
+}
+fnc sum_six(borrow! Data a, borrow! Data b, borrow! Data c, borrow! Data d, borrow! Data e, borrow! Data f) -> int {
+  return a.value + b.value + c.value + d.value + e.value + f.value;
+}
+fnc forward_six(borrow! Data a, borrow! Data b, borrow! Data c, borrow! Data d, borrow! Data e, borrow! Data f) -> int {
+  return sum_six(a, b, c, d, e, f);
+}
+pub fnc main() -> int {
+  let mut Data a = new Data();
+  let mut Data b = new Data();
+  let int x = set_value(borrow! mut a, 7);
+  let int y = set_value(borrow! mut b, 14);
+  return forward_two(borrow! b, borrow! a) + swapped(borrow! a, borrow! b) + duplicated(borrow! a, borrow! b) + forward_six(borrow! a, borrow! a, borrow! a, borrow! a, borrow! a, borrow! a) - x - y + 7;
+}

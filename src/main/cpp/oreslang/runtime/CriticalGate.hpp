@@ -1,4 +1,5 @@
 #pragma once
+#include "oreslang/runtime/MonotonicDomainV1.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -9,6 +10,13 @@
 #include <stdexcept>
 
 namespace oreslang::runtime {
+namespace detail {
+inline std::uint64_t reserve_critical_scope(oreslang::MonotonicDomainV1& scopes) {
+    const auto scope = scopes.try_issue();
+    if (scope == 0) throw std::overflow_error("critical scope ids exhausted");
+    return scope;
+}
+} // namespace detail
 
 /**
  * A capacity-one, FIFO logical invocation queue; never an OS mutex held
@@ -45,9 +53,7 @@ public:
     };
     static constexpr std::size_t max_waiters = 8192;
 
-    CriticalGate() : scope_(next_scope_.fetch_add(1, std::memory_order_relaxed) + 1) {
-        if (scope_ == 0) throw std::overflow_error("critical scope ids exhausted");
-    }
+    CriticalGate() : scope_(detail::reserve_critical_scope(scopes_)) {}
     CriticalGate(const CriticalGate&) = delete;
     CriticalGate& operator=(const CriticalGate&) = delete;
 
@@ -111,7 +117,7 @@ private:
         }
     }
 
-    inline static std::atomic<std::uint64_t> next_scope_{0};
+    inline static oreslang::MonotonicDomainV1 scopes_{};
     const std::uint64_t scope_;
     mutable std::mutex mu_;
     std::uint64_t issued_ = 0;
