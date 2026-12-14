@@ -97,6 +97,92 @@ mod tests{
         assert!(compile_portable(&src.replace("pub fnc","fnc"),"pkg","1.0.0","billing","value").is_err());
         println!("LLVM_PORTABLE_PROVIDER_IR_PASS");
     }
+    // Opt-in: cargo test portable_provider_native_status -- --ignored --nocapture
+    // This exercises the production compiler's emitted IR; no replacement IR.
+    #[test]
+    #[ignore = "requires native clang and executable host"]
+    fn portable_provider_native_status(){
+        use std::{fs, process::Command, time::{SystemTime, UNIX_EPOCH}};
+        let dir=std::env::temp_dir().join(format!("atto-provider-{}-{}",
+            std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
+        let _cleanup=Cleanup(dir.clone());
+        let clang=std::env::var_os("CLANG").unwrap_or_else(||"clang".into());
+        // Vendored, byte-identical projection of conformance PR #1739.
+        // No network dependency or new parser crate in the compiler tests.
+        let fixture = include_str!("../verification/foreign-source/portable-checked-scalar-v1.tsv");
+        let mut rows = fixture.lines();
+        assert_eq!(rows.next(), Some("# atto.portable-checked-scalar.v1"));
+        assert_eq!(rows.next(), Some("# source JSON git blob: 2cf341a159d9873ab48d032b6954038256b5ed90"));
+        assert_eq!(rows.next(), Some("id\texpression\tstatus\tvalue"));
+        let mut cases = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut counts = [0usize; 3];
+        for (index, row) in rows.enumerate() {
+            let fields: Vec<_> = row.split('\t').collect();
+            assert_eq!(fields.len(), 4, "malformed fixture row {index}");
+            assert_eq!(fields[0], format!("scalar-{:02}", index + 1));
+            let expr = fields[1];
+            assert!(!expr.is_empty() && expr.len() <= 1024 &&
+                expr.bytes().all(|b| b.is_ascii_digit() || b" +-*/()".contains(&b)));
+            assert!(seen.insert(expr), "duplicate expression");
+            let status: i32 = fields[2].parse().expect("canonical status");
+            assert!((0..=2).contains(&status));
+            let value: i64 = if status == 0 {
+                fields[3].parse().expect("canonical signed value")
+            } else {
+                assert_eq!(fields[3], "-");
+                0
+            };
+            counts[status as usize] += 1;
+            cases.push((expr, status, value));
+        }
+        assert_eq!(counts, [6, 7, 3]);
+        assert_eq!(cases.len(), 16);
+        let name=export_name("pkg","1.0.0","billing","value").unwrap()
+            .strip_suffix("_llvm_i64ret0").unwrap().to_owned()+"_portable_i64a0";
+        let mut checks=0;
+        for (index,(expr,status,value)) in cases.iter().enumerate(){
+            let src=format!("namespace billing;\npub fnc value(): int {{ return {expr}; }}\n");
+            let ir=compile_portable(&src,"pkg","1.0.0","billing","value").unwrap();
+            let ll=dir.join("guest.ll");
+            let c=dir.join("observer.c");
+            let exe=dir.join("observer");
+            fs::write(&ll,ir).unwrap();
+            // Vary every reserved ABI argument and the output pre-state.
+            // A failed invocation must preserve output AND neighboring canaries.
+            let observer=format!(r#"
+#include <stdint.h>
+#include <inttypes.h>
+extern int32_t {name}(int64_t,int64_t,int64_t,int64_t,int64_t*);
+int main(void) {{
+    const int64_t initial[] = {{0, INT64_MIN, INT64_MAX}};
+    for (int i=0;i<3;i++) {{
+        int64_t slots[3] = {{INT64_C(123456789), initial[i], INT64_C(987654321)}};
+        int32_t actual = {name}(i,-i,INT64_MIN,INT64_MAX,&slots[1]);
+        if (actual != {status}) return 1;
+        if (slots[0] != INT64_C(123456789) || slots[2] != INT64_C(987654321)) return 2;
+        if (slots[1] != ({status} == 0 ? (int64_t)UINT64_C({bits}) : initial[i])) return 3;
+    }}
+    return 0;
+}}
+"#,bits=*value as u64);
+            fs::write(&c,observer).unwrap();
+            for opt in ["-O0","-O2"]{
+                let build=Command::new(&clang).arg(opt).arg(&ll).arg(&c).arg("-o").arg(&exe)
+                    .output().expect("native clang invocation");
+                assert!(build.status.success(),"case {index} {expr} {opt}: {}",
+                    String::from_utf8_lossy(&build.stderr));
+                let run=Command::new(&exe).output().expect("native provider invocation");
+                assert!(run.status.success(),"case {index} {expr} {opt}: {:?}",run.status);
+                checks+=3;
+            }
+        }
+        assert_eq!(checks,96);
+        println!("LLVM_PORTABLE_PROVIDER_NATIVE_STATUS_PASS cases=16 configurations=2 checks={checks}");
+    }
     #[test]
     fn qualified_llvm_provider_identity_and_ir(){
         let src="namespace billing;\npub fnc value(): int { return 4294967298; }\n";
