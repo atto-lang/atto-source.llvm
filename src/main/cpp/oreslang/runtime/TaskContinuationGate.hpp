@@ -19,6 +19,11 @@ namespace oreslang::runtime {
  * the link or destroying the stores. close() cancels any still-unclaimed
  * continuation; a CLAIMED continuation must be finished by its owner.
  *
+ * Construction can reject a registration (including identity exhaustion).
+ * On failure the caller still owns the original suspension link and must
+ * settle it or preserve another already-admitted binding. A failed binding
+ * must not cancel an existing owner's valid continuation.
+ *
  * This is a host scheduler primitive, NOT a guest Task/Future<T> ABI.
  */
 class TaskContinuationGate final {
@@ -46,10 +51,14 @@ public:
             OresNativeContinuationStore* continuations,
             OresNativeSuspensionLink link,
             uint64_t expected_code_generation,
-            OresNativeAllocationDomainRef expected_allocation) {
+            OresNativeAllocationDomainRef expected_allocation,
+            OresNativeContinuationBoundary expected_boundary =
+                ORES_CONTINUATION_BOUNDARY_AWAIT) {
         if (!authority || !executions || !continuations ||
                 expected_code_generation == 0 ||
                 expected_allocation.kind == ORES_ALLOCATION_DOMAIN_NONE ||
+                (expected_boundary != ORES_CONTINUATION_BOUNDARY_AWAIT &&
+                 expected_boundary != ORES_CONTINUATION_BOUNDARY_TASK_JOIN) ||
                 !ores_native_store_handle_valid(link.parent) ||
                 !ores_native_store_handle_valid(link.continuation))
             throw std::invalid_argument("invalid native task continuation binding");
@@ -59,10 +68,11 @@ public:
                 continuations, link.continuation, &record) ||
                 record.state != ORES_CONTINUATION_PENDING ||
                 /*
-                 * A Task Future waiter must not borrow supervisor CONTROL,
-                 * spawn, actor-mail or unrelated completion boundaries.
+                 * The default is AWAIT. Native pthread join adapters must
+                 * explicitly opt in to TASK_JOIN; neither may borrow spawn,
+                 * actor-message, CONTROL or each other's continuation.
                  */
-                record.boundary != ORES_CONTINUATION_BOUNDARY_AWAIT ||
+                record.boundary != expected_boundary ||
                 /*
                  * Reject a cross-code-reload or cross-actor/task reuse even
                  * when the logical execution handle itself is valid.
@@ -88,7 +98,8 @@ public:
         revocation_ = shared_->authority->on_revoke([weak]() noexcept {
             if (auto active = weak.lock()) (void)active->revoke();
         });
-        // on_revoke synchronously rejects a previously cancelled authority.
+        // on_revoke immediately revokes pending/ready waits of a retired or
+        // cancelled authority, without requiring a stored hook identity.
     }
 
     TaskContinuationGate(const TaskContinuationGate&) = delete;

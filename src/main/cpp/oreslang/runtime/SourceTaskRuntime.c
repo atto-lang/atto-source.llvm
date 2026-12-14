@@ -213,6 +213,13 @@ int oreslang_source_task_start_i64_checked(
         OresSourceTaskI64Producer producer, void** out_task) {
     if (!producer || !out_task) return ORES_SOURCE_TASK_INVALID;
     *out_task = NULL;
+    /* This legacy capture-free Task<int> ABI owns a separate one-actor
+     * scheduler. An actor's task must instead use its owning actor pool,
+     * which native compiler lowering has not implemented yet. Reject before
+     * allocation, admitting a task, or creating a worker; never silently
+     * move guest code to a foreign scheduler/supervisor domain. */
+    if (ores_native_actor_scheduler_in_any_actor_turn())
+        return ORES_SOURCE_TASK_ACTOR_POOL_UNSUPPORTED;
 
     SourceTaskI64* task = (SourceTaskI64*)calloc(1, sizeof(*task));
     if (!task) return ORES_SOURCE_TASK_RESOURCE_EXHAUSTED;
@@ -316,6 +323,10 @@ int oreslang_source_task_await_i64_checked(void* opaque, int64_t* out_result) {
         if (pthread_mutex_unlock(&runtime.mutex) != 0) abort();
         return ORES_SOURCE_TASK_WOULD_DEADLOCK;
     }
+    if (ores_native_actor_scheduler_is_any_current_carrier()) {
+        if (pthread_mutex_unlock(&runtime.mutex) != 0) abort();
+        return ORES_SOURCE_TASK_CARRIER_WAIT_UNSUPPORTED;
+    }
     ++runtime.active_awaiters;
     if (pthread_mutex_unlock(&runtime.mutex) != 0) abort();
 
@@ -353,6 +364,10 @@ int64_t oreslang_source_task_await_i64(void* task) {
 }
 
 int oreslang_source_task_runtime_shutdown(void) {
+    /* Host-only teardown can wait for external awaiters and join another
+     * scheduler. Reject every physical carrier before any blocking lock,
+     * even if the producer has already completed and been consumed. */
+    if (ores_native_actor_scheduler_is_any_current_carrier()) return 0;
     if (pthread_mutex_lock(&runtime.mutex) != 0) abort();
     OresNativeActorScheduler* scheduler = runtime.scheduler;
     OresNativeActorRef actor = runtime.actor;

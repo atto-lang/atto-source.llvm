@@ -13,7 +13,12 @@ typedef enum {
     ORES_SOURCE_TASK_INVALID = 1,
     ORES_SOURCE_TASK_WOULD_DEADLOCK = 2,
     ORES_SOURCE_TASK_ALREADY_CONSUMED = 3,
-    ORES_SOURCE_TASK_RESOURCE_EXHAUSTED = 4
+    ORES_SOURCE_TASK_RESOURCE_EXHAUSTED = 4,
+    /* This narrow scalar Task ABI has no actor-incarnation routing.
+     * An actor task must NEVER silently use its synthetic native pool. */
+    ORES_SOURCE_TASK_ACTOR_POOL_UNSUPPORTED = 5,
+    /* A different carrier would need a resumable await path. */
+    ORES_SOURCE_TASK_CARRIER_WAIT_UNSUPPORTED = 6
 } OresSourceTaskStatus;
 
 /*
@@ -86,6 +91,7 @@ int64_t oreslang_source_task_local_i64_get(void);
  * Called by the compiler-owned native main wrapper after the guest main has
  * consumed its Task. Physically drains/stops the scheduler before releasing
  * the Task object. Returns 1 on clean retirement, 0 on contract violation.
+ * Every native scheduler carrier is rejected before teardown or waiting.
  */
 int oreslang_source_task_runtime_shutdown(void);
 
