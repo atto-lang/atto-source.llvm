@@ -488,6 +488,7 @@ public:
         if (source_.substr(at_, 2) == "==") {
             at_ += 2;
             return {Kind::Symbol, source_.substr(start, 2), start};
+        }
         // !eq is an atomic AttoLang inequality token. Never split it into
         // unary ! and identifier eq, and never consume the prefix of !eqname.
         // Legacy != remains supported until an explicit, versioned .ores
@@ -495,27 +496,6 @@ public:
         if (source_.substr(at_, 3) == "!eq" &&
                 (at_ + 3 == source_.size() ||
                  !identifier_part_at(source_, at_ + 3))) {
-            at_ += 3;
-            return {Kind::Symbol, source_.substr(start, 3), start};
-        }
-        // AttoLang's contiguous !eq alias is a single inequality token.
-        // Normalize it to the same static 'neq' operator used by the native
-        // equality CFG; never consume a prefix of an identifier (!equal).
-        // This lexer has already skipped comments and quoted source.
-        if (source_.substr(at_, 3) == "!eq") {
-            const auto end = at_ + 3;
-            if (end == source_.size() || !identifier_part_at(source_, end)) {
-                at_ = end;
-                return {Kind::Identifier, "neq", start};
-            }
-        }
-        // AttoLang's contiguous !eq inequality alias is a single token.
-        // The identifier boundary matters: "!equation" is NOT "!eq" + "uation".
-        // This is syntax-only normalization into the existing native NotEqual
-        // expression kind; no reflection, interpreter or runtime dispatch.
-        if (source_.substr(at_, 3) == "!eq" &&
-            (at_ + 3 == source_.size() ||
-             !identifier_part_at(source_, at_ + 3))) {
             at_ += 3;
             return {Kind::Symbol, source_.substr(start, 3), start};
         }
@@ -536,7 +516,6 @@ public:
         }
         // Contiguous comparison/logical operators are single tokens, matching
         // the Java/Graal precedence grammar.
-        for (std::string_view op : {"->", "::", "|>", "<|", "==", "!=", "<=", ">=", "&&", "||", "^^"}) {
         for (std::string_view op : {"->", "::", "|>", "<|", "==", "!=", "<=", ">=", "&&", "||", "^^", ".(", ".{"}) {
             if (source_.substr(at_, 2) == op) {
                 at_ += 2;
@@ -7006,7 +6985,6 @@ private:
             struct Receivers { std::unordered_set<std::string>& target; std::unordered_set<std::string> saved;
                 ~Receivers() { target = std::move(saved); } } receivers{class_receivers_, class_receivers_};
             std::vector<Statement> actions;
-            while (token_.text != "}" && token_.text != "fi") {
             while (token_.text != "}" && (!then_scope || (token_.text != "fi" && token_.text != "else" && token_.text != "elif"))) {
                 if (token_.kind == Kind::End || actions.size() == 16)
                     fail("native conditional arm limit exceeded (16)");
@@ -7082,18 +7060,6 @@ private:
                     actions.push_back(std::move(inverted));
                     continue;
                 }
-                if ((token_.text == "if" || token_.text == "ifnot" ||
-                        token_.text == "unless") && !finally_scope) {
-                    const bool inverted = token_.text != "if";
-                    const auto condition_offset = token_.offset;
-                    advance(); statement.kind = Statement::Kind::Conditional;
-                    statement.condition = expression();
-                    if (inverted) {
-                        auto negative = make_expression(Expression::Kind::LogicalNot, condition_offset);
-                        negative->left = std::move(statement.condition);
-                        statement.condition = std::move(negative);
-                    }
-                    if (accept_keyword_if_header()) {
                 const bool explicit_do_if = token_.text == "do" &&
                     (peek_next().text == "if" || peek_next().text == "ifnot" || peek_next().text == "unless");
                 if ((token_.text == "if" || token_.text == "ifnot" || token_.text == "unless" || explicit_do_if)
@@ -7103,11 +7069,6 @@ private:
                     advance();
                     statement.kind = Statement::Kind::Conditional;
                     statement.condition = expression();
-                    const bool then_form = accept_keyword_if_header();
-                    if (then_form) {
-                        statement.then_statements = branch_arm(false, true);
-                        if (accept("else")) statement.else_statements = branch_arm(false, true);
-                        require("fi");
                     if (negated) {
                         auto inverted = make_expression(Expression::Kind::LogicalNot, statement.offset);
                         inverted->left = std::move(statement.condition);
@@ -7550,12 +7511,6 @@ private:
         bool return_guards_started = false;
         bool terminal_try_finally = false;
         std::size_t branch_count = 0;
-        while (token_.text != "return") {
-            if (token_.text == "do") {
-                Lexer next = lexer_;
-                const auto first = next.next().text;
-                if ((first == "nb" || first == "task") && next.next().text == "{")
-                    fail("native Task block lowering unsupported: capture ownership, scheduler and cancellation required");
         // Legacy guards are emitted after the statement list. When the next
         // conditional needs structured CFG, move the preceding guards into
         // that list in source order instead of allowing it to leapfrog them.
@@ -7609,6 +7564,12 @@ private:
             return_guards_started = false;
         };
         while ((token_.text != "return" && token_.text != "^")) {
+            if (token_.text == "do") {
+                Lexer next = lexer_;
+                const auto first = next.next().text;
+                if ((first == "nb" || first == "task") && next.next().text == "{")
+                    fail("native Task block lowering unsupported: capture ownership, scheduler and cancellation required");
+            }
             if (token_.text == "^?" || token_.text == "return?" ||
                     token_.text == "^?=" || token_.text == "return?=") {
                 // Closed i64/bool lexical callable slice only. Never reinterpret
@@ -11062,12 +11023,14 @@ private:
         }
         require(">");
         fail("native Result<void, ArrayError> requires tagged construction, must-use proof and match lowering; no LLVM IR");
+    }
     // Preserve legacy ': int' while admitting the canonical '-> int'.
     // Only return-type positions use this helper; class fields and named
     // parameter syntax retain their existing ':' grammar.
     void require_return_type_separator() {
         if (!accept(":") && !accept("->"))
             fail("expected return type separator ':' or '->'");
+    }
     // Caret is a lexical return statement, never an expression operator.
     // Reuse the checked CFG/cleanup lowering of the return keyword.
     bool accept_return_marker() {
