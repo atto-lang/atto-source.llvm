@@ -4275,10 +4275,6 @@ if(BUILD_TESTING)
         --diagnostic "native tilde map/record literal unsupported")
     oreslang_contract_test(native_match_fallback_hardening_1
         dispatch-value-match-wildcard-then-default-reject.ores
-        --diagnostic "native value match wildcard arm must be last")
-    oreslang_contract_test(native_match_fallback_hardening_2
-        dispatch-do-match-wildcard-then-default-reject.ores
-        --diagnostic "native do match wildcard arm must be last")
         --diagnostic "native value match can contain only one default arm")
     oreslang_contract_test(native_match_fallback_hardening_2
         dispatch-do-match-wildcard-then-default-reject.ores
@@ -4458,7 +4454,6 @@ if(BUILD_TESTING)
         --diagnostic "duplicate native value switch case")
     oreslang_contract_test(native_value_dispatch_type_mismatch_rejected
         dispatch-value-arm-type-mismatch.ores
-        --diagnostic "ternary arms require a common scalar type")
         --diagnostic "impossible native cast")
     oreslang_contract_test(native_dispatch_result_whole_default_mismatch
         dispatch-result-whole-default-mismatch.ores
@@ -4571,10 +4566,6 @@ if(BUILD_TESTING)
     oreslang_contract_test(native_array_try_add_scalar_status_unavailable
         unsafe-native-array-try-add-result-reject.ores
         --diagnostic "native Array<int> effect supports only add(value) or set(index,value); scalar expression supports only get(index)")
-    oreslang_contract_test(native_array_try_add_discard_unavailable
-        unsafe-native-array-try-add-discard-reject.ores
-        --diagnostic "native Array<int> effect supports only add(value) or set(index,value)")
-        --diagnostic "native Array<int> effect supports only add(value) or set(index,value)\; scalar expression supports only get(index)")
     oreslang_contract_test(native_array_try_add_discard_unavailable
         unsafe-native-array-try-add-discard-reject.ores
         --diagnostic "native array effect supports only add(value) or set(index,value)")
