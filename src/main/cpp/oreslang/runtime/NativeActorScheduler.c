@@ -1205,7 +1205,7 @@ OresNativeSendStatus ores_native_actor_scheduler_submit_selectable_async(
     if (!out) return ORES_NATIVE_SEND_INVALID_REF;
     *out = (OresNativeAsyncSendTicket){0};
     if (!s || !select_token.arbiter
-            || !ores_native_select_token_registered(select_token))
+            || !ores_native_select_token_registration_identity(select_token))
         return ORES_NATIVE_SEND_INVALID_REF;
 
     lock(s);

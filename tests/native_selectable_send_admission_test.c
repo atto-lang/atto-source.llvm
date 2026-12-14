@@ -355,12 +355,20 @@ static void winner_race_beats_registration_exhaustion(void) {
      * not overwrite an already-completed selection with setup failure. */
     CHECK(ores_native_select_try_commit(other_arm) == ORES_NATIVE_SELECT_WON);
 
+    CHECK(ores_native_select_token_registration_identity(send_arm));
+    CHECK(!ores_native_select_token_registered(send_arm));
     OresNativeAsyncSendTicket refused = {0};
     CHECK(ores_native_actor_scheduler_submit_selectable_async(
         scheduler, target, 64, send_arm, &refused)
         == ORES_NATIVE_SEND_CANCELLED);
     CHECK(refused.generation == 0);
     CHECK(ores_native_select_active_tokens(&select) == 0);
+    CHECK(!ores_native_select_token_registration_identity(send_arm));
+    OresNativeAsyncSendTicket replay = {0};
+    CHECK(ores_native_actor_scheduler_submit_selectable_async(
+        scheduler, target, 65, send_arm, &replay)
+        == ORES_NATIVE_SEND_INVALID_REF);
+    CHECK(replay.generation == 0);
 
     uint64_t winner = UINT64_MAX;
     CHECK(ores_native_select_winner(&select, &winner));

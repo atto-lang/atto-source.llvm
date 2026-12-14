@@ -311,7 +311,9 @@ static inline int ores_native_select_register(
     return 1;
 }
 
-static inline int ores_native_select_token_registered(
+/* Identity and REGISTERED state are distinct from whether arbitration is OPEN.
+ * A source handoff must still retire a valid registered loser after a winner. */
+static inline int ores_native_select_token_registration_identity(
         OresNativeSelectToken token) {
     if (!token.arbiter || !token.selection_generation
             || !token.arm_generation
@@ -326,8 +328,14 @@ static inline int ores_native_select_token_registered(
                 &token.arbiter->arms[token.arm].state,
                 memory_order_acquire) != ORES_NATIVE_SELECT_ARM_REGISTERED)
         return 0;
-    return atomic_load_explicit(
-        &token.arbiter->winner, memory_order_acquire) == 0;
+    return 1;
+}
+
+static inline int ores_native_select_token_registered(
+        OresNativeSelectToken token) {
+    return ores_native_select_token_registration_identity(token)
+        && atomic_load_explicit(
+            &token.arbiter->winner, memory_order_acquire) == 0;
 }
 
 /*
