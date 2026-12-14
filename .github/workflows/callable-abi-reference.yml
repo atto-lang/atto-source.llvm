@@ -1,0 +1,29 @@
+name: Handwritten callable ABI host reference
+on:
+  pull_request:
+    paths:
+      - 'tests/callable_abi_reference.*'
+      - '.github/workflows/callable-abi-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute handwritten reference only (not compiler output)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD 'HEAD^{tree}'
+          bash tests/callable_abi_reference.sh | tee "$RUNNER_TEMP/callable.log"
+          test "$(grep -Fc 'PASS native reference: 30001 calls; zero wrapped allocations' "$RUNNER_TEMP/callable.log")" = 5
+          grep -Fx 'HOST_REFERENCE_ONLY: five configurations passed' "$RUNNER_TEMP/callable.log"
+          git diff --exit-code HEAD
