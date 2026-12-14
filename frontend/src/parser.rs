@@ -229,6 +229,7 @@ pub struct Parser {
     struct_target: bool,
     struct_value_bindings: Option<Vec<Pos>>,
     pattern_constants: std::collections::BTreeMap<String, (bool, Pattern)>,
+    named_pattern_enums: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<i64>>>,
     named_pattern_enums: std::collections::BTreeMap<String, std::collections::BTreeMap<String, NamedPatternTemplate>>,
     pattern_array_elements: std::collections::BTreeMap<String, Vec<Pattern>>,
     pattern_name_uses: std::collections::BTreeSet<usize>,
@@ -2495,6 +2496,7 @@ impl Parser {
     }
 
     fn parse_return_match(&mut self, pos: Pos) -> R<Stmt> {
+        self.expect_word("match")?;
         let switch = self.eat_word("switch");
         if !switch { self.expect_word("match")?; }
         let result_type = if self.eat(&Tok::Lt) {
@@ -2522,6 +2524,7 @@ impl Parser {
             }
             self.grow(1)?;
             let apos = self.pos();
+            let pattern = if self.word_at(0).is_some_and(|n| self.named_pattern_enums.contains_key(n)) {
             let mut interval = None;
             let pattern = if switch {
                 if self.eat_word("default") {
@@ -2563,6 +2566,7 @@ impl Parser {
                     return Err(unsupported(apos, "named pattern requires typed int return match"));
                 }
                 named = true;
+                Pattern::Int(self.named_pattern_ref(true)?)
                 let (lo, hi) = self.named_pattern_ref(true)?;
                 interval = Some((lo, hi));
                 if lo == hi && lo >= i64::MIN as i128 && hi <= i64::MAX as i128 { Pattern::Int(lo as i64) }
@@ -2584,6 +2588,11 @@ impl Parser {
             self.expect(Tok::Arrow, "'->' in a return match arm")?;
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
+                if result_type.is_some() {
+                    return Err(unsupported(apos, "braced typed match requires checked result-flow lowering"));
+                }
+                let body = self.parse_block()?;
+                if !Self::return_match_arm_has_result(&body) {
                 let mut body = self.parse_block()?;
                 if let Some(ty) = result_type {
                     let mut next = 0;
@@ -2932,6 +2941,24 @@ impl Parser {
             if member == name || members.contains_key(&member) || members.len() >= 64 {
                 return Err(Diagnostic::new(mpos, "E_PATTERN_NAME", "duplicate, reserved or excessive named pattern member"));
             }
+            let parameter = if self.eat(&Tok::LParen) {
+                self.expect_word("int")?;
+                let (param, ppos) = self.ident("a pattern parameter")?;
+                if param == name {
+                    return Err(Diagnostic::new(ppos, "E_PATTERN_NAME", "pattern parameter shadows its namespace"));
+                }
+                self.expect(Tok::RParen, "')' after pattern parameter")?;
+                Some(param)
+            } else { None };
+            self.expect(Tok::Arrow, "'->' in named pattern declaration")?;
+            let value = if let Some(param) = parameter {
+                self.expect_word("on")?;
+                self.expect_word(&param)?;
+                None
+            } else if self.eat_word("on") {
+                Some(self.named_pattern_i64()?)
+            } else {
+                Some(self.named_pattern_ref(false)?)
             let mut params = Vec::new();
             if self.eat(&Tok::LParen) {
                 loop {
@@ -2997,6 +3024,7 @@ impl Parser {
         Ok(())
     }
 
+    fn named_pattern_ref(&mut self, allow_parameter: bool) -> R<i64> {
     fn named_pattern_ref(&mut self, allow_parameter: bool) -> R<(i128, i128)> {
         let pos = self.pos();
         let index = self.i;
@@ -3006,6 +3034,17 @@ impl Parser {
         let value = self.named_pattern_enums.get(&name).and_then(|m| m.get(&member)).copied()
             .ok_or_else(|| Diagnostic::new(pos, "E_PATTERN_NAME", "unknown or forward/cyclic named pattern member"))?;
         self.pattern_name_uses.insert(index);
+        if let Some(n) = value {
+            if *self.peek() == Tok::LParen {
+                return Err(Diagnostic::new(pos, "E_PATTERN_TYPE", "closed pattern takes no arguments"));
+            }
+            Ok(n)
+        } else {
+            if !allow_parameter { return Err(unsupported(pos, "parameterized pattern alias")); }
+            self.expect(Tok::LParen, "'(' before named pattern input")?;
+            let n = self.named_pattern_i64()?;
+            self.expect(Tok::RParen, "')' after named pattern input")?;
+            Ok(n)
         if let NamedPatternTemplate::Closed(lo,hi) = value {
             if *self.peek() == Tok::LParen {
                 return Err(Diagnostic::new(pos, "E_PATTERN_TYPE", "closed pattern takes no arguments"));

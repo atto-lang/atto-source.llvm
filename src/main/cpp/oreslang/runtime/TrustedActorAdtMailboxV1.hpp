@@ -13,12 +13,13 @@ public:
     TrustedActorAdtMailboxV1(std::shared_ptr<TrustedActorBufferPool> pool,
                             TrustedBufferActor recipient, std::size_t slots)
         : pool_(std::move(pool)), mailbox_(pool_,recipient,checked_slots(slots)) {}
-    void send(TrustedBufferActor sender,const Value& value) {
+    void send(TrustedBufferActor sender,const Value& value) { (void)send_with_receipt(sender,value); }
+    std::uint64_t send_with_receipt(TrustedBufferActor sender,const Value& value) {
         const auto frame=Wire::encode(value);
         auto h=pool_->allocate(sender,frame.size());
         try {
             for(std::size_t i=0;i<frame.size();++i) pool_->write(h,sender,i,frame[i]);
-            mailbox_.send(h,sender);
+            return mailbox_.send_with_receipt(h,sender);
         } catch (...) {
             // Failed mailbox admission leaves the allocation sender-owned.
             // Pool retirement may already have reclaimed it.

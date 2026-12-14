@@ -18,9 +18,11 @@ private:
 public:
     using Step = typename Inner::Step;
     using BudgetStep = typename Inner::BudgetStep;
+    using ReadStatus = typename Inner::ReadStatus;
     explicit VersionedLeftRightSnapshotV1(const T& initial, std::uint64_t revision=0) noexcept
         : inner_(Snapshot{revision,initial}), revision_(revision) {}
     std::optional<Snapshot> try_read(std::size_t id) noexcept { return inner_.try_read(id); }
+    std::optional<Snapshot> try_read_detailed(std::size_t id,ReadStatus& status) noexcept { return inner_.try_read_detailed(id,status); }
     Step try_step() noexcept { return inner_.try_step(); }
     BudgetStep try_step_budgeted(std::size_t max_slots) noexcept { return inner_.try_step_budgeted(max_slots); }
     Publish try_publish_if(std::uint64_t expected, const T& value) noexcept {
