@@ -7059,18 +7059,6 @@ private:
                     actions.push_back(std::move(inverted));
                     continue;
                 }
-                if ((token_.text == "if" || token_.text == "ifnot" ||
-                        token_.text == "unless") && !finally_scope) {
-                    const bool inverted = token_.text != "if";
-                    const auto condition_offset = token_.offset;
-                    advance(); statement.kind = Statement::Kind::Conditional;
-                    statement.condition = expression();
-                    if (inverted) {
-                        auto negative = make_expression(Expression::Kind::LogicalNot, condition_offset);
-                        negative->left = std::move(statement.condition);
-                        statement.condition = std::move(negative);
-                    }
-                    if (accept_keyword_if_header()) {
                 const bool explicit_do_if = token_.text == "do" &&
                     (peek_next().text == "if" || peek_next().text == "ifnot" || peek_next().text == "unless");
                 if ((token_.text == "if" || token_.text == "ifnot" || token_.text == "unless" || explicit_do_if)
@@ -7080,11 +7068,6 @@ private:
                     advance();
                     statement.kind = Statement::Kind::Conditional;
                     statement.condition = expression();
-                    const bool then_form = accept_keyword_if_header();
-                    if (then_form) {
-                        statement.then_statements = branch_arm(false, true);
-                        if (accept("else")) statement.else_statements = branch_arm(false, true);
-                        require("fi");
                     if (negated) {
                         auto inverted = make_expression(Expression::Kind::LogicalNot, statement.offset);
                         inverted->left = std::move(statement.condition);
@@ -7528,12 +7511,6 @@ private:
         bool return_guards_started = false;
         bool terminal_try_finally = false;
         std::size_t branch_count = 0;
-        while (token_.text != "return") {
-            if (token_.text == "do") {
-                Lexer next = lexer_;
-                const auto first = next.next().text;
-                if ((first == "nb" || first == "task") && next.next().text == "{")
-                    fail("native Task block lowering unsupported: capture ownership, scheduler and cancellation required");
         // Legacy guards are emitted after the statement list. When the next
         // conditional needs structured CFG, move the preceding guards into
         // that list in source order instead of allowing it to leapfrog them.
@@ -7587,6 +7564,12 @@ private:
             return_guards_started = false;
         };
         while ((token_.text != "return" && token_.text != "^")) {
+            if (token_.text == "do") {
+                Lexer next = lexer_;
+                const auto first = next.next().text;
+                if ((first == "nb" || first == "task") && next.next().text == "{")
+                    fail("native Task block lowering unsupported: capture ownership, scheduler and cancellation required");
+            }
             if (token_.text == "^?" || token_.text == "return?" ||
                     token_.text == "^?=" || token_.text == "return?=") {
                 // Closed i64/bool lexical callable slice only. Never reinterpret
@@ -11031,12 +11014,16 @@ private:
         }
         require(">");
         fail("native Result<void, ArrayError> requires tagged construction, must-use proof and match lowering; no LLVM IR");
+    }
+
     // Preserve legacy ': int' while admitting the canonical '-> int'.
     // Only return-type positions use this helper; class fields and named
     // parameter syntax retain their existing ':' grammar.
     void require_return_type_separator() {
         if (!accept(":") && !accept("->"))
             fail("expected return type separator ':' or '->'");
+    }
+
     // Caret is a lexical return statement, never an expression operator.
     // Reuse the checked CFG/cleanup lowering of the return keyword.
     bool accept_return_marker() {
