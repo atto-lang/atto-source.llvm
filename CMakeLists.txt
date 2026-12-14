@@ -301,6 +301,12 @@ if(ORESLANG_GPU_ACTOR_HOST_ONLY)
     oreslang_gpu_actor_host_test(oreslang-gpu-host-v0-registry
         native_gpu_actor_v0_registry_migration
         tests/gpu_actor_host_turn_bridge_v0_test.cpp)
+    oreslang_gpu_actor_host_test(oreslang-gpu-host-v1-quarantine
+        native_gpu_actor_v1_quarantine
+        tests/gpu_actor_provider_bridge_v1_test.cpp)
+    oreslang_gpu_actor_host_test(oreslang-gpu-host-v2-opencl
+        native_gpu_actor_v2_opencl_mock
+        tests/gpu_actor_opencl_provider_v2_test.cpp)
     target_sources(oreslang-gpu-host-v0-registry PRIVATE
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     oreslang_gpu_actor_host_test(oreslang-gpu-host-v1-quarantine
@@ -346,6 +352,7 @@ if(ORESLANG_GPU_ACTOR_HOST_ONLY)
 
     # Build the physical probe, but never count 77 as a passing GPU test.
     add_executable(oreslang-gpu-physical-prerequisite
+        tests/gpu_actor_opencl_v2_physical_probe.cpp)
         tests/gpu_actor_opencl_v2_physical_probe.cpp
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     target_include_directories(oreslang-gpu-physical-prerequisite PRIVATE
@@ -1269,6 +1276,8 @@ if(BUILD_TESTING)
     # has NO AST/IR/actor execution authority. Node only materializes the
     # already-sha-pinned canonical fixture and is not a guest interpreter.
     find_program(ORE_COUNTER_NODE NAMES node nodejs)
+    # The symlink-negative source-set test requires POSIX symlink semantics.
+    if(ORE_COUNTER_NODE AND UNIX)
     find_program(ORE_COUNTER_GIT NAMES git)
     # The symlink-negative source-set test requires POSIX symlink semantics.
     if(ORE_COUNTER_NODE AND ORE_COUNTER_GIT AND UNIX)
@@ -1283,6 +1292,7 @@ if(BUILD_TESTING)
                 "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/actor-source-set-admission"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/native_actor_source_set_integrity_only.cmake")
         set_tests_properties(native_actor_counter_source_set_integrity_only
+            PROPERTIES TIMEOUT 60)
             PROPERTIES TIMEOUT 120)
     endif()
 
@@ -3040,6 +3050,7 @@ if(BUILD_TESTING)
     # NativeIpcAuthenticatedStreamSession.hpp is Linux-only (#error elsewhere).
     if(OpenSSL_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(oreslang-native-ipc-authenticated-session-failpoint-test
+            tests/native_ipc_authenticated_session_failpoint_test.cpp)
             tests/native_ipc_authenticated_session_failpoint_test.cpp
             tests/native_ipc_authenticated_session_failpoint_alloc.cpp)
         target_include_directories(oreslang-native-ipc-authenticated-session-failpoint-test PRIVATE
@@ -3402,6 +3413,10 @@ if(BUILD_TESTING)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_rt_scalar_frame_integrity_aot.cmake")
         set_tests_properties(native_rt_scalar_frame_integrity_aot PROPERTIES TIMEOUT 600)
     else()
+        message(WARNING "Experimental scalar-loop AOT gate requires clang")
+    endif()
+    find_program(ORE_NODE NAMES node nodejs)
+    if(ORE_CLANG AND ORE_NODE)
         message(WARNING "Experimental scalar-loop AOT trap gate requires Linux and clang")
     endif()
     find_program(ORE_NODE NAMES node nodejs)
@@ -4193,6 +4208,12 @@ if(BUILD_TESTING)
         dispatch-do-match-default-run.ores --ir "return.snapshot.slot")
     oreslang_contract_test(native_do_match_default_only_ir
         dispatch-do-match-default-only-run.ores --ir "return.snapshot.slot")
+    oreslang_contract_test(native_value_match_default_must_be_last
+        dispatch-value-match-default-not-last-reject.ores
+        --diagnostic "native value match default arm must be last")
+    oreslang_contract_test(native_do_match_default_must_be_last
+        dispatch-do-match-default-not-last-reject.ores
+        --diagnostic "native do match default arm must be last")
     if(ORE_CLANG)
         oreslang_contract_test(native_value_match_wildcard_first_runtime
             dispatch-value-match-wildcard-first-run.ores --run 42 --clang "${ORE_CLANG}")
@@ -4219,6 +4240,10 @@ if(BUILD_TESTING)
         --diagnostic "native tilde map/record literal unsupported")
     oreslang_contract_test(native_match_fallback_hardening_1
         dispatch-value-match-wildcard-then-default-reject.ores
+        --diagnostic "native value match wildcard arm must be last")
+    oreslang_contract_test(native_match_fallback_hardening_2
+        dispatch-do-match-wildcard-then-default-reject.ores
+        --diagnostic "native do match wildcard arm must be last")
         --diagnostic "native value match can contain only one default arm")
     oreslang_contract_test(native_match_fallback_hardening_2
         dispatch-do-match-wildcard-then-default-reject.ores
@@ -4281,6 +4306,7 @@ if(BUILD_TESTING)
     oreslang_contract_test(native_tilde_ambiguous_empty_failclosed
         tilde-ambiguous-empty-native-reject.ores
         --diagnostic "native tilde map/record literal unsupported")
+    # Strict fallback admission: no duplicate, guarded or 'on default' forms.
     # One fallback across aliases; duplicate or guarded fallbacks remain invalid.
     oreslang_contract_test(native_value_match_default_fallback_ir
         dispatch-value-match-default-fallback-run.ores --ir "ternary.merge")
@@ -4292,6 +4318,12 @@ if(BUILD_TESTING)
     oreslang_contract_test(native_do_match_duplicate_default_reject
         dispatch-do-match-default-duplicate-reject.ores
         --diagnostic "native do match can contain only one default arm")
+    oreslang_contract_test(native_value_match_on_default_reject
+        dispatch-value-match-on-default-reject.ores
+        --diagnostic "native value match fallback must use 'default ->' without 'on'")
+    oreslang_contract_test(native_do_match_on_default_reject
+        dispatch-do-match-on-default-reject.ores
+        --diagnostic "native do match fallback must use 'default ->' without 'on'")
     oreslang_contract_test(native_value_match_on_default_ir
         dispatch-value-match-on-default-reject.ores --ir "ret i64 42")
     if(ORE_CLANG)
@@ -4391,6 +4423,7 @@ if(BUILD_TESTING)
         --diagnostic "duplicate native value switch case")
     oreslang_contract_test(native_value_dispatch_type_mismatch_rejected
         dispatch-value-arm-type-mismatch.ores
+        --diagnostic "ternary arms require a common scalar type")
         --diagnostic "impossible native cast")
     oreslang_contract_test(native_dispatch_result_whole_default_mismatch
         dispatch-result-whole-default-mismatch.ores
@@ -4427,6 +4460,12 @@ if(BUILD_TESTING)
         dispatch-invalid-nb-switch.ores
         --diagnostic "native nb match/switch is invalid: nb applies to channel/select operations, not dispatch arms")
 
+    # Java '/' produces a float even for int/int. Until native float lowering
+    # exists, reject '/' and '%' before IR rather than silently emitting i64.
+    oreslang_contract_test(native_float_division_unavailable numeric-division-float-reject.ores
+        --diagnostic "native floating division unsupported")
+    oreslang_contract_test(native_float_division_precedence_unavailable numeric-division-precedence-reject.ores
+        --diagnostic "native floating division unsupported")
     # Ordinary signed scalar division now checks dynamic faults before sdiv.
     oreslang_contract_test(native_dynamic_division_terminal numeric-division-float-reject.ores
         --run 4 --clang "${ORE_CLANG}")
@@ -4496,6 +4535,10 @@ if(BUILD_TESTING)
     # Result<void,ArrayError>. Both consumed and discarded forms fail closed.
     oreslang_contract_test(native_array_try_add_scalar_status_unavailable
         unsafe-native-array-try-add-result-reject.ores
+        --diagnostic "native Array<int> effect supports only add(value) or set(index,value); scalar expression supports only get(index)")
+    oreslang_contract_test(native_array_try_add_discard_unavailable
+        unsafe-native-array-try-add-discard-reject.ores
+        --diagnostic "native Array<int> effect supports only add(value) or set(index,value)")
         --diagnostic "native Array<int> effect supports only add(value) or set(index,value)\; scalar expression supports only get(index)")
     oreslang_contract_test(native_array_try_add_discard_unavailable
         unsafe-native-array-try-add-discard-reject.ores
@@ -4602,6 +4645,7 @@ if(BUILD_TESTING)
           "$<TARGET_FILE:oreslang-llvmc>"
           "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/named-call-source-order.ores")
     set_tests_properties(native_named_call_lexical_ir_order PROPERTIES TIMEOUT 30)
+    if(ORE_CLANG)
     oreslang_contract_test(native_named_call_pun_duplicate named-call-pun-duplicate-reject.ores
         --diagnostic "E_NAMED_PUN_TYPE_UNSUPPORTED")
     oreslang_contract_test(native_named_call_pun_typed_gate named-call-pun-main.ores
@@ -4924,6 +4968,7 @@ if(BUILD_TESTING)
     oreslang_contract_test(native_actor_canonical_lifecycle_unsupported
         source-actor-lifecycle-canonical-unsupported.ores
         --diagnostic "native ActorMail<T> receive and actor outputs require typed message and mailbox lowering")
+    # Optional instance method marker: fnc, method, and no marker all lower
     # Optional instance method marker: fnc, mtd, and no marker all lower
     # to the same native supported on_message(int) handler.
     oreslang_contract_test(native_actor_explicit_method source-actor-method-keyword.ores
@@ -4932,6 +4977,16 @@ if(BUILD_TESTING)
         --ir "ret i64")
     oreslang_contract_test(native_actor_bare_method source-actor-bare-method.ores
         --ir "oreslang_source_actor_spawn")
+    oreslang_contract_test(native_actor_suspending_method_gate source-actor-suspend-method-reject.ores
+        --diagnostic "native suspends actor method requires continuation lowering")
+    # Compiler-staged actor Task/await AST. Every staged positive *must* be
+    # rejected by codegen until the actor-owned continuation frame exists.
+    # These are semantic negative acceptance gates, NOT guest execution.
+    oreslang_contract_test(native_actor_task_await_staged_no_ir
+        source-actor-task-await-staged.atto
+        --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
+    oreslang_contract_test(native_actor_task_await_method_staged_no_ir
+        source-actor-task-await-method-staged.atto
     # Real compiled .atto source actor handler now calls the actor-owned frame
     # bridge (not just a host-only model). Full Clang execution lives in the
     # existing source_actor_compiled_native_lifecycle CTest.
@@ -6903,6 +6958,8 @@ if(BUILD_TESTING)
         --clang "${ORE_CLANG}" --opt-level 1 --sanitizer-runtime-smoke)
     # Unsafe ownership sources must fail with compiler diagnostics and no IR.
     oreslang_contract_test(native_ownership_bang_use_after_move_reject
+        ownership-bang-v1/take-after-use-reject.atto
+        --diagnostic "use of explicitly moved int")
         ownership-bang-v1/take-after-use-spaced-reject.atto
         --diagnostic "E_MOVED: use of explicitly moved int")
     oreslang_contract_test(native_ownership_bang_escaping_borrow_reject
@@ -6931,6 +6988,9 @@ if(BUILD_TESTING)
     set(_ownership_bang_contracts
         native_ownership_bang_copy_compact_guest
         native_ownership_bang_copy_spaced_guest
+        native_ownership_bang_take_guest
+        native_ownership_bang_share_guest
+        native_ownership_bang_borrow_call_guest
         native_ownership_bang_copy_deep_scalars_guest
         native_ownership_bang_take_guest
         native_ownership_bang_share_guest
@@ -6941,6 +7001,7 @@ if(BUILD_TESTING)
         native_ownership_bang_borrow_sanitizer_runtime_smoke
         native_ownership_bang_use_after_move_reject
         native_ownership_bang_escaping_borrow_reject
+        native_ownership_bang_share_class_reject)
         native_ownership_bang_share_class_reject
         native_ownership_bang_copy_deep_graph_reject)
     foreach(mode IN ITEMS 0 2)
@@ -6949,6 +7010,7 @@ if(BUILD_TESTING)
             native_ownership_bang_copy_spaced_O${mode}
             native_ownership_bang_take_O${mode}
             native_ownership_bang_share_O${mode}
+            native_ownership_bang_borrow_call_O${mode})
             native_ownership_bang_borrow_call_O${mode}
             native_ownership_bang_borrow_mut_canonical_O${mode}
             native_ownership_bang_borrow_mut_compatible_O${mode})
@@ -7279,6 +7341,8 @@ if(BUILD_TESTING)
     endif()
 
     oreslang_contract_test(reject_wrong_arity wrong-arity.ores --diagnostic "wrong call arity")
+    oreslang_contract_test(native_named_call_unknown_label named-call-unknown-reject.ores
+        --diagnostic "unknown named argument")
     oreslang_contract_test(native_shared_named_order_reject named-call-equals-positional-after-reject.ores
         --diagnostic "positional argument cannot follow named argument")
     oreslang_contract_test(native_shared_named_unknown_reject named-call-equals-unknown-reject.ores
@@ -7352,6 +7416,9 @@ if(BUILD_TESTING)
     oreslang_contract_test(reject_oversized_integer overflow-integer.ores --diagnostic "overflows signed 64-bit")
     oreslang_contract_test(reject_unclosed_comment unclosed-comment.ores --diagnostic "unterminated block comment")
 
+    # Primitive field projections use synchronous whole-object loan
+    # admission until per-field provenance can be proven by both checker and
+    # LLVM lowering. Rejections must emit zero IR.
     # Direct flat scalar fields of a local owner have distinct call-loan
     # identities; nonlocal/nested/whole-owner loans remain conservative.
     # Rejections must emit zero IR.
@@ -7459,6 +7526,7 @@ if(BUILD_TESTING)
             --diagnostic "ownership violation")
 
     oreslang_contract_test(class_reject_shared_mutation class-shared-mutation-reject.ores --diagnostic "ownership violation")
+    oreslang_contract_test(class_reject_overlapping_borrows class-double-borrow-reject.ores --diagnostic "conflicting active native borrow")
     oreslang_contract_test(class_reject_overlapping_borrows class-double-borrow-reject.ores --diagnostic "E_BORROW: conflicting active native borrow")
     oreslang_contract_test(class_reject_unknown_field class-unknown-field-reject.ores --diagnostic "unknown class field")
     oreslang_contract_test(class_reject_noncopy_value class-noncopy-return-reject.ores --diagnostic "ownership violation")
@@ -9744,6 +9812,7 @@ endif()
 # This invokes the production compiler, then links emitted IR into a host
 # executable using clang; an IR printout alone is not guest execution.
 if(BUILD_TESTING)
+    find_program(ORE_NATIVE_MACRO_CLANG_EXECUTABLE NAMES clang)
     # General host configurations may omit Clang, but the dedicated
     # executable-macro certification job MUST NOT silently skip native guests.
     find_program(ORE_NATIVE_MACRO_CLANG_EXECUTABLE NAMES clang)
@@ -9768,6 +9837,7 @@ if(BUILD_TESTING)
 
         # In addition to legacy .ores, run the three exact shared .atto
         # compiler-plus-Clang guest vectors. All must return native i64 42.
+        foreach(macro_case IN ITEMS literal-42 identity-42 nested-42)
         foreach(macro_case IN ITEMS literal-42 identity-42 nested-42 arithmetic-42)
             set(macro_fixture
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-macro-scalar-v1/${macro_case}.atto")
@@ -9880,6 +9950,7 @@ endif()
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)
     add_executable(oreslang-gpu-actor-host-bridge-v0-test
+        tests/gpu_actor_host_turn_bridge_v0_test.cpp)
         tests/gpu_actor_host_turn_bridge_v0_test.cpp
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     target_include_directories(oreslang-gpu-actor-host-bridge-v0-test PRIVATE
@@ -9921,6 +9992,7 @@ endif()
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)
     add_executable(oreslang-gpu-actor-provider-bridge-v1-test
+        tests/gpu_actor_provider_bridge_v1_test.cpp)
         tests/gpu_actor_provider_bridge_v1_test.cpp
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     target_include_directories(oreslang-gpu-actor-provider-bridge-v1-test PRIVATE
@@ -9940,6 +10012,7 @@ endif()
 if(BUILD_TESTING AND UNIX)
     find_package(Threads REQUIRED)
     add_executable(oreslang-gpu-actor-opencl-v2-host-test
+        tests/gpu_actor_opencl_provider_v2_test.cpp)
         tests/gpu_actor_opencl_provider_v2_test.cpp
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     target_include_directories(oreslang-gpu-actor-opencl-v2-host-test PRIVATE
@@ -9953,6 +10026,7 @@ if(BUILD_TESTING AND UNIX)
     set_tests_properties(native_gpu_actor_opencl_v2_host_mock PROPERTIES TIMEOUT 30)
 
     add_executable(oreslang-gpu-actor-opencl-v2-physical-probe
+        tests/gpu_actor_opencl_v2_physical_probe.cpp)
         tests/gpu_actor_opencl_v2_physical_probe.cpp
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     target_include_directories(oreslang-gpu-actor-opencl-v2-physical-probe PRIVATE
@@ -10795,6 +10869,41 @@ if(BUILD_TESTING AND UNIX)
         COMMAND oreslang-native-thread-join-reaper-test)
 endif()
 
+# M0 AttoLang .atto source admission for std.thread. Real LLVM parser
+# invocation is REQUIRED: unlike host-only pthread references this test
+# rejects ten source forms (including bare references), preserves thread(),
+# and prohibits IR/side-artifact emission on unsupported operations.
+if(BUILD_TESTING)
+    add_test(NAME native_thread_source_admission_m0
+        COMMAND "${CMAKE_COMMAND}"
+            "-DCOMPILER=$<TARGET_FILE:oreslang-llvmc>"
+            "-DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/native-thread-source-admission-m0"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_thread_source_admission_m0.cmake")
+    set_tests_properties(native_thread_source_admission_m0
+        PROPERTIES TIMEOUT 60)
+endif()
+
+# LLVM threading parity host substrate (compiler guest lowering remains gated).
+# Separate tests preserve the current parent CMake source and .atto admission.
+if(BUILD_TESTING AND UNIX)
+    find_package(Threads REQUIRED)
+    add_executable(oreslang-native-thread-scope-v1-test
+        tests/native_thread_scope_v1_test.c
+        src/main/cpp/oreslang/runtime/NativeThreadV1.c)
+    set_target_properties(oreslang-native-thread-scope-v1-test PROPERTIES
+        C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+    target_include_directories(oreslang-native-thread-scope-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_definitions(oreslang-native-thread-scope-v1-test PRIVATE
+        ORES_NATIVE_THREAD_TEST_ID_EXHAUSTION=1)
+    target_compile_options(oreslang-native-thread-scope-v1-test PRIVATE
+        $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(oreslang-native-thread-scope-v1-test PRIVATE Threads::Threads)
+    add_test(NAME native_thread_scope_quota_join_host_only
+        COMMAND oreslang-native-thread-scope-v1-test)
+    set_tests_properties(native_thread_scope_quota_join_host_only PROPERTIES TIMEOUT 20)
+endif()
+
 # Host-only Task join notification adapter: cancellation/completion arbitration.
 # This does not compile .atto programs or exercise real guest suspension.
 if(BUILD_TESTING AND UNIX)
@@ -11617,6 +11726,8 @@ if(BUILD_TESTING)
         deployment_profile_compiler_negative_matrix PROPERTIES TIMEOUT 30)
 endif()
 
+# Atto post-migration targets retained from current main (fe4f253b5932f8f00ab4a20f9b9bc2019d17553b).
+# These targets supplement the full legacy production tree, never replace it.
 # ---- atto-lang additions (kept from the carrier-only build) ----
 # Experimental projection from the SAME canonical parser/type/ownership source.
 # This is not a separately authored language frontend.
