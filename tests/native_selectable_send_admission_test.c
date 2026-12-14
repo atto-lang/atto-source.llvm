@@ -481,7 +481,8 @@ static void concurrent_arms_have_exactly_one_winner(void) {
         CHECK(ores_native_select_register(&select, 0, &a));
         CHECK(ores_native_select_register(&select, 1, &b));
 
-        atomic_int go = ATOMIC_VAR_INIT(0);
+        atomic_int go;
+        atomic_init(&go, 0);
         CommitRace left = {a, &go, ORES_NATIVE_SELECT_INVALID};
         CommitRace right = {b, &go, ORES_NATIVE_SELECT_INVALID};
         pthread_t ta, tb;
