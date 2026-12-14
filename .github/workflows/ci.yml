@@ -55,6 +55,15 @@ jobs:
           ctest --test-dir build -R '^native_atto_libraries_v1$' --no-tests=error --output-on-failure
       - name: Compile
         run: cmake --build build --parallel 2
+      - name: Execute native application-scalar compiler and guest gate (Rust-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --edition=2021 -D warnings tools/portable_app_scalar_gate.rs -o build/portable-app-scalar-gate
+          test -x build/oreslang-llvmc
+          build/portable-app-scalar-gate \
+            "$(readlink -f build/oreslang-llvmc)" \
+            "$(readlink -f "$(command -v clang)")"
       - name: Execute core-four ownership compiler guests O0/O2 and zero-IR negatives
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
