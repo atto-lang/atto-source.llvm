@@ -307,6 +307,51 @@ static void held_select_two_descriptor_loser_retirement(){
     std::cout<<"PASS held select: eight loser outcome/order cases and two revoke retirement orders\n";
 }
 
+
+static void pair_selection_commit(){
+    using G=atto::io::NativeStdinStreamContinuation<Host>;
+    for(bool reverse:{false,true})for(bool loser_retired:{false,true})for(int outcome:{0,1,2,3}){
+        G a(8,16),b(8,16);
+        auto al=a.open(),bl=b.open();auto ao=a.reserve_next(al.token),bo=b.reserve_next(bl.token);
+        assert(ao.result.status==S::Pending&&bo.result.status==S::Pending);
+        auto& w=reverse?b:a;auto& l=reverse?a:b;
+        auto wt=reverse?bo.token:ao.token,lt=reverse?ao.token:bo.token;
+        auto ll=reverse?al.token:bl.token;
+        auto wp=w.drive(),lp=l.drive();
+        assert(G::commit_pair(w,wt,l,lt).status==S::Pending);
+        assert(w.complete_chunk(wp.ticket,"win\n")==C::Accepted&&w.drive().action==A::Published);
+        if(outcome==0)assert(l.complete_chunk(lp.ticket,"lose\n")==C::Accepted);
+        if(outcome==1)assert(l.complete_chunk(lp.ticket,std::nullopt)==C::Accepted);
+        if(outcome==2)assert(l.complete_chunk(lp.ticket,std::nullopt,true)==C::Accepted);
+        if(outcome==3)assert(l.complete_chunk(lp.ticket,"\xff\n")==C::Accepted);
+        if(outcome!=2)assert(l.drive().action==A::Published);
+        assert(G::commit_pair(w,wt,l,lt).status==S::Pending);
+        assert(w.retire(wt));if(loser_retired)assert(l.retire(lt));
+        assert(G::commit_pair(w,wt,w,wt).status==S::StaleLease);
+        assert(G::commit_pair(w,wt,l,wt).status==S::StaleLease&&w.wake_token()==wt);
+        assert(G::commit_pair(w,wt,l,lt).record=="win");
+        assert(G::commit_pair(w,wt,l,lt).status==S::StaleLease);
+        assert(l.dispatch(lt).status==S::StaleLease);
+        if(!loser_retired){assert(l.reserve_next(ll).result.status==S::ReadBusy);assert(l.retire(lt));}
+        auto next=l.reserve_next(ll);assert(next.result.status==S::Pending&&next.token!=lt);
+        assert(l.retire(next.token)&&l.wake_token()==next.token);
+        auto r=l.dispatch(next.token);
+        assert(r.status==(outcome==0?S::Record:outcome==1?S::Eof:outcome==2?S::SourceFailure:S::InvalidRecord));
+        if(outcome==0)assert(r.record=="lose");
+        w.revoke();l.revoke();assert(w.quiescent()&&l.quiescent());
+    }
+    // An ordinary next is not a select reservation, even while suspended.
+    G a(8,8),b(8,8);auto al=a.open(),bl=b.open();auto ao=a.reserve_next(al.token),bo=b.next(bl.token);
+    auto p=a.drive();assert(a.complete_chunk(p.ticket,"x\n")==C::Accepted&&a.drive().action==A::Published&&a.retire(ao.token));
+    assert(G::commit_pair(a,ao.token,b,bo.token).status==S::StaleLease&&a.wake_token()==ao.token);
+    assert(b.abandon(bo.token)&&b.retire(bo.token));
+    auto fresh=b.reserve_next(bl.token);
+    assert(G::commit_pair(a,ao.token,b,bo.token).status==S::StaleLease&&a.wake_token()==ao.token);
+    assert(G::commit_pair(a,ao.token,b,fresh.token).record=="x");
+    assert(b.retire(fresh.token));a.revoke();b.revoke();assert(a.quiescent()&&b.quiescent());
+    std::cout<<"PASS pair selection commit: 16 histories, exact held tokens, retirement and loser replay\n";
+}
+
 static void persistent_stream_gate(){
     using G=atto::io::NativeStdinStreamContinuation<Host>;
     G g(8,16),other(8,16);
@@ -362,6 +407,7 @@ int main(int argc,char**){
     held_stream_selection();
     held_select_two_descriptor_loser_retirement();
     stream_demand_cancellation();
+    pair_selection_commit();
     persistent_stream_gate();
     for(unsigned cut=1;cut<6;++cut){
         B b(8,16); const std::string bytes="\xf0\x9f\x98\x80\r\n\nlast";

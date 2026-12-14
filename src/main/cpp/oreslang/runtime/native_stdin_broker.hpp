@@ -188,9 +188,9 @@ private:
     Broker broker_;
     Lease stream_{};
     Op wait_{};
-    bool retired_=false,abandoned_=false;
+    bool retired_=false,abandoned_=false,held_=false;
     bool owns(Op op) const noexcept {return wait_.id&&wait_==op;}
-    void clear() noexcept {wait_={};retired_=abandoned_=false;}
+    void clear() noexcept {wait_={};retired_=abandoned_=held_=false;}
 public:
     explicit NativeStdinStreamContinuation(std::size_t record=65536,std::size_t chunk=65536):broker_(record,chunk){}
     auto open() {
@@ -209,11 +209,24 @@ private:
         const auto op=issue();
         if(!op.id)return {{Status::IdentityExhausted},{}};
         auto result=held?broker_.reserve(lease):broker_.request(lease);
-        if(result.status==Status::Pending){wait_=op;return {std::move(result),op};}
+        if(result.status==Status::Pending){wait_=op;held_=held;return {std::move(result),op};}
         if(result.status!=Status::Record)stream_={};
         return {std::move(result),{}};
     }
 public:
+    // Trusted single owner lane, no callbacks or external effects between
+    // preflight, winner dispatch and loser abandonment. Caller chooses arm;
+    // this is not a scheduling/fairness policy. Allocation failure before
+    // winner consumption leaves both reservations intact.
+    static Read commit_pair(NativeStdinStreamContinuation& winner,Op w,
+                            NativeStdinStreamContinuation& loser,Op l) {
+        if(&winner==&loser||!winner.owns(w)||!winner.held_||winner.abandoned_||
+           !loser.owns(l)||!loser.held_||loser.abandoned_)return {Status::StaleLease};
+        if(winner.wake_token()!=w)return {Status::Pending};
+        auto result=winner.dispatch(w);
+        if(!loser.abandon(l))std::terminate(); // violated serialized owner invariant
+        return result;
+    }
     bool retire(Op op) noexcept {
         if(!owns(op)||retired_)return false;
         retired_=true;if(abandoned_)clear();return true;
