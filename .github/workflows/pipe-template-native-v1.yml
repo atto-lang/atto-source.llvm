@@ -1,0 +1,45 @@
+name: Pipe template native host witnesses
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/frontend/pipe_template*_v1.hpp'
+      - 'verification/pipe_template*_witness.cpp'
+      - '.github/workflows/pipe-template-native-v1.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/cpp/oreslang/frontend/pipe_template*_v1.hpp'
+      - 'verification/pipe_template*_witness.cpp'
+      - '.github/workflows/pipe-template-native-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute static and dynamic host witnesses
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          "$CXX" --version
+          for witness in pipe_template_text_witness pipe_template_segments_witness; do
+            "$CXX" -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -Isrc/main/cpp/oreslang/frontend "verification/$witness.cpp" -o "$work/$witness"
+            "$work/$witness"
+          done
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object src/main/cpp/oreslang/frontend/pipe_template_text_v1.hpp src/main/cpp/oreslang/frontend/pipe_template_segments_v1.hpp verification/pipe_template_text_witness.cpp verification/pipe_template_segments_witness.cpp
+          echo 'HOST_ONLY: no compiler guest, AOT, or SQL evidence'
