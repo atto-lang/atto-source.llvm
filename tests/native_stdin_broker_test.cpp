@@ -257,6 +257,56 @@ static void held_stream_selection(){
     std::cout<<"PASS held stream selection: staged record and terminal outcomes remain unconsumed until commit\n";
 }
 
+
+static void held_select_two_descriptor_loser_retirement(){
+    using G=atto::io::NativeStdinStreamContinuation<Host>;
+    for(int outcome:{0,1,2,3})for(bool retire_first:{false,true}){
+        G winner(8,16),loser(8,16);
+        auto wl=winner.open(),ll=loser.open();
+        auto w=winner.reserve_next(wl.token),old=loser.reserve_next(ll.token);
+        assert(w.result.status==S::Pending&&old.result.status==S::Pending);
+        auto wp=winner.drive(),lp=loser.drive();
+        assert(wp.action==A::ReadChunk&&lp.action==A::ReadChunk);
+        assert(loser.complete_chunk(wp.ticket,std::nullopt)==C::Stale);
+        assert(winner.dispatch(old.token).status==S::StaleLease);
+        assert(winner.retire(w.token));
+        assert(winner.complete_chunk(wp.ticket,"winner\n")==C::Accepted&&winner.drive().action==A::Published);
+        assert(winner.dispatch(w.token).record=="winner");
+        assert(loser.abandon(old.token)&&loser.dispatch(old.token).status==S::StaleLease);
+        assert(loser.reserve_next(ll.token).result.status==S::ReadBusy);
+        auto complete=[&]{
+            if(outcome==0)assert(loser.complete_chunk(lp.ticket,"x\n")==C::Accepted);
+            if(outcome==1)assert(loser.complete_chunk(lp.ticket,std::nullopt)==C::Accepted);
+            if(outcome==2)assert(loser.complete_chunk(lp.ticket,std::nullopt,true)==C::Accepted);
+            if(outcome==3)assert(loser.complete_chunk(lp.ticket,"\xff\n")==C::Accepted);
+        };
+        if(retire_first)assert(loser.retire(old.token));
+        else{complete();assert(loser.drive().action==A::Idle);assert(loser.reserve_next(ll.token).result.status==S::ReadBusy);assert(loser.retire(old.token));}
+        auto next=loser.reserve_next(ll.token);assert(next.result.status==S::Pending&&next.token!=old.token);
+        if(retire_first){assert(loser.drive().action==A::Idle);complete();}
+        assert(!loser.wake_token()&&loser.dispatch(next.token).status==S::Pending);
+        assert(!loser.retire(old.token)&&!loser.abandon(old.token));
+        if(outcome!=2)assert(loser.drive().action==A::Published);
+        assert(loser.retire(next.token)&&loser.wake_token()==next.token);
+        auto result=loser.dispatch(next.token);
+        assert(result.status==(outcome==0?S::Record:outcome==1?S::Eof:outcome==2?S::SourceFailure:S::InvalidRecord));
+        if(outcome==0)assert(result.record=="x");
+        assert(loser.dispatch(next.token).status==S::StaleLease);
+        assert(loser.complete_chunk(lp.ticket,std::nullopt)==C::Stale);
+        winner.revoke();loser.revoke();assert(winner.quiescent()&&loser.quiescent());
+    }
+    for(bool carrier_first:{false,true}){
+        G g(8,8);auto l=g.open();auto op=g.reserve_next(l.token);auto p=g.drive();
+        assert(op.result.status==S::Pending&&p.action==A::ReadChunk);
+        g.revoke();assert(g.dispatch(op.token).status==S::StaleLease&&!g.quiescent());
+        if(carrier_first){assert(g.retire(op.token));assert(!g.quiescent());}
+        assert(g.complete_chunk(p.ticket,"late\n")==C::Accepted);
+        if(!carrier_first){assert(!g.quiescent());assert(g.retire(op.token));}
+        assert(g.quiescent()&&g.open().status==S::Revoked);
+    }
+    std::cout<<"PASS held select: eight loser outcome/order cases and two revoke retirement orders\n";
+}
+
 static void persistent_stream_gate(){
     using G=atto::io::NativeStdinStreamContinuation<Host>;
     G g(8,16),other(8,16);
@@ -310,6 +360,7 @@ int main(int argc,char**){
     level_wake();
     queued_wake_authority();
     held_stream_selection();
+    held_select_two_descriptor_loser_retirement();
     stream_demand_cancellation();
     persistent_stream_gate();
     for(unsigned cut=1;cut<6;++cut){
