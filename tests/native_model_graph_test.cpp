@@ -136,6 +136,10 @@ void expect_error(const std::string& code, const std::string& source) {
         assert(false && "expected native model admission failure");
     } catch (const std::runtime_error& error) {
         if (std::string(error.what()).find(code) == std::string::npos) {
+            std::cerr << "MODEL_DIAGNOSTIC_MISMATCH expected=" << code
+                      << " actual=" << error.what()
+                      << " source=" << source.substr(0, 180) << "\\n";
+            throw;
             std::cerr << "expected " << code << ", got: " << error.what() << '\n';
             assert(false && "unexpected native model admission diagnostic");
         }

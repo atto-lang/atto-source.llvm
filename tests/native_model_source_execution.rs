@@ -181,6 +181,10 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn verify(compiler: &Path, clang: &Path, corpus: &Path) -> Result<(), String> {
+    let cases = corpus_from_str(&fs::read_to_string(corpus).map_err(|e| e.to_string())?)?;
+    let scratch = Scratch::new()?;
+    for case in &cases {
+        let src = scratch.0.join(format!("{}.ores", case.id));
     let mut cases = corpus_from_str(&fs::read_to_string(corpus).map_err(|e| e.to_string())?)?;
     cases.push(Case {
         id: "zero-formal-model-shorthand".into(),
@@ -325,6 +329,12 @@ fn verify(compiler: &Path, clang: &Path, corpus: &Path) -> Result<(), String> {
                 "{}: clang rc={}, stderr={:?}",
                 case.id, clang_rc, String::from_utf8_lossy(&clang_err)));
         }
+        let (exit, _, runtime_err) = run(&mut Command::new(&executable), &scratch.0)
+            .map_err(|e| format!("{}: guest: {e}", case.id))?;
+        if i64::from(exit) != expected {
+            return Err(format!(
+                "{}: guest exit={}, expected={}, stderr={:?}",
+                case.id, exit, expected, String::from_utf8_lossy(&runtime_err)));
         let (exit, runtime_out, runtime_err) = run(&mut Command::new(&executable), &scratch.0)
             .map_err(|e| format!("{}: guest: {e}", case.id))?;
         if i64::from(exit) != expected || !runtime_out.is_empty() || !runtime_err.is_empty() {

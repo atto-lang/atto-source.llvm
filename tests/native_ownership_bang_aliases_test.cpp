@@ -1,4 +1,5 @@
 #include "oreslang/frontend/Parser.hpp"
+#include "oreslang/types/NativeScalarTypes.hpp"
 #include <openssl/sha.h>
 
 #include <filesystem>
@@ -39,10 +40,13 @@ static std::string read_fixture(const std::string& root, const std::string& file
         {"borrow-mut-compatible-native.atto", "7c551be97b88204296f0c00000018dcd4798bd3a"},
         {"rt-borrow-mut-native.atto", "e7b2cb178c266262a94df18dd88c46ae9d32632b"},
         {"take-after-use-reject.atto", "7757036e704fc334842cac8254863139d85d2935"},
+        {"take-after-use-spaced-reject.atto", "1891eff889230ed60ca4192fc90d2f9667b09c38"},
         {"borrow-escape-reject.atto", "0c5d993b9c95d586ac2cb4018ce0df24856a36ae"},
-        {"share-class-reject.atto", "3368f59e356003118e281fa73461e4185936e849"},
+        {"share-class-reject.atto", "7dfd33777320170333551a6941ddff9828bfe349"},
         {"copy-compact-native.atto", "7cb835795345423f606caeed9b8fd4beb1c0a976"},
         {"copy-spaced-native.atto", "911e84e65f1783e6ca61c544e3f5953d0deccd1a"},
+        {"copy-deep-scalars-native.atto", "5209998955bc1b4fa7bd3ea21c4a708abde0f25f"},
+        {"copy-deep-string-reject.atto", "cf20161c12731e340b78bf94c90e1b77c21728ba"},
         {"take-native.atto", "c6983ffa37413732d359e87613a8ea79aa9dd591"},
         {"share-native.atto", "5a1ac6ab8a4c4cffba2e21eeff02f2dd75414c30"}
     };
@@ -168,6 +172,33 @@ static void reject_with_diagnostic(std::string_view source,
 int main(int argc, char** argv) {
     if (argc != 2) throw std::runtime_error("expected canonical .atto fixture directory");
     const std::string root(argv[1]);
+    // Compiler-created ASTs must independently validate absolute-value
+    // operand types, not rely solely on parser or codegen checks.
+    {
+        auto program = oreslang::parse_unresolved_program(
+            "pub fnc main(): int { return 42; }");
+        auto& expr = *program.functions.at(0).result;
+        expr.left = std::make_unique<Expression>();
+        expr.left->kind = Expression::Kind::Integer;
+        expr.left->integer = -42;
+        expr.kind = Expression::Kind::Abs;
+        oreslang::validate_native_scalar_types(program);
+        expr.left->kind = Expression::Kind::Boolean;
+        bool rejected = false;
+        try { oreslang::validate_native_scalar_types(program); }
+        catch (const std::runtime_error& error) {
+            rejected = std::string_view(error.what()).find("abs requires int") != std::string_view::npos;
+        }
+        if (!rejected) throw std::runtime_error("unchecked Abs accepted boolean");
+        expr.left.reset();
+        rejected = false;
+        try { oreslang::validate_native_scalar_types(program); }
+        catch (const std::runtime_error& error) {
+            rejected = std::string_view(error.what()).find("abs requires an operand") != std::string_view::npos;
+        }
+        if (!rejected) throw std::runtime_error("unchecked Abs accepted missing operand");
+    }
+
     // Each executable contract.py/Clang fixture is also bound to an immutable
     // Git blob in this compiler-owned checker: ordinary CTest source reads
     // alone are not a provenance assertion.
@@ -176,15 +207,32 @@ int main(int argc, char** argv) {
                              "borrow-mut-compatible-native.atto",
                              "rt-borrow-mut-native.atto",
                              "take-after-use-reject.atto",
+                             "take-after-use-spaced-reject.atto",
                              "borrow-escape-reject.atto",
                              "share-class-reject.atto",
                              "copy-compact-native.atto",
                              "copy-spaced-native.atto",
+                             "copy-deep-scalars-native.atto",
+                             "copy-deep-string-reject.atto",
                              "take-native.atto", "share-native.atto"}) {
         (void)read_fixture(root, name);
     }
     equivalent("rt copy foo", "copy! foo", "copy!foo", Expression::Kind::Copy);
     equivalent("rt copy eqfoo", "copy! eqfoo", "copy!eqfoo", Expression::Kind::Copy);
+    for (const auto source : {"copy!! flag", "copy!!flag", "copy!!/* operand */flag"}) {
+        oreslang::Program holder;
+        const auto& expr = parsed(source, holder);
+        if (expr.kind != Expression::Kind::DeepCopy || !expr.left ||
+                expr.left->kind != Expression::Kind::Variable || expr.left->name != "flag")
+            throw std::runtime_error("adjacent bangs must form a single deep copy");
+    }
+    for (const auto source : {"copy! !true", "copy!/* separator */!true"}) {
+        oreslang::Program holder;
+        const auto& expr = parsed(source, holder);
+        if (expr.kind != Expression::Kind::Copy || !expr.left ||
+                expr.left->kind != Expression::Kind::LogicalNot)
+            throw std::runtime_error("separated logical negation must remain a separate operation");
+    }
     // !eq is an atomic inequality token at an identifier boundary, not
     // an ownership marker followed by the identifier 'eq'.
     {
@@ -193,7 +241,9 @@ int main(int argc, char** argv) {
         if (expr.kind != Expression::Kind::NotEqual)
             throw std::runtime_error("atomic !eq inequality parsed as ownership");
     }
-    equivalent("rt take foo", "take! foo", "take!foo", Expression::Kind::Take);
+    equivalent("rt take foo", "take! foo", "take!\tfoo", Expression::Kind::Take);
+    reject_with_diagnostic("take!foo", "E_BANG_KEYWORD_WHITESPACE");
+    reject_with_diagnostic("take!(foo)", "E_BANG_KEYWORD_WHITESPACE");
     equivalent("rt borrow foo", "borrow! foo", "borrow!foo", Expression::Kind::Borrow);
     // mutfoo is an identifier; only a standalone mut keyword grants an exclusive loan.
     equivalent("rt borrow mutfoo", "borrow! mutfoo", "borrow!mutfoo",
@@ -266,9 +316,11 @@ int main(int argc, char** argv) {
         if (program.functions.size() != 3)
             throw std::runtime_error("mutable borrow guest admission missing");
     }
-    semantic_reject(read_fixture(root, "take-after-use-reject.atto"), "moved");
+    semantic_reject(read_fixture(root, "take-after-use-reject.atto"), "E_BANG_KEYWORD_WHITESPACE");
+    semantic_reject(read_fixture(root, "take-after-use-spaced-reject.atto"), "moved");
     semantic_reject(read_fixture(root, "borrow-escape-reject.atto"), "borrowed reference");
     semantic_reject(read_fixture(root, "share-class-reject.atto"), "non-Copy");
+    semantic_reject(read_fixture(root, "copy-deep-string-reject.atto"), "E_COPY_GRAPH_UNPROVEN");
 
     // The native unary grammar is limited to 64 nested operands; aliases
     // must not bypass that pre-existing stack/complexity budget.
@@ -304,11 +356,57 @@ int main(int argc, char** argv) {
     }
 
     // A genuine native parser+ownership check, not a lexical-model-only test.
-    for (const auto source : {"copy!41", "copy! 41", "rt copy 41"}) {
+    for (const auto source : {"copy!41", "copy! 41", "rt copy 41", "copy!! 41",
+                              "(copy!!true) ? 42 : 0"}) {
         const auto program = oreslang::parse_program(
             std::string("pub fnc main(): int { return ") + source + "; }");
         if (program.functions.empty() || !program.functions[0].result)
             throw std::runtime_error("compiler ownership admission missing");
     }
+    // Current-main reconciliation of the narrow #1121 literal transfer pilot.
+    // Actual native parser/type/ownership admission, not object execution.
+    for (const auto* body : {"let a <- 42; return a;",
+                             "let int a <- 42; return a;",
+                             "let int a = 0; set a <- 42; return a;",
+                             "let int a = 0; set a = 42; return a;",
+                             "let bool flag <- true; return flag ? 42 : 0;",
+                             "let bool flag <- false; set flag <- true; return flag ? 42 : 0;"}) {
+        const auto program = oreslang::parse_program(
+            std::string("pub fnc main(): int { ") + body + " }");
+        if (program.functions.size() != 1 || !program.functions[0].result)
+            throw std::runtime_error("native scalar transfer admission missing");
+    }
+    for (const auto* body : {"const a <- 42; return a;",
+                             "val a <- 42; return a;",
+                             "int a <- 42; return a;",
+                             "let a = 0; a <- 42; return a;",
+                             "let a = 0; set! a <- 42; return a;",
+                             "set missing <- 42; return 0;",
+                             "const a = 0; set a <- 42; return a;",
+                             "let a = 0; set a <- true; return a;",
+                             "let a < - 42; return a;",
+                             "let a • 42; return a;"}) {
+        bool rejected = false;
+        try {
+            (void)oreslang::parse_program(
+                std::string("pub fnc main(): int { ") + body + " }");
+        } catch (const std::runtime_error&) { rejected = true; }
+        if (!rejected)
+            throw std::runtime_error(std::string("native arrow unexpectedly admitted: ") + body);
+    }
+    for (const auto* body : {"let b = 42; let a <- b; return a;",
+                             "let a <- 21 + 21; return a;",
+                             "let a = 0; set a <- 21 + 21; return a;"}) {
+        semantic_reject(std::string("pub fnc main(): int { ") + body + " }",
+                        "E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal");
+    }
+    // Scoped arrows retain ordinary branch-local type and ownership checks.
+    for (const auto* body : {
+            "if true { let int a <- 42; return a; } else { return 0; } return 0;",
+            "if true { let int a <- 0; set a <- 42; return a; } else { return 0; } return 0;"}) {
+        (void)oreslang::parse_program(std::string("pub fnc main(): int { ") + body + " }");
+    }
+    semantic_reject("pub fnc main(): int { if true { let int a <- 21 + 21; return a; } else { return 0; } return 0; }",
+                    "E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal");
     return 0;
 }

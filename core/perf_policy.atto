@@ -10,9 +10,11 @@ define module core as
     if sample_key < 0 || every_n < 1 || every_n > 65536; do
       return false;
     fi
-    // Guarded integer arithmetic: 0 <= q * every_n <= sample_key,
-    // so no signed-i64 multiplication overflow or reserved '%' token.
-    return (sample_key / every_n) * every_n == sample_key;
+    // The guard makes the divisor positive and the key nonnegative.
+    // Divisibility is equivalent to zero signed remainder; avoid quotient
+    // lowering and an unnecessary multiplication without changing the policy.
+    // Keep the positivity witness local to the divisor for strict AOT analysis.
+    return Integer.rem(sample_key, (every_n > 0 ? every_n : 1)) == 0;
   }
 
   pub fnc perf_duration_ns(int started_ns, int finished_ns): int {
