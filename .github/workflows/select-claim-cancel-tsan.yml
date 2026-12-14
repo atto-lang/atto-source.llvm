@@ -1,0 +1,35 @@
+name: Actual select claim/cancel ThreadSanitizer (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp','tests/native_select_continuation_multi_owner_test.cpp','tests/actor_heap_tsan_control.c','verification/select-claim-cancel-tsan.sh','.github/workflows/select-claim-cancel-tsan.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp','tests/native_select_continuation_multi_owner_test.cpp','tests/actor_heap_tsan_control.c','verification/select-claim-cancel-tsan.sh','.github/workflows/select-claim-cancel-tsan.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tsan:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify revision and execute instrumented controls and actual race stress
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          for f in 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp' 'tests/native_select_continuation_multi_owner_test.cpp' 'tests/actor_heap_tsan_control.c' 'verification/select-claim-cancel-tsan.sh'; do
+            test "$(git hash-object --no-filters "$f")" = "$(git rev-parse "HEAD:$f")"
+          done
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          # GCC TSan shadow mapping needs compatible ASLR on some hosted kernels.
+          # This affects only the ephemeral runner, not the application or source.
+          if [ "$(sysctl -n vm.mmap_rnd_bits)" -gt 28 ]; then sudo sysctl -w vm.mmap_rnd_bits=28; fi
+          bash verification/select-claim-cancel-tsan.sh
+          git diff --exit-code HEAD --
