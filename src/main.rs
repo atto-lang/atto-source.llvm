@@ -103,7 +103,6 @@ impl<'a> FunctionEmitter<'a> {
         Self::scan_parameter_writes(&func.body, &mut direct_params);
         Ok(Self {
             program, func, out: String::new(), counter: 0,
-            terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None,
             terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None, direct_callees: Default::default(),
             loop_targets: Vec::new(),
         })
