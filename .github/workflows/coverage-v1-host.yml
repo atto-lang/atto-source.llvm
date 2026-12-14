@@ -1,0 +1,40 @@
+name: Coverage v1 host metadata and receipt qualification
+on:
+  pull_request:
+    paths:
+      - 'CMakeLists.txt'
+      - 'src/main/cpp/oreslang/backend/Coverage*V1.hpp'
+      - 'tests/coverage_*_v1_test.cpp'
+      - '.github/workflows/coverage-v1-host.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify and execute host coverage components
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD 'HEAD^{tree}'
+          cmake -S . -B "$RUNNER_TEMP/build" -DATTO_SOURCE_IDS_HOST_ONLY=ON -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$CXX"
+          for name in probe_plan retained_probe actor_aggregate cohort; do
+            cmake --build "$RUNNER_TEMP/build" --target "atto_coverage_${name}_v1_host_test" --parallel 2
+            "$CXX" -std=c++17 -O1 -g -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp -I src/main/cpp/oreslang/backend "tests/coverage_${name}_v1_test.cpp" -o "$RUNNER_TEMP/$name"
+            timeout 90 "$RUNNER_TEMP/$name"
+          done
+          ctest --test-dir "$RUNNER_TEMP/build" --no-tests=error --output-on-failure -R '^coverage_(probe_plan|retained_probe|actor_aggregate|cohort)_v1_host_only$'
+          git diff --exit-code HEAD

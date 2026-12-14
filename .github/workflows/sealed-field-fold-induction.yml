@@ -1,0 +1,32 @@
+name: Sealed field fold induction
+on:
+  pull_request:
+    paths:
+      - formal/sealed-field-fold-induction.smt2
+      - formal/actor_sealed_field_reference.cpp
+      - .github/workflows/sealed-field-fold-induction.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute inductive obligations and nonvacuity controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/actor_sealed_field_reference.cpp)" = 2c1e552a017f7923b8aa76bb243332606bdcbc7f
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/sealed-field-fold-induction.smt2 | tee "$RUNNER_TEMP/result"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff -u - "$RUNNER_TEMP/result"
+          test -z "$(git status --porcelain)"

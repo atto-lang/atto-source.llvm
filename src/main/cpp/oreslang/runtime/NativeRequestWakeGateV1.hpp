@@ -56,6 +56,7 @@ public:
     bool set(const RequestLocalKeyV1<T>& key, T value) {
         if (!authorized()) return false;
         return request_->set(key, std::move(value), scheduler_);
+        return request_->set(key, std::move(value));
     }
 
     template <typename T>
@@ -70,6 +71,7 @@ public:
     bool remove(const RequestLocalKeyV1<T>& key) {
         if (!authorized()) return false;
         return request_->erase(key, scheduler_);
+        return request_->remove(key);
     }
 
 private:

@@ -35,6 +35,10 @@ public:
                     scheduler_, actor_, &authenticated_mail)
                 || authenticated_mail != original_mail_
                 || !request_->bind_original_mail_once(original_mail_, scheduler_)) {
+        if (!request_ || !request_->identity().valid()
+                || !request_->belongs_to(actor_)
+                || !original_mail_
+                || !request_->bind_original_mail_once(original_mail_)) {
             throw std::invalid_argument("invalid native DATA-mail request binding");
         }
     }
@@ -56,6 +60,7 @@ public:
         // and quota. Source scheduler STOP and request cancellation must be
         // linked by trusted ingress before this is exposed to guest code.
         return request_->set(key, std::move(value), scheduler_);
+        return request_->set(key, std::move(value));
     }
 
     template <typename T>
@@ -72,6 +77,7 @@ public:
     bool remove(const RequestLocalKeyV1<T>& key) {
         if (!authorized()) return false;
         return request_->erase(key, scheduler_);
+        return request_->remove(key);
     }
 
 private:

@@ -44,6 +44,20 @@
 
 namespace oreslang::runtime {
 
+// Deterministic, arithmetic-only ticket generation rule. The helper has no
+// access to envelopes or scheduler authority; tests can exercise exhaustion
+// without performing 2^48 handoffs or exposing a mutation backdoor.
+namespace detail {
+inline constexpr unsigned handoff_slot_bits_v1 = 16;
+inline constexpr std::uint64_t handoff_max_generation_v1 =
+    (~std::uint64_t{0}) >> handoff_slot_bits_v1;
+inline constexpr std::optional<std::uint64_t> handoff_next_generation_v1(
+    std::uint64_t previous) noexcept {
+    if (previous >= handoff_max_generation_v1) return std::nullopt;
+    return previous + 1;
+}
+} // namespace detail
+
 // Authenticated current actor turn (same checks as the RequestLocal adapter,
 // without requiring a request bound to that actor).
 inline bool actor_turn_authenticated_v1(OresNativeActorScheduler* scheduler,
@@ -112,15 +126,17 @@ class RequestContextHandoffTableV1 final {
         RequestLocalKeyV1<T> key;
         T value;
     };
-    using Picker = std::unique_ptr<EntryBase> (*)(const void* key, const RequestContextLocalV1&);
-
 public:
     // Explicit list of keys to copy. Nothing is inherited implicitly.
     class Selection final {
     public:
         template <typename T>
         Selection& include(const RequestLocalKeyV1<T>& key) {
+            // Store the minted key by VALUE. A selection may outlive the
+            // expression or stack frame that supplied this key; retaining
+            // &key here would cause use-after-scope during seal().
             if (keys_.size() < RequestContextLocalV1::max_slots)
+                keys_.push_back(std::make_shared<KeyPick<T>>(key));
                 // Own the typed key identity: callers may pass temporary
                 // aliases and their stack frame may end before seal().
                 keys_.push_back({
@@ -134,7 +150,23 @@ public:
         }
     private:
         friend class RequestContextHandoffTableV1;
+        struct KeyPickBase {
+            virtual ~KeyPickBase() = default;
+            virtual std::unique_ptr<EntryBase> pick(
+                const RequestContextLocalV1& source) const = 0;
+        };
         template <typename T>
+        struct KeyPick final : KeyPickBase {
+            explicit KeyPick(const RequestLocalKeyV1<T>& input) : key(input) {}
+            std::unique_ptr<EntryBase> pick(
+                const RequestContextLocalV1& source) const override {
+                auto value = source.get_copy(key); // copy outside source mutex
+                if (!value) return nullptr;
+                return std::make_unique<Entry<T>>(key, std::move(*value));
+            }
+            const RequestLocalKeyV1<T> key;
+        };
+        std::vector<std::shared_ptr<const KeyPickBase>> keys_;
         static std::unique_ptr<EntryBase> pick(const void* key, const RequestContextLocalV1& source) {
             const auto& typed = *static_cast<const RequestLocalKeyV1<T>*>(key);
             auto value = source.get_copy(typed);  // copy runs outside source mutex
@@ -218,6 +250,25 @@ public:
         env.recipient = recipient;
         env.request_cancellation = source.cancellation_;
         env.entries.reserve(selection.keys_.size());
+        for (const auto& pick : selection.keys_)
+            if (auto entry = pick->pick(source)) env.entries.push_back(std::move(entry));
+        // Re-check after user copy constructors ran: the request may have
+        // been cancelled meanwhile. Never hand off a dead request.
+        if (!source.active()) return std::nullopt;
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (std::size_t i = 0; i < slots_.size(); ++i) {
+            Slot& s = slots_[i];
+            if (s.envelope) continue;
+            // Never recycle a ticket generation: wrapping would eventually
+            // let an ancient mailbox payload authorize a different envelope.
+            // Exhausted slots are permanently retired instead.
+            const auto next_generation = detail::handoff_next_generation_v1(s.generation);
+            if (!next_generation) continue;
+            s.generation = *next_generation;
+            s.envelope = std::make_unique<Envelope>(std::move(env));
+            ++pending_;
+            return (s.generation << kSlotBits) | static_cast<std::uint64_t>(i);
         for (const auto& bound : selection.keys_)
             if (auto entry = bound.pick(bound.key.get(), source))
                 env.entries.push_back(std::move(entry));
@@ -376,9 +427,8 @@ public:
     }
 
 private:
-    static constexpr unsigned kSlotBits = 16;
+    static constexpr unsigned kSlotBits = detail::handoff_slot_bits_v1;
     static constexpr std::uint64_t kSlotMask = (1u << kSlotBits) - 1;
-    static constexpr std::uint64_t kMaxGeneration = (~std::uint64_t{0}) >> kSlotBits;
 
     struct Envelope {
         RequestIdentityV1 identity{};
