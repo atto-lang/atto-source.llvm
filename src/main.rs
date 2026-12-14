@@ -927,6 +927,9 @@ fn compile_ir_impl(
     }
     let mut program = if target_native::requires_target_link(&toks) {
         target_native::lower(&toks)?
+    } else if profile == LibraryProfile::FreestandingCore && effect_profile.is_none() {
+        atto_compiler::parser::Parser::parse_freestanding_named_literals(toks)
+            .map_err(|e|e.to_string())?
     } else {
         atto_compiler::parser::Parser::new(toks).parse_program()
             .map_err(|e|e.to_string())?
