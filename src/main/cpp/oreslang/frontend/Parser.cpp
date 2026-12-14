@@ -9658,6 +9658,7 @@ private:
     std::unique_ptr<Expression> value_match_expression(std::unique_ptr<Expression> injected = nullptr) {
         const auto offset = token_.offset;
         require("match");
+        consume_optional_value_match_result_type();
         const auto declared_result = consume_optional_value_match_result_type();
         const bool pipeline = static_cast<bool>(injected);
         auto subject = pipeline ? std::move(injected) : expression();
@@ -9674,6 +9675,10 @@ private:
         const bool braced = accept("{");
         const std::string_view close = braced ? "}" : "end";
         auto arm_value = [&]() {
+            auto result = token_.text == "{"
+                ? dispatch_value_arm("native value match") : expression();
+            if (!accept(",")) accept(";");
+            return result;
             const auto leading = consume_optional_value_match_result_type();
             if (leading && declared_result && *leading != *declared_result)
                 fail("native value match arm result annotation conflicts with declared match result");
@@ -9702,6 +9707,10 @@ private:
             // All three spellings designate one fallback, evaluated after concrete arms.
             const bool bare_default = accept("default");
             if (!bare_default && token_.text != "is") require("on");
+            if (!bare_default && token_.text == "default")
+                fail("native value match fallback must use 'default ->' without 'on'");
+            const bool wildcard = !bare_default && accept("_");
+            if (bare_default || wildcard) {
             // Keep established ordinary value-match fallback spelling and
             // precedence. The restricted new pipeline profile keeps its
             // explicitly tested final-fallback syntax.
@@ -9719,6 +9728,7 @@ private:
                 fallback = arm_value();
                 continue;
             }
+            if (fallback)
             if (fallback && (pipeline || exhaustive_type_fallback || token_.text == "is"))
                 fail(wildcard_fallback ? "native value match wildcard arm must be last"
                                        : "native value match default arm must be last");
