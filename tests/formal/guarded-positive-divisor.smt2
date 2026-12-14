@@ -1,0 +1,15 @@
+; All signed i64 values. Narrow guard b > 0 ? b : 1.
+(set-logic QF_BV)
+(declare-const b (_ BitVec 64))
+(declare-const a (_ BitVec 64))
+(define-fun zero () (_ BitVec 64) #x0000000000000000)
+(define-fun one () (_ BitVec 64) #x0000000000000001)
+(define-fun positive () Bool (bvsgt b zero))
+(define-fun divisor () (_ BitVec 64) (ite positive b one))
+(push) (assert (not (bvsgt divisor zero))) (check-sat) (pop)
+(push) (assert positive) (assert (distinct divisor b)) (check-sat) (pop)
+(push) (assert (or (= divisor zero) (= divisor #xffffffffffffffff))) (check-sat) (pop)
+; Mutants: wrong binding, zero fallback, and non-strict comparison.
+(push) (assert (not (bvsgt (ite positive a one) zero))) (check-sat) (pop)
+(push) (assert (not (bvsgt (ite positive b zero) zero))) (check-sat) (pop)
+(push) (assert (not (bvsgt (ite (bvsge b zero) b one) zero))) (check-sat) (pop)
