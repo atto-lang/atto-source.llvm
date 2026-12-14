@@ -1,0 +1,4 @@
+fnc inspect(borrow int value): int { return value; }
+fnc forward(borrow int value): int { return inspect(borrow! value); }
+fnc local_owner(int value): int { return forward(borrow! value); }
+pub fnc main(): int { return local_owner(42); }

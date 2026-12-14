@@ -1,0 +1,40 @@
+name: LLVM fixture-only direct forwarding qualification
+on:
+  pull_request:
+    paths:
+      - 'tests/llvm_direct_forward_fixture.cpp'
+      - 'tests/native_direct_forward_fixture.sh'
+      - 'tests/fixtures/ownership-bang-v1/borrow-tail-forward.atto'
+      - '.github/workflows/llvm-direct-forward-fixture.yml'
+  push:
+    branches: ['test/llvm-direct-forwarding-fixture-20261210']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git hash-object tests/llvm_direct_forward_fixture.cpp tests/native_direct_forward_fixture.sh tests/fixtures/ownership-bang-v1/borrow-tail-forward.atto
+      - name: Install LLVM 19
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-19 llvm-19-dev cmake ninja-build
+      - name: Build compiler and LLVM C API test adapter
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/atto-llvm" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm
+          cmake --build "$RUNNER_TEMP/atto-llvm" --target oreslang-llvmc --parallel 2
+          clang++-19 $(llvm-config-19 --cxxflags) -std=c++17 -Wall -Wextra -Werror tests/llvm_direct_forward_fixture.cpp $(llvm-config-19 --ldflags --libs core irreader analysis --system-libs) -o "$RUNNER_TEMP/forward"
+      - name: Execute real Atto source before and after callee replacement
+        run: |
+          bash -n tests/native_direct_forward_fixture.sh
+          bash tests/native_direct_forward_fixture.sh "$RUNNER_TEMP/atto-llvm/oreslang-llvmc" "$RUNNER_TEMP/forward" /usr/bin/clang-19
