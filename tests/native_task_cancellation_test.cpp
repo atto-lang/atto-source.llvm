@@ -1,8 +1,11 @@
+#define ORESLANG_TASK_CANCELLATION_TESTING 1
 #include "oreslang/runtime/TaskCancellation.hpp"
 
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <limits>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -373,7 +376,294 @@ static void invalid_reasons_fail_without_cancelling() {
     }
 }
 
+namespace oreslang::runtime {
+struct TaskCancellationTestAccess {
+    static void fail_ownership_after(int remaining) {
+        TaskCancellation::fail_ownership_after() = remaining;
+    }
+    static void fail_batch_after(int remaining) {
+        TaskCancellation::fail_batch_after() = remaining;
+    }
+    static void fail_next_dispatch() {
+        TaskCancellation::fail_next_dispatch_preparation() = true;
+    }
+    static void seed_fresh(TaskCancellation& task, std::uint64_t last) {
+        std::lock_guard<std::mutex> lock(TaskCancellation::graph_mutex());
+        if (task.last_registration_id_ != 0 || !task.revokers_.empty() ||
+            !task.observers_.empty() || task.cancelled_ || task.retired_)
+            throw std::logic_error("fixture must be fresh");
+        task.last_registration_id_ = last;
+    }
+};
+}
+static void registration_identity_exhaustion() {
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    auto task = TaskCancellation::root();
+    oreslang::runtime::TaskCancellationTestAccess::seed_fresh(*task, max - 3);
+    std::vector<int> calls;
+    auto first = task->on_revoke([&] { calls.push_back(1); });
+    auto second = task->on_revoke([&] { calls.push_back(2); });
+    for (unsigned i = 0; i < 64; ++i) {
+        bool denied = false;
+        try { (void)task->on_cancel([&] { calls.push_back(99); }); }
+        catch (const std::overflow_error&) { denied = true; }
+        assert(denied);
+        if (i == 0) first.close();
+    }
+    assert(calls.empty());
+    assert(task->cancel("exhausted"));
+    assert((calls == std::vector<int>{2}));
+    second.close();
+    // No stored registration identity is needed for an already-final
+    // authority. Cleanup delivery must remain available after exhaustion.
+    task->on_revoke([&] { calls.push_back(3); });
+    task->on_cancel([&] { calls.push_back(4); });
+    task->retire();
+    task->on_revoke([&] { calls.push_back(5); });
+    task->on_cancel([&] { calls.push_back(99); });
+    assert((calls == std::vector<int>{2, 3, 4, 5}));
+    auto unrelated = TaskCancellation::root();
+    unrelated->on_revoke([&] { calls.push_back(6); });
+    unrelated->retire();
+    assert((calls == std::vector<int>{2, 3, 4, 5, 6}));
+}
+
+// Regression for #1631: no timing-based "early" assertion. A separate
+// thread holds the captured callback, and retire() returns before release.
+static void captured_callback_lifetime_retirement_barrier() {
+    for (bool observer : {false, true}) {
+        auto parent = TaskCancellation::root();
+        auto child = parent->child();
+        std::promise<void> entered, release;
+        auto ready = entered.get_future();
+        auto released = release.get_future().share();
+        std::atomic<unsigned> notices{0};
+        auto hold = [&] { entered.set_value(); released.wait(); };
+        auto sub = observer ? child->on_cancel(hold) : child->on_revoke(hold);
+        assert(!parent->seal_and_observe_child_quiescence([&] { ++notices; }));
+        std::thread cancelling([&] { assert(child->cancel()); });
+        ready.wait();
+        child->retire();
+        const bool early = notices.load() != 0;
+        bool parent_rejected = false;
+        try { parent->retire(); } catch (const std::logic_error&) { parent_rejected = true; }
+        release.set_value();
+        cancelling.join();
+        sub.close();
+        assert(!early);
+        assert(parent_rejected);
+        assert(notices.load() == 1);
+        child->retire();
+        parent->retire();
+        assert(notices.load() == 1);
+    }
+    // Retiring from inside the captured revoker must not wait on itself.
+    auto parent = TaskCancellation::root();
+    auto child = parent->child();
+    unsigned notices = 0;
+    assert(!parent->seal_and_observe_child_quiescence([&] { ++notices; }));
+    child->on_revoke([&] { child->retire(); assert(notices == 0); });
+    child->on_cancel([&] { assert(notices == 0); });
+    assert(child->cancel());
+    assert(notices == 1);
+    parent->retire();
+
+    // Cancelled-at-birth child has no captured cancellation batch to drain.
+    auto inherited_parent = TaskCancellation::root();
+    assert(inherited_parent->cancel());
+    auto inherited = inherited_parent->child();
+    unsigned inherited_notices = 0;
+    assert(!inherited_parent->seal_and_observe_child_quiescence([&] { ++inherited_notices; }));
+    inherited->retire();
+    assert(inherited_notices == 1);
+    inherited_parent->retire();
+}
+
+// Late immediate delivery is debt if admitted before the retirement fence.
+static void immediate_callback_lifetime_retirement_barrier() {
+    for (bool observer : {false, true}) {
+        auto parent = TaskCancellation::root();
+        auto child = parent->child();
+        assert(child->cancel());
+        std::promise<void> entered, release;
+        auto ready = entered.get_future();
+        auto released = release.get_future().share();
+        std::atomic<unsigned> notices{0};
+        assert(!parent->seal_and_observe_child_quiescence([&] { ++notices; }));
+        std::thread late([&] {
+            auto hold = [&] { entered.set_value(); released.wait(); };
+            if (observer) child->on_cancel(hold); else child->on_revoke(hold);
+        });
+        ready.wait();
+        child->retire();
+        const bool early = notices.load() != 0;
+        release.set_value();
+        late.join();
+        assert(!early);
+        assert(notices.load() == 1);
+        parent->retire();
+    }
+    // Nested dispatch queues the immediate callback. The current cancellation
+    // batch can return before that queued callback, but must not detach.
+    auto parent = TaskCancellation::root();
+    auto child = parent->child();
+    unsigned notices = 0, calls = 0;
+    assert(!parent->seal_and_observe_child_quiescence([&] { ++notices; }));
+    child->on_revoke([&] {
+        child->on_revoke([&] { assert(notices == 0); ++calls; });
+        child->retire();
+        assert(notices == 0);
+    });
+    assert(child->cancel());
+    assert(calls == 1 && notices == 1);
+    parent->retire();
+
+    // Throwing immediate callback still releases its obligation.
+    auto p = TaskCancellation::root();
+    auto c = p->child();
+    assert(c->cancel());
+    unsigned count = 0;
+    assert(!p->seal_and_observe_child_quiescence([&] { ++count; }));
+    bool threw = false;
+    try { c->on_revoke([&] { c->retire(); assert(count == 0); throw std::runtime_error("late"); }); }
+    catch (const std::runtime_error&) { threw = true; }
+    assert(threw && count == 1);
+    p->retire();
+    // After physical detach, immediate revocation remains callable, but
+    // cannot reopen the lifetime relation or repeat parent notification.
+    c->on_revoke([&] { ++calls; });
+    assert(calls == 2 && count == 1);
+}
+
+// Deterministic bad_alloc injection at the dispatch preparation boundary.
+static void dispatch_preparation_failure_is_atomic() {
+    using Access = oreslang::runtime::TaskCancellationTestAccess;
+    for (bool nested : {false, true}) {
+        auto parent = TaskCancellation::root();
+        auto child = parent->child();
+        unsigned calls = 0, notices = 0;
+        assert(!parent->seal_and_observe_child_quiescence([&] { ++notices; }));
+        auto reject_and_retry = [&] {
+            Access::fail_next_dispatch();
+            bool rejected = false;
+            try { child->on_revoke([&] { calls += 100; }); }
+            catch (const std::bad_alloc&) { rejected = true; }
+            assert(rejected && calls == 0);
+            child->on_revoke([&] { assert(notices == 0); ++calls; });
+            child->retire();
+        };
+        if (nested) {
+            child->on_revoke(reject_and_retry);
+            assert(child->cancel());
+        } else {
+            assert(child->cancel());
+            reject_and_retry();
+        }
+        assert(calls == 1 && notices == 1);
+        parent->retire();
+    }
+    // Post-fence preparation failure also rejects without poisoning dispatch.
+    auto task = TaskCancellation::root();
+    task->retire();
+    unsigned calls = 0;
+    Access::fail_next_dispatch();
+    bool rejected = false;
+    try { task->on_revoke([&] { calls += 100; }); }
+    catch (const std::bad_alloc&) { rejected = true; }
+    assert(rejected && calls == 0);
+    task->on_revoke([&] { ++calls; });
+    assert(calls == 1);
+}
+
+// Reject any failure before the entire tree and dispatch entry are prepared.
+static void cancellation_batch_preparation_is_atomic() {
+    using Access = oreslang::runtime::TaskCancellationTestAccess;
+    for (int failure = 0; failure <= 4; ++failure) {
+        auto root = TaskCancellation::root();
+        auto left = root->child();
+        auto right = root->child();
+        auto leaf = left->child();
+        std::vector<TaskCancellation::Ptr> nodes{root, left, right, leaf};
+        unsigned revokes = 0, observes = 0;
+        for (auto& node : nodes) {
+            node->on_revoke([&] { ++revokes; });
+            node->on_cancel([&] { assert(revokes == 4); ++observes; });
+        }
+        if (failure < 4) Access::fail_batch_after(failure);
+        else Access::fail_next_dispatch();
+        bool rejected = false;
+        try { root->cancel("rejected"); }
+        catch (const std::bad_alloc&) { rejected = true; }
+        assert(rejected);
+        for (auto& node : nodes) {
+            assert(!node->is_cancelled());
+            assert(node->cancellation_reason().empty());
+        }
+        assert(left->is_owned_by(root) && right->is_owned_by(root));
+        assert(leaf->is_owned_by(left));
+        assert(root->owned_child_count() == 2 && left->owned_child_count() == 1);
+        assert(revokes == 0 && observes == 0);
+        assert(root->cancel("retry"));
+        assert(revokes == 4 && observes == 4);
+        for (auto& node : nodes) assert(node->cancellation_reason() == "retry");
+        leaf->retire(); left->retire(); right->retire(); root->retire();
+    }
+}
+
+static void ownership_preparation_failure_is_atomic() {
+    using Access = oreslang::runtime::TaskCancellationTestAccess;
+    for (bool cancelled : {false, true}) {
+        for (int fail = 0; fail < 2; ++fail) {
+            auto parent = TaskCancellation::root();
+            if (cancelled) assert(parent->cancel("inherited"));
+            Access::fail_ownership_after(fail);
+            bool rejected = false;
+            try { (void)parent->child(); }
+            catch (const std::bad_alloc&) { rejected = true; }
+            assert(rejected && parent->owned_child_count() == 0);
+            auto child = parent->child();
+            assert(child->is_cancelled() == cancelled);
+            assert(child->cancellation_reason() == (cancelled ? "inherited" : ""));
+            assert(parent->owned_child_count() == (cancelled ? 0u : 1u));
+            child->retire();
+            // A leaked failed child would prevent retirement.
+            parent->retire();
+        }
+    }
+    for (int fail = 0; fail < 2; ++fail) {
+        auto old_owner = TaskCancellation::root();
+        auto new_owner = TaskCancellation::root();
+        auto child = old_owner->child();
+        auto leaf = child->child();
+        unsigned notices = 0, revokes = 0;
+        assert(!old_owner->seal_and_observe_child_quiescence([&] { ++notices; }));
+        child->on_revoke([&] { ++revokes; });
+        Access::fail_ownership_after(fail);
+        bool rejected = false;
+        try { child->adopt_into(new_owner); }
+        catch (const std::bad_alloc&) { rejected = true; }
+        assert(rejected && notices == 0);
+        assert(child->is_owned_by(old_owner));
+        assert(old_owner->owned_child_count() == 1 && new_owner->owned_child_count() == 0);
+        assert(leaf->is_owned_by(child));
+        child->adopt_into(new_owner);
+        assert(child->is_owned_by(new_owner) && notices == 1);
+        assert(old_owner->owned_child_count() == 0 && new_owner->owned_child_count() == 1);
+        assert(old_owner->cancel() && !child->is_cancelled());
+        assert(new_owner->cancel() && child->is_cancelled() && leaf->is_cancelled());
+        assert(revokes == 1);
+        leaf->retire(); child->retire(); new_owner->retire(); old_owner->retire();
+        assert(notices == 1);
+    }
+}
+
 int main() {
+    ownership_preparation_failure_is_atomic();
+    cancellation_batch_preparation_is_atomic();
+    dispatch_preparation_failure_is_atomic();
+    immediate_callback_lifetime_retirement_barrier();
+    captured_callback_lifetime_retirement_barrier();
+    registration_identity_exhaustion();
     propagation_and_first_reason();
     child_cancel_is_one_way();
     cancelled_parent_child_inherits();

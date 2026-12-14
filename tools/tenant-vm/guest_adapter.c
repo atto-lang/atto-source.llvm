@@ -125,6 +125,9 @@ static Blob* enter(const OresVmHostApi* host, void* raw, uint8_t* cage, uint32_t
  * anywhere, so a turn writes the slot not in use, then the host adds 1 to `version` as it admits the
  * turn's sends. Whatever happens, the slot version names is complete. 0 means nothing is committed. */
 enum { STORED_FIELDS = 16, OUTBOX_SENDS = 32 };
+ * anywhere, so a turn writes the slot not in use, then flips `version` with one store. Whatever
+ * happens, the slot it names is complete. Version 0 means nothing is committed yet. */
+enum { STORED_FIELDS = 16 };
 typedef struct {
     uint32_t version;
     uint32_t reserved;
@@ -154,6 +157,14 @@ typedef struct {
 #define ORES_VM_COMMIT_WRITE(stored, version, next, i, field) ((stored)->slots[(next) & 1][i] = (field))
 #endif
 #define ORES_VM_ACTOR(index, init, on_message, fields, field_get, field_set, resume)                                  \
+#if defined(ORES_VM_TEST_UNSAFE_COMMIT)
+#define ORES_VM_COMMIT_SLOT(version) 1u
+#else
+#define ORES_VM_COMMIT_SLOT(version) (version)
+#endif
+
+/* Compiled actors take and return one i64 today. kinds.inc lists one line per actor type. */
+#define ORES_VM_ACTOR(index, init, on_message, fields, field_get, field_set)                                          \
     static int64_t actor_turn_##index(const OresVmHostApi* host, void* raw, uint8_t* cage, uint64_t self, uint32_t state, \
                                       uint32_t input, uint32_t input_length, uint32_t output, uint32_t capacity) {      \
         (void)self;                                                                                                   \
@@ -179,6 +190,14 @@ typedef struct {
         blob->env.outbox = outbox;                                                                                    \
         blob->env.outbox_count = 0;                                                                                   \
         blob->env.outbox_capacity = OUTBOX_SENDS;                                                                     \
+            init(&blob->instance);                                                                                    \
+            const uint32_t version = __atomic_load_n(&stored->version, __ATOMIC_ACQUIRE);                             \
+            if (version) {                                                                                            \
+                for (uint32_t i = 0; i < count; ++i)                                                                  \
+                    field_set(&blob->instance, i, (uint64_t)stored->slots[version & 1][i]);                           \
+            }                                                                                                         \
+            blob->ready = 1;                                                                                          \
+        }                                                                                                             \
         int64_t message;                                                                                              \
         if (input_length != sizeof message) return -2;                                                                \
         if (capacity < sizeof message) return -3;                                                                     \
@@ -193,6 +212,14 @@ typedef struct {
         }                                                                                                             \
         memcpy(cage + output, &reply, sizeof reply);                                                                  \
         if (!host->commit(outbox, blob->env.outbox_count)) wasm_rt_trap(WASM_RT_TRAP_OOB);                            \
+        const uint32_t next = __atomic_load_n(&stored->version, __ATOMIC_RELAXED) + 1;                                \
+        const uint32_t committed = ORES_VM_COMMIT_SLOT(next ? next : 2);                                              \
+        for (uint32_t i = 0; i < count; ++i) {                                                                        \
+            stored->slots[committed & 1][i] = (int64_t)field_get(&blob->instance, i);                                 \
+            ORES_VM_COMMIT_FAULT_POINT(message, i);                                                                   \
+        }                                                                                                             \
+        __atomic_store_n(&stored->version, committed, __ATOMIC_RELEASE);                                              \
+        memcpy(cage + output, &reply, sizeof reply);                                                                  \
         return sizeof reply;                                                                                          \
     }
 /* The program's main: runs once, in a turn of its own kind, and replies with its result. It is not
@@ -214,6 +241,7 @@ typedef struct {
 #undef ORES_VM_ACTOR
 #undef ORES_VM_MAIN
 #define ORES_VM_ACTOR(index, init, on_message, fields, field_get, field_set, resume) \
+#define ORES_VM_ACTOR(index, init, on_message, fields, field_get, field_set) \
     {actor_turn_##index, ORES_VM_MEMORY_BYTES, 0, ORES_VM_SCRATCH_BYTES, sizeof(Blob), sizeof(Stored), ORES_VM_ACTOR_FLAGS},
 #define ORES_VM_MAIN(index, entry) {main_turn, ORES_VM_MEMORY_BYTES, 0, ORES_VM_SCRATCH_BYTES, sizeof(Blob), 0, 0},
 static const OresVmGuestKind kinds[] = {
