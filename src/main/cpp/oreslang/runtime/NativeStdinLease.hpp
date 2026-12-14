@@ -69,6 +69,12 @@ private:
     }
 public:
     explicit NativeStdinLease(std::size_t max_bytes=65536):buffer_(checked_limit(max_bytes)){}
+#ifdef ATTO_STDIN_EXHAUSTION_PROBE
+    // Standalone probe only, irreversible and never resets the allocator.
+    static void exhaust_ids_for_probe() noexcept {
+        ids.store(std::numeric_limits<std::uint64_t>::max(),std::memory_order_relaxed);
+    }
+#endif
     NativeStdinLease(const NativeStdinLease&)=delete;
     NativeStdinLease& operator=(const NativeStdinLease&)=delete;
     NativeStdinLease(NativeStdinLease&&)=delete;
@@ -104,7 +110,8 @@ public:
     // Pending means no ticket was started; exhausted IDs are a checked error.
     std::pair<Status,Physical> start() noexcept {
         if(revoked_||!pending_||physical_||staged_||eof_||failure_!=Status::Ok)return {Status::Pending,{}};
-        const auto id=issue();if(!id)return {Status::IdentityExhausted,{}};
+        const auto id=issue();
+        if(!id){failure_=Status::IdentityExhausted;return {failure_,{}};}
         physical_=id;return {Status::Ok,{id}};
     }
     // A missing record means EOF; a failed provider may not publish payload.
