@@ -454,6 +454,33 @@ fn main() {
         driver,
     };
     let work = Scratch::new();
+    // Long compiler-emitted ROOT loop, no source-level explicit cooperate.
+    // The child must run while the root is executing on one caller carrier.
+    let automatic = COOPERATIVE_LOOP.replace("1700", "32768").replace("rt cooperate;", "");
+    assert!(!automatic.contains("rt cooperate"));
+    for opt in ["0", "2"] {
+        let guest = harness.compile(&work.0, &automatic, opt);
+        for quantum in [128u32, 512, 2048] {
+            let flag = format!("--scheduler-quantum={quantum}");
+            for modes in [&["--single-threaded"][..], &["--carriers=2", "--scheduler-mode=3"]] {
+                let output = collect(Command::new(&guest).args(modes)
+                    .args(["--report-waits", flag.as_str()])
+                    .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+                assert_eq!(output.status.code(), Some(42), "{opt} {quantum} {modes:?} {output:?}");
+                assert!(output.stdout.is_empty());
+                let report = String::from_utf8(output.stderr).unwrap();
+                let line = report.lines().find(|s| s.starts_with("timer_wakes=3 io_wakes=0 cooperations=")).expect(&report);
+                let actual: u32 = line.rsplit('=').next().unwrap().parse().unwrap();
+                // Time-triggered polls may increase this count; no exact wall-clock claim.
+                assert!(actual >= (32768 - 1) / quantum, "{opt} {quantum} {modes:?} {report}");
+                if modes == ["--single-threaded"] {
+                    assert!(report.contains("sibling_started_during_cooperation=1"), "{report}");
+                    assert!(report.contains("caller_carrier=1 spawned_carriers=0"), "{report}");
+                }
+                println!("AUTOMATIC_ROOT_LOOP_PASS opt={opt} quantum={quantum} modes={modes:?} cooperations={actual}");
+            }
+        }
+    }
     for opt in ["0", "2"] {
         for (source, cooperations) in [(SCALAR_CHILD, 0), (TIMED_CHILD, 1)] {
             let guest = harness.compile(&work.0, source, opt);

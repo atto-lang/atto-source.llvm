@@ -147,6 +147,7 @@ inline bool body_facts(const Function& f, const std::set<std::string>& ids,
             return false;
     }
     std::string records;
+    std::set<std::string> mutable_int_locals;
     auto append_local = [&](const LocalBinding& l) -> bool {
         if (!ascii_identifier(l.name) || scope.count(l.name) || !l.initializer ||
             l.heap_owned || l.native_box_i64 || l.int_array || !l.array_record_class.empty() ||
@@ -167,6 +168,7 @@ inline bool body_facts(const Function& f, const std::set<std::string>& ids,
         records += "{\"kind\":\"ref\",\"fn\":" + json_ascii(fn) +
             ",\"binding\":" + json_ascii(key) + ",\"access\":\"write\"" + tail();
         scope.emplace(l.name, key);
+        if (l.assignable && l.scalar_type == ScalarType::I64) mutable_int_locals.insert(l.name);
         return records.size() <= 4u*1024u*1024u;
     };
     // The parser keeps initial lexical bindings in locals and later
@@ -176,15 +178,28 @@ inline bool body_facts(const Function& f, const std::set<std::string>& ids,
     for (const auto& l : f.locals)
         if (!append_local(l)) return false;
     for (const auto& statement : f.statements) {
-        if (statement.kind != Statement::Kind::ScopedLocal ||
-            !statement.branch_local || statement.expression ||
-            !statement.then_statements.empty() || !statement.else_statements.empty() ||
+        if (!statement.then_statements.empty() || !statement.else_statements.empty() ||
             statement.condition || statement.condition_lhs || statement.condition_rhs ||
             statement.loop_step || statement.array_commit_length ||
             !statement.array_commit_values.empty() || statement.static_defer_factory ||
-            !statement.receiver.empty() || !statement.field.empty())
+            !statement.field.empty() || !statement.telemetry_operation.empty())
             return false;
-        if (!append_local(*statement.branch_local)) return false;
+        if (statement.kind == Statement::Kind::ScopedLocal) {
+            if (!statement.branch_local || statement.expression || !statement.receiver.empty() ||
+                !append_local(*statement.branch_local)) return false;
+        } else if (statement.kind == Statement::Kind::ScalarWrite) {
+            if (statement.branch_local || !statement.expression ||
+                !mutable_int_locals.count(statement.receiver)) return false;
+            const auto target = scope.find(statement.receiver);
+            if (target == scope.end()) return false;
+            // The checked AST admits only existing assignable typed locals.
+            // Project the RHS before the write, retaining read multiplicity.
+            if (!value_facts(*statement.expression, scope, ids, fn, target->second, records))
+                return false;
+            records += "{\"kind\":\"ref\",\"fn\":" + json_ascii(fn) +
+                ",\"binding\":" + json_ascii(target->second) + ",\"access\":\"write\"" + tail();
+            if (records.size() > 4u*1024u*1024u) return false;
+        } else return false;
     }
     if (!value_facts(*f.result, scope, ids, fn, fn+"#return", records) ||
         records.size() > 4u*1024u*1024u) return false;

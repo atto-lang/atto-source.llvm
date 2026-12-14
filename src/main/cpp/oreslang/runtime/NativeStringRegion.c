@@ -286,6 +286,45 @@ int64_t ores_string_print(int64_t handle, int64_t newline) {
     wake_writer(r);
     return 0;
 }
+/* Render a complete variadic display record before publishing any output.
+ * All source operands have already been evaluated by the compiler. Handles
+ * are immutable spans retained by this invocation's existing string region. */
+int64_t ores_string_print_record(const int64_t *handles, int64_t count, int64_t spaced, int64_t newline) {
+    enum { RECORD_LIMIT = 65536, ARG_LIMIT = 32 };
+    Region *r = &region;
+    if (!r->active || !r->console || atomic_load(&r->failed) ||
+            count < 0 || count > ARG_LIMIT || (count && !handles) ||
+            (spaced != 0 && spaced != 1) || (newline != 0 && newline != 1))
+        goto fail;
+    String parts[ARG_LIMIT];
+    size_t size = (size_t)newline + (spaced && count > 0 ? (size_t)(count - 1) : 0);
+    for (int64_t i = 0; i < count; ++i) {
+        parts[i] = lookup(handles[i]);
+        if (atomic_load(&r->failed) || parts[i].size > RECORD_LIMIT - size)
+            goto fail;
+        size += parts[i].size;
+    }
+    if (size == 0) return 0;
+    if (size > BYTE_LIMIT - r->bytes || r->count == STRING_LIMIT) goto fail;
+    char *bytes = malloc(size);
+    if (!bytes) goto fail;
+    size_t at = 0;
+    for (int64_t i = 0; i < count; ++i) {
+        if (spaced && i) bytes[at++] = ' ';
+        if (parts[i].size) {
+            memcpy(bytes + at, parts[i].data, parts[i].size);
+            at += parts[i].size;
+        }
+    }
+    if (newline) bytes[at++] = '\n';
+    if (at != size) { free(bytes); goto fail; }
+    const int64_t record = publish((String){bytes, size, bytes});
+    if (!record) return 1;
+    return ores_string_print(record, 0);
+fail:
+    atomic_store(&r->failed, 1);
+    return 1;
+}
 /* A failed unwrap/expect aborts without reaching region_end, which would
  * otherwise drop output still queued for the writer thread. Drain it first so
  * text printed before the panic is not lost (Java flushes stdout per write). */

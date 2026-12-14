@@ -1,4 +1,5 @@
 #include "oreslang/runtime/DopLayout.hpp"
+#include <array>
 #include <unordered_set>
 #include <cstdint>
 #include <limits>
@@ -17,6 +18,20 @@ void expects(F&& f) {
 
 int main() {
     using namespace oreslang::dop;
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    for (std::uint64_t a = 0; a <= 4097; ++a) {
+        for (const auto v : std::array<std::uint64_t, 9>{0, 1, 7, 8, 9, max-4096, max-1, max, 12345}) {
+            const bool valid = a != 0 && (a & (a-1)) == 0;
+            const auto remainder = valid ? v % a : 0;
+            const auto delta = remainder ? a-remainder : 0;
+            const bool overflow = delta > max-v;
+            try {
+                const auto result = align_up(v,a);
+                check(valid && !overflow && result == v+delta);
+            } catch (const std::invalid_argument&) { check(!valid); }
+              catch (const std::overflow_error&) { check(valid && overflow); }
+        }
+    }
     Plan aos(Layout::AoS, 3, 2, 4, 16, 1);
     Plan soa(Layout::SoA, 3, 2, 4, 16, 1);
     Plan aosoa(Layout::AoSoA, 5, 2, 4, 16, 4);
