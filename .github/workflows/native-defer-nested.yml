@@ -1,0 +1,30 @@
+name: Nested native defer stack and allocation denial
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/**'
+      - 'tests/native-defer*'
+      - 'tests/fixtures/native-defer*'
+      - '.github/workflows/native-defer-nested.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y llvm-dev clang binutils
+      - name: Execute nested trace and allocation-denial guest
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cmake -S . -B "$RUNNER_TEMP/build" -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc --parallel 2
+          bash tests/native-defer-nested-gate.sh "$RUNNER_TEMP/build/oreslang-llvmc" clang
+          git diff --exit-code HEAD --
