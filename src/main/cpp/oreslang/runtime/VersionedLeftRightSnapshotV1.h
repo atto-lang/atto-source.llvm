@@ -17,10 +17,12 @@ private:
     struct Unlock { std::atomic_flag& flag; ~Unlock() { flag.clear(); } };
 public:
     using Step = typename Inner::Step;
+    using BudgetStep = typename Inner::BudgetStep;
     explicit VersionedLeftRightSnapshotV1(const T& initial, std::uint64_t revision=0) noexcept
         : inner_(Snapshot{revision,initial}), revision_(revision) {}
     std::optional<Snapshot> try_read(std::size_t id) noexcept { return inner_.try_read(id); }
     Step try_step() noexcept { return inner_.try_step(); }
+    BudgetStep try_step_budgeted(std::size_t max_slots) noexcept { return inner_.try_step_budgeted(max_slots); }
     Publish try_publish_if(std::uint64_t expected, const T& value) noexcept {
         if (gate_.test_and_set()) return Publish::busy;
         Unlock unlock{gate_};
