@@ -65,6 +65,7 @@ public:
     auto request(Lease l) { return host_.request(l); }
     auto poll(Lease l) { return host_.poll(l); }
     bool cancel(Lease l) noexcept { return host_.cancel(l); }
+    bool ready(Lease l) const noexcept {return host_.ready(l);}
     auto accounting() const noexcept { return host_.accounting(); }
     std::size_t retained_bytes() const noexcept { return end_-pos_; }
     bool quiescent() const noexcept { return host_.quiescent() && !chunk_; }
@@ -137,6 +138,11 @@ public:
     bool abandon(Lease l) noexcept {
         if(!owns(l)||abandoned_||!broker_.cancel(l))return false;
         abandoned_=true;if(retired_)clear();return true;
+    }
+    // Level-triggered, non-consuming wake. Recheck after any owner event.
+    std::optional<Lease> wake_token() const noexcept {
+        if(wait_.id&&retired_&&!abandoned_&&broker_.ready(wait_))return wait_;
+        return std::nullopt;
     }
     Read dispatch(Lease l) {
         if(!owns(l)||abandoned_)return {Status::StaleLease};
