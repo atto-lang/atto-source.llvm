@@ -1,0 +1,64 @@
+name: DTO LLVM integer AND exact guest qualification
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/frontend/Parser.*'
+      - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
+      - 'src/main/cpp/oreslang/types/OwnershipChecker.cpp'
+      - 'src/main/cpp/oreslang/types/NativeScalarTypes.cpp'
+      - 'ci/verify-dto-bitand.sh'
+      - 'formal/dto_i64_bitand.smt2'
+      - '.github/workflows/dto-llvm-bitand.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Exact checkout and compile production frontend
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD HEAD^{tree}
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build --target oreslang-llvmc --parallel 2
+      - name: Fetch pinned public DTO corpus and execute all guests
+        run: |
+          set -euo pipefail
+          pin=365a48e29204a246269ae40ba5bf86324998ec7d
+          d="$RUNNER_TEMP/dto"
+          git init "$d"
+          git -C "$d" fetch --no-tags --depth=1 https://github.com/atto-lang/atto-db.git "$pin"
+          git -C "$d" checkout --detach FETCH_HEAD
+          test "$(git -C "$d" rev-parse HEAD)" = "$pin"
+          git -C "$d" rev-parse HEAD HEAD^{tree}
+          bash ci/verify-dto-bitand.sh "$PWD/build/oreslang-llvmc" "$d"
+  formal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Check exact proof outcomes
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD HEAD^{tree}
+          sudo apt-get update
+          sudo apt-get install -y z3
+          timeout 30 z3 -smt2 formal/dto_i64_bitand.smt2 > /tmp/actual
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > /tmp/expected
+          cat /tmp/actual
+          cmp /tmp/expected /tmp/actual
