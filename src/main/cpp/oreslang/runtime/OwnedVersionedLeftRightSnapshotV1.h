@@ -27,6 +27,7 @@ public:
     };
     enum class Publish { published, foreign, stale, exhausted, repair_pending, busy };
     using Step=typename Inner::Step;
+    using BudgetStep = typename Inner::BudgetStep;
     explicit OwnedVersionedLeftRightSnapshotV1(const T& initial,std::uint64_t revision=0)
         : inner_(initial,revision) {}
     OwnedVersionedLeftRightSnapshotV1(const OwnedVersionedLeftRightSnapshotV1&)=delete;
@@ -37,6 +38,7 @@ public:
         return Snapshot(identity_,*data);
     }
     Step try_step() noexcept { return inner_.try_step(); }
+    BudgetStep try_step_budgeted(std::size_t max_slots) noexcept { return inner_.try_step_budgeted(max_slots); }
     Publish try_publish_if(const Snapshot& expected,const T& value) noexcept {
         if(expected.owner_!=identity_)return Publish::foreign;
         switch(inner_.try_publish_if(expected.data_.revision,value)){
