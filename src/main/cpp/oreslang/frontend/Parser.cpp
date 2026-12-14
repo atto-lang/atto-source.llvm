@@ -236,6 +236,11 @@ bool reserved(std::string_view name) {
     // lexer (KeywordTaxonomyLexerExecutionTest) and the spec ch.23 taxonomy;
     // the parser recognizes them only at their declaration/modifier sites.
     static constexpr std::string_view words[] = {
+        "define", "class", "enum", "pattern", "module", "contract", "conforms", "namespace",
+        "import", "from", "as", "extends", "implements", "try", "catch",
+        "throw", "raise", "panic", "recover",
+        "finally", "end", "fi", "if", "ifnot", "unless", "guard", "do", "else", "then", "new",
+        "spawn", "stop", "done", "await", "rt", "async", "suspends", "suspend", "critical", "gen", "generator",
         "define", "class", "pattern", "module", "contract", "conforms", "namespace",
         "import", "export", "from", "as", "extends", "implements", "try", "catch",
         "throw", "raise", "panic", "recover", "unsafe",
@@ -7060,6 +7065,18 @@ private:
                     actions.push_back(std::move(inverted));
                     continue;
                 }
+                if ((token_.text == "if" || token_.text == "ifnot" ||
+                        token_.text == "unless") && !finally_scope) {
+                    const bool inverted = token_.text != "if";
+                    const auto condition_offset = token_.offset;
+                    advance(); statement.kind = Statement::Kind::Conditional;
+                    statement.condition = expression();
+                    if (inverted) {
+                        auto negative = make_expression(Expression::Kind::LogicalNot, condition_offset);
+                        negative->left = std::move(statement.condition);
+                        statement.condition = std::move(negative);
+                    }
+                    if (accept_keyword_if_header()) {
                 const bool explicit_do_if = token_.text == "do" &&
                     (peek_next().text == "if" || peek_next().text == "ifnot" || peek_next().text == "unless");
                 if ((token_.text == "if" || token_.text == "ifnot" || token_.text == "unless" || explicit_do_if)
@@ -7887,6 +7904,8 @@ private:
             // The initial native finally slice admits only guarded returns
             // and a terminal return in the protected region. No potentially
             // throwing calls, nested effects or suspension can be skipped.
+            if (terminal_try_finally && token_.text != "if" &&
+                    token_.text != "ifnot" && token_.text != "unless")
             const bool protected_do_if = terminal_try_finally && token_.text == "do" &&
                 peek_next().text == "if";
             if (terminal_try_finally && token_.text != "if" && !protected_do_if)
@@ -7942,6 +7961,15 @@ private:
                 value.statements.push_back(std::move(inverted));
                 continue;
             }
+            if (token_.text == "if" || token_.text == "ifnot" || token_.text == "unless") {
+                const auto offset = token_.offset;
+                const bool inverted = token_.text != "if";
+                advance();
+                auto condition = expression();
+                if (inverted) {
+                    auto negative = make_expression(Expression::Kind::LogicalNot, offset);
+                    negative->left = std::move(condition);
+                    condition = std::move(negative);
             const bool explicit_do_if = token_.text == "do" &&
                 (peek_next().text == "if" || peek_next().text == "ifnot" || peek_next().text == "unless");
             if (token_.text == "if" || token_.text == "ifnot" ||
