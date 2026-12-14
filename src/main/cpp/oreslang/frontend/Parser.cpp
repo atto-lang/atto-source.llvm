@@ -4184,43 +4184,6 @@ private:
                 fail("native abstract class methods unsupported: virtual slot layout and override dispatch lowering required; no IR may be emitted");
             const bool publicly_visible = accept("pub");
             if (!publicly_visible) accept("private");
-            // Formatter may insert 'mtd', but method identity and receiver
-            // erasure must remain unchanged. Never consume it as a class field.
-            // The formatter canonicalizes a legacy instance 'fnc' marker
-            // to 'mtd'; both are accepted, but neither creates a static
-            // function or escapes the class's checked receiver ABI.
-            const bool method_marker = accept("mtd") || accept("fnc");
-            const bool ordinary_method = token_.kind == Kind::Identifier &&
-                token_.text != "constructor" &&
-                (!reserved(token_.text) || token_.text == "pattern") &&
-                [&] { Lexer look = lexer_; const auto next = look.next().text;
-                    return next == "(" || next == "<"; }();
-            const bool return_first_method = [&] {
-                if (token_.text != "int" && token_.text != "bool" &&
-                        token_.text != "void" && token_.text != "string" &&
-                        token_.text != "String") return false;
-                Lexer look = lexer_;
-                const Token marker = look.next();
-                if (marker.text == "<") {
-                    const Token minus = look.next();
-                    if (minus.text != "-" ||
-                            minus.offset != marker.offset + marker.text.size())
-                        return false;
-                } else if (marker.text != "•") {
-                    return false;
-                }
-                const Token name = look.next();
-                const Token opening = look.next();
-                return name.kind == Kind::Identifier &&
-                    (!reserved(name.text) || name.text == "pattern") &&
-                    opening.text == "(";
-            }();
-            const bool method_ahead = ordinary_method || return_first_method;
-            if (method_marker && !method_ahead)
-                fail("native mtd/fnc marker must precede a method signature");
-            const bool method_marker = accept("mtd");
-            const bool method_ahead = token_.kind == Kind::Identifier && token_.text != "constructor" && token_.text != "initialize" && (!reserved(token_.text) || token_.text == "pattern")
-                && [&] { Lexer look = lexer_; const auto next = look.next().text; return next == "(" || next == "<"; }();
             if (token_.text == "abstract")
                 fail("NATIVE_PRIVATE_ABSTRACT_UNSUPPORTED: abstract method slots cannot lower as scalar fields or methods; no IR emitted");
             // 'mtd' and legacy 'fnc' are contextual class
@@ -4253,7 +4216,7 @@ private:
                 }
             }
             const bool method_ahead = scalar_return_prefix_ahead() ||
-                (token_.kind == Kind::Identifier && token_.text != "constructor" && (!reserved(token_.text) || token_.text == "pattern")
+                (token_.kind == Kind::Identifier && token_.text != "constructor" && token_.text != "initialize" && (!reserved(token_.text) || token_.text == "pattern")
                 && [&] { Lexer look = lexer_; const auto next = look.next().text; return next == "(" || next == "<"; }());
             if (method_marker && !method_ahead)
                 fail("native method introducer must precede a callable signature");
@@ -5372,7 +5335,7 @@ private:
     // ABIs. Lookahead is declaration-local; it never retokenizes '<'/'-'.
     static bool scalar_prefix_type(Token t) {
         return t.kind == Kind::Identifier &&
-            (t.text == "int" || t.text == "bool" || t.text == "boolean" || t.text == "void");
+            (t.text == "int" || t.text == "bool" || t.text == "boolean" || t.text == "void" || t.text == "string" || t.text == "String");
     }
 
     static bool scalar_return_prefix_ahead(Token first, Lexer rest) {
@@ -5412,7 +5375,8 @@ private:
         if (!value.returns_void) {
             if (accept("int")) value.return_type = ScalarType::I64;
             else if (accept_boolean_type()) value.return_type = ScalarType::Bool;
-            else fail("native return prefix requires int, bool or void");
+            else if (accept("string") || accept("String")) value.return_type = ScalarType::String;
+            else fail("native return prefix requires a supported scalar type");
         }
         if (wrapped) require(">");
         if (token_.kind == Kind::Symbol && token_.text == "<") {
@@ -7865,11 +7829,10 @@ private:
             // The initial native finally slice admits only guarded returns
             // and a terminal return in the protected region. No potentially
             // throwing calls, nested effects or suspension can be skipped.
-            if (terminal_try_finally && token_.text != "if" &&
-                    token_.text != "ifnot" && token_.text != "unless")
             const bool protected_do_if = terminal_try_finally && token_.text == "do" &&
-                peek_next().text == "if";
-            if (terminal_try_finally && token_.text != "if" && !protected_do_if)
+                (peek_next().text == "if" || peek_next().text == "ifnot" || peek_next().text == "unless");
+            if (terminal_try_finally && token_.text != "if" && token_.text != "ifnot" &&
+                    token_.text != "unless" && !protected_do_if)
                 fail("native terminal try supports only return guards and final return");
             if (token_.text == "do") {
                 const std::string next(peek_next().text);
@@ -9634,7 +9597,6 @@ private:
     std::unique_ptr<Expression> value_match_expression(std::unique_ptr<Expression> injected = nullptr) {
         const auto offset = token_.offset;
         require("match");
-        consume_optional_value_match_result_type();
         const auto declared_result = consume_optional_value_match_result_type();
         const bool pipeline = static_cast<bool>(injected);
         auto subject = pipeline ? std::move(injected) : expression();
@@ -9651,10 +9613,6 @@ private:
         const bool braced = accept("{");
         const std::string_view close = braced ? "}" : "end";
         auto arm_value = [&]() {
-            auto result = token_.text == "{"
-                ? dispatch_value_arm("native value match") : expression();
-            if (!accept(",")) accept(";");
-            return result;
             const auto leading = consume_optional_value_match_result_type();
             if (leading && declared_result && *leading != *declared_result)
                 fail("native value match arm result annotation conflicts with declared match result");
@@ -9683,10 +9641,6 @@ private:
             // All three spellings designate one fallback, evaluated after concrete arms.
             const bool bare_default = accept("default");
             if (!bare_default && token_.text != "is") require("on");
-            if (!bare_default && token_.text == "default")
-                fail("native value match fallback must use 'default ->' without 'on'");
-            const bool wildcard = !bare_default && accept("_");
-            if (bare_default || wildcard) {
             // Keep established ordinary value-match fallback spelling and
             // precedence. The restricted new pipeline profile keeps its
             // explicitly tested final-fallback syntax.
@@ -9704,7 +9658,6 @@ private:
                 fallback = arm_value();
                 continue;
             }
-            if (fallback)
             if (fallback && (pipeline || exhaustive_type_fallback || token_.text == "is"))
                 fail(wildcard_fallback ? "native value match wildcard arm must be last"
                                        : "native value match default arm must be last");
@@ -9725,7 +9678,7 @@ private:
                 fallback = arm_value();
                 continue;
             }
-            if (token_.text == "structural" || token_.text == "struct")
+            if (token_.text == "struct")
                 fail("native structural match expression requires verified shape-pattern lowering");
             if (token_.text == "structural") {
                 auto field_test = checked_native_structural_field_test(*subject);
