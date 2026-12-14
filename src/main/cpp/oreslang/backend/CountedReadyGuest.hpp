@@ -4,6 +4,8 @@
 #include <charconv>
 #include <cstdint>
 #include <map>
+#include <optional>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -11,7 +13,7 @@
 #include <vector>
 namespace oreslang::counted_ready {
 class Compiler {
-    struct Value { std::string type, code; };
+    struct Value { std::string type, code; std::optional<std::int64_t> literal = std::nullopt; };
     struct Slot { std::string type, code; int cap=0; bool moved=false, mut=false; };
     std::vector<std::string> tokens;
     std::map<std::string,Slot> slots;
@@ -57,8 +59,22 @@ class Compiler {
     }
     Value primary(const std::string& binder){
         if(eat("(")){auto v=expr(0,binder);need(")");return v;}
-        if(eat("-"))return {"int","neg("+check(expr(7,binder),"int")+")"};
-        if(!peek().empty()&&digit(peek()[0]))return {"int","std::int64_t{"+std::to_string(literal())+"}"};
+        if(eat("-")){
+            if(!peek().empty()&&digit(peek()[0])){
+                const auto& tok=peek(); std::uint64_t magnitude=0;
+                const auto parsed=std::from_chars(tok.data(),tok.data()+tok.size(),magnitude);
+                constexpr auto limit=std::uint64_t{1}<<63;
+                if(parsed.ec!=std::errc{}||parsed.ptr!=tok.data()+tok.size()||magnitude>limit)bad("integer literal");
+                ++pos;
+                if(magnitude==limit)return {"int","(std::int64_t{-9223372036854775807LL}-1)",std::numeric_limits<std::int64_t>::min()};
+                auto v=-static_cast<std::int64_t>(magnitude);
+                return {"int","std::int64_t{"+std::to_string(v)+"}",v};
+            }
+            return {"int","neg("+check(expr(7,binder),"int")+")"};
+        }
+        if(!peek().empty()&&digit(peek()[0])){
+            auto v=literal();return {"int","std::int64_t{"+std::to_string(v)+"}",v};
+        }
         if(!binder.empty()){auto n=name();if(binder=="@count")return {"int",get(n,"int").code};if(n!=binder)bad("projection binding only");return {"int","x"};}
         if(eat("await")){
             if(pure)bad("effect in condition");
@@ -77,15 +93,9 @@ class Compiler {
     static std::string join(const std::vector<std::string>& v){std::string r;for(auto& s:v){if(!r.empty())r+=",";r+=s;}return r;}
     Value counted(bool direct){
         if(!pending.empty())bad("await batch first");
-        need("(");auto begin=pos;auto n=check(expr(0,"@count"),"int");auto end=pos;need(")");
-        bool zero=false;
-        if(end==begin+1&&digit(tokens[begin][0])){
-            std::int64_t constant=0;const auto& tok=tokens[begin];
-            auto parsed=std::from_chars(tok.data(),tok.data()+tok.size(),constant);
-            if(parsed.ec!=std::errc{}||constant>16)bad("SelectCountInvalid");
-            zero=constant==0;
-        }
-        if(end==begin+2&&tokens[begin]=="-"&&digit(tokens[begin+1][0]))bad("SelectCountInvalid");
+        need("(");auto count=expr(0,"@count");auto n=check(count,"int");need(")");
+        if(count.literal && (*count.literal<0 || *count.literal>16))bad("SelectCountInvalid");
+        bool zero=count.literal && *count.literal==0;
         bool fair=eat("fair");if(!fair)eat("first");bool over=eat("over");if(!over)need("{");
         std::vector<std::string> sources,projects;std::set<std::string> futures;
         while(eat("when")){
