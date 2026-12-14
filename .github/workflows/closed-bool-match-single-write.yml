@@ -1,0 +1,24 @@
+name: Closed bool match single write
+on:
+  pull_request:
+    paths:
+      - 'tests/formal/closed-bool-match-single-write.mjs'
+      - '.github/workflows/closed-bool-match-single-write.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact reference replay
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          node tests/formal/closed-bool-match-single-write.mjs | tee "$RUNNER_TEMP/result"
+          printf '%s\n' '{"cases":378505,"accepted":8,"rejected":378497,"executionChecks":16,"mutants":{"guard":24,"duplicate":48,"terminal":24,"mutable":10,"coverage":4,"initialRead":16,"doubleWrite":16},"scope":"ABSTRACT_BOOL_MATCH_ONLY"}' | diff - "$RUNNER_TEMP/result"
