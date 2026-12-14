@@ -1536,16 +1536,13 @@ int main(int argc, char** argv) {
             }
             native_hard_rt_profile = true;
         } else if (arg == "--analyze") {
-            if (analyze_only) { std::cerr << "duplicate analyze option\n"; return 2; }
-            analyze_only = true;
-            if (analyze_effects) { std::cerr << "duplicate analyze option\n"; return 2; }
-            analyze_effects = true;
+            // Competing analysis modes are not qualified as a single CLI
+            // contract. Keep the existing explicit unsupported path.
+            if (analyze_requested) { std::cerr << "duplicate analyze option\n"; return 2; }
+            analyze_requested = true;
         } else if (arg == "--check") {
             if (frontend_check_only) { std::cerr << "duplicate check option\n"; return 2; }
             frontend_check_only = true;
-        } else if (arg == "--analyze") {
-            if (analyze_requested) { std::cerr << "duplicate analyze option\n"; return 2; }
-            analyze_requested = true;
         } else if (arg == "--gpu-g1-kernel-ir") {
             if (gpu_g1_kernel_ir) { std::cerr << "duplicate gpu-g1-kernel-ir option\n"; return 2; }
             gpu_g1_kernel_ir = true;
@@ -2223,6 +2220,7 @@ int main(int argc, char** argv) {
             // This is after the real parser, linker and type/ownership gates.
             // Never emit IR or execute guest code in the analysis path.
             return print_native_analysis_v0(ast);
+        }
         if (analyze_effects) {
             // Determine whether the whole AST effect graph is even closed
             // before attempting native codegen. Buffer findings so an IR
