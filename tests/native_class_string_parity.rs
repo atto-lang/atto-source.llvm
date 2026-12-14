@@ -405,6 +405,9 @@ fn main() {
                  return 0;
                }"#,
             "A\0é"),
+        ("variadic-console-mixed-closed-literals",
+            r#"pub fnc main():int{stdio.println("a", 2, true);return 0;}"#,
+            "a2true\n"),
         ("variadic-console-at-boundary-32",
             r#"pub fnc main():int{stdio.println("x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x");return 0;}"#,
             "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"),
