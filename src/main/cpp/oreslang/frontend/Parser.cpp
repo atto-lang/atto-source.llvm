@@ -488,34 +488,12 @@ public:
         if (source_.substr(at_, 2) == "==") {
             at_ += 2;
             return {Kind::Symbol, source_.substr(start, 2), start};
-        // !eq is an atomic AttoLang inequality token. Never split it into
-        // unary ! and identifier eq, and never consume the prefix of !eqname.
-        // Legacy != remains supported until an explicit, versioned .ores
-        // compatibility migration; no source-profile switch is invented here.
+        }
+        // Atomic !eq alias, never consume a prefix of an identifier.
+        // Preserve the spelling; the equality parser recognizes it directly.
         if (source_.substr(at_, 3) == "!eq" &&
                 (at_ + 3 == source_.size() ||
                  !identifier_part_at(source_, at_ + 3))) {
-            at_ += 3;
-            return {Kind::Symbol, source_.substr(start, 3), start};
-        }
-        // AttoLang's contiguous !eq alias is a single inequality token.
-        // Normalize it to the same static 'neq' operator used by the native
-        // equality CFG; never consume a prefix of an identifier (!equal).
-        // This lexer has already skipped comments and quoted source.
-        if (source_.substr(at_, 3) == "!eq") {
-            const auto end = at_ + 3;
-            if (end == source_.size() || !identifier_part_at(source_, end)) {
-                at_ = end;
-                return {Kind::Identifier, "neq", start};
-            }
-        }
-        // AttoLang's contiguous !eq inequality alias is a single token.
-        // The identifier boundary matters: "!equation" is NOT "!eq" + "uation".
-        // This is syntax-only normalization into the existing native NotEqual
-        // expression kind; no reflection, interpreter or runtime dispatch.
-        if (source_.substr(at_, 3) == "!eq" &&
-            (at_ + 3 == source_.size() ||
-             !identifier_part_at(source_, at_ + 3))) {
             at_ += 3;
             return {Kind::Symbol, source_.substr(start, 3), start};
         }
@@ -7006,7 +6984,6 @@ private:
             struct Receivers { std::unordered_set<std::string>& target; std::unordered_set<std::string> saved;
                 ~Receivers() { target = std::move(saved); } } receivers{class_receivers_, class_receivers_};
             std::vector<Statement> actions;
-            while (token_.text != "}" && token_.text != "fi") {
             while (token_.text != "}" && (!then_scope || (token_.text != "fi" && token_.text != "else" && token_.text != "elif"))) {
                 if (token_.kind == Kind::End || actions.size() == 16)
                     fail("native conditional arm limit exceeded (16)");
@@ -7348,7 +7325,8 @@ private:
                         has_fallback = true;
                         continue;
                     }
-                    if (token_.text == "structural" || token_.text == "struct")
+                    if (token_.text == "struct" ||
+                            (token_.text == "structural" && peek_next().text != "~"))
                         fail("native structural match expression requires verified shape-pattern lowering");
                     if (token_.text == "structural") {
                         auto field_test = checked_native_structural_field_test(*subject);
@@ -9723,7 +9701,6 @@ private:
     std::unique_ptr<Expression> value_match_expression(std::unique_ptr<Expression> injected = nullptr) {
         const auto offset = token_.offset;
         require("match");
-        consume_optional_value_match_result_type();
         const auto declared_result = consume_optional_value_match_result_type();
         const bool pipeline = static_cast<bool>(injected);
         auto subject = pipeline ? std::move(injected) : expression();
@@ -9740,10 +9717,6 @@ private:
         const bool braced = accept("{");
         const std::string_view close = braced ? "}" : "end";
         auto arm_value = [&]() {
-            auto result = token_.text == "{"
-                ? dispatch_value_arm("native value match") : expression();
-            if (!accept(",")) accept(";");
-            return result;
             const auto leading = consume_optional_value_match_result_type();
             if (leading && declared_result && *leading != *declared_result)
                 fail("native value match arm result annotation conflicts with declared match result");
@@ -9772,10 +9745,6 @@ private:
             // All three spellings designate one fallback, evaluated after concrete arms.
             const bool bare_default = accept("default");
             if (!bare_default && token_.text != "is") require("on");
-            if (!bare_default && token_.text == "default")
-                fail("native value match fallback must use 'default ->' without 'on'");
-            const bool wildcard = !bare_default && accept("_");
-            if (bare_default || wildcard) {
             // Keep established ordinary value-match fallback spelling and
             // precedence. The restricted new pipeline profile keeps its
             // explicitly tested final-fallback syntax.
@@ -9793,7 +9762,6 @@ private:
                 fallback = arm_value();
                 continue;
             }
-            if (fallback)
             if (fallback && (pipeline || exhaustive_type_fallback || token_.text == "is"))
                 fail(wildcard_fallback ? "native value match wildcard arm must be last"
                                        : "native value match default arm must be last");
@@ -9814,7 +9782,8 @@ private:
                 fallback = arm_value();
                 continue;
             }
-            if (token_.text == "structural" || token_.text == "struct")
+            if (token_.text == "struct" ||
+                    (token_.text == "structural" && peek_next().text != "~"))
                 fail("native structural match expression requires verified shape-pattern lowering");
             if (token_.text == "structural") {
                 auto field_test = checked_native_structural_field_test(*subject);
