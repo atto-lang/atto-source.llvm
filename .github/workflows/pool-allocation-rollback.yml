@@ -23,7 +23,7 @@ jobs:
             for opt in 0 2; do
               "$cc" -std=c++20 -O"$opt" -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc/main/cpp/oreslang/runtime tests/pool_allocation_rollback_test.cpp -o "$RUNNER_TEMP/rollback"
               timeout 60 "$RUNNER_TEMP/rollback" | tee "$RUNNER_TEMP/rollback.log"
-              grep -Fx 'POOL_ALLOC_ROLLBACK_PASS registration_failpoints=4 launch_failpoints=4 reclaimed_payloads=4' "$RUNNER_TEMP/rollback.log"
+              grep -Fx 'POOL_ALLOC_ROLLBACK_PASS registration_failpoints=8 launch_failpoints=8 reclaimed_payloads=8 physical_settled=4 quarantined=4' "$RUNNER_TEMP/rollback.log"
             done
           done
           test -z "$(git status --porcelain --untracked-files=all)"
