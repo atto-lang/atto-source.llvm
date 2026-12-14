@@ -30,17 +30,30 @@ public:
     enum class Publish { published, repair_pending, busy };
     enum class Step { idle, waiting, repaired, busy };
     enum class BudgetStep { idle, waiting, pending, repaired, busy };
+    enum class ReadStatus { read, invalid_slot, busy, exhausted };
     explicit LeftRightSnapshotV1(const T& initial) noexcept : replicas_{initial,initial} {}
     LeftRightSnapshotV1(const LeftRightSnapshotV1&) = delete;
     LeftRightSnapshotV1& operator=(const LeftRightSnapshotV1&) = delete;
     std::optional<T> try_read(std::size_t id) noexcept {
-        if (id >= N) return std::nullopt;
+        ReadStatus status;
+        return try_read_detailed(id,status);
+    }
+    // Status belongs to this invocation; callers must not share its storage
+    // concurrently. No denial retires another reader or changes its ticket.
+    std::optional<T> try_read_detailed(std::size_t id, ReadStatus& status) noexcept {
+        if (id >= N) { status=ReadStatus::invalid_slot; return std::nullopt; }
         auto& ticket = slots_[id].ticket;
         auto t = ticket.load();
-        if ((t & 1U) || t >= std::numeric_limits<std::uint64_t>::max()-1 ||
-            !ticket.compare_exchange_strong(t,t+1)) return std::nullopt;
+        if (t & 1U) { status=ReadStatus::busy; return std::nullopt; }
+        if (t >= std::numeric_limits<std::uint64_t>::max()-1) {
+            status=ReadStatus::exhausted; return std::nullopt;
+        }
+        if (!ticket.compare_exchange_strong(t,t+1)) {
+            status=ReadStatus::busy; return std::nullopt;
+        }
         T value = replicas_[active_.load()];
         ticket.store(t+2);
+        status=ReadStatus::read;
         return value;
     }
     // Full snapshot replacement, not callback replay; caller computes value.
