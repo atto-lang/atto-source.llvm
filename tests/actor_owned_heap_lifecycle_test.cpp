@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <thread>
+#include <atomic>
+#include <array>
 #if defined(__unix__) || defined(__APPLE__)
 #include <signal.h>
 #include <sys/resource.h>
@@ -198,6 +200,58 @@ static int second_carrier(void* argument) {
     return 0;
 }
 
+/* Adversarial scheduler admission: contenders never spin inside the heap
+ * on an expected busy state; they yield and resubmit. This native serial
+ * backend implements max executing turns=1, not the future opt-in >1 ABI. */
+static int concurrent_nonparking_admission_stress() {
+    constexpr int carriers = 4;
+    constexpr int per_carrier = 128;
+    constexpr int max_attempts = 100000;
+    OresActorI64Heap* heap = ores_actor_i64_heap_open(990, 1, 2);
+    std::atomic<int> executing{0};
+    std::atomic<int> peak{0};
+    std::atomic<int> completed{0};
+    std::atomic<int> failures{0};
+    std::array<std::thread, carriers> threads;
+    for (auto& worker : threads) {
+        worker = std::thread([&] {
+            for (int iteration = 0; iteration < per_carrier; ++iteration) {
+                OresActorTurn turn{77, 88};
+                OresActorTryEnterResult result = ORES_ACTOR_TRY_LOCK_BUSY;
+                bool admitted = false;
+                for (int attempt = 0; attempt < max_attempts; ++attempt) {
+                    result = ores_actor_i64_heap_try_enter(heap, 990, 1, &turn);
+                    if (result == ORES_ACTOR_TRY_ENTERED) {
+                        admitted = true;
+                        break;
+                    }
+                    if (turn.domain != 0 || turn.epoch != 0) ++failures;
+                    if (result != ORES_ACTOR_TRY_LOCK_BUSY
+                            && result != ORES_ACTOR_TRY_ACTOR_ACTIVE) {
+                        ++failures;
+                        break;
+                    }
+                    std::this_thread::yield();
+                }
+                if (!admitted) { ++failures; return; }
+                const int active = executing.fetch_add(1) + 1;
+                if (active != 1) ++failures;
+                int observed = peak.load();
+                while (active > observed && !peak.compare_exchange_weak(observed, active)) { }
+                if (turn.domain == 0 || turn.epoch == 0) ++failures;
+                std::this_thread::yield();
+                executing.fetch_sub(1);
+                ores_actor_i64_heap_leave(heap, turn);
+                ++completed;
+            }
+        });
+    }
+    for (auto& worker : threads) worker.join();
+    int failed = failures.load() || peak.load() != 1
+        || completed.load() != carriers * per_carrier || executing.load() != 0;
+    ores_actor_i64_heap_retire(heap);
+    if (!ores_actor_i64_heap_try_destroy(heap)) failed = 1;
+    return failed;
 static int test_long_lived_source_actor_heap_churn(void) {
     /* 100,000 transients on ONE heap rather than 100,000 short-lived
      * processes. A persistent compiler-declared field must survive all
@@ -250,6 +304,7 @@ static int test_long_lived_source_actor_heap_churn(void) {
 }
 
 int main(void) {
+    CHECK(concurrent_nonparking_admission_stress() == 0);
     /* One actor heap survives between logical turns and native carriers. */
     OresActorI64Heap* heap = ores_actor_i64_heap_open(29, 7, 2);
     OresActorTurn first = ores_actor_i64_heap_enter(heap, 29, 7);
@@ -268,6 +323,13 @@ int main(void) {
     /* A live actor cannot take a second physical turn, even on its
      * current native carrier. Busy admission leaves its output untouched. */
     OresActorTurn denied = {0, 0};
+    CHECK(ores_actor_i64_heap_try_enter(heap, 29, 7, &denied)
+          == ORES_ACTOR_TRY_CARRIER_OCCUPIED);
+    CHECK(denied.domain == 0 && denied.epoch == 0);
+    ores_actor_i64_heap_leave(heap, first); /* simulates await/suspension */
+    OresActorTurn next = {0, 0};
+    CHECK(ores_actor_i64_heap_try_enter(heap, 29, 7, &next)
+          == ORES_ACTOR_TRY_ENTERED);
     CHECK(ores_actor_i64_heap_try_enter(heap, 29, 7, &denied) == 0);
     CHECK(denied.domain == 0 && denied.epoch == 0);
     bool competitor_denied = false;
@@ -304,6 +366,55 @@ int main(void) {
     CHECK(ores_actor_i64_heap_try_destroy(heap) == 0); /* outstanding loan */
     ores_actor_i64_heap_release(heap, shutdown_hold);
     CHECK(ores_actor_i64_heap_try_destroy(heap) == 1);
+
+    /* Lifetime-only external owners block physical free without carrying any
+     * slot/read authority. Release may happen on a callback carrier. */
+    OresActorI64Heap* external_heap = ores_actor_i64_heap_open(41, 2, 2);
+    OresActorTurn external_turn = ores_actor_i64_heap_enter(external_heap, 41, 2);
+    (void) ores_actor_i64_heap_new(external_heap, external_turn, 123);
+    OresActorExternalLease external =
+        ores_actor_i64_heap_external_acquire(external_heap, external_turn);
+    ores_actor_i64_heap_leave(external_heap, external_turn);
+    ores_actor_i64_heap_retire(external_heap);
+    CHECK(ores_actor_i64_heap_try_destroy(external_heap) == 0);
+    std::thread callback_release([&] {
+        ores_actor_i64_heap_external_release(external_heap, &external);
+        ores_actor_i64_heap_external_release(external_heap, &external);
+    });
+    callback_release.join();
+    CHECK(external.domain == 0 && external.index == 0 && external.generation == 0);
+    CHECK(ores_actor_i64_heap_try_destroy(external_heap) == 1);
+    external_heap = nullptr;
+    /* The consumed token can be retried after CONTROL has destroyed/cleared
+     * the heap pointer: release must return before touching heap storage. */
+    ores_actor_i64_heap_external_release(external_heap, &external);
+
+    /* Reusing a bounded lease slot must not let an old cleanup token release
+     * the newer generation occupying that slot. */
+    OresActorI64Heap* reused_heap = ores_actor_i64_heap_open(42, 3, 1);
+    OresActorTurn reused_turn = ores_actor_i64_heap_enter(reused_heap, 42, 3);
+    OresActorExternalLease old_lease =
+        ores_actor_i64_heap_external_acquire(reused_heap, reused_turn);
+    OresActorExternalLease stale_copy = old_lease;
+    ores_actor_i64_heap_external_release(reused_heap, &old_lease);
+    CHECK(old_lease.domain == 0 && old_lease.index == 0 && old_lease.generation == 0);
+    OresActorExternalLease current_lease =
+        ores_actor_i64_heap_external_acquire(reused_heap, reused_turn);
+    CHECK(current_lease.index == stale_copy.index);
+    CHECK(current_lease.generation > stale_copy.generation);
+    ores_actor_i64_heap_external_release(reused_heap, &stale_copy);
+    CHECK(stale_copy.domain == 0 && stale_copy.index == 0 && stale_copy.generation == 0);
+    ores_actor_i64_heap_leave(reused_heap, reused_turn);
+    ores_actor_i64_heap_retire(reused_heap);
+    OresActorTurn retired_denied = {0, 0};
+    CHECK(ores_actor_i64_heap_try_enter(reused_heap, 42, 3, &retired_denied)
+          == ORES_ACTOR_TRY_RETIRED);
+    CHECK(retired_denied.domain == 0 && retired_denied.epoch == 0);
+    CHECK(ores_actor_i64_heap_try_destroy(reused_heap) == 0);
+    ores_actor_i64_heap_external_release(reused_heap, &current_lease);
+    CHECK(current_lease.domain == 0 && current_lease.index == 0
+          && current_lease.generation == 0);
+    CHECK(ores_actor_i64_heap_try_destroy(reused_heap) == 1);
 #if defined(__unix__) || defined(__APPLE__)
     CHECK(rejects(WRONG_OWNER));
     CHECK(rejects(WRONG_EPOCH));
