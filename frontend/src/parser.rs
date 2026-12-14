@@ -2321,6 +2321,7 @@ impl Parser {
                     let c = self.parse_cond_head()?;
                     arms.push((c, self.parse_block()?));
                 } else if self.is_word("else") && *self.peek_at(1) == Tok::LBrace {
+                    // A keyword outer conditional may own a following non-braced else.
                     // A non-braced else may belong to an enclosing keyword if.
                     self.advance();
                     otherwise = Some(self.parse_block()?);
