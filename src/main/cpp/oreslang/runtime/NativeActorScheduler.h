@@ -439,6 +439,12 @@ int ores_native_actor_scheduler_arm_periodic_wake(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket,
     uint64_t epoch_ns, uint64_t period_ns, uint64_t last_index,
     uint64_t* out_index, uint64_t* out_skipped);
+/* Latest due index at exact successful timer WAKE claim, stable in callback.
+ * Arm outputs retain original plan. Generic READY, I/O, cancellation and stale
+ * tickets cannot authorize this observation. Output unchanged on denial. */
+int ores_native_actor_scheduler_current_periodic_release(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket,
+    uint64_t* out_index, uint64_t* out_skipped);
 int ores_native_actor_scheduler_cancel_wake_timer(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 size_t ores_native_actor_scheduler_pending_timers(OresNativeActorScheduler* scheduler);

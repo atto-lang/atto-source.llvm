@@ -34,6 +34,14 @@ for level in 0 2; do
     continue
   fi
   cat "$tmp/receipt-O$level.json"
+  # Retain failed receipts and continue to the other optimization level.
+  receipt="$tmp/receipt-O$level.json"
+  if ! node scripts/run-core-four-guest.mjs > "$receipt"; then
+    echo "core-four: O$level guest execution failed" >&2
+    cat "$receipt" >&2
+    failed=1
+    continue
+  fi
   if ! node -e '
     const fs=require("node:fs");
     const x=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
@@ -43,6 +51,9 @@ for level in 0 2; do
       process.exit(1);
   ' "$tmp/receipt-O$level.json"; then
     echo "core-four: O$level compiled guest receipts incomplete" >&2
+  ' "$receipt"; then
+    echo "core-four: O$level compiled guest receipts incomplete" >&2
+    cat "$receipt" >&2
     failed=1
     continue
   fi
@@ -59,6 +70,7 @@ for name in borrow-use-after-take borrow-escape borrow-conflicting-loans; do
   timeout 30s "$compiler" --target=host "$src" >"$negative_ir" 2>"$negative_log" || status=$?
   if [[ "$status" != 1 || -s "$negative_ir" ]]; then
     echo "core borrow: unexpected compiler status $status or emitted IR: $name" >&2
+    echo "core ownership negative failed: $name status=$status IR-bytes=$(wc -c < "$negative_ir")" >&2
     cat "$negative_log" >&2
     failed=1
     continue
@@ -67,6 +79,21 @@ for name in borrow-use-after-take borrow-escape borrow-conflicting-loans; do
     borrow-use-after-take) diagnostic='use of explicitly moved int' ;;
     borrow-escape) diagnostic='borrowed reference may only be passed to a borrowed parameter' ;;
     borrow-conflicting-loans) diagnostic='conflicting active native borrow' ;;
+    borrow-use-after-take)
+      # A generic error mentioning borrow-use-after-take.atto is NOT proof.
+      grep -Fqi 'use of explicitly moved int' "$negative_log" || {
+        echo "core ownership use-after-move diagnostic missing: $name" >&2; cat "$negative_log" >&2; failed=1; continue;
+      } ;;
+    borrow-escape)
+      # Require the checker-specific return/loan rule, not the fixture name.
+      grep -Fqi 'borrowed reference may only be passed to a borrowed parameter' "$negative_log" || {
+        echo "core ownership borrow-escape diagnostic missing: $name" >&2; cat "$negative_log" >&2; failed=1; continue;
+      } ;;
+    borrow-conflicting-loans)
+      grep -Fqi 'conflicting active native borrow' "$negative_log" || {
+        echo "core ownership shared/mutable conflict diagnostic missing: $name" >&2;
+        cat "$negative_log" >&2; failed=1; continue;
+      } ;;
   esac
   cat "$negative_log" >&2
   if ! grep -Fqi "$diagnostic" "$negative_log"; then
@@ -77,4 +104,8 @@ for name in borrow-use-after-take borrow-escape borrow-conflicting-loans; do
   printf 'CORE_FOUR_LLVM_BORROW_COMPILER_NEGATIVE|head=%s|case=%s|IR=NONE\n' "$EXPECTED_HEAD" "$name"
 done
 if [[ "$failed" != 0 ]]; then exit 1; fi
+if [[ "$failed" != 0 ]]; then
+  echo 'CORE_FOUR_LLVM_LOCAL_MATRIX_FAILED' >&2
+  exit 1
+fi
 echo 'CORE_FOUR_LLVM_LOCAL_MATRIX_PASS|O0+O2|non_certifying_until_independent_CI'
