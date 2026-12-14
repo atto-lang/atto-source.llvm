@@ -57,6 +57,9 @@ int main(void) {
     require(ores_native_actor_scheduler_drain(prestart));
     require(ores_native_actor_scheduler_try_destroy(prestart));
 
+    /* A throughput prestart is not an RT bootstrap. Even with no admitted
+     * messages, an already-created carrier set cannot be relabeled as the
+     * cold one-way realtime profile after the fact. */
     /* A successful throughput prestart is not an RT bootstrap. Even with
      * no admitted messages, an already-created carrier set cannot be relabeled
      * as the cold one-way realtime profile. */
@@ -71,6 +74,9 @@ int main(void) {
     require(ores_native_actor_scheduler_drain(promoted));
     require(ores_native_actor_scheduler_try_destroy(promoted));
 
+    /* A partial ordinary prestart must also stay ordinary. Before this guard,
+     * a later RT prestart could retry the missing pthread and silently convert
+     * transient resource timing into successful realtime admission. */
     /* A partial ordinary prestart also remains throughput-only. RT admission
      * must reject it without consuming throughput's legitimate retry semantics. */
     OresNativeActorScheduler* partial_ordinary =
