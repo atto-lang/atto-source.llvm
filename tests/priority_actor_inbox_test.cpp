@@ -3,9 +3,12 @@
 #include "oreslang/runtime/SupervisorControlTurn.hpp"
 
 #include <array>
+#include <iostream>
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <atomic>
@@ -368,7 +371,14 @@ static void physically_checked_out_receipt_blocks_finalization_after_stop() {
     inbox.bind_target(actor);
     CHECK(inbox.offer_to(actor, Lane::Normal, 81, 8));
     CHECK(actor.outstanding_resource_loans() == 1);
-    auto checked_out = inbox.try_receive();
+    bool raw_denied = false;
+    try { (void)inbox.try_receive(); }
+    catch (const std::logic_error&) { raw_denied = true; }
+    CHECK(raw_denied);
+    std::optional<Inbox::Delivery> checked_out;
+    CHECK(inbox.dispatch_next(group, actor, [&](Inbox::Delivery& receipt) {
+        checked_out.emplace(std::move(receipt));
+    }) == Inbox::Dispatch::User);
     CHECK(checked_out && checked_out->sequence() == 1);
     CHECK(inbox.used_frames(Lane::Normal) == 1);
     CHECK(!group.finalized(actor)); // handler exited, receipt has not
@@ -653,10 +663,14 @@ static void generation_loans_refund_denied_and_throwing_admissions() {
                           std::move(rejected), 8));
     CHECK(rejected.payload == 66);
     CHECK(actor.outstanding_resource_loans() == 1);
-    auto transferred = inbox.try_receive();
-    CHECK(transferred && transferred->value().payload == 55);
-    CHECK(transferred->acknowledge_released());
-    CHECK(!transferred->acknowledge_released());
+    bool received = false;
+    CHECK(inbox.dispatch_next(group, actor, [&](TypedInbox::Delivery& transferred) {
+        CHECK(transferred.value().payload == 55);
+        CHECK(transferred.acknowledge_released());
+        CHECK(!transferred.acknowledge_released());
+        received = true;
+    }) == TypedInbox::Dispatch::User);
+    CHECK(received);
     CHECK(actor.outstanding_resource_loans() == 0);
     CHECK(group.finalized(actor));
     actor.get_done().get();
@@ -751,8 +765,9 @@ static void actor_binding_rejects_unpublished_preparation_and_unguarded_send() {
     CHECK(bound.offer_owned_to(actor, PrepLane::Bulk, owner, 8));
     CHECK(!owner);
     for (int i = 0; i != 2; ++i) {
-        auto item = bound.try_receive();
-        CHECK(item && item->acknowledge_released());
+        CHECK(bound.dispatch_next(group, actor, [&](PrepInbox::Delivery& item) {
+            CHECK(item.acknowledge_released());
+        }) == PrepInbox::Dispatch::User);
     }
     CHECK(bound.completed_through(2));
     bound.close();
@@ -845,8 +860,9 @@ static void owned_handle_admission_never_steals_on_rejection_or_constructor_faul
     auto owned = std::make_unique<int>(7);
     CHECK(target.offer_owned_to(original_ref, Lane::Urgent, owned, 8));
     CHECK(!owned);
-    auto accepted = target.try_receive();
-    CHECK(accepted && accepted->value() == 7 && accepted->acknowledge_released());
+    CHECK(target.dispatch_next(original, original_ref, [&](Inbox::Delivery& accepted) {
+        CHECK(accepted.value() == 7 && accepted.acknowledge_released());
+    }) == Inbox::Dispatch::User);
     CHECK(target.completed_through(1));
     CHECK(original.finalized(original_ref));
     original_ref.get_done().get();
@@ -877,6 +893,7 @@ static void stop_vs_bound_send_admission_has_one_winner() {
             stops.fetch_add(1, std::memory_order_acq_rel);
         });
         CHECK(group.mark_ready(actor));
+        auto finalizer = group.runtime_finalizer(actor);
 
         SendInbox inbox({1, 64}, {1, 64}, {1, 64}, 2);
         inbox.bind_target(actor);
@@ -933,19 +950,26 @@ static void stop_vs_bound_send_admission_has_one_winner() {
             CHECK(inbox.snapshot() == 1);
             CHECK(actor.outstanding_resource_loans() == 1);
             CHECK(!group.finalized(actor));
-            auto receipt = inbox.try_receive();
-            CHECK(receipt && receipt->sequence() == 1);
-            CHECK(receipt->acknowledge_released());
-            CHECK(inbox.completed_through(1));
-            CHECK(inbox.used_frames(SendLane::Normal) == 0);
-            CHECK(actor.outstanding_resource_loans() == 0);
         } else {
             ++stop_wins;
             CHECK(actor.outstanding_resource_loans() == 0);
             CHECK(inbox.snapshot() == 0);
         }
-
-        CHECK(group.finalized(actor));
+        // STOP is not an authorized USER dispatch. The winner's queued
+        // message must be retired ABORTED after group/turn quiescence,
+        // never stolen by the raw try_receive() API.
+        group.close();
+        CHECK(finalizer.ready_for_actor_turn_quiescence());
+        CHECK(inbox.retire_queued_after_quiescence(finalizer, actor) ==
+              (accepted ? 1u : 0u));
+        if (accepted) {
+            CHECK(inbox.drain_status(1) == SendInbox::DrainStatus::Aborted);
+            CHECK(!inbox.completed_through(1));
+        }
+        CHECK(inbox.used_frames(SendLane::Normal) == 0);
+        CHECK(actor.outstanding_resource_loans() == 0);
+        CHECK(finalizer.ready_for_resource_reclamation());
+        CHECK(finalizer.finalized());
         actor.get_done().get();
         inbox.close();
     }
@@ -965,6 +989,7 @@ static void stop_vs_bound_owned_send_preserves_sender_ownership() {
             stops.fetch_add(1, std::memory_order_acq_rel);
         });
         CHECK(group.mark_ready(actor));
+        auto finalizer = group.runtime_finalizer(actor);
 
         Inbox inbox({1, 64}, {1, 64}, {1, 64}, 2);
         inbox.bind_target(actor);
@@ -1002,13 +1027,6 @@ static void stop_vs_bound_owned_send_preserves_sender_ownership() {
             CHECK(inbox.snapshot() == 1);
             CHECK(actor.outstanding_resource_loans() == 1);
             CHECK(!group.finalized(actor));
-            auto receipt = inbox.try_receive();
-            CHECK(receipt && receipt->sequence() == 1
-                  && receipt->value() == static_cast<int>(trial));
-            CHECK(receipt->acknowledge_released());
-            CHECK(inbox.completed_through(1));
-            CHECK(inbox.used_frames(Lane::Bulk) == 0);
-            CHECK(actor.outstanding_resource_loans() == 0);
         } else {
             ++stop_wins;
             CHECK(owner && *owner == static_cast<int>(trial));
@@ -1027,7 +1045,20 @@ static void stop_vs_bound_owned_send_preserves_sender_ownership() {
         CHECK(late_rejected);
         CHECK(late_owner && *late_owner == -1);
 
-        CHECK(group.finalized(actor));
+        // Terminal STOP must not process an accepted message as USER:
+        // a finalizer-authorized retirement aborts queued work instead.
+        group.close();
+        CHECK(finalizer.ready_for_actor_turn_quiescence());
+        CHECK(inbox.retire_queued_after_quiescence(finalizer, actor) ==
+              (accepted ? 1u : 0u));
+        if (accepted) {
+            CHECK(inbox.drain_status(1) == Inbox::DrainStatus::Aborted);
+            CHECK(!inbox.completed_through(1));
+        }
+        CHECK(inbox.used_frames(Lane::Bulk) == 0);
+        CHECK(actor.outstanding_resource_loans() == 0);
+        CHECK(finalizer.ready_for_resource_reclamation());
+        CHECK(finalizer.finalized());
         actor.get_done().get();
         inbox.close();
     }
@@ -1076,7 +1107,120 @@ static void concurrent_publish_has_unique_global_sequences_and_no_credit_leaks()
     inbox.close();
 }
 
+
+struct ComposedMailboxPayload {
+    std::unique_ptr<int> owner;
+    std::function<void()> before_move;
+    std::function<void()> on_release;
+    explicit ComposedMailboxPayload(int v, std::function<void()> before = {},
+                                    std::function<void()> release = {})
+        : owner(std::make_unique<int>(v)), before_move(std::move(before)),
+          on_release(std::move(release)) {}
+    ComposedMailboxPayload(ComposedMailboxPayload&& other) {
+        if (other.before_move) other.before_move();
+        owner = std::move(other.owner);
+        on_release = std::move(other.on_release);
+    }
+    ComposedMailboxPayload(const ComposedMailboxPayload&) = delete;
+    ~ComposedMailboxPayload() {
+        if (owner && on_release) on_release();
+    }
+};
+
+// Compose three distinct ownership stages at STOP: a producer still in its
+// move, a queued peer, and a checked-out peer whose destructor has not returned.
+static void composed_mailbox_stop_requires_all_three_physical_fences() {
+    using I = PriorityActorInbox<ComposedMailboxPayload>;
+    using L = I::Lane;
+    unsigned cases = 0;
+    for (bool fail_move : {false, true}) {
+        for (unsigned trial = 0; trial < 32; ++trial) {
+            const auto runtime = std::uint64_t{996000} + cases;
+            NativeActorGroup group(runtime, 1);
+            auto actor = group.adopt(runtime, 1, 1, [] {});
+            auto finalizer = group.runtime_finalizer(actor);
+            CHECK(group.mark_ready(actor));
+            I inbox({1, 8}, {1, 8}, {1, 8}, 3);
+            inbox.bind_target(actor);
+            std::atomic<unsigned> released{0};
+            std::promise<void> cleanup_entered, cleanup_exit;
+            auto cleanup_ready = cleanup_entered.get_future();
+            auto cleanup_gate = cleanup_exit.get_future().share();
+            CHECK(inbox.offer_to(actor, L::Urgent,
+                ComposedMailboxPayload(11, {}, [&] {
+                    cleanup_entered.set_value();
+                    cleanup_gate.wait();
+                    ++released;
+                }), 8));
+            CHECK(inbox.offer_to(actor, L::Normal,
+                ComposedMailboxPayload(22, {}, [&] { ++released; }), 8));
+            std::optional<I::Delivery> held;
+            CHECK(inbox.dispatch_next(group, actor, [&](I::Delivery& item) {
+                CHECK(*item.value().owner == 11);
+                held.emplace(std::move(item));
+            }) == I::Dispatch::User);
+            CHECK(held && held->sequence() == 1);
+            std::promise<void> move_entered, move_exit;
+            auto move_ready = move_entered.get_future();
+            auto move_gate = move_exit.get_future().share();
+            ComposedMailboxPayload source(33, [&] {
+                move_entered.set_value();
+                move_gate.wait();
+                if (fail_move) throw std::runtime_error("injected producer failure");
+            }, [&] { ++released; });
+            bool published = false, failed = false;
+            std::thread producer([&] {
+                try { published = inbox.offer_to(actor, L::Bulk, std::move(source), 8); }
+                catch (const std::runtime_error&) { failed = true; }
+            });
+            move_ready.wait();
+            CHECK(inbox.snapshot() == 2 && inbox.watermark() == 0);
+            CHECK(actor.outstanding_resource_loans() == 3);
+            group.close();
+            CHECK(finalizer.ready_for_actor_turn_quiescence());
+            bool denied = false;
+            try { (void)inbox.retire_queued_after_quiescence(finalizer, actor); }
+            catch (const std::logic_error&) { denied = true; }
+            CHECK(denied && !finalizer.ready_for_resource_reclamation());
+            CHECK(!finalizer.finalized("producer and receiver still own work"));
+            CHECK(released.load() == 0 && inbox.used_frames(L::Normal) == 1);
+            move_exit.set_value(); producer.join();
+            CHECK(published == !fail_move && failed == fail_move);
+            CHECK(bool(source.owner) == fail_move);
+            CHECK(inbox.snapshot() == (fail_move ? 2u : 3u));
+            CHECK(actor.outstanding_resource_loans() == (fail_move ? 2u : 3u));
+            CHECK(inbox.retire_queued_after_quiescence(finalizer, actor) == (fail_move ? 1u : 2u));
+            CHECK(released.load() == (fail_move ? 1u : 2u));
+            CHECK(inbox.watermark() == 0 && actor.outstanding_resource_loans() == 1);
+            bool acked = false;
+            std::thread cleanup([&] { acked = held->acknowledge_released(); });
+            cleanup_ready.wait();
+            CHECK(inbox.used_frames(L::Urgent) == 1);
+            CHECK(inbox.used_bytes(L::Urgent) == 8);
+            CHECK(actor.outstanding_resource_loans() == 1);
+            CHECK(!finalizer.ready_for_resource_reclamation());
+            CHECK(!finalizer.finalized("receiver cleanup still active"));
+            cleanup_exit.set_value(); cleanup.join();
+            CHECK(acked && !held->acknowledge_released());
+            CHECK(actor.outstanding_resource_loans() == 0);
+            CHECK(inbox.watermark() == inbox.snapshot());
+            CHECK(inbox.drain_status(1) == I::DrainStatus::Delivered);
+            CHECK(inbox.drain_status(inbox.snapshot()) == I::DrainStatus::Aborted);
+            CHECK(!inbox.completed_through(inbox.snapshot()));
+            CHECK(finalizer.ready_for_resource_reclamation());
+            CHECK(finalizer.finalized() && !finalizer.finalized());
+            actor.get_done().get();
+            CHECK(inbox.retire_queued_after_quiescence(finalizer, actor) == 0);
+            inbox.close();
+            ++cases;
+        }
+    }
+    CHECK(cases == 64);
+    std::cout << "PASS composed mailbox quiescence cases=64 HOST_ONLY\n";
+}
+
 int main() {
+    composed_mailbox_stop_requires_all_three_physical_fences();
     bounded_lanes_and_deterministic_fairness();
     sustained_urgent_flood_cannot_starve_normal_or_bulk();
     seal_rejects_all_lanes_but_keeps_admitted_receipts_drainable();

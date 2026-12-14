@@ -1,6 +1,7 @@
 #pragma once
 /*
  * Guest ABI v5 for code running inside an in-process tenant VM.
+ * Guest ABI v4 for code running inside an in-process tenant VM.
  *
  * Graal isolates work because guest code is produced by a trusted compiler and can only
  * name memory relative to its isolate's heap base. This is the same contract:
@@ -26,6 +27,7 @@ extern "C" {
 #endif
 
 #define ORES_VM_GUEST_ABI_VERSION 5u
+#define ORES_VM_GUEST_ABI_VERSION 4u
 
 /* The only form a guest memory access may take. */
 #define ORES_VM_AT(type, cage, offset) \
@@ -44,6 +46,17 @@ typedef struct {
     uint32_t (*alloc)(uint32_t bytes, uint32_t alignment);
     /* Return a block to this actor's heap, with the size and alignment it was allocated with.
      * A wrong value can only confuse this actor's own heap. 1 if accepted. */
+    uint32_t abi_version;
+    /* Allocate from this actor's heap. 0 when its budget is spent. */
+    uint32_t (*alloc)(uint32_t bytes, uint32_t alignment);
+    /* Return an allocated block in this actor's private region. Trusted runtime
+     * bitmap sidecars reject free of unallocated slots, bad alignment, bad block
+     * boundaries and repeated free. For slab blocks, the supplied size/alignment
+     * must resolve to the same size class (exact original payload size is not
+     * recorded by ABI v4). 1 if accepted. ABI v4 still uses raw Offset32:
+     * reusing an offset can make a stale value appear valid. The compiler
+     * must enforce owned lifetimes; future generational handles require a
+     * separate ABI version. Never treat an Offset32 as an ActorRef. */
     int (*free)(uint32_t offset, uint32_t bytes, uint32_t alignment);
     /* Copy [offset, offset+length) to an actor in THIS VM. 1 if admitted. Other tenants'
      * actors cannot be named: a reference only resolves within the caller's VM. */
@@ -58,6 +71,10 @@ typedef struct {
      * failure for a turn whose effects stayed. It must be the last thing a turn does, because
      * after it faults are no longer contained. 0 means nothing happened, and the turn goes on. */
     int (*commit)(const OresVmSend* sends, uint32_t count);
+    /* New actor in this VM. 0 when refused. */
+    uint64_t (*spawn)(uint32_t kind);
+    /* Its queued mail still runs, then it ends. Also accepts this actor's own reference. 1 if accepted. */
+    int (*stop)(uint64_t target);
     /* Ends this VM. Does not return. For checks in lowered code (Wasm `unreachable`). */
     void (*trap)(void);
 } OresVmHostApi;
@@ -86,6 +103,7 @@ typedef struct {
      * restart clears the actor's region and instance, and the guest loads its state back from here.
      * A kill can land anywhere, so the guest must commit to it in a way a kill cannot tear: see commit.
      * The first 4 bytes are a version, 0 until anything is committed. */
+     * A kill can land anywhere, so the guest must commit to it in a way a kill cannot tear. */
     uint32_t stored_bytes;
     uint32_t flags;
 } OresVmGuestKind;

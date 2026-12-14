@@ -1842,10 +1842,26 @@ void direct_sends_carry_trace_context() {
     for (int i = 0; i < 2000 && word(host.call(counter.actor, words({0})).get().payload) != 6; ++i) std::this_thread::sleep_for(Ms(1));
     spans = host.drain_spans(v.handle, 10);
     for (const auto& s : spans) CHECK(s.trace_id != incoming.trace_id); // fresh roots only
+void confidential_compute_request_never_falls_back_to_plain_vm() {
+    TenantVmHost host;
+    auto request = spec("confidential");
+    request.require_confidential_compute = true;
+    CHECK_STATUS(host.open(request).status, Status::ConfidentialComputeUnavailable);
+    CHECK_EQ(host.stats().live_vms, std::size_t{0});
+    CHECK_EQ(host.stats().admitted_heap_bytes, std::uint64_t{0});
+    CHECK(std::strcmp(to_string(Status::ConfidentialComputeUnavailable),
+                      "ConfidentialComputeUnavailable") == 0);
+    // The explicit trusted-only path is independent and still usable.
+    auto trusted = host.open(spec("trusted"));
+    REQUIRE_OK(trusted);
+    CHECK_STATUS(host.kill(trusted.handle), Status::Ok);
+    host.wait_closed(trusted.handle);
 }
 
 struct Case { const char* name; void (*run)(); };
 const Case cases[] = {
+    {"confidential_compute_request_never_falls_back_to_plain_vm",
+     confidential_compute_request_never_falls_back_to_plain_vm},
     {"equal_offsets_are_different_memory", equal_offsets_are_different_memory},
     {"messaging_stays_inside_the_vm", messaging_stays_inside_the_vm},
     {"faults_end_only_that_vm", faults_end_only_that_vm},
@@ -1894,6 +1910,7 @@ const Case cases[] = {
     {"upgrade_refuses_unsafe_changes", upgrade_refuses_unsafe_changes},
     {"upgrade_under_load_stress", upgrade_under_load_stress},
     {"direct_sends_carry_trace_context", direct_sends_carry_trace_context},
+    {"restart_stress", restart_stress},
     {"thousand_vms_in_one_process", thousand_vms_in_one_process},
 };
 } // namespace

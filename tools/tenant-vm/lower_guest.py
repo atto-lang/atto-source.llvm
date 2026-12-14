@@ -311,6 +311,7 @@ def to_wasm(args, work, memory_bytes):
 
 
 ACTOR_EXPORTS = ("init", "on_message", "fields", "field_get", "field_set", "resume")
+ACTOR_EXPORTS = ("init", "on_message", "fields", "field_get", "field_set")
 
 
 def source_kinds(ir):

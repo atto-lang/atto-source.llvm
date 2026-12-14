@@ -39,6 +39,11 @@
         (br_table $case_add $case_read $case_peek $case_peek_far $case_poke $case_trap
                   $case_spin $case_recurse $case_indirect $case_spawn $case_send $case_stop $case_recurse_in_host_calls
                   $case_commit_send $done
+      (block $case_recurse_in_host_calls (block $case_stop (block $case_send (block $case_spawn
+      (block $case_indirect (block $case_recurse (block $case_spin (block $case_trap
+      (block $case_poke (block $case_peek_far (block $case_peek (block $case_read (block $case_add
+        (br_table $case_add $case_read $case_peek $case_peek_far $case_poke $case_trap
+                  $case_spin $case_recurse $case_indirect $case_spawn $case_send $case_stop $case_recurse_in_host_calls $done
                   (i32.wrap_i64 (local.get $op))))
       ;; add: state += a
       (i64.store (local.get $state) (i64.add (i64.load (local.get $state)) (local.get $a)))
