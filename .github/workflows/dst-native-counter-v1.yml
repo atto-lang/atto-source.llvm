@@ -21,7 +21,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y clang-19 llvm-19-dev cmake ninja-build
+      - run: sudo apt-get update && sudo apt-get install -y clang-19 libclang-rt-19-dev llvm-19-dev cmake ninja-build
       - name: Build compiler and execute real guest
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
