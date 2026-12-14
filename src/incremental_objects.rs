@@ -364,7 +364,6 @@ mod tests {
     }
 
     #[test]
-    fn invalid_edit_does_not_publish_and_abi_changes_are_cold(){
     fn invalid_edit_does_not_publish_and_abi_changes_are_selective(){
         let mut session=NativeObjectSession::new(&clang()).unwrap();
         session.build(A,false).unwrap();
@@ -375,10 +374,6 @@ mod tests {
         assert_eq!((warm.compiled,warm.reused),(0,4));
         let changed=A.replace("f(int x)","f(int x, int y)").replace("f(1)","f(1, 2)");
         let result=session.build(&changed,false).unwrap();
-        assert_eq!((result.compiled,result.reused),(4,0));
-        assert_eq!(run(&result.executable),monolithic(&changed));
-        assert_eq!(run(&result.executable),42);
-    }
         assert_eq!((result.compiled,result.reused),(2,2));
         assert_eq!(run(&result.executable),monolithic(&changed));
         assert_eq!(run(&result.executable),42);
