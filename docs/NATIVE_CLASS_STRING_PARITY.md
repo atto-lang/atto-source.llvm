@@ -21,7 +21,11 @@ JIT or tracing garbage collector. Its exit status is zero and stdout is exactly
 ## Implementation and lifetime
 
 Strings are immutable UTF-8 sequences with explicit lengths, including embedded
-NULs. Checked scalar types keep string handles distinct from guest integers.
+NULs. This follows the shared `oreslang-common-source/docs/STRING_ABI_V1.md`
+contract: ordinary String extent is never discovered with `strlen`.
+`NativeCString` is a separate explicit FFI adapter whose payload length
+excludes its trailing NUL and whose conversion rejects embedded NUL instead of
+truncating the source value. Checked scalar types keep string handles distinct from guest integers.
 Literal bytes remain static; concatenations own native buffers. A thread-local
 root invocation region owns the descriptor table and concatenation buffers.
 Its OS entry wrapper creates the region before guest execution, drains console
@@ -50,12 +54,15 @@ concatenates without implicit separators, and emits one console operation.
 
 The compiler lowers this through its **existing typed String addition and
 region-owned string runtime** rather than a second parser or a direct libc
-`printf` escape hatch. Mixed `string`/`int` calls currently fail
-closed until the common stringification contract is implemented.
+`printf` escape hatch. The closed scalar literal profile additionally folds
+mixed String/int/bool literals (including signed int boundaries) into one
+bounded UTF-8 record, preserving print/println newline semantics. Dynamic
+mixed String/int calls still reject before IR emission; this is not a claim
+of general dynamic stringification.
 
 The native class/String parity runner includes the cross-file `Foo` program
-with `stdio.println("x", x)`, side-effect-order tests, and invalid mixed-type
-rejections. This is a source-to-native regression; an unexecuted CI job does
+with `stdio.println("x", x)`, side-effect-order tests, mixed literal
+positive cases, and dynamic mixed-type rejections. This is a source-to-native regression; an unexecuted CI job does
 not constitute verification.
 
 ## Nonblocking console transport
@@ -90,7 +97,9 @@ are rejected until their ownership and cleanup boundaries are lowered. String
 fields, equality, typed arrays, and nested owning results have subsequent
 native implementations; see [sum values and current lifetime limits](NATIVE_SCALAR_SUMS.md).
 Mixed-type concatenation, unpaired UTF-16 surrogates and the full
-standard-library API remain parity gaps. General local
-declarations after arbitrary control-flow statements remain unsupported.
+standard-library API remain parity gaps. [Ordered locals](NATIVE_ORDERED_LOCALS.md)
+admit scalar/sum slots, immutable records and scoped array owners after
+statements. Mutable class owners and continuation-frame integration remain
+unsupported.
 Allocation and console I/O are visible to effect analysis and are not silently
 admitted as allocation-free hard realtime work.
