@@ -518,28 +518,6 @@ mod tests {
     fn guest_capture() {
         use std::io::Write;
         use std::process::{Command, Stdio};
-        for (body, expected) in [
-            ("let n = 3; const x = Scale::(n); n = 9; const a = x.apply(4); const b = x.apply(5); return a + b + Scale::(2).apply(7);", "41"),
-            ("const x = Scale::(2); const y = Scale::(3); return x.apply(4) + y.apply(4);", "20"),
-            ("return Scale::(6).apply(7);", "42"),
-            ("let n = 3; const x = Scale::(n + 1); n = 9; return x.apply(n) + Scale::(n - 7).apply(3);", "42"),
-        ] {
-            let wasm = crate::compile(&program(body)).expect("compile guest");
-            let mut child = Command::new("node").args(["-e",
-                "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync(0));const i=new WebAssembly.Instance(m,{});process.stdout.write(String(i.exports.main()));"])
-                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("Node.js required");
-            child.stdin.take().unwrap().write_all(&wasm).unwrap();
-            let result = child.wait_with_output().unwrap();
-            assert!(result.status.success(), "guest failed: {body}");
-            assert_eq!(String::from_utf8(result.stdout).unwrap(), expected);
-        }
-    }
-    #[test] fn reject_mismatched_context_delimiters_before_rewrite() {
-        for body in [
-            "return Scale::([2).apply(3);",
-            "return Scale::(2]).apply(3);",
-            "return Scale::(2).apply([3);",
-            "const x = Scale::(2]); return x.apply(3);",
         for (source, expected) in [
             (program("let n = 3; const x = Scale::(n); n = 9; const a = x.apply(4); const b = x.apply(5); return a + b + Scale::(2).apply(7);"), "41"),
             (program("const x = Scale::(2); const y = Scale::(3); return x.apply(4) + y.apply(4);"), "20"),
@@ -564,6 +542,17 @@ mod tests {
             let result = child.wait_with_output().unwrap();
             assert!(result.status.success(), "guest failed: {source}");
             assert_eq!(String::from_utf8(result.stdout).unwrap(), expected);
+        }
+    }
+    #[test] fn reject_mismatched_context_delimiters_before_rewrite() {
+        for body in [
+            "return Scale::([2).apply(3);",
+            "return Scale::(2]).apply(3);",
+            "return Scale::(2).apply([3);",
+            "const x = Scale::(2]); return x.apply(3);",
+        ] {
+            let tokens = crate::lexer::lex(&program(body)).expect("lexical tokens");
+            assert!(lower(tokens).is_err(), "{body}");
         }
     }
     fn multi_program(body: &str) -> String {
@@ -620,6 +609,7 @@ mod tests {
         assert!(lower(crate::lexer::lex(&accepted).unwrap()).is_ok());
         let denied = program(&format!("{body}const extra = Scale::(2); return extra.apply(3);"));
         assert!(lower(crate::lexer::lex(&denied).unwrap()).is_err());
+    }
     #[test] fn bounded_context_schema_and_alias_count() {
         let header = (0..8).map(|i| format!("int c{i}")).collect::<Vec<_>>().join(", ");
         let args = (0..8).map(|_| "1").collect::<Vec<_>>().join(", ");
