@@ -161,7 +161,6 @@ pub fn build_persistent_checked(clang:&Path,root:&Path,scope:&str,pin:&[u8;32],s
     if !cold{
         if let Some(bytes)=&old{session.previous=decode(bytes,&id)?;}
     }
-    let mut result=session.build(source,cold)?;
     let mut result=session.build_checked(source,cold,validate)?;
     if identity(&session,scope,pin)?!=id{return Err(error("installation changed during build"));}
     if result.retained{

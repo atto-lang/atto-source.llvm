@@ -1,10 +1,5 @@
 //! Initial executable contextual specialization profile.
 //! One source-local nominal class, one public contextual static method, one
-//! Copy scalar context (int/bool), and straight-line main. Lower to ordinary
-//! checked static dispatch and immutable locals. No capability capture yet.
-use crate::diag::Diagnostic;
-use crate::lexer::{Tok, Token, MAX_TOKENS};
-use std::collections::BTreeMap;
 //! to eight Copy scalar contexts (int/bool), and straight-line main. Lower to ordinary
 //! checked scalar function dispatch and immutable locals. No capability capture yet.
 use crate::diag::Diagnostic;
@@ -37,10 +32,6 @@ pub fn present(t: &[Token]) -> bool {
         && word(&x[1]).is_some() && x[2].tok == Tok::ColonColon
         && x[3].tok == Tok::LParen)
 }
-fn plain(t: &[Token], owner: &str, aliases: &BTreeMap<String,String>, anchor: &Token, context: bool) -> Result<(), Diagnostic> {
-    if context && t.is_empty() { return Err(err(anchor, "exactly one context expression is required")); }
-    // Track delimiter kind as well as depth before splicing context tokens
-    // into a different argument list. A mismatched close cannot hide a comma.
 // Split only at top-level commas, preserving source order and nested calls.
 fn split_context<'a>(t: &'a [Token], anchor: &Token) -> Result<Vec<&'a [Token]>, Diagnostic> {
     let mut parts = Vec::new();
@@ -98,7 +89,6 @@ fn plain(t: &[Token], owner: &str, aliases: &BTreeMap<String,Vec<String>>, ancho
     Ok(())
 }
 
-pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
 fn plan_capture<'a>(schema: &ContextSchema<'_>, parts: Vec<&'a [Token]>, anchor: &Token) -> Result<BindContext<&'a [Token]>, Diagnostic> {
     let mut actuals = Vec::with_capacity(parts.len());
     for part in parts {
@@ -142,13 +132,6 @@ fn lower_with_limit(t: Vec<Token>, limit: usize) -> Result<Vec<Token>, Diagnosti
         return Err(bad(7,"invalid contextual owner or member name"));
     }
     let ctx_end = pair(&t,9,Tok::LParen,Tok::RParen)?;
-    if ctx_end != 12 || !matches!(w(&t,10),Some("int" | "bool")) || w(&t,11).is_none() {
-        return Err(bad(9,"only one typed Copy scalar context parameter (int or bool) is implemented"));
-    }
-    let ctx_type = w(&t,10).unwrap();
-    let ctx_name = w(&t,11).unwrap();
-    if crate::parser::is_reserved(ctx_name) || ctx_name == owner { return Err(bad(11,"invalid context parameter")); }
-    let params_end = pair(&t,13,Tok::LParen,Tok::RParen)?;
     let mut schema = Vec::new();
     for decl in split_context(&t[10..ctx_end], &t[9])? {
         if decl.len() != 2 || !matches!(word(&decl[0]), Some("int" | "bool")) {
@@ -183,20 +166,6 @@ fn lower_with_limit(t: Vec<Token>, limit: usize) -> Result<Vec<Token>, Diagnosti
     }
     // Neither the method body nor ordinary parameters may reference the
     // original owner; recursive or qualified contextual dispatch is not yet supported.
-    if t[13..=body_end].iter().any(|x| word(x)==Some(owner) || x.tok==Tok::ColonColon) {
-        return Err(bad(13,"contextual member body must not rebind or recursively specialize owner"));
-    }
-    let lowered = format!("{PREFIX}method");
-    let mut out = t[..7].to_vec();
-    out.push(ident(&t[7],&lowered));
-    out.push(t[13].clone());
-    out.extend_from_slice(&t[10..12]);
-    if params_end != 14 { out.push(token(&t[13],Tok::Comma)); }
-    out.extend_from_slice(&t[14..=main_at]);
-    let mut aliases = BTreeMap::<String,String>::new();
-    let mut i = main_at+1;
-    while i < main_end {
-        let x = &t[i];
     if t[params_at..=body_end].iter().any(|x| word(x).is_some_and(|s| s==owner || matches!(s, "self" | "super")) || x.tok==Tok::ColonColon) {
         return Err(bad(params_at,"contextual member body must not rebind or recursively specialize owner"));
     }
@@ -254,17 +223,6 @@ fn lower_with_limit(t: Vec<Token>, limit: usize) -> Result<Vec<Token>, Diagnosti
                     return Err(bad(i,"context binding conflicts with a prior source name"));
                 }
                 if i!=main_at+1 && !is(&t,i-1,Tok::Semi) { return Err(bad(i,"context binding must be a standalone statement")); }
-                plain(&t[i+6..end],owner,&aliases,x,true)?;
-                if t[i+6..end].iter().any(|q| word(q)==Some(name)) { return Err(bad(i,"self-referencing contextual binding")); }
-                if aliases.len()>=64 { return Err(bad(i,"context binding limit (64)")); }
-                let slot = format!("{PREFIX}slot_{}",aliases.len());
-                out.extend([x.clone(),ident(&t[i+1],&slot),token(x,Tok::Colon),ident(x,ctx_type),t[i+2].clone()]);
-                out.extend_from_slice(&t[i+6..end]);
-                out.push(t[end+1].clone());
-                aliases.insert(name.into(),slot);
-                i=end+2; continue;
-            }
-        }
                 let parts = split_context(&t[i+6..end], x)?;
                 if parts.len() != schema.len() { return Err(bad(i, "context arity mismatch")); }
                 if t[i+6..end].iter().any(|q| word(q)==Some(name)) { return Err(bad(i,"self-referencing contextual binding")); }
@@ -312,15 +270,6 @@ fn lower_with_limit(t: Vec<Token>, limit: usize) -> Result<Vec<Token>, Diagnosti
             if i>main_at+1 && (is(&t,i-1,Tok::Dot) || is(&t,i-1,Tok::ColonColon)) {
                 return Err(bad(i,"contextual receiver must be an unqualified nominal or local"));
             }
-            let (dot, context) = if direct {
-                if !is(&t,i+1,Tok::ColonColon) { return Err(bad(i,"contextual method requires explicit binding")); }
-                let end=pair(&t,i+2,Tok::LParen,Tok::RParen)?;
-                plain(&t[i+3..end],owner,&aliases,x,true)?;
-                (end+1,t[i+3..end].to_vec())
-            } else {
-                (i+1,vec![ident(x,stored.unwrap())])
-            };
-            if !is(&t,dot,Tok::Dot) || w(&t,dot+1)!=Some(member) || !is(&t,dot+2,Tok::LParen) {
             let mut target=lowered.clone();
             let (dot, context) = if direct {
                 if !is(&t,i+1,Tok::ColonColon) { return Err(bad(i,"contextual method requires explicit binding")); }
@@ -374,7 +323,6 @@ fn lower_with_limit(t: Vec<Token>, limit: usize) -> Result<Vec<Token>, Diagnosti
             let end=pair(&t,dot+2,Tok::LParen,Tok::RParen)?;
             if end>=main_end { return Err(bad(i,"context call crosses main boundary")); }
             plain(&t[dot+3..end],owner,&aliases,x,false)?;
-            out.extend([ident(x,owner),t[dot].clone(),ident(&t[dot+1],&lowered),t[dot+2].clone()]);
             let extra = 2 + context.len() + usize::from(end != dot+3) + (end - dot - 2);
             check_budget(out.len(), variant_tokens.len(), extra, limit, x)?;
             out.extend([ident(&t[dot+1],&target),t[dot+2].clone()]);
@@ -384,13 +332,6 @@ fn lower_with_limit(t: Vec<Token>, limit: usize) -> Result<Vec<Token>, Diagnosti
             i=end+1; continue;
         }
         if x.tok==Tok::ColonColon { return Err(bad(i,"unsupported contextual specialization")); }
-        out.push(x.clone()); i+=1;
-    }
-    out.extend_from_slice(&t[main_end..]);
-    if out.len()>MAX_TOKENS { return Err(bad(0,"contextual lowering token budget exceeded")); }
-    Ok(out)
-}
-
         check_budget(out.len(), variant_tokens.len(), 1, limit, x)?;
         out.push(x.clone()); i+=1;
     }
@@ -518,28 +459,6 @@ mod tests {
     fn guest_capture() {
         use std::io::Write;
         use std::process::{Command, Stdio};
-        for (body, expected) in [
-            ("let n = 3; const x = Scale::(n); n = 9; const a = x.apply(4); const b = x.apply(5); return a + b + Scale::(2).apply(7);", "41"),
-            ("const x = Scale::(2); const y = Scale::(3); return x.apply(4) + y.apply(4);", "20"),
-            ("return Scale::(6).apply(7);", "42"),
-            ("let n = 3; const x = Scale::(n + 1); n = 9; return x.apply(n) + Scale::(n - 7).apply(3);", "42"),
-        ] {
-            let wasm = crate::compile(&program(body)).expect("compile guest");
-            let mut child = Command::new("node").args(["-e",
-                "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync(0));const i=new WebAssembly.Instance(m,{});process.stdout.write(String(i.exports.main()));"])
-                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("Node.js required");
-            child.stdin.take().unwrap().write_all(&wasm).unwrap();
-            let result = child.wait_with_output().unwrap();
-            assert!(result.status.success(), "guest failed: {body}");
-            assert_eq!(String::from_utf8(result.stdout).unwrap(), expected);
-        }
-    }
-    #[test] fn reject_mismatched_context_delimiters_before_rewrite() {
-        for body in [
-            "return Scale::([2).apply(3);",
-            "return Scale::(2]).apply(3);",
-            "return Scale::(2).apply([3);",
-            "const x = Scale::(2]); return x.apply(3);",
         for (source, expected) in [
             (program("let n = 3; const x = Scale::(n); n = 9; const a = x.apply(4); const b = x.apply(5); return a + b + Scale::(2).apply(7);"), "41"),
             (program("const x = Scale::(2); const y = Scale::(3); return x.apply(4) + y.apply(4);"), "20"),
@@ -614,12 +533,6 @@ mod tests {
             assert!(lower(tokens).is_err(), "{body}");
         }
     }
-    #[test] fn contextual_capture_count_is_bounded() {
-        let body: String = (0..64).map(|i| format!("const cap{i} = Scale::(2); ")).collect();
-        let accepted = program(&format!("{body}return cap63.apply(3);"));
-        assert!(lower(crate::lexer::lex(&accepted).unwrap()).is_ok());
-        let denied = program(&format!("{body}const extra = Scale::(2); return extra.apply(3);"));
-        assert!(lower(crate::lexer::lex(&denied).unwrap()).is_err());
     #[test] fn bounded_context_schema_and_alias_count() {
         let header = (0..8).map(|i| format!("int c{i}")).collect::<Vec<_>>().join(", ");
         let args = (0..8).map(|_| "1").collect::<Vec<_>>().join(", ");
@@ -758,4 +671,24 @@ mod tests {
             "const x = Scale::(2); return _atto_context_v1_slot_0_0;",
         ] { assert!(crate::compile(&program(body)).is_err(),"{body}"); }
     }
+    #[test] fn reject_mismatched_context_delimiters_before_rewrite() {
+        for body in [
+            "return Scale::([2).apply(3);",
+            "return Scale::(2]).apply(3);",
+            "return Scale::(2).apply([3);",
+            "const x = Scale::(2]); return x.apply(3);",
+        ] {
+            let tokens = crate::lexer::lex(&program(body)).expect("lexical tokens");
+            assert!(lower(tokens).is_err(), "{body}");
+        }
+    }
+
+    #[test] fn contextual_capture_count_is_bounded() {
+        let body: String = (0..64).map(|i| format!("const cap{i} = Scale::(2); ")).collect();
+        let accepted = program(&format!("{body}return cap63.apply(3);"));
+        assert!(lower(crate::lexer::lex(&accepted).unwrap()).is_ok());
+        let denied = program(&format!("{body}const extra = Scale::(2); return extra.apply(3);"));
+        assert!(lower(crate::lexer::lex(&denied).unwrap()).is_err());
+    }
+
 }

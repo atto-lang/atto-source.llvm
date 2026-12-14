@@ -1,7 +1,11 @@
 name: Native CMake integration recovery
 on:
   pull_request:
-    paths: ['CMakeLists.txt','.github/workflows/native-cmake-integration-recovery.yml']
+    paths: ['CMakeLists.txt','src/main/cpp/**','tests/**','.github/workflows/native-cmake-integration-recovery.yml']
+  push:
+    branches: [main]
+    paths: ['CMakeLists.txt','src/main/cpp/**','tests/**','.github/workflows/native-cmake-integration-recovery.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -11,11 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Configure full and GPU host-only trees; execute real host regressions
         env:
-          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"

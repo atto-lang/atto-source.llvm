@@ -19,9 +19,6 @@ pub mod incremental_objects;
 mod sequence_index_guest;
 // Explicit host-side experimental API; no default CLI activation.
 pub mod incremental_core;
-// Experimental host-only native object cache; not enabled by the CLI.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub mod incremental_objects;
 mod qualified_provider;
 
 use atto_compiler::ast::{BinOp, Type};
@@ -106,7 +103,6 @@ impl<'a> FunctionEmitter<'a> {
         Self::scan_parameter_writes(&func.body, &mut direct_params);
         Ok(Self {
             program, func, out: String::new(), counter: 0,
-            terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None,
             terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None, direct_callees: Default::default(),
             loop_targets: Vec::new(),
         })
@@ -876,8 +872,6 @@ fn compile_ir_with_effect_profile(
 fn compile_ir_impl(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
-    mut partitions: Option<&mut Vec<String>>,
-) -> Result<String, String> {
     partitions: Option<&mut Vec<String>>,
 ) -> Result<String, String> {
     compile_ir_impl_export(source, profile, effect_profile, partitions, None)
@@ -940,8 +934,6 @@ fn compile_ir_impl_export(
         }
         // Parse the original tokens directly; target-link rewrites must not
         // erase declarations before the closed profile's admission proof.
-        let program = atto_compiler::parser::Parser::new(toks).parse_program()
-            .map_err(|e|e.to_string())?;
         // Check original parsed declarations; target-link rewrites must not
         // remove unsupported declarations before whole-profile admission.
         let program = atto_compiler::parser::Parser::new(toks).parse_program()
@@ -950,7 +942,6 @@ fn compile_ir_impl_export(
         let candidate = check::check_native_readonly_candidate(&program).map_err(|e| e.to_string())?;
         return native_readonly::emit(&program, &candidate);
     }
-    let mut program = if target_native::requires_target_link(&toks) {
     let mut program = if closed_module::present(&toks) {
         if profile != LibraryProfile::Hosted || effect_profile.is_some() || linked_http.is_some() || partitions.is_some() {
             return Err("E_UNSUPPORTED_NATIVE_MODULE: incompatible profile".into());
@@ -1041,7 +1032,6 @@ fn compile_ir_impl_export(
         );
     }
     let core_prelude = if partitions.is_some() { out.clone() } else { String::new() };
-    let mut declarations = Vec::new();
     let mut declarations = std::collections::BTreeMap::new();
     let mut symbols = Vec::new();
     if partitions.is_some() {
@@ -1058,11 +1048,6 @@ fn compile_ir_impl_export(
             let mut symbol = String::from("atto_decl_");
             for byte in func.name.bytes() { let _ = write!(symbol, "{byte:02x}"); }
             let args = func.params.iter().map(|t| scalar_type(*t)).collect::<Result<Vec<_>,_>>()?;
-            declarations.push((symbol.clone(),format!("declare hidden {} @{symbol}({})\n",
-                scalar_type(func.ret)?, args.join(", "))));
-            symbols.push(symbol);
-        }
-        declarations.sort_by(|a,b|a.0.cmp(&b.0));
             declarations.insert(symbol.clone(),format!("declare hidden {} @{symbol}({})\n",
                 scalar_type(func.ret)?, args.join(", ")));
             symbols.push(symbol);
@@ -1071,11 +1056,6 @@ fn compile_ir_impl_export(
     for (idx, func) in typed.funcs.iter().enumerate() {
         let mut emitter = FunctionEmitter::new(&typed, func)?;
         if partitions.is_some() { emitter.stable_symbols = Some(&symbols); }
-        let body = emitter.emit(idx)?;
-        if let Some(parts) = partitions.as_deref_mut() {
-            let mut part = core_prelude.clone();
-            for (other, decl) in &declarations {
-                if other != &symbols[idx] { part.push_str(decl); }
         let (body, direct_callees) = emitter.emit_with_callees(idx)?;
         if let Some(parts) = partitions.as_deref_mut() {
             let mut part = core_prelude.clone();
@@ -1148,13 +1128,6 @@ fn compile_ir_impl_export(
     let entry_symbol = if partitions.is_some() {
         symbols.get(typed.main as usize).cloned().ok_or("E_INCREMENTAL_OBJECT: missing entry symbol")?
     } else { format!("atto_func_{}",typed.main) };
-    let _ = writeln!(out,
-        "define i32 @main() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
-        finish
-    );
-    if let Some(parts) = partitions {
-        let mut wrapper = core_prelude;
-        for (_,decl) in &declarations { wrapper.push_str(decl); }
     if let Some(export) = qualified_export {
         let _ = writeln!(out, "define i64 @{export}() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n  ret i64 %answer\n}}\n");
     } else {
