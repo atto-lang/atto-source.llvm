@@ -165,6 +165,36 @@ int main(void){for(int i=0;i<100;i++){
     const {r,c}=await compile(bad);assert.equal(r.status,1,bad);assert.equal(r.stdout,'');await assert.rejects(stat(c),{code:'ENOENT'});
   }
   console.log('LLVM_NOMINAL_CONSTRUCTOR_ALIAS_NEGATIVE_PASS count=5');
+
+  // Distinguish storage reservation lifetime from object lifetime. The same
+  // native destination can be reconstructed only after detaching and destroying.
+  const reuse="define struct Payload { int left; int right; } with { constructor(int left, int right) { self.left = left; self.right = right; } } pub fnc main(): int { let Storage<Payload> s = alloc! Payload; let mut RawPointer<Payload> p = RawPointer.empty<Payload>(); new Payload(11,1) at s; ref! p to s; val a = (deref! p).left; unref! p; destroy! s; new Payload(20,11) at s; ref! p to s; val b = (deref! p).left; val c = (deref! p).right; unref! p; destroy! s; free! s; return a + b + c; }";
+  const reused=await compile(reuse);assert.equal(reused.r.status,0,reused.r.stderr);
+  const reuseHost=join(root,'reuse-host.c');
+  await writeFile(reuseHost,'#include <stdint.h>\n#include <assert.h>\nextern int32_t atto_placement_entry(int64_t*);\nint main(void){for(int i=0;i<10000;i++){int64_t out=-1;assert(atto_placement_entry(&out)==0);assert(out==42);}return 0;}\n');
+  for(const opt of ['-O0','-O2']){
+    const bin=reused.c+opt,ir=bin+'.ll';
+    assert.equal(run('clang',['-std=c11','-Wall','-Wextra','-Werror',opt,'-S','-emit-llvm',reused.c,'-o',ir]).status,0);
+    const llvm=await readFile(ir,'utf8');
+    assert.doesNotMatch(llvm,/@(?:malloc|calloc|realloc|free|GC_[A-Za-z_]+|atto_alloc)\b/);
+    assert.match(llvm,/store volatile i64/);
+    const linked=run('clang',['-std=c11','-Wall','-Wextra','-Werror',opt,'-fsanitize=undefined','-fno-sanitize-recover=all',reused.c,reuseHost,'-o',bin]);
+    assert.equal(linked.status,0,linked.stderr);assert.equal(run(bin,[]).status,0);
+    console.log('LLVM_PLACEMENT_RECONSTRUCTION_NATIVE_PASS',opt,10000);
+  }
+  for(const [from,to] of [
+    ['unref! p; destroy! s; new Payload(20,11)','destroy! s; new Payload(20,11)'],
+    ['destroy! s; new Payload(20,11)','new Payload(20,11)'],
+    ['destroy! s; new Payload(20,11)','destroy! s; free! s; new Payload(20,11)'],
+    ['new Payload(20,11) at s; ref! p to s;','new Payload(20,11) at s;'],
+    ['unref! p; destroy! s; free! s;','unref! p; free! s;'],
+    ['unref! p; destroy! s; free! s;','unref! p; destroy! s; destroy! s; free! s;'],
+    ['destroy! s; new Payload(20,11)','destroy! s; ref! p to s; new Payload(20,11)'],
+  ]){
+    const bad=reuse.replace(from,to);assert.notEqual(bad,reuse);
+    const {r,c}=await compile(bad);assert.equal(r.status,1,bad);assert.equal(r.stdout,'');await assert.rejects(stat(c),{code:'ENOENT'});
+  }
+  console.log('LLVM_PLACEMENT_RECONSTRUCTION_NEGATIVE_PASS count=7');
   const nested=fixtures[1],flat=fixtures[0];
   for(const [source,from,to] of [
     [flat,'-3, 40, 5','128, 40, 5'],[flat,'ref! p','ref!p'],[flat,'ref! p','ref ! p'],

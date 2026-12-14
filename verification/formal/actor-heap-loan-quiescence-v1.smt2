@@ -1,0 +1,35 @@
+; Abstract loan-count / quiescent heap reclamation induction.
+; No pointer, concurrency or token-authentication implementation proof.
+(set-logic QF_LIA)
+(declare-const n Int)
+(declare-const active Bool)
+(declare-const retired Bool)
+(declare-const live Bool)
+(declare-const e Int) ; enter, leave, borrow, release, retire, destroy
+(define-fun inv ((c Int) (a Bool) (r Bool) (v Bool)) Bool
+ (and (<= 0 c) (<= c 64) (=> (not v) (and r (not a) (= c 0)))))
+(define-fun admit () Bool (and live (or
+ (and (= e 0) (not active) (not retired))
+ (and (= e 1) active)
+ (and (= e 2) active (not retired) (< n 64))
+ (and (= e 3) (> n 0))
+ (= e 4)
+ (and (= e 5) retired (not active) (= n 0)))))
+(define-fun nn () Int (ite admit (ite (= e 2) (+ n 1) (ite (= e 3) (- n 1) n)) n))
+(define-fun na () Bool (ite admit (ite (= e 0) true (ite (= e 1) false active)) active))
+(define-fun nr () Bool (or retired (and admit (= e 4))))
+(define-fun nv () Bool (and live (not (and admit (= e 5)))))
+(push)(assert (not (inv 0 false false true)))(check-sat)(pop)
+(assert (inv n active retired live))
+(assert (and (<= 0 e) (<= e 5)))
+(push)(assert (not (inv nn na nr nv)))(check-sat)(pop)
+(push)(assert (and (not admit) (or (distinct nn n) (distinct na active) (distinct nr retired) (distinct nv live))))(check-sat)(pop)
+(push)(assert (and (= e 2) admit (= n 64)))(check-sat)(pop)
+(push)(assert (and (= e 3) admit (= n 0)))(check-sat)(pop)
+(push)(assert (and (= e 5) admit (or active (> n 0) (not retired))))(check-sat)(pop)
+(push)(assert (and retired (= e 0) admit))(check-sat)(pop)
+(push)(assert (and (not live) nv))(check-sat)(pop)
+; Counterexamples to weakened guards.
+(push)(assert (and live active (not retired) (= e 2) (= n 64)))(check-sat)(pop)
+(push)(assert (and live retired (not active) (= e 5) (> n 0)))(check-sat)(pop)
+(push)(assert (and live (= e 3) (= n 0)))(check-sat)(pop)
