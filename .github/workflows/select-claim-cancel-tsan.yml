@@ -28,8 +28,5 @@ jobs:
             test "$(git hash-object --no-filters "$f")" = "$(git rev-parse "HEAD:$f")"
           done
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          # GCC TSan shadow mapping needs compatible ASLR on some hosted kernels.
-          # This affects only the ephemeral runner, not the application or source.
-          if [ "$(sysctl -n vm.mmap_rnd_bits)" -gt 28 ]; then sudo sysctl -w vm.mmap_rnd_bits=28; fi
           bash verification/select-claim-cancel-tsan.sh
           git diff --exit-code HEAD --
