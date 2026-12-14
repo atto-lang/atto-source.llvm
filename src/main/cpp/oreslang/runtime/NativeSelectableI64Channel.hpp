@@ -400,6 +400,49 @@ public:
         return result;
     }
 
+    enum class TransferStatus { SourceEmpty, DestinationFull, SourceEof, DestinationClosed, Transferred };
+
+    // Same-capacity bounded i64 host primitive. Stable identity lock order
+    // protects opposing transfers. Both rings commit before callbacks; callers
+    // must publish both batches outside their own operation/arbiter locks.
+    static TransferStatus try_transfer_deferred(
+            NativeSelectableI64Channel& source, NativeSelectableI64Channel& destination,
+            NotificationBatch& source_notifications, NotificationBatch& destination_notifications) {
+        if (&source == &destination || &source_notifications == &destination_notifications)
+            throw std::invalid_argument("aliased channel transfer");
+        require_empty_batch(source_notifications);
+        require_empty_batch(destination_notifications);
+        auto* first = source.state_.get();
+        auto* second = destination.state_.get();
+        if (std::less<State*>{}(second, first)) std::swap(first, second);
+        std::unique_lock<std::mutex> first_lock(first->mutex);
+        std::unique_lock<std::mutex> second_lock(second->mutex);
+        auto& s = *source.state_;
+        auto& d = *destination.state_;
+        if (!s.count && s.closed) return TransferStatus::SourceEof;
+        if (d.closed) return TransferStatus::DestinationClosed;
+        if (!s.count) return TransferStatus::SourceEmpty;
+        if (d.count == Capacity) return TransferStatus::DestinationFull;
+        try {
+            if (s.closed && s.count == 1)
+                source.capture_locked(s.readers, source_notifications);
+            else source.capture_locked(s.writers, source_notifications);
+            destination.capture_locked(d.readers, destination_notifications);
+        } catch (...) {
+            second_lock.unlock();
+            first_lock.unlock();
+            source_notifications.reset();
+            destination_notifications.reset();
+            throw;
+        }
+        d.values[d.tail] = s.values[s.head];
+        d.tail = (d.tail + 1) % Capacity;
+        ++d.count;
+        s.head = (s.head + 1) % Capacity;
+        --s.count;
+        return TransferStatus::Transferred;
+    }
+
     // Trusted immediate read with notification publication deferred to caller.
     // Caller must dispatch the batch after its own commit effects settle.
     ReadResult try_read_result_deferred(NotificationBatch& notifications) {
