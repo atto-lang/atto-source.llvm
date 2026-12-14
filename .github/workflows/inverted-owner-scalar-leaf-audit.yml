@@ -1,0 +1,70 @@
+name: Inverted owner LLVM leaf audit (NATIVE_LEAF_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'tests/inverted_owner_scalar_llvm_v1.ll'
+      - 'tests/inverted_owner_scalar_leaf_audit.cpp'
+      - 'formal/OwnerScalarExtent.smt2'
+      - '.github/workflows/inverted-owner-scalar-leaf-audit.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    if: ${{ github.event.pull_request.head.repo.id == github.repository_id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        opt: ['-O0', '-O2']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify and execute exact IR leaves
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters tests/inverted_owner_scalar_llvm_v1.ll)" = bf6fee98d8d823cc75f29ef967ce68b071d2e121
+          test "$(git hash-object --no-filters tests/inverted_owner_scalar_leaf_audit.cpp)" = a589b39529eaec09d4eeb53c1477d22f64b9b546
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential clang libclang-rt-dev
+          clang --version
+          "$CXX" --version
+          clang -Wno-override-module "$OPT" -fsanitize=address,undefined -c tests/inverted_owner_scalar_llvm_v1.ll -o "$RUNNER_TEMP/leaves.o"
+          "$CXX" -std=c++17 "$OPT" -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie tests/inverted_owner_scalar_leaf_audit.cpp "$RUNNER_TEMP/leaves.o" -o "$RUNNER_TEMP/leaf-audit"
+          timeout 90s "$RUNNER_TEMP/leaf-audit" | tee "$RUNNER_TEMP/leaf.out"
+          grep -Fx 'LEAF_PASS wide=2097472 bool=4096 offsets=16' "$RUNNER_TEMP/leaf.out"
+          test -z "$(git status --porcelain --untracked-files=all)"
+  model:
+    if: ${{ github.event.pull_request.head.repo.id == github.repository_id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute abstract scalar extent model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters formal/OwnerScalarExtent.smt2)" = 0d538f4eb53f1369991f1d41c8c4f4053d6fc5cf
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/OwnerScalarExtent.smt2 > "$RUNNER_TEMP/leaf-model.out" 2> "$RUNNER_TEMP/leaf-model.err"
+          test ! -s "$RUNNER_TEMP/leaf-model.err"
+          cat "$RUNNER_TEMP/leaf-model.out"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat | diff -u - "$RUNNER_TEMP/leaf-model.out"
+          test -z "$(git status --porcelain --untracked-files=all)"

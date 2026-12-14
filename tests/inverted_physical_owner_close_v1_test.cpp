@@ -10,10 +10,10 @@ using O=oreslang::dop::mir::InvertedPhysicalOwnerV1;
 using K=oreslang::dop::mir::InvertedOwnerAccessKindV1;
 using L=oreslang::dop::physical_v1::LayoutKind;
 void check(bool b,const char*m){if(!b)throw std::runtime_error(m);}
-oreslang::dop::mir::hir::Layout layout(){
+oreslang::dop::hir::Layout layout(){
  oreslang::InvertedStructDecl d;d.name="Particle";
  d.fields={{"id",oreslang::InvertedScalarKind::I64,true,0}};
- return oreslang::dop::mir::hir::Layout::from_decl(d);
+ return oreslang::dop::hir::Layout::from_decl(d);
 }
 template<class F>void closed(F f){try{f();}catch(const std::logic_error&){return;}throw std::runtime_error("closed operation admitted");}
 }
