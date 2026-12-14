@@ -100,13 +100,20 @@ public:
         }
         void release() noexcept {
             if (!active_) return;
-            std::lock_guard<std::mutex> guard(state_->mutex);
-            const auto it = slot_->reader_pins.find({reader_.id, reader_.incarnation});
-            if (it != slot_->reader_pins.end()) {
-                if (--it->second == 0) slot_->reader_pins.erase(it);
+            {
+                std::lock_guard<std::mutex> guard(state_->mutex);
+                const auto it = slot_->reader_pins.find({reader_.id, reader_.incarnation});
+                if (it != slot_->reader_pins.end()) {
+                    if (--it->second == 0) slot_->reader_pins.erase(it);
+                }
+                --slot_->read_loans;
+                active_ = false;
+                // Drop the backing reference before exposing the removed pin
+                // to a competing reclaim operation.
+                slot_.reset();
             }
-            --slot_->read_loans;
-            active_ = false;
+            // The last state reference must not destroy a locked mutex.
+            state_.reset();
         }
     };
 

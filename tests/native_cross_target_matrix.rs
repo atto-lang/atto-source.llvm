@@ -47,13 +47,52 @@ pub fnc main(): int {
   ) ? 42 : 1;
 }
 "#;
-// These two previously unlinked runtime guests are required whenever the
+// These previously unlinked runtime guests are required whenever the
 // runtime lane is selected. Host rejection, fixture disappearance, or
 // an accidental libc-only path must not silently erase their coverage.
-const REQUIRED_RUNTIME_GUESTS: &[(&str, i32)] = &[
-    ("tests/fixtures/adt-conditional-v1/result-positive.atto", 0),
-    ("tests/fixtures/source-task-i64-await.atto", 42),
+const REQUIRED_RUNTIME_GUESTS: &[(&str, i32, &[u8])] = &[
+    ("tests/fixtures/adt-conditional-v1/result-positive.atto", 0, b""),
+    ("tests/fixtures/source-task-i64-await.atto", 42, b""),
+    ("tests/fixtures/class-explicit-array-constructor.atto", 42, b""),
+    ("tests/fixtures/native-class-string/copy-option-v1.atto", 0, b"7:42:true:true:true:true:9"),
 ];
+// These are explicitly reviewed non-executable units, not successful guests.
+// Any other missing main is a qualification failure, never an implicit skip.
+// Java and LLVM main contain identical Git blobs for these three negatives.
+const SHARED_CONSTRUCTOR_NEGATIVES: &[&str] = &[
+    "tests/fixtures/class-explicit-array-constructor-duplicate-reject.atto",
+    "tests/fixtures/class-explicit-array-constructor-missing-reject.atto",
+    "tests/fixtures/class-explicit-array-constructor-order-reject.atto",
+];
+const NON_ENTRY_UNITS: &[&str] = &[
+    "tests/fixtures/atto_parity_syntax/import_fnc/math.atto",
+    "tests/fixtures/atto_parity_syntax/import_fnc/parity.atto",
+    "tests/fixtures/core_baremetal/app.atto",
+    "tests/fixtures/telemetry-hybrid.atto",
+];
+
+#[derive(Debug, PartialEq, Eq)]
+enum EntryDisposition { Execute, NonEntry, Unexpected }
+fn entry_disposition(name: &str, has_main: bool, mandatory: bool) -> EntryDisposition {
+    match (has_main, mandatory, NON_ENTRY_UNITS.contains(&name)) {
+        (true, _, false) => EntryDisposition::Execute,
+        (false, false, true) => EntryDisposition::NonEntry,
+        _ => EntryDisposition::Unexpected,
+    }
+}
+fn check_entry_guard() {
+    for name in NON_ENTRY_UNITS {
+        assert_eq!(entry_disposition(name, false, false), EntryDisposition::NonEntry);
+        assert_eq!(entry_disposition(name, true, false), EntryDisposition::Unexpected);
+        assert_eq!(entry_disposition(name, false, true), EntryDisposition::Unexpected);
+    }
+    for (name, _, _) in REQUIRED_RUNTIME_GUESTS {
+        assert_eq!(entry_disposition(name, false, true), EntryDisposition::Unexpected);
+        assert_eq!(entry_disposition(name, true, true), EntryDisposition::Execute);
+    }
+    assert_eq!(entry_disposition("unclassified.atto", false, false), EntryDisposition::Unexpected);
+    assert_eq!(entry_disposition("unclassified.atto", true, false), EntryDisposition::Execute);
+}
 const SKIP_MARKERS: &[&str] = &["/fail/", "unsupported", "reject", "invalid", "negative"];
 /// The C actor runtime that compiled actor/record programs link against
 /// (same set as tests/native_kafka_scalar_execution.sh, plus records/RT).
@@ -394,6 +433,7 @@ fn fixtures(root: &Path) -> Vec<PathBuf> {
 fn main() {
     let o = parse();
     check_identity_guard();
+    check_entry_guard();
     let work = env::temp_dir().join(format!("oreslang-cross-matrix-{}", process::id()));
     fs::create_dir(&work).unwrap_or_else(|e| fail(&e.to_string()));
     let required_fixture = work.join("required-wide-i64.atto");
@@ -417,6 +457,21 @@ fn main() {
         }
     }
     println!("PASS unqualified cross-target profile rejection");
+    // Run the explicit shared negatives separately; ordinary fixture discovery
+    // intentionally excludes reject-named files. No emitted IR is permitted.
+    for name in SHARED_CONSTRUCTOR_NEGATIVES {
+        let path = o.root.join(name);
+        if !path.is_file() { fail(&format!("mandatory constructor negative missing: {name}")); }
+        let source = path.to_string_lossy();
+        for triple in std::iter::once("host").chain(o.triples.iter().map(String::as_str)) {
+            let target = format!("--target={triple}");
+            match run(&o.compiler, &[&target, &source]) {
+                Some((1, ir, diagnostic)) if ir.is_empty() && !diagnostic.trim().is_empty() =>
+                    println!("PASS shared constructor negative {triple} {name}"),
+                other => fail(&format!("{triple} {name}: expected source rejection (exit 1, empty IR, diagnostic), got {other:?}")),
+            }
+        }
+    }
     let mut required_passed = BTreeSet::new();
     let mut expected_panic_passed = BTreeSet::new();
     let mut arithmetic_traps_passed = BTreeSet::new();
@@ -457,7 +512,7 @@ fn main() {
         let required = fixture == &required_fixture;
         let src = fixture.to_string_lossy().into_owned();
         let name = fixture.strip_prefix(&o.root).unwrap_or(fixture).to_string_lossy().into_owned();
-        let expected = REQUIRED_RUNTIME_GUESTS.iter().find(|(path, _)| *path == name.as_str()).map(|(_, code)| *code);
+        let expected = REQUIRED_RUNTIME_GUESTS.iter().find(|(path, _, _)| *path == name.as_str()).map(|(_, code, out)| (*code, *out));
         println!("CHECK fixture {i}: {name}");
         // 1. Native oracle.
         let host_ir = match run(&o.compiler, &["--target=host", &src]) {
@@ -486,10 +541,17 @@ fn main() {
         let has_main = String::from_utf8_lossy(&host_ir)
             .lines()
             .any(|l| l.starts_with("define") && l.contains(" @main("));
-        if !has_main && !required {
-            no_entry += 1;
-            println!("NOT_COMPARED no main entry point: {name}");
-            continue;
+        match entry_disposition(&name, has_main, required || expected.is_some()) {
+            EntryDisposition::Execute => {},
+            EntryDisposition::NonEntry => {
+                no_entry += 1;
+                println!("NOT_COMPARED reviewed non-entry unit: {name}");
+                continue;
+            }
+            EntryDisposition::Unexpected => {
+                failures.push(format!("{name}: unexpected hosted entrypoint disposition (has_main={has_main})"));
+                continue;
+            }
         }
         let mut needs_runtime = false;
         if !matches!(run(&o.clang, &["-O2", "-x", "ir", &hll, "-o", &hbin]), Some((0, _, _))) {
@@ -527,14 +589,14 @@ fn main() {
         if required && (host_code != 42 || !host_out.is_empty()) {
             fail("mandatory wide-i64 host guest must independently return 42 with empty stdout");
         }
-        // Independent known-result assertions for the two formerly unlinked fixtures.
+        // Independent known-result assertions for mandatory runtime fixtures.
         if expected.is_some() && o.runtime_dir.is_some() && !needs_runtime {
             failures.push(format!("{name}: required runtime guest did not link the runtime"));
             continue;
         }
-        if let Some(code) = expected {
-            if host_code != code || !host_out.is_empty() {
-                failures.push(format!("{name}: independent oracle expected exit {code}, empty stdout"));
+        if let Some((code, expected_out)) = expected {
+            if host_code != code || host_out.as_slice() != expected_out {
+                failures.push(format!("{name}: independent oracle expected exit {code}, stdout {:?}", expected_out));
                 continue;
             }
         }
@@ -611,7 +673,7 @@ fn main() {
                         required_passed.insert(triple.clone());
                         println!("PASS mandatory wide-i64 guest {triple}: exit=42");
                     }
-                    if let Some(expected_code) = expected {
+                    if let Some((expected_code, _)) = expected {
                         required_runtime_passed.insert((triple.clone(), name.clone()));
                         println!("PASS required runtime guest {triple} {name}: exit={expected_code}");
                     }
@@ -643,7 +705,7 @@ fn main() {
             if !expected_panic_passed.contains(triple) {
                 failures.push(format!("{triple}: mandatory intentional panic guest did not execute successfully"));
             }
-            for (fixture, _) in REQUIRED_RUNTIME_GUESTS {
+            for (fixture, _, _) in REQUIRED_RUNTIME_GUESTS {
                 if !required_runtime_passed.contains(&(triple.clone(), (*fixture).to_owned())) {
                     failures.push(format!("{triple}: mandatory runtime guest {fixture} did not execute successfully"));
                 }

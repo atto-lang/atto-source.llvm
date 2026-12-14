@@ -5,6 +5,7 @@ on:
       - 'native/include/atto/index_loan_ranges_v1.hpp'
       - 'verification/index_loan_ranges_v1_test.cpp'
       - 'verification/index_loan_field_lanes_v1_test.cpp'
+      - 'formal/index-loan-geometry-v1.*'
       - '.github/workflows/index-loan-range-geometry.yml'
 permissions:
   contents: read
@@ -19,6 +20,10 @@ jobs:
           persist-credentials: false
       - run: |
           set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          rustc --edition=2021 -D warnings formal/index-loan-geometry-v1.rs -o "$RUNNER_TEMP/geometry-proof"
+          "$RUNNER_TEMP/geometry-proof"
           g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Werror -Inative/include verification/index_loan_ranges_v1_test.cpp -o "$RUNNER_TEMP/index-gcc"
           "$RUNNER_TEMP/index-gcc"
           clang++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -Inative/include verification/index_loan_ranges_v1_test.cpp -o "$RUNNER_TEMP/index-clang"

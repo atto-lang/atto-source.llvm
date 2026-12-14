@@ -1,5 +1,7 @@
 #pragma once
 
+#include "TaskCancellationPoll.hpp"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -74,8 +76,7 @@ public:
     }
 
     bool is_cancelled() const {
-        std::lock_guard<std::mutex> guard(graph_mutex());
-        return cancelled_;
+        return detail::poll_task_cancelled(cancelled_, graph_mutex());
     }
 
     std::string cancellation_reason() const {
@@ -545,7 +546,9 @@ private:
     std::function<void()> children_drained_;
     bool child_admission_sealed_ = false;
     bool retired_ = false;
-    bool cancelled_ = false;
+    // Monotonic per-incarnation flag. True is staged only under graph_mutex.
+    // All existing implicit atomic reads/writes retain sequential consistency.
+    std::atomic<bool> cancelled_{false};
     bool revocation_complete_ = false;
     bool cancellation_delivery_complete_ = false;
     bool retirement_cleanup_complete_ = false;
