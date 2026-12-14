@@ -2451,7 +2451,7 @@ private:
             }
             if (return_guards_started)
                 fail("native statements cannot follow guarded returns");
-            if (ready_future_local()) continue;
+            if (future_void_local()) continue;
             if (token_.text == "const" || token_.text == "val" || token_.text == "let") {
                 value.statements.push_back(scoped_local()); continue;
             }
