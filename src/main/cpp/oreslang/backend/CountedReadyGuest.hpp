@@ -80,9 +80,16 @@ class Compiler {
                 ++pos;
                 if(magnitude==limit)return {"int","(std::int64_t{-9223372036854775807LL}-1)",std::numeric_limits<std::int64_t>::min()};
                 auto v=-static_cast<std::int64_t>(magnitude);
-                return {"int","std::int64_t{"+std::to_string(v)+"}",v};
+                return {"int","std::int64_t{"+std::to_string(v)+"}",v,false,2};
             }
-            auto operand=expr(7,binder);return {"int","neg("+check(operand,"int")+")",std::nullopt,false,operand.nodes+1};
+            auto operand=expr(7,binder);
+            Value result{"int","neg("+check(operand,"int")+")",std::nullopt,false,operand.nodes+1};
+            if(binder=="@count"&&(operand.literal||operand.invalid_constant)){
+                result.invalid_constant=operand.invalid_constant||result.nodes>64||
+                    (operand.literal && *operand.literal==std::numeric_limits<std::int64_t>::min());
+                if(!result.invalid_constant)result.literal=-*operand.literal;
+            }
+            return result;
         }
         if(!peek().empty()&&digit(peek()[0])){
             auto v=literal();return {"int","std::int64_t{"+std::to_string(v)+"}",v};
