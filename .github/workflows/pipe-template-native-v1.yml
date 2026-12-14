@@ -40,6 +40,13 @@ jobs:
             "$CXX" -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -Isrc/main/cpp/oreslang/frontend "verification/$witness.cpp" -o "$work/$witness"
             "$work/$witness"
           done
+          # libstdc++ regex internals trigger GCC's maybe-uninitialized warning.
+          # Restrict the suppression to this independent oracle, not production witnesses.
+          extra=()
+          if test "$CXX" = g++; then extra+=(-Wno-maybe-uninitialized); fi
+          "$CXX" -std=c++17 -O1 -Wall -Wextra -Werror "${extra[@]}" -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -Isrc/main/cpp/oreslang/frontend verification/pipe_template_raw_refinement_witness.cpp -o "$work/raw-refinement"
+          "$work/raw-refinement"
+          git hash-object verification/pipe_template_raw_refinement_witness.cpp
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           git hash-object src/main/cpp/oreslang/frontend/pipe_template_text_v1.hpp src/main/cpp/oreslang/frontend/pipe_template_segments_v1.hpp verification/pipe_template_text_witness.cpp verification/pipe_template_segments_witness.cpp
           echo 'HOST_ONLY: no compiler guest, AOT, or SQL evidence'
