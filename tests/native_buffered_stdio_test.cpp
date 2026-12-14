@@ -92,4 +92,27 @@ int main(){
     }
     Q emptyDrain;emptyDrain.seal();assert(emptyDrain.shutdown_drain_status()==R::Accepted);
     std::cout<<"PASS: shutdown drain observation is distinct from physical retirement\n";
+
+    // Descriptor independence: a stalled stdout sink must not prevent stderr
+    // delivery, and abort must preserve physical charge until retirement.
+    Q out(1,8,2,8),err(1,8,2,8);
+    assert(out.try_admit_immediate(a,"full")==R::Accepted);
+    auto blocked=out.take_sink();assert(blocked && blocked->payload=="full");
+    auto keep=out.admit(b,"tail");assert(keep.result==R::Pending);
+    assert(err.try_admit_immediate(a,"diag\n")==R::Accepted);
+    auto diagnostic=err.take_sink();assert(diagnostic && diagnostic->payload=="diag\n");
+    assert(err.finish_sink(blocked->ticket,true)==R::Stale);
+    assert(err.finish_sink(diagnostic->ticket,true)==R::Accepted);
+    assert(err.drained() && !out.drained() && out.take_ready(b,keep.ticket)==R::Pending);
+    out.abort();
+    assert(out.take_ready(b,keep.ticket)==R::Failed);
+    assert(out.accepted_bytes()==4 && !out.drained());
+    assert(err.try_admit_immediate(a,"after\n")==R::Accepted);
+    err.seal();
+    auto after=err.take_sink();assert(after && after->payload=="after\n");
+    assert(err.finish_sink(after->ticket,true)==R::Accepted);
+    assert(err.shutdown_drain_status()==R::Accepted);
+    assert(out.finish_sink(blocked->ticket,true)==R::Failed);
+    assert(out.drained() && out.accepted_bytes()==0 && out.shutdown_drain_status()==R::Failed);
+    std::cout<<"PASS: independent diagnostic delivery and physical retirement\n";
 }
