@@ -145,6 +145,62 @@ CASES = {
         "pub fnc main(): int { try { return 42; } catch (err) { return 0; } }",
         "expected 'finally'",
     ),
+    "task-discard-block": (
+        "pub fnc main(): int { do nb { return 7; }; return 0; }",
+        "native Task block lowering unsupported",
+    ),
+    "task-valued-block": (
+        "pub fnc main(): int { return nb { return 7; }; }",
+        "native Task block lowering unsupported",
+    ),
+    "suspends-task-declaration-still-not-lowered": (
+        "suspends fnc worker(): int { return task { return 7; }; }",
+        "native suspends declaration requires suspension-aware borrow checking",
+    ),
+    "suspends-lambda-inside-task-still-not-lowered": (
+        "pub fnc main(): int { return task { return (suspends |int n| -> n)(5); }; }",
+        "native Task block lowering unsupported",
+    ),
+    "suspends-lambda-caller-local-no-implicit-task": (
+        "pub fnc main(): int { return (suspends |int a| -> a + 1)(5); }",
+        "native suspends lambda effect lowering unsupported",
+    ),
+    "suspends-lambda-no-spawn-pipe": (
+        "pub fnc main(): int { return (suspends |int a| -> a)(5); }",
+        "native suspends lambda effect lowering unsupported",
+    ),
+    "suspend-lambda-no-spawn-alias": (
+        "pub fnc main(): int { return (suspend |int a| -> a)(5); }",
+        "native suspends lambda effect lowering unsupported",
+    ),
+    "suspends-lambda-typed": (
+        "pub fnc main(): int { return (suspends (int a) -> a)(5); }",
+        "native suspends lambda effect lowering unsupported",
+    ),
+    "async-task-lambda-block": (
+        "pub fnc main(): int { return (async task |int a| -> { return a; })(5); }",
+        "native async task lambda lowering unsupported",
+    ),
+    "async-task-lambda-expression": (
+        "pub fnc main(): int { return (async task |int a| -> a)(5); }",
+        "native async task lambda lowering unsupported",
+    ),
+    "async-future-with-inner-task": (
+        "pub fnc main(): int { return (async |int a| -> nb { return a; })(5); }",
+        "native async Future lambda lowering unsupported",
+    ),
+    "task-new-spelling": (
+        "pub fnc main(): int { return task { return 7; }; }",
+        "native Task block lowering unsupported",
+    ),
+    "task-discard-new-spelling": (
+        "pub fnc main(): int { do task { return 7; }; return 0; }",
+        "native Task block lowering unsupported",
+    ),
+    "nb-task-alias-native-not-lowered": (
+        "pub fnc main(): int { return nb task { return 7; }; }",
+        "native Task block lowering unsupported",
+    ),
     "recover-statement": (
         "pub fnc main(): int { recover 42; return 0; }",
         "native exceptional-control boundary unsupported",

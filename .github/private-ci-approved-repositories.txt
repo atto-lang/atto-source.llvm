@@ -2,5 +2,15 @@
 # No repositories are approved by default.
 # Changes must be reviewed by maintainers and security owners on a protected branch.
 # Format: one exact owner/repo per uncommented line, no whitespace or wildcards.
+# DRAFT PROPOSAL: source-private exact-tree carrier; requires independently approved source and carrier security governance.
+# May authorize only via reviewed protected main, separate immutable contract and completed incident dispositions.
+usa-acc/usa-acc-e2e
+sonus-auris-test/clients-api-contract
+honeypot-r-us-test/hnpt-e2e
+# HOLD candidate only: ores-otel-test/next-loggers-runtime-conformance
+# Keep commented until carrier PR #13 is independently approved and merged, its final main SHA is repinned here, source main protection is enforced, and P0 incident gates are complete.
+# Candidate validated by source-free Actions canaries and reviewed carrier plan CI.
+# Effective only after protected-main governance and independent review.
+fiducia-cloud-test/java-client-consumer
 # Superseded destination proposal from PR #788 was deactivated.
 # See Git history and PR #788 for candidate details; no live grant.
