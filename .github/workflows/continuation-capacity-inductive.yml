@@ -1,0 +1,43 @@
+name: Continuation capacity inductive model
+on:
+  pull_request:
+    paths:
+      - 'verification/formal/continuation-capacity-inductive-v1.smt2'
+      - 'verification/formal/continuation-capacity-u64-v1.smt2'
+      - 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp'
+      - '.github/workflows/continuation-capacity-inductive.yml'
+permissions:
+  contents: read
+jobs:
+  abstract-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Verify source identity and replay induction
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = bcebf672c7c7c1bdc2a9dff5b96b51179c7f0ec5
+          model=verification/formal/continuation-capacity-inductive-v1.smt2
+          test "$(git hash-object "$model")" = 24b7bca2eee6c041c2c37bccc3243869873ddab8
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          actual="$(timeout 30 z3 -smt2 "$model")"
+          test "$(printf '%s\n' "$actual" | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat unsat sat sat sat'
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo 'CONTINUATION_CAPACITY_ABSTRACT_INDUCTION_PASS unsat=7 sat=3'
+          model=verification/formal/continuation-capacity-u64-v1.smt2
+          test "$(git hash-object "$model")" = 5f8a11e8c78e2a120245f7ae3e82bf4acd0d3324
+          actual="$(timeout 30 z3 -smt2 "$model")"
+          test "$(printf '%s\n' "$actual" | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat'
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo 'CONTINUATION_CAPACITY_U64_MODEL_PASS unsat=8 sat=3'

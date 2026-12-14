@@ -1,0 +1,33 @@
+name: Native scalar interface codec parity (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'tests/scalar_interface_codec_v1_test.cpp'
+      - '.github/workflows/scalar-interface-native-codec.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  codec:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact fixture and execute native codec
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/scalar_interface_codec_v1_test.cpp)" = 4fc4ce40f680870548f3d7960e9a3d604b51cae2
+          for cc in g++ clang++; do
+            "$cc" --version
+            "$cc" -std=c++17 -O2 -Wall -Wextra -Werror tests/scalar_interface_codec_v1_test.cpp -lcrypto -o "$RUNNER_TEMP/codec"
+            "$RUNNER_TEMP/codec"
+          done
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer tests/scalar_interface_codec_v1_test.cpp -lcrypto -o "$RUNNER_TEMP/codec-san"
+          "$RUNNER_TEMP/codec-san"
