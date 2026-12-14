@@ -89,5 +89,130 @@ Separate ASan+UBSan and TSan host-native actor lanes require positive and
 negative detector controls. Live `atto test --race` is still inconclusive
 until an authenticated, complete compiler/runtime race recorder is integrated.
 
+## Experimental Cortex-M3 native AOT (scalar subset)
+
+`oreslang-llvmc --target=thumbv7m-none-eabi` now admits a deliberately narrow
+freestanding `int` function subset, emits ARM-targeted LLVM IR and rejects
+actors, owners, suspension, non-scalar locals, guest `main` and unsupported
+runtime features. Clang 18 cross-compiles the IR into 32-bit ARM ELF objects.
+This **does not** constitute general embedded actor/runtime support.
+
+**Verified firmware smoke:** the exact compiler source change
+`ba8552bc9ca8cc4e9edc3b7f665ed2a1ed9a5b39`, combined with
+`oreslang-platform.embedded@5705a25b0dc5ee9ddb1a7c15ebe747142d51975c`,
+produced Zephyr 4.3.0 firmware that ran on QEMU Cortex-M3 and logged
+`ORESLANG_CORTEXM_AOT_PASS value=42`.
+[GitHub Actions evidence](https://github.com/canonical-cloud/canonical-docs/actions/runs/38646752678).
+See [target constraints](docs/CORTEXM_SCALAR_IR.md).
+
+
+## Experimental Cortex-M3 source actor bootstrap
+
+The compiler's `--target=thumbv7m-none-eabi` target now includes a
+separately bounded scalar-actor slice, in addition to pure `int` functions.
+It admits source declarations and a restricted `main` with `spawn`, literal
+`send`, and `stop`, exposing `oreslang_cortexm_bootstrap` and
+compiler-generated actor init/handler ABI functions. The embedded platform
+provides the static adapter; this is **not** full actor lowering, inter-actor
+handler sends, suspension, or standard OresVM on Cortex-M.
+See [admission limits](docs/CORTEXM_SCALAR_IR.md).
+
+See [value-boundary audit and admission tests](docs/VALUE_BOUNDARIES.md) for
+aggregate, call, string, conditional and async feature limits.
+
+## Exact-tree host concurrency analyzer test gate
+
+The race analyzer is host-only and **does not yet instrument LLVM guest loads
+and stores**. Its logical participant IDs must identify distinct concurrent
+task/message lifetimes, not a shared actor reference, and recursive lock
+ownership publishes a happens-before edge only on the final unlock. Invalid
+control-character event identities are rejected. Native `fork/finish/join`
+supports fresh logical task lifetimes, rejects unfinished/repeated joins and
+preserves sibling concurrency. It still depends on complete, trustworthy
+compiler/runtime lifecycle instrumentation and does **not** prove guest
+race-freedom. An authorized private runner can validate the exact source tree
+using:
+
+```sh
+EXPECTED_SOURCE_TREE_SHA=<40-character-source-tree-sha> bash scripts/ci-verify-concurrency-p0.sh
+```
+
+The test compiles the analyzer with ASan/UBSan and strict warnings, runs the
+adversarial C++ host tests and emits an evidence receipt only on success.
+A mirror must contain the exact private source Git tree, with its SHA verified
+before tests; this script neither performs cross-organization checkout nor
+bypasses access controls. Host tests alone cannot certify a complete guest
+memory race checker.
+
+To run the entire repository test suite alongside the targeted exact-tree gate,
+set `RUN_FULL_SUITE=1` when invoking `scripts/ci-verify-concurrency-p0.sh`.
+This requires a working authorized runner; scripts and setup alone do not
+constitute executed test evidence.
+
+
+## Tree shaking
+
+The native compiler now has an opt-in `--tree-shake` direct-call reachability
+slice. It runs after parsing/semantic admission and before LLVM IR emission.
+
+Current roots are `main` and `pub` functions. The pass follows direct
+same-module calls transitively and removes unreachable private functions, which
+also prevents function-local runtime requirements from being discovered by
+later codegen when their owning function is removed.
+
+This is deliberately narrower than the cross-backend target: classes, actor
+types, dynamic dispatch, reflection/FFI, hot-load roots, stdlib/module pruning,
+and the versioned reachability report still need follow-up support. Rootless
+strict tree shaking fails closed rather than silently producing an empty
+artifact.
+
+The executed CTest gate compiles both shaken and unshaken IR through Clang and
+requires identical process behavior while asserting the dead private symbol is
+absent from the shaken IR.
+
+## AttoLang `.atto` source admission (integer subset)
+
+The LLVM CLI accepts canonical `.atto` source paths as well as legacy `.ores`
+paths; the file extension does not change the current parser or semantics.
+A native executable regression fixture lives at
+`tests/fixtures/numerics-atto-main.atto` and is registered as
+`numerics_atto_integer_guest` when Clang is available. It exercises the
+existing integer-only subset (forward function call and signed i64 addition)
+and must return exit code 42.
+
+This is source-extension admission only. LLVM currently does **not** lower
+floating-point values, floating division, contiguous numerical arrays, or
+tensor kernels. The numerical-library fixtures using `float`, `List<float>`,
+dot products, reductions and matrix multiplication remain unsupported here
+and must fail closed rather than silently map to i64. See the existing
+`native_float_division_unavailable` contract. Java/LLVM numerical parity is
+not claimed by this fixture.
+
+
+## Experimental no-codegen effect analysis (LLVM)
+
+`oreslang-llvmc --analyze FILE.atto` (legacy `.ores` accepted) performs
+the real native parser, module-loader and type/ownership admission path,
+but **does not emit LLVM IR, build artifacts or execute guest code**.
+It reports deterministic `ORES-ANALYZE-V0` records for native callable
+name/arity identities and conservatively collected known effect bits.
+A closed, nonrecursive directly resolved native subset returns exit 0
+with `status=known`; unsupported, imported, generic, dynamic, actor,
+recursive or otherwise unproven effects return `status=inconclusive`
+and exit 2. Invalid source fails with exit 1. An inconclusive report
+is not a compiler safety certificate.
+
+This is **native subset parity work**, not full AttoLang `throws/raises/panics`
+grammar or all-backend semantic parity. The report is based on the same
+`RealtimeAnalysis` AST effect collector used by hard-real-time admission,
+which is intentionally a conservative scanner rather than a complete
+typed transitive-exception checker. Never infer effect-freedom from
+`known_effects=none` outside that restricted native subset.
+It does not supersede the independent `atto test --effects` advisory
+scanner. Do not merge as full compiler-analysis parity without exact-head
+build/CTest and Java/GraalVM differential diagnostics.
+
+Run executable no-codegen integration evidence with
+`ctest --test-dir build -R native_effect_analysis_no_codegen_cli --output-on-failure`.
 See [LLVM test parity and evidence matrix](docs/ATTO_TEST_LLVM_PARITY.md) and the [runnable native fuzz example](examples/atto-native-fuzz-project/README.md)
 for exact commands and explicit unverified boundaries.

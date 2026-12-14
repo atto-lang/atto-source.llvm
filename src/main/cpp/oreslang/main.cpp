@@ -39,6 +39,9 @@
 #include <iostream>
 #include <sstream>
 #include <unordered_map>
+#include <map>
+#include <set>
+#include <utility>
 #include <unordered_set>
 #include <vector>
 #include <utility>
@@ -219,6 +222,219 @@ static void tree_shake_functions(oreslang::Program& program, const std::vector<s
 }
 
 
+
+
+// Compiler-owned, source-admitted effect hints, v0. This intentionally reuses
+// the native AST and the existing complete direct-facts walker; it never
+// invokes LLVM code generation, guest execution or the hard-RT admission mode.
+// Only a closed, nonrecursive, statically resolved subset can be "known".
+// Unknown/partial source surfaces return INCONCLUSIVE (2), never a false PASS.
+static int print_native_analysis_v0(const oreslang::Program& ast) {
+    using oreslang::FunctionEffects;
+    using oreslang::FunctionEffect;
+    using oreslang::realtime_detail::function_key;
+    struct Row {
+        FunctionEffects direct{};
+        std::vector<std::string> calls;
+        bool unknown = false;
+    };
+    // The shared direct-facts walker is broader than its complete
+    // exceptional-effect proof: checked arithmetic, deferred cleanup and
+    // mutable locals can fail in ways its RT effect bits do not describe.
+    // Only literal/variable/direct-call scalar expressions are complete in v0.
+    // Use a bounded iterative walk: adversarial call-argument nesting must
+    // not exhaust the host stack while a source file is being analyzed.
+    const auto scalar_proven = [](const oreslang::Expression* expr) -> bool {
+        if (!expr) return true;
+        using ExprNode = std::pair<const oreslang::Expression*, std::size_t>;
+        std::vector<ExprNode> pending{{expr, 1}};
+        std::size_t visited = 0;
+        while (!pending.empty()) {
+            if (++visited > 4096 || pending.size() > 4096) return false;
+            const auto [next, depth] = pending.back();
+            pending.pop_back();
+            // The subsequent real-time fact walker is recursive. Budget the
+            // actual expression depth, not just the total number of nodes.
+            if (depth > oreslang::realtime_detail::kMaxRealtimeCallDepth)
+                return false;
+            switch (next->kind) {
+                case oreslang::Expression::Kind::Integer:
+                case oreslang::Expression::Kind::Boolean:
+                case oreslang::Expression::Kind::Variable:
+                    break;
+                case oreslang::Expression::Kind::Call:
+                    if (next->type_arguments_present || !next->type_arguments.empty())
+                        return false;
+                    // Name/arity alone does not prove reordered/named binding.
+                    // Wait for the shared resolved-call identity contract.
+                    if (std::any_of(next->argument_names.begin(),
+                            next->argument_names.end(),
+                            [](const std::string& name) { return !name.empty(); }))
+                        return false;
+                    for (const auto& argument : next->arguments) {
+                        if (!argument) return false;
+                        pending.emplace_back(argument.get(), depth + 1);
+                    }
+                    break;
+                default:
+                    return false;
+            }
+        }
+        return true;
+    };
+    const auto function_proven = [&](const oreslang::Function& fn) -> bool {
+        if (fn.has_declared_effects || fn.scalar_while ||
+            !fn.locals.empty() || !fn.early_returns.empty() ||
+            !fn.actor_spawns.empty() || !fn.actor_sends.empty() ||
+            !fn.actor_stops.empty() || !fn.actor_actions.empty() ||
+            !fn.actor_field_writes.empty() || fn.caught_throw_value ||
+            !fn.caught_throw_defers.empty() ||
+            !fn.return_class.empty() || !fn.return_sum.empty() ||
+            !fn.source_tasks.empty() || !fn.future_pipelines.empty() ||
+            fn.async_source_i64 || !fn.ready_await_actor.empty() ||
+            !fn.done_await_actor.empty() || !fn.ready_future_name.empty() ||
+            !fn.ready_future_actor.empty() ||
+            fn.ready_await_form != oreslang::NativeAwaitForm::None)
+            return false;
+        for (const auto& param : fn.parameters)
+            if (!param.class_name.empty() || !param.sum_type.empty() ||
+                !param.generic_type.empty() ||
+                param.scalar_type == oreslang::ScalarType::String ||
+                param.mode != oreslang::Parameter::Mode::Value) return false;
+        for (const auto& statement : fn.statements) {
+            if (statement.kind != oreslang::Statement::Kind::Return ||
+                !scalar_proven( statement.expression.get()))
+                return false;
+        }
+        return scalar_proven( fn.result.get());
+    };
+    // The public report escapes controls/non-ASCII and caps identities at
+    // 256 bytes. An unrepresentable identity cannot receive a positive
+    // certificate: otherwise two distinct names could print the same key.
+    const auto reportable_id = [](std::string_view key) {
+        if (key.empty() || key.size() > 256) return false;
+        return std::all_of(key.begin(), key.end(), [](unsigned char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '_' || c == '/';
+        });
+    };
+    std::map<std::string, Row> rows;
+    const bool unknown_source_surface =
+        !ast.module.empty() || !ast.namespace_name.empty() ||
+        !ast.sum_types.empty() || !ast.type_only_declarations.empty() ||
+        !ast.imports.empty() || !ast.actors.empty() || !ast.classes.empty() ||
+        !ast.cooperative_loops.empty() || !ast.generators.empty() ||
+        !ast.contracts.empty() || !ast.conforms.empty();
+    if (ast.functions.size() > oreslang::realtime_detail::kMaxRealtimeFunctions) {
+        std::cout << "ORES-ANALYZE-V0\tstatus=inconclusive\treason=function-budget\n" << std::flush;
+        std::cerr << "oreslang-llvmc: analysis v0 inconclusive; function budget exceeded\n";
+        return 2;
+    }
+    std::size_t edges = 0;
+    for (const auto& fn : ast.functions) {
+        const auto key = function_key(fn.name, fn.parameters.size());
+        if (rows.count(key)) {
+            std::cout << "ORES-ANALYZE-V0\tstatus=inconclusive\treason=ambiguous-callable\n" << std::flush;
+            std::cerr << "oreslang-llvmc: analysis v0 inconclusive; ambiguous callable identity\n";
+            return 2;
+        }
+        // Check the narrow, bounded syntax before invoking direct_facts:
+        // the RT collector recursively walks nested expression children.
+        // Unproven source must not exhaust the compiler's host stack merely
+        // to produce an advisory result; its effect row stays inconclusive.
+        const bool structural_proof = function_proven(fn);
+        Row row;
+        row.unknown = unknown_source_surface || !reportable_id(key) ||
+            !structural_proof || fn.native_internal ||
+            (fn.has_declared_effects && !fn.declared_effects.valid());
+        if (structural_proof) {
+            const auto remaining =
+                oreslang::realtime_detail::kMaxRealtimeCallEdges - edges;
+            const auto facts =
+                oreslang::realtime_detail::direct_facts(fn, remaining, &ast);
+            if (facts.call_budget_exceeded) {
+                std::cout << "ORES-ANALYZE-V0\tstatus=inconclusive\treason=call-graph-budget\n" << std::flush;
+                std::cerr << "oreslang-llvmc: analysis v0 inconclusive; call graph budget exceeded\n";
+                return 2;
+            }
+            edges += facts.calls.size();
+            row.direct = facts.effects;
+            row.calls = facts.calls;
+            row.unknown = row.unknown || !facts.effects.valid() ||
+                !facts.bounded_calls || !facts.bounded_cleanup ||
+                facts.unsupported_runtime;
+        }
+        rows.emplace(key, std::move(row));
+    }
+    struct Result { FunctionEffects effects{}; bool unknown = false; };
+    std::map<std::string, Result> resolved;
+    std::set<std::string> active;
+    std::function<Result(const std::string&)> visit =
+        [&](const std::string& key) -> Result {
+            if (const auto found = resolved.find(key); found != resolved.end())
+                return found->second;
+            // Refuse an unbounded DFS on attacker-controlled native call graphs.
+            // A deep acyclic call chain is still unknown, not a proven effect-free graph.
+            if (active.size() >= oreslang::realtime_detail::kMaxRealtimeCallDepth)
+                return {{}, true};
+            if (!active.insert(key).second)
+                return {{}, true}; // cycle: never infer pure from recursion
+            const auto row = rows.find(key);
+            if (row == rows.end()) {
+                active.erase(key);
+                return {{}, true}; // unresolved/external call
+            }
+            Result result{row->second.direct, row->second.unknown};
+            for (const auto& callee : row->second.calls) {
+                const auto child = visit(callee);
+                result.effects = result.effects.united(child.effects);
+                result.unknown |= child.unknown;
+            }
+            active.erase(key);
+            if (!result.effects.valid()) result.unknown = true;
+            resolved.emplace(key, result);
+            return result;
+        };
+    const std::pair<std::string_view, FunctionEffect> effect_names[] = {
+        {"state.read", FunctionEffect::StateRead},
+        {"state.write", FunctionEffect::StateWrite},
+        {"suspend", FunctionEffect::Suspend},
+        {"io", FunctionEffect::Io},
+        {"alloc", FunctionEffect::Alloc},
+        {"block", FunctionEffect::Block},
+        {"ffi", FunctionEffect::Ffi},
+        {"throw", FunctionEffect::Throw},
+        {"raise", FunctionEffect::Raise},
+        {"panic", FunctionEffect::Panic}
+    };
+    bool any_unknown = false;
+    for (const auto& [key, row] : rows) {
+        (void)row;
+        const auto result = visit(key);
+        any_unknown |= result.unknown;
+        std::cout << "ORES-ANALYZE-V0\t";
+        print_safe_diagnostic(std::cout, key, 256);
+        std::cout << "\tstatus=" << (result.unknown ? "inconclusive" : "known")
+                  << "\tknown_effects=";
+        bool first = true;
+        for (const auto& entry : effect_names) {
+            if (!result.effects.has(entry.second)) continue;
+            if (!first) std::cout << ',';
+            std::cout << entry.first;
+            first = false;
+        }
+        if (first) std::cout << "none";
+        std::cout << '\n';
+    }
+    if (rows.empty()) {
+        std::cout << "ORES-ANALYZE-V0\tstatus=inconclusive\treason=no-callables\n";
+        any_unknown = true;
+    }
+    if (any_unknown)
+        std::cerr << "oreslang-llvmc: analysis v0 inconclusive; unsupported or unresolved effect closure\n";
+    std::cout.flush();
+    return any_unknown ? 2 : 0;
+}
 
 /**
  * Compiler-owned, native-subset effect observation. This deliberately reuses
@@ -1196,6 +1412,7 @@ int main(int argc, char** argv) {
     bool allocator_provider_seen = false;
     bool bounded_allocator_provider = false;
     bool rt_check_only = false;
+    bool analyze_only = false;
     bool analyze_effects = false;
     bool frontend_check_only = false;
     bool analyze_requested = false;
@@ -1318,6 +1535,8 @@ int main(int argc, char** argv) {
             }
             native_hard_rt_profile = true;
         } else if (arg == "--analyze") {
+            if (analyze_only) { std::cerr << "duplicate analyze option\n"; return 2; }
+            analyze_only = true;
             if (analyze_effects) { std::cerr << "duplicate analyze option\n"; return 2; }
             analyze_effects = true;
         } else if (arg == "--check") {
@@ -1667,6 +1886,12 @@ int main(int argc, char** argv) {
                 oreslang::frontend::CoreProviderRequirement::Allocator)
             : 0u;
 
+    if (analyze_only &&
+            (constraint_descriptors_only || rt_check_only || rt_entry_seen ||
+             rt_report_seen || native_hard_rt_profile || experimental_owned_int ||
+             experimental_rt_scalar_loop || tree_shake || !tree_shake_roots.empty() ||
+             target_seen || bounded_allocator_provider || allocator_provider_seen)) {
+        std::cerr << "--analyze is a host no-codegen source-admission mode; cannot combine with codegen, RT or target flags\n";
     if ((sealed_scalar_aot || sealed_class_fields_aot || actor_region_v1_aot) &&
         (wasm32_target || cortex_m_target || experimental_owned_int ||
          experimental_rt_scalar_loop || native_hard_rt_profile || rt_check_only ||
@@ -1990,6 +2215,10 @@ int main(int argc, char** argv) {
                         " budget proof for native-hard-rt profile");
         }
 
+        if (analyze_only) {
+            // This is after the real parser, linker and type/ownership gates.
+            // Never emit IR or execute guest code in the analysis path.
+            return print_native_analysis_v0(ast);
         if (analyze_effects) {
             // Determine whether the whole AST effect graph is even closed
             // before attempting native codegen. Buffer findings so an IR
