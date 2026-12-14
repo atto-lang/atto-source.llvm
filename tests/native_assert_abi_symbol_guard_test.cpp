@@ -233,6 +233,302 @@ int main() {
         rejected(loop, "experimental scalar loop requires exactly one standalone function");
     }
 
+    // Forged Programs bypass parser symbol-table uniqueness. In particular,
+    // LLVM auto-renames duplicate StructType and actor init/handler exports;
+    // accepting either changes the native ABI without source authorization.
+    {
+        auto source = program("duplicate_class_ast", true);
+        oreslang::ClassDecl first;
+        first.name = "Ledger";
+        source.classes.push_back(std::move(first));
+        oreslang::ClassDecl second;
+        second.name = "Ledger";
+        source.classes.push_back(std::move(second));
+        rejected(source, "duplicate or unnamed native class/actor declaration");
+    }
+    {
+        auto source = program("duplicate_actor_ast", true);
+        oreslang::ActorDecl first;
+        first.name = "Worker";
+        source.actors.push_back(std::move(first));
+        oreslang::ActorDecl second;
+        second.name = "Worker";
+        source.actors.push_back(std::move(second));
+        rejected(source, "duplicate or unnamed native class/actor declaration");
+    }
+    {
+        auto source = program("class_actor_collision_ast", true);
+        oreslang::ClassDecl cls;
+        cls.name = "Worker";
+        source.classes.push_back(std::move(cls));
+        oreslang::ActorDecl actor;
+        actor.name = "Worker";
+        source.actors.push_back(std::move(actor));
+        rejected(source, "duplicate or unnamed native class/actor declaration");
+    }
+    {
+        auto source = program("unnamed_actor_ast", true);
+        source.actors.emplace_back();
+        rejected(source, "duplicate or unnamed native class/actor declaration");
+    }
+
+    // A separately lowered cooperative continuation is exclusive to its
+    // Program. A crafted AST must not mix its generated ABI with functions,
+    // classes, actors or a second continuation.
+    {
+        auto mixed = program("mixed_continuation", true);
+        mixed.cooperative_loops.emplace_back();
+        mixed.cooperative_loops.front().name = "counter";
+        mixed.cooperative_loops.front().variable = "value";
+        rejected(mixed, "unverified native cooperative-loop Program shape");
+    }
+    {
+        Program duplicate;
+        duplicate.cooperative_loops.resize(2);
+        rejected(duplicate, "unverified native cooperative-loop Program shape");
+    }
+    {
+        Program mixed;
+        mixed.cooperative_loops.emplace_back();
+        mixed.classes.emplace_back();
+        rejected(mixed, "unverified native cooperative-loop Program shape");
+    }
+    {
+        Program named;
+        named.cooperative_loops.emplace_back();
+        named.cooperative_loops.front().name = "counter";
+        named.cooperative_loops.front().variable = "value";
+        named.module = "Fake";
+        rejected(named, "unverified native cooperative-loop Program shape");
+    }
+    {
+        Program malformed;
+        malformed.cooperative_loops.emplace_back();
+        malformed.cooperative_loops.front().name = "counter.with.dot";
+        malformed.cooperative_loops.front().variable = "value";
+        rejected(malformed, "invalid native cooperative-loop identifier");
+    }
+    {
+        auto source = program("oreslang_rt_injected_resume");
+        rejected(source, "reserved native runtime ABI symbol");
+    }
+    {
+        auto source = program("malformed$name");
+        rejected(source, "invalid native function linker identifier");
+    }
+    {
+        auto source = program("normal", true);
+        source.module = "module.with.dot";
+        rejected(source, "invalid native module linker identifier");
+    }
+    {
+        auto source = program("class_bad_name", true);
+        oreslang::ClassDecl cls;
+        cls.name = "Bad.Class";
+        source.classes.push_back(std::move(cls));
+        rejected(source, "duplicate or unnamed native class/actor declaration");
+    }
+    {
+        Program valid;
+        valid.cooperative_loops.emplace_back();
+        valid.cooperative_loops.front().name = "counter";
+        valid.cooperative_loops.front().variable = "value";
+        valid.cooperative_loops.front().initial = 0;
+        const auto ir = oreslang::emit_verified_llvm_ir(valid);
+        if (ir.find("oreslang_rt_counter_resume") == std::string::npos)
+            throw std::runtime_error("valid standalone continuation IR missing");
+    }
+
+    // Field tables are compiler-owned ordered layouts, not dictionaries
+    // that may silently select the first of multiple matching field names.
+    {
+        auto source = program("duplicate_class_field_ast", true);
+        oreslang::ClassDecl cls;
+        cls.name = "Ledger";
+        oreslang::ClassField first;
+        first.name = "balance";
+        cls.fields.push_back(first);
+        cls.fields.push_back(first);
+        source.classes.push_back(std::move(cls));
+        rejected(source, "duplicate or unnamed native class field");
+    }
+    {
+        auto source = program("oversized_class_ast", true);
+        oreslang::ClassDecl cls;
+        cls.name = "Ledger";
+        for (int i = 0; i < 17; ++i) {
+            oreslang::ClassField field;
+            field.name = "field_" + std::to_string(i);
+            cls.fields.push_back(std::move(field));
+        }
+        source.classes.push_back(std::move(cls));
+        rejected(source, "invalid native class field layout");
+    }
+    {
+        auto source = program("empty_class_ast", true);
+        oreslang::ClassDecl cls;
+        cls.name = "Ledger";
+        source.classes.push_back(std::move(cls));
+        rejected(source, "invalid native class field layout");
+    }
+    {
+        auto source = program("duplicate_actor_field_ast", true);
+        oreslang::ActorDecl actor;
+        actor.name = "Worker";
+        oreslang::LocalBinding first;
+        first.name = "count";
+        actor.fields.push_back(std::move(first));
+        oreslang::LocalBinding second;
+        second.name = "count";
+        actor.fields.push_back(std::move(second));
+        source.actors.push_back(std::move(actor));
+        rejected(source, "duplicate or unnamed native actor field");
+    }
+    {
+        auto source = program("oversized_actor_ast", true);
+        oreslang::ActorDecl actor;
+        actor.name = "Worker";
+        for (int i = 0; i < 17; ++i) {
+            oreslang::LocalBinding field;
+            field.name = "field_" + std::to_string(i);
+            actor.fields.push_back(std::move(field));
+        }
+        source.actors.push_back(std::move(actor));
+        rejected(source, "invalid native actor field layout");
+    }
+    {
+        auto source = program("empty_actor_ast", true);
+        oreslang::ActorDecl actor;
+        actor.name = "Worker";
+        source.actors.push_back(std::move(actor));
+        rejected(source, "invalid native actor field layout");
+    }
+
+    // Reject invisible children and labels on any integer literal, including
+    // literals nested in arithmetic rather than returned directly.
+    {
+        auto source = program("integer_hidden_operand");
+        source.functions.front().result->left = std::make_unique<Expression>();
+        rejected(source, "unverified native integer literal AST");
+    }
+    {
+        auto source = program("integer_hidden_argument");
+        source.functions.front().result->arguments.push_back(
+            std::make_unique<Expression>());
+        rejected(source, "unverified native integer literal AST");
+    }
+    {
+        auto source = program("integer_hidden_name");
+        source.functions.front().result->name = "hidden_call";
+        rejected(source, "unverified native integer literal AST");
+    }
+    {
+        auto source = program("integer_hidden_labels");
+        source.functions.front().result->argument_names.push_back("unseen");
+        rejected(source, "unverified native integer literal AST");
+    }
+    {
+        auto source = program("nested_integer_hidden_call");
+        auto root = std::make_unique<Expression>();
+        root->kind = Expression::Kind::Add;
+        root->left = std::make_unique<Expression>();
+        root->left->kind = Expression::Kind::Integer;
+        root->left->integer = 1;
+        root->left->arguments.push_back(std::make_unique<Expression>());
+        root->right = std::make_unique<Expression>();
+        root->right->kind = Expression::Kind::Integer;
+        root->right->integer = 2;
+        source.functions.front().result = std::move(root);
+        rejected(source, "unverified native integer literal AST");
+    }
+
+    // Emitting a constructed Program must not retain the first of multiple
+    // native lexical/ActorRef bindings when LLVM or unordered_map renames or
+    // ignores a later slot.
+    {
+        auto source = program("duplicate_native_param_ast");
+        oreslang::Parameter one;
+        one.name = "x";
+        source.functions.front().parameters.push_back(one);
+        source.functions.front().parameters.push_back(one);
+        rejected(source, "duplicate or unnamed native function binding");
+    }
+    {
+        auto source = program("parameter_local_collision_ast");
+        oreslang::Parameter param;
+        param.name = "x";
+        source.functions.front().parameters.push_back(std::move(param));
+        oreslang::LocalBinding local;
+        local.name = "x";
+        source.functions.front().locals.push_back(std::move(local));
+        rejected(source, "duplicate or unnamed native function binding");
+    }
+    {
+        auto source = program("duplicate_native_locals_ast");
+        oreslang::LocalBinding first;
+        first.name = "owned";
+        source.functions.front().locals.push_back(std::move(first));
+        oreslang::LocalBinding second;
+        second.name = "owned";
+        source.functions.front().locals.push_back(std::move(second));
+        rejected(source, "duplicate or unnamed native function binding");
+    }
+    {
+        auto source = program("actor_ref_shadows_local_ast");
+        oreslang::LocalBinding local;
+        local.name = "worker";
+        source.functions.front().locals.push_back(std::move(local));
+        oreslang::ActorSpawnBinding spawn;
+        spawn.name = "worker";
+        source.functions.front().actor_spawns.push_back(std::move(spawn));
+        rejected(source, "duplicate or unnamed native function binding");
+    }
+    {
+        auto source = program("duplicate_actor_refs_ast");
+        oreslang::ActorSpawnBinding first;
+        first.name = "worker";
+        source.functions.front().actor_spawns.push_back(std::move(first));
+        oreslang::ActorSpawnBinding second;
+        second.name = "worker";
+        source.functions.front().actor_spawns.push_back(std::move(second));
+        rejected(source, "duplicate or unnamed native function binding");
+    }
+    {
+        auto source = program("unnamed_native_param_ast");
+        source.functions.front().parameters.emplace_back();
+        rejected(source, "duplicate or unnamed native function binding");
+    }
+    {
+        auto source = program("unique_bindings_control");
+        oreslang::Parameter param;
+        param.name = "input";
+        source.functions.front().parameters.push_back(std::move(param));
+        oreslang::LocalBinding local;
+        local.name = "offset";
+        local.initializer = std::make_unique<Expression>();
+        local.initializer->kind = Expression::Kind::Integer;
+        local.initializer->integer = 5;
+        source.functions.front().locals.push_back(std::move(local));
+        source.functions.front().result->kind = Expression::Kind::Variable;
+        source.functions.front().result->name = "offset";
+        (void)oreslang::emit_verified_llvm_ir(source);
+    }
+
+    // Positive canonical field and scalar controls must still compile.
+    {
+        auto source = program("canonical_class_control", true);
+        oreslang::ClassDecl cls;
+        cls.name = "Ledger";
+        oreslang::ClassField field;
+        field.name = "balance";
+        cls.fields.push_back(std::move(field));
+        source.classes.push_back(std::move(cls));
+        (void)oreslang::emit_verified_llvm_ir(source);
+    }
+    const auto int_ir = oreslang::emit_verified_llvm_ir(program("int_control"));
+    if (int_ir.find("ret i64 7") == std::string::npos)
+        throw std::runtime_error("canonical integer literal was rejected");
+
     // Positive compiler control: the direct emitter still exposes an i1,
     // without needing a source-level import or host-side bool stub.
     const auto native_ir = oreslang::emit_verified_llvm_ir(program("bool_control", true));
