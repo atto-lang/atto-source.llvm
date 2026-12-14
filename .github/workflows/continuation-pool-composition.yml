@@ -1,0 +1,33 @@
+name: Native continuation pool composition
+on:
+  pull_request:
+    paths: ['verification/continuation_pool_composition.cpp', '.github/workflows/continuation-pool-composition.yml', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
+  push:
+    branches: [main]
+    paths: ['verification/continuation_pool_composition.cpp', '.github/workflows/continuation-pool-composition.yml', 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute real ledgers in three native profiles
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for profile in gcc clang sanitize; do
+            case "$profile" in gcc) cxx=g++; flags=(-O2);; clang) cxx=clang++; flags=(-O2);; sanitize) cxx=clang++; flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all);; esac
+            "$cxx" -std=c++20 "${flags[@]}" -pthread -Wall -Wextra -Wpedantic -Werror -Isrc/main/cpp -Isrc/main/cpp/oreslang/runtime verification/continuation_pool_composition.cpp -o "$RUNNER_TEMP/composition"
+            "$RUNNER_TEMP/composition" | tee "$RUNNER_TEMP/$profile"
+            grep -Fx 'NATIVE_POOL_COMPOSITION_PASS histories=9814 operations=108584 capacity_probes=217168 denied=31556 refunds=10556 quarantines=9072' "$RUNNER_TEMP/$profile"
+          done
+          diff -u "$RUNNER_TEMP/gcc" "$RUNNER_TEMP/clang"
+          diff -u "$RUNNER_TEMP/gcc" "$RUNNER_TEMP/sanitize"
+          git diff --exit-code HEAD --

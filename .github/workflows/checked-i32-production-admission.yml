@@ -1,0 +1,32 @@
+name: Checked i32 production admission
+on:
+  pull_request:
+    paths:
+      - 'tests/checked_i32_production_admission.cpp'
+      - 'src/main/cpp/oreslang/backend/CheckedI32Source.hpp'
+      - 'src/main/cpp/oreslang/backend/CheckedI32Lowering.hpp'
+      - '.github/workflows/checked-i32-production-admission.yml'
+permissions:
+  contents: read
+jobs:
+  admission:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install LLVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-19-dev clang-19
+      - name: Execute actual production compiler entry point
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          clang++-19 $(llvm-config-19 --cxxflags) -std=c++17 -fexceptions -O2 -Isrc/main/cpp tests/checked_i32_production_admission.cpp $(llvm-config-19 --ldflags --system-libs --libs core) -o /tmp/atto-production-admission
+          /tmp/atto-production-admission
+          test -z "$(git status --porcelain)"
