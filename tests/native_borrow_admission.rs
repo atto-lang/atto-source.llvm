@@ -1,22 +1,43 @@
 //! Real compiler admission: twenty-eight denials and five genuine IR controls.
 //! Real compiler admission: thirty-one denials and four genuine IR controls.
+//! Real compiler admission with semantic diagnostics and genuine IR controls.
 use std::{
     collections::BTreeSet,
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+// Parallel test threads can read the same clock tick, so the stamp alone is not unique.
+static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
+
+// A freshly written fake compiler can still be open for writing in a sibling test's
+// fork-to-exec window, and Linux then refuses to execute it. Only that errno retries.
+fn retry_text_busy<T>(mut start: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const ETXTBSY: i32 = 26;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match start() {
+            Err(e) if e.raw_os_error() == Some(ETXTBSY) && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            other => return other,
+        }
+    }
+}
+
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
+        let serial = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = env::temp_dir().join(format!("ores-borrow-{}-{stamp}", std::process::id()));
+        let path = env::temp_dir().join(format!("ores-borrow-{}-{stamp}-{serial}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -80,14 +101,33 @@ fn check_case_with_suffix(
         .stderr(Stdio::from(stderr_file))
         .spawn()
         .expect("start compiler");
+    let stdout_file = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&stdout_path).unwrap();
+    let stderr_file = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&stderr_path).unwrap();
+    // Capture file names alone are not sufficient provenance: a malicious
+    // compiler can replace an existing log with a symlink or another file.
+    // Keep the original open descriptions alive during execution. Size
+    // checks must not race unlink/replacement of the path, and keeping the
+    // inode alive prevents unlink/recreate from recycling its identity.
+    let capture_handles = [stdout_file.try_clone().unwrap(), stderr_file.try_clone().unwrap()];
+    let capture_before = [
+        capture_handles[0].metadata().unwrap(),
+        capture_handles[1].metadata().unwrap(),
+    ];
+    let root_before = entries(root);
+    let mut command = Command::new(compiler);
+    command
+        .arg(&input)
+        .current_dir(&dir)
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file));
+    let mut child = retry_text_busy(|| command.spawn()).expect("start compiler");
     let deadline = Instant::now() + Duration::from_secs(20);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        let excessive = [&stdout_path, &stderr_path]
-            .iter()
-            .any(|p| fs::metadata(p).unwrap().len() > 1024 * 1024);
+        let excessive = capture_handles.iter()
+            .any(|file| file.metadata().map_or(true, |meta| meta.len() > 1024 * 1024));
         if Instant::now() >= deadline || excessive {
             let _ = child.kill();
             let _ = child.wait();
@@ -101,6 +141,7 @@ fn check_case_with_suffix(
                                     (&stderr_path, &capture_before[1])] {
         let current = fs::symlink_metadata(stream_path)
             .expect("compiler removed its harness-owned capture file");
+            .unwrap_or_else(|_| panic!("{name}: compiler replaced harness-owned capture file: {}", stream_path.display()));
         assert!(current.file_type().is_file(),
             "{name}: compiler replaced harness-owned capture file: {}", stream_path.display());
         #[cfg(unix)]
@@ -122,6 +163,25 @@ fn check_case_with_suffix(
     }
     let stdout = fs::read_to_string(stdout_path).unwrap();
     let stderr = fs::read_to_string(stderr_path).unwrap();
+    for file in &capture_handles {
+        assert!(
+            file.metadata().unwrap().len() <= 1024 * 1024,
+            "{name}: compiler exceeded final output budget"
+        );
+    }
+    // Read the same open files that received the child output, never
+    // reopen paths that could be swapped after the provenance check.
+    let read_capture = |mut file: fs::File| {
+        use std::io::{Read, Seek, SeekFrom};
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let mut bytes = Vec::new();
+        file.take(1024 * 1024 + 1).read_to_end(&mut bytes).unwrap();
+        assert!(bytes.len() <= 1024 * 1024, "{name}: compiler exceeded final output budget");
+        String::from_utf8(bytes).unwrap()
+    };
+    let [stdout_capture, stderr_capture] = capture_handles;
+    let stdout = read_capture(stdout_capture);
+    let stderr = read_capture(stderr_capture);
     assert!(
         fs::symlink_metadata(&input).unwrap().file_type().is_file(),
         "{name}: replaced input"
@@ -160,6 +220,12 @@ fn check_case_with_suffix(
             ), "{name}: compiler-owned guarded-sharing diagnostic required: {stderr}");
             let offset = line.rsplit_once(" at byte ").map(|(_, value)| value)
                 .expect("guarded-sharing byte offset");
+            // The compiler names the source file after the offset; nothing else may follow.
+            let offset = offset.rsplit_once(" [file: ").map_or(offset, |(digits, file)| {
+                assert!(file.strip_suffix(']').is_some_and(|name| name.starts_with("input.")),
+                    "{name}: unexpected source attribution: {stderr}");
+                digits
+            });
             assert!(!offset.is_empty() && offset.bytes().all(|byte| byte.is_ascii_digit()),
                 "{name}: malformed or appended guarded-sharing diagnostic: {stderr}");
         }
@@ -189,6 +255,18 @@ fn check_case_with_suffix(
             status.success() && has_definition(&stdout),
             "{name}: missing real IR: {stderr}"
         );
+        if name == "valid-local-in-place-mutation" {
+            // Local i64 updates must not silently acquire a managed/heap
+            // allocator dependency. SSA/stack alloca remain allowed. This
+            // is an IR smoke gate, NOT proof of whole-program zero GC.
+            const ALLOCATORS: [&str; 6] =
+                ["@malloc(", "@calloc(", "@realloc(", "@GC_malloc(", "@ores_gc_alloc(", "@_Znwm("];
+            for line in stdout.lines() {
+                if line.contains("call") && ALLOCATORS.iter().any(|symbol| line.contains(symbol)) {
+                    panic!("{name}: scalar-only source emitted a heap/GC allocation call: {line}");
+                }
+            }
+        }
     }
 }
 
@@ -209,6 +287,15 @@ fn main() {
         ("inject-state-class-reject", "@Inject(MutableStateContainer())\ndefine class Counter as\n state { count: int = 0; }\nend\npub fnc main():int{return 42;}\n", "native @Inject state-container lowering requires verified private regions"),
         ("inject-state-on-scalar-reject", "@Inject(MutableStateContainer())\npub fnc main():int{return 42;}\n", "native @Inject state-container lowering requires verified private regions"),
         ("inject-state-trailing-reject", "pub fnc main():int{return 42;}\n@Inject(MutableStateContainer())\n", "native @Inject state-container lowering requires verified private regions"),
+        ("canonical-immutable-owner", include_str!("fixtures/audit-immutable-owner.atto"), "cannot mutably borrow immutable owner 'player'"),
+        ("canonical-overlapping-loans", include_str!("fixtures/ownership-bang-v1/overlapping-call-loans-reject.atto"), "conflicting active native borrow of 'box'"),
+        ("copy-deep-overlapping-mutable-loan",
+            "fnc inspect(borrow mut int owner, int snapshot): int { return snapshot; }
+             pub fnc main(): int {
+                 let mut int item = 42;
+                 return inspect(borrow! mut item, copy!! item);
+             }",
+            "read conflicts with active mutable borrow of 'item'"),
         ("mut-share-scalar-reject", "pub fnc main(): int { let int v = 42; return rt mut share v; }\n", "native rt mut share requires verified SharedMutex<T> capability"),
         ("mut-share-borrow-reject", "pub fnc main(): int { let int v = 42; return rt mut share (rt borrow v); }\n", "native rt mut share requires verified SharedMutex<T> capability"),
         ("mut-share-parenthesized-owned-reject", "pub fnc main(): int { let int v = 42; return rt mut share (v); }\n", "native rt mut share requires verified SharedMutex<T> capability"),
@@ -220,6 +307,7 @@ fn main() {
         ("mut-share-nested-group-reject", "pub fnc main(): int { let int v = 42; return rt mut share ((v)); }\n", "native rt mut share requires verified SharedMutex<T> capability"),
 
         ("mut-share-constructor-argument-reject", "pub define class Box as let int value=start;\n  pub constructor(int start){return;}\n  pub read()->int{return self.value;}\nend\npub fnc main(): int { let int v = 42; let Box box = new Box(rt mut share v); return box.read(); }\n", "native rt mut share requires verified SharedMutex<T> capability"),
+        ("mut-share-constructor-argument-reject", "pub define class Parcel as let int value=start;\n  pub constructor(int start){return;}\n  pub read()->int{return self.value;}\nend\npub fnc main(): int { let int v = 42; let Parcel box = new Parcel(rt mut share v); return box.read(); }\n", "native rt mut share requires verified SharedMutex<T> capability"),
         ("mut-share-binary-expression-reject", "pub fnc main(): int { let int v = 42; return 1 + (rt mut share v); }\n", "native rt mut share requires verified SharedMutex<T> capability"),
         ("mut-share-borrowed-call-argument-reject", "fnc read(borrow int x): int { return x; }\npub fnc main(): int { let int v = 42; return read(rt mut share v); }\n", "native rt mut share requires verified SharedMutex<T> capability"),
         ("mut-share-nested-rt-borrow-reject", "pub fnc main(): int { let int v = 42; return rt borrow (rt mut share v); }\n", "native rt mut share requires verified SharedMutex<T> capability"),
@@ -246,20 +334,26 @@ fn main() {
         ("temporary-borrow", "fnc get(borrow int x): int { return x; }\npub fnc main(): int { return get(rt borrow (40 + 2)); }\n", "native borrow requires an addressable named int"),
         ("shared-to-mutable", "fnc edit(borrow mut int x): int { return x; }\nfnc inner(borrow int x): int { return edit(rt mut borrow x); }\npub fnc main(): int { let int v = 42; return inner(rt borrow v); }\n", "cannot mutably reborrow shared parameter"),
         ("borrow-to-owned-parameter", "fnc consume(int x): int { return x; }\npub fnc main(): int { let int v = 42; return consume(rt borrow v); }\n", "borrowed reference may only be passed to a borrowed parameter"),
-        ("borrow-to-owned-constructor", "pub define class Box as let int value=start;\n  pub constructor(int start){return;}\n  pub read()->int{return self.value;}\nend\npub fnc main(): int { let int v = 42; let Box box = new Box(rt borrow v); return box.read(); }\n", "native scalar constructor argument requires pure integer expression"),
+        ("borrow-to-owned-constructor", "pub define class Parcel as let int value=start;\n  pub constructor(int start){return;}\n  pub read()->int{return self.value;}\nend\npub fnc main(): int { let int v = 42; let Parcel box = new Parcel(rt borrow v); return box.read(); }\n", "native scalar constructor argument requires pure integer expression"),
         ("generator-yield-loan-unsupported", "generator fnc values(): int { let int x = 1; yield rt borrow x; return; }\n", "bare native generator declaration requires 'generator*'"),
         ("canonical-borrowed-yield-unsupported", "gen* values(): Iterator<int> { yield rt borrow x; return; }\n", "expected integer literal"),
     ];
+    let denied = negatives.len();
     for (name, source, expected) in negatives {
         check_case(&compiler, &root.0, name, source, Some(expected));
     }
     for (name, source) in [
         ("valid-annotation-comment", "// @Inject(MutableStateContainer()) is inert in a comment\npub fnc main():int{return 42;}\n"),
+    let positives = [
+        ("canonical-mutable-owner", include_str!("fixtures/audit-mutable-owner.atto")),
+        ("valid-local-in-place-mutation", "pub fnc main(): int { let int count = 1; count = count + 1; return count; }\n"),
         ("valid-shared-borrow", "fnc read(borrow int x): int { return x; }\npub fnc main(): int { let int v = 42; return read(rt borrow v); }\n"),
         ("valid-exclusive-mutable-borrow", "fnc read(borrow mut int x): int { return x; }\npub fnc main(): int { let int v = 42; return read(rt mut borrow v); }\n"),
         ("valid-owned-scalar-call", "fnc consume(int x): int { return x; }\npub fnc main(): int { return consume(42); }\n"),
-        ("valid-owned-constructor", "pub define class Box as let int value=start;\n  pub constructor(int start){return;}\n  pub read()->int{return self.value;}\nend\npub fnc main(): int { let Box box = new Box(42); return box.read(); }\n"),
-    ] {
+        ("valid-owned-constructor", "pub define class Parcel as let int value=start;\n  pub constructor(int start){return;}\n  pub read()->int{return self.value;}\nend\npub fnc main(): int { let Parcel box = new Parcel(42); return box.read(); }\n"),
+    ];
+    let admitted = positives.len();
+    for (name, source) in positives {
         check_case(&compiler, &root.0, name, source, None);
     }
     // Backward compatibility is intentional and must not silently become the
@@ -270,6 +364,7 @@ fn main() {
     );
     println!(
         "PASS AttoLang native borrow admission: thirty-one no-IR/no-artifact .atto denials, four .atto IR controls, one legacy .ores IR control"
+        "PASS AttoLang native borrow admission: {denied} no-IR/no-artifact .atto denials, {admitted} .atto IR controls, one legacy .ores IR control"
     );
 }
 
@@ -376,6 +471,8 @@ mod tests {
         // nonzero compiler-like exit. Otherwise catch_unwind would accept a
         // broken shebang or a spawn panic as proof of rejection.
         let probe = Command::new(&compiler).output().expect("fake compiler must execute");
+        let probe = retry_text_busy(|| Command::new(&compiler).output())
+            .expect("fake compiler must execute");
         assert_eq!(probe.status.code(), Some(1));
         assert!(probe.stdout.is_empty());
         let probe_stderr = String::from_utf8(probe.stderr).unwrap();
@@ -404,6 +501,8 @@ mod tests {
         permissions.set_mode(0o700);
         fs::set_permissions(&compiler, permissions).unwrap();
         let probe = Command::new(&compiler).output().expect("fake compiler must execute");
+        let probe = retry_text_busy(|| Command::new(&compiler).output())
+            .expect("fake compiler must execute");
         assert_eq!(probe.status.code(), Some(2));
         assert!(probe.stdout.is_empty());
         assert_eq!(String::from_utf8(probe.stderr).unwrap().lines().count(), 1);
@@ -430,6 +529,8 @@ mod tests {
         permissions.set_mode(0o700);
         fs::set_permissions(&compiler, permissions).unwrap();
         let probe = Command::new(&compiler).output().expect("fake compiler must execute");
+        let probe = retry_text_busy(|| Command::new(&compiler).output())
+            .expect("fake compiler must execute");
         assert_eq!(probe.status.code(), Some(1));
         assert!(probe.stdout.is_empty());
         assert_eq!(String::from_utf8(probe.stderr).unwrap().trim_end(), forged);
@@ -533,6 +634,14 @@ mod tests {
     fn negative_admission_rejects_capture_regular_file_replacement() {
         check_replaced_capture_file(
             "rm ../invalid-mutable-share.stderr\nprintf 'bad ownership\\n' > ../invalid-mutable-share.stderr\nexit 2",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn negative_admission_rejects_capture_removal() {
+        check_replaced_capture_file(
+            "rm ../invalid-mutable-share.stderr\nprintf 'bad ownership\\n' >&2\nexit 2",
         );
     }
 

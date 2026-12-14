@@ -1,0 +1,38 @@
+name: Native continuation resource snapshot and history parity
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp'
+      - 'tests/native_continuation_*.cpp'
+      - '.github/workflows/native-continuation-resource-snapshot.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp)" = 480dab87102aaf7ca422f80f017a2fcd294652a5
+          test "$(git hash-object tests/native_continuation_concurrent_histories.cpp)" = 22c6814b9094a071a9f12fa2a3939752b1b375a4
+          test "$(git hash-object tests/native_continuation_many_workers.cpp)" = 5723a16a9fc6ffcff5fc4dc2e33d1cb0c01eb5ed
+          test "$(git hash-object tests/native_continuation_allocator_lifetime.cpp)" = dbcf3c10e76615c19197ed0a70da61a346b99776
+          test "$(git hash-object tests/native_continuation_multi_lease_model.cpp)" = 9e6e60b86465398ba185689553e7e10960700b6d
+          test "$(git hash-object tests/native_continuation_generation_model.cpp)" = 026ce90e8c5d2e3d904cea86233cabcf64ff6d28
+          test "$(git hash-object tests/native_continuation_external_lease.cpp)" = bd817f09c5c03e6e852d11950892855a06f6d346
+          test "$(git hash-object tests/native_continuation_resource_snapshot.cpp)" = 1ba336b6833feaac97a746ada65c9654bfae868f
+          for source in tests/native_continuation_concurrent_histories.cpp tests/native_continuation_many_workers.cpp tests/native_continuation_allocator_lifetime.cpp tests/native_continuation_multi_lease_model.cpp tests/native_continuation_generation_model.cpp tests/native_continuation_external_lease.cpp tests/native_continuation_resource_snapshot.cpp; do
+            g++ -std=c++20 -O2 -pthread -Wall -Wextra -Wpedantic -Werror -Isrc/main/cpp "$source" -o "$RUNNER_TEMP/fence"
+            timeout 120 "$RUNNER_TEMP/fence"
+            clang++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp "$source" -o "$RUNNER_TEMP/fence-san"
+            timeout 120 "$RUNNER_TEMP/fence-san"
+          done
