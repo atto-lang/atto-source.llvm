@@ -18,3 +18,4 @@ jobs:
       - run: |
           ${{ matrix.cxx }} -std=c++20 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -no-pie -Isrc/main/cpp/oreslang/runtime tests/native_stdin_broker_test.cpp -o /tmp/broker
           /tmp/broker
+          printf '\360\237\230\200\r\n\nx\r' | /tmp/broker --pipe
