@@ -50,6 +50,8 @@ private:
         using F=NativeStdinFramer::Status;
         if (s==F::Record) {
             finish_record(frame_->record()); frame_->acknowledge();
+            // Invalid UTF-8 is terminal. Do not retain undeliverable input.
+            if (!host_.accounting().staged) { clear_tail(); frame_.reset(); }
         } else if (s==F::Eof) finish_record(std::nullopt);
         else { clear_tail(); finish_record(std::nullopt,true); frame_.reset(); }
         return {Action::Published};

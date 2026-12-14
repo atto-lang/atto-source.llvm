@@ -10,7 +10,36 @@ using Host=oreslang::runtime::NativeStdinLease;
 #include <iostream>
 using B=atto::io::NativeStdinBroker<Host>;
 using A=B::Action; using C=B::Completion; using S=Host::Status;
-int main(){
+static void actual_pipe(){
+    B broker(8,2); auto old=broker.claim(Host::Kind::Read).token;
+    assert(broker.request(old).status==S::Pending);
+    auto first=broker.drive(); assert(first.action==A::ReadChunk);
+    assert(broker.cancel(old));
+    auto active=broker.claim(Host::Kind::Stream).token;
+    assert(broker.request(active).status==S::Pending);
+    assert(broker.drive().action==A::Idle);
+    char data[2];
+    auto complete=[&](std::uint64_t ticket){
+        std::cin.read(data,sizeof data); auto n=std::cin.gcount();
+        assert(!std::cin.bad());
+        assert(broker.complete_chunk(ticket,n?std::optional<std::string_view>(std::string_view(data,static_cast<std::size_t>(n))):std::nullopt)==C::Accepted);
+    };
+    complete(first.ticket);
+    const std::string expected[]={"\xf0\x9f\x98\x80","","x\r"};
+    std::size_t seen=0;
+    for(int i=0;i<32;i++){
+        auto d=broker.drive();
+        if(d.action==A::ReadChunk){complete(d.ticket);continue;}
+        assert(d.action==A::Published);
+        auto r=broker.poll(active);
+        if(r.status==S::Eof){assert(seen==3);broker.revoke();assert(broker.quiescent());std::cout<<"PASS actual broker OS pipe with cancelled first read\n";return;}
+        assert(r.status==S::Record&&seen<3&&r.record==expected[seen++]);
+        assert(broker.request(active).status==S::Pending);
+    }
+    std::abort();
+}
+int main(int argc,char**){
+    if(argc>1){actual_pipe();return 0;}
     for(unsigned cut=1;cut<6;++cut){
         B b(8,16); const std::string bytes="\xf0\x9f\x98\x80\r\n\nlast";
         auto a=b.claim(Host::Kind::Stream).token;
@@ -41,6 +70,7 @@ int main(){
     B z(8,8);auto l=z.claim(Host::Kind::Read).token;z.request(l);auto c=z.drive();
     assert(z.complete_chunk(c.ticket,"a")==C::Accepted);z.revoke();assert(z.quiescent()&&z.retained_bytes()==0);
     B bad(8,8);auto k=bad.claim(Host::Kind::Read).token;bad.request(k);auto w=bad.drive();
-    assert(bad.complete_chunk(w.ticket,"\xff\n")==C::Accepted);assert(bad.drive().action==A::Published);assert(bad.poll(k).status==S::InvalidRecord);
+    assert(bad.complete_chunk(w.ticket,"\xff\nsecret")==C::Accepted);assert(bad.drive().action==A::Published);assert(bad.retained_bytes()==0);assert(bad.poll(k).status==S::InvalidRecord);
+    auto next=bad.claim(Host::Kind::Read).token;assert(bad.request(next).status==S::InvalidRecord);assert(bad.drive().action==A::Idle);
     std::cout<<"PASS 5 split/cancel histories; tail replay, stale/cross tickets, EOF, revocation, quota and UTF-8\n";
 }
