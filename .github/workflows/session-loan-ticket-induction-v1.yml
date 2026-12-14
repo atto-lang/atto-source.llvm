@@ -23,8 +23,12 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           test "$(git hash-object verification/session-loan-ticket-induction-v1.smt2)" = b048317e92096b5c21a02cf0ccf43f2607ddfc0e
+          test "$(git hash-object verification/session-loan-ticket-induction-v1.mjs)" = 9099d42ee466205960d12bf7fb375f064f2ff79b
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version
           node verification/session-loan-ticket-induction-v1.mjs
-          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
