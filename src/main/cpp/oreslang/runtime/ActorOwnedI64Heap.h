@@ -114,6 +114,54 @@ void ores_actor_i64_heap_retire(OresActorI64Heap* heap);
  * native memory after quiescence. Never call with an invalidated heap pointer.
  * The supervisor is responsible for fencing stale wakeups/callback holders. */
 int ores_actor_i64_heap_try_destroy(OresActorI64Heap* heap);
+
+/* Hot upgrade, memory side (v1). Code-route publication, descriptors and
+ * cohort control live in the deploy layer; these two calls only decide what
+ * happens to the actor's owned state when its code changes.
+ *
+ * Both must run on the actor's own lane between turns: no turn in flight,
+ * no outstanding loan, and no heap admitted on the calling carrier. Neither
+ * performs I/O. Status codes are stable and shared by every backend. */
+typedef enum {
+    ATTO_ACTOR_HEAP_UPGRADE_OK = 0,
+    ATTO_ACTOR_HEAP_UPGRADE_BUSY = 1,      /* turn, loan, or carrier admitted */
+    ATTO_ACTOR_HEAP_UPGRADE_RETIRED = 2,
+    ATTO_ACTOR_HEAP_UPGRADE_IDENTITY = 3,  /* actor id / incarnation mismatch */
+    ATTO_ACTOR_HEAP_UPGRADE_SHAPE = 4,     /* field layout or live temporaries */
+    ATTO_ACTOR_HEAP_UPGRADE_DECLINED = 5,  /* migrate function refused */
+    ATTO_ACTOR_HEAP_UPGRADE_NO_MEMORY = 6
+} AttoActorHeapUpgradeStatus;
+
+/* Same state schema: the new code adopts the heap in place (zero copies).
+ * field_count is the descriptor's field count; the heap must hold either no
+ * initialized fields (first turn not yet run) or exactly field_count. */
+int atto_actor_heap_adopt_v1(OresActorI64Heap* heap, uint64_t actor_id,
+                             uint64_t incarnation, uint64_t field_count);
+
+/* Pure, bounded state transform. Reads old_count old field values and must
+ * write all new_count values. Nonzero return declines the upgrade. It runs
+ * while the old heap is fenced against new turns, so it must not re-enter
+ * any actor heap. */
+typedef int (*AttoActorStateMigrateV1)(void* context,
+                                       const int64_t* old_fields, uint64_t old_count,
+                                       int64_t* new_fields, uint64_t new_count);
+
+/* State schema change: builds a fresh heap (new domain, new_incarnation)
+ * whose first new_field_count slots are initialized fields, with mutability
+ * from new_field_mutable[i] != 0. On OK the old heap is destroyed (scrubbed)
+ * and *out_heap receives the new one; every slot, loan and turn token minted
+ * by the old heap is stale against it. On any other status nothing changed:
+ * the old heap is intact and admissible, and *out_heap is NULL.
+ * Fails closed with SHAPE while non-field temporaries are live, because
+ * their references cannot be translated. If the old heap never ran its first
+ * turn (no fields initialized), the new heap is empty and migrate_fn is not
+ * called: the new code initializes its fields on its first turn. */
+int atto_actor_heap_migrate_v1(OresActorI64Heap* old_heap, uint64_t actor_id,
+                               uint64_t incarnation, uint64_t new_incarnation,
+                               uint64_t new_slot_capacity, uint64_t new_field_count,
+                               const unsigned char* new_field_mutable,
+                               AttoActorStateMigrateV1 migrate_fn, void* context,
+                               OresActorI64Heap** out_heap);
 #ifdef __cplusplus
 }
 #endif
