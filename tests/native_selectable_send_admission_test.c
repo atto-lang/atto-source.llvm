@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define CHECK(x) do { if (!(x)) abort(); } while (0)
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "SELECT_SEND_FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); abort(); } } while (0)
 
 typedef struct {
     atomic_int block;
@@ -355,12 +355,20 @@ static void winner_race_beats_registration_exhaustion(void) {
      * not overwrite an already-completed selection with setup failure. */
     CHECK(ores_native_select_try_commit(other_arm) == ORES_NATIVE_SELECT_WON);
 
+    CHECK(ores_native_select_token_registration_identity(send_arm));
+    CHECK(!ores_native_select_token_registered(send_arm));
     OresNativeAsyncSendTicket refused = {0};
     CHECK(ores_native_actor_scheduler_submit_selectable_async(
         scheduler, target, 64, send_arm, &refused)
         == ORES_NATIVE_SEND_CANCELLED);
     CHECK(refused.generation == 0);
     CHECK(ores_native_select_active_tokens(&select) == 0);
+    CHECK(!ores_native_select_token_registration_identity(send_arm));
+    OresNativeAsyncSendTicket replay = {0};
+    CHECK(ores_native_actor_scheduler_submit_selectable_async(
+        scheduler, target, 65, send_arm, &replay)
+        == ORES_NATIVE_SEND_INVALID_REF);
+    CHECK(replay.generation == 0);
 
     uint64_t winner = UINT64_MAX;
     CHECK(ores_native_select_winner(&select, &winner));
@@ -411,6 +419,216 @@ static void immediate_terminated_target_is_terminal_select_event(void) {
     CHECK(ores_native_actor_scheduler_try_destroy(scheduler));
 }
 
+typedef struct {
+    State target;
+    OresNativeActorScheduler* scheduler;
+    atomic_int wake_entered;
+    atomic_int wake_exited;
+    atomic_int hold_wake;
+    atomic_uint wake_count;
+    OresNativeWakeTicket observed_wake;
+} CommonSelectWakeState;
+
+static void common_select_wake_callback(
+        void* raw, size_t actor, OresNativeWakeTicket ticket,
+        OresNativeWakeOutcome outcome) {
+    CommonSelectWakeState* state = (CommonSelectWakeState*)raw;
+    CHECK(actor == 1);
+    CHECK(outcome == ORES_NATIVE_WAKE_READY);
+    CHECK(ticket.completion_code == 1); /* arm 0 + 1 */
+    CHECK(ores_native_actor_scheduler_is_current_wake(
+        state->scheduler, ticket));
+    state->observed_wake = ticket;
+    atomic_fetch_add_explicit(
+        &state->wake_count, 1u, memory_order_acq_rel);
+    atomic_store_explicit(
+        &state->wake_entered, 1, memory_order_release);
+    while (atomic_load_explicit(
+            &state->hold_wake, memory_order_acquire))
+        sched_yield();
+    atomic_store_explicit(
+        &state->wake_exited, 1, memory_order_release);
+}
+
+static void common_select_wake_fences_rearm_until_callback_exit(void) {
+    CommonSelectWakeState state = {0};
+    atomic_store(&state.target.block, 1);
+    atomic_store(&state.hold_wake, 1);
+
+    OresNativeActorScheduler* scheduler =
+        ores_native_actor_scheduler_open_with_wakes(
+            2, 1, 2, handler, NULL, NULL,
+            common_select_wake_callback, &state);
+    CHECK(scheduler != NULL);
+    state.scheduler = scheduler;
+
+    OresNativeActorRef target =
+        ores_native_actor_scheduler_spawn(scheduler, 0);
+    OresNativeActorRef producer =
+        ores_native_actor_scheduler_spawn(scheduler, 1);
+    CHECK(target.scheduler_domain && producer.scheduler_domain);
+
+    CHECK(ores_native_actor_scheduler_try_send(scheduler, target, 80)
+        == ORES_NATIVE_SEND_ACCEPTED);
+    wait_entered(&state.target);
+
+    OresNativeSelectArbiter select = {0};
+    CHECK(ores_native_select_arbiter_init(&select, 600, 2));
+    OresNativeSelectToken send_arm = {0}, other_arm = {0};
+    CHECK(ores_native_select_register(&select, 0, &send_arm));
+    CHECK(ores_native_select_register(&select, 1, &other_arm));
+
+    OresNativeSelectWakeTicket common_wake = {0};
+    CHECK(ores_native_actor_scheduler_reserve_select_wake(
+        scheduler, producer, &select, 600,
+        41, 43, 1, &common_wake));
+    CHECK(ores_native_select_active_physical_loans(&select) == 1);
+
+    OresNativeAsyncSendTicket send = {0};
+    CHECK(ores_native_actor_scheduler_submit_selectable_async_with_wake(
+        scheduler, target, 81, send_arm, common_wake, &send)
+        == ORES_NATIVE_SEND_ACCEPTED);
+    expect_send_state(
+        scheduler, send,
+        ORES_NATIVE_ASYNC_SEND_PENDING, ORES_NATIVE_SEND_MAILBOX_FULL);
+
+    atomic_store_explicit(
+        &state.target.block, 0, memory_order_release);
+
+    OresNativeSendStatus outcome = ORES_NATIVE_SEND_INVALID_REF;
+    CHECK(ores_native_actor_scheduler_await_async_send(
+        scheduler, send, &outcome));
+    CHECK(outcome == ORES_NATIVE_SEND_ACCEPTED);
+
+    while (!atomic_load_explicit(
+            &state.wake_entered, memory_order_acquire))
+        sched_yield();
+
+    CHECK(ores_native_select_try_commit(other_arm)
+        == ORES_NATIVE_SELECT_LOST);
+    CHECK(ores_native_select_active_tokens(&select) == 0);
+    CHECK(ores_native_select_active_physical_loans(&select) == 1);
+    CHECK(!ores_native_select_arbiter_rearm(&select, 601, 2));
+
+    /* Exact duplicate publication while the winning wake is already
+     * EXECUTING is idempotent: it neither queues a second callback nor fails
+     * the scheduler's winner path. */
+    CHECK(ores_native_actor_scheduler_publish_select_wake(
+        scheduler, common_wake, send_arm)
+        == ORES_NATIVE_WAKE_PUBLISHED);
+    CHECK(atomic_load_explicit(
+        &state.wake_count, memory_order_acquire) == 1);
+
+    atomic_store_explicit(
+        &state.hold_wake, 0, memory_order_release);
+    while (!atomic_load_explicit(
+            &state.wake_exited, memory_order_acquire))
+        sched_yield();
+    while (ores_native_actor_scheduler_wakes_completed(scheduler) == 0)
+        sched_yield();
+
+    CHECK(ores_native_select_active_physical_loans(&select) == 0);
+    CHECK(ores_native_select_arbiter_rearm(&select, 601, 2));
+    CHECK(ores_native_actor_scheduler_release_async_send(scheduler, send));
+
+    CHECK(ores_native_actor_scheduler_drain(scheduler));
+    CHECK(ores_native_actor_scheduler_stop(scheduler, target));
+    CHECK(ores_native_actor_scheduler_wait_done(scheduler, target));
+    CHECK(ores_native_actor_scheduler_stop(scheduler, producer));
+    CHECK(ores_native_actor_scheduler_wait_done(scheduler, producer));
+    ores_native_actor_scheduler_retire(scheduler);
+    CHECK(ores_native_actor_scheduler_try_destroy(scheduler));
+}
+
+static void sealed_select_cancel_common_wake_releases_physical_loan(void) {
+    CommonSelectWakeState state = {0};
+    OresNativeActorScheduler* scheduler =
+        ores_native_actor_scheduler_open_with_wakes(
+            2, 1, 1, handler, NULL, NULL,
+            common_select_wake_callback, &state);
+    CHECK(scheduler != NULL);
+    state.scheduler = scheduler;
+
+    OresNativeActorRef target =
+        ores_native_actor_scheduler_spawn(scheduler, 0);
+    OresNativeActorRef producer =
+        ores_native_actor_scheduler_spawn(scheduler, 1);
+    CHECK(target.scheduler_domain && producer.scheduler_domain);
+
+    OresNativeSelectArbiter select = {0};
+    CHECK(ores_native_select_arbiter_init(&select, 610, 1));
+    OresNativeSelectToken arm = {0};
+    CHECK(ores_native_select_register(&select, 0, &arm));
+
+    OresNativeSelectWakeTicket common_wake = {0};
+    CHECK(ores_native_actor_scheduler_reserve_select_wake(
+        scheduler, producer, &select, 610,
+        51, 53, 1, &common_wake));
+    CHECK(ores_native_select_active_physical_loans(&select) == 1);
+
+    CHECK(ores_native_select_seal(&select, 610));
+    CHECK(ores_native_select_active_tokens(&select) == 0);
+    CHECK(!ores_native_select_arbiter_rearm(&select, 611, 1));
+    CHECK(ores_native_actor_scheduler_cancel_select_wake(
+        scheduler, common_wake));
+    CHECK(ores_native_select_active_physical_loans(&select) == 0);
+    CHECK(atomic_load_explicit(
+        &state.wake_count, memory_order_acquire) == 0);
+    CHECK(ores_native_select_arbiter_rearm(&select, 611, 1));
+
+    CHECK(ores_native_actor_scheduler_stop(scheduler, target));
+    CHECK(ores_native_actor_scheduler_wait_done(scheduler, target));
+    CHECK(ores_native_actor_scheduler_stop(scheduler, producer));
+    CHECK(ores_native_actor_scheduler_wait_done(scheduler, producer));
+    ores_native_actor_scheduler_retire(scheduler);
+    CHECK(ores_native_actor_scheduler_try_destroy(scheduler));
+}
+
+static void scheduler_bound_send_token_cannot_commit_early(void) {
+    State state = {0};
+    atomic_store(&state.block, 1);
+    OresNativeActorRef target = {0};
+    OresNativeActorScheduler* scheduler = open_target(&state, &target);
+
+    CHECK(ores_native_actor_scheduler_try_send(scheduler, target, 60)
+        == ORES_NATIVE_SEND_ACCEPTED);
+    wait_entered(&state);
+
+    OresNativeSelectArbiter select = {0};
+    CHECK(ores_native_select_arbiter_init(&select, 107, 2));
+    OresNativeSelectToken send_arm = {0}, other_arm = {0};
+    CHECK(ores_native_select_register(&select, 0, &send_arm));
+    CHECK(ores_native_select_register(&select, 1, &other_arm));
+
+    OresNativeAsyncSendTicket send = {0};
+    CHECK(ores_native_actor_scheduler_submit_selectable_async(
+        scheduler, target, 61, send_arm, &send)
+        == ORES_NATIVE_SEND_ACCEPTED);
+    expect_send_state(
+        scheduler, send,
+        ORES_NATIVE_ASYNC_SEND_PENDING, ORES_NATIVE_SEND_MAILBOX_FULL);
+
+    /*
+     * submit_selectable_async transferred arm authority into the scheduler.
+     * A coordinator retaining a copied token cannot claim the send winner
+     * before real mailbox credit exists.
+     */
+    CHECK(ores_native_select_try_commit(send_arm)
+        == ORES_NATIVE_SELECT_INVALID);
+    CHECK(ores_native_select_try_commit(other_arm)
+        == ORES_NATIVE_SELECT_WON);
+    CHECK(ores_native_actor_scheduler_cancel_async_send(scheduler, send));
+    CHECK(ores_native_actor_scheduler_release_async_send(scheduler, send));
+    CHECK(ores_native_select_active_tokens(&select) == 0);
+
+    atomic_store_explicit(&state.block, 0, memory_order_release);
+    CHECK(ores_native_actor_scheduler_drain(scheduler));
+    CHECK(atomic_load_explicit(
+        &state.observed_count, memory_order_acquire) == 1);
+    CHECK(state.observed[0] == 60);
+    close_target(scheduler, target);
+}
+
 static void sealed_selection_never_publishes_pending_send(void) {
     State state = {0};
     atomic_store(&state.block, 1);
@@ -435,7 +653,7 @@ static void sealed_selection_never_publishes_pending_send(void) {
         scheduler, send,
         ORES_NATIVE_ASYNC_SEND_PENDING, ORES_NATIVE_SEND_MAILBOX_FULL);
 
-    CHECK(ores_native_select_seal(&select));
+    CHECK(ores_native_select_seal(&select, 106));
     CHECK(ores_native_select_active_tokens(&select) == 0);
 
     /* Even if the coordinator has not yet issued source-specific loser
@@ -454,6 +672,64 @@ static void sealed_selection_never_publishes_pending_send(void) {
     CHECK(atomic_load_explicit(
         &state.observed_count, memory_order_acquire) == 1);
     CHECK(state.observed[0] == 50);
+    close_target(scheduler, target);
+}
+
+static void stale_bound_descriptor_cannot_commit_rearmed_generation(void) {
+    State state = {0};
+    atomic_store(&state.block, 1);
+    OresNativeActorRef target = {0};
+    OresNativeActorScheduler* scheduler = open_target(&state, &target);
+
+    CHECK(ores_native_actor_scheduler_try_send(scheduler, target, 70)
+        == ORES_NATIVE_SEND_ACCEPTED);
+    wait_entered(&state);
+
+    OresNativeSelectArbiter select = {0};
+    CHECK(ores_native_select_arbiter_init(&select, 500, 2));
+    OresNativeSelectToken stale_send = {0}, stale_other = {0};
+    CHECK(ores_native_select_register(&select, 0, &stale_send));
+    CHECK(ores_native_select_register(&select, 1, &stale_other));
+
+    OresNativeAsyncSendTicket send = {0};
+    CHECK(ores_native_actor_scheduler_submit_selectable_async(
+        scheduler, target, 71, stale_send, &send)
+        == ORES_NATIVE_SEND_ACCEPTED);
+    expect_send_state(
+        scheduler, send,
+        ORES_NATIVE_ASYNC_SEND_PENDING, ORES_NATIVE_SEND_MAILBOX_FULL);
+
+    CHECK(ores_native_select_seal(&select, 500));
+    CHECK(ores_native_select_active_tokens(&select) == 0);
+    CHECK(ores_native_select_arbiter_rearm(&select, 501, 2));
+
+    OresNativeSelectToken current_a = {0}, current_b = {0};
+    CHECK(ores_native_select_register(&select, 0, &current_a));
+    CHECK(ores_native_select_register(&select, 1, &current_b));
+
+    /* Credit release services the stale physical descriptor after rearm.
+     * Its old generation must only cancel itself; it cannot claim arm 0 of
+     * generation 501. */
+    atomic_store_explicit(&state.block, 0, memory_order_release);
+    OresNativeSendStatus outcome = ORES_NATIVE_SEND_INVALID_REF;
+    CHECK(ores_native_actor_scheduler_await_async_send(
+        scheduler, send, &outcome));
+    CHECK(outcome == ORES_NATIVE_SEND_CANCELLED);
+    CHECK(ores_native_actor_scheduler_release_async_send(scheduler, send));
+
+    CHECK(ores_native_select_try_commit(current_b)
+        == ORES_NATIVE_SELECT_WON);
+    CHECK(ores_native_select_try_commit(current_a)
+        == ORES_NATIVE_SELECT_LOST);
+    uint64_t winner = UINT64_MAX;
+    CHECK(ores_native_select_winner(&select, &winner));
+    CHECK(winner == 1);
+    CHECK(ores_native_select_active_tokens(&select) == 0);
+
+    CHECK(ores_native_actor_scheduler_drain(scheduler));
+    CHECK(atomic_load_explicit(
+        &state.observed_count, memory_order_acquire) == 1);
+    CHECK(state.observed[0] == 70);
     close_target(scheduler, target);
 }
 
@@ -507,6 +783,99 @@ static void concurrent_arms_have_exactly_one_winner(void) {
     }
 }
 
+typedef struct {
+    OresNativeSelectArbiter* arbiter;
+    atomic_int* stop;
+    atomic_uint* successes;
+} RearmRegisterRace;
+
+static void* rearm_register_race_thread(void* raw) {
+    RearmRegisterRace* race = (RearmRegisterRace*)raw;
+    while (!atomic_load_explicit(race->stop, memory_order_acquire)) {
+        OresNativeSelectToken token = {0};
+        if (ores_native_select_register(race->arbiter, 63, &token)) {
+            atomic_fetch_add_explicit(
+                race->successes, 1u, memory_order_acq_rel);
+            CHECK(ores_native_select_detach(token));
+        }
+    }
+    return NULL;
+}
+
+static void concurrent_rearm_and_registration_use_atomic_arm_bound(void) {
+    OresNativeSelectArbiter select = {0};
+    CHECK(ores_native_select_arbiter_init(&select, 400, 64));
+
+    atomic_int stop;
+    atomic_init(&stop, 0);
+    atomic_uint successes;
+    atomic_init(&successes, 0);
+    RearmRegisterRace race = {&select, &stop, &successes};
+    pthread_t registrar;
+    CHECK(pthread_create(
+        &registrar, NULL, rearm_register_race_thread, &race) == 0);
+
+    /* Establish that the registrar actually ran while generation 400 is
+     * open. Otherwise a fast owner can seal all generations before the
+     * worker receives its first time slice, making the final coverage
+     * assertion scheduler-dependent. The CTest timeout bounds this wait. */
+    while (atomic_load_explicit(&successes, memory_order_acquire) == 0)
+        sched_yield();
+
+    uint64_t generation = 400;
+    for (unsigned round = 0; round < 2000; ++round) {
+        (void)ores_native_select_seal(&select, generation);
+        while (ores_native_select_active_tokens(&select) != 0)
+            sched_yield();
+
+        ++generation;
+        const size_t arms = (round & 1u) ? 64u : 1u;
+        while (!ores_native_select_arbiter_rearm(
+                &select, generation, arms))
+            sched_yield();
+
+        /*
+         * Arm 63 is invalid for the one-arm generation. The registrar races
+         * this bound read against rearm deliberately; the bound itself must
+         * be atomic C11 metadata rather than a plain size_t data race.
+         */
+        if (arms == 1u) {
+            OresNativeSelectToken invalid = {0};
+            CHECK(!ores_native_select_register(&select, 63, &invalid));
+        }
+    }
+
+    atomic_store_explicit(&stop, 1, memory_order_release);
+    (void)ores_native_select_seal(&select, generation);
+    CHECK(pthread_join(registrar, NULL) == 0);
+    CHECK(ores_native_select_active_tokens(&select) == 0);
+    CHECK(atomic_load_explicit(&successes, memory_order_acquire) != 0);
+}
+
+static void physical_select_loan_fences_generation_rearm(void) {
+    OresNativeSelectArbiter select = {0};
+    CHECK(ores_native_select_arbiter_init(&select, 280, 1));
+    CHECK(ores_native_select_retain_physical_loan(&select, 280));
+    CHECK(ores_native_select_active_physical_loans(&select) == 1);
+
+    OresNativeSelectToken token = {0};
+    CHECK(ores_native_select_register(&select, 0, &token));
+    CHECK(ores_native_select_try_commit(token) == ORES_NATIVE_SELECT_WON);
+    CHECK(ores_native_select_active_tokens(&select) == 0);
+
+    /* Logical winner is terminal, but its physical wake/continuation still
+     * belongs to generation 280, so the arbiter may not be reused. */
+    CHECK(!ores_native_select_arbiter_rearm(&select, 281, 1));
+    CHECK(ores_native_select_release_physical_loan(&select, 280));
+    CHECK(ores_native_select_active_physical_loans(&select) == 0);
+    CHECK(ores_native_select_arbiter_rearm(&select, 281, 1));
+
+    OresNativeSelectToken next = {0};
+    CHECK(ores_native_select_register(&select, 0, &next));
+    CHECK(ores_native_select_try_commit(next) == ORES_NATIVE_SELECT_WON);
+    CHECK(ores_native_select_active_tokens(&select) == 0);
+}
+
 static void rearm_generation_is_strictly_monotonic(void) {
     OresNativeSelectArbiter select = {0};
     CHECK(ores_native_select_arbiter_init(&select, 300, 1));
@@ -527,6 +896,50 @@ static void rearm_generation_is_strictly_monotonic(void) {
     CHECK(ores_native_select_active_tokens(&select) == 0);
 }
 
+static void stale_seal_cannot_cancel_rearmed_generation(void) {
+    OresNativeSelectArbiter select = {0};
+    CHECK(ores_native_select_arbiter_init(&select, 700, 1));
+
+    OresNativeSelectToken first = {0};
+    CHECK(ores_native_select_register(&select, 0, &first));
+    CHECK(ores_native_select_try_commit(first) == ORES_NATIVE_SELECT_WON);
+    CHECK(ores_native_select_active_tokens(&select) == 0);
+    CHECK(ores_native_select_arbiter_rearm(&select, 701, 1));
+
+    OresNativeSelectToken current = {0};
+    CHECK(ores_native_select_register(&select, 0, &current));
+
+    /* A delayed cancellation/finalizer from generation 700 has no authority
+     * over generation 701 and must not detach its live registration. */
+    CHECK(!ores_native_select_seal(&select, 700));
+    CHECK(ores_native_select_token_registered(current));
+    CHECK(ores_native_select_try_commit(current) == ORES_NATIVE_SELECT_WON);
+    CHECK(ores_native_select_active_tokens(&select) == 0);
+}
+
+static void stale_winner_observer_cannot_read_rearmed_generation(void) {
+    OresNativeSelectArbiter select = {0};
+    CHECK(ores_native_select_arbiter_init(&select, 800, 2));
+
+    OresNativeSelectToken first = {0};
+    CHECK(ores_native_select_register(&select, 0, &first));
+    CHECK(ores_native_select_try_commit(first) == ORES_NATIVE_SELECT_WON);
+
+    uint64_t winner = UINT64_MAX;
+    CHECK(ores_native_select_winner_generation(&select, 800, &winner));
+    CHECK(winner == 0);
+    CHECK(ores_native_select_arbiter_rearm(&select, 801, 2));
+
+    OresNativeSelectToken second = {0};
+    CHECK(ores_native_select_register(&select, 1, &second));
+    CHECK(ores_native_select_try_commit(second) == ORES_NATIVE_SELECT_WON);
+
+    winner = UINT64_MAX;
+    CHECK(!ores_native_select_winner_generation(&select, 800, &winner));
+    CHECK(ores_native_select_winner_generation(&select, 801, &winner));
+    CHECK(winner == 1);
+}
+
 static void stale_select_generation_fails_closed(void) {
     OresNativeSelectArbiter select = {0};
     CHECK(ores_native_select_arbiter_init(&select, 200, 2));
@@ -539,7 +952,7 @@ static void stale_select_generation_fails_closed(void) {
     /* OPEN generations cannot be silently reset. Finalization must first
      * make the prior generation terminal, then rearm owns the reset gate. */
     CHECK(!ores_native_select_arbiter_rearm(&select, 201, 2));
-    CHECK(ores_native_select_seal(&select));
+    CHECK(ores_native_select_seal(&select, 200));
     CHECK(ores_native_select_arbiter_rearm(&select, 201, 2));
     OresNativeSelectToken current = {0};
     CHECK(ores_native_select_register(&select, 0, &current));
@@ -557,10 +970,18 @@ int main(void) {
     registration_exhaustion_does_not_win_selection();
     winner_race_beats_registration_exhaustion();
     immediate_terminated_target_is_terminal_select_event();
+    common_select_wake_fences_rearm_until_callback_exit();
+    sealed_select_cancel_common_wake_releases_physical_loan();
+    scheduler_bound_send_token_cannot_commit_early();
     sealed_selection_never_publishes_pending_send();
+    stale_bound_descriptor_cannot_commit_rearmed_generation();
     concurrent_arms_have_exactly_one_winner();
+    concurrent_rearm_and_registration_use_atomic_arm_bound();
+    physical_select_loan_fences_generation_rearm();
     rearm_generation_is_strictly_monotonic();
+    stale_seal_cannot_cancel_rearmed_generation();
+    stale_winner_observer_cannot_read_rearmed_generation();
     stale_select_generation_fails_closed();
-    puts("NATIVE_SELECTABLE_SEND_PASS loser_no_publish=1 credit_commit=1 stop_terminal=1 stop_after_other=1 immediate=1 registration_exhaustion_not_winner=1 exhaustion_after_winner=cancelled monotonic_generation=1 immediate_terminated=1 sealed_no_publish=1 concurrent_winner=512 stale_generation=1");
+    puts("NATIVE_SELECTABLE_SEND_PASS loser_no_publish=1 credit_commit=1 stop_terminal=1 stop_after_other=1 immediate=1 registration_exhaustion_not_winner=1 exhaustion_after_winner=cancelled monotonic_generation=1 immediate_terminated=1 common_wake=1 common_wake_idempotent=1 common_wake_cancel=1 scheduler_token_handoff=1 sealed_no_publish=1 stale_bound_rearm=1 concurrent_winner=512 atomic_arm_bound=1 physical_rearm_fence=1 stale_seal_fence=1 stale_winner_fence=1 stale_generation=1");
     return 0;
 }

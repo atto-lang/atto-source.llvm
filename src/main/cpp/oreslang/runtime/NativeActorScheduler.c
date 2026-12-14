@@ -46,6 +46,8 @@ typedef struct {
     unsigned wake_bound;
     OresNativeSelectToken select_token;
     unsigned select_bound;
+    OresNativeSelectWakeTicket select_wake;
+    unsigned select_wake_bound;
     /* A terminal descriptor cannot be physically retired while its bound
      * wake callback still owns WAKE_EXECUTING. The external release call may
      * claim one-shot retirement; the carrier completes it after callback exit. */
@@ -95,7 +97,6 @@ struct OresNativeActorScheduler {
     size_t next_actor, outstanding, runnable_lanes;
     uint64_t domain;
     uint64_t next_execution;
-    uint64_t next_select_generation;
     uint64_t reserved_executions;
     uint64_t reserved_wakes; /* future accepted/execution credits */
     uint64_t accepted, rejected, completed, control_completed, wakes_completed;
@@ -256,6 +257,17 @@ static void maybe_finish_stopped_locked(OresNativeActorScheduler* s, size_t i) {
     publish_terminal_locked(s, i);
     pthread_cond_broadcast(&s->drained);
 }
+static void release_select_wake_loan_locked(WakeCredit* credit) {
+    if (!credit || !credit->select_bound) return;
+    if (!credit->select_arbiter || !credit->select_generation
+            || !ores_native_select_release_physical_loan(
+                credit->select_arbiter, credit->select_generation))
+        abort();
+    credit->select_arbiter = NULL;
+    credit->select_generation = 0;
+    credit->select_bound = 0;
+}
+
 static void release_wake_locked(OresNativeActorScheduler* s,
         size_t i, WakeCredit* credit) {
     ActorLane* lane = &s->actors[i];
@@ -266,9 +278,11 @@ static void release_wake_locked(OresNativeActorScheduler* s,
     --lane->wake_live;
     credit->state = WAKE_EMPTY;
     credit->ticket = (OresNativeWakeTicket){0};
-    credit->select_arbiter = NULL;
-    credit->select_generation = 0;
-    credit->select_bound = 0;
+    /* Drop the generation loan only after the wake identity is physically
+     * retired. Arbiter rearm is lock-free and may begin immediately once this
+     * counter reaches zero. */
+    release_select_wake_loan_locked(credit);
+    if (pthread_cond_broadcast(&s->credit) != 0) abort();
     maybe_finish_stopped_locked(s, i);
 }
 static WakeCredit* matching_wake_locked(
@@ -282,8 +296,8 @@ static void settle_async_send_wake_locked(
         OresNativeActorScheduler* s, AsyncSendCredit* credit);
 static OresNativeWakePublishStatus publish_select_wake_locked(
         OresNativeActorScheduler* s,
-        OresNativeSelectToken token,
-        OresNativeWakeOutcome outcome);
+        OresNativeSelectWakeTicket ticket,
+        OresNativeSelectToken winner);
 static void service_async_sends_locked(
         OresNativeActorScheduler* s, size_t actor_index);
 static void fail_pending_async_sends_locked(
@@ -482,11 +496,12 @@ static void* carrier(void* raw) {
 
             active_wake->state = WAKE_EMPTY;
             active_wake->ticket = (OresNativeWakeTicket){0};
-            active_wake->select_arbiter = NULL;
-            active_wake->select_generation = 0;
-            active_wake->select_bound = 0;
             --lane->wake_live;
             ++s->wakes_completed;
+            /* Callback stack and wake identity are now retired. Only now may
+             * a new select generation reuse the arbiter. */
+            release_select_wake_loan_locked(active_wake);
+            if (pthread_cond_broadcast(&s->credit) != 0) abort();
             if (deferred_release)
                 retire_async_send_credit_locked(
                     s, deferred_ticket, deferred_release);
@@ -529,7 +544,6 @@ OresNativeActorScheduler* ores_native_actor_scheduler_open_with_wakes(
     if (!s->domain) goto allocation_failed;
     s->actor_count = actors;
     s->next_execution = 1;
-    s->next_select_generation = 1;
     s->per_actor_capacity = capacity;
     s->worker_count = workers;
     s->callback = callback;
@@ -808,6 +822,8 @@ static void retire_async_send_credit_locked(
     credit->wake_bound = 0;
     credit->select_token = (OresNativeSelectToken){0};
     credit->select_bound = 0;
+    credit->select_wake = (OresNativeSelectWakeTicket){0};
+    credit->select_wake_bound = 0;
     credit->release_pending = 0;
     if (pthread_cond_broadcast(&s->credit) != 0) abort();
 }
@@ -843,7 +859,7 @@ static void settle_selectable_failure_locked(
      * a guest branch or fabricating target admission.
      */
     const OresNativeSelectCommitResult selected =
-        ores_native_select_try_commit(credit->select_token);
+        ores_native_select_try_commit_bound(credit->select_token);
     if (selected == ORES_NATIVE_SELECT_WON) {
         credit->state = ORES_NATIVE_ASYNC_SEND_FAILED;
         credit->outcome = outcome;
@@ -864,14 +880,12 @@ static void fail_pending_async_sends_locked(
             continue;
         settle_selectable_failure_locked(credit, outcome);
         credit->sequence = 0;
-        if (credit->select_bound
-                && credit->state == ORES_NATIVE_ASYNC_SEND_FAILED
-                && credit->select_token.notify_scheduler_domain) {
-            const OresNativeWakePublishStatus wake_status =
+        if (credit->select_wake_bound
+                && credit->state == ORES_NATIVE_ASYNC_SEND_FAILED) {
+            const OresNativeWakePublishStatus published =
                 publish_select_wake_locked(
-                    s, credit->select_token, ORES_NATIVE_WAKE_FAILED);
-            if (wake_status != ORES_NATIVE_WAKE_PUBLISHED
-                    && wake_status != ORES_NATIVE_WAKE_PRODUCER_RETIRED)
+                    s, credit->select_wake, credit->select_token);
+            if (published == ORES_NATIVE_WAKE_INVALID)
                 abort();
         }
         settle_async_send_wake_locked(s, credit);
@@ -915,7 +929,7 @@ static void service_async_sends_locked(
 
         if (credit->select_bound) {
             const OresNativeSelectCommitResult selected =
-                ores_native_select_try_commit(credit->select_token);
+                ores_native_select_try_commit_bound(credit->select_token);
             if (selected != ORES_NATIVE_SELECT_WON) {
                 credit->state = ORES_NATIVE_ASYNC_SEND_CANCELLED;
                 credit->outcome = ORES_NATIVE_SEND_CANCELLED;
@@ -940,13 +954,11 @@ static void service_async_sends_locked(
         credit->sequence = 0;
         if (!lane->async_pending) abort();
         --lane->async_pending;
-        if (credit->select_bound
-                && credit->select_token.notify_scheduler_domain) {
-            const OresNativeWakePublishStatus wake_status =
+        if (credit->select_wake_bound) {
+            const OresNativeWakePublishStatus published =
                 publish_select_wake_locked(
-                    s, credit->select_token, ORES_NATIVE_WAKE_READY);
-            if (wake_status != ORES_NATIVE_WAKE_PUBLISHED
-                    && wake_status != ORES_NATIVE_WAKE_PRODUCER_RETIRED)
+                    s, credit->select_wake, credit->select_token);
+            if (published == ORES_NATIVE_WAKE_INVALID)
                 abort();
         }
         settle_async_send_wake_locked(s, credit);
@@ -1157,6 +1169,8 @@ OresNativeSendStatus ores_native_actor_scheduler_submit_async(
     credit->wake_bound = 0;
     credit->select_token = (OresNativeSelectToken){0};
     credit->select_bound = 0;
+    credit->select_wake = (OresNativeSelectWakeTicket){0};
+    credit->select_wake_bound = 0;
     credit->release_pending = 0;
     ++lane->async_live;
 
@@ -1191,18 +1205,18 @@ OresNativeSendStatus ores_native_actor_scheduler_submit_selectable_async(
     if (!out) return ORES_NATIVE_SEND_INVALID_REF;
     *out = (OresNativeAsyncSendTicket){0};
     if (!s || !select_token.arbiter
-            || !ores_native_select_token_registered(select_token))
+            || !ores_native_select_token_registration_identity(select_token))
         return ORES_NATIVE_SEND_INVALID_REF;
 
     lock(s);
 
     /*
-     * The common winner may have committed after the caller's precheck but
-     * before this scheduler acquired its target-credit lock. Detach this arm
-     * without minting any async descriptor in that case.
+     * Ownership of this select arm transfers to the scheduler before target
+     * inspection or descriptor allocation. From this point the caller's copied
+     * token cannot use generic try_commit()/detach() to fabricate a winner.
+     * A concurrent winner/seal makes bind_source fail and this arm is a loser.
      */
-    if (!ores_native_select_token_registered(select_token)) {
-        (void)ores_native_select_detach(select_token);
+    if (!ores_native_select_bind_source(select_token)) {
         unlock(s);
         return ORES_NATIVE_SEND_CANCELLED;
     }
@@ -1215,7 +1229,7 @@ OresNativeSendStatus ores_native_actor_scheduler_submit_selectable_async(
 
     if (immediate_terminal != ORES_NATIVE_SEND_ACCEPTED) {
         const OresNativeSelectCommitResult selected =
-            ores_native_select_try_commit(select_token);
+            ores_native_select_try_commit_bound(select_token);
         if (s->rejected != UINT64_MAX) ++s->rejected;
         unlock(s);
         return selected == ORES_NATIVE_SELECT_WON
@@ -1226,22 +1240,22 @@ OresNativeSendStatus ores_native_actor_scheduler_submit_selectable_async(
     ActorLane* lane = &s->actors[target.actor_slot];
 
     /*
-     * Descriptor/sequence exhaustion means this select arm could not be
-     * registered. It is not an operation-completion event and must not win the
-     * common selection. Detach this arm and let the coordinator fail/cleanup
-     * the partial select setup.
+     * Descriptor/sequence exhaustion is registration/setup failure, not a
+     * ready select event. If another arm won while setup was being classified,
+     * report this arm as CANCELLED rather than leaking a stale resource error.
      */
     if (lane->async_live >= ORES_NATIVE_ASYNC_SENDS_PER_ACTOR
             || lane->next_async_sequence == 0) {
         const int still_open =
-            ores_native_select_token_registered(select_token);
-        (void)ores_native_select_detach(select_token);
+            ores_native_select_token_bound(select_token);
+        (void)ores_native_select_detach_bound(select_token);
         if (s->rejected != UINT64_MAX) ++s->rejected;
         unlock(s);
         return still_open
             ? ORES_NATIVE_SEND_RESOURCE_EXHAUSTED
             : ORES_NATIVE_SEND_CANCELLED;
     }
+
     size_t slot = ORES_NATIVE_ASYNC_SENDS_PER_ACTOR;
     for (size_t i = 0; i < ORES_NATIVE_ASYNC_SENDS_PER_ACTOR; ++i) {
         AsyncSendCredit* candidate = &lane->async_sends[i];
@@ -1253,8 +1267,8 @@ OresNativeSendStatus ores_native_actor_scheduler_submit_selectable_async(
     }
     if (slot == ORES_NATIVE_ASYNC_SENDS_PER_ACTOR) {
         const int still_open =
-            ores_native_select_token_registered(select_token);
-        (void)ores_native_select_detach(select_token);
+            ores_native_select_token_bound(select_token);
+        (void)ores_native_select_detach_bound(select_token);
         if (s->rejected != UINT64_MAX) ++s->rejected;
         unlock(s);
         return still_open
@@ -1273,6 +1287,8 @@ OresNativeSendStatus ores_native_actor_scheduler_submit_selectable_async(
     credit->wake_bound = 0;
     credit->select_token = select_token;
     credit->select_bound = 1;
+    credit->select_wake = (OresNativeSelectWakeTicket){0};
+    credit->select_wake_bound = 0;
     credit->release_pending = 0;
     credit->state = ORES_NATIVE_ASYNC_SEND_PENDING;
     credit->outcome = ORES_NATIVE_SEND_MAILBOX_FULL;
@@ -1286,15 +1302,96 @@ OresNativeSendStatus ores_native_actor_scheduler_submit_selectable_async(
     };
 
     /*
-     * If target credit is already free this call may settle immediately, but
-     * only service_async_sends_locked may attempt the select CAS and enqueue.
-     * Thus winner commit and message publication share this scheduler critical
-     * section and no losing arm can publish a payload.
+     * Even if target credit is already free, only service_async_sends_locked
+     * may commit the BOUND arm and publish DATA. Winner CAS and mailbox
+     * publication therefore remain in one scheduler critical section.
      */
     service_async_sends_locked(s, (size_t)target.actor_slot);
     if (pthread_cond_broadcast(&s->credit) != 0) abort();
     unlock(s);
     return ORES_NATIVE_SEND_ACCEPTED;
+}
+
+OresNativeSendStatus ores_native_actor_scheduler_submit_selectable_async_with_wake(
+        OresNativeActorScheduler* s, OresNativeActorRef target,
+        uint64_t payload, OresNativeSelectToken select_token,
+        OresNativeSelectWakeTicket select_wake,
+        OresNativeAsyncSendTicket* out) {
+    if (!s || !out || !select_token.arbiter
+            || select_wake.arbiter != select_token.arbiter
+            || select_wake.selection_generation
+                != select_token.selection_generation)
+        return ORES_NATIVE_SEND_INVALID_REF;
+
+    const OresNativeSendStatus status =
+        ores_native_actor_scheduler_submit_selectable_async(
+            s, target, payload, select_token, out);
+
+    /*
+     * Immediate INVALID_REF/TERMINATED is a terminal selectable event and may
+     * have committed this arm without minting a descriptor. Publish the common
+     * generation wake directly in that case.
+     */
+    if (status != ORES_NATIVE_SEND_ACCEPTED) {
+        uint64_t winner = UINT64_MAX;
+        if ((status == ORES_NATIVE_SEND_INVALID_REF
+                    || status == ORES_NATIVE_SEND_TERMINATED)
+                && ores_native_select_winner_generation(
+                    select_token.arbiter,
+                    select_token.selection_generation,
+                    &winner)
+                && winner == select_token.arm) {
+            const OresNativeWakePublishStatus published =
+                ores_native_actor_scheduler_publish_select_wake(
+                    s, select_wake, select_token);
+            if (published == ORES_NATIVE_WAKE_INVALID)
+                return ORES_NATIVE_SEND_RESOURCE_EXHAUSTED;
+        }
+        return status;
+    }
+
+    /*
+     * No external observer can know the newly minted ticket before this call
+     * returns, so descriptor identity cannot be released during this bind.
+     * Target credit/STOP may settle it concurrently; terminal winners publish
+     * the common wake here, while still-PENDING descriptors retain the wake
+     * for service_async_sends_locked().
+     */
+    lock(s);
+    AsyncSendCredit* credit = matching_async_send_locked(s, *out);
+    if (!credit || !credit->select_bound
+            || credit->select_token.arbiter != select_token.arbiter
+            || credit->select_token.selection_generation
+                != select_token.selection_generation
+            || credit->select_token.arm_generation
+                != select_token.arm_generation
+            || credit->select_token.arm != select_token.arm) {
+        unlock(s);
+        return ORES_NATIVE_SEND_INVALID_REF;
+    }
+
+    credit->select_wake = select_wake;
+    credit->select_wake_bound = 1;
+
+    if (credit->state == ORES_NATIVE_ASYNC_SEND_READY
+            || credit->state == ORES_NATIVE_ASYNC_SEND_FAILED) {
+        uint64_t winner = UINT64_MAX;
+        if (ores_native_select_winner_generation(
+                select_token.arbiter,
+                select_token.selection_generation,
+                &winner)
+                && winner == select_token.arm) {
+            const OresNativeWakePublishStatus published =
+                publish_select_wake_locked(
+                    s, select_wake, select_token);
+            if (published == ORES_NATIVE_WAKE_INVALID) {
+                unlock(s);
+                return ORES_NATIVE_SEND_RESOURCE_EXHAUSTED;
+            }
+        }
+    }
+    unlock(s);
+    return status;
 }
 
 int ores_native_actor_scheduler_async_send_status(
@@ -1344,7 +1441,7 @@ int ores_native_actor_scheduler_cancel_async_send(
         ActorLane* lane = &s->actors[ticket.target.actor_slot];
         if (!lane->async_pending) abort();
         if (credit->select_bound)
-            (void)ores_native_select_detach(credit->select_token);
+            (void)ores_native_select_detach_bound(credit->select_token);
         --lane->async_pending;
         credit->state = ORES_NATIVE_ASYNC_SEND_CANCELLED;
         credit->outcome = ORES_NATIVE_SEND_CANCELLED;
@@ -1470,75 +1567,6 @@ static WakeCredit* matching_wake_locked(
     return w;
 }
 
-static WakeCredit* matching_select_wake_locked(
-        OresNativeActorScheduler* s,
-        OresNativeSelectToken token) {
-    if (!s || !token.notify_scheduler_domain
-            || token.notify_scheduler_domain != s->domain
-            || token.notify_producer_slot >= s->actor_count
-            || token.notify_wake_slot >= ORES_NATIVE_WAKE_CREDITS_PER_ACTOR)
-        return NULL;
-
-    ActorLane* producer = &s->actors[token.notify_producer_slot];
-    if (!producer->spawned
-            || producer->generation != token.notify_producer_generation
-            || !producer->wakes)
-        return NULL;
-
-    WakeCredit* wake = &producer->wakes[token.notify_wake_slot];
-    if (wake->state == WAKE_EMPTY
-            || wake->generation != token.notify_wake_generation
-            || !wake->select_bound
-            || wake->select_arbiter != token.arbiter
-            || wake->select_generation != token.selection_generation
-            || wake->ticket.producer.scheduler_domain != s->domain
-            || wake->ticket.producer.actor_slot != token.notify_producer_slot
-            || wake->ticket.producer.generation
-                != token.notify_producer_generation
-            || wake->ticket.descriptor_slot != UINT64_MAX
-            || wake->ticket.descriptor_generation
-                != token.selection_generation)
-        return NULL;
-    return wake;
-}
-
-static OresNativeWakePublishStatus publish_select_wake_locked(
-        OresNativeActorScheduler* s,
-        OresNativeSelectToken token,
-        OresNativeWakeOutcome outcome) {
-    if (outcome != ORES_NATIVE_WAKE_READY
-            && outcome != ORES_NATIVE_WAKE_CANCELLED
-            && outcome != ORES_NATIVE_WAKE_FAILED)
-        return ORES_NATIVE_WAKE_INVALID;
-    if (!ores_native_select_token_won(token))
-        return ORES_NATIVE_WAKE_INVALID;
-
-    WakeCredit* wake = matching_select_wake_locked(s, token);
-    if (!wake || wake->state != WAKE_RESERVED)
-        return ORES_NATIVE_WAKE_INVALID;
-
-    ActorLane* producer = &s->actors[token.notify_producer_slot];
-    if (s->retired || producer->retired) {
-        release_wake_locked(
-            s, (size_t)token.notify_producer_slot, wake);
-        return ORES_NATIVE_WAKE_PRODUCER_RETIRED;
-    }
-
-    if (!s->reserved_wakes || s->accepted == UINT64_MAX) abort();
-    const int new_lane = !producer->active && !lane_has_work(producer);
-    --s->reserved_wakes;
-    wake->ticket.completion_code = token.arm + UINT64_C(1);
-    wake->outcome = outcome;
-    wake->state = WAKE_READY;
-    ++producer->wake_ready;
-    if (new_lane) ++s->runnable_lanes;
-    ++s->reserved_executions;
-    ++s->accepted;
-    ++s->outstanding;
-    pthread_cond_signal(&s->ready);
-    return ORES_NATIVE_WAKE_PUBLISHED;
-}
-
 static OresNativeWakeOutcome async_send_terminal_wake_outcome(
         const AsyncSendCredit* credit) {
     if (!credit) abort();
@@ -1627,9 +1655,6 @@ static int reserve_wake_locked_impl(
 
     ++w->generation;
     const size_t slot = (size_t)(w - lane->wakes);
-    w->select_arbiter = NULL;
-    w->select_generation = 0;
-    w->select_bound = 0;
     w->ticket = (OresNativeWakeTicket){
         .producer = producer, .target = target,
         .slot = slot, .slot_generation = w->generation,
@@ -1640,11 +1665,172 @@ static int reserve_wake_locked_impl(
         .descriptor_slot = descriptor_slot,
         .completion_code = 0
     };
+    w->select_arbiter = NULL;
+    w->select_generation = 0;
+    w->select_bound = 0;
     w->state = WAKE_RESERVED;
     ++s->reserved_wakes;
     ++lane->wake_live;
     *out = w->ticket;
     return 1;
+}
+
+static OresNativeWakePublishStatus publish_select_wake_locked(
+        OresNativeActorScheduler* s,
+        OresNativeSelectWakeTicket ticket,
+        OresNativeSelectToken winner) {
+    if (!s || !ticket.arbiter || !ticket.selection_generation
+            || winner.arbiter != ticket.arbiter
+            || winner.selection_generation != ticket.selection_generation
+            || !winner.arm_generation)
+        return ORES_NATIVE_WAKE_INVALID;
+
+    uint64_t winning_arm = UINT64_MAX;
+    if (!ores_native_select_winner_generation(
+            ticket.arbiter,
+            ticket.selection_generation,
+            &winning_arm)
+            || winning_arm != winner.arm)
+        return ORES_NATIVE_WAKE_INVALID;
+
+    WakeCredit* w = matching_wake_locked(s, ticket.wake);
+    if (!w || !w->select_bound
+            || w->select_arbiter != ticket.arbiter
+            || w->select_generation != ticket.selection_generation)
+        return ORES_NATIVE_WAKE_INVALID;
+
+    /*
+     * Publication is one-shot but idempotent for the exact committed winner.
+     * A duplicate source/coordinator observer while the wake is already READY
+     * or EXECUTING must not enqueue a second continuation or turn a benign
+     * duplicate into a scheduler abort.
+     */
+    if (w->state == WAKE_READY || w->state == WAKE_EXECUTING)
+        return w->ticket.completion_code == winning_arm + UINT64_C(1)
+            ? ORES_NATIVE_WAKE_PUBLISHED
+            : ORES_NATIVE_WAKE_INVALID;
+    if (w->state != WAKE_RESERVED)
+        return ORES_NATIVE_WAKE_INVALID;
+
+    ActorLane* producer = &s->actors[ticket.wake.producer.actor_slot];
+    if (s->retired || producer->retired) {
+        release_wake_locked(
+            s, (size_t)ticket.wake.producer.actor_slot, w);
+        return ORES_NATIVE_WAKE_PRODUCER_RETIRED;
+    }
+
+    if (!s->reserved_wakes || s->accepted == UINT64_MAX) abort();
+    const int new_lane = !producer->active && !lane_has_work(producer);
+    --s->reserved_wakes;
+    w->ticket.completion_code = winning_arm + UINT64_C(1);
+    w->outcome = ORES_NATIVE_WAKE_READY;
+    w->state = WAKE_READY;
+    ++producer->wake_ready;
+    if (new_lane) ++s->runnable_lanes;
+    ++s->reserved_executions;
+    ++s->accepted;
+    ++s->outstanding;
+    pthread_cond_signal(&s->ready);
+    return ORES_NATIVE_WAKE_PUBLISHED;
+}
+
+int ores_native_actor_scheduler_reserve_select_wake(
+        OresNativeActorScheduler* s,
+        OresNativeActorRef producer,
+        OresNativeSelectArbiter* arbiter,
+        uint64_t selection_generation,
+        uint64_t continuation_slot,
+        uint64_t continuation_generation,
+        uint64_t code_generation,
+        OresNativeSelectWakeTicket* out) {
+    if (out) *out = (OresNativeSelectWakeTicket){0};
+    if (!s || !out || !arbiter || !selection_generation
+            || !continuation_slot || !continuation_generation
+            || !code_generation)
+        return 0;
+
+    if (!ores_native_select_retain_physical_loan(
+            arbiter, selection_generation))
+        return 0;
+
+    OresNativeWakeTicket wake = {0};
+    lock(s);
+    const int ok = reserve_wake_locked_impl(
+        s, producer, producer,
+        continuation_slot, continuation_generation, code_generation,
+        UINT64_MAX, selection_generation, 0, &wake);
+    if (ok) {
+        WakeCredit* w = matching_wake_locked(s, wake);
+        if (!w || w->state != WAKE_RESERVED || w->select_bound)
+            abort();
+        w->select_arbiter = arbiter;
+        w->select_generation = selection_generation;
+        w->select_bound = 1;
+        *out = (OresNativeSelectWakeTicket){
+            .wake = wake,
+            .arbiter = arbiter,
+            .selection_generation = selection_generation
+        };
+    }
+    unlock(s);
+
+    if (!ok) {
+        if (!ores_native_select_release_physical_loan(
+                arbiter, selection_generation))
+            abort();
+        return 0;
+    }
+    return 1;
+}
+
+OresNativeWakePublishStatus ores_native_actor_scheduler_publish_select_wake(
+        OresNativeActorScheduler* s,
+        OresNativeSelectWakeTicket ticket,
+        OresNativeSelectToken winner) {
+    if (!s) return ORES_NATIVE_WAKE_INVALID;
+    lock(s);
+    const OresNativeWakePublishStatus result =
+        publish_select_wake_locked(s, ticket, winner);
+    unlock(s);
+    return result;
+}
+
+int ores_native_actor_scheduler_cancel_select_wake(
+        OresNativeActorScheduler* s,
+        OresNativeSelectWakeTicket ticket) {
+    if (!s || !ticket.arbiter || !ticket.selection_generation)
+        return 0;
+    lock(s);
+    WakeCredit* w = matching_wake_locked(s, ticket.wake);
+    const int ok = w && w->state == WAKE_RESERVED && w->select_bound
+        && w->select_arbiter == ticket.arbiter
+        && w->select_generation == ticket.selection_generation;
+    if (ok)
+        release_wake_locked(
+            s, (size_t)ticket.wake.producer.actor_slot, w);
+    unlock(s);
+    return ok;
+}
+
+int ores_native_actor_scheduler_wait_select_wake_retired(
+        OresNativeActorScheduler* s,
+        OresNativeSelectWakeTicket ticket) {
+    if (!s || executing != NULL || !ticket.wake.slot_generation)
+        return 0;
+    lock(s);
+    for (;;) {
+        WakeCredit* w = matching_wake_locked(s, ticket.wake);
+        if (!w) {
+            unlock(s);
+            return 1;
+        }
+        if (!w->select_bound || w->select_arbiter != ticket.arbiter
+                || w->select_generation != ticket.selection_generation) {
+            unlock(s);
+            return 0;
+        }
+        if (pthread_cond_wait(&s->credit, &s->lock) != 0) abort();
+    }
 }
 
 int ores_native_actor_scheduler_reserve_wake(
@@ -1663,171 +1849,6 @@ int ores_native_actor_scheduler_reserve_wake(
         code_generation, UINT64_MAX, descriptor_generation, 1, out);
     unlock(s);
     return ok;
-}
-
-static int select_generation_has_live_wake_locked(
-        OresNativeActorScheduler* s,
-        OresNativeSelectArbiter* arbiter,
-        uint64_t selection_generation) {
-    if (!s || !arbiter || !selection_generation) return 1;
-    for (size_t actor = 0; actor < s->actor_count; ++actor) {
-        ActorLane* lane = &s->actors[actor];
-        if (!lane->wakes) continue;
-        for (size_t slot = 0;
-                slot < ORES_NATIVE_WAKE_CREDITS_PER_ACTOR; ++slot) {
-            WakeCredit* wake = &lane->wakes[slot];
-            if (wake->state != WAKE_EMPTY
-                    && wake->select_bound
-                    && wake->select_arbiter == arbiter
-                    && wake->select_generation == selection_generation)
-                return 1;
-        }
-    }
-    return 0;
-}
-
-static int reserve_select_wake_locked_impl(
-        OresNativeActorScheduler* s,
-        OresNativeSelectArbiter* arbiter,
-        size_t arm_count,
-        OresNativeActorRef producer,
-        uint64_t continuation_slot,
-        uint64_t continuation_generation,
-        uint64_t code_generation,
-        int rearm,
-        OresNativeWakeTicket* out) {
-    if (!s || !arbiter || !out || !arm_count
-            || arm_count > ORES_NATIVE_SELECT_MAX_ARMS
-            || !continuation_slot || !continuation_generation
-            || !code_generation)
-        return 0;
-
-    const uint64_t generation = s->next_select_generation;
-    if (!generation || generation == UINT64_MAX)
-        return 0;
-
-    if (rearm) {
-        const uint64_t previous_generation = atomic_load_explicit(
-            &arbiter->generation, memory_order_acquire);
-        if (!previous_generation
-                || select_generation_has_live_wake_locked(
-                    s, arbiter, previous_generation))
-            return 0;
-    }
-
-    OresNativeWakeTicket wake = {0};
-    if (!reserve_wake_locked_impl(
-            s, producer, producer,
-            continuation_slot, continuation_generation, code_generation,
-            UINT64_MAX, generation, 1, &wake))
-        return 0;
-
-    const int arbiter_ok = rearm
-        ? ores_native_select_arbiter_rearm(arbiter, generation, arm_count)
-        : ores_native_select_arbiter_init(arbiter, generation, arm_count);
-    if (!arbiter_ok) {
-        WakeCredit* credit = matching_wake_locked(s, wake);
-        if (!credit || credit->state != WAKE_RESERVED) abort();
-        release_wake_locked(
-            s, (size_t)wake.producer.actor_slot, credit);
-        return 0;
-    }
-
-    WakeCredit* select_wake = matching_wake_locked(s, wake);
-    if (!select_wake || select_wake->state != WAKE_RESERVED)
-        abort();
-    select_wake->select_arbiter = arbiter;
-    select_wake->select_generation = generation;
-    select_wake->select_bound = 1;
-
-    s->next_select_generation =
-        generation == UINT64_MAX - UINT64_C(1)
-            ? UINT64_MAX
-            : generation + UINT64_C(1);
-    *out = wake;
-    return 1;
-}
-
-int ores_native_actor_scheduler_reserve_select_wake(
-        OresNativeActorScheduler* s,
-        OresNativeSelectArbiter* arbiter,
-        size_t arm_count,
-        OresNativeActorRef producer,
-        uint64_t continuation_slot,
-        uint64_t continuation_generation,
-        uint64_t code_generation,
-        OresNativeWakeTicket* out) {
-    if (out) *out = (OresNativeWakeTicket){0};
-    if (!s || !out) return 0;
-    lock(s);
-    const int ok = reserve_select_wake_locked_impl(
-        s, arbiter, arm_count, producer,
-        continuation_slot, continuation_generation, code_generation,
-        0, out);
-    unlock(s);
-    return ok;
-}
-
-int ores_native_actor_scheduler_rearm_select_wake(
-        OresNativeActorScheduler* s,
-        OresNativeSelectArbiter* arbiter,
-        size_t arm_count,
-        OresNativeActorRef producer,
-        uint64_t continuation_slot,
-        uint64_t continuation_generation,
-        uint64_t code_generation,
-        OresNativeWakeTicket* out) {
-    if (out) *out = (OresNativeWakeTicket){0};
-    if (!s || !out) return 0;
-    lock(s);
-    const int ok = reserve_select_wake_locked_impl(
-        s, arbiter, arm_count, producer,
-        continuation_slot, continuation_generation, code_generation,
-        1, out);
-    unlock(s);
-    return ok;
-}
-
-int ores_native_actor_scheduler_attach_select_wake(
-        OresNativeActorScheduler* s,
-        OresNativeSelectToken* token,
-        OresNativeWakeTicket wake) {
-    if (!s || !token) return 0;
-    lock(s);
-    WakeCredit* credit = matching_wake_locked(s, wake);
-    const int ok = credit
-        && credit->state == WAKE_RESERVED
-        && credit->select_bound
-        && credit->select_arbiter == token->arbiter
-        && credit->select_generation == token->selection_generation
-        && wake.descriptor_slot == UINT64_MAX
-        && wake.descriptor_generation == token->selection_generation
-        && wake.producer.scheduler_domain == s->domain
-        && wake.target.scheduler_domain == wake.producer.scheduler_domain
-        && wake.target.actor_slot == wake.producer.actor_slot
-        && wake.target.generation == wake.producer.generation
-        && ores_native_select_token_registered(*token);
-    if (ok) {
-        token->notify_scheduler_domain = s->domain;
-        token->notify_producer_slot = wake.producer.actor_slot;
-        token->notify_producer_generation = wake.producer.generation;
-        token->notify_wake_slot = wake.slot;
-        token->notify_wake_generation = wake.slot_generation;
-    }
-    unlock(s);
-    return ok;
-}
-
-OresNativeWakePublishStatus ores_native_actor_scheduler_publish_select_wake(
-        OresNativeActorScheduler* s,
-        OresNativeSelectToken token,
-        OresNativeWakeOutcome outcome) {
-    if (!s) return ORES_NATIVE_WAKE_INVALID;
-    lock(s);
-    const OresNativeWakePublishStatus status =
-        publish_select_wake_locked(s, token, outcome);
-    unlock(s);
-    return status;
 }
 
 int ores_native_actor_scheduler_bind_async_send_wake(
