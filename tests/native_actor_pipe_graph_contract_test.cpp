@@ -107,6 +107,27 @@ int main() {
     };
     expect(check_actor_pipeline_graph(unicode_stages, unicode_links).size() == 1);
 
+    // Strict graph-string validation must match the Java planner.
+    deny([&] { auto wrong=stages;wrong[0].instance_id=std::string(1, char(0));
+               (void)check_actor_pipeline_graph(wrong, links); });
+    deny([&] { auto wrong=stages;wrong[0].instance_id=std::string(257, 'z');
+               (void)check_actor_pipeline_graph(wrong, links); });
+    deny([&] { auto wrong=stages;wrong[0].outbound=std::string(257, 'x');
+               (void)check_actor_pipeline_graph(wrong, links); });
+    deny([&] { auto wrong=links;wrong[0].payload=std::string(1, char(0));
+               (void)check_actor_pipeline_graph(stages, wrong); });
+    deny([&] { auto wrong=stages;wrong[0].instance_id=std::string(1, char(0x80));
+               (void)check_actor_pipeline_graph(wrong, links); });
+    deny([&] { auto wrong=stages;wrong[0].instance_id=std::string(1, char(0xc0));
+               (void)check_actor_pipeline_graph(wrong, links); });
+    {
+        auto unicode=stages;
+        unicode[0].instance_id=std::string({char(0xc3),char(0xa9)});
+        auto edges=links;
+        for (auto& link: edges)
+            if (link.source == "Source") link.source=unicode[0].instance_id;
+        expect(check_actor_pipeline_graph(unicode, edges).size() == 4);
+    }
     // Two worker *instances* of one nominal actor type are legal. Graph
     // endpoints resolve instance IDs, not nominal class names.
     std::vector<PipeStage> identical_workers = {
@@ -151,4 +172,42 @@ int main() {
                (void)check_actor_pipeline_graph(stages,wrong); });
     deny([&] { auto wrong=stages;wrong.resize(1025,stages[1]);
                (void)check_actor_pipeline_graph(wrong,links); });
+    // Restricted portable guest slice is NOT the host's 1024-stage DAG.
+    // In this context duplicate nominal types require unique instance IDs.
+    std::vector<PipeStage> guest = {
+        {"Parse", PipeRole::duplex, "int", "int", "parse0"},
+        {"Validate", PipeRole::transform, "int", "int", "validate0"},
+        {"Sink", PipeRole::duplex, "int", "int", "sink0"}
+    };
+    const auto admitted = check_actor_pipeline_guest_integer_v1(guest);
+    expect(admitted.size() == 2);
+    expect(admitted[0].source == "parse0"
+           && admitted[0].target == "validate0"
+           && admitted[1].target == "sink0");
+    std::vector<PipeStage> max_guest;
+    max_guest.push_back({"Source", PipeRole::readable, "", "int", "source0"});
+    for (int i = 0; i < 14; ++i)
+        max_guest.push_back({"Transform", PipeRole::transform,
+                            "int", "int", "transform" + std::to_string(i)});
+    max_guest.push_back({"Sink", PipeRole::writable, "int", "", "sink0"});
+    expect(check_actor_pipeline_guest_integer_v1(max_guest).size() == 15);
+    max_guest.insert(max_guest.begin() + 1,
+        {"Transform", PipeRole::transform, "int", "int", "extra"});
+    deny([&] { (void)check_actor_pipeline_guest_integer_v1(max_guest); });
+    deny([&] { (void)check_actor_pipeline_guest_integer_v1(
+        std::vector<PipeStage>{guest[0]}); });
+    deny([&] { auto wrong=guest;wrong[1].inbound="string";
+               (void)check_actor_pipeline_guest_integer_v1(wrong); });
+    deny([&] { auto wrong=guest;wrong[0].inbound="bool";
+               (void)check_actor_pipeline_guest_integer_v1(wrong); });
+    deny([&] { auto wrong=guest;wrong.back().outbound="bool";
+               (void)check_actor_pipeline_guest_integer_v1(wrong); });
+    deny([&] { auto wrong=guest;wrong[1].instance_id="parse0";
+               (void)check_actor_pipeline_guest_integer_v1(wrong); });
+    // The generic host DAG remains unmodified and may handle other nominal
+    // payloads; host transport tests remain an independent proof surface.
+    expect(check_actor_pipeline(std::vector<PipeStage>{
+        {"Source", PipeRole::readable, "", "string"},
+        {"Sink", PipeRole::writable, "string", ""}}).size() == 1);
+
 }
