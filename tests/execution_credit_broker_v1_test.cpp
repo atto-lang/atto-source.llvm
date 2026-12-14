@@ -84,4 +84,58 @@ static void admission_races(){
         need(b.snapshot()->used==0);
     }
 }
-int main(){admission_table();identities();retire_races();admission_races();std::cout<<"NATIVE_CREDIT_PASS cases=376 retirement_races=128 admission_races=128\n";}
+
+static void mixed_lane_traces() {
+  using Small = ExecutionCreditBrokerV1<2>;
+  constexpr unsigned count = 59049;
+  unsigned traces = 0, transitions = 0;
+  const std::array<L,2> ls{L::Shared,L::Control};
+  Small other(1);
+  auto foreign = other.try_acquire(L::Shared).lease.value();
+  for (unsigned cap : {1u,2u}) for (unsigned code=0;code<count;++code) {
+    Small b(cap);
+    std::array<unsigned,2> phase{}, epochs{};
+    std::array<std::optional<Small::Lease>,2> receipts{};
+    std::optional<Small::Lease> stale;
+    bool pending=false;
+    unsigned digits=code;
+    for (unsigned step=0;step<5;++step) {
+      unsigned op=digits%9; digits/=9;
+      unsigned used=(phase[0]!=0)+(phase[1]!=0);
+      auto check=[&](bool ok) {
+        if(!ok) throw std::runtime_error("mixed lane trace cap="+std::to_string(cap)+" code="+std::to_string(code)+" step="+std::to_string(step));
+      };
+      if(op<2) {
+        bool allowed=phase[op]==0&&epochs[op]<2&&used<cap&&!(op==0&&pending&&used+1==cap);
+        auto got=b.try_acquire(ls[op]);
+        check(got.status==(allowed?S::Ok:S::Denied)&&got.lease.has_value()==allowed);
+        if(allowed) {
+          ++epochs[op]; check(got.lease->epoch()==epochs[op]);
+          receipts[op].emplace(*got.lease); phase[op]=1;
+        }
+      } else if(op==2) {
+        bool allowed=phase[0]==1;
+        check(b.cancel(receipts[0]?*receipts[0]:foreign)==(allowed?S::Ok:S::Denied));
+        if(allowed)phase[0]=2;
+      } else if(op==3) {
+        check(b.retire(receipts[0]?*receipts[0]:foreign,false)==S::Denied);
+      } else if(op==4||op==5) {
+        unsigned i=op-4; bool allowed=phase[i]!=0;
+        check(b.retire(receipts[i]?*receipts[i]:foreign,true)==(allowed?S::Ok:S::Denied));
+        if(allowed) {if(!stale)stale.emplace(*receipts[i]);phase[i]=0;}
+      } else if(op==6||op==7) {
+        pending=op==6; check(b.set_control_pending(pending)==S::Ok);
+      } else {
+        const auto& r=stale?*stale:foreign;
+        check(b.cancel(r)==S::Denied);check(b.retire(r,true)==S::Denied);
+      }
+      auto snapshot=b.snapshot();
+      check(snapshot&&snapshot->used==static_cast<unsigned>((phase[0]!=0)+(phase[1]!=0))&&snapshot->capacity==cap&&snapshot->control_pending==pending);
+      ++transitions;
+    }
+    ++traces;
+  }
+  need(traces==118098&&transitions==590490);
+  std::cout<<"MIXED_CREDIT_PASS traces="<<traces<<" transitions="<<transitions<<"\n";
+}
+int main(){mixed_lane_traces();admission_table();identities();retire_races();admission_races();std::cout<<"NATIVE_CREDIT_PASS cases=376 retirement_races=128 admission_races=128\n";}
