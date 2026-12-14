@@ -20,6 +20,7 @@
 // from a bug in this runtime. Both share one address space with every tenant, by design.
 #include "oreslang/runtime/TenantVmGuestAbi.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <future>
@@ -54,7 +55,9 @@ enum class Status {
     SignalHandlerLost, // another component replaced our fault handler, so a guest fault would be fatal
     ActorRestarted,    // this turn failed. The actor restarted from its stored state and goes on
     ActorTerminated,   // the actor spent its restart budget and has ended; the rest of the VM goes on
-    PipelineAborted    // queued for an actor upstream of one that ended: its pipeline stopped
+    PipelineAborted,   // queued for an actor upstream of one that ended: its pipeline stopped
+    IncompatibleCode   // an upgrade would change the memory layout of a kind this VM already has
+    ConfidentialComputeUnavailable // no verified hardware-TEE attestation provider; never downgrade
 };
 const char* to_string(Status status) noexcept;
 
@@ -96,6 +99,10 @@ struct VmSpec {
     const OresVmGuestModule* module = nullptr; // must outlive the VM; no writable globals
     std::shared_ptr<const void> module_owner;  // released after the VM retires
     VmLimits limits;
+    // Host-requested confidentiality, not a guest capability or TEE claim.
+    // Until a verified TEE/attestation/key-release provider is integrated,
+    // TenantVmHost::open must deny this before allocating or publishing a VM.
+    bool require_confidential_compute = false;
 };
 
 struct HostLimits {
@@ -141,6 +148,47 @@ struct VmSnapshot {
     std::uint64_t mail_abandoned = 0;
     std::uint64_t pipelines_aborted = 0;
     std::uint64_t actors_aborted = 0;
+    std::uint64_t code_version = 0;     // 1 at open, +1 per accepted upgrade
+    std::size_t actors_on_old_code = 0; // live actors still in a turn that started before the upgrade
+    bool tracing = false;
+    std::uint64_t spans_recorded = 0;
+    std::uint64_t spans_dropped = 0;  // the buffer was full
+    std::size_t spans_buffered = 0;
+};
+
+struct VmUpgradeResult { Status status = Status::HostClosed; std::uint64_t code_version = 0; };
+
+// W3C trace context, carried in the host-side envelope of actor mail. Guests never see it, so a tenant
+// cannot read or forge it, and it is correlation only: it never carries identity or authority.
+struct TraceContext {
+    std::array<std::uint8_t, 16> trace_id{};
+    std::array<std::uint8_t, 8> span_id{};
+    bool sampled = false;
+};
+// `00-<32 hex>-<16 hex>-<2 hex>`, lowercase, neither id all zero. Anything else is refused.
+bool parse_traceparent(const std::string& header, TraceContext& out);
+std::string format_traceparent(const TraceContext& context);
+
+// One actor turn, recorded only while tracing is on for its VM.
+struct SpanRecord {
+    std::array<std::uint8_t, 16> trace_id{};
+    std::array<std::uint8_t, 8> span_id{};
+    std::array<std::uint8_t, 8> parent_span_id{};
+    bool has_parent = false;
+    std::uint64_t actor_ref = 0;
+    std::uint32_t kind = 0;
+    std::uint64_t code_version = 0; // which code the turn ran on, so spans show an upgrade
+    std::uint64_t start_unix_ns = 0;
+    std::uint64_t end_unix_ns = 0;
+    Status status = Status::Ok;
+    FailReason failure = FailReason::None;
+};
+
+// Per VM, switchable while it runs. Off costs one relaxed load per turn. Spans go to a bounded buffer
+// that drops and counts when full; it never blocks a turn or grows.
+struct TraceSettings {
+    bool enabled = false;
+    std::uint32_t buffer_spans = 4096; // 1..1,048,576
 };
 
 struct TurnResult {
@@ -176,6 +224,35 @@ public:
 struct VmOpenResult { Status status = Status::HostClosed; VmHandle handle; };
 struct VmSpawnResult { Status status = Status::HostClosed; VmActor actor; };
 
+/* Trusted host-only bridge. These callbacks never enter a guest ABI. The
+ * identity is assembled from the verified VmActor handle and live scheduler
+ * state; the host supplies only a broker-authorized numeric tenant ID. The
+ * service is externally owned and MUST outlive the VM's wait_closed() result.
+ *
+ * Both callbacks MUST be bounded, nonallocating and nonblocking: revocation
+ * may execute on a scheduler carrier, with the VM mutex held. Never do
+ * filesystem I/O, join a worker, wait on a condition variable or acquire an
+ * I/O mutex from either callback. The verifier must compare the service's
+ * immutable admitted owner, rather than trusting this numeric struct.
+ *
+ * Revocation failures mean a trusted-host security invariant broke, and
+ * deliberately terminate the host process rather than reuse actor memory
+ * while stale authority could survive. */
+struct HostFsActorIdentity final {
+    std::uint64_t tenant_id = 0;
+    std::uint64_t tenant_generation = 0;
+    std::uint64_t actor_ref = 0;
+    std::uint64_t actor_incarnation = 0;
+};
+struct HostFsLifecycleBinding final {
+    std::uint64_t trusted_tenant_id = 0;
+    void* trusted_service = nullptr;
+    bool (*matches)(void*, const HostFsActorIdentity&) noexcept = nullptr;
+    bool (*revoke)(void*, const HostFsActorIdentity&) noexcept = nullptr;
+};
+
+
+
 struct HostStats {
     std::size_t live_vms = 0;
     std::uint64_t admitted_heap_bytes = 0;
@@ -198,8 +275,34 @@ public:
     VmSpawnResult spawn_actor(const VmHandle& vm, std::uint32_t kind);
     // Never blocks. Exactly one terminal result is delivered per admitted call.
     std::future<TurnResult> call(const VmActor& actor, std::vector<std::uint8_t> payload);
+    // The same, as a child of `parent` (for example from an incoming traceparent). Mail the turn sends
+    // carries the turn's own span as its parent, so a pipeline of actors becomes one trace.
+    std::future<TurnResult> call(const VmActor& actor, std::vector<std::uint8_t> payload, const TraceContext& parent);
     // Queued mail still runs; then the actor's memory is scrubbed and its slot reusable.
     Status stop_actor(const VmActor& actor);
+
+    // Hot upgrade: replaces this VM's guest code while it runs, without losing actor state. Used for
+    // new code versions and for instrumented (tracing) builds of the same code, and back again.
+    //  - Every kind the VM already has must keep its memory layout; new kinds may be appended.
+    //  - Each actor's region (state and heap) and stored state are kept. Its instance memory, which
+    //    lowered code fills with Wasm globals and function tables, is cleared at the switch, so the
+    //    new code re-creates it and resumes from stored state, as after a restart.
+    //  - Idle actors switch at once. An actor in a turn finishes that turn on the old code and
+    //    switches when it ends. The old code (and module_owner) is released when no actor uses it.
+    // Which artifact to install is the caller's decision: like open, this checks layout, not provenance.
+    VmUpgradeResult upgrade(const VmHandle& vm, const OresVmGuestModule* module,
+                            std::shared_ptr<const void> module_owner);
+
+    Status set_tracing(const VmHandle& vm, TraceSettings settings);
+    // Oldest first. The exporter calls this off the execution path.
+    std::vector<SpanRecord> drain_spans(const VmHandle& vm, std::size_t max);
+    // Queued mail still runs; then the actor's memory is scrubbed and its slot reusable.
+    Status stop_actor(const VmActor& actor);
+    // Trusted host registration only. The caller must already own a six-layer
+    // signed-admitted broker/service bound to this actor incarnation.
+    // No FS callbacks are made available to ABI-v4 or ABI-v5 guest code.
+    Status bind_actor_fs_lifecycle(const VmActor& actor,
+                                   const HostFsLifecycleBinding& binding);
 
     Status begin_shutdown(const VmHandle& vm);
     Status kill(const VmHandle& vm);

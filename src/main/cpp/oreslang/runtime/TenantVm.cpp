@@ -2,6 +2,11 @@
 
 #include <algorithm>
 #include <array>
+#include "oreslang/runtime/TenantVmCpuAccounting.hpp"
+#include "oreslang/runtime/ActorSlabHeap32.hpp"
+#include "oreslang/runtime/TenantVmFsTurnAuth.hpp"
+
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -16,6 +21,7 @@
 #include <map>
 #include <mutex>
 #include <pthread.h>
+#include <random>
 #include <stdexcept>
 #include <sys/mman.h>
 #include <thread>
@@ -55,6 +61,8 @@ const char* to_string(Status s) noexcept {
         case Status::ActorRestarted: return "ActorRestarted";
         case Status::ActorTerminated: return "ActorTerminated";
         case Status::PipelineAborted: return "PipelineAborted";
+        case Status::IncompatibleCode: return "IncompatibleCode";
+        case Status::ConfidentialComputeUnavailable: return "ConfidentialComputeUnavailable";
     }
     return "Unknown";
 }
@@ -97,6 +105,7 @@ constexpr int kHeapClasses = 21;                  // 16 B to 16 MiB; larger bloc
 constexpr std::uint32_t kMinHeapClassBytes = 16;
 constexpr int kCarrierSpins = 200;
 constexpr std::uint32_t kMaxCommitSends = 64;
+constexpr int kCarrierSpins = 200;
 
 inline void cpu_relax() {
 #if defined(__aarch64__)
@@ -155,15 +164,42 @@ struct Mail {
     std::vector<std::uint8_t> bytes;
     bool has_promise = false;
     std::promise<TurnResult> promise;
+    // Host-side envelope: the sender's trace context. Never copied into the cage.
+    TraceContext trace;
+    bool traced = false;
+};
+
+// One installed version of a VM's guest code. Actors hold it, so it outlives every turn that uses it.
+struct Code {
+    const OresVmGuestModule* module = nullptr;
+    std::shared_ptr<const void> owner; // e.g. the mapped library; released with the last actor on this version
+    std::uint64_t version = 0;
 };
 
 struct Actor {
-    const OresVmGuestKind* kind = nullptr;
+    const OresVmGuestKind* kind = nullptr; // points into code->module, so only valid while code is held
+    std::shared_ptr<const Code> code;
+    std::uint32_t kind_index = 0;
+    // The span of the turn this actor is in, while tracing. Mail it sends becomes that span's child.
+    TraceContext turn_trace;
+    bool turn_traced = false;
     std::uint32_t generation = 0; // bumped at every release, so stale refs never match
     std::uint32_t region = 0;
     std::uint32_t region_bytes = 0;
     std::uint32_t heap_used = 0;
     std::unique_ptr<std::uint32_t[]> heap_free; // per size class, allocated on the first free
+};
+
+struct Actor {
+    const OresVmGuestKind* kind = nullptr;
+    std::uint32_t generation = 0; // bumped at every release, so stale refs never match
+    std::uint64_t fs_incarnation = 1; // restart changes this even when actor ref remains
+    HostFsLifecycleBinding fs_lifecycle{}; // trusted borrowed service, never guest-visible
+    HostFsActorIdentity fs_bound_owner{};
+    std::uint32_t region = 0;
+    std::uint32_t region_bytes = 0;
+    // Trusted bitmap metadata; allocated at actor spawn, never in guest cage.
+    std::unique_ptr<ActorSlabHeap32> heap_allocator;
     std::unique_ptr<std::uint8_t[]> instance;   // outside the cage: instance_bytes, then stored_bytes
     std::deque<std::uint64_t> recent_failures_ns; // within the restart window, so at most budget + 1
     std::uint64_t backoff_until_ns = 0;           // not schedulable until the watchdog clears this
@@ -182,6 +218,13 @@ struct Actor {
 
 struct Vm {
     std::mutex mutex;
+    VmSpec spec; // spec.module is the code at open; current code is `code`
+    std::shared_ptr<const Code> code;
+    std::atomic<bool> tracing{false};
+    std::uint32_t span_capacity = 4096;
+    std::deque<SpanRecord> spans; // bounded by span_capacity
+    std::uint64_t spans_recorded = 0;
+    std::uint64_t spans_dropped = 0;
     VmSpec spec;
     std::uint64_t generation = 0;
     std::uint8_t* cage = nullptr;
@@ -252,6 +295,8 @@ struct Carrier {
     void* core = nullptr; // TenantVmHost::Core
     const std::shared_ptr<Vm>* vm = nullptr;
     Actor* actor = nullptr;
+    std::uint32_t actor_slot = 0;
+    internal::FsTurnAuth fs_turn{}; // host-only, never guest-visible
 };
 
 // Read in signal handlers, including on threads that never ran a turn. In a library that was
@@ -399,6 +444,26 @@ struct TenantVmHost::Core {
     std::unordered_map<std::string, std::shared_ptr<Vm>> by_id;
     std::unordered_map<std::uint64_t, std::shared_ptr<Vm>> by_generation;
     std::uint64_t next_generation = 1;
+    // Trace and span ids: splitmix64 over a randomly seeded counter. Unique and unpredictable enough
+    // for correlation; they are not secrets and grant nothing.
+    std::atomic<std::uint64_t> id_state{std::random_device{}() ^ (std::uint64_t{std::random_device{}()} << 32)};
+    std::uint64_t next_id() {
+        std::uint64_t z = id_state.fetch_add(0x9E3779B97F4A7C15ull, std::memory_order_relaxed) + 0x9E3779B97F4A7C15ull;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        z ^= z >> 31;
+        return z ? z : 1;
+    }
+    template <std::size_t N> void fill_id(std::array<std::uint8_t, N>& out) {
+        for (std::size_t i = 0; i < N; i += 8) {
+            const std::uint64_t v = next_id();
+            std::memcpy(out.data() + i, &v, std::min<std::size_t>(8, N - i));
+        }
+    }
+    static std::uint64_t unix_ns() {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+    }
     std::uint64_t admitted_heap = 0;
 
     std::mutex ready_mutex;
@@ -505,6 +570,7 @@ struct TenantVmHost::Core {
 
     void run_one_turn(Carrier* c, const std::shared_ptr<Vm>& vm) {
         Mail mail;
+        PendingSpan span;
         Actor* actor = nullptr;
         std::uint32_t slot = 0;
         {
@@ -525,6 +591,7 @@ struct TenantVmHost::Core {
             --vm->inflight;
             refund_mail_locked(*vm, mail.bytes.size());
             ++vm->turns;
+            begin_turn_span_locked(*vm, *actor, mail, span);
             schedule_locked(vm); // others of this VM may run in parallel, at the back of the line
         }
 
@@ -562,6 +629,7 @@ struct TenantVmHost::Core {
                 result.status = Status::PipelineAborted;
                 result.failure = reason;
             } else if (trapped && alive && confined_to_actor(*actor, reason, checked)) {
+            if (trapped && alive && confined_to_actor(*actor, reason, checked)) {
                 if (!mail.has_promise) ++vm->mail_lost;
                 escalate = false;
                 if (restart_allowed_locked(vm, *actor, slot)) {
@@ -607,17 +675,103 @@ struct TenantVmHost::Core {
             std::lock_guard<std::mutex> lock(vm->mutex);
             finish_turn_locked(vm, *actor, slot, over_budget);
         }
+        if (span.recording) end_turn_span(*vm, span, result.status, result.failure != FailReason::None ? result.failure : reason);
         // After the bookkeeping, so that a caller acting on this result sees the actor idle.
         if (mail.has_promise) mail.promise.set_value(std::move(result));
         if (over_budget) fail(vm, FailReason::CpuBudget, 0);
         maybe_retire(vm);
     }
 
+    // A turn's span, between the start of the turn and its result.
+    struct PendingSpan {
+        bool recording = false;
+        SpanRecord record;
+    };
+
+    // Under the VM lock, as the turn takes its mail. With tracing off this is one relaxed load.
+    void begin_turn_span_locked(Vm& vm, Actor& actor, const Mail& mail, PendingSpan& span) {
+        actor.turn_traced = false;
+        if (!vm.tracing.load(std::memory_order_relaxed)) return;
+        TraceContext ctx;
+        if (mail.traced) {
+            ctx.trace_id = mail.trace.trace_id;
+            ctx.sampled = mail.trace.sampled;
+            span.record.parent_span_id = mail.trace.span_id;
+            span.record.has_parent = true;
+        } else {
+            fill_id(ctx.trace_id); // a root: tracing is on for this VM, so it is sampled
+            ctx.sampled = true;
+        }
+        fill_id(ctx.span_id);
+        actor.turn_trace = ctx;
+        actor.turn_traced = true;
+        if (!ctx.sampled) return; // propagate the context, record nothing
+        span.recording = true;
+        span.record.trace_id = ctx.trace_id;
+        span.record.span_id = ctx.span_id;
+        span.record.actor_ref = (std::uint64_t{actor.generation} << 32) | actor.slot;
+        span.record.kind = actor.kind_index;
+        span.record.code_version = actor.code->version;
+        span.record.start_unix_ns = unix_ns();
+    }
+
+    // Mail sent from inside a traced turn is that turn's child.
+    static void stamp_mail(const Actor* self, Mail& mail) {
+        if (!self || !self->turn_traced) return;
+        mail.trace = self->turn_trace;
+        mail.traced = true;
+    }
+
+    void end_turn_span(Vm& vm, PendingSpan& span, Status status, FailReason failure) {
+        span.record.end_unix_ns = unix_ns();
+        span.record.status = status;
+        span.record.failure = failure;
+        std::lock_guard<std::mutex> lock(vm.mutex);
+        ++vm.spans_recorded;
+        if (vm.spans.size() >= vm.span_capacity) { ++vm.spans_dropped; return; }
+        vm.spans.push_back(span.record);
+    }
+
+    // Moves an idle actor onto the VM's current code. Its instance is cleared because lowered code
+    // keeps Wasm globals and function tables there, and a table entry from the old code must never be
+    // called once that code can be unmapped. Region, heap and stored state stay, so the new code
+    // resumes from stored state exactly as after a restart.
+    static void switch_code_locked(Vm& vm, Actor& actor) {
+        if (!actor.live || actor.running || actor.code == vm.code) return;
+        actor.kind = &vm.code->module->kinds[actor.kind_index];
+        if (actor.kind->instance_bytes) std::memset(actor.instance.get(), 0, actor.kind->instance_bytes);
+        actor.code = vm.code;
+    }
+
+    // Same memory layout, so regions, heaps and stored state already allocated stay valid.
+    static bool compatible_code(const OresVmGuestModule& from, const OresVmGuestModule& to) {
+        if (to.kind_count < from.kind_count) return false;
+        for (std::uint32_t i = 0; i < from.kind_count; ++i) {
+            const OresVmGuestKind& a = from.kinds[i];
+            const OresVmGuestKind& b = to.kinds[i];
+            if (a.state_bytes != b.state_bytes || a.heap_bytes != b.heap_bytes ||
+                a.scratch_bytes != b.scratch_bytes || a.instance_bytes != b.instance_bytes ||
+                a.stored_bytes != b.stored_bytes || a.flags != b.flags)
+                return false;
+        }
+        return true;
+    }
+
+    void finish_turn_locked(const std::shared_ptr<Vm>& vm, Actor& actor, std::uint32_t slot, bool& over_budget) {
+        actor.running = false;
+        actor.turn_traced = false;
+        --vm->running;
+        const std::uint64_t budget = vm->spec.limits.cpu_budget_ms;
+        over_budget = budget && vm->cpu_ns.load(std::memory_order_relaxed) / 1000000 > budget;
+        const Phase phase = vm->current_phase();
+        if (phase == Phase::Running || phase == Phase::Quiescing) {
+            // An upgrade that landed during this turn takes effect here, at the turn boundary.
+            switch_code_locked(*vm, actor);
     void finish_turn_locked(const std::shared_ptr<Vm>& vm, Actor& actor, std::uint32_t slot, bool& over_budget) {
         actor.running = false;
         --vm->running;
         const std::uint64_t budget = vm->spec.limits.cpu_budget_ms;
-        over_budget = budget && vm->cpu_ns.load(std::memory_order_relaxed) / 1000000 > budget;
+        over_budget = internal::cpu_budget_exceeded(vm->cpu_ns.load(std::memory_order_relaxed), budget);
         const Phase phase = vm->current_phase();
         if (phase == Phase::Running || phase == Phase::Quiescing) {
             if (actor.stopping && actor.mailbox.empty()) release_actor_locked(*vm, actor, slot);
@@ -649,6 +803,8 @@ struct TenantVmHost::Core {
         if (failures > limits.restart_budget) return false;
         if (limits.restart_backoff_ms) {
             actor.backoff_until_ns = restart_backoff_deadline_ns(now, limits.restart_backoff_ms, failures);
+            const std::uint64_t delay_ns = (std::uint64_t{limits.restart_backoff_ms} * 1000000) << std::min<std::size_t>(failures - 1, 16);
+            actor.backoff_until_ns = now + delay_ns;
             std::lock_guard<std::mutex> lock(backoff_mutex);
             backoff.push_back(Backoff{actor.backoff_until_ns, vm, slot, actor.generation});
             std::push_heap(backoff.begin(), backoff.end());
@@ -750,6 +906,26 @@ struct TenantVmHost::Core {
         std::uint32_t version = 0;
         std::memcpy(&version, actor.instance.get() + actor.kind->instance_bytes, sizeof version);
         return version;
+    // An I/O service is owned by a single actor incarnation. Revocation
+    // MUST precede restart, memory scrub, and slot reuse. It is a lock-free
+    // trusted host callback; an impossible failure is host-integrity fatal.
+    static void revoke_actor_fs_locked(Actor& actor) noexcept {
+        const HostFsLifecycleBinding bound = actor.fs_lifecycle;
+        if (!bound.revoke) return;
+        const HostFsActorIdentity identity = actor.fs_bound_owner;
+        actor.fs_lifecycle = {};
+        actor.fs_bound_owner = {};
+        if (!bound.revoke(bound.trusted_service, identity)) std::abort();
+    }
+
+    // As it was when spawned, except for what the guest committed to its stored state, and its mail.
+    void reset_actor_locked(Vm& vm, Actor& actor) {
+        revoke_actor_fs_locked(actor);
+        // Restart preserves actor_ref: deny old tickets on the new incarnation.
+        actor.fs_incarnation = internal::next_fs_incarnation(actor.fs_incarnation);
+        std::memset(vm.cage + actor.region, 0, actor.region_bytes);
+        if (actor.kind->instance_bytes) std::memset(actor.instance.get(), 0, actor.kind->instance_bytes);
+        if (actor.heap_allocator) actor.heap_allocator->reset();
     }
 
     FailReason classify(const Vm& vm, Carrier* c, std::uint64_t& fault_offset) const {
@@ -808,6 +984,7 @@ struct TenantVmHost::Core {
 
         c->vm = &shared;
         c->actor = &actor;
+        c->actor_slot = slot;
         c->trap_reason = FailReason::None;
         c->trap_was_checked = false;
         const std::uint64_t started = now_ns();
@@ -816,6 +993,9 @@ struct TenantVmHost::Core {
         c->restartable_turn.store((kind->flags & ORES_VM_KIND_RESTARTABLE) != 0, std::memory_order_relaxed);
         c->vm_generation.store(vm.generation, std::memory_order_seq_cst);
         c->current_seq = c->turn_seq.fetch_add(1, std::memory_order_seq_cst) + 1; // now odd
+        c->fs_turn = internal::FsTurnAuth{vm.generation, self, actor.fs_incarnation,
+                                            c->current_seq, actor.region, actor.region_bytes,
+                                            scratch, kind->scratch_bytes};
         std::int64_t value = 0;
         bool completed = false;
         // Pairs with fail(): it publishes the phase and then scans carriers, this announces
@@ -829,6 +1009,10 @@ struct TenantVmHost::Core {
         c->turn_seq.fetch_add(1, std::memory_order_seq_cst); // even again
         const std::uint64_t spent = now_ns() - started;
         vm.cpu_ns.fetch_add(spent, std::memory_order_relaxed);
+        c->fs_turn = {}; // cannot carry authority to a later tenant or turn
+        c->actor_slot = 0;
+        const std::uint64_t spent = now_ns() - started;
+        internal::charge_cpu(vm.cpu_ns, spent);
         vm.vtime_ns.fetch_add(spent, std::memory_order_relaxed);
         c->vm = nullptr;
         c->actor = nullptr;
@@ -909,6 +1093,8 @@ struct TenantVmHost::Core {
 
     Status spawn_locked(const std::shared_ptr<Vm>& vm, std::uint32_t kind_index, std::uint64_t& out_ref) {
         Vm& v = *vm;
+        if (kind_index >= v.code->module->kind_count) return Status::BadKind;
+        const OresVmGuestKind* kind = &v.code->module->kinds[kind_index];
         if (kind_index >= v.spec.module->kind_count) return Status::BadKind;
         const OresVmGuestKind* kind = &v.spec.module->kinds[kind_index];
         if (v.live_actors >= v.spec.limits.max_actors) return Status::ActorQuota;
@@ -919,6 +1105,11 @@ struct TenantVmHost::Core {
         std::unique_ptr<std::uint8_t[]> instance;
         const std::uint64_t instance_total = std::uint64_t{kind->instance_bytes} + kind->stored_bytes;
         if (instance_total) instance.reset(new std::uint8_t[instance_total]());
+        // Allocate trusted sidecars BEFORE region admission: no host allocation
+        // occurs when this actor calls alloc/free or after a guest restart.
+        std::unique_ptr<ActorSlabHeap32> heap_allocator;
+        if (kind->heap_bytes != 0)
+            heap_allocator = std::make_unique<ActorSlabHeap32>(kind->heap_bytes);
         std::uint32_t region = 0;
         if (!allocate_region_locked(v, bytes, region)) return Status::HeapBudget;
         std::uint32_t slot;
@@ -931,6 +1122,8 @@ struct TenantVmHost::Core {
         }
         Actor& actor = *v.actors[slot];
         actor.kind = kind;
+        actor.code = v.code;
+        actor.kind_index = kind_index;
         actor.slot = slot;
         actor.parent = 0;
         actor.aborted = false;
@@ -938,6 +1131,14 @@ struct TenantVmHost::Core {
         actor.region_bytes = bytes;
         actor.heap_used = 0;
         actor.heap_free.reset();
+        actor.fs_lifecycle = {};
+        actor.fs_bound_owner = {};
+        actor.fs_incarnation = 1; // a reused slot has a new actor ref generation
+        actor.region = region;
+        actor.region_bytes = bytes;
+        if (heap_allocator) heap_allocator->bind(v.cage, static_cast<std::uint32_t>(
+            std::uint64_t{region} + kind->state_bytes));
+        actor.heap_allocator = std::move(heap_allocator);
         actor.instance = std::move(instance);
         v.instance_bytes += std::uint64_t{kind->instance_bytes} + kind->stored_bytes;
         actor.recent_failures_ns.clear();
@@ -973,16 +1174,25 @@ struct TenantVmHost::Core {
     static std::vector<std::uint64_t>& pending_stops(Vm& vm) { return vm.pending_stops; }
 
     void release_one_locked(Vm& vm, Actor& actor, std::uint32_t slot) {
+    // Scrubs before reuse, so a later actor can never read what this one left behind.
+    void release_actor_locked(Vm& vm, Actor& actor, std::uint32_t slot) {
+        revoke_actor_fs_locked(actor);
         std::memset(vm.cage + actor.region, 0, actor.region_bytes);
         vm.free_regions[actor.region_bytes].push_back(actor.region);
         vm.used -= actor.region_bytes;
         vm.instance_bytes -= std::uint64_t{actor.kind->instance_bytes} + actor.kind->stored_bytes;
         actor.instance.reset();
         actor.heap_free.reset();
+        actor.kind = nullptr;
+        actor.code.reset(); // may release an old code version once its last actor is gone
         vm.pending_stops.insert(vm.pending_stops.end(), actor.children.begin(), actor.children.end());
         actor.children.clear();
         actor.live = false;
         actor.stopping = false;
+        actor.heap_allocator.reset();
+        actor.live = false;
+        actor.stopping = false;
+        actor.fs_incarnation = internal::next_fs_incarnation(actor.fs_incarnation);
         ++actor.generation;
         // Past the last generation a ref could be reused, so this slot is simply retired.
         if (actor.generation < kMaxGeneration) vm.free_slots.push_back(slot);
@@ -1035,6 +1245,31 @@ struct TenantVmHost::Core {
     // contained as well.
     static Carrier* host_enter() {
         Carrier* c = t_carrier;
+    // Scheduler-only authority. No guest-supplied tenant/actor numbers, base
+    // pointers or bearer tokens may enter this path. ABI v5 stays disabled.
+    static bool authenticated_fs_turn(const Carrier* c) noexcept {
+        if (!c || c != t_carrier || !c->core || !c->vm || !(*c->vm) ||
+            !c->actor || !c->actor->kind || !c->in_guest) return false;
+        const Vm& vm = **c->vm;
+        const Actor& actor = *c->actor;
+        const Phase phase = vm.current_phase();
+        if (phase != Phase::Running && phase != Phase::Quiescing) return false;
+        const std::uint64_t seq = c->turn_seq.load(std::memory_order_seq_cst);
+        if (seq != c->current_seq ||
+            c->abort_seq.load(std::memory_order_acquire) == seq) return false;
+        const std::uint64_t scratch = std::uint64_t{actor.region} +
+                                      actor.kind->state_bytes + actor.kind->heap_bytes;
+        if (scratch > UINT32_MAX) return false;
+        const internal::FsTurnAuth live{vm.generation,
+            (std::uint64_t{actor.generation} << 32) | c->actor_slot,
+            actor.fs_incarnation, seq, actor.region, actor.region_bytes,
+            static_cast<std::uint32_t>(scratch), actor.kind->scratch_bytes};
+        return internal::same_fs_turn(c->fs_turn, live);
+    }
+
+    static Carrier* host_enter() {
+        Carrier* c = t_carrier;
+        if (!authenticated_fs_turn(c)) return nullptr;
         const auto sp = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
         const auto stack_low = reinterpret_cast<std::uintptr_t>(c->stack_guard_low) + kCarrierGuardBytes;
         if (sp < stack_low + kHostCallStackBytes) {
@@ -1096,11 +1331,25 @@ struct TenantVmHost::Core {
         std::memcpy(vm.cage + offset, &actor.heap_free[index], sizeof(std::uint32_t));
         actor.heap_free[index] = offset;
         return 1;
+    // The C ABI still returns direct Offset32 values. All allocation state
+    // lives in a preallocated, trusted actor-private bitmap sidecar; guests
+    // cannot poison free-list links, double-free a currently free slab slot,
+    // or force host allocation from the alloc/free hot path. This is NOT a
+    // generational capability ABI: stale offsets after reuse are gated by
+    // compiler ownership/lifetime analysis until a separately versioned ABI.
+    static std::uint32_t alloc_impl(Vm&, Actor& actor, std::uint32_t bytes,
+                                    std::uint32_t alignment) noexcept {
+        return actor.heap_allocator ? actor.heap_allocator->allocate(bytes, alignment) : 0;
+    }
+    static int free_impl(Vm&, Actor& actor, std::uint32_t offset,
+                         std::uint32_t bytes, std::uint32_t alignment) noexcept {
+        return actor.heap_allocator && actor.heap_allocator->release(offset, bytes, alignment) ? 1 : 0;
     }
 
     // Host calls run on the guest's stack, under a C frame. No exception may cross it.
     static std::uint32_t host_alloc(std::uint32_t bytes, std::uint32_t alignment) {
         Carrier* c = host_enter();
+        if (!c) return 0;
         const std::uint32_t result = alloc_impl(**c->vm, *c->actor, bytes, alignment);
         host_leave(c);
         return result;
@@ -1108,6 +1357,7 @@ struct TenantVmHost::Core {
 
     static int host_free(std::uint32_t offset, std::uint32_t bytes, std::uint32_t alignment) {
         Carrier* c = host_enter();
+        if (!c) return 0;
         int result = 0;
         try {
             result = free_impl(**c->vm, *c->actor, offset, bytes, alignment);
@@ -1119,6 +1369,8 @@ struct TenantVmHost::Core {
 
     int send_impl(const std::shared_ptr<Vm>& shared, const Actor& sender, std::uint64_t target,
                   std::uint32_t offset, std::uint32_t length) {
+    int send_impl(const std::shared_ptr<Vm>& shared, const Actor* self, std::uint64_t target, std::uint32_t offset, std::uint32_t length) {
+    int send_impl(const std::shared_ptr<Vm>& shared, std::uint64_t target, std::uint32_t offset, std::uint32_t length) {
         Vm& vm = *shared;
         if (length > vm.spec.limits.max_payload_bytes) return 0;
         std::lock_guard<std::mutex> lock(vm.mutex);
@@ -1140,6 +1392,7 @@ struct TenantVmHost::Core {
             return 0;
         Mail mail;
         mail.bytes.assign(vm.cage + offset, vm.cage + offset + length);
+        stamp_mail(self, mail);
         if (!charge_mail_locked(vm, length)) return 0;
         actor->mailbox.push_back(std::move(mail));
         ++vm.inflight;
@@ -1152,6 +1405,11 @@ struct TenantVmHost::Core {
         int result = 0;
         try {
             result = static_cast<Core*>(c->core)->send_impl(*c->vm, *c->actor, target, offset, length);
+            result = static_cast<Core*>(c->core)->send_impl(*c->vm, c->actor, target, offset, length);
+        if (!c) return 0;
+        int result = 0;
+        try {
+            result = static_cast<Core*>(c->core)->send_impl(*c->vm, target, offset, length);
         } catch (...) { // out of memory is this guest's refusal, not the process's end
         }
         host_leave(c);
@@ -1172,6 +1430,12 @@ struct TenantVmHost::Core {
         shared->actors[static_cast<std::uint32_t>(ref)]->parent =
             (std::uint64_t{parent.generation} << 32) | parent.slot | (std::uint64_t{1} << 63);
         return reference;
+    std::uint64_t spawn_impl(const std::shared_ptr<Vm>& shared, std::uint32_t kind) {
+        std::lock_guard<std::mutex> lock(shared->mutex);
+        if (shared->current_phase() != Phase::Running) return 0;
+        std::uint64_t ref = 0;
+        if (spawn_locked(shared, kind, ref) != Status::Ok) return 0;
+        return ref | (std::uint64_t{1} << 63); // so slot 0, generation 0 is not the failure value
     }
 
     static std::uint64_t host_spawn(std::uint32_t kind) {
@@ -1179,6 +1443,10 @@ struct TenantVmHost::Core {
         std::uint64_t result = 0;
         try {
             result = static_cast<Core*>(c->core)->spawn_impl(*c->vm, *c->actor, kind);
+        if (!c) return 0;
+        std::uint64_t result = 0;
+        try {
+            result = static_cast<Core*>(c->core)->spawn_impl(*c->vm, kind);
         } catch (...) {
         }
         host_leave(c);
@@ -1191,6 +1459,7 @@ struct TenantVmHost::Core {
         Actor* actor = resolve_actor_locked(*shared, target);
         if (!actor || actor->stopping) return 0;
         actor->stopping = true;
+        revoke_actor_fs_locked(*actor);
         if (!actor->running && actor->mailbox.empty())
             release_actor_locked(*shared, *actor, static_cast<std::uint32_t>(target));
         return 1;
@@ -1203,6 +1472,8 @@ struct TenantVmHost::Core {
             result = static_cast<Core*>(c->core)->stop_impl(*c->vm, target);
         } catch (...) {
         }
+        if (!c) return 0;
+        const int result = static_cast<Core*>(c->core)->stop_impl(*c->vm, target);
         host_leave(c);
         return result;
     }
@@ -1231,6 +1502,7 @@ struct TenantVmHost::Core {
         std::vector<Mail> ready(count);
         for (std::uint32_t i = 0; i < count; ++i) {
             ready[i].bytes.resize(sizeof(std::int64_t));
+            stamp_mail(&self, ready[i]);
             std::memcpy(ready[i].bytes.data(), &sends[i].value, sizeof(std::int64_t));
         }
         for (std::uint32_t i = 0; i < count; ++i) {
@@ -1292,6 +1564,7 @@ struct TenantVmHost::Core {
             vm->terminal.reason = reason;
             vm->terminal.fault_offset = fault_offset;
             for (auto& actor : vm->actors) {
+                revoke_actor_fs_locked(*actor);
                 for (auto& mail : actor->mailbox) {
                     refund_mail_locked(*vm, mail.bytes.size());
                     doomed.push_back(std::move(mail));
@@ -1517,17 +1790,25 @@ TenantVmHost::~TenantVmHost() {
 VmOpenResult TenantVmHost::open(VmSpec spec) {
     VmOpenResult out;
     const auto refuse = [&](Status status) { out.status = status; return out; };
+    // A private mmap cage is not a hardware TEE. This host has no verified
+    // hardware quote/TCB verifier, freshness binding or secret release. Deny
+    // before allocation/tenant publication; never silently open a plain VM.
+    if (spec.require_confidential_compute)
+        return refuse(Status::ConfidentialComputeUnavailable);
     const VmLimits& l = spec.limits;
     if (!valid_tenant_id(spec.tenant_id) || !valid_module(spec.module) || l.heap_bytes == 0 ||
         l.heap_bytes > kAddressableBytes - (std::uint64_t{1} << 20) || l.max_actors == 0 ||
         l.mailbox_capacity == 0 || l.max_inflight == 0 || l.max_parallel_turns == 0 ||
         l.max_payload_bytes == 0 || l.max_reply_bytes == 0 || l.turn_deadline_ms == 0 ||
         l.restart_window_ms == 0)
+        l.max_payload_bytes == 0 || l.max_reply_bytes == 0 || l.turn_deadline_ms == 0)
         return refuse(Status::InvalidArgument);
     if (!handlers_are_ours()) return refuse(Status::SignalHandlerLost);
 
     auto vm = std::make_shared<Vm>();
     vm->spec = std::move(spec);
+    // The owner moves into the first code version, so an upgrade can release it.
+    vm->code = std::make_shared<const Code>(Code{vm->spec.module, std::move(vm->spec.module_owner), 1});
     vm->closed = vm->closed_promise.get_future().share();
     {
         std::lock_guard<std::mutex> lock(core_->registry_mutex);
@@ -1574,6 +1855,10 @@ VmSpawnResult TenantVmHost::spawn_actor(const VmHandle& handle, std::uint32_t ki
 }
 
 std::future<TurnResult> TenantVmHost::call(const VmActor& ref, std::vector<std::uint8_t> payload) {
+    return call(ref, std::move(payload), TraceContext{});
+}
+
+std::future<TurnResult> TenantVmHost::call(const VmActor& ref, std::vector<std::uint8_t> payload, const TraceContext& parent) {
     Status status = Status::Ok;
     auto vm = core_->resolve(ref.root_, ref.vm_, ref.generation_, status);
     if (!vm) return ready_result(status);
@@ -1589,11 +1874,41 @@ std::future<TurnResult> TenantVmHost::call(const VmActor& ref, std::vector<std::
     Mail mail;
     mail.bytes = std::move(payload);
     mail.has_promise = true;
+    // All-zero ids mean no parent: W3C never allows them.
+    const auto nonzero = [](const auto& id) { return std::any_of(id.begin(), id.end(), [](std::uint8_t b) { return b != 0; }); };
+    if (nonzero(parent.trace_id) && nonzero(parent.span_id)) {
+        mail.trace = parent;
+        mail.traced = true;
+    }
     auto future = mail.promise.get_future();
     actor->mailbox.push_back(std::move(mail));
     ++vm->inflight;
     core_->make_ready_locked(vm, static_cast<std::uint32_t>(ref.ref_));
     return future;
+}
+
+Status TenantVmHost::bind_actor_fs_lifecycle(const VmActor& ref,
+                                               const HostFsLifecycleBinding& binding) {
+    // Host-only: the verifier compares a fully admitted service's immutable
+    // actor owner with the identity resolved from this unforgeable VmActor.
+    if (!binding.trusted_tenant_id || !binding.trusted_service ||
+        !binding.matches || !binding.revoke) return Status::InvalidArgument;
+    Status status = Status::Ok;
+    auto vm = core_->resolve(ref.root_, ref.vm_, ref.generation_, status);
+    if (!vm) return status;
+    std::lock_guard<std::mutex> lock(vm->mutex);
+    if (vm->current_phase() != Phase::Running) return Status::NotRunning;
+    Actor* actor = core_->resolve_actor_locked(*vm, ref.ref_);
+    if (!actor) return Status::UnknownActor;
+    if (actor->stopping) return Status::ActorStopping;
+    if (actor->running || actor->fs_lifecycle.revoke) return Status::Busy;
+    if (!actor->fs_incarnation) return Status::NotRunning; // exhausted incarnation
+    const HostFsActorIdentity owner{binding.trusted_tenant_id, vm->generation,
+                                    ref.ref_, actor->fs_incarnation};
+    if (!binding.matches(binding.trusted_service, owner)) return Status::InvalidArgument;
+    actor->fs_bound_owner = owner;
+    actor->fs_lifecycle = binding;
+    return Status::Ok;
 }
 
 Status TenantVmHost::stop_actor(const VmActor& ref) {
@@ -1606,9 +1921,27 @@ Status TenantVmHost::stop_actor(const VmActor& ref) {
     if (!actor) return core_->was_terminated_locked(*vm, ref.ref_) ? Status::ActorTerminated : Status::UnknownActor;
     if (actor->stopping) return Status::ActorStopping;
     actor->stopping = true;
+    Core::revoke_actor_fs_locked(*actor);
     if (!actor->running && actor->mailbox.empty())
         core_->release_actor_locked(*vm, *actor, static_cast<std::uint32_t>(ref.ref_));
     return Status::Ok;
+}
+
+VmUpgradeResult TenantVmHost::upgrade(const VmHandle& handle, const OresVmGuestModule* module,
+                                      std::shared_ptr<const void> module_owner) {
+    VmUpgradeResult out;
+    Status status = Status::Ok;
+    auto vm = core_->resolve(handle.root_, handle.vm_, handle.generation_, status);
+    if (!vm) { out.status = status; return out; }
+    if (!valid_module(module)) { out.status = Status::InvalidArgument; return out; }
+    std::lock_guard<std::mutex> lock(vm->mutex);
+    if (vm->current_phase() != Phase::Running) { out.status = Status::NotRunning; return out; }
+    if (!Core::compatible_code(*vm->code->module, *module)) { out.status = Status::IncompatibleCode; return out; }
+    vm->code = std::make_shared<const Code>(Code{module, std::move(module_owner), vm->code->version + 1});
+    for (auto& actor : vm->actors) Core::switch_code_locked(*vm, *actor);
+    out.status = Status::Ok;
+    out.code_version = vm->code->version;
+    return out;
 }
 
 Status TenantVmHost::begin_shutdown(const VmHandle& handle) {
@@ -1619,6 +1952,7 @@ Status TenantVmHost::begin_shutdown(const VmHandle& handle) {
         std::lock_guard<std::mutex> lock(vm->mutex);
         if (vm->current_phase() != Phase::Running) return Status::NotRunning;
         vm->phase.store(static_cast<int>(Phase::Quiescing), std::memory_order_seq_cst);
+        for (auto& actor : vm->actors) Core::revoke_actor_fs_locked(*actor);
     }
     core_->maybe_retire(vm);
     return Status::Ok;
@@ -1662,6 +1996,13 @@ VmSnapshot TenantVmHost::snapshot(const VmHandle& handle) const {
     out.mail_abandoned = vm->mail_abandoned;
     out.pipelines_aborted = vm->pipelines_aborted;
     out.actors_aborted = vm->actors_aborted;
+    out.code_version = vm->code->version;
+    for (const auto& actor : vm->actors)
+        if (actor->live && actor->code != vm->code) ++out.actors_on_old_code;
+    out.tracing = vm->tracing.load(std::memory_order_relaxed);
+    out.spans_recorded = vm->spans_recorded;
+    out.spans_dropped = vm->spans_dropped;
+    out.spans_buffered = vm->spans.size();
     return out;
 }
 
@@ -1676,6 +2017,76 @@ HostStats TenantVmHost::stats() const {
     out.queued_bytes = core_->queued_bytes.load();
     out.actor_restarts = core_->actor_restarts.load();
     return out;
+}
+
+} // namespace oreslang::runtime::vm
+
+namespace oreslang::runtime::vm {
+
+Status TenantVmHost::set_tracing(const VmHandle& handle, TraceSettings settings) {
+    Status status = Status::Ok;
+    auto vm = core_->resolve(handle.root_, handle.vm_, handle.generation_, status);
+    if (!vm) return status;
+    if (settings.buffer_spans == 0 || settings.buffer_spans > (1u << 20)) return Status::InvalidArgument;
+    std::lock_guard<std::mutex> lock(vm->mutex);
+    if (vm->current_phase() != Phase::Running) return Status::NotRunning;
+    vm->span_capacity = settings.buffer_spans;
+    while (vm->spans.size() > vm->span_capacity) { vm->spans.pop_front(); ++vm->spans_dropped; }
+    vm->tracing.store(settings.enabled, std::memory_order_relaxed);
+    return Status::Ok;
+}
+
+std::vector<SpanRecord> TenantVmHost::drain_spans(const VmHandle& handle, std::size_t max) {
+    std::vector<SpanRecord> out;
+    Status status = Status::Ok;
+    auto vm = core_->resolve(handle.root_, handle.vm_, handle.generation_, status);
+    if (!vm || max == 0) return out;
+    std::lock_guard<std::mutex> lock(vm->mutex);
+    const std::size_t n = std::min(max, vm->spans.size());
+    out.assign(vm->spans.begin(), vm->spans.begin() + static_cast<std::ptrdiff_t>(n));
+    vm->spans.erase(vm->spans.begin(), vm->spans.begin() + static_cast<std::ptrdiff_t>(n));
+    return out;
+}
+
+namespace {
+int hex_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1; // uppercase is not valid traceparent
+}
+template <std::size_t N> bool parse_hex(const std::string& s, std::size_t at, std::array<std::uint8_t, N>& out) {
+    bool nonzero = false;
+    for (std::size_t i = 0; i < N; ++i) {
+        const int hi = hex_value(s[at + 2 * i]), lo = hex_value(s[at + 2 * i + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out[i] = static_cast<std::uint8_t>(hi << 4 | lo);
+        nonzero = nonzero || out[i] != 0;
+    }
+    return nonzero;
+}
+} // namespace
+
+bool parse_traceparent(const std::string& h, TraceContext& out) {
+    if (h.size() != 55 || h.compare(0, 3, "00-") != 0 || h[35] != '-' || h[52] != '-') return false;
+    TraceContext ctx;
+    std::array<std::uint8_t, 1> flags{};
+    if (!parse_hex(h, 3, ctx.trace_id) || !parse_hex(h, 36, ctx.span_id)) return false;
+    const int hi = hex_value(h[53]), lo = hex_value(h[54]);
+    if (hi < 0 || lo < 0) return false;
+    flags[0] = static_cast<std::uint8_t>(hi << 4 | lo);
+    ctx.sampled = (flags[0] & 1) != 0;
+    out = ctx;
+    return true;
+}
+
+std::string format_traceparent(const TraceContext& c) {
+    static const char* digits = "0123456789abcdef";
+    std::string s = "00-";
+    for (auto b : c.trace_id) { s += digits[b >> 4]; s += digits[b & 15]; }
+    s += '-';
+    for (auto b : c.span_id) { s += digits[b >> 4]; s += digits[b & 15]; }
+    s += c.sampled ? "-01" : "-00";
+    return s;
 }
 
 } // namespace oreslang::runtime::vm
