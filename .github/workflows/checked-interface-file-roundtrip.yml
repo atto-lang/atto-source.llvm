@@ -1,0 +1,41 @@
+name: Checked interface file round trip (SELFTEST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/main.cpp'
+      - 'tests/checked_scalar_interface_artifact.py'
+      - 'tests/checked_interface_file_roundtrip.py'
+      - 'tests/checked-interface-shared-roundtrip.sh'
+      - '.github/workflows/checked-interface-file-roundtrip.yml'
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  artifact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build opt-in test compiler and execute artifact checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/checked_scalar_interface_artifact.py)" = f0f4c654ac2ed3bfe2b18c2700fe4e7c10c88e2a
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-19 llvm-19 llvm-19-dev cmake ninja-build libzstd-dev
+          cmake -S . -B "$RUNNER_TEMP/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DATTO_TEST_INTERFACE_CONSUMER=ON -DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm
+          cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc --parallel 2
+          python3 tests/checked_scalar_interface_artifact.py --compiler "$RUNNER_TEMP/build/oreslang-llvmc"
+          test "$(git hash-object tests/checked_interface_file_roundtrip.py)" = cedba593c9db4742687d56d788048d97cd3a74fc
+          python3 tests/checked_interface_file_roundtrip.py --compiler "$RUNNER_TEMP/build/oreslang-llvmc" --clang /usr/bin/clang-19
+          test "$(git hash-object tests/checked-interface-shared-roundtrip.sh)" = 4b3012eb695337f86c35318b52508d9b777d4c44
+          bash tests/checked-interface-shared-roundtrip.sh "$RUNNER_TEMP/build/oreslang-llvmc" /usr/bin/clang-19
+          rustc --edition=2021 -D warnings scripts/audit_no_gc_ir.rs -o "$RUNNER_TEMP/build/oreslang-no-gc-ir-audit"
+          export ORESLANG_LLVMC="$RUNNER_TEMP/build/oreslang-llvmc" ORES_NO_GC_IR_AUDIT="$RUNNER_TEMP/build/oreslang-no-gc-ir-audit" CLANG=/usr/bin/clang-19
+          bash tests/atto_interface_mixed_linkage.sh
+          git diff --exit-code HEAD --
