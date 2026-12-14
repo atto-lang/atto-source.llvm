@@ -174,7 +174,7 @@ public:
     using Lease=typename Host::Lease;
     using Status=typename Host::Status;
     using Read=typename Host::Read;
-    struct Op { std::uint64_t id{}; friend bool operator==(Op,Op)=default; };
+    struct Op { std::uint64_t id{}; friend constexpr bool operator==(Op a,Op b) noexcept {return a.id==b.id;} friend constexpr bool operator!=(Op a,Op b) noexcept {return !(a==b);} };
     struct Next { Read result; Op token{}; };
 private:
     inline static std::atomic<std::uint64_t> next_{1};

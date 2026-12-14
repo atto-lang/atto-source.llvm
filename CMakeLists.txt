@@ -6932,6 +6932,12 @@ if(BUILD_TESTING)
         ownership-bang-v1/borrow-mut-compatible-native.atto
         --run 42 --clang "${ORE_CLANG}")
 
+    foreach(mode IN ITEMS 0 2)
+        oreslang_contract_test(native_ownership_mut_bang_alias_O${mode}
+            ownership-bang-v1/borrow-mut-bang-native.atto
+            --fixture-git-blob "1c29cd9ae0fedb0fbd2a285ac1f4b6af80c23f60" --run 42 --clang "${ORE_CLANG}" --opt-level "${mode}")
+    endforeach()
+
     # Optimization is an ABI/ownership-sensitive boundary: require both
     # unoptimized and optimized real native runs (not just IR shape tests).
     foreach(mode IN ITEMS 0 2)
