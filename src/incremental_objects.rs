@@ -8,7 +8,6 @@ use std::{collections::BTreeMap, fs, io::Read, path::{Path,PathBuf},
 
 #[path = "incremental_object_store.rs"]
 mod persistent;
-pub use persistent::build_persistent;
 pub use persistent::{build_persistent,build_persistent_checked};
 
 #[path = "left_right_metadata.rs"]
@@ -118,9 +117,6 @@ impl NativeObjectSession {
         }
         let clang=fs::canonicalize(clang).map_err(|e|e.to_string())?;
         let version=version(&clang)?;
-        Ok(Self{clang,version,previous:BTreeMap::new()})
-    }
-    pub fn build(&mut self,source:&str,cold:bool)->Result<NativeBuild,String>{
         Ok(Self{clang,version,previous:BTreeMap::new(),observation:None})
     }
     pub fn new_observed(clang:&Path)->Result<(Self,BuildObservation),String>{
@@ -175,9 +171,6 @@ impl NativeObjectSession {
             .args(&paths).arg("-o").arg(&binary).status().map_err(|e|e.to_string())?;
         if !status.success(){return Err("E_INCREMENTAL_OBJECT: native link failed".into());}
         let executable=read_bounded(&binary,MAX_BINARY)?;
-        // Publication only after actual successful link and bounded read.
-        self.previous=next;
-        Ok(NativeBuild{executable,compiled,reused,retained})
         let candidate=NativeBuild{executable,compiled,reused,retained};
         validate(&candidate)?;
         // Publication only after actual successful link, bounded read and
