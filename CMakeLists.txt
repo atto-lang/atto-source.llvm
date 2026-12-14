@@ -352,7 +352,6 @@ if(ORESLANG_GPU_ACTOR_HOST_ONLY)
 
     # Build the physical probe, but never count 77 as a passing GPU test.
     add_executable(oreslang-gpu-physical-prerequisite
-        tests/gpu_actor_opencl_v2_physical_probe.cpp)
         tests/gpu_actor_opencl_v2_physical_probe.cpp
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     target_include_directories(oreslang-gpu-physical-prerequisite PRIVATE
@@ -3087,7 +3086,6 @@ if(BUILD_TESTING)
     # NativeIpcAuthenticatedStreamSession.hpp is Linux-only (#error elsewhere).
     if(OpenSSL_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(oreslang-native-ipc-authenticated-session-failpoint-test
-            tests/native_ipc_authenticated_session_failpoint_test.cpp)
             tests/native_ipc_authenticated_session_failpoint_test.cpp
             tests/native_ipc_authenticated_session_failpoint_alloc.cpp)
         target_include_directories(oreslang-native-ipc-authenticated-session-failpoint-test PRIVATE
@@ -7047,7 +7045,6 @@ if(BUILD_TESTING)
         native_ownership_bang_borrow_sanitizer_runtime_smoke
         native_ownership_bang_use_after_move_reject
         native_ownership_bang_escaping_borrow_reject
-        native_ownership_bang_share_class_reject)
         native_ownership_bang_share_class_reject
         native_ownership_bang_copy_deep_graph_reject)
     foreach(mode IN ITEMS 0 2)
@@ -7056,7 +7053,6 @@ if(BUILD_TESTING)
             native_ownership_bang_copy_spaced_O${mode}
             native_ownership_bang_take_O${mode}
             native_ownership_bang_share_O${mode}
-            native_ownership_bang_borrow_call_O${mode})
             native_ownership_bang_borrow_call_O${mode}
             native_ownership_bang_borrow_mut_canonical_O${mode}
             native_ownership_bang_borrow_mut_compatible_O${mode})
@@ -10007,7 +10003,6 @@ endif()
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)
     add_executable(oreslang-gpu-actor-host-bridge-v0-test
-        tests/gpu_actor_host_turn_bridge_v0_test.cpp)
         tests/gpu_actor_host_turn_bridge_v0_test.cpp
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     target_include_directories(oreslang-gpu-actor-host-bridge-v0-test PRIVATE
@@ -10049,7 +10044,6 @@ endif()
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)
     add_executable(oreslang-gpu-actor-provider-bridge-v1-test
-        tests/gpu_actor_provider_bridge_v1_test.cpp)
         tests/gpu_actor_provider_bridge_v1_test.cpp
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     target_include_directories(oreslang-gpu-actor-provider-bridge-v1-test PRIVATE
@@ -10069,7 +10063,6 @@ endif()
 if(BUILD_TESTING AND UNIX)
     find_package(Threads REQUIRED)
     add_executable(oreslang-gpu-actor-opencl-v2-host-test
-        tests/gpu_actor_opencl_provider_v2_test.cpp)
         tests/gpu_actor_opencl_provider_v2_test.cpp
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     target_include_directories(oreslang-gpu-actor-opencl-v2-host-test PRIVATE
@@ -10083,7 +10076,6 @@ if(BUILD_TESTING AND UNIX)
     set_tests_properties(native_gpu_actor_opencl_v2_host_mock PROPERTIES TIMEOUT 30)
 
     add_executable(oreslang-gpu-actor-opencl-v2-physical-probe
-        tests/gpu_actor_opencl_v2_physical_probe.cpp)
         tests/gpu_actor_opencl_v2_physical_probe.cpp
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     target_include_directories(oreslang-gpu-actor-opencl-v2-physical-probe PRIVATE
