@@ -7006,6 +7006,7 @@ private:
             struct Receivers { std::unordered_set<std::string>& target; std::unordered_set<std::string> saved;
                 ~Receivers() { target = std::move(saved); } } receivers{class_receivers_, class_receivers_};
             std::vector<Statement> actions;
+            while (token_.text != "}" && token_.text != "fi") {
             while (token_.text != "}" && (!then_scope || (token_.text != "fi" && token_.text != "else" && token_.text != "elif"))) {
                 if (token_.kind == Kind::End || actions.size() == 16)
                     fail("native conditional arm limit exceeded (16)");
@@ -8022,6 +8023,12 @@ private:
                     if (terminal_try_finally && !nonthrowing_protected_read(*guard.result))
                         fail("native protected try return requires nonthrowing scalar/field read");
                     require(";");
+                    // fi closes the final branch. Retain the old extra }
+                    // as compatibility syntax for existing native fixtures.
+                    accept("}");
+                    require("fi");
+                    value.early_returns.push_back(std::move(guard));
+                    return_guards_started = true;
                     if (!then_form) require("}");
                     // Both braced and then/fi arms can contain an explicit
                     // return. The brace grammar closes with '}', never fi.
@@ -8069,6 +8076,17 @@ private:
                     Statement conditional;
                     conditional.kind = Statement::Kind::Conditional;
                     conditional.offset = offset;
+                    conditional.condition_lhs = std::move(lhs);
+                    conditional.condition_rhs = std::move(rhs);
+                    conditional.then_statements = branch_arm();
+                    require("}");
+                    require("else");
+                    require("{");
+                    conditional.else_statements = branch_arm();
+                    // fi closes the final branch. Retain the old extra }
+                    // as compatibility syntax for existing native fixtures.
+                    accept("}");
+                    require("fi");
                     conditional.condition = std::move(condition);
                     conditional.then_statements = branch_arm(false, then_form);
                     if (!then_form) require("}");
