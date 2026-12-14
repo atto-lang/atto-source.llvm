@@ -52,7 +52,7 @@ fn main() {
         assert_eq!(result.status.code(), Some(1), "{result:?}");
         assert!(result.stdout.is_empty());
         let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(!stderr.contains(DIAG) && stderr.contains("expected non-keyword identifier"), "{stderr}");
+        assert!(!stderr.contains(DIAG) && stderr.contains("E_PRELUDE_SPOOF: callable cannot replace compiler-owned core identity"), "{stderr}");
     }
 
     let positives = [
