@@ -1,0 +1,42 @@
+name: Left-right conditional publication (host only)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/LeftRightSnapshotV1.h'
+      - 'src/main/cpp/oreslang/runtime/VersionedLeftRightSnapshotV1.h'
+      - 'tests/versioned_left_right_snapshot_v1_test.cpp'
+      - '.github/workflows/left-right-conditional-publication.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/cpp/oreslang/runtime/LeftRightSnapshotV1.h'
+      - 'src/main/cpp/oreslang/runtime/VersionedLeftRightSnapshotV1.h'
+      - 'tests/versioned_left_right_snapshot_v1_test.cpp'
+      - '.github/workflows/left-right-conditional-publication.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        opt: [0, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head native sanitizer regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          "$CXX" -std=c++17 -O"$OPT" -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -I src/main/cpp/oreslang/runtime tests/versioned_left_right_snapshot_v1_test.cpp -o /tmp/lr-conditional
+          timeout 30s /tmp/lr-conditional
+          git log -1 --format='EXECUTED_HEAD_TREE %H %T'

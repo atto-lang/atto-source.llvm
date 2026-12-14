@@ -1,0 +1,67 @@
+name: Strict RT scratch allocation refinement
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/RealtimeActorArena.*'
+      - 'tests/realtime_actor_arena_test.cpp'
+      - 'verification/formal/realtime-scratch-bounds-v1.smt2'
+      - '.github/workflows/rt-scratch-refinement.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc
+            cxx: g++
+            opt: 1
+          - cc: gcc
+            cxx: g++
+            opt: 2
+          - cc: clang
+            cxx: clang++
+            opt: 1
+          - cc: clang
+            cxx: clang++
+            opt: 2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and run actual arena with sanitizers
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          flags=(-O"$OPT" -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp)
+          "$CC" -std=c11 "${flags[@]}" -c src/main/cpp/oreslang/runtime/RealtimeActorArena.c -o /tmp/arena.o
+          "$CXX" -std=c++17 "${flags[@]}" tests/realtime_actor_arena_test.cpp /tmp/arena.o -o /tmp/arena-test
+          /tmp/arena-test | tee /tmp/arena-log
+          grep -Fx 'RT_SCRATCH_REFINEMENT cases=21450' /tmp/arena-log
+  smt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact proof outcomes
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 verification/formal/realtime-scratch-bounds-v1.smt2 | tee /tmp/actual
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n' > /tmp/expected
+          diff -u /tmp/expected /tmp/actual
