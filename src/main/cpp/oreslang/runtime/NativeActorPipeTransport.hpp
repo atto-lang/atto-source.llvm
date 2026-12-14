@@ -142,6 +142,19 @@ public:
     }
 #endif
 
+#if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
+    // Build-time test seam only. Cannot be invoked from production binaries
+    // or from guest Oreslang code; the native scheduler remains authoritative.
+    void fail_next_writer_promotion_for_test() noexcept {
+        fail_next_promotion_.store(true, std::memory_order_release);
+    }
+    // Inject one allocation failure after admission credits have been
+    // reserved but before an outgoing payload becomes publicly queued.
+    void fail_next_buffered_enqueue_for_test() noexcept {
+        fail_next_enqueue_.store(true, std::memory_order_release);
+    }
+#endif
+
     /** Write acknowledgement means mailbox admission, NOT actor execution. */
     std::shared_future<void> write_async(std::size_t edge, std::string payload) {
         // Shared admission and exclusive closure share one barrier. Writes
@@ -263,6 +276,43 @@ public:
             } else if (link.writers.empty() && link.messages.size() < link.capacity) {
                 // Never let a new write leapfrog an older pending writer
                 // after allocation failure created a temporary buffer gap.
+#if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
+            if (fail_next_enqueue_.exchange(
+                    false, std::memory_order_acq_rel))
+                throw std::bad_alloc();
+#endif
+            if (queued)
+                link.messages.push_back(std::move(pending->payload));
+            else
+                link.writers.push_back(std::move(pending));
+        } catch (...) {
+            graph_buffered_bytes_.fetch_sub(bytes, std::memory_order_acq_rel);
+            buffered_message_count_.fetch_sub(1, std::memory_order_acq_rel);
+            throw;
+        }
+        if (link.messages.size() == link.capacity && buffered
+                && link.writers.size() >= link.capacity)
+            return failed_void("native actor pipe pending-write budget exceeded");
+        auto pending = std::make_shared<PendingWrite>(std::move(payload));
+        auto future = pending->promise.get_future().share();
+        if (!buffered) {
+            auto recipient = std::move(link.readers.front());
+            link.readers.pop_front();
+            recipient->set_value(std::move(pending->payload));
+            pending->promise.set_value();
+            return future;
+        }
+        const auto bytes = pending->payload.size();
+        if (!reserve_graph_buffered_message())
+            return failed_void("native actor pipe graph message budget exhausted");
+        if (!reserve_graph_buffered_bytes(bytes)) {
+            buffered_message_count_.fetch_sub(1, std::memory_order_acq_rel);
+            return failed_void("native actor pipe graph byte credit exhausted");
+        }
+        // Queued payloads and pending writers both own one reservation.
+        // A deque allocation failure must not leak credit or a hidden Future.
+        const bool queued = link.messages.size() < link.capacity;
+        try {
 #if defined(ORESLANG_ACTOR_PIPE_FAULT_TESTS)
             if (fail_next_enqueue_.exchange(
                     false, std::memory_order_acq_rel))
@@ -660,6 +710,8 @@ private:
                     used, used + bytes, std::memory_order_acq_rel,
                     std::memory_order_relaxed))
                 return true;
+    }
+
     bool reserve_graph_buffered_messages(std::size_t count) noexcept {
         auto current = buffered_message_count_.load(std::memory_order_relaxed);
         do {
