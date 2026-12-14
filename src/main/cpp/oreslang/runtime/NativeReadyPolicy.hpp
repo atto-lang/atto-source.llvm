@@ -12,6 +12,8 @@ struct ReadyPolicyConfig {
     std::int64_t rate, period, burst, cooldown, limit;
 };
 enum class ReadyDecision { eligible, blocked, invalid };
+enum class ReadyDeadlineKind { ready, future, exhausted, out_of_range, invalid };
+struct ReadyDeadline { ReadyDeadlineKind kind; std::int64_t tick; };
 
 template <std::size_t Capacity>
 class NativeReadyPolicy {
@@ -63,6 +65,32 @@ public:
     NativeReadyPolicy(const NativeReadyPolicy&) = delete;
     NativeReadyPolicy& operator=(const NativeReadyPolicy&) = delete;
     ReadyDecision probe(I now) const noexcept { return check(now).decision; }
+    // Advisory only; the coordinator must revalidate at the actual commit.
+    ReadyDeadline next_eligible(I now) const noexcept {
+        if (!valid_ || now < 0 || (committed_ && now < last_))
+            return {ReadyDeadlineKind::invalid, 0};
+        if (config_.limit && count_ >= config_.limit)
+            return {ReadyDeadlineKind::exhausted, 0};
+        I delay = 0;
+        const auto include = [&delay](I n) { if (n > delay) delay = n; };
+        if (committed_) include(config_.cooldown - (now - last_));
+        std::size_t expired = 0;
+        while (expired < size_ && now - history_[(head_ + expired) % Capacity] >= config_.period)
+            ++expired;
+        if (config_.rate && size_ - expired >= static_cast<std::size_t>(config_.rate))
+            include(config_.period - (now - history_[head_]));
+        if (config_.burst) {
+            const I cap = config_.burst * config_.period;
+            const I gap = cap - credit_;
+            const I threshold = gap / config_.rate + (gap % config_.rate != 0);
+            const I delta = now - last_;
+            const I available = delta >= threshold ? cap : credit_ + config_.rate * delta;
+            const I missing = config_.period - available;
+            if (missing > 0) include(missing / config_.rate + (missing % config_.rate != 0));
+        }
+        if (delay > max - now) return {ReadyDeadlineKind::out_of_range, 0};
+        return {delay ? ReadyDeadlineKind::future : ReadyDeadlineKind::ready, now + delay};
+    }
     // Call only at the already-authorized commit boundary, not on readiness.
     // False means no channel effect and no policy-state mutation.
     bool try_commit(I now, bool authorized) noexcept {

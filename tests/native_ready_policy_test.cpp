@@ -22,6 +22,18 @@ struct Oracle {
         for (auto t : times) if (now - t < p.period) ++n;
         return (!p.rate || n < p.rate) && (!p.burst || credit >= p.period);
     }
+    void verify_deadline(const NativeReadyPolicy<3>& state) const {
+        auto prediction = state.next_eligible(now);
+        if (p.limit && times.size() >= static_cast<std::size_t>(p.limit)) {
+            assert(prediction.kind == ReadyDeadlineKind::exhausted);
+            return;
+        }
+        Oracle copy = *this;
+        while (!copy.ready() && copy.now - now < 8) copy.tick();
+        assert(copy.ready());
+        assert(prediction.tick == copy.now);
+        assert(prediction.kind == (copy.now == now ? ReadyDeadlineKind::ready : ReadyDeadlineKind::future));
+    }
     void commit() { times.push_back(now); if (p.burst) credit -= p.period; }
 };
 int main() {
@@ -35,6 +47,7 @@ int main() {
             NativeReadyPolicy<3> state(cfg); Oracle ref(cfg); unsigned digits = seq;
             for (unsigned j = 0; j < 6; ++j, digits /= 3) {
                 assert((state.probe(ref.now) == D::eligible) == ref.ready());
+                ref.verify_deadline(state);
                 if (digits % 3 == 0) ref.tick();
                 else if (digits % 3 == 1) {
                     bool expected = ref.ready();
@@ -42,6 +55,7 @@ int main() {
                     if (expected) ref.commit();
                 } else assert(!state.try_commit(ref.now, false));
                 assert((state.probe(ref.now) == D::eligible) == ref.ready());
+                ref.verify_deadline(state);
                 ++edges;
             }
             ++traces;
@@ -63,5 +77,15 @@ int main() {
     assert(excess.probe(0) == D::invalid);
     NativeReadyPolicy<3> once({0,0,0,0,1});
     assert(!once.try_commit(0,false) && once.try_commit(0,true) && !once.try_commit(M,true));
-    std::cout << "READY_POLICY_HOST_PASS traces=" << traces << " transitions=" << edges << '\n';
+    NativeReadyPolicy<1> late({1,2,0,0,0});
+    assert(late.try_commit(M-1,true));
+    assert(late.next_eligible(M).kind == ReadyDeadlineKind::out_of_range);
+    assert(late.next_eligible(M-2).kind == ReadyDeadlineKind::invalid);
+    NativeReadyPolicy<1> exact({1,1,0,0,0});
+    assert(exact.try_commit(M-1,true));
+    assert(exact.next_eligible(M-1).tick == M);
+    assert(exact.next_eligible(M).kind == ReadyDeadlineKind::ready);
+    assert(once.next_eligible(M).kind == ReadyDeadlineKind::exhausted);
+    assert(invalid.next_eligible(0).kind == ReadyDeadlineKind::invalid);
+    std::cout << "READY_POLICY_HOST_PASS traces=" << traces << " transitions=" << edges << " deadlines=" << edges * 2 << '\n';
 }
