@@ -85,6 +85,8 @@ uint64_t oreslang_source_actor_test_terminal_notices(void);
 uint64_t oreslang_source_actor_test_panic_notices(void);
 uint64_t oreslang_source_actor_test_stopped_notices(void);
 uint64_t oreslang_source_actor_test_last_panic_code(void);
+/* Deny logical frame admission for the exact actor's next DATA turn. */
+int oreslang_source_actor_test_fail_frame_admission(OresSourceActorId actor);
 uint64_t oreslang_source_actor_test_timer_arms(OresSourceActorId actor);
 #endif
 
@@ -110,6 +112,86 @@ OresSourceActorId oreslang_source_actor_spawn_id(
     OresSourceActorInit initializer,
     OresSourceActorMessage on_message,
     uint64_t fields);
+/*
+ * Atto hot code route v1: same-incarnation handler replacement.
+ *
+ * Trusted host / deployment-controller ABI only; never a guest capability.
+ * The actor keeps its ID, mailbox, supervisor link and actor-owned heap; only
+ * the compiled DATA receiver changes. Publication records a PENDING route; the
+ * actor adopts it at the start of its next DATA turn, on its own lane, so:
+ *   - a turn never mixes images, and mail admitted before publication is
+ *     handled by whichever image is current when its turn starts;
+ *   - the previous image's lease is released by the actor only after it has
+ *     left that image (or at physical finalization).
+ * The caller must already have verified that the new receiver was compiled
+ * for the same actor state schema and DATA protocol (see AttoActorDeployV1.h);
+ * this layer re-checks only the heap field count.
+ *
+ * Generations are per incarnation, start at 1, never wrap or repeat. A route
+ * published but not yet adopted may be superseded by a newer publication; the
+ * superseded lease is released (outside group.mutex).
+ */
+typedef struct AttoActorCodeLeaseV1 {
+    /* Nonblocking, must not call back into the actor runtime. Invoked exactly
+     * once per lease handed to a successful publication. */
+    void (*release)(struct AttoActorCodeLeaseV1* self);
+} AttoActorCodeLeaseV1;
+
+enum {
+    ATTO_ACTOR_CODE_OK = 0,
+    ATTO_ACTOR_CODE_BAD_ACTOR = 1,     /* unknown, stale or stopping incarnation */
+    ATTO_ACTOR_CODE_STALE_GENERATION = 2,
+    ATTO_ACTOR_CODE_UNSUPPORTED = 3,   /* e.g. suspending Task<int> receiver profile */
+    ATTO_ACTOR_CODE_SHAPE_MISMATCH = 4,
+    ATTO_ACTOR_CODE_EXHAUSTED = 5
+};
+
+/* Non-null lease objects are exclusive one-shot transfers and must not be
+ * shared among routes or actors. Same-actor aliases are refused.
+ * On ATTO_ACTOR_CODE_OK, one reference of `lease` (may be NULL for a
+ * statically linked image) transfers to the actor and *out_generation is the
+ * new published generation (== expected_generation + 1). On any other result
+ * the caller still owns `lease`. */
+int atto_source_actor_publish_code_v1(
+    OresSourceActorId actor, OresSourceActorMessage on_message, uint64_t fields,
+    AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
+    uint64_t* out_generation);
+/* spawn_id variant whose incarnation holds `lease` (may be NULL) on the image
+ * that provides `initializer`/`on_message` from birth, so a dynamically
+ * loaded image cannot be retired while this incarnation can still run it.
+ * The lease is released at the first code adoption or at finalization. */
+OresSourceActorId atto_source_actor_spawn_leased_v1(
+    OresSourceActorInit initializer, OresSourceActorMessage on_message,
+    uint64_t fields, AttoActorCodeLeaseV1* lease);
+/* Experimental trusted host-only same-profile Task<int> route. All callback
+ * pointers and the immutable plan must belong to the supplied pinned image
+ * (NULL lease is allowed only for resident code). Caller verifies schema and
+ * protocol identity; the runtime checks field count and plan shape. The
+ * actor owns an adopted route lease from DATA admission through retained DATA
+ * settlement/STOP. A pending replacement is adopted only at the next DATA
+ * boundary, never by a TASK or WAKE callback. No state migration, task cohort
+ * admission, parallel DATA turns or compiler deployment descriptor is implied.
+ * Non-null leases must be distinct one-shot objects, not shared among actors.
+ * On successful publish ownership transfers; on failure caller retains it.
+ * Spawn follows the existing fail-stop checked actor admission contract. */
+typedef struct {
+    OresSourceActorTaskBody body;
+    OresSourceActorTaskResume resume;
+    const OresSourceActorTaskStep* steps;
+    uint64_t step_count;
+} AttoActorTaskRouteV1;
+OresSourceActorId atto_source_actor_spawn_task_leased_v1(
+    OresSourceActorInit initializer, uint64_t fields,
+    AttoActorTaskRouteV1 route, AttoActorCodeLeaseV1* lease);
+int atto_source_actor_publish_task_code_v1(
+    OresSourceActorId actor, uint64_t fields, AttoActorTaskRouteV1 route,
+    AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
+    uint64_t* out_generation);
+/* published: latest published generation; adopted: generation the actor's
+ * turns currently run. Returns 1, or 0 for an unknown/stale ID. */
+int atto_source_actor_code_generation_v1(
+    OresSourceActorId actor, uint64_t* published, uint64_t* adopted);
+
 OresSourceActorId oreslang_source_actor_spawn_task_id(
     OresSourceActorInit initializer,
     OresSourceActorTaskBody body, OresSourceActorTaskResume resume,
