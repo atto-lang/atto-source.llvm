@@ -1,6 +1,9 @@
 // Host runtime only. Shared seven-operation late-arm oracle, no guest claim.
 #include "oreslang/runtime/NativeSelectArbiter.hpp"
 #include <array>
+#include <atomic>
+#include <barrier>
+#include <thread>
 #include <cstdlib>
 #include <iostream>
 using oreslang::runtime::NativeSelectArbiter;
@@ -117,4 +120,37 @@ static void three_case_trace() {
               << " transitions=" << edges << '\n';
 }
 
-int main() { two_case_trace(); three_case_trace(); }
+
+static void concurrent_commit_cancel_arm() {
+    for (int round = 0; round < 256; ++round) {
+        NativeSelectArbiter<3> select;
+        std::array regs{select.register_case(0), select.register_case(1), select.register_case(2)};
+        std::array<std::atomic<int>,3> revoked{};
+        std::atomic<int> calls{0}, wins{0}, cancels{0};
+        std::barrier start(4);
+        regs[0].arm([&] { ++revoked[0]; });
+        std::thread first([&] { start.arrive_and_wait();
+            if (regs[0].try_win_if([&] { ++calls; return true; })) ++wins; });
+        std::thread second([&] { start.arrive_and_wait();
+            regs[1].arm([&] { ++revoked[1]; });
+            if (regs[1].try_win_if([&] { ++calls; return true; })) ++wins; });
+        std::thread cancel([&] { start.arrive_and_wait();
+            if (select.cancel()) ++cancels; });
+        start.arrive_and_wait();
+        first.join(); second.join(); cancel.join();
+        regs[2].arm([&] { ++revoked[2]; });
+        auto winner = select.winner();
+        need(wins + cancels == 1);
+        need(calls == wins);
+        need(winner.has_value() == (wins == 1));
+        need(select.is_cancelled() == (cancels == 1));
+        need(!select.cancel() && !regs[2].try_win());
+        for (std::size_t i = 0; i < 3; ++i)
+            need(revoked[i] == (winner && *winner == i ? 0 : 1));
+        need(select.unarmed_loser_count() == 0);
+    }
+    std::cout << "NATIVE_SELECT_COMMIT_CANCEL_RACE_PASS rounds=256\n";
+}
+
+int main() {
+    concurrent_commit_cancel_arm(); two_case_trace(); three_case_trace(); }
