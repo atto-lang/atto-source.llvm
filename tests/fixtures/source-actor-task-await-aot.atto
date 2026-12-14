@@ -1,0 +1,46 @@
+define actor Worker as {
+  let state: int = 0;
+  pub suspends fnc on_message(int n): int {
+    let Task<int> child = task { return (10 <<< 2) + 2; };
+    return await child;
+  }
+}
+define actor Overflow as {
+  let state: int = 0;
+  pub suspends fnc on_message(int n): int {
+    let Task<int> child = task { return 9223372036854775807 + 1; };
+    return await child;
+  }
+}
+define actor Timed as {
+  let state: int = 0;
+  pub suspends fnc on_message(int n): int {
+    let Task<int> child = task {
+      await sleep(0ns);
+      rt cooperate;
+      await std.time.sleep(1ms);
+      return 42;
+    };
+    return await child;
+  }
+}
+define actor Parked as {
+  let state: int = 0;
+  pub suspends fnc on_message(int n): int {
+    let Task<int> child = task {
+      await sleep(30s);
+      return 42;
+    };
+    return await child;
+  }
+}
+pub fnc main(): int {
+  const worker: ActorRef<Worker> = spawn Worker();
+  const timer: ActorRef<Timed> = spawn Timed();
+  const parked: ActorRef<Parked> = spawn Parked();
+  worker.send(19);
+  stop worker;
+  stop timer;
+  stop parked;
+  return 42;
+}
