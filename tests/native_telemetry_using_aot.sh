@@ -149,21 +149,21 @@ cat > "$OUT/boundary-observer.c" <<'C'
 #include <stdlib.h>
 #include <string.h>
 extern uint64_t test_actual_span_begin(const char*, uint64_t);
-static unsigned index;
+static unsigned observation_index;
 uint64_t ores_native_telemetry_span_begin(const char* name, uint64_t size) {
     static const char* names[] = {"outer", "inner", "after-inner", "after-outer"};
     static const unsigned depths[] = {0, 1, 1, 0};
     static const unsigned ended[] = {0, 0, 1, 3};
     OresNativeTelemetrySnapshot s = ores_native_telemetry_snapshot();
-    if (index >= 4 || !name || strlen(names[index]) != size ||
-        memcmp(name, names[index], size) != 0 ||
-        s.started != index || s.active != depths[index] ||
-        s.ended != ended[index] || s.dropped != 0) abort();
-    ++index;
+    if (observation_index >= 4 || !name || strlen(names[observation_index]) != size ||
+        memcmp(name, names[observation_index], size) != 0 ||
+        s.started != observation_index || s.active != depths[observation_index] ||
+        s.ended != ended[observation_index] || s.dropped != 0) abort();
+    ++observation_index;
     return test_actual_span_begin(name, size);
 }
 __attribute__((destructor)) static void verify_observations(void) {
-    if (index != 4) abort();
+    if (observation_index != 4) abort();
 }
 C
 for OPT in 0 2; do
