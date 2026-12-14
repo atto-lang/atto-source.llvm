@@ -1,0 +1,43 @@
+name: Actor frame arena host model and quota proof
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/ActorFrameArena.hpp'
+      - 'tests/actor_frame_arena_model_test.cpp'
+      - 'formal/actor-frame-arena-quota-induction.smt2'
+      - '.github/workflows/actor-frame-arena-model.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source identity and execute host reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/ActorFrameArena.hpp)" = fb759899732c2a274fa9ab53a564c72f23f230bf
+          test "$(git hash-object --no-filters tests/actor_frame_arena_model_test.cpp)" = 379df7e90be8026fd281ecad2d72ce5fb47c9119
+          test "$(git hash-object --no-filters formal/actor-frame-arena-quota-induction.smt2)" = 942313938095ef0b2b6f939501fd2323415ae076
+          for cc in g++ clang++; do
+            "$cc" -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -pthread -I src/main/cpp tests/actor_frame_arena_model_test.cpp -o "$RUNNER_TEMP/frame"
+            timeout 60s "$RUNNER_TEMP/frame" | tee "$RUNNER_TEMP/frame.out"
+            grep -Fx 'histories=66430 steps=323847 zero_reads=14950 migrations=64' "$RUNNER_TEMP/frame.out"
+            "$cc" -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -I src/main/cpp -fsanitize=address,undefined -fno-sanitize-recover=all tests/actor_frame_arena_model_test.cpp -o "$RUNNER_TEMP/frame-san"
+            ASAN_OPTIONS=detect_leaks=1 timeout 60s "$RUNNER_TEMP/frame-san" | tee "$RUNNER_TEMP/frame-san.out"
+            grep -Fx 'histories=66430 steps=323847 zero_reads=14950 migrations=64' "$RUNNER_TEMP/frame-san.out"
+          done
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          timeout 60s z3 -smt2 formal/actor-frame-arena-quota-induction.smt2 > "$RUNNER_TEMP/frame-proof.out"
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/frame-proof.out"
+          echo 'FRAME_ARENA_HOST_PASS actual_scheduler=NOT_EXECUTED'

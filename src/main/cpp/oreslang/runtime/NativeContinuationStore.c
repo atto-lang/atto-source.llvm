@@ -39,9 +39,18 @@ struct OresNativeContinuationStore {
     uint32_t block_count;
     uint32_t live_count;
     uint32_t cursor;
+    uint64_t authorized_code_generation;
 };
 
+/*
+ * A producer commit executes while one continuation store is locked. Any
+ * continuation-store API re-entry from that callback fails closed. Allowing
+ * cross-store re-entry would permit A->B / B->A lock-order cycles.
+ */
+static _Thread_local unsigned ready_commit_depth;
+
 static int lock_store(OresNativeContinuationStore* store) {
+    if (ready_commit_depth != 0) return 0;
     return pthread_mutex_lock(&store->lock) == 0;
 }
 static void unlock_store(OresNativeContinuationStore* store) {
@@ -149,6 +158,36 @@ int ores_native_continuation_store_close(OresNativeContinuationStore* store) {
     return 1;
 }
 
+int ores_native_continuation_store_rotate_code_generation(
+        OresNativeContinuationStore* store, uint64_t next_generation) {
+    if (!store || next_generation == 0 || !lock_store(store)) return 0;
+    int ok = next_generation > store->authorized_code_generation;
+    if (ok) {
+        /* Rotation cannot evict a guest frame with a live physical claim.
+         * Cancellation/STOP must drain that frame before changing images. */
+        for (uint32_t index = 0; index < store->capacity; ++index) {
+            uint32_t lane = 0;
+            ContinuationBlock* block = block_for(store, index, &lane);
+            if (block->live[lane]
+                    && block->state[lane] == ORES_CONTINUATION_CLAIMED) {
+                ok = 0;
+                break;
+            }
+        }
+    }
+    if (ok) store->authorized_code_generation = next_generation;
+    unlock_store(store);
+    return ok;
+}
+
+uint64_t ores_native_continuation_store_current_code_generation(
+        OresNativeContinuationStore* store) {
+    if (!store || !lock_store(store)) return 0;
+    uint64_t generation = store->authorized_code_generation;
+    unlock_store(store);
+    return generation;
+}
+
 int ores_native_continuation_store_publish(
         OresNativeContinuationStore* store,
         OresNativeExecutionHandle execution,
@@ -170,6 +209,15 @@ int ores_native_continuation_store_publish(
         return 0;
 
     if (!lock_store(store)) {
+        (void)ores_native_execution_context_store_release(
+            store->executions, execution);
+        return 0;
+    }
+
+    /* A configured image registry rejects creation of stale code frames. */
+    if (store->authorized_code_generation != 0
+            && code_generation != store->authorized_code_generation) {
+        unlock_store(store);
         (void)ores_native_execution_context_store_release(
             store->executions, execution);
         return 0;
@@ -281,13 +329,21 @@ int ores_native_continuation_store_release(
             unlock_store(store);
             return 0;
         }
-        released_any = 1;
         if (block->refs[lane] > 1) {
             --block->refs[lane];
+            released_any = 1;
             unlock_store(store);
             break;
         }
 
+        /* A claimed frame still owns physical execution. Only its claimant
+         * may finish it; dropping the final reference must not retire it. */
+        if (block->state[lane] == ORES_CONTINUATION_CLAIMED) {
+            unlock_store(store);
+            return released_any;
+        }
+
+        released_any = 1;
         const OresNativeExecutionHandle execution = {
             block->execution_slot[lane],
             block->execution_generation[lane]
@@ -330,6 +386,79 @@ int ores_native_continuation_store_release(
     return released_any;
 }
 
+int ores_native_continuation_store_commit_ready(
+        OresNativeContinuationStore* store,
+        OresNativeContinuationHandle handle,
+        OresNativeContinuationReadyCommit commit,
+        void* context) {
+    if (!store || !commit || !lock_store(store)) return 0;
+    uint32_t lane = 0, index = 0;
+    ContinuationBlock* block = NULL;
+    int ok = resolve_locked(store, handle, &block, &lane, &index)
+        && block->state[lane] == ORES_CONTINUATION_PENDING;
+    if (ok) {
+        ++ready_commit_depth;
+        ok = commit(context);
+        --ready_commit_depth;
+        if (ok)
+            block->state[lane] = (unsigned char)ORES_CONTINUATION_READY;
+    }
+    unlock_store(store);
+    return ok;
+}
+
+int ores_native_continuation_store_notify_ready(
+        OresNativeContinuationStore* store,
+        OresNativeContinuationHandle handle) {
+    if (!store || !lock_store(store)) return 0;
+    uint32_t lane = 0, index = 0;
+    ContinuationBlock* block = NULL;
+    int ok = resolve_locked(store, handle, &block, &lane, &index)
+        && block->state[lane] == ORES_CONTINUATION_PENDING;
+    if (ok) block->state[lane] = (unsigned char)ORES_CONTINUATION_READY;
+    unlock_store(store);
+    return ok;
+}
+
+int ores_native_continuation_store_try_claim_ready_current_code(
+        OresNativeContinuationStore* store,
+        OresNativeContinuationHandle handle,
+        uint64_t expected_generation,
+        OresNativeContinuationRecord* out) {
+    if (!store || !expected_generation || !lock_store(store)) return 0;
+    uint32_t lane = 0, index = 0;
+    ContinuationBlock* block = NULL;
+    int ok = store->authorized_code_generation == expected_generation
+        && resolve_locked(store, handle, &block, &lane, &index)
+        && block->state[lane] == ORES_CONTINUATION_READY
+        && block->code_generation[lane] == expected_generation;
+    if (ok) {
+        block->state[lane] = (unsigned char)ORES_CONTINUATION_CLAIMED;
+        if (out) *out = load_record(block, lane);
+    }
+    unlock_store(store);
+    return ok;
+}
+
+int ores_native_continuation_store_try_claim_ready_resume(
+        OresNativeContinuationStore* store,
+        OresNativeContinuationHandle handle,
+        OresNativeContinuationRecord* out) {
+    if (!store || !lock_store(store)) return 0;
+    uint32_t lane = 0, index = 0;
+    ContinuationBlock* block = NULL;
+    int ok = resolve_locked(store, handle, &block, &lane, &index)
+        && block->state[lane] == ORES_CONTINUATION_READY
+        && (store->authorized_code_generation == 0
+            || block->code_generation[lane] == store->authorized_code_generation);
+    if (ok) {
+        block->state[lane] = (unsigned char)ORES_CONTINUATION_CLAIMED;
+        if (out) *out = load_record(block, lane);
+    }
+    unlock_store(store);
+    return ok;
+}
+
 int ores_native_continuation_store_try_claim_resume(
         OresNativeContinuationStore* store,
         OresNativeContinuationHandle handle,
@@ -338,7 +467,9 @@ int ores_native_continuation_store_try_claim_resume(
     uint32_t lane = 0, index = 0;
     ContinuationBlock* block = NULL;
     int ok = resolve_locked(store, handle, &block, &lane, &index)
-        && block->state[lane] == ORES_CONTINUATION_PENDING;
+        && block->state[lane] == ORES_CONTINUATION_PENDING
+        && (store->authorized_code_generation == 0
+            || block->code_generation[lane] == store->authorized_code_generation);
     if (ok) {
         block->state[lane] = (unsigned char)ORES_CONTINUATION_CLAIMED;
         if (out) *out = load_record(block, lane);
@@ -367,7 +498,8 @@ int ores_native_continuation_store_cancel(
     uint32_t lane = 0, index = 0;
     ContinuationBlock* block = NULL;
     int ok = resolve_locked(store, handle, &block, &lane, &index)
-        && block->state[lane] == ORES_CONTINUATION_PENDING;
+        && (block->state[lane] == ORES_CONTINUATION_PENDING
+            || block->state[lane] == ORES_CONTINUATION_READY);
     if (ok) block->state[lane] = (unsigned char)ORES_CONTINUATION_CANCELLED;
     unlock_store(store);
     return ok;

@@ -22,6 +22,57 @@ Semantic check runs before LLVM lowering: rejects unknown variables/callees,
 mismatched call arity and duplicate declarations/parameters. Unexpected tokens fail closed.
 The LLVM verifier runs before IR is emitted.
 
+## Type-only declaration parity slice (2026-10-23)
+
+The Java compiler follow-up [#1948](https://github.com/ores-truffle-oreslang/oreslang-source.java/pull/1948)
+admits `declare type`, `declare trait` and `declare interface` with
+exact same-file/module definition matching, preserving visibility and
+generic signature. That **full** syntax is **not yet** lowered by LLVM.
+
+LLVM's source frontend now offers only a deliberate **scalar transparent
+alias subset**, e.g.:
+
+```ores
+declare pub type Code;
+define pub type Code = int;
+
+fnc identity(Code code): Code { return code; }
+pub fnc main(): int { return identity(7); }
+```
+
+`bool` aliases, explicitly declared forward dependency chains, and use-before-definition in function parameter/return signatures are also admitted. Resolution runs after declaration parsing and **before** scalar checking, ownership, ABI computation, or LLVM IR emission. Self/mutual alias cycles, cycles through chains, and excessive resolution depth are rejected.
+`declare type` contributes no LLVM IR or runtime descriptor; a compatible
+definition must occur in the same source scope, with the same public/private
+visibility. Repeated or unresolved declarations, duplicate definitions,
+builtin shadowing, class/actor collisions, module scope leakage and aliases
+to unverified types fail closed. `pub define type` remains a compatibility
+spelling. This is **not** a general newtype, nominal ADT, data layout or
+runtime reflection implementation.
+
+The native subset deliberately rejects generic alias signatures,
+`declare trait` / `declare interface`, and recursive/non-scalar aliases.
+A function may use `Code` before its definition **only if** a matching
+`declare type Code;` signature precedes the function within the same
+source scope. Use-before-forward remains unavailable; no cross-file
+declaration linking is implied. Java supports additional type-only forms,
+so **full source acceptance and execution parity is outstanding**.
+The native frontend must not silently reinterpret `trait` as `interface`
+or class/actor as a scalar alias.
+
+The test `native_declare_type_scalar_source_parity` invokes the **actual
+native compiler** and requires LLVM IR on accepted scalar cases, nonzero exit
+and zero stdout IR for every negative. CTest registration alone or an Actions
+run with zero executed steps is not evidence that it passed. Next gate:
+actual JVM/native execution of the **byte-identical** fixture
+`forward-scalar-alias-parity.ores` (Git blob
+`093b92f47f845a61cc644c01eee975929af66e0b`) in both backends.
+The Java JUnit guest test and native Clang-linked CTest both target the
+integer result `7`; these are not validated until runner steps execute.
+Retain explicit source/version receipts. Follow Java enum AST issue
+[#1269](https://github.com/ores-truffle-oreslang/oreslang-source.java/issues/1269)
+and native ADT issue [#314](https://github.com/ores-truffle-oreslang/oreslang-source.llvm/issues/314)
+before claiming general enum/Option/Result parity.
+
 ## Numeric division fail-closed parity boundary
 
 Java source revision `4fc9148` defines `int / int` with a `float`
@@ -124,6 +175,24 @@ Record both source revisions in differential fixtures; claim verified parity for
 Next priorities: imported Java lexer golden cases, unambiguous checked integer semantics,
 structured control flow, typed return analysis, precise ownership and actor ABI,
 before introducing scheduler or pinned-frame execution.
+
+## Async lambda / Task lambda native parity gate (2026-10-18)
+
+The Java/Graal frontend draft #1377 parses two distinct lambda modifiers:
+
+- `async |int a| -> nb { return a; }` intends an ordinary async callable returning `Future<Task<int>>`. Awaiting once resolves only the outer Future, leaving the Task handle to be awaited separately. No implicit flattening.
+- `async task |int a| -> { return a; }` intends a **single Task<int>** whose whole body is scheduled (equivalent in semantics to a non-async lambda returning `nb { return a; }`). Braceless expression bodies also work, and `await` joins that single Task.
+
+The native bootstrap currently cannot create either typed closure or nonparking continuation. It now fails closed with **distinct diagnostics**, before emitting LLVM IR, for `async task |...|` and `async |...|`, including the latter wrapping `nb { ... }`. `task` is contextual after `async`, not a globally reserved type/identifier.
+
+Do not enable native source execution until task-owned capture/borrowing and cancellation, single-completion publication, lexical return and cleanup unwinding, bounded scheduler admission, cross-domain actor and tenant isolation, and exact-head executable parity evidence are available. Rejection proves only absence of unsafe partial lowering, not implementation.
+
+
+## Suspends lambda native execution gate (2026-10-18)
+
+Java frontend Task draft #1377 differentiates a `suspends |...| -> body` (or contextual `suspend |...|`) caller-executed callable from `async |...|` producing `Future<T>` and `async task |...|` producing `Task<T>`. The `suspends` lambda's return type is **T**, without implicit `Task<T>` creation; the compiler must preserve the suspension effect when using it as a first-class value and require a suspension-capable caller. Ordinary lambdas cannot silently inherit `suspends` from an outer declaration.
+
+The native scalar parser now detects the explicit pipe and typed parameter variants of `suspends` lambda syntax and raises a distinct fail-closed diagnostic before LLVM IR. It does not attempt to represent effectful closures as ordinary C scalar function pointers. The same lexical ownership, actor confinement and cleanup protections that apply to Task continuation frames apply to caller-executed suspension frames; verification requires exact-head real native compiler execution.
 
 
 ## Executed LLVM i64-only module contract slice (2026-10-10)
