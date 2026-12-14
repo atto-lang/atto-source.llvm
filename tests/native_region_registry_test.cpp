@@ -2,6 +2,9 @@
 #include "oreslang/runtime/NativeRegionRegistry.hpp"
 namespace oreslang::runtime {
 struct NativeRegionRegistryTestAccess {
+    static std::uint64_t reserve_id(oreslang::MonotonicDomainV1& ids) {
+        return NativeRegionRegistry::reserve_registry_id(ids);
+    }
     static NativeRegionRegistry::Grant issue(NativeRegionRegistry& registry,
         NativeRegionRegistry::Trust trust, ActorHeapIdentity owner,
         std::uint64_t region, std::uint64_t allocation, void* base,
@@ -25,7 +28,45 @@ template<class F> void reject(F f) {
     try { f(); } catch (const std::logic_error&) { caught = true; }
     if (!caught) throw std::runtime_error("expected grant denial");
 }
+// Same allocator and failure path used by the actual registry constructor.
+// Independent local counters avoid weakening the global identity invariant.
+static void registry_identity_exhaustion() {
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    oreslang::MonotonicDomainV1 ids(max - 3);
+    std::array<std::atomic<unsigned>, 2> issued{};
+    std::atomic<unsigned> denied{0}, unexpected{0};
+    std::atomic<bool> start{false};
+    std::array<std::thread, 8> workers;
+    for (auto& worker : workers) worker = std::thread([&] {
+        while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+        try {
+            const auto id = NativeRegionRegistryTestAccess::reserve_id(ids);
+            if (id == max - 2) ++issued[0];
+            else if (id == max - 1) ++issued[1];
+            else ++unexpected;
+        } catch (const std::overflow_error&) {
+            ++denied;
+        } catch (...) {
+            ++unexpected;
+        }
+    });
+    start.store(true, std::memory_order_release);
+    for (auto& worker : workers) worker.join();
+    if (issued[0] != 1 || issued[1] != 1 || denied != 6 || unexpected != 0)
+        throw std::runtime_error("registry identity exhaustion race violated");
+    for (unsigned i = 0; i < 64; ++i) {
+        bool rejected = false;
+        try { (void)NativeRegionRegistryTestAccess::reserve_id(ids); }
+        catch (const std::overflow_error&) { rejected = true; }
+        if (!rejected) throw std::runtime_error("exhausted identity reused");
+    }
+    oreslang::MonotonicDomainV1 normal;
+    if (NativeRegionRegistryTestAccess::reserve_id(normal) != 1 ||
+        NativeRegionRegistryTestAccess::reserve_id(normal) != 2)
+        throw std::runtime_error("normal identity sequence changed");
+}
 int main() {
+    registry_identity_exhaustion();
     NativeRegionRegistry registry;
     // Only this test build can call the private issuance hook. Production guest
     // code cannot request a trusted grant by passing Trust::Trusted.
@@ -42,13 +83,18 @@ int main() {
     const ActorHeapIdentity invalidRuntime{0, 1, 7};
     const ActorHeapIdentity invalidEpoch{1, 1, 0};
     std::uint32_t actorZeroBacking = 77;
-    const auto zeroGrant = issue(NativeRegionRegistry::Trust::Trusted,
-        actorZero, 4, 1, &actorZeroBacking, sizeof(actorZeroBacking),
-        TrustedPointerWindow::Mode::ReadOnly);
-    if (registry.at<std::uint32_t>(zeroGrant, actorZero).load(actorZero) != 77)
-        throw std::runtime_error("valid actor zero grant rejected");
-    NativeRegionRegistryTestAccess::fence_actor(registry, actorZero);
-    reject([&] { (void)registry.at<std::uint32_t>(zeroGrant, actorZero); });
+    {
+        // Keep independent fixture setup separate from the identity census below.
+        NativeRegionRegistry zeroRegistry;
+        const auto zeroGrant = NativeRegionRegistryTestAccess::issue(zeroRegistry,
+            NativeRegionRegistry::Trust::Trusted, actorZero, 4, 1,
+            &actorZeroBacking, sizeof(actorZeroBacking),
+            TrustedPointerWindow::Mode::ReadOnly);
+        if (zeroRegistry.at<std::uint32_t>(zeroGrant, actorZero).load(actorZero) != 77)
+            throw std::runtime_error("valid actor zero grant rejected");
+        NativeRegionRegistryTestAccess::fence_actor(zeroRegistry, actorZero);
+        reject([&] { (void)zeroRegistry.at<std::uint32_t>(zeroGrant, actorZero); });
+    }
     for (const ActorHeapIdentity bad : {invalidRuntime, invalidEpoch}) {
         bool rejectedInvalid = false;
         try {
