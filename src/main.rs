@@ -938,8 +938,6 @@ fn compile_ir_impl_export(
         }
         // Parse the original tokens directly; target-link rewrites must not
         // erase declarations before the closed profile's admission proof.
-        let program = atto_compiler::parser::Parser::new(toks).parse_program()
-            .map_err(|e|e.to_string())?;
         // Check original parsed declarations; target-link rewrites must not
         // remove unsupported declarations before whole-profile admission.
         let program = atto_compiler::parser::Parser::new(toks).parse_program()
@@ -948,7 +946,6 @@ fn compile_ir_impl_export(
         let candidate = check::check_native_readonly_candidate(&program).map_err(|e| e.to_string())?;
         return native_readonly::emit(&program, &candidate);
     }
-    let mut program = if target_native::requires_target_link(&toks) {
     let mut program = if closed_module::present(&toks) {
         if profile != LibraryProfile::Hosted || effect_profile.is_some() || linked_http.is_some() || partitions.is_some() {
             return Err("E_UNSUPPORTED_NATIVE_MODULE: incompatible profile".into());
