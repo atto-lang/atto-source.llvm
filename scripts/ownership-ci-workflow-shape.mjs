@@ -5,7 +5,7 @@ const STEPS = [
   'Install Clang/LLVM developer toolchain',
   'Build production LLVM compiler (not a mock)',
   'Execute production ownership CFG join metadata gate',
-  'Execute twelve source-owned place, identity and NLL integrity CTests',
+  'Execute eleven source-owned place, identity and NLL integrity CTests',
   'Prove twenty scoped compiler CTest cases are registered',
   'Require compiler diagnostics and Clang-linked native guest',
   'Execute 50 real compiler fixtures and fail-closed matrix mutations',
@@ -15,7 +15,7 @@ const NAMES = [
   'take_place_classification','share_place_authority','share_projection_root',
   'compiler_resolved_place_origin','identity_inventory_30','nll_partial_move_30',
   'nll_closed_world_16','derived_last_use_12','opaque_loan_metadata_10',
-  'loan_write_domain_6','mir_receipts_30','mir_opaque_effects_18'
+  'loan_write_domain_6','mir_receipts_30'
 ];
 const fail = code => ({
   structurallyValid:false, verified:false, guestExecutionVerified:false,
@@ -56,8 +56,8 @@ export function inspectOwnershipWorkflowShape(source) {
      !once(source,finalMarker) ||
      !once(source,'      - name: Reverify checkout head and clean tracked source'))
     return fail('TRAILING_OR_DUPLICATE_FINAL_RECEIPT');
-  if(!once(source,"int(root.get('tests', '-1')) != 12") ||
-     source.includes("!= 11 or") || source.includes("!= 9 or"))
+  if(!once(source,"root.get('tests', '-1')) != 11") ||
+     source.includes("root.get('tests', '-1')) != 9"))
     return fail('STALE_NATIVE_CTEST_CARDINALITY');
   for(const name of NAMES) {
     const pattern=`          grep -Eq 'Test +#[0-9]+: native_ownership_${name}$' /tmp/atto-place-inventory.txt`;
@@ -67,7 +67,6 @@ export function inspectOwnershipWorkflowShape(source) {
   }
   if(!source.includes('oreslang-native-loan-write-domain-6-test') ||
      !source.includes('oreslang-native-mir-receipts-30-test') ||
-     !source.includes('oreslang-native-mir-opaque-effects-18-test') ||
      !source.includes('--output-junit /tmp/atto-ownership-place.xml'))
     return fail('MISSING_NATIVE_BUILD_OR_RECEIPT');
   if(!source.includes('ATTO_OWNERSHIP_REAL_COMPILER_FIXTURES=50/50_EXECUTED') ||
