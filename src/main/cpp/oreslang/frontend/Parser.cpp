@@ -5,7 +5,7 @@
 #include "oreslang/runtime/SourceContinuation.h"
 #include "oreslang/runtime/SourceActorBootstrap.h"
 #include "oreslang/frontend/Parser.hpp"
-#include "pipe_template_text_v1.hpp"
+#include "pipe_template_segments_v1.hpp"
 #include "oreslang/frontend/NamedRecursiveScalarSource.hpp"
 #include "oreslang/frontend/SourceInput.hpp"
 #include "oreslang/frontend/PortableUnicodeIdentifier.hpp"
@@ -69,10 +69,7 @@ bool identifier_before(std::string_view text, std::size_t offset) {
 }
 
 inline constexpr std::size_t kMaxNativeBlockCommentNesting = 128;
-inline constexpr std::size_t kMaxNativeTemplateNesting = 32;
-inline constexpr std::size_t kMaxNativeTemplateBraceNesting = 256;
 inline constexpr std::size_t kMaxNativeTemplateInterpolations = 1024;
-inline constexpr std::size_t kMaxNativeTemplateCommentNesting = 128;
 
 bool reserved_unsafe_stdlib_import(std::string_view path) {
     // G0: lexical package identity is compared before loading native modules.
@@ -137,99 +134,46 @@ bool reserved_unsafe_stdlib_import(std::string_view path) {
                              " at byte " + std::to_string(offset));
 }
 
-std::size_t skip_template_quoted(std::string_view source, std::size_t at,
-                                 char quote, std::size_t origin) {
-    while (at < source.size()) {
-        const char ch = source[at++];
-        if (ch == '\\') {
-            if (at == source.size()) template_error("has unterminated quoted escape", origin);
-            ++at;
-        } else if (ch == quote) {
-            return at;
-        }
-    }
-    template_error("has unterminated quoted string", origin);
+// Both modes use the same bounded lexical boundary scanner. Preserve the
+// legacy error categories in addition to the stable pipe-template codes.
+[[noreturn]] void translate_template_boundary_error(const std::runtime_error& error,
+                                                    std::size_t origin) {
+    const std::string_view detail(error.what());
+    if (detail.find("DEPTH_LIMIT") != std::string_view::npos)
+        template_error("interpolation nesting limit exceeded (32)", origin);
+    if (detail.find("BRACE_LIMIT") != std::string_view::npos)
+        template_error("interpolation brace nesting limit exceeded (256)", origin);
+    if (detail.find("COMMENT_LIMIT") != std::string_view::npos)
+        template_error("block comment nesting limit exceeded (128)", origin);
+    if (detail.find("HOLE_LIMIT") != std::string_view::npos)
+        template_error("interpolation count limit exceeded (1024)", origin);
+    if (detail.find("HOLE_UNTERMINATED") != std::string_view::npos)
+        template_error("has unterminated interpolation", origin);
+    if (detail.find("COMMENT") != std::string_view::npos)
+        template_error("has unterminated block comment", origin);
+    if (detail.find("QUOTE") != std::string_view::npos)
+        template_error("has unterminated quoted string or template escape", origin);
+    throw error;
 }
-
-std::size_t skip_template_block_comment(std::string_view source, std::size_t at,
-                                        std::size_t origin) {
-    std::size_t depth = 1;
-    while (at < source.size()) {
-        if (source.substr(at, 2) == "/*") {
-            if (++depth > kMaxNativeTemplateCommentNesting)
-                template_error("block comment nesting limit exceeded (128)", origin);
-            if (depth >= kMaxNativeBlockCommentNesting)
-                template_error("block comment nesting exceeds 128", origin);
-            ++depth;
-            at += 2;
-        } else if (source.substr(at, 2) == "*/") {
-            at += 2;
-            if (--depth == 0) return at;
-        } else {
-            ++at;
-        }
-    }
-    template_error("has unterminated block comment", origin);
-}
-
-std::size_t template_close(std::string_view source, std::size_t from,
-                           std::size_t nesting, std::size_t origin);
 
 std::size_t template_interpolation_close(std::string_view source, std::size_t from,
                                          std::size_t nesting, std::size_t origin) {
-    if (nesting > kMaxNativeTemplateNesting)
-        template_error("interpolation nesting limit exceeded (32)", origin);
-    std::size_t braces = 1;
-    std::size_t at = from;
-    while (at < source.size()) {
-        const char ch = source[at];
-        if (ch == '"' || ch == '\'') {
-            at = skip_template_quoted(source, at + 1, ch, origin);
-        } else if (ch == '@' && atto::pipe_template_v1::has_opener(source, at)) {
-            template_error("E_PIPE_TEMPLATE_MIXED_NESTING_UNSUPPORTED", origin);
-        } else if (static_cast<unsigned char>(ch) == 0x60) {
-            at = template_close(source, at + 1, nesting + 1, origin) + 1;
-        } else if (source.substr(at, 2) == "//") {
-            at += 2;
-            // Keep template interpolation comments consistent with native
-            // line-comment lexing on both Unix LF and standalone/CRLF input.
-            while (at < source.size() && source[at] != '\n' && source[at] != '\r') ++at;
-        } else if (source.substr(at, 2) == "/*") {
-            at = skip_template_block_comment(source, at + 2, origin);
-        } else if (ch == '{') {
-            if (++braces > kMaxNativeTemplateBraceNesting)
-                template_error("interpolation brace nesting limit exceeded (256)", origin);
-            ++at;
-        } else if (ch == '}') {
-            if (--braces == 0) return at;
-            ++at;
-        } else {
-            ++at;
-        }
+    atto::pipe_template_v1::Budget budget;
+    try {
+        return atto::pipe_template_v1::hole_end(source, from, nesting, budget, false);
+    } catch (const std::runtime_error& error) {
+        translate_template_boundary_error(error, origin);
     }
-    template_error("has unterminated interpolation", origin);
 }
 
 std::size_t template_close(std::string_view source, std::size_t from,
                            std::size_t nesting, std::size_t origin) {
-    if (nesting > kMaxNativeTemplateNesting)
-        template_error("interpolation nesting limit exceeded (32)", origin);
-    std::size_t at = from;
-    while (at < source.size()) {
-        const char ch = source[at];
-        if (ch == '\\') {
-            if (at + 1 >= source.size()) template_error("has unterminated escape", origin);
-            at += 2;
-        } else if (static_cast<unsigned char>(ch) == 0x24 &&
-                   at + 1 < source.size() && source[at + 1] == '{') {
-            at = template_interpolation_close(source, at + 2, nesting + 1, origin) + 1;
-        } else if (static_cast<unsigned char>(ch) == 0x60) {
-            return at;
-        } else {
-            ++at;
-        }
+    atto::pipe_template_v1::Budget budget;
+    try {
+        return atto::pipe_template_v1::backtick_end(source, from, nesting, budget, false);
+    } catch (const std::runtime_error& error) {
+        translate_template_boundary_error(error, origin);
     }
-    template_error("literal is unterminated", origin);
 }
 
 bool reserved(std::string_view name) {
@@ -318,8 +262,8 @@ public:
         if (ch == '@' && atto::pipe_template_v1::has_opener(source_, at_)) {
             if (channel_lexing_ == ChannelLexing::ClosedTask)
                 throw std::runtime_error("native scalar continuation forbids quoted or template tokens");
-            const auto span = atto::pipe_template_v1::scan(source_, at_);
-            at_ = span.end;
+            atto::pipe_template_v1::Budget budget;
+            at_ = atto::pipe_template_v1::scan_segments(source_, at_, 0, budget, false).end;
             // Keep the complete source spelling opaque in the token stream.
             return {Kind::PipeString, source_.substr(start, at_ - start), start};
         }
@@ -10161,10 +10105,9 @@ private:
             return expr;
         }
         if (token_.kind == Kind::PipeString) {
-            auto expr = make_expression(Expression::Kind::String, offset);
-            expr->name = atto::pipe_template_v1::scan(token_.text, 0).value;
+            const auto raw = token_.text;
             advance();
-            return expr;
+            return pipe_template_literal(raw, offset);
         }
         if (token_.kind == Kind::Template) {
             const std::string_view raw = token_.text;
@@ -11271,6 +11214,34 @@ private:
         };
         rebase(*expr);
         return expr;
+    }
+
+    std::unique_ptr<Expression> pipe_template_literal(std::string_view raw,
+                                                      std::size_t origin) {
+        atto::pipe_template_v1::Budget budget;
+        auto parts = atto::pipe_template_v1::scan_segments(raw, 0, 0, budget);
+        // Source spelling remains intact in the token. Decoded text is never
+        // decoded again; hole ranges refer to the original source bytes.
+        auto text = [&](std::size_t index) {
+            auto part = make_expression(Expression::Kind::String, origin);
+            part->name = std::move(parts.text[index]);
+            return part;
+        };
+        auto concat = [&](std::unique_ptr<Expression> left,
+                          std::unique_ptr<Expression> right) {
+            auto node = make_expression(Expression::Kind::Add, right->offset);
+            node->left = std::move(left);
+            node->right = std::move(right);
+            return node;
+        };
+        auto result = text(0);
+        for (std::size_t i = 0; i < parts.holes.size(); ++i) {
+            const auto h = parts.holes[i];
+            auto value = template_expression(raw.substr(h.begin, h.end-h.begin), origin+h.begin);
+            result = concat(std::move(result), std::move(value));
+            result = concat(std::move(result), text(i+1));
+        }
+        return result;
     }
 
     std::unique_ptr<Expression> template_literal(std::string_view raw,
