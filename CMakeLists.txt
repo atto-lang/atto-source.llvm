@@ -3692,6 +3692,7 @@ if(BUILD_TESTING)
     target_include_directories(oreslang-source-actor-send-async-frontend-test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
     target_compile_features(oreslang-source-actor-send-async-frontend-test PRIVATE cxx_std_17)
+    target_link_libraries(oreslang-source-actor-send-async-frontend-test PRIVATE ${ORE_LLVM_LIBS})
     target_compile_options(oreslang-source-actor-send-async-frontend-test PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
     add_test(NAME source_actor_send_async_frontend_contract
