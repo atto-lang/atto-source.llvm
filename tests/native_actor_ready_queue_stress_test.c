@@ -133,7 +133,8 @@ static void* disruptor(void* raw) {
     return NULL;
 }
 
-static void run_stress(uint32_t spin_ns, OresNativeSchedulerLockProtocol protocol) {
+static void run_stress(uint32_t spin_ns, OresNativeSchedulerLockProtocol protocol,
+        OresNativeQueuePolicy policy) {
     Stress* st = calloc(1, sizeof(*st));
     check(st != NULL, "alloc");
     const OresNativeActorSchedulerOptions options = {
@@ -143,6 +144,7 @@ static void run_stress(uint32_t spin_ns, OresNativeSchedulerLockProtocol protoco
     };
     st->scheduler = ores_native_actor_scheduler_open_with_options(&options);
     check(st->scheduler != NULL, "open");
+    check(ores_native_actor_scheduler_configure_queue_policy(st->scheduler, policy), "policy");
     check(ores_native_actor_scheduler_configure_idle_spin(st->scheduler, spin_ns), "spin");
     for (size_t i = 0; i < ACTORS; ++i) {
         st->refs[i] = ores_native_actor_scheduler_spawn(st->scheduler, i);
@@ -184,8 +186,8 @@ static void run_stress(uint32_t spin_ns, OresNativeSchedulerLockProtocol protoco
               == atomic_load(&st->controls_accepted), "control_completed");
     check(atomic_load(&st->errors) == 0, "exclusivity/FIFO errors");
     check(ores_native_actor_scheduler_try_destroy(st->scheduler), "destroy");
-    printf("lock=%s spin_ns=%u processed=%llu controls=%llu: OK\n",
-           protocol == ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT ? "throughput" : "pi", spin_ns,
+    printf("lock=%s spin_ns=%u policy=%d processed=%llu controls=%llu: OK\n",
+           protocol == ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT ? "throughput" : "pi", spin_ns, policy,
            (unsigned long long)total_processed,
            (unsigned long long)atomic_load(&st->controls_accepted));
     free(st);
@@ -258,13 +260,95 @@ static void lock_protocol_contract(void) {
     puts("lock protocol contract: OK");
 }
 
+typedef struct {
+    OresNativeActorScheduler* scheduler;
+    OresNativeActorRef cooperator, peer;
+    unsigned mail, resumes, cancelled;
+} Cooperation;
+
+static void cooperation_data(void* opaque, size_t actor, uint64_t payload) {
+    Cooperation* test = opaque;
+    if (actor == 0) {
+        check(payload == 1, "cooperation initial DATA");
+        check(ores_native_actor_scheduler_try_schedule_cooperation(
+            test->scheduler, test->cooperator, 1) == ORES_NATIVE_TASK_ACCEPTED,
+            "cooperation admission");
+        check(ores_native_actor_scheduler_try_schedule_cooperation(
+            test->scheduler, test->cooperator, 99) == ORES_NATIVE_TASK_MAILBOX_FULL,
+            "one outstanding cooperation");
+        return;
+    }
+    check(actor == 1 && payload == test->mail + 1 && test->resumes == test->mail,
+          "one ready DATA for each contested cooperation");
+    ++test->mail;
+    if (test->mail < 5) {
+        check(ores_native_actor_scheduler_try_send(test->scheduler, test->peer, payload + 1)
+            == ORES_NATIVE_SEND_ACCEPTED, "keep peer DATA runnable");
+    }
+}
+
+static void cooperation_resume(void* opaque, size_t actor, uint64_t handle) {
+    Cooperation* test = opaque;
+    check(actor == 0 && handle == ++test->resumes && test->mail == test->resumes
+        && test->resumes <= 4, "cooperation must reenter through a fresh fair turn");
+    check(ores_native_actor_scheduler_try_schedule_cooperation(
+        test->scheduler, test->cooperator, handle + 1) == ORES_NATIVE_TASK_ACCEPTED,
+        "readmit cooperative handoff");
+    if (handle == 4) {
+        check(ores_native_actor_scheduler_stop_sealed(test->scheduler, test->cooperator),
+            "STOP with queued cooperation");
+        check(!ores_native_actor_scheduler_poll_done(test->scheduler, test->cooperator),
+            "STOP must wait for the physical cancellation turn");
+    }
+}
+
+static void cooperation_cancel(void* opaque, size_t actor, uint64_t handle) {
+    Cooperation* test = opaque;
+    check(actor == 0 && handle == 5 && test->mail == 5 && !test->cancelled,
+          "cancel the exact queued handoff once");
+    ++test->cancelled;
+    ores_native_actor_scheduler_retire(test->scheduler);
+}
+
+static void cooperation_contract(OresNativeQueuePolicy policy) {
+    Cooperation test = {0};
+    const OresNativeActorSchedulerOptions options = {
+        .actor_count = 2, .per_actor_capacity = 2, .workers = 1,
+        .on_message = cooperation_data, .on_task = cooperation_resume,
+        .on_task_cancel = cooperation_cancel, .ctx = &test,
+        .lock_protocol = ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT,
+    };
+    test.scheduler = ores_native_actor_scheduler_open_on_caller(&options);
+    check(test.scheduler != NULL, "open caller-driven cooperation test");
+    check(ores_native_actor_scheduler_configure_queue_policy(test.scheduler, policy),
+          "cooperation queue policy");
+    test.cooperator = ores_native_actor_scheduler_spawn(test.scheduler, 0);
+    test.peer = ores_native_actor_scheduler_spawn(test.scheduler, 1);
+    check(ores_native_actor_scheduler_try_schedule_cooperation(
+        test.scheduler, test.cooperator, 1) == ORES_NATIVE_TASK_FOREIGN_CARRIER,
+        "external caller has no cooperation authority");
+    check(ores_native_actor_scheduler_send(test.scheduler, test.cooperator, 1), "seed cooperator");
+    check(ores_native_actor_scheduler_send(test.scheduler, test.peer, 1), "seed peer");
+    check(ores_native_actor_scheduler_run_on_caller(test.scheduler, NULL, NULL),
+          "drive cooperations and mail");
+    check(test.mail == 5 && test.resumes == 4 && test.cancelled == 1, "cooperation receipts");
+    check(ores_native_actor_scheduler_poll_done(test.scheduler, test.cooperator),
+          "cooperator DONE after cleanup");
+    check(ores_native_actor_scheduler_drain(test.scheduler), "cooperation drain");
+    check(ores_native_actor_scheduler_try_destroy(test.scheduler), "cooperation destroy");
+}
+
 int main(void) {
     tuning_contract();
     lock_protocol_contract();
-    run_stress(0, ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT);
-    run_stress(20000, ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT);
-    run_stress(0, ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT);
-    run_stress(20000, ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT);
+    cooperation_contract(ORES_NATIVE_QUEUE_AUTO);
+    cooperation_contract(ORES_NATIVE_QUEUE_ROUND_ROBIN);
+    run_stress(0, ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT, ORES_NATIVE_QUEUE_AUTO);
+    run_stress(20000, ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT, ORES_NATIVE_QUEUE_AUTO);
+    run_stress(0, ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT, ORES_NATIVE_QUEUE_AUTO);
+    run_stress(20000, ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT, ORES_NATIVE_QUEUE_AUTO);
+    run_stress(0, ORES_NATIVE_SCHEDULER_LOCK_THROUGHPUT, ORES_NATIVE_QUEUE_WORK_STEALING);
+    run_stress(20000, ORES_NATIVE_SCHEDULER_LOCK_PRIORITY_INHERIT, ORES_NATIVE_QUEUE_WORK_STEALING);
     puts("native actor O(1) ready queue stress: OK");
     return 0;
 }
