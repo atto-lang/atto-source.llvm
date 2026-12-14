@@ -4998,14 +4998,14 @@ if(BUILD_TESTING)
         --ir "oreslang_source_actor_spawn")
     oreslang_contract_test(native_actor_suspending_method_gate source-actor-suspend-method-reject.ores
         --diagnostic "native suspends actor method requires continuation lowering")
-    # Compiler-staged actor Task/await AST. Every staged positive *must* be
-    # rejected by codegen until the actor-owned continuation frame exists.
-    # These are semantic negative acceptance gates, NOT guest execution.
+    # Hosted actor Task/await now lowers; the wasm32 profile must still
+    # reject both suspending method spellings without emitting IR.
     oreslang_contract_test(native_actor_task_await_staged_no_ir
-        source-actor-task-await-staged.atto
+        source-actor-task-await-staged.atto --target wasm32
         --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
     oreslang_contract_test(native_actor_task_await_method_staged_no_ir
-        source-actor-task-await-method-staged.atto
+        source-actor-task-await-method-staged.atto --target wasm32
+        --diagnostic "ATTO_TASK_E_ACTOR_LOWERING_PENDING")
     # Real compiled .atto source actor handler now calls the actor-owned frame
     # bridge (not just a host-only model). Full Clang execution lives in the
     # existing source_actor_compiled_native_lifecycle CTest.
@@ -6976,7 +6976,8 @@ if(BUILD_TESTING)
     # Unsafe ownership sources must fail with compiler diagnostics and no IR.
     oreslang_contract_test(native_ownership_bang_use_after_move_reject
         ownership-bang-v1/take-after-use-reject.atto
-        --diagnostic "use of explicitly moved int")
+        --diagnostic "E_BANG_KEYWORD_WHITESPACE")
+    oreslang_contract_test(native_ownership_bang_use_after_move_spaced_reject
         ownership-bang-v1/take-after-use-spaced-reject.atto
         --diagnostic "E_MOVED: use of explicitly moved int")
     oreslang_contract_test(native_ownership_bang_escaping_borrow_reject
@@ -7009,14 +7010,12 @@ if(BUILD_TESTING)
         native_ownership_bang_share_guest
         native_ownership_bang_borrow_call_guest
         native_ownership_bang_copy_deep_scalars_guest
-        native_ownership_bang_take_guest
-        native_ownership_bang_share_guest
-        native_ownership_bang_borrow_call_guest
         native_ownership_bang_borrow_mut_canonical_guest
         native_ownership_bang_borrow_mut_compatible_guest
         native_ownership_bang_take_sanitizer_runtime_smoke
         native_ownership_bang_borrow_sanitizer_runtime_smoke
         native_ownership_bang_use_after_move_reject
+        native_ownership_bang_use_after_move_spaced_reject
         native_ownership_bang_escaping_borrow_reject
         native_ownership_bang_share_class_reject
         native_ownership_bang_copy_deep_graph_reject)
