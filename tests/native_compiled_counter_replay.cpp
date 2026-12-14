@@ -1,4 +1,6 @@
-#include "oreslang/runtime/ActorOwnedI64Heap.h"
+#include "oreslang/runtime/SourceActorBootstrap.h"
+#include <chrono>
+#include <thread>
 #include "oreslang/runtime/TrustedActorScopedAdtMailboxV1.hpp"
 #include <array>
 #include <iostream>
@@ -28,18 +30,17 @@ static Trace execute(const std::vector<Id>& choices,const Trace* replay=nullptr)
     left.send(A,Box::Box::Wire::SomeOk{1});
     left.send(B,Box::Box::Wire::SomeOk{1});
     right.send(C,Box::Box::Wire::SomeOk{7});
+    // Use real bootstrap workers and authenticated logical-frame ABI.
+    // Stable logical replay keys are deliberately separate from minted IDs.
     struct Owner {
-        OresActorI64Heap* heap;
-        ~Owner(){if(heap){ores_actor_i64_heap_retire(heap);if(!ores_actor_i64_heap_try_destroy(heap))std::terminate();}}
+        OresSourceActorId id;
+        ~Owner(){if(id)oreslang_source_actor_stop_id(id);}
     };
-    Owner heaps[2]={{ores_actor_i64_heap_open(2,1,3)},{ores_actor_i64_heap_open(3,1,3)}};
-    for(size_t i=0;i<2;++i){
-        require(heaps[i].heap!=nullptr);
-        auto turn=ores_actor_i64_heap_enter(heaps[i].heap,scopes[i].id,1);
-        require(turn.domain&&turn.epoch);
-        oreslang_actor_Counter_init(heaps[i].heap,turn.domain,turn.epoch);
-        ores_actor_i64_heap_leave(heaps[i].heap,turn);
-    }
+    Owner actors[2]={{oreslang_source_actor_spawn_id(oreslang_actor_Counter_init,oreslang_actor_Counter_on_message,1)},
+        {oreslang_source_actor_spawn_id(oreslang_actor_Counter_init,oreslang_actor_Counter_on_message,1)}};
+    require(actors[0].id&&actors[1].id&&actors[0].id!=actors[1].id);
+    for(const auto& a:actors)require(oreslang_source_actor_wait_ready_blocking_id(a.id)==ORES_SOURCE_ACTOR_STARTUP_READY);
+    uint64_t processed[2]={0,0};
     Trace trace;
     if(choices.size()!=3)throw std::logic_error("incomplete trace");
     for(auto selected:choices){
@@ -55,10 +56,18 @@ static Trace execute(const std::vector<Id>& choices,const Trace* replay=nullptr)
         require(result.has_value());
         const auto& value=std::get<Value>(*result);
         const auto payload=std::get<Box::Box::Wire::SomeOk>(value).value;
-        auto turn=ores_actor_i64_heap_enter(heaps[i].heap,scopes[i].id,1);
-        require(turn.domain&&turn.epoch);
-        int64_t observed=oreslang_actor_Counter_on_message(heaps[i].heap,turn.domain,turn.epoch,payload);
-        ores_actor_i64_heap_leave(heaps[i].heap,turn);
+        require(oreslang_source_actor_try_send_id(actors[i].id,payload)==1);
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        OresSourceActorMessageReceipt receipt{};
+        ++processed[i];
+        for(;;){
+            require(oreslang_source_actor_message_receipt_id(actors[i].id,&receipt)==1);
+            if(receipt.processed_callbacks>=processed[i])break;
+            if(std::chrono::steady_clock::now()>=deadline)throw std::runtime_error("guest completion timeout");
+            std::this_thread::yield();
+        }
+        require(receipt.processed_callbacks==processed[i]&&receipt.successful_messages==processed[i]&&receipt.failed_messages==0);
+        int64_t observed=receipt.last_success_result;
         Decision d{enabled,selected,observed};
         if(replay&&!(d==(*replay)[trace.size()]))throw std::logic_error("observation divergence");
         trace.push_back(d);
