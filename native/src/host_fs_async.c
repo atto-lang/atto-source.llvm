@@ -23,13 +23,23 @@ typedef struct job {
     char *path;
     uint8_t *bytes;
 } job;
+struct atto_fs_async_budget {
+    pthread_mutex_t lock;
+    uint64_t tenant_id;
+    uint64_t tenant_generation;
+    size_t limit;
+    size_t reserved;
+};
 struct atto_fs_async_service {
     pthread_mutex_t lock;
     pthread_cond_t ready;
     pthread_t worker;
     int stopping;
     atomic_int revoked; /* monotonic, carrier-safe lifetime denial */
+    atomic_int submitting; /* at most one uncommitted staging allocation */
     unsigned max_jobs;
+    atto_fs_async_budget *budget;
+    size_t reservation;
     uint64_t next_sequence;
     atto_fs_broker *broker;
     uint64_t admitted_tenant;
@@ -67,9 +77,9 @@ static job *find_ticket(atto_fs_async_service *s, uint64_t ticket) {
     if (j->state == FREE || j->generation != generation) return NULL;
     return j;
 }
-static int enqueue(atto_fs_async_service *s, const atto_fs_host_actor *actor,
-                   const char *path, const uint8_t *payload, size_t length,
-                   int write, uint64_t *ticket) {
+static int enqueue_reserved(atto_fs_async_service *s, const atto_fs_host_actor *actor,
+                            const char *path, const uint8_t *payload, size_t length,
+                            int write, uint64_t *ticket) {
     if (ticket) *ticket = 0;
     if (!ticket || !valid_actor(s, actor) || !path ||
         (write && !payload && length) || length > ATTO_FS_MAX_BYTES) return -EACCES;
@@ -79,8 +89,9 @@ static int enqueue(atto_fs_async_service *s, const atto_fs_host_actor *actor,
      * submitter, terminal read publication, or worker completion.  A full
      * queue is also checked before copying an up-to-1MiB payload into host
      * memory, so a malicious actor cannot force repeated large allocations
-     * when all tickets are occupied.  The preflight does not reserve a slot;
-     * contention or another submit after it may still cause -EAGAIN. */
+     * when all tickets are occupied. The outer submission gate excludes
+     * competing staging allocations; the worker can only free capacity.
+     * The second trylock may still return -EAGAIN. */
     const int probe = pthread_mutex_trylock(&s->lock);
     if (probe) return probe == EBUSY ? -EAGAIN : -probe;
     int room = 0;
@@ -131,6 +142,23 @@ static int enqueue(atto_fs_async_service *s, const atto_fs_host_actor *actor,
     if (rc) { free(owned_path); free(bytes); }
     return rc;
 }
+static int enqueue(atto_fs_async_service *s, const atto_fs_host_actor *actor,
+                   const char *path, const uint8_t *payload, size_t length,
+                   int write, uint64_t *ticket) {
+    if (ticket) *ticket = 0;
+    if (!ticket || !valid_actor(s, actor) || !path ||
+        (write && !payload && length) || length > ATTO_FS_MAX_BYTES) return -EACCES;
+    /* Claim before preflight, allocation and copy. A stalled submitter
+     * cannot multiply staging memory by allowing other callers to pass
+     * the same free-slot check. No queue mutex is held during allocation.
+     * All failure paths inside enqueue_reserved return through this release. */
+    int expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&s->submitting, &expected, 1,
+            memory_order_acquire, memory_order_relaxed)) return -EAGAIN;
+    const int rc = enqueue_reserved(s, actor, path, payload, length, write, ticket);
+    atomic_store_explicit(&s->submitting, 0, memory_order_release);
+    return rc;
+}
 static void *worker_main(void *arg) {
     atto_fs_async_service *s = (atto_fs_async_service *)arg;
     pthread_mutex_lock(&s->lock);
@@ -164,7 +192,10 @@ static void *worker_main(void *arg) {
         }
         pthread_mutex_lock(&s->lock);
         selected->used = rc ? 0u : used;
-        selected->outcome = rc;
+        /* EAGAIN from a completed broker operation is terminal, unlike
+         * poll-side lock contention or deferred read publication. Never
+         * retain a DONE slot forever or silently retry a filesystem write. */
+        selected->outcome = rc == -EAGAIN ? -EIO : rc;
         selected->state = DONE;
         if (selected->abandoned) release_job(selected);
     }
@@ -184,6 +215,7 @@ int atto_fs_async_create(atto_fs_async_service **out, atto_fs_broker *broker,
     atto_fs_async_service *s = (atto_fs_async_service *)calloc(1, sizeof(*s));
     if (!s) return -ENOMEM;
     atomic_init(&s->revoked, 0);
+    atomic_init(&s->submitting, 0);
     s->broker = broker; s->max_jobs = max_jobs;
     s->admitted_tenant = broker->tenant_id;
     s->admitted_generation = broker->generation;
@@ -195,6 +227,73 @@ int atto_fs_async_create(atto_fs_async_service **out, atto_fs_broker *broker,
     rc = pthread_create(&s->worker, NULL, worker_main, s);
     if (rc) { pthread_cond_destroy(&s->ready); pthread_mutex_destroy(&s->lock); free(s); return -rc; }
     *out = s;
+    return 0;
+}
+/* Admission reserves worst-case storage once, off the actor carrier.
+ * The per-service staging gate ensures staging shares the slot bound. */
+size_t atto_fs_async_reservation_bytes(unsigned max_jobs) {
+    if (!max_jobs || max_jobs > ATTO_FS_ASYNC_MAX_JOBS) return 0;
+    const size_t slot = (size_t)ATTO_FS_SCOPE_LIMIT + ATTO_FS_MAX_BYTES + 1u;
+    const size_t scratch = (size_t)ATTO_FS_MAX_BYTES + 1u;
+    const size_t base = sizeof(atto_fs_async_service) + scratch;
+    if (max_jobs > (SIZE_MAX - base) / slot) return 0;
+    return base + max_jobs * slot;
+}
+int atto_fs_async_budget_create(atto_fs_async_budget **out, uint64_t tenant_id,
+                                uint64_t tenant_generation, size_t limit_bytes) {
+    if (!out) return -EINVAL;
+    *out = NULL;
+    if (!tenant_id || !tenant_generation || !limit_bytes) return -EINVAL;
+    atto_fs_async_budget *b = calloc(1, sizeof(*b));
+    if (!b) return -ENOMEM;
+    const int rc = pthread_mutex_init(&b->lock, NULL);
+    if (rc) { free(b); return -rc; }
+    b->tenant_id = tenant_id;
+    b->tenant_generation = tenant_generation;
+    b->limit = limit_bytes;
+    *out = b;
+    return 0;
+}
+int atto_fs_async_budget_destroy(atto_fs_async_budget *b) {
+    if (!b) return -EINVAL;
+    pthread_mutex_lock(&b->lock);
+    const int busy = b->reserved != 0;
+    pthread_mutex_unlock(&b->lock);
+    if (busy) return -EBUSY;
+    /* No concurrent creator or destroyer may hold a reference here. */
+    pthread_mutex_destroy(&b->lock);
+    free(b);
+    return 0;
+}
+static void budget_release(atto_fs_async_budget *b, size_t bytes) {
+    pthread_mutex_lock(&b->lock);
+    if (bytes > b->reserved) abort(); /* internal invariant, not guest input */
+    b->reserved -= bytes;
+    pthread_mutex_unlock(&b->lock);
+}
+int atto_fs_async_create_budgeted(atto_fs_async_service **out, atto_fs_broker *broker,
+                                  const atto_fs_host_actor *owner,
+                                  unsigned max_jobs, atto_fs_async_budget *b) {
+    if (!out) return -EINVAL;
+    *out = NULL;
+    const size_t bytes = atto_fs_async_reservation_bytes(max_jobs);
+    if (!bytes || !b || !owner || !broker ||
+        owner->tenant_id != b->tenant_id ||
+        owner->tenant_generation != b->tenant_generation) return -EACCES;
+    pthread_mutex_lock(&b->lock);
+    if (bytes > b->limit - b->reserved) {
+        pthread_mutex_unlock(&b->lock);
+        return -ENOSPC;
+    }
+    b->reserved += bytes;
+    pthread_mutex_unlock(&b->lock);
+    const int rc = atto_fs_async_create(out, broker, owner, max_jobs);
+    if (rc) {
+        budget_release(b, bytes);
+        return rc;
+    }
+    (*out)->budget = b;
+    (*out)->reservation = bytes;
     return 0;
 }
 /* Host-only registration check; never callable from the guest. This
@@ -219,7 +318,10 @@ void atto_fs_async_destroy(atto_fs_async_service *s) {
     for (unsigned i = 0; i < s->max_jobs; ++i) release_job(&s->slots[i]);
     pthread_cond_destroy(&s->ready);
     pthread_mutex_destroy(&s->lock);
+    atto_fs_async_budget *budget = s->budget;
+    const size_t reservation = s->reservation;
     free(s);
+    if (budget) budget_release(budget, reservation);
 }
 int atto_fs_async_submit_read(atto_fs_async_service *s, const atto_fs_host_actor *actor,
                               const char *path, size_t maximum_bytes, uint64_t *ticket) {
