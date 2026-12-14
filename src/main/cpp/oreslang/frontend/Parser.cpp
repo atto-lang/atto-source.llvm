@@ -3880,7 +3880,12 @@ private:
         }
         require("as");
         const bool braced = accept("{");
-        if (token_.text == "receive") {
+        // An explicit method marker does not authorize runtime ingress.
+        // The legacy on_message ABI cannot authenticate ActorMail<T>.
+        auto explicit_receive = [&]() {
+            return token_.text == "mtd" && peek_next().text == "receive";
+        };
+        if (token_.text == "receive" || explicit_receive()) {
             fail("native actor receive/private abstract slots unsupported: ActorMail<T>, explicit/implicit Self receiver, originating-slot authority and trusted mailbox virtual dispatch lowering required; no IR may be emitted; native ActorMail<T> receive and actor outputs require typed message and mailbox lowering; unsupported");
         }
         if (token_.text == "state") {
@@ -3913,7 +3918,7 @@ private:
         // never legacy on_message(int). Reject both Self spellings before
         // attempting method lowering; never accidentally interpret a hook as
         // an actor field or untrusted callable entrypoint.
-        if (token_.text == "receive" || token_.text == "external" ||
+        if (token_.text == "receive" || explicit_receive() || token_.text == "external" ||
                 (token_.text == "pub" && peek_next().text == "receive") ||
                 (token_.text == "private" && peek_next().text == "abstract") ||
                 token_.text == "abstract")
@@ -3924,7 +3929,7 @@ private:
         Function method;
         method.offset = token_.offset;
         method.exported = accept("pub");
-        if (token_.text == "receive") {
+        if (token_.text == "receive" || explicit_receive()) {
             fail("native actor receive/private abstract slots unsupported: ActorMail<T>, explicit/implicit Self receiver, originating-slot authority and trusted mailbox virtual dispatch lowering required; no IR may be emitted; native ActorMail<T> receive and actor outputs require typed message and mailbox lowering; unsupported");
         }
         if (!method.exported) fail("native actor requires pub on_message(int)");
@@ -3956,6 +3961,8 @@ private:
         if (at_unsupported_critical_mode()) {
             fail("native reader/writer critical declaration requires compiler-checked RW gate and scheduler-owned logical permits");
         }
+        if (token_.text == "receive")
+            fail("NATIVE_ACTOR_INGRESS_UNSUPPORTED: receive requires compiler-owned mailbox dispatch; no IR emitted");
         method.name = identifier();
         if (method.name != "on_message") fail("native actor supports only on_message");
         require("(");
@@ -11303,6 +11310,10 @@ private:
                     *expr.left, variables, functions, depth + 1);
                 ScalarType right = validate_scalar_expression(
                     *expr.right, variables, functions, depth + 1);
+                if (expr.kind == Expression::Kind::BitXor &&
+                    (left == ScalarType::Bool || right == ScalarType::Bool))
+                    throw std::runtime_error(
+                        "boolean '^^' operator is not allowed: '^^' is integer XOR; use Xor(bool, bool)");
                 require_type(left, ScalarType::I64, "arithmetic");
                 require_type(right, ScalarType::I64, "arithmetic");
                 return ScalarType::I64;
