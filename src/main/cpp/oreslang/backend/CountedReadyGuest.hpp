@@ -127,7 +127,7 @@ class Compiler {
         if(sources.empty())bad("at least one arm required");need(over?"end":"}");++sites;
         if(!zero)for(auto& f:futures)slots.at(f).moved=true;
         auto plan=zero?"[](){return Plan{};}":"[&](){return Plan{{"+join(sources)+"},{"+join(projects)+"}};}";
-        auto start="start("+n+","+plan+","+(fair?"true":"false")+")";
+        auto start="start(count_value([&](){return "+n+";}),"+plan+","+(fair?"true":"false")+")";
         return direct?Value{"array","finish("+start+")"}:Value{"futureArray",start};
     }
     Value selectResult(bool direct){
@@ -204,6 +204,7 @@ using I=std::int64_t;
 [[maybe_unused]] static I at(const std::vector<I>& a,std::size_t i){return a.at(i);}
 template<class F> static auto ready(F p){auto f=std::make_shared<Future>();try{f->resolve(p());}catch(...){f->fail(std::current_exception());}return f;}
 [[maybe_unused]] static I observe(const std::shared_ptr<Future>& f){auto token=f->subscribe_ready_advisory([](const auto&){});struct Guard{Future::Subscription t;~Guard(){t.close();}} guard{token};Future::Result r;if(!f->try_commit(token,r))throw std::runtime_error("E_READY_ONLY: Future would suspend");if(r.status!=Future::Status::Value){if(r.failure)std::rethrow_exception(r.failure);throw std::runtime_error("Future failed");}return r.value;}
+template<class F> static I count_value(F eval){try{return eval();}catch(const std::overflow_error&){throw std::range_error("SelectCountInvalid");}}
 struct Plan{std::vector<Cursor::Source> sources;std::vector<Cursor::Projection> projections;};
 struct Pending{std::unique_ptr<Cursor> cursor;std::size_t limit;};
 template<class F> static Pending start(I n,F p,bool fair){if(n<0||n>16)throw std::range_error("SelectCountInvalid");auto plan=n?p():Plan{};return {std::make_unique<Cursor>(static_cast<std::size_t>(n),plan.sources,fair,plan.projections),2*(static_cast<std::size_t>(n)+plan.sources.size())+2};}
