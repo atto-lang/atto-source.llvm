@@ -345,6 +345,7 @@ struct Globals<'a> {
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
     native_readonly_candidate: bool,
+    native_portable_scalar_candidate: bool,
     native_portable_provider_candidate: bool,
 }
 
@@ -666,6 +667,14 @@ pub fn check_native_readonly_candidate(p: &Program) -> R<TProgram> {
     check_impl(p, true, false)
 }
 
+/// Typed candidate only: callers must restrict the entire tree to the closed
+/// scalar status/out profile and lower every arithmetic error before emission.
+/// Ordinary browser/native entry points retain the original division gate.
+pub fn check_native_portable_scalar_candidate(p: &Program) -> R<TProgram> {
+    check_impl(p, false, true)
+}
+
+fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_scalar_candidate: bool) -> R<TProgram> {
 /// Candidate typed tree for the closed native scalar status/out provider only.
 /// The native emitter must check the typed tree and lower arithmetic failures
 /// to ordinary status returns. Never use for ordinary browser/native targets.
@@ -1024,6 +1033,7 @@ fn check_impl(p: &Program, native_readonly_candidate: bool, native_portable_prov
         actors,
         type_names: tn,
         native_readonly_candidate,
+        native_portable_scalar_candidate,
         native_portable_provider_candidate,
     };
 
@@ -2793,7 +2803,7 @@ impl<'a> FnCx<'a> {
                     ));
                 }
                 if a.ty == Type::Int && b.ty == Type::Int {
-                    if *op == BinOp::Div {
+                    if *op == BinOp::Div && !self.g.native_portable_scalar_candidate {
                         // Signed quotient truncates toward zero. Admit only
                         // divisions proved incapable of a division-specific
                         // ordinary error until typed error edges are available.
