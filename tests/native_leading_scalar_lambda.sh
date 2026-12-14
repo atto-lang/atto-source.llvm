@@ -40,6 +40,22 @@ negative duplicate 'const f = int • |int x| : int -> x; return f(42);'
 negative wrong 'const f = <bool> |int x| -> x; return f(42);'
 negative arity 'const f = <int> |int x| -> x; return f();'
 negative escape 'const f = <int> |int x| -> x; return f;'
+positive repeated_angle 'const f = <int> |int x| -> x*2; return f(10)+f(11);'
+positive repeated_bullet 'const f = int • |int x| -> x*2; return f(10)+f(11);'
+positive computed 'const f = <int> |int x,int y| -> x-y; return f(3*7,1+3)+f(30,5);'
+positive grouped 'const f = int • |int x| -> x; return f(100)-(f(70)-f(12));'
+negative wrong_second_arity 'const f = <int> |int x| -> x; return f(1)+f();'
+negative wrong_second_target 'const f = int • |int x| -> x; return f(1)+g(41);'
+positive nested 'const offset = 2; const f = <int> |int x| -> x+offset; return f(f(38));'
+positive nested_bullet 'const offset = 2; const f = int • |int x| -> x+offset; return f(f(18))+f(18);'
+positive nested_order 'const f = <int> |int x,int y| -> x-y; return f(f(50,3),5);'
+positive nested_arithmetic 'const f = <int> |int x| -> x+1; return f(f(4*10));'
+positive negative_min 'const f = <int> |int x| -> x-x+42; return f(f(-9223372036854775808));'
+negative nested_unknown 'const f = <int> |int x| -> x; return f(other(42));'
+negative nested_arity 'const f = <int> |int x| -> x; return f(f());'
+negative nested_capture 'const offset = 2; const f = <int> |int x| -> x; return f(f(offset));'
+deep=$(printf 'f(%.0s' {1..18})42$(printf ')%.0s' {1..18})
+negative nested_depth "const f = <int> |int x| -> x; return $deep;"
 echo "NATIVE_LEADING_SCALAR_PASS guests=$pass rejected=$reject"
-test "$pass" -eq 12
-test "$reject" -eq 6
+test "$pass" -eq 30
+test "$reject" -eq 12

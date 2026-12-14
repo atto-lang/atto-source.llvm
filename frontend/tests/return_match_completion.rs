@@ -6,9 +6,9 @@ fn braced_return_match_requires_a_value_before_lowering() {
         ("{}", "empty"),
         ("{ 7; }", "fallthrough"),
         ("{ return; }", "void"),
-        ("{ if flag { return 7; } fi }", "partial conditional"),
-        ("{ if flag { return 7; } else { 8; } fi }", "fallthrough else branch"),
-        ("{ if flag { 7; } else { return 8; } fi }", "fallthrough then branch"),
+        ("{ if flag { return 7; } }", "partial conditional"),
+        ("{ if flag { return 7; } else { 8; } }", "fallthrough else branch"),
+        ("{ if flag { 7; } else { return 8; } }", "fallthrough then branch"),
     ] {
         let source = format!(
             "pub fnc main(): int {{ let bool flag = true; return match 1 over on 1 -> {arm} on _ -> {{ return 8; }} end; return 99; }}"

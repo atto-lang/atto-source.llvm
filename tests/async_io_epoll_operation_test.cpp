@@ -223,7 +223,56 @@ static void already_removed_retained_descriptor_can_retire() {
     check(lifecycle.ready_to_reclaim());
 }
 
+static void stalled_socket_does_not_block_peer_and_rearm() {
+    int a[2] = {-1,-1}, b[2] = {-1,-1};
+    check(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, a) == 0);
+    OwnedSocketFd ar(a[0]), aw(a[1]);
+    check(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, b) == 0);
+    OwnedSocketFd br(b[0]), bw(b[1]);
+    EpollReadiness reactor;
+    const AsyncIoTicket old_ticket{31, 1, 1};
+    AsyncIoOperationLifecycle old_life(old_ticket);
+    AsyncIoEpollOperation old(reactor, old_life, old_ticket, ar.get(), EPOLLIN, 101);
+    old.arm();
+    std::array<EpollReadiness::Ready, EpollReadiness::max_batch> ready{};
+    for (std::uint64_t i=0; i<64; ++i) {
+        const AsyncIoTicket ticket{32, 1, i+1};
+        AsyncIoOperationLifecycle life(ticket);
+        AsyncIoEpollOperation peer(reactor, life, ticket, br.get(), EPOLLIN, 200+i);
+        peer.arm();
+        const char sent = 'p';
+        check(try_write(bw.get(), &sent, 1).disposition == IoDisposition::transferred);
+        check(reactor.wait(ready, 1000) == 1 && ready[0].token == 200+i);
+        check(peer.claim_ready(ready[0]));
+        char received{};
+        check(try_read(br.get(), &received, 1).disposition == IoDisposition::transferred);
+        check(received == sent);
+        check(peer.finish_callback(AsyncIoTerminal::success));
+        peer.disarm();
+        check(peer.retire() && life.ready_to_reclaim());
+        check(old_life.terminal() == AsyncIoTerminal::pending && old.armed());
+    }
+    check(old.cancel() && old.retire() && old_life.ready_to_reclaim());
+    const AsyncIoTicket fresh_ticket{31, 2, 1};
+    AsyncIoOperationLifecycle fresh_life(fresh_ticket);
+    AsyncIoEpollOperation fresh(reactor, fresh_life, fresh_ticket, ar.get(), EPOLLIN, 102);
+    fresh.arm();
+    const char sent = 'r';
+    check(try_write(aw.get(), &sent, 1).disposition == IoDisposition::transferred);
+    check(reactor.wait(ready, 1000) == 1 && ready[0].token == 102);
+    check(!old.claim_ready(ready[0]));
+    check(fresh.claim_ready(ready[0]));
+    char received{};
+    check(try_read(ar.get(), &received, 1).disposition == IoDisposition::transferred);
+    check(received == sent);
+    check(fresh.finish_callback(AsyncIoTerminal::success));
+    fresh.disarm();
+    check(fresh.retire() && fresh_life.ready_to_reclaim());
+    check(old_life.terminal() == AsyncIoTerminal::cancelled);
+}
+
 int main() {
+    stalled_socket_does_not_block_peer_and_rearm();
     failed_kernel_delete_does_not_refund_registration_credit();
     already_removed_retained_descriptor_can_retire();
     cancelled_would_block_releases_callback_credit();

@@ -1,0 +1,30 @@
+name: Owner completion concurrent history qualification
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/OwnerCompletionPump.hpp'
+      - 'tests/owner_completion_history_test.cpp'
+      - '.github/workflows/owner-completion-history.yml'
+permissions:
+  contents: read
+jobs:
+  history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and execute concurrent history oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in -O0 -O2; do
+            g++ -std=c++17 "$opt" -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp/oreslang/runtime tests/owner_completion_history_test.cpp -o /tmp/atto-history
+            timeout 90 /tmp/atto-history
+          done
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -Isrc/main/cpp/oreslang/runtime tests/owner_completion_history_test.cpp -o /tmp/atto-history-san
+          timeout 90 /tmp/atto-history-san

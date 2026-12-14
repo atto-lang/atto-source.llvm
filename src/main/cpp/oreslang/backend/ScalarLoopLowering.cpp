@@ -79,6 +79,14 @@ std::string emit_scalar_while_frame_llvm_ir(const ScalarWhileLoop& loop) {
         auto* stateAddress = field(b, frame, 0);
         auto* fresh = llvm::BasicBlock::Create(context, "fresh", init);
         auto* invalid = llvm::BasicBlock::Create(context, "already.initialized", init);
+        // Recycled frames must not be mistaken for fresh reservations. All
+        // three ABI words must be zero before an owner can initialize them.
+        auto* zeroState = b.CreateICmpEQ(b.CreateLoad(i64, stateAddress), constant(0));
+        auto* zeroCounter = b.CreateICmpEQ(
+            b.CreateLoad(i64, field(b, frame, 1)), constant(0));
+        auto* zeroMagic = b.CreateICmpEQ(
+            b.CreateLoad(i64, field(b, frame, 2)), constant(0));
+        b.CreateCondBr(b.CreateAnd(zeroState, b.CreateAnd(zeroCounter, zeroMagic)),
         // state == 0 alone is not proof of a fresh frame: accepting dirty
         // counter/magic words could resurrect a recycled incarnation. The
         // ABI requires a fresh, fully zero-initialized, exclusively owned frame.
@@ -130,6 +138,21 @@ std::string emit_scalar_while_frame_llvm_ir(const ScalarWhileLoop& loop) {
         auto* exhausted = llvm::BasicBlock::Create(context, "cooperate", step);
         auto* complete = llvm::BasicBlock::Create(context, "loop.complete", step);
         auto* state = b.CreateLoad(i64, stateAddress, "state");
+        // A terminal status can be consumed without result(), so validate
+        // every lifecycle path before publishing DONE or CANCELLED.
+        auto* entryCounter = b.CreateLoad(i64, counterAddress, "frame.counter");
+        auto* terminal = llvm::ConstantInt::getSigned(i64, loop.upper_bound);
+        auto* entryInRange = b.CreateAnd(
+            b.CreateICmpSGE(entryCounter,
+                llvm::ConstantInt::getSigned(i64, loop.initial)),
+            b.CreateICmpSLE(entryCounter, terminal));
+        auto* doneConsistent = b.CreateOr(
+            b.CreateICmpNE(state, constant(2)),
+            b.CreateICmpEQ(entryCounter, terminal));
+        auto* stateVerified = llvm::BasicBlock::Create(
+            context, "frame.state.consistent", step);
+        b.CreateCondBr(b.CreateAnd(entryInRange, doneConsistent), stateVerified, invalid);
+        b.SetInsertPoint(stateVerified);
         // This counter is part of a long-lived heap continuation. Reject
         // corruption/stale frame replay in EVERY state, once per dispatch and
         // before any guest reduction: otherwise i64 wrapping could bypass the
@@ -205,6 +228,18 @@ std::string emit_scalar_while_frame_llvm_ir(const ScalarWhileLoop& loop) {
         auto* invalid = llvm::BasicBlock::Create(context, "invalid", cancel);
         auto* known = b.CreateAnd(b.CreateICmpUGE(s, constant(1)),
                                    b.CreateICmpULE(s, constant(3)));
+        auto* counter = b.CreateLoad(i64, field(b, frame, 1));
+        auto* terminal = llvm::ConstantInt::getSigned(i64, loop.upper_bound);
+        auto* counterValid = b.CreateAnd(
+            b.CreateICmpSGE(counter,
+                llvm::ConstantInt::getSigned(i64, loop.initial)),
+            b.CreateICmpSLE(counter, terminal));
+        auto* doneValid = b.CreateOr(
+            b.CreateICmpNE(s, constant(2)), b.CreateICmpEQ(counter, terminal));
+        auto* magicValid = b.CreateICmpEQ(
+            b.CreateLoad(i64, field(b, frame, 2)), constant(kMagic));
+        b.CreateCondBr(b.CreateAnd(known,
+            b.CreateAnd(counterValid, b.CreateAnd(doneValid, magicValid))),
         // Cancellation is an idempotent no-op on a terminal frame, so it must
         // not launder a corrupt counter or a forged DONE into "retired".
         auto* counter = b.CreateLoad(i64, field(b, frame, 1), "cancel.counter");
@@ -234,6 +269,14 @@ std::string emit_scalar_while_frame_llvm_ir(const ScalarWhileLoop& loop) {
         entryGuard(result, frame, b);
         auto* valid = llvm::BasicBlock::Create(context, "result.ready", result);
         auto* invalid = llvm::BasicBlock::Create(context, "result.invalid", result);
+        auto* done = b.CreateICmpEQ(
+            b.CreateLoad(i64, field(b, frame, 0)), constant(2));
+        auto* magicValid = b.CreateICmpEQ(
+            b.CreateLoad(i64, field(b, frame, 2)), constant(kMagic));
+        auto* exactlyComplete = b.CreateICmpEQ(
+            b.CreateLoad(i64, field(b, frame, 1)),
+            llvm::ConstantInt::getSigned(i64, loop.upper_bound));
+        b.CreateCondBr(b.CreateAnd(done, b.CreateAnd(magicValid, exactlyComplete)),
         // DONE alone does not authorize a result: a forged terminal state with
         // an incomplete (or overshot) counter must trap instead of publishing
         // a silently truncated scalar guest result.
