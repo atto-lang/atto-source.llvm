@@ -14,6 +14,19 @@ extern "C" {
 typedef void (*OresSourceActorInit)(OresActorI64Heap*, uint64_t, uint64_t);
 typedef int64_t (*OresSourceActorMessage)(
     OresActorI64Heap*, uint64_t, uint64_t, int64_t);
+/* Generated callbacks for the capture-free, actor-owned Task<int> profile.
+ * A producer reports checked arithmetic failure with 0 and no result. */
+typedef int (*OresSourceActorTaskBody)(int64_t* result);
+typedef int64_t (*OresSourceActorTaskResume)(int64_t result);
+enum {
+    ORES_SOURCE_ACTOR_TASK_SLEEP = 1,
+    ORES_SOURCE_ACTOR_TASK_COOPERATE = 2,
+    ORES_SOURCE_ACTOR_TASK_MAX_STEPS = 32
+};
+typedef struct {
+    uint64_t kind;
+    uint64_t delay_ns;
+} OresSourceActorTaskStep;
 typedef int64_t (*OresSourceActorContinuation)(void* actor);
 typedef uint64_t OresSourceActorId;
 typedef int64_t (*OresSourceActorIdContinuation)(OresSourceActorId actor);
@@ -29,6 +42,35 @@ enum {
  * to a failed get_ready observer while get_done still completes normally. */
 int oreslang_source_actor_ready_status(void* actor);
 
+/* Runtime-only observation. A synchronous DATA callback settles on return.
+ * A suspended receiver settles only on WAKE; STOP instead abandons its
+ * retained receipt after physical frame cleanup. Failed turns count as
+ * processed but never as successful results.
+ */
+#define ORES_SOURCE_ACTOR_FAILURE_FRAME UINT64_C(0xA7700001)
+#define ORES_SOURCE_ACTOR_FAILURE_TASK UINT64_C(0xA7700002)
+typedef struct {
+    uint64_t processed_callbacks;
+    uint64_t successful_messages;
+    uint64_t failed_messages;
+    uint64_t failure_code;
+    int64_t last_success_result;
+    int stop_requested;
+} OresSourceActorMessageReceipt;
+
+/* Caller must keep the opaque SourceActor ref alive through this call.
+ * These are trusted runtime diagnostics, not a guest-writable capability.
+ */
+int oreslang_source_actor_message_receipt(
+    void* actor, OresSourceActorMessageReceipt* out);
+int oreslang_source_actor_message_receipt_id(
+    OresSourceActorId actor, OresSourceActorMessageReceipt* out);
+
+/* Non-aborting status variant for trusted lowering/tests. A successful send
+ * admits work, but does not guarantee processing before a competing STOP. */
+int oreslang_source_actor_try_send(void* actor, int64_t payload);
+
+
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
 /* Deterministic startup-race proof hooks. They pause only the reserved
  * initialization CONTROL callback before it decides whether construction may
@@ -37,6 +79,15 @@ void oreslang_source_actor_test_hold_initialization(int hold);
 int oreslang_source_actor_test_initialization_entered(void);
 void oreslang_source_actor_test_hold_readiness_publication(int hold);
 int oreslang_source_actor_test_readiness_publication_entered(void);
+/* Atomic count of priority supervisor terminal notices processed on the
+ * root actor CONTROL lane; useful for exact once-delivery test receipts. */
+uint64_t oreslang_source_actor_test_terminal_notices(void);
+uint64_t oreslang_source_actor_test_panic_notices(void);
+uint64_t oreslang_source_actor_test_stopped_notices(void);
+uint64_t oreslang_source_actor_test_last_panic_code(void);
+/* Deny logical frame admission for the exact actor's next DATA turn. */
+int oreslang_source_actor_test_fail_frame_admission(OresSourceActorId actor);
+uint64_t oreslang_source_actor_test_timer_arms(OresSourceActorId actor);
 #endif
 
 void* oreslang_source_actor_spawn(OresSourceActorInit initializer,
@@ -61,7 +112,104 @@ OresSourceActorId oreslang_source_actor_spawn_id(
     OresSourceActorInit initializer,
     OresSourceActorMessage on_message,
     uint64_t fields);
+/*
+ * Atto hot code route v1: same-incarnation handler replacement.
+ *
+ * Trusted host / deployment-controller ABI only; never a guest capability.
+ * The actor keeps its ID, mailbox, supervisor link and actor-owned heap; only
+ * the compiled DATA receiver changes. Publication records a PENDING route; the
+ * actor adopts it at the start of its next DATA turn, on its own lane, so:
+ *   - a turn never mixes images, and mail admitted before publication is
+ *     handled by whichever image is current when its turn starts;
+ *   - the previous image's lease is released by the actor only after it has
+ *     left that image (or at physical finalization).
+ * The caller must already have verified that the new receiver was compiled
+ * for the same actor state schema and DATA protocol (see AttoActorDeployV1.h);
+ * this layer re-checks only the heap field count.
+ *
+ * Generations are per incarnation, start at 1, never wrap or repeat. A route
+ * published but not yet adopted may be superseded by a newer publication; the
+ * superseded lease is released (outside group.mutex).
+ */
+typedef struct AttoActorCodeLeaseV1 {
+    /* Nonblocking, must not call back into the actor runtime. Invoked exactly
+     * once per lease handed to a successful publication. */
+    void (*release)(struct AttoActorCodeLeaseV1* self);
+} AttoActorCodeLeaseV1;
+
+enum {
+    ATTO_ACTOR_CODE_OK = 0,
+    ATTO_ACTOR_CODE_BAD_ACTOR = 1,     /* unknown, stale or stopping incarnation */
+    ATTO_ACTOR_CODE_STALE_GENERATION = 2,
+    ATTO_ACTOR_CODE_UNSUPPORTED = 3,   /* e.g. suspending Task<int> receiver profile */
+    ATTO_ACTOR_CODE_SHAPE_MISMATCH = 4,
+    ATTO_ACTOR_CODE_EXHAUSTED = 5
+};
+
+/* Non-null lease objects are exclusive one-shot transfers and must not be
+ * shared among routes or actors. Same-actor aliases are refused.
+ * On ATTO_ACTOR_CODE_OK, one reference of `lease` (may be NULL for a
+ * statically linked image) transfers to the actor and *out_generation is the
+ * new published generation (== expected_generation + 1). On any other result
+ * the caller still owns `lease`. */
+int atto_source_actor_publish_code_v1(
+    OresSourceActorId actor, OresSourceActorMessage on_message, uint64_t fields,
+    AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
+    uint64_t* out_generation);
+/* spawn_id variant whose incarnation holds `lease` (may be NULL) on the image
+ * that provides `initializer`/`on_message` from birth, so a dynamically
+ * loaded image cannot be retired while this incarnation can still run it.
+ * The lease is released at the first code adoption or at finalization. */
+OresSourceActorId atto_source_actor_spawn_leased_v1(
+    OresSourceActorInit initializer, OresSourceActorMessage on_message,
+    uint64_t fields, AttoActorCodeLeaseV1* lease);
+/* Experimental trusted host-only same-profile Task<int> route. All callback
+ * pointers and the immutable plan must belong to the supplied pinned image
+ * (NULL lease is allowed only for resident code). Caller verifies schema and
+ * protocol identity; the runtime checks field count and plan shape. The
+ * actor owns an adopted route lease from DATA admission through retained DATA
+ * settlement/STOP. A pending replacement is adopted only at the next DATA
+ * boundary, never by a TASK or WAKE callback. No state migration, task cohort
+ * admission, parallel DATA turns or compiler deployment descriptor is implied.
+ * Non-null leases must be distinct one-shot objects, not shared among actors.
+ * On successful publish ownership transfers; on failure caller retains it.
+ * Spawn follows the existing fail-stop checked actor admission contract. */
+typedef struct {
+    OresSourceActorTaskBody body;
+    OresSourceActorTaskResume resume;
+    const OresSourceActorTaskStep* steps;
+    uint64_t step_count;
+} AttoActorTaskRouteV1;
+OresSourceActorId atto_source_actor_spawn_task_leased_v1(
+    OresSourceActorInit initializer, uint64_t fields,
+    AttoActorTaskRouteV1 route, AttoActorCodeLeaseV1* lease);
+int atto_source_actor_publish_task_code_v1(
+    OresSourceActorId actor, uint64_t fields, AttoActorTaskRouteV1 route,
+    AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
+    uint64_t* out_generation);
+/* published: latest published generation; adopted: generation the actor's
+ * turns currently run. Returns 1, or 0 for an unknown/stale ID. */
+int atto_source_actor_code_generation_v1(
+    OresSourceActorId actor, uint64_t* published, uint64_t* adopted);
+
+OresSourceActorId oreslang_source_actor_spawn_task_id(
+    OresSourceActorInit initializer,
+    OresSourceActorTaskBody body, OresSourceActorTaskResume resume,
+    uint64_t fields);
+/* Compiler-owned immutable plan lives with the code image. */
+OresSourceActorId oreslang_source_actor_spawn_planned_task_id(
+    OresSourceActorInit initializer, OresSourceActorTaskBody body,
+    OresSourceActorTaskResume resume, uint64_t fields,
+    const OresSourceActorTaskStep* steps, uint64_t step_count);
 int oreslang_source_actor_ready_status_id(OresSourceActorId actor);
+/* Trusted outer host only; returns READY, TERMINATED_BEFORE_READY, or -1
+ * for invalid/stale ID, actor carrier, join-claimed, or observer limit.
+ * Never use as a guest Future or asynchronous actor operation. */
+int oreslang_source_actor_wait_ready_blocking_id(OresSourceActorId actor);
+#ifdef ORESLANG_SOURCE_ACTOR_TESTING
+unsigned oreslang_source_actor_test_blocking_ready_waiters(OresSourceActorId actor);
+int oreslang_source_actor_test_join_claimed(OresSourceActorId actor);
+#endif
 /* Returns 1 on admitted message, 0 for invalid/revoked/closed/full.
  * The compiler can use the fail-stop variant until Result lowering exists. */
 int oreslang_source_actor_try_send_id(
