@@ -1,4 +1,6 @@
 mod checked_i64;
+mod atto_source_fuzz;
+mod atto_actor_heap;
 mod retained_guest;
 mod native_cast_parity;
 #[cfg(test)]
@@ -30,6 +32,17 @@ impl TempDir {
             .as_nanos();
         let name = format!("{prefix}{}-{nanos}-{counter}", std::process::id());
         let path = env::temp_dir().join(name);
+        // The native harness writes compiler-generated IR and guest binaries
+        // here. Set permissions at creation, not afterwards: a permissive
+        // caller umask must not expose private CI source/outputs to peers.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700);
+            builder.create(&path)?;
+        }
+        #[cfg(not(unix))]
         fs::create_dir(&path)?;
         Ok(Self { path })
     }
@@ -50,6 +63,18 @@ where
         .args(args)
         .output()
         .map_err(|e| format!("failed to run {}: {e}", program.display()))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn native_harness_temporary_directory_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = TempDir::new("atto-private-").expect("create a test scratch dir");
+    let mode = fs::metadata(&scratch.path)
+        .expect("inspect test scratch dir")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o077, 0, "temporary compiler artifacts must not be world-readable");
 }
 
 fn stdout(out: &Output) -> String {
@@ -1294,6 +1319,34 @@ fn real_main() -> Result<(), String> {
             let clang = path_arg(&args, 3, "usage: checked-i64 <compiler> <clang>")?;
             checked_i64::run_cases(&compiler, &clang)
         }
+        Some("atto-source-fuzz") => {
+            let compiler = path_arg(&args, 2, "usage: atto-source-fuzz <compiler> <clang> [seed] [cases]")?;
+            let clang = path_arg(&args, 3, "usage: atto-source-fuzz <compiler> <clang> [seed] [cases]")?;
+            if args.len() > 6 {
+                return Err("atto-source-fuzz accepts at most [seed] [cases]".to_string());
+            }
+            let seed = args.get(4).map_or(Ok(1729u64), |s| s.parse::<u64>()
+                .map_err(|_| "atto-source-fuzz seed must be u64".to_string()))?;
+            let cases = args.get(5).map_or(Ok(8usize), |s| s.parse::<usize>()
+                .map_err(|_| "atto-source-fuzz cases must be 1..24".to_string()))?;
+            atto_source_fuzz::run_cases(&compiler, &clang, seed, cases)
+        }
+        Some("atto-source-fuzz-selftest") => {
+            if args.len() != 2 {
+                return Err("usage: atto-source-fuzz-selftest".to_string());
+            }
+            atto_source_fuzz::self_test()
+        }
+        Some("atto-actor-heap-asan") => {
+            if args.len() != 5 {
+                return Err("usage: atto-actor-heap-asan <compiler> <clang> <repo-root>".to_string());
+            }
+            let compiler = path_arg(&args, 2, "missing LLVM compiler")?;
+            let clang = path_arg(&args, 3, "missing Clang")?;
+            let root = path_arg(&args, 4, "missing LLVM repo root")?;
+            atto_actor_heap::execute(&compiler, &clang, &root)
+        }
+
         Some("realtime-profile") => {
             let compiler = path_arg(&args, 2, "usage: realtime-profile <compiler>")?;
             realtime_profile(&compiler)
@@ -1350,7 +1403,7 @@ fn real_main() -> Result<(), String> {
             aot_driver(&driver, &compiler, &clang)
         }
         _ => Err(
-            "usage: oreslang-llvm-test-harness <realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity> ..."
+            "usage: oreslang-llvm-test-harness <atto-actor-heap-asan|atto-source-fuzz|atto-source-fuzz-selftest|realtime-profile|callable-nominal|nominal-type-binders|aot-driver|native-remainder-parity|native-cast-parity|named-call-order|actor-persistent-fields|tagged-message-wire|native-async-io-boundary|native-inline-self-arity> ..."
                 .to_string(),
         ),
     }

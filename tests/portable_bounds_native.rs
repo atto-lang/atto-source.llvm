@@ -32,6 +32,14 @@ fn regular_source(path: &Path) {
     let metadata = fs::symlink_metadata(path).expect("missing canonical source");
     assert!(metadata.file_type().is_file(), "symlinks/nonregular source rejected: {}", path.display());
 }
+// The configured host Clang is trusted toolchain input, not guest source.
+// Distribution packages commonly install /usr/bin/clang-N as a symlink.
+// Validate the resolved regular file while retaining the original driver
+// spelling for invocation. Guest source paths still reject symlinks.
+fn regular_tool(path: &Path) {
+    let resolved = fs::canonicalize(path).expect("missing configured host tool");
+    regular_source(&resolved);
+}
 fn compiler_run(compiler: &Path, source: &Path) -> Output {
     let mut command = Command::new(compiler);
     command.arg("--target=host").arg(source);
@@ -48,7 +56,7 @@ fn main() {
         regular_source(&fixtures.join(name));
     }
     regular_source(&compiler);
-    regular_source(&clang);
+    regular_tool(&clang);
 
     let mut hash = Command::new("git");
     hash.arg("hash-object").arg("--").arg(fixtures.join("bounds.atto"));
@@ -100,4 +108,33 @@ fn main() {
     assert!(negative.stdout.is_empty(), "invalid source emitted executable/partial IR");
     assert!(!negative.stderr.is_empty(), "invalid source must emit a diagnostic");
     println!("ATTO_BOUNDS_LLVM_NEGATIVE=REJECTED_NO_IR");
+}
+
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn configured_tool_symlink_is_distinct_from_guest_source() {
+        let scratch = Scratch::new();
+        let real = scratch.0.join("real");
+        let alias = scratch.0.join("alias");
+        fs::write(&real, b"regular fixture").unwrap();
+        symlink(&real, &alias).unwrap();
+        regular_tool(&alias);
+        assert!(std::panic::catch_unwind(|| regular_source(&alias)).is_err());
+        regular_source(&real);
+    }
+
+    #[test]
+    fn missing_or_directory_tool_is_not_accepted() {
+        let scratch = Scratch::new();
+        let missing = scratch.0.join("missing");
+        let dangling = scratch.0.join("dangling");
+        symlink(&missing, &dangling).unwrap();
+        assert!(std::panic::catch_unwind(|| regular_tool(&dangling)).is_err());
+        assert!(std::panic::catch_unwind(|| regular_tool(&scratch.0)).is_err());
+    }
 }
