@@ -10773,12 +10773,21 @@ private:
         if (!accept(text)) fail("expected '" + std::string(text) + "'");
     }
 
-    // Parse the first closed nominal Result specialization before rejecting
-    // its lowering. No Result<void,ArrayError> value can become an i64 by
-    // falling through the older scalar/class parser. This is an explicit
-    // no-IR gate, NOT implementation of a guest Result ABI.
+    // Keep the nominal/void Result boundary fail-closed, but let the
+    // existing checked scalar sum parser register supported payload types.
+    // Probe without consuming tokens: type_identifier owns the actual parse.
     void reject_unlowered_result_type() {
-        if (!accept("Result")) return;
+        if (token_.text != "Result") return;
+        Lexer look = lexer_;
+        const auto open = look.next(), value = look.next(), comma = look.next(),
+                   error = look.next(), close = look.next();
+        const auto scalar = [](std::string_view t) {
+            return t == "int" || t == "bool" || t == "String" || t == "string";
+        };
+        if (open.text == "<" && comma.text == "," && close.text == ">" &&
+                scalar(value.text) && (scalar(error.text) || error.text == "Error"))
+            return;
+        require("Result");
         require("<");
         if (!accept("void")) {
             fail("native generic Result<T,E> requires source tagged-value lowering");
@@ -10821,6 +10830,7 @@ private:
     }
 
     std::string type_identifier() {
+        reject_unlowered_result_type();
         if (token_.text == "any" || token_.text == "unknown")
             fail("native opaque any/unknown unsupported: dynamic tag, ownership and capability-safe lowering required");
         auto name = identifier();
