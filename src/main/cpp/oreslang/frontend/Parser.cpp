@@ -2396,11 +2396,9 @@ public:
             fail("NAMESPACE_HEADER_ORDER: namespace header must precede imports and declarations");
         }
         bool wrapped_module = false;
-        if (accept("define")) {
-            // Contextual type modifiers are recognized as unsupported syntax,
-            // never misparsed as ordinary class/actor/function declarations.
-            if (token_.text == "sealed" || token_.text == "final")
-                fail("native sealed/final/permits hierarchy unsupported");
+        if (token_.text == "define" &&
+                (peek_next().text == "sealed" || peek_next().text == "final"))
+            fail("native sealed/final/permits hierarchy unsupported");
         if (token_.text == "import")
             fail("native contract imports require a validated cross-unit linker");
         // An external mtd receive/init is an actor runtime-only entrypoint,
@@ -2554,9 +2552,9 @@ public:
         }
         while (token_.kind != Kind::End
                 && !(wrapped_module && token_.text == "end")) {
-            if (accept("define")) {
-                if (token_.text == "sealed" || token_.text == "final")
-                    fail("native sealed/final/permits hierarchy unsupported");
+            if (token_.text == "define" &&
+                    (peek_next().text == "sealed" || peek_next().text == "final"))
+                fail("native sealed/final/permits hierarchy unsupported");
             if (token_.text == "export") {
                 // File-level export metadata must not be minted inside a
                 // module wrapper and treated as a root symbol capability.
@@ -2759,7 +2757,6 @@ public:
                 } else fail("expected 'class' or 'actor'");
             } else if (token_.text == "import") {
                 fail("native module imports unsupported until typed module/linker lowering");
-                } else fail("expected 'class', 'actor', or built-in MaxActorThreads enum");
             } else if (token_.text == "suspend") {
                 program.cooperative_loops.push_back(cooperative_scalar_loop());
             } else if (macro_invocation_ahead()) {
@@ -3991,7 +3988,6 @@ private:
         method.parameters.push_back(std::move(param));
         require(")");
         require_return_type_separator();
-        require_return_separator();
         require("int");
         require("{");
         actor_handler_active_ = true;
@@ -4758,7 +4754,6 @@ private:
         loop.name = identifier();
         require("("); require(")");
         require_return_type_separator(); require("void");
-        require_return_separator(); require("void");
         require("{");
         require("val");
         loop.variable = identifier();
@@ -5580,8 +5575,7 @@ private:
             // Both explicit fnc and unmarked return-first file/module
             // declarations lower to the same native Function AST.
             if (!accept("fnc") && !accept("routine") &&
-                    token_.text != "int" && token_.text != "bool" &&
-                    token_.text != "void" && token_.text != "string" &&
+                    !scalar_return_prefix_ahead() && token_.text != "string" &&
                     token_.text != "String")
                 fail("expected fnc, routine or return-first callable");
         }
@@ -5611,9 +5605,6 @@ private:
                 else { require("<"); require("-"); }
                 return_first = true;
             }
-        } else if (owner.empty() && !accept("fnc") && !accept("routine") &&
-                   !scalar_return_prefix_ahead()) {
-            fail("expected fnc, routine or a scalar return-first callable");
         }
         // Compatibility spellings remain fail-closed in this first native
         // slice. Canonical bare sync gen* is handled by scalar_generator().
@@ -5628,6 +5619,13 @@ private:
             if (source_async || value.foreign_import)
                 fail("native async/foreign return prefix requires separate ABI qualification");
             consume_scalar_return_prefix(value);
+            return_first = true;
+        }
+        if (return_first && !prefix_result) {
+            if (source_async || value.foreign_import)
+                fail("native async/foreign return prefix requires separate ABI qualification");
+            value.returns_void = prefix_returns_void;
+            value.return_type = prefix_return_type;
         }
         value.name = owner.empty() ? identifier() : owner + "." + identifier();
         if (types::protected_core_identity(value.name))
@@ -5791,21 +5789,14 @@ private:
             } while (accept(","));
             require(")");
         }
-        require(":");
-        reject_unlowered_result_type();
-        require_return_type_separator();
         for (const auto& parameter : value.parameters)
             if (!parameter.class_name.empty()) class_receivers_.insert(parameter.name);
         const bool arrow_return_type = !return_first && !accept(":");
-        if (!return_first && arrow_return_type) require("->");
-        value.returns_void = return_first ? prefix_returns_void : accept("void");
-        if (return_first) value.return_type = prefix_return_type;
-        if (!value.returns_void && !return_first) {
-        const bool arrow_return_type = !prefix_result && !accept(":");
-        if (prefix_result && (token_.text == ":" || token_.text == "->"))
+        if (return_first && (token_.text == ":" || token_.text == "->"))
             fail("E_RETURN_ANNOTATION: native duplicate callable return annotation");
         if (arrow_return_type) require("->");
-        if (!prefix_result) {
+        if (!return_first) {
+        reject_unlowered_result_type();
         value.returns_void = accept("void");
         if (!value.returns_void) {
             if (accept("int")) {
@@ -5891,16 +5882,8 @@ private:
         // Return-first callables accept exactly the same three explicit-body
         // spellings as the Java parser: braces, begin/end, or bare return/end.
         // Do not interpret a brace as a compact expression sequence.
-        const bool explicit_end_body = token_.text == "::" ||
-            (return_first && token_.text != "{");
-        const bool newline_end_body = !return_first && owner.empty() && arrow_return_type &&
-            token_.text != "{" && last_token_end_ <= token_.offset &&
-            source_.substr(last_token_end_, token_.offset - last_token_end_)
-                .find_first_of("\r\n") != std::string_view::npos;
-        if (explicit_end_body || newline_end_body) {
-            if (!arrow_return_type && !return_first)
-        const bool explicit_end_body = token_.text == "::";
-        const bool unmarked_end_candidate = owner.empty() && arrow_return_type &&
+        const bool explicit_end_body = token_.text == "::" || (return_first && token_.text != "{");
+        const bool unmarked_end_candidate = !return_first && owner.empty() && arrow_return_type &&
             token_.text != "{" && token_.text != "::";
         const bool newline_end_body = unmarked_end_candidate && last_token_end_ <= token_.offset &&
             source_.substr(last_token_end_, token_.offset - last_token_end_)
@@ -5921,7 +5904,7 @@ private:
         }
         if (explicit_end_body || newline_end_body ||
                 (language_version_ == 1 && unmarked_end_candidate)) {
-            if (!arrow_return_type)
+            if (!arrow_return_type && !return_first)
                 fail("native '::' body requires '->' return syntax");
             if (return_first) {
                 if (token_.text == "::")
@@ -7939,15 +7922,6 @@ private:
                 value.statements.push_back(std::move(inverted));
                 continue;
             }
-            if (token_.text == "if" || token_.text == "ifnot" || token_.text == "unless") {
-                const auto offset = token_.offset;
-                const bool inverted = token_.text != "if";
-                advance();
-                auto condition = expression();
-                if (inverted) {
-                    auto negative = make_expression(Expression::Kind::LogicalNot, offset);
-                    negative->left = std::move(condition);
-                    condition = std::move(negative);
             const bool explicit_do_if = token_.text == "do" &&
                 (peek_next().text == "if" || peek_next().text == "ifnot" || peek_next().text == "unless");
             if (token_.text == "if" || token_.text == "ifnot" ||
@@ -7984,16 +7958,7 @@ private:
                     if (terminal_try_finally && !nonthrowing_protected_read(*guard.result))
                         fail("native protected try return requires nonthrowing scalar/field read");
                     require(";");
-                    // fi closes the final branch. Retain the old extra }
-                    // as compatibility syntax for existing native fixtures.
-                    accept("}");
-                    require("fi");
-                    value.early_returns.push_back(std::move(guard));
-                    return_guards_started = true;
-                    if (!then_form) require("}");
-                    // Both braced and then/fi arms can contain an explicit
-                    // return. The brace grammar closes with '}', never fi.
-                    const bool full_conditional =
+                     if (!then_form) require("}");
                     // Forward-port #786: braced terminal else uses the same
                     // typed structured CFG. Keep legacy single return guards
                     // and protected/class return restrictions unchanged.
@@ -8019,10 +7984,6 @@ private:
                     } else {
                         if (then_form) require("fi");
                         else if (active_keyword_if == 0) accept("fi");
-                        value.statements.push_back(std::move(conditional));
-                    } else {
-                        if (then_form) require("fi");
-                        else if (active_keyword_if == 0) accept("fi");
                         value.early_returns.push_back(std::move(guard));
                         return_guards_started = true;
                     }
@@ -8037,17 +7998,6 @@ private:
                     Statement conditional;
                     conditional.kind = Statement::Kind::Conditional;
                     conditional.offset = offset;
-                    conditional.condition_lhs = std::move(lhs);
-                    conditional.condition_rhs = std::move(rhs);
-                    conditional.then_statements = branch_arm();
-                    require("}");
-                    require("else");
-                    require("{");
-                    conditional.else_statements = branch_arm();
-                    // fi closes the final branch. Retain the old extra }
-                    // as compatibility syntax for existing native fixtures.
-                    accept("}");
-                    require("fi");
                     conditional.condition = std::move(condition);
                     conditional.then_statements = branch_arm(false, then_form);
                     if (!then_form) require("}");
