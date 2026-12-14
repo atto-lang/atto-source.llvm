@@ -761,6 +761,28 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    # Host-only Symbol tagged-key wire v1 foundation. This does not yet
+    # establish LLVM guest lowering or Unicode NFC/full Java parity.
+    add_executable(oreslang-symbol-key-codec-v1-test
+        tests/symbol_key_codec_v1_test.cpp)
+    target_include_directories(oreslang-symbol-key-codec-v1-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-symbol-key-codec-v1-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>)
+    # ICU 76 ships Unicode 16.0 tables. Until a cross-backend Unicode data
+    # manifest is pinned, no other major ICU version may unlock non-ASCII
+    # Symbol admission. Missing/unsupported ICU keeps the ASCII-only mode.
+    find_package(ICU 76 QUIET COMPONENTS uc)
+    if(ICU_FOUND AND ICU_VERSION VERSION_LESS 77)
+        target_compile_definitions(oreslang-symbol-key-codec-v1-test PRIVATE
+            ORES_SYMBOL_V1_ICU_NFC=1)
+        target_link_libraries(oreslang-symbol-key-codec-v1-test PRIVATE ICU::uc)
+    endif()
+    add_test(NAME native_symbol_key_codec_v1_host_only
+        COMMAND oreslang-symbol-key-codec-v1-test)
+    set_tests_properties(native_symbol_key_codec_v1_host_only
+        PROPERTIES TIMEOUT 30)
+
     add_test(NAME critical_suspends_native_compiler_admission
         COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=$<TARGET_FILE:oreslang-llvmc>"
             "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/critical-suspends-admission"
@@ -9152,6 +9174,7 @@ if(BUILD_TESTING)
     set_tests_properties(native_nominal_enum_overload_static_policy
         PROPERTIES TIMEOUT 10)
 endif()
+
 
 # Freestanding Cortex-M target: actual Oreslang source -> LLVM IR -> ARM object.
 # This is not Zephyr/QEMU firmware evidence; the embedded platform owns that.
