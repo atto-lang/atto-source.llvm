@@ -10264,54 +10264,6 @@ private:
                 expr->name = "print";
                 return expr;
             }
-            if (spaced) fail("E_STDOUT_LITERAL: native log requires scalar literals in this profile");
-            // Preserve existing dynamic string concatenation and evaluation order.
-            expr->left = std::move(values.front());
-            for (std::size_t i = 1; i < values.size(); ++i) {
-                auto joined = make_expression(Expression::Kind::Add, offset);
-                joined->left = std::move(expr->left);
-                joined->right = std::move(values[i]);
-                expr->left = std::move(joined);
-            }
-            }
-            // Existing one-value print/println retains ordinary typed lowering.
-            if (values.size() == 1 && expr->name != "log") {
-                expr->left = std::move(values.front());
-                return expr;
-            }
-            // Fold only closed scalar literals. No guest evaluation is erased.
-            // Newline is part of the immutable record, not a separate host call.
-            const bool spaced = expr->name == "log";
-            const bool newline = expr->name != "print";
-            std::string record;
-            constexpr std::size_t max_bytes = 65536;
-            auto append = [&](std::string_view part) {
-                if (part.size() > max_bytes - record.size())
-                    fail("E_STDOUT_RECORD_LIMIT: native static stdio exceeds 65536 bytes");
-                record.append(part);
-            };
-            bool literals = true;
-            for (std::size_t i = 0; i < values.size(); ++i) {
-                const auto& v = *values[i];
-                std::string text;
-                if (v.kind == Expression::Kind::String) text = v.name;
-                else if (v.kind == Expression::Kind::Integer) text = std::to_string(v.integer);
-                else if (v.kind == Expression::Kind::Boolean) text = v.boolean ? "true" : "false";
-                else if (v.kind == Expression::Kind::Negate && v.left &&
-                         v.left->kind == Expression::Kind::Integer &&
-                         v.left->integer >= 0)
-                    text = std::to_string(-v.left->integer);
-                else { literals = false; break; }
-                if (spaced && i != 0) append(" ");
-                append(text);
-            }
-            if (literals) {
-                if (newline) append("\n");
-                expr->left = make_expression(Expression::Kind::String, offset);
-                expr->left->name = std::move(record);
-                expr->name = "print";
-                return expr;
-            }
             // Dynamic display is not arithmetic/string addition. Retain the
             // original operand order for independent scalar and ownership checks.
             expr->left = std::move(values.front());
