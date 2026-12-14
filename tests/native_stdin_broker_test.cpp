@@ -162,11 +162,60 @@ static void queued_wake_authority(){
     std::cout<<"PASS queued wake revocation and successor authority\n";
 }
 
+
+static void persistent_stream_gate(){
+    using G=atto::io::NativeStdinStreamContinuation<Host>;
+    G g(8,16),other(8,16);
+    auto s=g.open();assert(s.status==S::Ok);auto a=g.next(s.token);assert(a.result.status==S::Pending);
+    auto foreign=other.open();auto fo=other.next(foreign.token);assert(!g.retire(fo.token)&&g.dispatch(fo.token).status==S::StaleLease);
+    auto p=g.drive();assert(p.action==A::ReadChunk&&g.next(s.token).result.status==S::ReadBusy);
+    assert(g.complete_chunk(p.ticket,"a\nb\nc\n")==C::Accepted&&g.drive().action==A::Published);
+    assert(!g.wake_token()&&g.retire(a.token)&&g.wake_token()==a.token);
+    assert(g.dispatch(a.token).record=="a");
+    auto b=g.next(s.token);assert(b.result.status==S::Pending&&b.token!=a.token);
+    assert(!g.retire(a.token)&&g.dispatch(a.token).status==S::StaleLease);
+    assert(g.retire(b.token)&&g.drive().action==A::Published&&g.wake_token()==b.token);
+    assert(g.dispatch(a.token).status==S::StaleLease&&g.dispatch(b.token).record=="b");
+    auto c=g.next(s.token);assert(c.result.status==S::Pending&&g.drive().action==A::Published);
+    assert(g.close(s.token)&&g.open().status==S::ReadBusy&&g.dispatch(c.token).status==S::StaleLease);
+    assert(g.retire(c.token));auto successor=g.open();assert(successor.status==S::Ok);
+    assert(!g.close(s.token)&&g.next(s.token).result.status==S::StaleLease);
+    auto staged=g.next(successor.token);assert(staged.result.status==S::Record&&staged.result.record=="c");
+    auto e=g.next(successor.token);assert(e.result.status==S::Pending&&g.retire(e.token));auto q=g.drive();
+    assert(g.complete_chunk(q.ticket,std::nullopt)==C::Accepted&&g.drive().action==A::Published);
+    assert(g.dispatch(e.token).status==S::Eof&&g.next(successor.token).result.status==S::StaleLease);
+    auto fresh=g.open();assert(g.next(fresh.token).result.status==S::Eof);
+    g.revoke();assert(g.quiescent());other.revoke();assert(other.retire(fo.token)&&other.quiescent());
+    for(bool first:{false,true}){
+        G x(8,8);auto l=x.open();auto op=x.next(l.token);auto t=x.drive();
+        x.revoke();assert(!x.quiescent()&&x.dispatch(op.token).status==S::StaleLease);
+        if(first){assert(x.retire(op.token)&&!x.quiescent());}
+        assert(x.complete_chunk(t.ticket,"late\n")==C::Accepted);
+        if(!first){assert(!x.quiescent()&&x.retire(op.token));}
+        assert(x.quiescent()&&x.open().status==S::Revoked);
+    }
+    for(bool first:{false,true}){
+        G x(8,8);auto l=x.open();auto op=x.next(l.token);auto t=x.drive();
+        if(first)assert(x.retire(op.token));
+        assert(x.complete_chunk(t.ticket,std::nullopt,true)==C::Accepted);
+        if(!first)assert(x.retire(op.token));
+        assert(x.wake_token()==op.token&&x.dispatch(op.token).status==S::SourceFailure);
+        assert(x.next(l.token).result.status==S::StaleLease);
+        x.revoke();assert(x.quiescent());
+    }
+    G exhausted(8,8);auto l=exhausted.open();G::exhaust_ops_for_probe();
+    assert(exhausted.next(l.token).result.status==S::IdentityExhausted);
+    assert(!exhausted.wake_token()&&exhausted.drive().action==A::Idle&&exhausted.close(l.token));
+    exhausted.revoke();assert(exhausted.quiescent());
+    std::cout<<"PASS persistent stream gate: FIFO, exact demand identity, terminal and dual retirement, exhaustion\n";
+}
+
 int main(int argc,char**){
     if(argc>1){actual_pipe();return 0;}
     continuation_gate();
     level_wake();
     queued_wake_authority();
+    persistent_stream_gate();
     for(unsigned cut=1;cut<6;++cut){
         B b(8,16); const std::string bytes="\xf0\x9f\x98\x80\r\n\nlast";
         auto a=b.claim(Host::Kind::Stream).token;

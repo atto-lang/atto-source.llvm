@@ -163,4 +163,77 @@ public:
     }
     bool quiescent() const noexcept {return !wait_.id&&broker_.quiescent();}
 };
+
+// Persistent stream lease, distinct nonwrapping demand identity. Serialized
+// owner lane only: caller authenticates carrier retirement, not readiness hints.
+template<class Host> class NativeStdinStreamContinuation final {
+    using Broker=NativeStdinBroker<Host>;
+public:
+    using Lease=typename Host::Lease;
+    using Status=typename Host::Status;
+    using Read=typename Host::Read;
+    struct Op { std::uint64_t id{}; friend bool operator==(Op,Op)=default; };
+    struct Next { Read result; Op token{}; };
+private:
+    inline static std::atomic<std::uint64_t> next_{1};
+    static Op issue() noexcept {
+        auto n=next_.load(std::memory_order_relaxed);
+        for (;;) {
+            if(n==std::numeric_limits<std::uint64_t>::max())return {};
+            if(next_.compare_exchange_weak(n,n+1,std::memory_order_relaxed))return {n};
+        }
+    }
+    Broker broker_;
+    Lease stream_{};
+    Op wait_{};
+    bool retired_=false,abandoned_=false;
+    bool owns(Op op) const noexcept {return wait_.id&&wait_==op;}
+    void clear() noexcept {wait_={};retired_=abandoned_=false;}
+public:
+    explicit NativeStdinStreamContinuation(std::size_t record=65536,std::size_t chunk=65536):broker_(record,chunk){}
+    auto open() {
+        if(wait_.id)return typename Host::Claim{Status::ReadBusy};
+        auto c=broker_.claim(Host::Kind::Stream);
+        if(c.status==Status::Ok)stream_=c.token;
+        return c;
+    }
+    Next next(Lease lease) {
+        if(!stream_.id||lease.id!=stream_.id)return {{Status::StaleLease},{}};
+        if(wait_.id)return {{Status::ReadBusy},{}};
+        const auto op=issue();
+        if(!op.id)return {{Status::IdentityExhausted},{}};
+        auto result=broker_.request(lease);
+        if(result.status==Status::Pending){wait_=op;return {std::move(result),op};}
+        if(result.status!=Status::Record)stream_={};
+        return {std::move(result),{}};
+    }
+    bool retire(Op op) noexcept {
+        if(!owns(op)||retired_)return false;
+        retired_=true;if(abandoned_)clear();return true;
+    }
+    std::optional<Op> wake_token() const noexcept {
+        if(wait_.id&&retired_&&!abandoned_&&broker_.ready(stream_))return wait_;
+        return std::nullopt;
+    }
+    Read dispatch(Op op) {
+        if(!owns(op)||abandoned_)return {Status::StaleLease};
+        if(!retired_)return {Status::Pending};
+        auto r=broker_.poll(stream_);
+        if(r.status!=Status::Pending){if(r.status!=Status::Record)stream_={};clear();}
+        return r;
+    }
+    bool close(Lease lease) noexcept {
+        if(!stream_.id||stream_.id!=lease.id||!broker_.cancel(lease))return false;
+        stream_={};if(wait_.id){abandoned_=true;if(retired_)clear();}return true;
+    }
+    auto drive() noexcept {return broker_.drive();}
+    auto complete_chunk(std::uint64_t ticket,std::optional<std::string_view> bytes,bool failed=false) noexcept {
+        return broker_.complete_chunk(ticket,bytes,failed);
+    }
+    void revoke() noexcept {broker_.revoke();stream_={};if(wait_.id){abandoned_=true;if(retired_)clear();}}
+    bool quiescent() const noexcept {return !wait_.id&&broker_.quiescent();}
+#ifdef ATTO_STDIN_EXHAUSTION_PROBE
+    static void exhaust_ops_for_probe() noexcept {next_.store(std::numeric_limits<std::uint64_t>::max(),std::memory_order_relaxed);}
+#endif
+};
 }
