@@ -54,15 +54,42 @@ void concurrent_close(oreslang::dop::physical_v1::LayoutKind kind,std::uint32_t 
   start.store(true);r1.join();r2.join();c1.join();c2.join();
   check(!failed.load(),"concurrent close and read failed");
   check(o.owner_id()==0,"closed owner identity remained visible");
+  check(o.active_lease_count()==1&&!o.quiescent(),"closed owner lost active accounting");
+  check(!o.close_if_quiescent()&&!o.close_if_lease_count(0),"live pin allowed early retirement");
   rejects<std::logic_error>([&]{(void)o.issue(0,"id",K::Read);},"post-close admission");
   rejects<std::logic_error>([&]{(void)o.append_zeroed_row();},"post-close append");
   rejects<std::logic_error>([&]{(void)o.length();},"post-close length");
   std::int64_t got=-1;std::memcpy(&got,pin.read_cell(),8);check(got==static_cast<std::int64_t>(iteration),"closed owner lost live pin");
-  pin.release();o.close();
+  pin.release();check(o.quiescent()&&o.active_lease_count()==0,"last pin retirement");
+  check(o.close_if_quiescent()&&o.close_if_lease_count(0),"quiescent retirement failed");o.close();
+ }
+}
+
+// Runtime lifetime is not bounded by the compiler's HIR operation log.
+void long_runtime(oreslang::dop::physical_v1::LayoutKind kind,std::uint32_t lanes,std::vector<std::vector<std::uint32_t>>groups={}){
+ using namespace oreslang::dop;using O=mir::InvertedPhysicalOwnerV1;using K=mir::InvertedOwnerAccessKindV1;
+ constexpr std::size_t count=8192;
+ auto schema=decl();schema.fields[1].mutable_field=false;
+ O o(hir::Layout::from_decl(schema),count,kind,lanes,groups);
+ const auto initial=o.generation();
+ for(std::size_t i=0;i<count;++i){
+  check(o.append_zeroed_row()==i,"long runtime append");
+  std::int64_t value=static_cast<std::int64_t>(i);
+  {auto w=o.issue(i,"id",K::Write);std::memcpy(w.write_cell(),&value,8);}
+  {auto r=o.issue(i,"id",K::Read);std::int64_t got=-1;std::memcpy(&got,r.read_cell(),8);check(got==value,"long runtime value");}
+ }
+ check(o.length()==count&&o.generation()==initial+count,"long runtime generation");
+ rejects<std::out_of_range>([&]{(void)o.append_zeroed_row();},"full runtime append admitted");
+ check(o.length()==count&&o.generation()==initial+count,"failed append mutated runtime");
+ rejects<std::logic_error>([&]{(void)o.issue(0,"enabled",K::Write);},"immutable field admitted");
+ check(o.quiescent(),"denied runtime write leaked lease");
+ for(std::size_t i=0;i<count;++i){
+  auto r=o.issue(i,"id",K::Read);std::int64_t got=-1;std::memcpy(&got,r.read_cell(),8);check(got==static_cast<std::int64_t>(i),"long runtime reread");
  }
 }
 }
 int main(){using L=oreslang::dop::physical_v1::LayoutKind;exercise(L::aos,1);exercise(L::soa,1);exercise(L::aosoa,4);exercise(L::soaos,1,{{0,2},{1}});
+ long_runtime(L::aos,1);long_runtime(L::soa,1);long_runtime(L::aosoa,4);long_runtime(L::soaos,1,{{0,2},{1}});
  concurrent_close(L::aos,1);concurrent_close(L::soa,1);concurrent_close(L::aosoa,4);concurrent_close(L::soaos,1,{{0,2},{1}});
  using O=oreslang::dop::mir::InvertedPhysicalOwnerV1;std::optional<O::AccessLease>pinned;std::uint64_t id=0;
  {auto o=std::make_unique<O>(oreslang::dop::hir::Layout::from_decl(decl()),1,L::aos);o->append_zeroed_row();
