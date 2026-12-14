@@ -301,12 +301,6 @@ if(ORESLANG_GPU_ACTOR_HOST_ONLY)
     oreslang_gpu_actor_host_test(oreslang-gpu-host-v0-registry
         native_gpu_actor_v0_registry_migration
         tests/gpu_actor_host_turn_bridge_v0_test.cpp)
-    oreslang_gpu_actor_host_test(oreslang-gpu-host-v1-quarantine
-        native_gpu_actor_v1_quarantine
-        tests/gpu_actor_provider_bridge_v1_test.cpp)
-    oreslang_gpu_actor_host_test(oreslang-gpu-host-v2-opencl
-        native_gpu_actor_v2_opencl_mock
-        tests/gpu_actor_opencl_provider_v2_test.cpp)
     target_sources(oreslang-gpu-host-v0-registry PRIVATE
         src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
     oreslang_gpu_actor_host_test(oreslang-gpu-host-v1-quarantine
