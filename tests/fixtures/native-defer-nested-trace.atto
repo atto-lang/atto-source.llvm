@@ -1,0 +1,15 @@
+fnc cleanup(int n): void {
+    stdio.println(n);
+    return;
+}
+fnc inner(int n): int {
+    defer n |> (|int x| -> || -> { cleanup(x); });
+    stdio.println(20);
+    return n + 1;
+}
+pub fnc main(): int {
+    defer 10 |> (|int x| -> || -> { cleanup(x); });
+    defer inner(7) |> (|int x| -> || -> { cleanup(x); });
+    stdio.println(2);
+    return 42;
+}
