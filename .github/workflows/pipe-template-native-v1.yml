@@ -86,4 +86,4 @@ jobs:
         run: |
           set -euo pipefail
           bash verification/pipe_template_native_guest.sh "$PWD/build/oreslang-llvmc" "$(command -v clang-18)"
-          ctest --test-dir build --output-on-failure --no-tests=error -R '^(native_string_region_lifetime_and_budgets|native_owned_lexical_lifetime|native_owned_local_shared_borrow|native_owned_local_mutable_borrow|native_class_final_read|native_class_colon_write|native_class_val_final_mut_read|source_actor_compiled_task_await_release|source_actor_compiled_task_await_sanitize|source_actor_compiled_native_lifecycle|source_actor_compiled_native_asan_ubsan)$'
+          ctest --test-dir build --output-on-failure --no-tests=error -R '^(native_string_region_lifetime_and_budgets|native_owned_lexical_lifetime|native_owned_local_shared_borrow|native_owned_local_mutable_borrow|native_class_final_read|native_class_colon_write|reject_native_bare_fixed_slot_write|native_class_val_final_mut_read|source_actor_compiled_task_await_release|source_actor_compiled_task_await_sanitize|source_actor_compiled_native_lifecycle|source_actor_compiled_native_asan_ubsan)$'
