@@ -26,6 +26,9 @@ struct ConsumedInvertedAccessV1 final {
 // A compiler-thread-confined, move-only receipt. Destruction of the issuer
 // or any later admitted operation invalidates it before code generation.
 // The witness is not synchronization for concurrent mutation of LinearPlan.
+// The issuing LinearPlan must outlive this move-only receipt. Any later owner
+// operation, close, or logical-length change invalidates the receipt before
+// code generation; callers must not retain it across owner mutation.
 class InvertedPhysicalAccessPermitV1 final {
     std::weak_ptr<const hir::LinearPlanLifetimeV1> lifetime_;
     std::vector<hir::Column> schema_columns_;
@@ -46,6 +49,7 @@ class InvertedPhysicalAccessPermitV1 final {
             std::size_t logical_length, std::size_t operation_count,
             InvertedAccessKindV1 kind)
         : lifetime_(std::move(lifetime)), capacity_(capacity), exported_(schema.exported()),
+        : lifetime_(std::move(lifetime)), capacity_(capacity),
           nominal_name_(schema.name()), field_name_(std::move(field_name)),
           column_(column), row_(row), logical_length_(logical_length),
           operation_count_(operation_count), kind_(kind) {
@@ -60,6 +64,7 @@ public:
     InvertedPhysicalAccessPermitV1(InvertedPhysicalAccessPermitV1&& other) noexcept
         : lifetime_(std::move(other.lifetime_)),
           schema_columns_(std::move(other.schema_columns_)), capacity_(other.capacity_), exported_(other.exported_),
+          schema_columns_(std::move(other.schema_columns_)), capacity_(other.capacity_),
           nominal_name_(std::move(other.nominal_name_)),
           field_name_(std::move(other.field_name_)),
           column_(other.column_), row_(other.row_),
