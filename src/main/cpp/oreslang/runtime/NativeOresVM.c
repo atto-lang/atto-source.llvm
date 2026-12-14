@@ -25,6 +25,7 @@ struct OresNativeVM {
     unsigned pending_control_wakes;
     int control_retired;
     int guest_actor_admitted; /* NIO bootstrap barrier: no late reactor creation */
+    int realtime_bootstrap_attempted; /* one-way VM-level RT preparation */
     int nio_bootstrap_in_progress; /* CONTROL-gated cold-start reservation */
     pthread_t nio_bootstrap_owner; /* only the reserver may complete/abort */
     void* nio_backend;
@@ -63,6 +64,11 @@ OresNativeVM* ores_native_vm_open(const OresNativeVMConfig* config) {
     OresNativeVM* vm = (OresNativeVM*)calloc(1, sizeof(*vm));
     if (!vm) return NULL;
     if (pthread_mutex_init(&vm->control_lock, NULL) != 0) {
+        free(vm);
+        return NULL;
+    }
+    if (pthread_cond_init(&vm->nio_idle, NULL) != 0) {
+        if (pthread_mutex_destroy(&vm->control_lock) != 0) abort();
         free(vm);
         return NULL;
     }
@@ -178,11 +184,24 @@ size_t ores_native_vm_active_physical_turns(const OresNativeVM* vm) {
  */
 int ores_native_vm_prepare_realtime(OresNativeVM* vm) {
     if (!vm) return 0;
-    for (int i = 0; i < ORES_NATIVE_VM_DOMAIN_COUNT; ++i) {
-        if (!ores_native_actor_scheduler_prestart_realtime(vm->schedulers[i]))
-            return 0;
+    control_lock(vm);
+    if (vm->control_retired || vm->guest_actor_admitted
+            || vm->nio_bootstrap_in_progress || vm->realtime_bootstrap_attempted) {
+        control_unlock(vm);
+        return 0;
     }
-    return 1;
+    // One-way cold-host transition, including failure. Serialize with
+    // spawn/retire so carrier creation cannot race guest admission or close.
+    vm->realtime_bootstrap_attempted = 1;
+    int ok = 1;
+    for (int i = 0; i < ORES_NATIVE_VM_DOMAIN_COUNT; ++i) {
+        if (!ores_native_actor_scheduler_prestart_realtime(vm->schedulers[i])) {
+            ok = 0;
+            break;
+        }
+    }
+    control_unlock(vm);
+    return ok;
 }
 
 OresNativeVM* ores_native_vm_open_realtime(const OresNativeVMConfig* config) {
