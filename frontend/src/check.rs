@@ -1037,8 +1037,11 @@ fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
         // fields_of has already proved this closed class layout contains
         // only immutable scalar representations. Custom methods cannot
         // grant either generated capability.
-        let shallow_idx = (!methods.iter().any(|m| m.name == "copy")).then(&mut take);
-        let deep_idx = (!methods.iter().any(|m| m.name == "copy_deep")).then(&mut take);
+        // Native readonly candidates admit only stack-owned integer-field objects.
+        // Do not synthesize heap-backed copier functions in this restricted profile.
+        // Explicit copy/copy_deep still require a checked capability and are rejected.
+        let shallow_idx = (!native_readonly_candidate && !methods.iter().any(|m| m.name == "copy")).then(&mut take);
+        let deep_idx = (!native_readonly_candidate && !methods.iter().any(|m| m.name == "copy_deep")).then(&mut take);
         let ctor_idx = c.ctor.as_ref().map(|_| take());
         for m in &mut methods {
             m.idx = take();
