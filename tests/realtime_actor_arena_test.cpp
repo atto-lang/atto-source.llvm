@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdio>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -493,6 +494,112 @@ int main() {
     require(ores_rt_actor_arena_leave(&corrupt_arena, corrupt_turn) ==
                 ORES_RT_ARENA_OK,
             "corrupt-free-stack arena leave");
+
+
+    // Exhaustive bounded scratch allocation refinement: independent arithmetic
+    // oracle uses division/multiplication, not the production alignment mask.
+    alignas(std::max_align_t) std::array<unsigned char, 4096> proof_storage{};
+    OresRealtimeActorArena proof_arena{};
+    require(ores_rt_actor_arena_init(&proof_arena, proof_storage.data(),
+                proof_storage.size(), 5, 5, 5, 2, 16, 64) == ORES_RT_ARENA_OK,
+            "proof arena init");
+    require(ores_rt_actor_arena_seal(&proof_arena, 4096) == ORES_RT_ARENA_OK,
+            "proof arena seal");
+    std::size_t cases = 0;
+    for (std::size_t top = 0; top <= 64; ++top)
+        for (std::size_t bytes = 0; bytes <= 65; ++bytes)
+            for (std::size_t align = 1; align <= alignof(std::max_align_t); align *= 2) {
+                OresRtArenaTurn proof_turn{};
+                require(ores_rt_actor_arena_enter(&proof_arena, 5, 5, &proof_turn)
+                        == ORES_RT_ARENA_OK, "proof enter");
+                if (top) {
+                    OresRtArenaScratch prefix{};
+                    require(ores_rt_actor_arena_scratch_alloc(&proof_arena, proof_turn,
+                                top, 1, &prefix) == ORES_RT_ARENA_OK, "prefix allocate");
+                }
+                const std::size_t at = ((top + align - 1) / align) * align;
+                const auto expected = bytes == 0 ? ORES_RT_ARENA_INVALID :
+                    at + bytes > 64 ? ORES_RT_ARENA_CAPACITY : ORES_RT_ARENA_OK;
+                OresRtArenaScratch token{99,99,99,99};
+                require(ores_rt_actor_arena_scratch_alloc(&proof_arena, proof_turn,
+                            bytes, align, &token) == expected, "scratch oracle status");
+                if (expected == ORES_RT_ARENA_OK) {
+                    require(token.offset == at && token.length == bytes &&
+                            token.domain == 5 && token.epoch == proof_turn.epoch,
+                            "scratch oracle exact identity and range");
+                    require(proof_arena.scratch_top == at + bytes, "scratch accounting");
+                    unsigned char marker = 0xa5;
+                    require(ores_rt_actor_arena_scratch_write(&proof_arena, proof_turn,
+                                token, bytes - 1, &marker, 1) == ORES_RT_ARENA_OK,
+                            "scratch last byte write");
+                } else {
+                    require(proof_arena.scratch_top == top && token.domain == 99 &&
+                            token.epoch == 99 && token.offset == 99 && token.length == 99,
+                            "failed allocation must preserve output and capacity");
+                }
+                require(ores_rt_actor_arena_leave(&proof_arena, proof_turn)
+                        == ORES_RT_ARENA_OK, "proof leave");
+                require(proof_arena.scratch_top == 0, "scratch reclaimed at turn end");
+                for (std::size_t j = 0; j < 64; ++j)
+                    require(proof_arena.scratch[j] == 0, "scratch physical zeroization");
+                ++cases;
+            }
+    // Full-width size inputs and invalid alignment must leave both existing
+    // scratch bytes and the caller's output token unchanged on denial.
+    OresRtArenaTurn boundary_turn{};
+    require(ores_rt_actor_arena_enter(&proof_arena, 5, 5, &boundary_turn)
+                == ORES_RT_ARENA_OK, "boundary enter");
+    OresRtArenaScratch prefix_token{};
+    require(ores_rt_actor_arena_scratch_alloc(&proof_arena, boundary_turn,
+                3, 1, &prefix_token) == ORES_RT_ARENA_OK, "boundary prefix");
+    const unsigned char payload[3] = {17, 34, 51};
+    require(ores_rt_actor_arena_scratch_write(&proof_arena, boundary_turn,
+                prefix_token, 0, payload, sizeof(payload)) == ORES_RT_ARENA_OK,
+            "boundary prefix write");
+    const auto huge = std::numeric_limits<std::size_t>::max();
+    const std::array<std::size_t, 3> oversized{{huge, huge - 1, 65}};
+    for (const auto bytes : oversized) {
+        for (std::size_t align = 1; align <= alignof(std::max_align_t); align *= 2) {
+            OresRtArenaScratch out{99,99,99,99};
+            require(ores_rt_actor_arena_scratch_alloc(&proof_arena, boundary_turn,
+                        bytes, align, &out) == ORES_RT_ARENA_CAPACITY,
+                    "full-width size must reject without wrap");
+            require(proof_arena.scratch_top == 3 && out.domain == 99 &&
+                    out.epoch == 99 && out.offset == 99 && out.length == 99,
+                    "capacity failure preserves cursor and receipt");
+        }
+    }
+    const std::array<std::size_t, 5> invalid_alignments{{
+        0, 3, 5, alignof(std::max_align_t) * 2, huge}};
+    for (const auto align : invalid_alignments) {
+        OresRtArenaScratch out{99,99,99,99};
+        require(ores_rt_actor_arena_scratch_alloc(&proof_arena, boundary_turn,
+                    1, align, &out) == ORES_RT_ARENA_INVALID,
+                "invalid alignment must reject");
+        require(proof_arena.scratch_top == 3 && out.domain == 99 &&
+                out.epoch == 99 && out.offset == 99 && out.length == 99,
+                "invalid alignment preserves cursor and receipt");
+    }
+    unsigned char readback[3]{};
+    require(ores_rt_actor_arena_scratch_read(&proof_arena, boundary_turn,
+                prefix_token, 0, readback, sizeof(readback)) == ORES_RT_ARENA_OK,
+            "existing allocation survives denied requests");
+    for (std::size_t j = 0; j < sizeof(payload); ++j)
+        require(readback[j] == payload[j], "denial preserves prefix bytes");
+    OresRtArenaScratch recovered{};
+    require(ores_rt_actor_arena_scratch_alloc(&proof_arena, boundary_turn,
+                61, 1, &recovered) == ORES_RT_ARENA_OK &&
+                recovered.offset == 3 && proof_arena.scratch_top == 64,
+            "denials do not consume remaining capacity");
+    require(ores_rt_actor_arena_leave(&proof_arena, boundary_turn)
+                == ORES_RT_ARENA_OK, "boundary leave");
+    for (std::size_t j = 0; j < 64; ++j)
+        require(proof_arena.scratch[j] == 0, "boundary scratch scrub");
+
+    require(ores_rt_actor_arena_retire(&proof_arena) == ORES_RT_ARENA_OK, "proof retire");
+    for (std::size_t j = 0; j < proof_arena.arena_bytes; ++j)
+        require(proof_storage[j] == 0, "retired storage physical scrub");
+    std::printf("RT_SCRATCH_REFINEMENT cases=%zu\n", cases);
 
     return 0;
 }
