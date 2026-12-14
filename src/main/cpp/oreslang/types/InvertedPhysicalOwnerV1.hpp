@@ -109,5 +109,35 @@ public:
   {std::lock_guard<std::mutex>l(state_->mutex);state_->closed=true;
    if(!state_->writer&&!state_->readers)retired.swap(state_->bytes);}
  }
+ std::size_t cell_offset(std::size_t row,std::string_view field)const{auto state=std::atomic_load(&state_);if(!state)throw std::logic_error("closed owner");
+  std::lock_guard<std::mutex>l(state->mutex);ensure_open(*state);if(row>=state->admission.length())throw std::out_of_range("uninitialized row");
+  auto col=state->admission.layout().field_index(field);return static_cast<std::size_t>(state->physical.cell(row,static_cast<std::uint32_t>(col)).absolute_offset);}
+ std::size_t capacity()const{auto state=std::atomic_load(&state_);if(!state)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state->mutex);ensure_open(*state);return state->physical.rows();}
+ std::size_t length()const{auto state=std::atomic_load(&state_);if(!state)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state->mutex);ensure_open(*state);return state->admission.length();}
+ std::size_t byte_extent()const{auto state=std::atomic_load(&state_);if(!state)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state->mutex);ensure_open(*state);return state->bytes.size();}
+ std::uint64_t owner_id()const noexcept{auto state=std::atomic_load(&state_);return state?state->id:0;}
+ std::uint64_t generation()const{auto state=std::atomic_load(&state_);if(!state)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state->mutex);ensure_open(*state);return state->generation;}
+ std::size_t append_zeroed_row(){auto state=std::atomic_load(&state_);if(!state)throw std::logic_error("closed owner");std::lock_guard<std::mutex>l(state->mutex);ensure_open(*state);
+  if(state->writer||state->readers)throw std::logic_error("leases block structural append");
+  if(state->generation==std::numeric_limits<std::uint64_t>::max())throw std::overflow_error("generation exhausted");
+  auto row=state->admission.length();state->admission.push(state->admission.layout().columns());++state->generation;return row;}
+ AccessLease issue(std::size_t row,std::string_view field,InvertedOwnerAccessKindV1 kind){auto state=std::atomic_load(&state_);if(!state)throw std::logic_error("closed owner");
+  std::lock_guard<std::mutex>l(state->mutex);ensure_open(*state);
+  if(kind!=InvertedOwnerAccessKindV1::Read&&kind!=InvertedOwnerAccessKindV1::Write)throw std::invalid_argument("invalid physical access kind");
+  if(row>=state->admission.length())throw std::out_of_range("row not initialized");
+  if(kind==InvertedOwnerAccessKindV1::Write){if(state->writer||state->readers)throw std::logic_error("write lease conflict");}
+  else {if(state->writer)throw std::logic_error("read lease conflict");
+   if(state->readers==std::numeric_limits<std::size_t>::max())throw std::overflow_error("reader count exhausted");}
+  auto col=state->admission.layout().field_index(field);
+  if(kind==InvertedOwnerAccessKindV1::Write)(void)state->admission.write_runtime_checked(row,field);
+  else (void)state->admission.read_runtime_checked(row,field);
+  auto cell=state->physical.cell(row,static_cast<std::uint32_t>(col));auto width=state->admission.layout().column(col).element_bytes;
+  if(cell.absolute_offset>state->bytes.size()||width>state->bytes.size()-cell.absolute_offset)throw std::out_of_range("cell escapes owner allocation");
+  if(kind==InvertedOwnerAccessKindV1::Write)state->writer=true;else ++state->readers;
+  return AccessLease(state,row,col,static_cast<std::size_t>(cell.absolute_offset),width,kind);}
+ void close()noexcept{auto state=std::atomic_load(&state_);if(!state)return;
+  // Seal admission before detaching. Concurrent close callers also observe the seal.
+  {std::lock_guard<std::mutex>l(state->mutex);state->closed=true;}
+  std::atomic_store(&state_,std::shared_ptr<State>{});}
 };
 }
