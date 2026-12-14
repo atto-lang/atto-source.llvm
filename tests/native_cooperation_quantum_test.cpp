@@ -234,7 +234,123 @@ static void enormous_positive_elapsed_time_saturates_without_signed_ub() {
         now, started) == std::numeric_limits<std::uint64_t>::max() - 20);
 }
 
+static void short_dispatches_preserve_poll_phase() {
+    reset_clock();
+    Quantum q;
+    std::uint64_t total=0,polls=0;
+    for(int turn=0;turn<10000;++turn) {
+        q.beginDispatch();
+        require(!q.shouldCooperateAtCheck(true));
+        for(int i=1;i<=127;++i) {
+            ++total;
+            const bool due=q.completedBackedgeNeedsCheck();
+            require(due==(total%128==0));
+            require(q.shouldCooperateAtCheck(true)==due);
+            require(!q.shouldCooperateAtCheck(true));
+            require(q.completedBackedgesThisDispatch()==static_cast<std::uint64_t>(i));
+            polls+=due;
+        }
+    }
+    require(polls==total/128);
+}
+
+static void configured_budget_and_latched_debt() {
+    std::uint64_t cases = 0, edges = 0;
+    for (std::uint32_t budget : {128u,129u,256u,511u,512u,1024u,65536u}) {
+        for (std::uint32_t phase = 0; phase < 128; ++phase) {
+            reset_clock();
+            Quantum q(budget, std::chrono::duration_cast<FakeClock::duration>(
+                std::chrono::seconds(1)));
+            for (std::uint32_t i = 0; i < phase; ++i) {
+                require(!q.completedBackedgeNeedsCheck()); ++edges;
+            }
+            q.beginDispatch();
+            const auto expected = budget + ((128 - ((phase + budget) % 128)) % 128);
+            std::uint32_t first = 0;
+            for (std::uint32_t i = 1; i <= budget + 127; ++i) {
+                ++edges;
+                if (q.completedBackedgeNeedsCheck() && q.shouldCooperateAtCheck()) {
+                    first = i;
+                    break;
+                }
+            }
+            require(first == expected);
+            require(q.hasPendingHandoff());
+            require(!q.completedBackedgeNeedsCheck()); ++edges;
+            const auto reads = FakeClock::reads.load();
+            require(q.hasPendingHandoff());
+            require(FakeClock::reads.load() == reads);
+            q.beginDispatch();
+            require(q.hasPendingHandoff());
+            q.recordedCooperate();
+            require(!q.hasPendingHandoff());
+            require(!q.pendingHandoffOnNoYieldExit());
+            ++cases;
+        }
+    }
+    require(cases == 896);
+    std::cout << "NATIVE_CONFIGURED_DEBT_PASS cases=" << cases << " edges=" << edges << "\n";
+}
+static void configured_duration_and_acknowledgement() {
+    reset_clock();
+    for (std::uint32_t bad : {0u,127u,65537u}) {
+        bool rejected = false;
+        try { Quantum q(bad, FakeClock::duration(1)); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected);
+    }
+    for (int bad : {0,-1}) {
+        bool rejected = false;
+        try { Quantum q(128, FakeClock::duration(bad)); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected);
+    }
+    require(FakeClock::reads.load() == 0);
+    Quantum q(1024, std::chrono::duration_cast<FakeClock::duration>(
+        std::chrono::nanoseconds(1000)));
+    q.beginDispatch();
+    FakeClock::nanos.store(999);
+    for (int i = 0; i < 128; ++i) q.completedBackedgeNeedsCheck();
+    require(!q.shouldCooperateAtCheck());
+    FakeClock::nanos.store(1000);
+    for (int i = 0; i < 128; ++i) q.completedBackedgeNeedsCheck();
+    require(q.shouldCooperateAtCheck());
+    require(q.hasPendingHandoff());
+    q.recordedCooperate();
+    q.beginDispatch();
+    require(!q.hasPendingHandoff());
+    // A completed reduction cap must not be relatched after an actual handoff.
+    Quantum cap(128, FakeClock::duration(1000));
+    cap.beginDispatch();
+    for (int i = 0; i < 128; ++i) cap.completedBackedgeNeedsCheck();
+    require(cap.shouldCooperateAtCheck());
+    cap.recordedCooperate();
+    cap.beginDispatch();
+    require(!cap.hasPendingHandoff());
+}
+// Small signed representations promote to int before arithmetic. Narrowing
+// the unsigned difference before widening must preserve the mathematical delta.
+struct NarrowClock {
+    using duration = std::chrono::duration<std::int16_t, std::milli>;
+    using time_point = std::chrono::time_point<NarrowClock>;
+};
+static void narrow_clock_elapsed_subtraction() {
+    for (int start : {-32768,-32767,-123,-1,0,1,123,32766,32767}) {
+        for (int now : {-32768,-32767,-123,-1,0,1,123,32766,32767}) {
+            const auto expected = now < start ? std::numeric_limits<std::uint64_t>::max()
+                : static_cast<std::uint64_t>(static_cast<std::int32_t>(now)
+                                             - static_cast<std::int32_t>(start));
+            require(oreslang::runtime::detail::elapsedClockTicksOrMax<NarrowClock>(
+                NarrowClock::time_point(NarrowClock::duration(now)),
+                NarrowClock::time_point(NarrowClock::duration(start))) == expected);
+        }
+    }
+}
 int main() {
+    narrow_clock_elapsed_subtraction();
+    configured_budget_and_latched_debt();
+    configured_duration_and_acknowledgement();
+    short_dispatches_preserve_poll_phase();
     clock_regression_and_positive_wrap_fail_closed();
     enormous_positive_elapsed_time_saturates_without_signed_ub();
     reduction_fast_path();

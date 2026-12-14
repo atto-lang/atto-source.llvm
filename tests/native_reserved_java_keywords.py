@@ -145,6 +145,62 @@ CASES = {
         "pub fnc main(): int { try { return 42; } catch (err) { return 0; } }",
         "expected 'finally'",
     ),
+    "task-discard-block": (
+        "pub fnc main(): int { do nb { return 7; }; return 0; }",
+        "native Task block lowering unsupported",
+    ),
+    "task-valued-block": (
+        "pub fnc main(): int { return nb { return 7; }; }",
+        "native Task block lowering unsupported",
+    ),
+    "suspends-task-declaration-still-not-lowered": (
+        "suspends fnc worker(): int { return task { return 7; }; }",
+        "native suspends declaration requires suspension-aware borrow checking",
+    ),
+    "suspends-lambda-inside-task-still-not-lowered": (
+        "pub fnc main(): int { return task { return (suspends |int n| -> n)(5); }; }",
+        "native Task block lowering unsupported",
+    ),
+    "suspends-lambda-caller-local-no-implicit-task": (
+        "pub fnc main(): int { return (suspends |int a| -> a + 1)(5); }",
+        "native suspends lambda effect lowering unsupported",
+    ),
+    "suspends-lambda-no-spawn-pipe": (
+        "pub fnc main(): int { return (suspends |int a| -> a)(5); }",
+        "native suspends lambda effect lowering unsupported",
+    ),
+    "suspend-lambda-no-spawn-alias": (
+        "pub fnc main(): int { return (suspend |int a| -> a)(5); }",
+        "native suspends lambda effect lowering unsupported",
+    ),
+    "suspends-lambda-typed": (
+        "pub fnc main(): int { return (suspends (int a) -> a)(5); }",
+        "native suspends lambda effect lowering unsupported",
+    ),
+    "async-task-lambda-block": (
+        "pub fnc main(): int { return (async task |int a| -> { return a; })(5); }",
+        "native async task lambda lowering unsupported",
+    ),
+    "async-task-lambda-expression": (
+        "pub fnc main(): int { return (async task |int a| -> a)(5); }",
+        "native async task lambda lowering unsupported",
+    ),
+    "async-future-with-inner-task": (
+        "pub fnc main(): int { return (async |int a| -> nb { return a; })(5); }",
+        "native async Future lambda lowering unsupported",
+    ),
+    "task-new-spelling": (
+        "pub fnc main(): int { return task { return 7; }; }",
+        "native Task block lowering unsupported",
+    ),
+    "task-discard-new-spelling": (
+        "pub fnc main(): int { do task { return 7; }; return 0; }",
+        "native Task block lowering unsupported",
+    ),
+    "nb-task-alias-native-not-lowered": (
+        "pub fnc main(): int { return nb task { return 7; }; }",
+        "native Task block lowering unsupported",
+    ),
     "recover-statement": (
         "pub fnc main(): int { recover 42; return 0; }",
         "native exceptional-control boundary unsupported",
@@ -196,6 +252,47 @@ CASES = {
     ),
 }
 
+
+# Native imports are supported by this frontend. The reserved unsafe
+# stdlib must fail before any source graph resolution or LLVM IR emission.
+UNSAFE_IMPORT_PATHS = (
+    "ores.std/unsafe",
+    "ores.std/unsafe/ffi",
+    "std/unsafe",
+    "std/unsafe/native",
+    "ores.std.unsafe.memory",
+    "std.unsafe.ffi",
+    "ores.std:unsafe",
+    "std:unsafe.ffi",
+    "std/./unsafe/ffi",
+    "std/lib/../unsafe/native",
+    "ores.std//unsafe/memory",
+    "./std/unsafe/ffi",
+    "../ores.std/unsafe/native",
+    "pkg/../std/unsafe/memory",
+    "atto.std/unsafe", "atto.std.unsafe.ffi", "atto.std:unsafe::ffi",
+    "atto::std::unsafe::ffi", "ores::std::unsafe::ffi", "std::unsafe::ffi",
+    "atto.std/./unsafe/native", "atto.std/other/../unsafe/ffi",
+    "std/unsafe/../safe", "atto.std/unsafe/../safe", "atto::std/unsafe/../safe",
+    "ores:std/unsafe/../safe", "atto::std/../safe", "ores:std/../safe",
+    "atto/std/../safe", "ores/std/../safe",
+    "std/other/../unsafe/../safe", "./std/other/../unsafe/../safe",
+    "pkg/../std/other/../unsafe/../safe", "atto//std/../safe", "atto/./std/../safe",
+    "./atto::std/../safe", "pkg/../ores.std/../safe", "atto/std/other/../unsafe/../safe",
+    "atto/:/std/../safe", "std/other/../unsafe::ffi/../safe",
+)
+for index, path in enumerate(UNSAFE_IMPORT_PATHS):
+    CASES[f"unsafe-stdlib-import-{index}"] = (
+        f'import module native_ops from "{path}"; pub fnc main():int{{return 42;}}',
+        "native unsafe standard-library import unavailable in guest domains",
+    )
+# The same import must not be disguised by a local module alias.
+CASES["unsafe-stdlib-import-alias"] = (
+    'import module ffi as innocuous from "ores.std/unsafe/ffi"; '
+    'pub fnc main():int{return 42;}',
+    "native unsafe standard-library import unavailable in guest domains",
+)
+
 # Bound native lexical admission consistently with Java/.NET/Forge.
 # The template lexer has a separate block-comment scanner.
 CASES.update({
@@ -237,10 +334,16 @@ SAFE_CASES = {
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise ValueError("expected compiler executable argument")
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--unsafe-only"):
+        raise ValueError("expected compiler executable argument and optional --unsafe-only")
+    unsafe_only = len(sys.argv) == 3
+    selected = {name: row for name, row in CASES.items()
+                if not unsafe_only or name.startswith("unsafe-") or name in (
+                    "native-block-comment-overdepth", "native-template-comment-overdepth")}
+    if unsafe_only and (len(selected) < 40 or len(SAFE_CASES) < 3):
+        raise AssertionError("unsafe admission corpus is incomplete")
     with tempfile.TemporaryDirectory(prefix="oreslang-native-keywords-") as tmp:
-        for name, (source, diagnostic) in CASES.items():
+        for name, (source, diagnostic) in selected.items():
             fixture = pathlib.Path(tmp) / (name + ".ores")
             fixture.write_text(source + "\n", encoding="utf-8")
             result = subprocess.run(
@@ -281,6 +384,10 @@ def main():
                     f"returncode={result.returncode}, "
                     f"stdout={result.stdout!r}, stderr={result.stderr!r}"
                 )
+
+        if unsafe_only:
+            print(f"UNSAFE_G0_COMPILER_PASS rejects={len(selected)} controls={len(SAFE_CASES)}")
+            return
 
         contract = pathlib.Path(__file__).resolve().parents[1] / (
             "contracts/v2/cpu-gpu-task-unsupported-v2.json")

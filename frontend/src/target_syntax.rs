@@ -30,6 +30,8 @@ pub struct TargetHeaders {
     /// Imported module aliases. Imports are not resolved or linked here.
     pub imports: Vec<String>,
     pub actors: Vec<String>,
+    /// Parse-only private actor state schemas; never ordinary actor fields.
+    pub actor_state_attachments: Vec<ActorStateAttachment>,
     /// Real concrete actor syntax trees parsed by the production parser.
     /// Bodies are parsed but NOT typechecked for the new out-of-line profile.
     pub definitions: Vec<ActorDecl>,
@@ -41,6 +43,22 @@ pub struct TargetHeaders {
     /// Balanced top-level fnc body spans: (opening brace, after brace).
     pub function_body_spans: Vec<(usize, usize)>,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActorStateAttachment {
+    pub owner: String,
+    pub pos: Pos,
+    pub fields: Vec<AttachedStateField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachedStateField {
+    pub name: String,
+    pub kind: String,
+    pub writable: bool,
+    pub initialized: bool,
+    pub pos: Pos,
+}
+
 struct Cursor<'a> { toks: &'a [Token], i: usize }
 impl Cursor<'_> {
     fn tok(&self) -> &Tok { &self.toks[self.i.min(self.toks.len()-1)].tok }
@@ -152,6 +170,9 @@ impl Cursor<'_> {
         self.expect(&Tok::RParen, "expected ')' after receiver")?;
         let name = self.ident()?;
         let params = self.params()?;
+        if is_state_intrinsic(&name) || params.iter().any(|p| is_state_intrinsic(&p.name)) {
+            return Err(self.err("E_SEALED", "receiver method or parameter shadows sealed state intrinsic"));
+        }
         let arity = params.len();
         let return_type = if self.take(&Tok::Colon) || self.take(&Tok::Arrow) {
             self.type_name()?
@@ -162,6 +183,73 @@ impl Cursor<'_> {
         self.body()?;
         let end = self.i;
         Ok((ReceiverHeader { owner, name, arity, params, return_type, mutable, public, pos }, start, end))
+    }
+
+    /// Parse only. A successful attachment does NOT authorize any native
+    /// state allocation, guest critical loan or receiver execution.
+    fn actor_state_attachment(&mut self, pos: Pos) -> R<ActorStateAttachment> {
+        self.expect_word("on")?;
+        self.expect_word("actor")?;
+        let owner = self.ident()?;
+        self.expect_word("as")?;
+        self.expect(&Tok::LBrace, "expected '{' for attached actor state")?;
+        let mut fields: Vec<AttachedStateField> = Vec::new();
+        while !self.take(&Tok::RBrace) {
+            if *self.tok() == Tok::Eof {
+                return Err(self.err("E_EOF", "unclosed actor state schema"));
+            }
+            if fields.len() >= 128 {
+                return Err(self.err("E_SOURCE_LIMIT", "actor state has more than 128 fields"));
+            }
+            let pos = self.pos();
+            let writable = if self.take_word("let") { true }
+                else if self.take_word("val") { false }
+                else { return Err(self.err("E_SYNTAX", "state fields require let or val")); };
+            let kind = match self.word() {
+                Some("int") => "int",
+                Some("bool") => "bool",
+                _ => return Err(self.err("E_UNSUPPORTED_TYPE",
+                    "attached actor state supports only scalar int/bool preflight")),
+            };
+            self.next();
+            let name = self.ident()?;
+            let initialized = if self.take(&Tok::Colon) || self.take(&Tok::Assign) {
+                if kind == "bool" {
+                    if !self.take_word("true") && !self.take_word("false") {
+                        return Err(self.err("E_SYNTAX", "expected bool literal"));
+                    }
+                } else {
+                    let negative = self.take(&Tok::Minus);
+                    let valid = match self.tok() {
+                        Tok::Int(Some(n)) => *n <= i64::MAX as u64,
+                        Tok::Int(None) => negative,
+                        _ => false,
+                    };
+                    if !valid {
+                        return Err(self.err("E_SYNTAX", "expected signed i64 literal"));
+                    }
+                    self.next();
+                }
+                true
+            } else { false };
+            self.expect(&Tok::Semi, "expected ';' after actor state field")?;
+            if !writable && !initialized {
+                return Err(Diagnostic::new(pos, "E_STATE",
+                    "immutable val state requires a declaration initializer"));
+            }
+            if fields.iter().any(|f| f.name == name) {
+                return Err(Diagnostic::new(pos, "E_DUPLICATE",
+                    format!("duplicate protected field '{name}'")));
+            }
+            fields.push(AttachedStateField {
+                name, kind: kind.to_string(), writable, initialized, pos,
+            });
+        }
+        if fields.is_empty() {
+            return Err(Diagnostic::new(pos, "E_STATE",
+                "actor state attachment requires at least one field"));
+        }
+        Ok(ActorStateAttachment {owner, pos, fields})
     }
 
     /// Parse a concrete "define actor Foo as ... end" using the existing
@@ -205,9 +293,17 @@ impl Cursor<'_> {
         Ok(program.actors.into_iter().next().expect("checked one actor"))
     }
     fn function(&mut self) -> R<(usize, usize)> {
+        let angle_type = self.take(&Tok::Lt);
+        if angle_type {
+            self.type_name()?;
+            self.expect(&Tok::Gt, "expected '>' after prefix return type")?;
+        }
         self.ident()?;
         self.params()?;
-        if self.take(&Tok::Colon) || self.take(&Tok::Arrow) { self.type_name()?; }
+        if self.take(&Tok::Colon) || self.take(&Tok::Arrow) {
+            if angle_type { return Err(self.err("E_RETURN_ANNOTATION", "return type declared twice")); }
+            self.type_name()?;
+        }
         let start = self.i;
         self.body()?;
         Ok((start, self.i))
@@ -237,7 +333,8 @@ pub fn parse_target_declarations(toks: &[Token]) -> R<TargetHeaders> {
             out.namespace = Some(c.ident()?);
             c.expect(&Tok::Semi, "expected ';' after namespace")?;
         } else if c.take_word("import") {
-            if !out.actors.is_empty() || !out.receivers.is_empty() {
+            if !out.actors.is_empty() || !out.receivers.is_empty() ||
+                !out.actor_state_attachments.is_empty() || !out.definitions.is_empty() {
                 return Err(c.err("E_SYNTAX", "module imports must precede actor declarations"));
             }
             c.expect_word("module")?;
@@ -253,12 +350,21 @@ pub fn parse_target_declarations(toks: &[Token]) -> R<TargetHeaders> {
             c.expect(&Tok::Semi, "expected ';' after module import")?;
             out.imports.push(alias);
         } else if c.take_word("define") {
-            let actor = c.definition(c.i - 1)?;
-            if out.definitions.iter().any(|other| other.name == actor.name) {
-                return Err(Diagnostic::new(actor.pos, "E_DUPLICATE",
-                    format!("duplicate concrete actor definition '{}'", actor.name)));
+            if c.take_word("state") {
+                let attached = c.actor_state_attachment(pos)?;
+                if out.actor_state_attachments.iter().any(|a| a.owner == attached.owner) {
+                    return Err(Diagnostic::new(pos,"E_DUPLICATE",
+                        "duplicate protected actor state attachment"));
+                }
+                out.actor_state_attachments.push(attached);
+            } else {
+                let actor = c.definition(c.i - 1)?;
+                if out.definitions.iter().any(|other| other.name == actor.name) {
+                    return Err(Diagnostic::new(actor.pos, "E_DUPLICATE",
+                        format!("duplicate concrete actor definition '{}'", actor.name)));
+                }
+                out.definitions.push(actor);
             }
-            out.definitions.push(actor);
         } else if c.take_word("declare") {
             c.expect_word("actor")?;
             let name = c.ident()?;
@@ -286,6 +392,26 @@ pub fn parse_target_declarations(toks: &[Token]) -> R<TargetHeaders> {
             }
         }
         decls += 1;
+    }
+    for state in &out.actor_state_attachments {
+        let actor = out.definitions.iter().find(|a| a.name == state.owner);
+        if actor.is_none() && !out.actors.contains(&state.owner) {
+            return Err(Diagnostic::new(state.pos,"E_UNBOUND",
+                format!("state actor '{}' is not declared", state.owner)));
+        }
+        if let Some(actor) = actor {
+            if !actor.fields.is_empty() {
+                return Err(Diagnostic::new(state.pos, "E_DUPLICATE",
+                    "inline actor fields cannot coexist with protected state attachment"));
+            }
+            for field in &state.fields {
+                if actor.methods.iter().any(|m| m.name == field.name) ||
+                    field.name == "receive" {
+                    return Err(Diagnostic::new(field.pos, "E_DUPLICATE",
+                        "state field conflicts with actor method"));
+                }
+            }
+        }
     }
     for receiver in &out.receivers {
         if !out.actors.contains(&receiver.owner) {
@@ -378,23 +504,44 @@ fn count_args(toks: &[Token], open: usize, close: usize) -> usize {
     }
     n
 }
+pub fn is_state_intrinsic(name: &str) -> bool {
+    matches!(name, "handle_state" | "state_ro" | "state_w" | "handle_state_ro" | "handle_state_w")
+}
+fn state_intrinsic_at(toks: &[Token], i: usize) -> bool {
+    matches!(toks.get(i).map(|t| &t.tok), Some(Tok::Ident(name)) if is_state_intrinsic(name))
+}
+
+/// Shared mode decoding used by admission and native lowering. Aliases
+/// supply authority themselves and must be followed by an inline binder.
+pub fn state_callback_mode(toks: &[Token], open: usize) -> R<(bool, usize)> {
+    if open == 0 || !at(toks, open, &Tok::LParen) {
+        return Err(diagnostic(toks, open, "E_SEALED", "state intrinsic requires a direct call"));
+    }
+    let k = open + 1;
+    if word_at(toks, open-1, "state_ro") || word_at(toks, open-1, "handle_state_ro") {
+        return Ok((false, k));
+    }
+    if word_at(toks, open-1, "state_w") || word_at(toks, open-1, "handle_state_w") {
+        return Ok((true, k));
+    }
+    if !word_at(toks, open-1, "handle_state") || !word_at(toks, k, "critical")
+        || !at(toks, k+1, &Tok::Minus)
+        || !(word_at(toks, k+2, "read") || word_at(toks, k+2, "write")) {
+        return Err(diagnostic(toks, k, "E_SEALED",
+            "handle_state requires 'critical-read' or 'critical-write'"));
+    }
+    Ok((word_at(toks, k+2, "write"), k+3))
+}
 fn validate_callback(
     toks: &[Token], symbols: &TargetHeaders, receiver: &ReceiverHeader,
     open: usize, limit: usize,
 ) -> R<usize> {
     let close = close_paren(toks, open, limit)?;
-    let mut k = open + 1;
-    if !word_at(toks, k, "critical") || !at(toks, k+1, &Tok::Minus) ||
-        !(word_at(toks, k+2, "read") || word_at(toks, k+2, "write")) {
-        return Err(diagnostic(toks, k, "E_SEALED",
-            "handle_state requires 'critical-read' or 'critical-write'"));
-    }
-    let write = word_at(toks, k+2, "write");
+    let (write, mut k) = state_callback_mode(toks, open)?;
     if write && !receiver.mutable {
         return Err(diagnostic(toks, k, "E_MUTABILITY",
             "critical-write requires a mutable actor receiver"));
     }
-    k += 3;
     if !at(toks, k, &Tok::Pipe) {
         return Err(diagnostic(toks, k, "E_SEALED", "expected '|state|' callback"));
     }
@@ -403,7 +550,8 @@ fn validate_callback(
         Some(Tok::Ident(name)) if !is_reserved(name) => name.as_str(),
         _ => return Err(diagnostic(toks, binder_pos, "E_SEALED", "invalid state callback binder")),
     };
-    if binder == "self" || binder == "_" {
+    if binder == "self" || binder == "_" || is_state_intrinsic(binder)
+        || receiver.params.iter().any(|p| p.name == binder) {
         return Err(diagnostic(toks, binder_pos, "E_SEALED",
             "state callback must bind a distinct state variable"));
     }
@@ -424,7 +572,7 @@ fn validate_callback(
             return Err(diagnostic(toks, i, "E_BORROW",
                 "suspension, spawning and deferred effects are forbidden during critical access"));
         }
-        if word_at(toks, i, "handle_state") ||
+        if state_intrinsic_at(toks, i) ||
             (word_at(toks, i, "self") && at(toks, i+1, &Tok::Dot)) {
             return Err(diagnostic(toks, i, "E_BORROW",
                 "nested actor state access or self capture is forbidden in critical callback"));
@@ -462,10 +610,13 @@ fn validate_receiver_body(
     let receiver = &symbols.receivers[which];
     let mut i = start + 1;
     while i < end.saturating_sub(1) {
-        if word_at(toks, i, "handle_state") &&
-            !(i >= 2 && word_at(toks, i-2, "self") && at(toks, i-1, &Tok::Dot)) {
-            return Err(diagnostic(toks, i, "E_SEALED",
-                "actor state access must be 'self.handle_state(...)'"));
+        if state_intrinsic_at(toks, i) {
+            if (i > 0 && at(toks, i-1, &Tok::Dot)) || !at(toks, i+1, &Tok::LParen) {
+                return Err(diagnostic(toks, i, "E_SEALED",
+                    "state intrinsic requires bare or exact self-qualified direct call"));
+            }
+            i = validate_callback(toks, symbols, receiver, i+1, end)? + 1;
+            continue;
         }
         if word_at(toks, i, "self") && at(toks, i+1, &Tok::Dot) {
             let member = match toks.get(i+2).map(|t| &t.tok) {
@@ -476,7 +627,7 @@ fn validate_receiver_body(
                 return Err(diagnostic(toks, i, "E_SEALED",
                     "direct actor fields are sealed; use self.handle_state"));
             }
-            if member == "handle_state" {
+            if is_state_intrinsic(member) {
                 let closed = validate_callback(toks, symbols, receiver, i+3, end)?;
                 i = closed + 1;
                 continue;
