@@ -147,10 +147,6 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
     for (name, intrinsic) in [("add","sadd"),("sub","ssub"),("mul","smul")] {
         writeln!(out, "declare {{ i64, i1 }} @llvm.{intrinsic}.with.overflow.i64(i64, i64)\ndefine internal i64 @atto_ro_{name}(i64 %a, i64 %b) {{\nentry:\n  %r = call {{ i64, i1 }} @llvm.{intrinsic}.with.overflow.i64(i64 %a, i64 %b)\n  %bad = extractvalue {{ i64, i1 }} %r, 1\n  br i1 %bad, label %trap, label %ok\ntrap:\n  call void @llvm.trap()\n  unreachable\nok:\n  %v = extractvalue {{ i64, i1 }} %r, 0\n  ret i64 %v\n}}").unwrap();
     }
-    for (index, f) in p.funcs[..count].iter().enumerate() {
-        if f.ret != Type::Int || f.params.len() > 8 || (index != main && !f.locals.is_empty())
-            || (index == main && (!f.params.is_empty() || f.locals.len() > 16
-                || f.locals.iter().any(|t| !matches!(t, Type::Class(_))))) {
     // Resource receipt is accumulated only while lowering admitted typed nodes.
     // Stack payload excludes native spills, alignment padding, ABI and helper frames.
     let mut ranks = Vec::with_capacity(count);
@@ -168,11 +164,6 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
         let mut e = Emit { p, widths: &widths, f, index,
             values: (0..f.params.len()).map(|i| Some(format!("%arg{i}"))).collect(),
             out: format!("define internal i64 @atto_ro_f{index}({}) {{\nentry:\n", params.join(", ")),
-            next: 0, function_count: count };
-        e.values.resize(f.params.len()+f.locals.len(), None);
-        let (last, prefix) = f.body.split_last().ok_or_else(|| deny("empty body"))?;
-        for stmt in prefix {
-            if index != main { return Err(deny("helper must have only scalar return")); }
             next: 0, function_count: count, ranks: &ranks, rank: 1 };
         e.values.resize(f.params.len()+f.locals.len(), None);
         let (last, prefix) = f.body.split_last().ok_or_else(|| deny("empty body"))?;
@@ -219,8 +210,6 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
         let result = e.expr(value,0)?;
         writeln!(e.out, "  ret i64 {result}\n}}").unwrap();
         out.push_str(&e.out);
-    }
-    writeln!(out, "define i32 @main() {{\nentry:\n  %answer = call i64 @atto_ro_f{main}()\n  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}").unwrap();
         let rank = e.rank;
         ranks.push(rank);
     }
