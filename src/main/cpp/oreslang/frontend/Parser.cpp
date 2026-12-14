@@ -2349,11 +2349,6 @@ public:
             fail("NAMESPACE_HEADER_ORDER: namespace header must precede imports and declarations");
         }
         bool wrapped_module = false;
-        if (accept("define")) {
-            // Contextual type modifiers are recognized as unsupported syntax,
-            // never misparsed as ordinary class/actor/function declarations.
-            if (token_.text == "sealed" || token_.text == "final")
-                fail("native sealed/final/permits hierarchy unsupported");
         if (token_.text == "import")
             fail("native contract imports require a validated cross-unit linker");
         // An external mtd receive/init is an actor runtime-only entrypoint,
@@ -2396,6 +2391,8 @@ public:
             }
             bool exported = accept("pub");
             require("define");
+            if (token_.text == "sealed" || token_.text == "final")
+                fail("native sealed/final/permits hierarchy unsupported");
             if (token_.text == "abstract")
                 fail("native private abstract method slots unsupported: general class inheritance, originating-declaration virtual dispatch and trusted actor-hook lowering required; no IR may be emitted");
             if (accept("pub")) {
@@ -2507,9 +2504,6 @@ public:
         }
         while (token_.kind != Kind::End
                 && !(wrapped_module && token_.text == "end")) {
-            if (accept("define")) {
-                if (token_.text == "sealed" || token_.text == "final")
-                    fail("native sealed/final/permits hierarchy unsupported");
             if (token_.text == "export") {
                 // File-level export metadata must not be minted inside a
                 // module wrapper and treated as a root symbol capability.
@@ -2623,6 +2617,8 @@ public:
                 actor.max_actor_threads = cap;
                 program.actors.push_back(std::move(actor));
             } else if (accept("define")) {
+                if (token_.text == "sealed" || token_.text == "final")
+                    fail("native sealed/final/permits hierarchy unsupported");
                 if (token_.text == "abstract")
                     fail("native private abstract method slots unsupported: general class inheritance, originating-declaration virtual dispatch and trusted actor-hook lowering required; no IR may be emitted");
                 if (accept("pub")) {
@@ -2712,7 +2708,6 @@ public:
                 } else fail("expected 'class' or 'actor'");
             } else if (token_.text == "import") {
                 fail("native module imports unsupported until typed module/linker lowering");
-                } else fail("expected 'class', 'actor', or built-in MaxActorThreads enum");
             } else if (token_.text == "suspend") {
                 program.cooperative_loops.push_back(cooperative_scalar_loop());
             } else if (macro_invocation_ahead()) {
