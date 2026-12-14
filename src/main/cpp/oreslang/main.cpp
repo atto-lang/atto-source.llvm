@@ -570,6 +570,8 @@ static int run_native_effect_analysis(const oreslang::Program& program,
            << " shown=" << std::min(shown, std::size_t{100})
            << "; no full-language effect, guest execution, or runtime proof\n";
     return 0;
+}
+
 // This deliberately narrow strict AOT admission path proves *static scalar
 // call graph closure* before LLVM IR emission. It is not proof of actor heaps,
 // complete guest AOT, whole-program no-GC, WCET, or linker/FFI reachability.
