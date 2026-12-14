@@ -808,11 +808,19 @@ static void concurrent_rearm_and_registration_use_atomic_arm_bound(void) {
 
     atomic_int stop;
     atomic_init(&stop, 0);
-    atomic_uint successes;    atomic_init(&successes, 0);
+    atomic_uint successes;
+    atomic_init(&successes, 0);
     RearmRegisterRace race = {&select, &stop, &successes};
     pthread_t registrar;
     CHECK(pthread_create(
         &registrar, NULL, rearm_register_race_thread, &race) == 0);
+
+    /* Establish that the registrar actually ran while generation 400 is
+     * open. Otherwise a fast owner can seal all generations before the
+     * worker receives its first time slice, making the final coverage
+     * assertion scheduler-dependent. The CTest timeout bounds this wait. */
+    while (atomic_load_explicit(&successes, memory_order_acquire) == 0)
+        sched_yield();
 
     uint64_t generation = 400;
     for (unsigned round = 0; round < 2000; ++round) {
