@@ -1,0 +1,10 @@
+// Portable scalar expiry candidate; no clocks, timers or sockets are accessed.
+// Input domain: initial signed 16-bit conformance domain. 3 is fail-closed.
+pub fnc pool_expiry_decision(int now, int opened, int last_idle, int age_limit, int idle_limit): int {
+  if now < 0 || opened < 0 || last_idle < 0 || age_limit <= 0 || idle_limit <= 0 do return 3; fi
+  if now > 32767 || opened > 32767 || last_idle > 32767 || age_limit > 32767 || idle_limit > 32767 do return 3; fi
+  if opened > last_idle || last_idle > now do return 3; fi
+  if now - opened >= age_limit do return 1; fi
+  if now - last_idle >= idle_limit do return 2; fi
+  return 0;
+}
