@@ -1,0 +1,48 @@
+{
+  "schema": "atto.counted-ready-boundary-v1",
+  "scope": "restricted scalar ready-only profile; not general scheduler or full compiler parity",
+  "cases": [
+    {
+      "id": "signed-minimum",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, -9223372036854775808;\n  val Array[int] values = await select<int>(1) { when readch a: int n -> { return n + 9223372036854775807 + 43; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "grouped-zero",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 22;\n  val Future<int> f = select<int> { default: -> { return 20; } };\n  val Array[int] empty = await select<int>(((0))) fair over\n    when await f: int n -> { return n; }\n    when readch a: int n -> { return n; }\n  end;\n  if empty.size == 0 then return (await f) + (readch a); fi\n  return 0;\n}\n"
+    },
+    {
+      "id": "sixteen-fair",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(9);\n  val Channel<int> b = Channel.new<int>(9);\n  writech a, 1; writech b, 2;\n  writech a, 3; writech b, 4;\n  writech a, 5; writech b, 6;\n  writech a, 7; writech b, 8;\n  writech a, 9; writech b, 10;\n  writech a, 11; writech b, 12;\n  writech a, 13; writech b, 14;\n  writech a, 15; writech b, 16;\n  writech a, 19; writech b, 23;\n  val Array[int] values = await select<int>(16) fair over\n    when readch a: int n -> { return n; }\n    when readch b: int n -> { return n; }\n  end;\n  if values.size == 16 && values[0] == 1 && values[1] == 2 && values[2] == 3 && values[3] == 4 && values[4] == 5 && values[5] == 6 && values[6] == 7 && values[7] == 8 && values[8] == 9 && values[9] == 10 && values[10] == 11 && values[11] == 12 && values[12] == 13 && values[13] == 14 && values[14] == 15 && values[15] == 16 then return (readch a) + (readch b); fi\n  return 0;\n}\n"
+    },
+    {
+      "id": "grouped-negative-count",
+      "mode": "reject",
+      "diagnostic": "SelectCountInvalid",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  val Array[int] values = await select<int>((-1)) { when readch a: int n -> { return n; } };\n  return 42;\n}\n"
+    },
+    {
+      "id": "grouped-count-seventeen",
+      "mode": "reject",
+      "diagnostic": "SelectCountInvalid",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  val Array[int] values = await select<int>((17)) { when readch a: int n -> { return n; } };\n  return 42;\n}\n"
+    },
+    {
+      "id": "above-signed-maximum",
+      "mode": "reject",
+      "diagnostic": "literal",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 9223372036854775808;\n  val Array[int] values = await select<int>(1) { when readch a: int v -> { return v; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "below-signed-minimum",
+      "mode": "reject",
+      "diagnostic": "literal",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, -9223372036854775809;\n  val Array[int] values = await select<int>(1) { when readch a: int v -> { return v; } };\n  return values[0];\n}\n"
+    }
+  ]
+}
