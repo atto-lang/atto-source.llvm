@@ -70,11 +70,6 @@ def main():
             *(str(runtime / (name + ".c")) for name in sources),
             "-std=c11", "-pthread", "-I", str(cpp),
             "-DORESLANG_SOURCE_ACTOR_TESTING",
-            "-Wl,--wrap=ores_logical_frames_v1_retain",
-            "-Wl,--wrap=ores_logical_frames_v1_release", "-o", str(guest),
-        ])
-        output = run([str(guest)])
-        assert "COMPILED_TASK_FRAME_PIN_PASS acquired=" in output.stdout
             "-Wl,--wrap=ores_logical_frames_v1_begin",
             "-Wl,--wrap=ores_logical_frames_v1_push",
             "-Wl,--wrap=ores_logical_frames_v1_retain",
