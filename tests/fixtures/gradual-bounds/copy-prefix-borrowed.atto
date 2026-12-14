@@ -1,0 +1,47 @@
+define class Buffer as
+    pub val Array<int> values;
+end
+
+fnc read_one(borrow Buffer input, int index): int {
+    if (index < 0) {
+        return 99;
+    } else {
+        if (index < input.values.size) {
+            return input.values.get(index);
+        } else {
+            return 99;
+        }
+    }
+}
+
+fnc copy_prefix(borrow Buffer input, borrow mut Buffer output, int count): int {
+    if (count < 0) {
+        return 99;
+    } else {
+        if (count > input.values.size) {
+            return 99;
+        } else {
+            if (count > output.values.size) {
+                return 99;
+            } else {
+                for (let int i = 0; i < count; i = i + 1) {
+                    output.values.set(i, input.values.get(i));
+                }
+                return count;
+            }
+        }
+    }
+}
+
+pub fnc main(): int {
+    val Array<int> input_values = new Array<int>();
+    input_values.add(19);
+    input_values.add(23);
+    val Buffer input = new Buffer(rt take input_values);
+    val Array<int> output_values = new Array<int>();
+    output_values.add(0);
+    output_values.add(0);
+    val Buffer output = new Buffer(rt take output_values);
+    const int copied = copy_prefix(rt borrow input, rt mut borrow output, 2);
+    return copied == 99 ? 99 : output.values.get(0) + output.values.get(1);
+}
