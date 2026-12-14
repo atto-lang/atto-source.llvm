@@ -544,5 +544,45 @@ int main() {
     CHECK(concurrentMetrics.restarts_used() <= 3000);
     CHECK(concurrentMetrics.restarts_in_window() <= 64);
     CHECK(concurrentMetrics.reserved_count() == 0);
+    // A committed shutdown fence denies new reservations and ordinary turns,
+    // while previously reserved child terminal CONTROL remains drainable.
+    SupervisorControlTurn sealed(2, 2, 100);
+    Hooks sealedHooks;
+    Key sealedChild{"sealed-child", 1}, newChild{"sealed-new", 1};
+    sealed.reserve_child(sealedChild);
+    CHECK(sealed.try_fence_shutdown());
+    CHECK(sealed.try_fence_shutdown());
+    reject([&]{ sealed.reserve_child(newChild); });
+    CHECK(sealed.admit_turn(sealedHooks, true) == SupervisorControlTurn::Admitted::None);
+    CHECK(sealed.publish_child(sealedChild, Kind::Panic, "panic"));
+    sealedHooks.next = SupervisorControlTurn::Decision::Restart;
+    CHECK(sealed.admit_turn(sealedHooks, true, 1) == SupervisorControlTurn::Admitted::Control);
+    CHECK(sealedHooks.order == std::vector<std::string>({"panic", "escalate"}));
+    CHECK(sealed.restarts_used() == 0 && sealed.reserved_count() == 0);
+
+    // Active effect and unresolved receipt both prevent fence commitment.
+    SupervisorControlTurn busy(1, 1);
+    Hooks busyHooks;
+    Key busyChild{"busy-child", 1};
+    busy.reserve_child(busyChild);
+    CHECK(busy.publish_child(busyChild, Kind::Panic, "panic"));
+    busyHooks.next = SupervisorControlTurn::Decision::Stop;
+    busyHooks.stop_receipt = SupervisorControlTurn::StopReceipt::Uncertain;
+    busyHooks.hold_stop_callback.store(true, std::memory_order_release);
+    std::exception_ptr busyFailure;
+    std::thread busyTurn([&]{
+        try { (void)busy.admit_turn(busyHooks, false); }
+        catch (...) { busyFailure = std::current_exception(); }
+    });
+    while (!busyHooks.stop_entered.load(std::memory_order_acquire)) std::this_thread::yield();
+    const bool activeFence = busy.try_fence_shutdown();
+    busyHooks.release_stop_callback.store(true, std::memory_order_release);
+    busyTurn.join();
+    if (busyFailure) std::rethrow_exception(busyFailure);
+    CHECK(!activeFence && !busy.try_fence_shutdown());
+    const auto pending = busy.pending_effect();
+    CHECK(pending);
+    busy.confirm_effect(*pending);
+    CHECK(busy.try_fence_shutdown());
     return 0;
 }

@@ -1,0 +1,31 @@
+name: Independent weighted rank certificate verifier
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/backend/ContinuationCheckpointGraphV1.hpp', 'tests/weighted_checkpoint_certificate_v1.cpp', '.github/workflows/weighted-checkpoint-rank-verifier.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/backend/ContinuationCheckpointGraphV1.hpp', 'tests/weighted_checkpoint_certificate_v1.cpp', '.github/workflows/weighted-checkpoint-rank-verifier.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact backend header API and prior graph tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for file in tests/weighted_checkpoint_certificate_v1.cpp tests/native_continuation_checkpoint_graph_test.cpp; do
+            g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -fsanitize=undefined -fno-sanitize-recover=all -Isrc/main/cpp "$file" -o "$RUNNER_TEMP/rank-verifier"
+            "$RUNNER_TEMP/rank-verifier"
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_HEAD_TREE %H %T'

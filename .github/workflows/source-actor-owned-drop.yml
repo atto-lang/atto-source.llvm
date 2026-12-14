@@ -9,6 +9,8 @@ on:
       - 'src/main/cpp/oreslang/runtime/SourceActorBootstrap.c'
       - 'tests/source_actor_e2e.py'
       - 'tests/test_source_actor_receipts.py'
+      - 'tests/test_source_actor_owned_ir.py'
+      - 'tests/test_source_actor_control_receipts.py'
       - 'tests/fixtures/source-actor-*.ores'
       - 'tests/fixtures/source-actor-*.atto'
       - '.github/workflows/source-actor-owned-drop.yml'
@@ -43,6 +45,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I tests/test_source_actor_receipts.py
+          python3 -I tests/test_source_actor_owned_ir.py
+          python3 -I tests/test_source_actor_control_receipts.py
 
       - name: Install LLVM C++ compiler and native linker
         run: |
@@ -137,6 +141,8 @@ jobs:
               "src/main/cpp/oreslang/runtime/NativeOresVM.h",
               "src/main/cpp/oreslang/runtime/SourceActorBootstrap.c",
               "tests/source_actor_e2e.py",
+              "tests/test_source_actor_owned_ir.py",
+              "tests/test_source_actor_control_receipts.py",
               "tests/fixtures/source-actor-lazy-first-carrier.atto",
               "tests/fixtures/source-actor-scoped-owned-i64.ores",
               "tests/fixtures/source-actor-two-owned-heaps.ores",

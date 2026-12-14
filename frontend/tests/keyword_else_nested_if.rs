@@ -21,6 +21,12 @@ fn missing_outer_fi_is_rejected() {
 }
 
 #[test]
+fn braced_child_preserves_keyword_outer_else() {
+    let source = "pub fnc main(): int { if true then if false { return 1; } else return 42; fi return 2; }";
+    assert!(compile(source).unwrap_or_else(|e| panic!("{}", e.render())).starts_with(b"\0asm"));
+}
+
+#[test]
 fn braced_arms_close_at_brace_and_preserve_enclosing_keyword_fi() {
     for source in [
         "pub fnc main(): int { if true { return 42; } return 1; }",
