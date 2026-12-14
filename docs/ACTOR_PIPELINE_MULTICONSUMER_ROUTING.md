@@ -47,6 +47,14 @@ into current round-robin semantics.
    only for backward compatibility. In production the supervisor must bind
    these identifiers to authenticated runtime actor identities/epochs.
    No caller-supplied actor name grants authority to another actor's port.
+   **Java/LLVM identity parity:** graph instance IDs, nominal actor type names,
+   inbound/outbound type tags, and every link source/target/payload component
+   are each limited to **256 UTF-8 bytes**. Reject embedded NUL, malformed
+   Unicode, invalid UTF-8, overlong encodings and surrogate codepoints; count
+   bytes, not Java UTF-16 code units. Optional empty inbound/outbound ports
+   remain valid only where the stage role permits them. Reject these values
+   before building route maps or admitting any message. This check is graph
+   validation, **not** an actor identity/capability authentication substitute.
 2. **Single physical execution.** Routing-policy mutation (RR cursor,
    subscription membership, reply correlation) belongs to the VM scheduler,
    **not** a guest-writable global or hidden ordinary actor instance field.
@@ -140,10 +148,47 @@ constructor with independent bounded mailboxes and implements:
 - `write_by_key_async(source, key, payload)` — stable FNV-1a edge selection;
   rejects malformed/overlong UTF-8, surrogates and oversize keys. Unicode
   normalization (NFC), if required, belongs to the typed key codec upstream.
+- Each edge enforces a 16 MiB buffered-payload byte credit across already
+  admitted messages AND suspended writers, in addition to the existing
+  1 MiB individual payload and message/pending-writer count limits.
+  Direct handoff to a waiting reader does not consume buffer credit;
+  draining a message or cancelling a pending writer returns its credit.
+  Exhaustion yields a failed per-edge admission Future and does not
+  block or consume other edges' byte credits. This is a per-edge limit,
+  NOT a whole-graph or actor-process memory limit.
 
 These APIs are **host-only** and currently use `std::string` payloads;
 they are not a substitute for checked `ActorMail<T>` serialization,
 isolate memory ownership, or guest compiler lowering.
+
+### Native aggregate payload accounting (2026-10-15 hardening)
+
+The native transport now accepts optional graph-wide **buffered byte**
+and **buffered message** capacities, defaulting to **64 MiB / 65,536**
+and restricted to **1..64 MiB / 1..65,536** respectively. An individual
+DATA payload is limited to **1 MiB**, while the edge and supervisor worker
+capacities are each restricted to **1..4096**. These are independent,
+atomic pressure gates shared across *all* graph edges. A zero-byte DATA
+message still consumes one message slot, so empty messages cannot evade
+the resource bound.
+
+Bytes are charged only for a buffered message or pending writer, before
+publication; a failed reservation never consumes credits. Reading a queued
+message releases its bytes. Promoting an already charged writer preserves
+the charge until its DATA is read. STOP releases cancelled pending-writer
+credits but preserves credits for previously admitted buffered DATA, which
+remains drainable. A direct handoff to an already-waiting reader is not a
+buffered transport allocation. The host-only `buffered_payload_bytes()` and
+`buffered_message_count()` diagnostics expose the currently charged
+payload bytes and buffered/pending messages.
+
+This is **not** a global heap cap on consumers holding already-delivered
+Futures or a claim of guest-level backpressure. The future scheduler
+`RouteReceipt`/typed `ActorMail<T>` integration must enforce the same
+generation-scoped credit policy (including accounting for actual encoded
+payload sizes) on Java/GraalVM, LLVM and other backends. It must also
+preserve one failure receipt per fan-out destination under byte pressure.
+
 
 ## Mandatory release gates
 

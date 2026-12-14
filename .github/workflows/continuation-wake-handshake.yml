@@ -1,0 +1,36 @@
+name: Continuation wake handshake host reference
+on:
+  pull_request:
+    paths:
+      - 'verification/continuation_wake_handshake.cpp'
+      - '.github/workflows/continuation-wake-handshake.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head host reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          REPO_ID: ${{ github.repository_id }}
+        run: |
+          set -euo pipefail
+          test "$HEAD_REPO_ID" = "$REPO_ID"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters verification/continuation_wake_handshake.cpp)" = df8d57649b0c8b4d4584490639fa23f5ecbbd1ab
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/continuation_wake_handshake.cpp -o "$RUNNER_TEMP/wake"
+          timeout 60s "$RUNNER_TEMP/wake" | tee "$RUNNER_TEMP/wake.log"
+          grep -Fx 'WAKE_HANDSHAKE_HOST_PASS races=2000 early_late_cancel_controls=3' "$RUNNER_TEMP/wake.log"
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all verification/continuation_wake_handshake.cpp -o "$RUNNER_TEMP/wake-san"
+          timeout 60s "$RUNNER_TEMP/wake-san" | tee "$RUNNER_TEMP/wake-san.log"
+          grep -Fx 'WAKE_HANDSHAKE_HOST_PASS races=2000 early_late_cancel_controls=3' "$RUNNER_TEMP/wake-san.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
