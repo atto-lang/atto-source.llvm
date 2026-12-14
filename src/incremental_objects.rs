@@ -6,6 +6,10 @@ use crate::{compile_ir_impl, LibraryProfile};
 use std::{collections::BTreeMap, fs, io::Read, path::{Path,PathBuf},
     process::Command, sync::atomic::{AtomicU64,Ordering}};
 
+#[path = "incremental_object_store.rs"]
+mod persistent;
+pub use persistent::build_persistent;
+
 const MAX_RETAINED: usize=16*1024*1024;
 const MAX_OBJECT: usize=2*1024*1024;
 const MAX_BINARY: usize=16*1024*1024;
