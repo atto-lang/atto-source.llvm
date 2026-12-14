@@ -1,0 +1,31 @@
+name: LLVM frontend typed braced return-match guest
+on:
+  pull_request:
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/typed-braced-return-match-frontend.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          test "$(git hash-object frontend/tests/typed-braced-return-match-guest.mjs)" = 989dc946a3fe474d62de7021aee508c312e10f92
+      - name: Execute real frontend guests
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path frontend/Cargo.toml --locked --bin attoc --target-dir "$PWD/target/typed-match"
+          ATTOC="$PWD/target/typed-match/debug/attoc" node frontend/tests/typed-braced-return-match-guest.mjs
+          cargo test --manifest-path frontend/Cargo.toml --locked --test return_match_completion

@@ -35,6 +35,8 @@ def expected_prefix_last(name, actor_index, processed):
         for n in range(start, start + processed):
             value = 2 * (value + n)
         return value
+    if name == "source-actor-heap-turnover.ores":
+        return sum(([7, 3], [100, 2], [5])[actor_index][:processed])
     if name == "source-actor-interleaved-stop.ores":
         sequences = ([1], [3, 4])
         return sum(sequences[actor_index][:processed])
@@ -43,10 +45,37 @@ def expected_prefix_last(name, actor_index, processed):
         return sum(sequences[actor_index][:processed])
     return sum([1, 2][:processed])
 
+def parse_native_decimal(value, *, signed=False):
+    """Parse only bounded, canonical ASCII C uint64_t/int64_t output."""
+    assert isinstance(value, str) and value, ("empty native integer", value)
+    negative = signed and value.startswith("-")
+    digits = value[1:] if negative else value
+    assert digits and len(digits) <= 20 and digits.isascii() and digits.isdecimal(), (
+        "invalid or oversized native integer", value)
+    assert (len(digits) == 1 or not digits.startswith("0")) and (
+        not negative or digits != "0"), ("noncanonical native integer", value)
+    number = int(value)
+    if signed:
+        assert -(1 << 63) <= number <= (1 << 63) - 1, (
+            "native signed integer overflow", value)
+    else:
+        assert 0 <= number <= (1 << 64) - 1, (
+            "native unsigned integer overflow", value)
+    return number
+
+
 def parse_actor_receipt(line):
-    """Strictly parse the complete current native stop receipt."""
+    """Strictly parse native actor completion, matching the C fprintf ABI."""
+    assert line.isascii(), ("non-ASCII actor receipt", line)
     parts = line.split()
     marker = "SOURCE_ACTOR_SPAWN_STOP_VERIFIED"
+    assert parts and parts[0] == marker and line == " ".join(parts), (
+        "noncanonical actor receipt framing", line)
+    order = (
+        "constructor_on_worker", "released", "ready", "accepted",
+        "processed", "abandoned", "last",
+    )
+    expected = set(order)
     assert parts and parts[0] == marker, ("missing actor receipt marker", line)
     expected = {
         "constructor_on_worker", "released", "ready",
@@ -59,6 +88,11 @@ def parse_actor_receipt(line):
     for field in parts[1:]:
         key, sep, value = field.partition("=")
         assert sep and key in expected and key not in fields, (
+            "unknown or repeated actor receipt field", field)
+        fields[key] = parse_native_decimal(value, signed=key == "last")
+    assert tuple(fields) == order, ("missing or reordered actor receipt fields", fields)
+    assert fields["constructor_on_worker"] == 1 and fields["released"] == 1, (
+        "native actor constructor/release not verified", fields)
             "invalid actor receipt field", field)
         signed = key == "last" and value.startswith("-")
         digits = value[1:] if signed else value
@@ -75,6 +109,82 @@ def parse_actor_receipt(line):
         assert fields["ready"] == fields["processed"] == fields["last"] == 0, fields
     return fields
 
+
+def parse_native_control_receipt(line, marker, expected, dynamic=()):
+    """Parse one complete C runtime control trace, rejecting prefix forgeries."""
+    assert line.isascii(), ("non-ASCII native control trace", line)
+    parts = line.split()
+    assert parts and parts[0] == marker and line == " ".join(parts), (
+        "noncanonical native control trace", line)
+    order = (*expected, *dynamic)
+    assert len(set(order)) == len(order), ("duplicate expected control field", order)
+    fields = {}
+    for field in parts[1:]:
+        key, sep, value = field.partition("=")
+        assert sep and key in order and key not in fields, (
+            "extra or duplicate native control field", field)
+        fields[key] = parse_native_decimal(value)
+    assert tuple(fields) == order, ("missing/reordered native control fields", fields)
+    for key, required in expected.items():
+        assert fields[key] == required, (
+            "native control field value mismatch", marker, key, fields)
+    return fields
+
+
+def verify_native_owned_ir(ir, name):
+    """Prove two issued three-word native tokens and subsequent LIFO drops.
+
+    A message constant "i64 3" is not ownership evidence. Every ownership
+    event must appear in one defined LLVM function, in causal instruction
+    order; mismatched tokens or extra/dropped operations fail closed.
+    """
+    alloca = re.compile(
+        r"^\s*%([A-Za-z_.$][A-Za-z0-9_.$-]*\.actor\.owned\.token)"
+        r"\s*=\s*alloca\s+\[3 x i64\](?:,\s*align\s+\d+)?\s*$"
+    )
+    call = re.compile(
+        r"^\s*call void @(ores_actor_i64_heap_scoped_(?:new|drop))"
+        r"\((.*)\)\s*$"
+    )
+    last_pointer = re.compile(r"(?:^|,)\s*ptr\s+%([A-Za-z_.$][A-Za-z0-9_.$-]*)\s*$")
+    events = []
+    current_function = None
+    for number, line in enumerate(ir.splitlines(), start=1):
+        if line.lstrip().startswith("define "):
+            assert current_function is None, (name, "nested LLVM function", number)
+            current_function = number
+        elif line.strip() == "}" and current_function is not None:
+            current_function = None
+        allocation = alloca.fullmatch(line)
+        if allocation is not None:
+            assert current_function is not None, (name, "token outside function", number)
+            events.append((current_function, "alloca", allocation.group(1)))
+        if "call void @ores_actor_i64_heap_scoped_" in line:
+            matched = call.fullmatch(line)
+            assert current_function is not None and matched is not None, (
+                name, "malformed native ownership call", number, line)
+            token = last_pointer.search(matched.group(2))
+            assert token is not None, (
+                name, "ownership call missing explicit token", number, line)
+            operation = "new" if matched.group(1).endswith("_new") else "drop"
+            events.append((current_function, operation, token.group(1)))
+    allocs = [(owner, token) for owner, kind, token in events if kind == "alloca"]
+    assert len(allocs) == 2 and allocs[0][1] != allocs[1][1], (
+        name, "expected two distinct three-word actor-native token allocas", allocs)
+    owner, first = allocs[0]
+    other_owner, second = allocs[1]
+    assert owner == other_owner, (name, "owned tokens split across functions", allocs)
+    expected = [
+        (owner, "alloca", first),
+        (owner, "new", first),
+        (owner, "alloca", second),
+        (owner, "new", second),
+        (owner, "drop", second),
+        (owner, "drop", first),
+    ]
+    assert events == expected, (
+        name, "native owned tokens must be issued then dropped exactly once in LIFO order",
+        events, expected)
 
 # Canonical source bytes are also pinned in oreslang-platform-conformance
 # fixtures/mailbox-linearizability-v1/manifest.json. This pins the actual
@@ -104,6 +214,7 @@ def main():
     ap.add_argument("--clang", required=True)
     ap.add_argument("--root", required=True)
     ap.add_argument("--sanitize", action="store_true")
+    ap.add_argument("--positive-case", help="One positive guest only; not a full-suite receipt")
     args = ap.parse_args()
     root = pathlib.Path(args.root)
     fixtures = root / "tests" / "fixtures"
@@ -131,10 +242,15 @@ def main():
         ("source-actor-two-owned-heaps.ores", 2, 4, None),
         ("actor-logical-frame-aot-two-actors.atto", 2, 1, None),
         ("source-actor-interleaved-stop.ores", 2, None, None),
+        ("source-actor-heap-turnover.ores", 3, None, None),
         ("source-actor-send-moved-value.ores", 1, 2, 3),
         ("source-actor-send-reborrow-then-move.ores", 1, 2, 3),
     ]
     negatives = {
+        "source-actor-late-spawn-before-send-reject.atto": "actor message sent before spawn",
+        "source-actor-late-spawn-missing-stop-reject.atto": "actor reference must be stopped",
+        "source-actor-late-spawn-duplicate-reject.atto": "duplicate actor reference",
+        "source-actor-late-spawn-await-reject.atto": "late actor spawn requires straight-line synchronous root actor bootstrap",
         "source-actor-pipe-unlowered-reject.ores":
             "NATIVE_ACTOR_PIPE_UNSUPPORTED: typed actor pipe requires guest port, mailbox and supervisor lowering",
         "source-actor-transform-pipe-unlowered-reject.ores":
@@ -150,11 +266,18 @@ def main():
         "source-actor-scoped-owned-escape-reject.ores":
             "native actor owned temporary return requires pure scalar expression",
         "source-actor-static-method-reject.ores": "static method is invalid",
+        "source-actor-obsolete-method-reject.ores": "obsolete method introducer; use mtd",
         "source-actor-typed-field-reject.ores": "native final actor fields require typed field initialization and ownership lowering",
         "source-actor-spawn-missing-stop.ores": "actor reference must be stopped",
         "source-actor-typed-ref-mismatch.ores": "ActorRef<T> type mismatch",
         "source-actor-typed-ref-nonspawn.ores": "ActorRef<T> requires spawn initializer",
+        # The integrated parser recognizes this name-first declaration and
+        # rejects unsupported Future lowering at the semantic boundary.
         "source-future-typed-unimplemented.ores": "Future<T> requires native continuation lowering",
+        # Independently exercise the type-first and pipeline admission boundaries.
+        "source-future-unsupported-bool.ores": "Future<T> requires native continuation lowering",
+        "source-future-int-without-pipeline.ores":
+            "native Future<int> pipeline v1 requires at least one |> stage",
         "source-actor-await-unknown.ores": "await get_ready requires a live direct ActorRef receiver",
         "source-actor-await-get-done.ores": "actor effects after await get_done are unsupported",
         "source-actor-await-worker-twice.ores": "native source supports only one direct ActorRef lifecycle await",
@@ -199,6 +322,9 @@ def main():
             "native actor Array<T> DATA send requires typed owned-buffer mailbox lowering",
         "source-actor-send-unmoved-array-reject.ores":
             "native actor Array<T> DATA send requires typed owned-buffer mailbox lowering",
+        # Mixed statement/send ordering is still outside the supported frontend/emitter profile.
+        "source-actor-send-move-then-call-reject.ores": "source actor bootstrap requires zero-argument int main without early returns",
+        "source-actor-send-move-then-send-reject.ores": "use of explicitly moved int",
         "source-actor-send-moved-class-field-reject.ores": "ownership violation: use-after-move class field",
         "source-actor-send-field-take-reject.ores": "ownership violation: use-after-move class field",
         # Explicitly refuse source contracts that need typed actor field
@@ -206,6 +332,12 @@ def main():
         "source-actor-final-group-field-reject.ores": "native final actor fields require typed field initialization and ownership lowering",
         "source-actor-suspend-method-reject.ores": "native suspends actor method requires continuation lowering",
     }
+    if args.positive_case:
+        positives = [case for case in positives if case[0] == args.positive_case]
+        if len(positives) != 1:
+            ap.error("unknown positive guest case")
+        negatives = {}
+        print("SCOPED positive guest only:", args.positive_case, flush=True)
     for name, diagnostic in negatives.items():
         flags = ["--experimental-owned-int"] if (
             name.startswith("source-actor-scoped-owned-")
@@ -214,12 +346,15 @@ def main():
         result = run([args.compiler, *flags, str(fixtures / name)])
         assert result.returncode != 0 and diagnostic in result.stderr, (name, diagnostic, result.stderr)
         if name in {
+            "source-future-typed-unimplemented.ores",
+            "source-future-unsupported-bool.ores",
+            "source-future-int-without-pipeline.ores",
             "source-actor-send-owned-array-reject.ores",
             "source-actor-send-borrowed-array-reject.ores",
             "source-actor-send-unmoved-array-reject.ores",
         }:
             # A crash with a matching diagnostic is not a semantic rejection.
-            assert result.returncode == 1, ("buffer payload reject must exit 1", name, result.returncode)
+            assert result.returncode == 1, ("semantic rejection must exit 1", name, result.returncode)
             assert "AddressSanitizer" not in result.stderr and "Segmentation fault" not in result.stderr, name
         assert not result.stdout.strip(), ("unsafe LLVM IR emitted for rejected source", name)
     print(f"PASS {len(negatives)} no-IR actor ownership and await boundary cases", flush=True)
@@ -232,6 +367,9 @@ def main():
             guest = run([args.compiler, *flags, str(fixtures / name)])
             assert guest.returncode == 0, (name, guest.stderr)
             assert guest.stdout.startswith("; ModuleID"), name
+            assert "@llvm.gcroot" not in guest.stdout, name
+            assert "@llvm.experimental.gc.statepoint" not in guest.stdout, name
+            assert 'gc "' not in guest.stdout, name
             assert "call i64 @oreslang_source_actor_spawn_id(" in guest.stdout, name
             assert "oreslang_source_actor_stop_id" in guest.stdout, name
             # These are executable LLVM AOT call sites, not just external declarations.
@@ -247,16 +385,7 @@ def main():
                 "source-actor-scoped-owned-i64.ores",
                 "source-actor-two-owned-heaps.ores",
             }:
-                assert guest.stdout.count(
-                    "call void @ores_actor_i64_heap_scoped_new(") == 2, name
-                assert guest.stdout.count(
-                    "call void @ores_actor_i64_heap_scoped_drop(") == 2, name
-                # One actor-native heap for the retained field plus two
-                # reusable temporary slots. Immediate stop may abandon queued
-                # DATA, so runtime repeat-turn proof belongs to dedicated host
-                # tests; this source gate pins the generated bounded reserve.
-                assert "i64 3" in guest.stdout, (
-                    name, "actor heap needs bounded local slot reserve")
+                verify_native_owned_ir(guest.stdout, name)
             if name in {"source-actor-await-ready.ores",
                         "source-actor-await-worker.ores",
                         "source-actor-future-void-ready.ores"}:
@@ -272,6 +401,14 @@ def main():
                 assert "call i64 @oreslang_source_actor_await_done_id(" in guest.stdout, name
                 assert "done_continuation" in guest.stdout, name
                 assert "call void @oreslang_source_actor_request_stop_id(" in guest.stdout, name
+            if name == "source-actor-heap-turnover.ores":
+                spawns = [m.start() for m in re.finditer(
+                    r"call i64 @oreslang_source_actor_spawn_id\(", guest.stdout)]
+                stops = [m.start() for m in re.finditer(
+                    r"call void @oreslang_source_actor_stop_id\(", guest.stdout)]
+                assert len(spawns) == len(stops) == 3, (name, spawns, stops)
+                assert spawns[0] < spawns[1] < stops[0] < spawns[2] < stops[1] < stops[2], (
+                    name, "late spawn must follow physical stop, while sibling lives")
             if name == "source-actor-interleaved-stop.ores":
                 # IR call ordering must reflect lexical source ordering.
                 # Previous lowering grouped every send before every stop.
@@ -318,6 +455,10 @@ def main():
             assert executed.returncode == expected_exit, (name, executed.returncode, executed.stderr)
             vm_lines = [line for line in executed.stderr.splitlines()
                         if "SOURCE_ACTOR_VM_ROUTING_VERIFIED" in line]
+            assert len(vm_lines) == 1, (name, vm_lines)
+            parse_native_control_receipt(
+                vm_lines[0], "SOURCE_ACTOR_VM_ROUTING_VERIFIED",
+                {"domains": 4, "main": 1, "cold_carriers": 0, "root_slot": 63})
             assert len(vm_lines) == 1 and (
                 "domains=4 main=1 cold_carriers=0" in vm_lines[0]), (
                 name, vm_lines)
@@ -332,12 +473,20 @@ def main():
                 trace_lines = [line for line in executed.stderr.splitlines()
                                if "SOURCE_AWAIT_READY_TRACE_PASS" in line]
                 assert len(trace_lines) == 1, (name, trace_lines)
-                assert "execution_id_persisted=1 fresh_resume=1 root_slot=63" in trace_lines[0], trace_lines[0]
+                parse_native_control_receipt(
+                    trace_lines[0], "SOURCE_AWAIT_READY_TRACE_PASS",
+                    {"outcome": 2, "execution_id_persisted": 1,
+                     "fresh_resume": 1, "root_slot": 63},
+                    dynamic=("source_token",))
             if name == "source-actor-await-done.ores":
                 trace_lines = [line for line in executed.stderr.splitlines()
                                if "SOURCE_AWAIT_DONE_TRACE_PASS" in line]
                 assert len(trace_lines) == 1, (name, trace_lines)
-                assert "terminal_ack=1 execution_id_persisted=1 fresh_resume=1 root_slot=63" in trace_lines[0], trace_lines[0]
+                parse_native_control_receipt(
+                    trace_lines[0], "SOURCE_AWAIT_DONE_TRACE_PASS",
+                    {"terminal_ack": 1, "execution_id_persisted": 1,
+                     "fresh_resume": 1, "root_slot": 63},
+                    dynamic=("source_token",))
             lines = [line for line in executed.stderr.splitlines()
                      if "SOURCE_ACTOR_SPAWN_STOP_VERIFIED" in line]
             assert len(lines) == actors, (name, lines)
@@ -350,6 +499,7 @@ def main():
                 expected_accepted = (
                     [1, 2][i]
                     if name == "source-actor-interleaved-stop.ores"
+                    else [2, 2, 1][i] if name == "source-actor-heap-turnover.ores"
                     else [4, 2][i] if name == "source-actor-counter-four-mailbox.ores"
                     else count)
                 assert accepted == expected_accepted, (
@@ -360,13 +510,21 @@ def main():
                 assert observed_last == expected_prefix_last(
                     name, i, processed), (
                     name, i, processed, observed_last)
+            if name == "source-actor-heap-turnover.ores":
+                group = [line for line in executed.stderr.splitlines()
+                         if line.startswith("SOURCE_ACTOR_GROUP_VERIFIED ")]
+                assert len(group) == 1 and "active=0" in group[0] and "peak=2 " in group[0], (
+                    name, "two live actors maximum, all physically retired", group)
+                assert all(r["failed"] == 0 and r["successful"] == r["processed"]
+                           and r["failure_code"] == 0 for r in receipts), (name, receipts)
             if name == "source-actor-two-owned-heaps.ores":
                 assert [r["last"] for r in receipts] == [
                     expected_prefix_last(name, i, r["processed"])
                     for i, r in enumerate(receipts)
                 ], (name, receipts)
             print("PASS native source actor:", name, "actors", actors, flush=True)
-    print("PASS current-source actor lowering and physical heap reclamation")
+    print("PASS scoped positive guest" if args.positive_case else
+          "PASS current-source actor lowering and physical heap reclamation")
 
 if __name__ == "__main__":
     main()
