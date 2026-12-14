@@ -49,6 +49,35 @@ int main() {
         bool bad=false;try{Pair q({&a,&a},2,{0,0,0,0,0});}catch(const std::invalid_argument&){bad=true;}
         assert(bad);
     }
+    // A later endpoint's callback snapshot throws after an earlier snapshot.
+    // No queue or policy credit may change, and no callback may be published.
+    {
+        struct CopyBomb {
+            bool* armed;
+            int* calls;
+            CopyBomb(bool* a,int* c):armed(a),calls(c){}
+            CopyBomb(const CopyBomb& other):armed(other.armed),calls(other.calls){
+                if(*armed)throw std::runtime_error("injected snapshot copy failure");
+            }
+            void operator()(const Channel::Subscription&) const {++*calls;}
+        };
+        Channel a,b;
+        assert(a.try_write(1)&&a.try_write(2)&&b.try_write(3)&&b.try_write(4));
+        bool armed=false;int first=0,second=0;
+        auto sa=a.subscribe_writable([&](const auto&){++first;});
+        auto sb=b.subscribe_writable(CopyBomb(&armed,&second));
+        Pair p({&a,&b},2,{0,0,0,0,1});
+        armed=true;bool failed=false;
+        try{(void)p.try_read(0);}catch(const std::runtime_error&){failed=true;}
+        assert(failed&&a.size()==2&&b.size()==2&&first==0&&second==0);
+        assert(sa.active()&&sb.active());
+        armed=false;
+        auto result=p.try_read(0).result;
+        assert(result.status==Status::Value&&result.count==2&&result.values[0]==1&&result.values[1]==3);
+        assert(a.size()==1&&b.size()==1&&first==1&&second==1);
+        assert(p.try_read(0).result.status==Status::Exhausted);
+        assert(sa.close()&&sb.close());
+    }
     // Competing groups acquire the same channel locks in reverse source order.
     // Exactly one wins both values; the loser keeps its once credit.
     for(int race=0;race<128;race++){
