@@ -71,6 +71,27 @@ def carrier_contract(review_pr=None):
 
 
 class LlvmPrivateCiV3Test(unittest.TestCase):
+    def test_live_source_codeowners_matches_terminal_security_contract(self):
+        # The publisher reads the protected-main CODEOWNERS file, not a
+        # synthetic stand-in. Keep the source file itself in regression
+        # coverage so ownership ordering cannot silently block export.
+        codeowners = (
+            Path(__file__).resolve().parents[1] / ".github" / "CODEOWNERS"
+        ).read_bytes()
+        self.assertGreater(len(codeowners), 0)
+        v3.require_source_security_codeowners(codeowners)
+
+    def test_source_codeowners_nonterminal_owner_rule_fails_closed(self):
+        codeowners = (
+            Path(__file__).resolve().parents[1] / ".github" / "CODEOWNERS"
+        ).read_bytes()
+        # A syntactically valid owner rule after security terminators must
+        # remain a hard denial, even if all owners are still ORESoftware.
+        mutation = codeowners + b"/docs/security/ @ORESoftware\n"
+        with self.assertRaisesRegex(
+            v3.Denied, "terminal security-owner rules"
+        ):
+            v3.require_source_security_codeowners(mutation)
 
     def test_atto_migration_identity_does_not_enable_private_source_export(self):
         # Migration source identity is not permission to publish any source.
@@ -433,6 +454,41 @@ class LlvmPrivateCiV3Test(unittest.TestCase):
                 raw, "trusted/ci", 670, "ci/test-plans/llvm-pr669.json"
             )
 
+    def test_staged_sonus_policy_authorizes_only_reviewed_pr_plans(self):
+        root = Path(__file__).resolve().parents[1]
+        allow = (root / ".github/private-ci-approved-repositories.txt").read_bytes()
+        v3.parse_allowlist(
+            allow,
+            "sonus-auris-test/clients-api-contract",
+        )
+
+        raw = (root / ".github/private-ci-carrier-contracts.json").read_bytes()
+        plans = {
+            951: "ci/test-plans/llvm-pr951.json",
+            955: "ci/test-plans/llvm-pr955.json",
+            965: "ci/test-plans/llvm-pr965.json",
+            969: "ci/test-plans/llvm-pr969.json",
+        }
+        for pr, plan in plans.items():
+            with self.subTest(pr=pr):
+                got = v3.parse_contract(
+                    raw,
+                    "sonus-auris-test/clients-api-contract",
+                    pr,
+                    plan,
+                )
+                self.assertEqual(got["repository_id"], 1323599063)
+                self.assertRegex(got["base_sha"], r"^[0-9a-f]{40}$")
+                self.assertRegex(got["workflow_blob_sha"], r"^[0-9a-f]{40}$")
+                self.assertRegex(got["test_plan_blob_sha"], r"^[0-9a-f]{40}$")
+                with self.assertRaisesRegex(v3.Denied, "not authorized"):
+                    v3.parse_contract(
+                        raw,
+                        "sonus-auris-test/clients-api-contract",
+                        999999,
+                        plan,
+                    )
+
     def test_strict_json_rejects_duplicate_and_nonfinite_values(self):
         with self.assertRaisesRegex(v3.Denied, "duplicate JSON key"):
             v3.strict_json_loads('{"x":1,"x":2}', "fixture")
@@ -739,6 +795,11 @@ class LlvmPrivateCiV3Test(unittest.TestCase):
             v3.require_source_security_codeowners(
                 source_codeowners + b"/scripts/publish-private-ci-source-v3.py @other\n"
             )
+
+    def test_file_bound_covers_current_llvm_tree_and_remains_bounded(self):
+        self.assertEqual(v3.MAX_FILES, 2048)
+        self.assertGreaterEqual(v3.MAX_FILES, 1305)
+        self.assertLessEqual(v3.MAX_FILES, v3.MAX_TREE_ENTRIES)
 
     def test_decode_contents_authenticates_blob_digest(self):
         raw = b"reviewed bytes\n"
