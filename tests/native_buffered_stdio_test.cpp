@@ -148,4 +148,41 @@ int main(){
     }
     assert(histories==8232 && probes==24696);
     std::cout<<"LLVM_STDIO_IMMEDIATE_DIFFERENTIAL_PASS histories="<<histories<<" probes="<<probes<<"\n";
+
+    // Three independent trusted descriptor lanes. Rotate the blocked lane;
+    // physical credits and admission tickets must not escape that lane.
+    for(unsigned blocked_lane=0;blocked_lane<3;++blocked_lane)for(bool abort:{false,true}){
+        Q o(1,4,2,8),e(1,4,2,8),m(1,4,2,8);
+        Q* lanes[]={&o,&e,&m};auto& blocked=*lanes[blocked_lane];
+        assert(blocked.try_admit_immediate(a,"😀")==R::Accepted);
+        auto physical=blocked.take_sink();assert(physical && physical->payload=="😀");
+        auto drop=blocked.admit(a,"X"),keep=blocked.admit(b,"é");
+        assert(drop.result==R::Pending && keep.result==R::Pending);
+        assert(blocked.cancel(a,drop.ticket));
+        for(unsigned i=0;i<3;++i)if(i!=blocked_lane){
+            auto& peer=*lanes[i];
+            assert(peer.take_ready(b,keep.ticket)==R::Stale);
+            assert(!peer.cancel(b,keep.ticket));
+            assert(peer.try_admit_immediate(a,"peer")==R::Accepted);
+            auto item=peer.take_sink();assert(item && item->payload=="peer");
+            assert(peer.finish_sink(physical->ticket,true)==R::Stale);
+            peer.seal();assert(peer.finish_sink(item->ticket,true)==R::Accepted);
+            assert(peer.shutdown_drain_status()==R::Accepted && peer.drained());
+        }
+        assert(blocked.accepted_bytes()==4 && blocked.pending_bytes()==2);
+        if(abort){
+            blocked.abort();assert(blocked.take_ready(b,keep.ticket)==R::Failed);
+            assert(blocked.accepted_bytes()==4 && !blocked.drained());
+            assert(blocked.finish_sink(physical->ticket,true)==R::Failed);
+            assert(blocked.shutdown_drain_status()==R::Failed);
+        }else{
+            assert(blocked.finish_sink(physical->ticket,true)==R::Accepted);
+            assert(blocked.take_ready(b,keep.ticket)==R::Accepted);
+            blocked.seal();auto tail=blocked.take_sink();assert(tail && tail->payload=="é");
+            assert(blocked.finish_sink(tail->ticket,true)==R::Accepted);
+            assert(blocked.shutdown_drain_status()==R::Accepted);
+        }
+        assert(blocked.drained() && blocked.accepted_bytes()==0 && blocked.pending_bytes()==0);
+    }
+    std::cout<<"LLVM_STDMETA_THREE_LANE_PASS cases=6\n";
 }

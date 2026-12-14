@@ -1,0 +1,57 @@
+name: Counted-ready exact signed and ownership boundary guests
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/backend/CountedReadyGuest.hpp','src/main/cpp/oreslang/runtime/**','tests/fixtures/counted-ready-boundary-v1.json','scripts/test-counted-ready-boundary-v1.sh','scripts/test-counted-constant-fold-v1.sh','scripts/test-counted-expression-budget-v1.sh','scripts/test-counted-decimal-separators-v1.sh','scripts/test-counted-checked-negation-v1.sh','scripts/test-counted-generated-overflow-v1.sh','scripts/test-counted-dynamic-overflow-v1.sh','tests/fixtures/counted-generated-overflow-v1.json','tests/fixtures/counted-dynamic-overflow-v1.json','tests/fixtures/counted-checked-negation-v1.json','tests/fixtures/counted-decimal-separators-v1.json','tests/fixtures/counted-expression-budget-v1.json','tests/fixtures/counted-constant-fold-v1.json','.github/workflows/counted-ready-boundary-v1.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/backend/CountedReadyGuest.hpp','src/main/cpp/oreslang/runtime/**','tests/fixtures/counted-ready-boundary-v1.json','scripts/test-counted-ready-boundary-v1.sh','scripts/test-counted-constant-fold-v1.sh','scripts/test-counted-expression-budget-v1.sh','scripts/test-counted-decimal-separators-v1.sh','scripts/test-counted-checked-negation-v1.sh','scripts/test-counted-generated-overflow-v1.sh','scripts/test-counted-dynamic-overflow-v1.sh','tests/fixtures/counted-generated-overflow-v1.json','tests/fixtures/counted-dynamic-overflow-v1.json','tests/fixtures/counted-checked-negation-v1.json','tests/fixtures/counted-decimal-separators-v1.json','tests/fixtures/counted-expression-budget-v1.json','tests/fixtures/counted-constant-fold-v1.json','.github/workflows/counted-ready-boundary-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  boundary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source, shared corpus and emitted guest execution
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object tests/fixtures/counted-ready-boundary-v1.json)" = d37b45b9e51d67106bcb27f027df1a1904a53fb9
+          git rev-parse HEAD^{tree}
+          bash scripts/test-counted-ready-boundary-v1.sh | tee "$RUNNER_TEMP/boundary.log"
+          test "$(grep -c '^COUNTED_BOUNDARY_PASS ' "$RUNNER_TEMP/boundary.log")" = 7
+          for id in signed-minimum grouped-zero sixteen-fair grouped-negative-count grouped-count-seventeen above-signed-maximum below-signed-minimum; do
+            test "$(grep -Fxc "COUNTED_BOUNDARY_PASS $id" "$RUNNER_TEMP/boundary.log")" = 1
+          done
+          test "$(git hash-object tests/fixtures/counted-constant-fold-v1.json)" = 671eead3bf0e91e05d8ea30be1212c0afc9170a7
+          bash scripts/test-counted-constant-fold-v1.sh | tee "$RUNNER_TEMP/fold.log"
+          test "$(grep -c '^COUNTED_FOLD_PASS ' "$RUNNER_TEMP/fold.log")" = 9
+          test "$(git hash-object tests/fixtures/counted-expression-budget-v1.json)" = 8e004306c8d0c37a2d68cc914bef82c50433674d
+          bash scripts/test-counted-expression-budget-v1.sh | tee "$RUNNER_TEMP/budget.log"
+          test "$(grep -c '^COUNTED_BUDGET_PASS ' "$RUNNER_TEMP/budget.log")" = 6
+          test "$(git hash-object tests/fixtures/counted-decimal-separators-v1.json)" = 1f3706e3c6d53e04e20e3070f5ef6069acc9225d
+          bash scripts/test-counted-decimal-separators-v1.sh | tee "$RUNNER_TEMP/decimal.log"
+          test "$(grep -c '^COUNTED_DECIMAL_PASS ' "$RUNNER_TEMP/decimal.log")" = 8
+          test "$(git hash-object tests/fixtures/counted-checked-negation-v1.json)" = cb799ada9ef45d865b8a088b92f24c9d244701e6
+          bash scripts/test-counted-checked-negation-v1.sh | tee "$RUNNER_TEMP/negation.log"
+          test "$(grep -c '^COUNTED_NEGATION_PASS ' "$RUNNER_TEMP/negation.log")" = 9
+          test "$(git hash-object tests/fixtures/counted-generated-overflow-v1.json)" = 6339ea7778ae00e1ff3e43e5f163750310f5ec74
+          bash scripts/test-counted-generated-overflow-v1.sh | tee "$RUNNER_TEMP/generated.log"
+          test "$(grep -c '^COUNTED_GENERATED_OVERFLOW_PASS ' "$RUNNER_TEMP/generated.log")" = 6
+          for id in late-negation late-add late-subtract late-multiply intermediate-overflow near-boundary-success; do
+            test "$(grep -Fxc "COUNTED_GENERATED_OVERFLOW_PASS $id" "$RUNNER_TEMP/generated.log")" = 1
+          done
+          test "$(git hash-object tests/fixtures/counted-dynamic-overflow-v1.json)" = 1f73cb02e43689242e33a44667e499cf862fea8f
+          bash scripts/test-counted-dynamic-overflow-v1.sh | tee "$RUNNER_TEMP/dynamic.log"
+          test "$(grep -c '^COUNTED_DYNAMIC_OVERFLOW_PASS ' "$RUNNER_TEMP/dynamic.log")" = 11
+          for id in dynamic-add-overflow dynamic-subtract-overflow dynamic-multiply-overflow dynamic-negation-overflow dynamic-intermediate-overflow dynamic-negative dynamic-seventeen mixed-child-overflow dynamic-success dynamic-zero-preserves-channel projection-overflow-distinct; do
+            test "$(grep -Fxc "COUNTED_DYNAMIC_OVERFLOW_PASS $id" "$RUNNER_TEMP/dynamic.log")" = 1
+          done
+          test -z "$(git status --porcelain --untracked-files=no)"

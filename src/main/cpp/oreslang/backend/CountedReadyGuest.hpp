@@ -4,6 +4,8 @@
 #include <charconv>
 #include <cstdint>
 #include <map>
+#include <optional>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -11,7 +13,7 @@
 #include <vector>
 namespace oreslang::counted_ready {
 class Compiler {
-    struct Value { std::string type, code; };
+    struct Value { std::string type, code; std::optional<std::int64_t> literal = std::nullopt; bool invalid_constant = false; unsigned nodes = 1; };
     struct Slot { std::string type, code; int cap=0; bool moved=false, mut=false; };
     std::vector<std::string> tokens;
     std::map<std::string,Slot> slots;
@@ -51,14 +53,47 @@ class Compiler {
             else{
                 auto a=check(lhs,"int"),b=check(rhs,"int");
                 auto calc=(op=="+"?"add(a,b)":op=="-"?"sub(a,b)":op=="*"?"mul(a,b)":"a"+op+"b");
-                lhs={op=="+"||op=="-"||op=="*"?"int":"bool","([&](){auto a="+a+";auto b="+b+";return "+calc+";}())"};
+                Value result{op=="+"||op=="-"||op=="*"?"int":"bool","([&](){auto a="+a+";auto b="+b+";return "+calc+";}())"};
+                result.nodes=lhs.nodes+rhs.nodes+1;
+                if(binder=="@count" && result.type=="int" &&
+                   (lhs.literal||lhs.invalid_constant) && (rhs.literal||rhs.invalid_constant)){
+                    result.invalid_constant=lhs.invalid_constant||rhs.invalid_constant||result.nodes>64;
+                    if(!result.invalid_constant){
+                        std::int64_t v=0;
+                        result.invalid_constant=op=="+"?__builtin_add_overflow(*lhs.literal,*rhs.literal,&v):
+                            op=="-"?__builtin_sub_overflow(*lhs.literal,*rhs.literal,&v):__builtin_mul_overflow(*lhs.literal,*rhs.literal,&v);
+                        if(!result.invalid_constant)result.literal=v;
+                    }
+                }
+                lhs=std::move(result);
             }
         }--depth;return lhs;
     }
     Value primary(const std::string& binder){
         if(eat("(")){auto v=expr(0,binder);need(")");return v;}
-        if(eat("-"))return {"int","neg("+check(expr(7,binder),"int")+")"};
-        if(!peek().empty()&&digit(peek()[0]))return {"int","std::int64_t{"+std::to_string(literal())+"}"};
+        if(eat("-")){
+            if(!peek().empty()&&digit(peek()[0])){
+                const auto& tok=peek(); std::uint64_t magnitude=0;
+                const auto parsed=std::from_chars(tok.data(),tok.data()+tok.size(),magnitude);
+                constexpr auto limit=std::uint64_t{1}<<63;
+                if(parsed.ec!=std::errc{}||parsed.ptr!=tok.data()+tok.size()||magnitude>limit)bad("integer literal");
+                ++pos;
+                if(magnitude==limit)return {"int","(std::int64_t{-9223372036854775807LL}-1)",std::numeric_limits<std::int64_t>::min()};
+                auto v=-static_cast<std::int64_t>(magnitude);
+                return {"int","std::int64_t{"+std::to_string(v)+"}",v,false,2};
+            }
+            auto operand=expr(7,binder);
+            Value result{"int","neg("+check(operand,"int")+")",std::nullopt,false,operand.nodes+1};
+            if(binder=="@count"&&(operand.literal||operand.invalid_constant)){
+                result.invalid_constant=operand.invalid_constant||result.nodes>64||
+                    (operand.literal && *operand.literal==std::numeric_limits<std::int64_t>::min());
+                if(!result.invalid_constant)result.literal=-*operand.literal;
+            }
+            return result;
+        }
+        if(!peek().empty()&&digit(peek()[0])){
+            auto v=literal();return {"int","std::int64_t{"+std::to_string(v)+"}",v};
+        }
         if(!binder.empty()){auto n=name();if(binder=="@count")return {"int",get(n,"int").code};if(n!=binder)bad("projection binding only");return {"int","x"};}
         if(eat("await")){
             if(pure)bad("effect in condition");
@@ -77,27 +112,22 @@ class Compiler {
     static std::string join(const std::vector<std::string>& v){std::string r;for(auto& s:v){if(!r.empty())r+=",";r+=s;}return r;}
     Value counted(bool direct){
         if(!pending.empty())bad("await batch first");
-        need("(");auto begin=pos;auto n=check(expr(0,"@count"),"int");auto end=pos;need(")");
-        bool zero=false;
-        if(end==begin+1&&digit(tokens[begin][0])){
-            std::int64_t constant=0;const auto& tok=tokens[begin];
-            auto parsed=std::from_chars(tok.data(),tok.data()+tok.size(),constant);
-            if(parsed.ec!=std::errc{}||constant>16)bad("SelectCountInvalid");
-            zero=constant==0;
-        }
-        if(end==begin+2&&tokens[begin]=="-"&&digit(tokens[begin+1][0]))bad("SelectCountInvalid");
+        need("(");auto count=expr(0,"@count");auto n=check(count,"int");need(")");
+        if(count.nodes>64 || count.invalid_constant || (count.literal && (*count.literal<0 || *count.literal>16)))bad("SelectCountInvalid: constant count expression");
+        bool zero=count.literal && *count.literal==0;
         bool fair=eat("fair");if(!fair)eat("first");bool over=eat("over");if(!over)need("{");
         std::vector<std::string> sources,projects;std::set<std::string> futures;
         while(eat("when")){
             if(sources.size()==8)bad("arm quota");std::string kind=eat("readch")?"channel":eat("await")?"future":"";if(kind.empty())bad("read/Future arm required");
             auto nm=name();auto& s=get(nm,kind);if(kind=="future")futures.insert(nm);
             need(":");need("int");auto b=name();need("->");need("{");need("return");
-            projects.push_back("[](std::int64_t x){return "+check(expr(0,b),"int")+";}");need(";");need("}");sources.push_back(s.code);
+            auto projection=expr(0,b);if(projection.nodes>64)bad("counted projection budget");
+            projects.push_back("[](std::int64_t x){return "+check(projection,"int")+";}");need(";");need("}");sources.push_back(s.code);
         }
         if(sources.empty())bad("at least one arm required");need(over?"end":"}");++sites;
         if(!zero)for(auto& f:futures)slots.at(f).moved=true;
         auto plan=zero?"[](){return Plan{};}":"[&](){return Plan{{"+join(sources)+"},{"+join(projects)+"}};}";
-        auto start="start("+n+","+plan+","+(fair?"true":"false")+")";
+        auto start="start(count_value([&](){return "+n+";}),"+plan+","+(fair?"true":"false")+")";
         return direct?Value{"array","finish("+start+")"}:Value{"futureArray",start};
     }
     Value selectResult(bool direct){
@@ -126,10 +156,21 @@ public:
             if(c=='/'&&i+1<source.size()&&source[i+1]=='/'){while(i<source.size()&&source[i]!='\n')++i;continue;}
             auto start=i++;
             if(alpha(c)){while(i<source.size()&&(alpha(source[i])||digit(source[i])))++i;}
-            else if(digit(c)){while(i<source.size()&&digit(source[i]))++i;}
+            else if(digit(c)){while(i<source.size()&&(digit(source[i])||source[i]=='_'))++i;}
             else if(i<source.size()&&((c=='-'&&source[i]=='>')||((c=='='||c=='!'||c=='<'||c=='>')&&source[i]=='=')||(c=='&'&&source[i]=='&')||(c=='|'&&source[i]=='|')))++i;
             else if(std::string_view("(){}[]:;,+-*<>=.").find(c)==std::string_view::npos)bad("unsupported token");
-            if(i-start>128||tokens.size()>=8192)bad("token limit");tokens.emplace_back(source.substr(start,i-start));
+            if(i-start>128||tokens.size()>=8192)bad("token limit");
+            auto raw=source.substr(start,i-start);
+            if(digit(c)){
+                if(raw.size()>64)bad("integer literal limit");
+                std::string digits;
+                for(std::size_t j=0;j<raw.size();++j){
+                    if(raw[j]=='_'){
+                        if(j==0||j+1==raw.size()||!digit(raw[j-1])||!digit(raw[j+1]))bad("invalid integer literal separator");
+                    }else digits+=raw[j];
+                }
+                tokens.emplace_back(std::move(digits));
+            }else tokens.emplace_back(raw);
         }tokens.emplace_back("<eof>");
     }
     std::string parse(){
@@ -163,6 +204,7 @@ using I=std::int64_t;
 [[maybe_unused]] static I at(const std::vector<I>& a,std::size_t i){return a.at(i);}
 template<class F> static auto ready(F p){auto f=std::make_shared<Future>();try{f->resolve(p());}catch(...){f->fail(std::current_exception());}return f;}
 [[maybe_unused]] static I observe(const std::shared_ptr<Future>& f){auto token=f->subscribe_ready_advisory([](const auto&){});struct Guard{Future::Subscription t;~Guard(){t.close();}} guard{token};Future::Result r;if(!f->try_commit(token,r))throw std::runtime_error("E_READY_ONLY: Future would suspend");if(r.status!=Future::Status::Value){if(r.failure)std::rethrow_exception(r.failure);throw std::runtime_error("Future failed");}return r.value;}
+template<class F> static I count_value(F eval){try{return eval();}catch(const std::overflow_error&){throw std::range_error("SelectCountInvalid");}}
 struct Plan{std::vector<Cursor::Source> sources;std::vector<Cursor::Projection> projections;};
 struct Pending{std::unique_ptr<Cursor> cursor;std::size_t limit;};
 template<class F> static Pending start(I n,F p,bool fair){if(n<0||n>16)throw std::range_error("SelectCountInvalid");auto plan=n?p():Plan{};return {std::make_unique<Cursor>(static_cast<std::size_t>(n),plan.sources,fair,plan.projections),2*(static_cast<std::size_t>(n)+plan.sources.size())+2};}

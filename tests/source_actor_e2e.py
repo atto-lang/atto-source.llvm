@@ -73,38 +73,21 @@ def parse_actor_receipt(line):
         "noncanonical actor receipt framing", line)
     order = (
         "constructor_on_worker", "released", "ready", "accepted",
-        "processed", "abandoned", "last",
+        "processed", "abandoned", "last", "successful", "failed", "failure_code",
     )
-    expected = set(order)
-    assert parts and parts[0] == marker, ("missing actor receipt marker", line)
-    expected = {
-        "constructor_on_worker", "released", "ready",
-        "accepted", "processed", "abandoned", "last",
-        # Failed-receive accounting (#1819): turns that completed, turns
-        # that failed, and the last typed failure code.
-        "successful", "failed", "failure_code",
-    }
     fields = {}
     for field in parts[1:]:
         key, sep, value = field.partition("=")
-        assert sep and key in expected and key not in fields, (
+        assert sep and key in order and key not in fields, (
             "unknown or repeated actor receipt field", field)
         fields[key] = parse_native_decimal(value, signed=key == "last")
     assert tuple(fields) == order, ("missing or reordered actor receipt fields", fields)
-    assert fields["constructor_on_worker"] == 1 and fields["released"] == 1, (
-        "native actor constructor/release not verified", fields)
-            "invalid actor receipt field", field)
-        signed = key == "last" and value.startswith("-")
-        digits = value[1:] if signed else value
-        assert digits and digits.isascii() and digits.isdecimal(), (
-            "invalid integer actor receipt", field)
-        fields[key] = int(value)
-    assert set(fields) == expected, ("missing actor receipt fields", fields)
     assert fields["released"] == 1, ("native actor release not verified", fields)
     assert fields["constructor_on_worker"] in (0, 1), fields
     assert fields["ready"] in (0, 1), ("invalid readiness receipt", fields)
-    # Immediate stop can win before initialization begins. It must never
-    # claim readiness or execute DATA in that canceled startup incarnation.
+    assert fields["successful"] + fields["failed"] == fields["processed"], fields
+    assert (fields["failed"] == 0) == (fields["failure_code"] == 0), fields
+    # Immediate stop may win before initialization. Preserve cancellation.
     if fields["constructor_on_worker"] == 0:
         assert fields["ready"] == fields["processed"] == fields["last"] == 0, fields
     return fields
@@ -252,7 +235,7 @@ def main():
         "source-actor-late-spawn-duplicate-reject.atto": "duplicate actor reference",
         "source-actor-late-spawn-await-reject.atto": "late actor spawn requires straight-line synchronous root actor bootstrap",
         "source-actor-pipe-unlowered-reject.ores":
-            "NATIVE_ACTOR_PIPE_UNSUPPORTED: typed actor pipe requires guest port, mailbox and supervisor lowering",
+            "NATIVE_ACTOR_PIPE_UNSUPPORTED: typed continuous pipe/rpipe requires guest port, mailbox, checked error completion and supervisor lowering",
         "source-actor-transform-pipe-unlowered-reject.ores":
             "native transform-pipe actor requires typed pipeline role and transport lowering",
         "source-actor-pipeline-bidirectional.ores":

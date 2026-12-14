@@ -69,11 +69,19 @@ private:
     }
 public:
     explicit NativeStdinLease(std::size_t max_bytes=65536):buffer_(checked_limit(max_bytes)){}
+#ifdef ATTO_STDIN_EXHAUSTION_PROBE
+    // Standalone probe only, irreversible and never resets the allocator.
+    static void exhaust_ids_for_probe() noexcept {
+        ids.store(std::numeric_limits<std::uint64_t>::max(),std::memory_order_relaxed);
+    }
+#endif
     NativeStdinLease(const NativeStdinLease&)=delete;
     NativeStdinLease& operator=(const NativeStdinLease&)=delete;
     NativeStdinLease(NativeStdinLease&&)=delete;
     NativeStdinLease& operator=(NativeStdinLease&&)=delete;
     Accounting accounting() const noexcept {return {lease_!=0,pending_,physical_!=0,staged_.has_value(),staged_.value_or(0)};}
+    // Non-consuming exact-demand readiness, including sticky terminal outcomes.
+    bool ready(Lease l) const noexcept {return owns(l)&&pending_&&(staged_.has_value()||eof_||failure_!=Status::Ok);}
     Claim claim(Kind kind) noexcept {
         if(revoked_)return {Status::Revoked};
         if(lease_)return {Status::ConsumerBusy};
@@ -102,7 +110,8 @@ public:
     // Pending means no ticket was started; exhausted IDs are a checked error.
     std::pair<Status,Physical> start() noexcept {
         if(revoked_||!pending_||physical_||staged_||eof_||failure_!=Status::Ok)return {Status::Pending,{}};
-        const auto id=issue();if(!id)return {Status::IdentityExhausted,{}};
+        const auto id=issue();
+        if(!id){failure_=Status::IdentityExhausted;return {failure_,{}};}
         physical_=id;return {Status::Ok,{id}};
     }
     // A missing record means EOF; a failed provider may not publish payload.
