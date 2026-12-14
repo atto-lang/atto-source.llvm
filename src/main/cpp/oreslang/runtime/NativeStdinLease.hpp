@@ -74,6 +74,8 @@ public:
     NativeStdinLease(NativeStdinLease&&)=delete;
     NativeStdinLease& operator=(NativeStdinLease&&)=delete;
     Accounting accounting() const noexcept {return {lease_!=0,pending_,physical_!=0,staged_.has_value(),staged_.value_or(0)};}
+    // Non-consuming exact-demand readiness, including sticky terminal outcomes.
+    bool ready(Lease l) const noexcept {return owns(l)&&pending_&&(staged_.has_value()||eof_||failure_!=Status::Ok);}
     Claim claim(Kind kind) noexcept {
         if(revoked_)return {Status::Revoked};
         if(lease_)return {Status::ConsumerBusy};
