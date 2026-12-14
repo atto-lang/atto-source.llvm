@@ -34,7 +34,11 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          if [[ "$CC" == "g++" ]]; then C_COMPILER=gcc; else C_COMPILER=clang; fi
+          "$C_COMPILER" -std=c11 -O"$OPT" -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -I src/main/cpp -c src/main/cpp/oreslang/runtime/NativeActorScheduler.c -o "$RUNNER_TEMP/scheduler.o"
           for test in native_actor_turn_credits_test native_actor_turn_reuse_test gpu_actor_host_turn_bridge_v0_test gpu_actor_provider_bridge_v1_test; do
-            "$CC" -std=c++20 -O"$OPT" -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -I src/main/cpp "tests/$test.cpp" -o "$RUNNER_TEMP/$test"
+            extra=()
+            if [[ "$test" == gpu_actor_* ]]; then extra+=("$RUNNER_TEMP/scheduler.o"); fi
+            "$CC" -std=c++20 -O"$OPT" -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -I src/main/cpp "tests/$test.cpp" "${extra[@]}" -o "$RUNNER_TEMP/$test"
             "$RUNNER_TEMP/$test"
           done
