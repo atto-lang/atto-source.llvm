@@ -4171,6 +4171,12 @@ private:
     ClassDecl class_declaration() {
         ClassDecl result;
         result.name = identifier();
+        // Result and Option are compiler-managed tagged sum type families.
+        // A user class with either spelling must not spoof nominal ADT
+        // identity or inherit the old scalar-only class representation.
+        if (result.name == "Result" || result.name == "Option") {
+            fail("native builtin Result/Option names cannot be redefined as classes");
+        }
         if (token_.text == "permits" || token_.text == "from")
             fail("native sealed/final/permits hierarchy unsupported");
         result.name = nominal_declaration_name();
@@ -5763,6 +5769,11 @@ private:
                     parameter.mode = accept("mut") ? Parameter::Mode::BorrowMut
                                                     : Parameter::Mode::Borrow;
                 }
+                // Nominal Result is a recognized source type boundary, never
+                // an i64 overload or structurally inferred class parameter.
+                reject_unlowered_result_type();
+                if (!accept("int")) parameter.class_name = identifier();
+                parameter.name = identifier();
                 if (accept("int")) {
                     parameter.scalar_type = ScalarType::I64;
                 } else if (accept_boolean_type()) {
@@ -5801,6 +5812,8 @@ private:
             } while (accept(","));
             require(")");
         }
+        require(":");
+        reject_unlowered_result_type();
         require_return_type_separator();
         for (const auto& parameter : value.parameters)
             if (!parameter.class_name.empty()) class_receivers_.insert(parameter.name);
@@ -6526,6 +6539,7 @@ private:
                 // Preserve the Java/Graal distinction between immutable
                 // let Class and exclusively borrowable let mut Class.
                 binding.owner_mutable = accept("mut");
+                reject_unlowered_result_type();
                 // Class construction is stack-only. No reference to an
                 // uninitialized, moved, or temporary class can escape.
                 if (token_.text == "bool") {
@@ -6626,6 +6640,7 @@ private:
                 binding.assignable = token_.text == "let";
                 binding.owner_mutable = binding.owner_mutable || binding.assignable;
                 advance();
+                reject_unlowered_result_type();
                 binding.name = identifier();
                 // Distinguish actor capabilities from scalar data before IR.
                 // Unsupported generic futures never become fake blocking calls.
@@ -6634,6 +6649,7 @@ private:
                 SourceType declared_type;
                 bool typed_actor_ref = false;
                 if (explicit_type) {
+                    reject_unlowered_result_type();
                     if (accept("ActorRef")) {
                         require("<");
                         declared_type.kind = SourceType::Kind::ActorRef;
@@ -11012,6 +11028,22 @@ private:
         if (!accept(text)) fail("expected '" + std::string(text) + "'");
     }
 
+    // Parse the first closed nominal Result specialization before rejecting
+    // its lowering. No Result<void,ArrayError> value can become an i64 by
+    // falling through the older scalar/class parser. This is an explicit
+    // no-IR gate, NOT implementation of a guest Result ABI.
+    void reject_unlowered_result_type() {
+        if (!accept("Result")) return;
+        require("<");
+        if (!accept("void")) {
+            fail("native generic Result<T,E> requires source tagged-value lowering");
+        }
+        require(",");
+        if (!accept("ArrayError")) {
+            fail("native Result<void,E> requires nominal ArrayError specialization and tagged lowering");
+        }
+        require(">");
+        fail("native Result<void, ArrayError> requires tagged construction, must-use proof and match lowering; no LLVM IR");
     // Preserve legacy ': int' while admitting the canonical '-> int'.
     // Only return-type positions use this helper; class fields and named
     // parameter syntax retain their existing ':' grammar.
