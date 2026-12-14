@@ -138,10 +138,35 @@ static void physical_identity_exhaustion(){
     std::cout<<"PASS physical identity exhaustion wakes exact pending read, purges tail, never wraps\n";
 }
 
+
+static void queued_wake_authority(){
+    using G=atto::io::NativeStdinReadContinuation<Host>;
+    for(int outcome:{0,1,2}){
+        G g(8,8);auto a=g.begin();auto p=g.drive();assert(g.retire(a.token));
+        if(outcome==0){assert(g.complete_chunk(p.ticket,"x\n")==C::Accepted);assert(g.drive().action==A::Published);}
+        if(outcome==1){assert(g.complete_chunk(p.ticket,std::nullopt)==C::Accepted);assert(g.drive().action==A::Published);}
+        if(outcome==2)assert(g.complete_chunk(p.ticket,std::nullopt,true)==C::Accepted);
+        auto queued=g.wake_token();assert(queued&&queued->id==a.token.id);
+        g.revoke();assert(!g.wake_token()&&g.quiescent());
+        assert(g.dispatch(*queued).status==S::StaleLease&&!g.retire(*queued));
+        assert(g.begin().result.status==S::Revoked);
+    }
+    G g(8,8);auto a=g.begin();auto p=g.drive();assert(g.retire(a.token));
+    assert(g.complete_chunk(p.ticket,"a\nb\n")==C::Accepted&&g.drive().action==A::Published);
+    auto queued=g.wake_token();assert(queued);
+    assert(g.dispatch(*queued).record=="a");
+    auto b=g.begin();assert(b.result.status==S::Pending&&g.drive().action==A::Published&&g.retire(b.token));
+    assert(g.dispatch(*queued).status==S::StaleLease&&!g.retire(*queued));
+    assert(g.wake_token()&&g.wake_token()->id==b.token.id);
+    assert(g.dispatch(b.token).record=="b");g.revoke();assert(g.quiescent());
+    std::cout<<"PASS queued wake revocation and successor authority\n";
+}
+
 int main(int argc,char**){
     if(argc>1){actual_pipe();return 0;}
     continuation_gate();
     level_wake();
+    queued_wake_authority();
     for(unsigned cut=1;cut<6;++cut){
         B b(8,16); const std::string bytes="\xf0\x9f\x98\x80\r\n\nlast";
         auto a=b.claim(Host::Kind::Stream).token;
