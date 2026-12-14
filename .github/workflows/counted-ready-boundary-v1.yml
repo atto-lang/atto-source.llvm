@@ -1,0 +1,33 @@
+name: Counted-ready exact signed and ownership boundary guests
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/backend/CountedReadyGuest.hpp','src/main/cpp/oreslang/runtime/**','tests/fixtures/counted-ready-boundary-v1.json','scripts/test-counted-ready-boundary-v1.sh','.github/workflows/counted-ready-boundary-v1.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/backend/CountedReadyGuest.hpp','src/main/cpp/oreslang/runtime/**','tests/fixtures/counted-ready-boundary-v1.json','scripts/test-counted-ready-boundary-v1.sh','.github/workflows/counted-ready-boundary-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  boundary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source, shared corpus and emitted guest execution
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object tests/fixtures/counted-ready-boundary-v1.json)" = d37b45b9e51d67106bcb27f027df1a1904a53fb9
+          git rev-parse HEAD^{tree}
+          bash scripts/test-counted-ready-boundary-v1.sh | tee "$RUNNER_TEMP/boundary.log"
+          test "$(grep -c '^COUNTED_BOUNDARY_PASS ' "$RUNNER_TEMP/boundary.log")" = 7
+          for id in signed-minimum grouped-zero sixteen-fair grouped-negative-count grouped-count-seventeen above-signed-maximum below-signed-minimum; do
+            test "$(grep -Fxc "COUNTED_BOUNDARY_PASS $id" "$RUNNER_TEMP/boundary.log")" = 1
+          done
+          test -z "$(git status --porcelain --untracked-files=no)"
