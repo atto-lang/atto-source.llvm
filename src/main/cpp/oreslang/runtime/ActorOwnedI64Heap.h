@@ -79,6 +79,17 @@ typedef enum {
 OresActorTryEnterResult ores_actor_i64_heap_try_enter(
     OresActorI64Heap* heap, uint64_t actor_id, uint64_t incarnation,
     OresActorTurn* out);
+/* Nonparking source scheduler admission. Returns 1 and writes an owning
+ * physical turn token on success. Returns 0 (and ZEROES out_turn) if another
+ * carrier already holds the actor turn or the short heap lock is contended.
+ * Invalid actor/incarnation, nested carrier entry, retirement and epoch
+ * exhaustion are fatal violations, never retryable scheduling decisions.
+ * A denied attempt does not increment the epoch or retain carrier authority.
+ */
+int ores_actor_i64_heap_try_enter(OresActorI64Heap* heap,
+                                  uint64_t actor_id,
+                                  uint64_t incarnation,
+                                  OresActorTurn* out_turn);
 /* Nonparking admission: zero when the actor is busy, one on success.
  * No carrier is parked waiting for the heap mutex or another actor turn. */
 int ores_actor_i64_heap_try_enter(OresActorI64Heap* heap,
