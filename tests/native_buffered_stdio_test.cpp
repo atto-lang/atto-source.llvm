@@ -77,4 +77,19 @@ int main(){
     assert(closed.try_admit_immediate(a,"")==R::Closed);
     std::cout<<"PASS: immediate admission, no receipt or ID on pressure, FIFO and physical charge\n";
 
+    // Empty open queue and failed-but-retired queue are not successful drains.
+    for(auto payload: {"", "é", "abc"}) for(bool abort: {false,true}) {
+        Q drain(1,4,1,4);
+        assert(drain.drained() && !drain.shutdown_drain_status());
+        assert(drain.admit(a,payload).result==R::Accepted);
+        auto held=drain.take_sink();assert(held);
+        drain.seal();assert(!drain.shutdown_drain_status() && !drain.drained());
+        if(abort){drain.abort();assert(drain.shutdown_drain_status()==R::Failed);}
+        assert(!drain.drained());
+        assert(drain.finish_sink(held->ticket,true)==(abort?R::Failed:R::Accepted));
+        assert(drain.drained() && drain.shutdown_drain_status()==(abort?R::Failed:R::Accepted));
+        assert(drain.finish_sink(held->ticket,true)==R::Stale);
+    }
+    Q emptyDrain;emptyDrain.seal();assert(emptyDrain.shutdown_drain_status()==R::Accepted);
+    std::cout<<"PASS: shutdown drain observation is distinct from physical retirement\n";
 }
