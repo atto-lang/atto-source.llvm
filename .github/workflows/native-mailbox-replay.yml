@@ -6,6 +6,7 @@ on:
       - 'src/main/cpp/oreslang/runtime/TrustedActorBufferPool.hpp'
       - 'src/main/cpp/oreslang/runtime/NativeActorAdtDataWireV1.hpp'
       - 'tests/native_mailbox_replay_test.cpp'
+      - 'tests/native_scoped_mailbox_replay_test.cpp'
       - 'tests/formal/native-mailbox-replay.mjs'
       - '.github/workflows/native-mailbox-replay.yml'
   workflow_dispatch:
@@ -47,3 +48,6 @@ jobs:
           "$cc" -std=c++17 -pthread "${flags[@]}" -Isrc/main/cpp tests/trusted_actor_adt_mailbox_v1_test.cpp -o "$RUNNER_TEMP/mailbox-live"
           timeout 120s "$RUNNER_TEMP/mailbox-live"
           test -z "$(git status --porcelain)"
+          "$cc" -std=c++17 -Wall -Wextra -Werror -pedantic -pthread "${flags[@]}" -Isrc/main/cpp tests/native_scoped_mailbox_replay_test.cpp -o "$RUNNER_TEMP/scoped"
+          timeout 120s "$RUNNER_TEMP/scoped" | tee "$RUNNER_TEMP/scoped.log"
+          grep -Fx 'SCOPED_NATIVE_REPLAY_PASS races=128' "$RUNNER_TEMP/scoped.log"
