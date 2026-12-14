@@ -63,6 +63,7 @@ public:
     NativeStdinBroker& operator=(const NativeStdinBroker&)=delete;
     auto claim(typename Host::Kind k) { return host_.claim(k); }
     auto request(Lease l) { return host_.request(l); }
+    auto reserve(Lease l) { return host_.reserve(l); }
     auto poll(Lease l) { return host_.poll(l); }
     bool cancel(Lease l) noexcept { return host_.cancel(l); }
     bool cancel_pending(Lease l) noexcept {return host_.cancel_pending(l);}
@@ -198,16 +199,21 @@ public:
         if(c.status==Status::Ok)stream_=c.token;
         return c;
     }
-    Next next(Lease lease) {
+    Next next(Lease lease) {return admit(lease,false);}
+    // Select must not consume an immediately ready outcome before winning.
+    Next reserve_next(Lease lease) {return admit(lease,true);}
+private:
+    Next admit(Lease lease,bool held) {
         if(!stream_.id||lease.id!=stream_.id)return {{Status::StaleLease},{}};
         if(wait_.id)return {{Status::ReadBusy},{}};
         const auto op=issue();
         if(!op.id)return {{Status::IdentityExhausted},{}};
-        auto result=broker_.request(lease);
+        auto result=held?broker_.reserve(lease):broker_.request(lease);
         if(result.status==Status::Pending){wait_=op;return {std::move(result),op};}
         if(result.status!=Status::Record)stream_={};
         return {std::move(result),{}};
     }
+public:
     bool retire(Op op) noexcept {
         if(!owns(op)||retired_)return false;
         retired_=true;if(abandoned_)clear();return true;

@@ -89,10 +89,15 @@ public:
         if(!id)return {Status::IdentityExhausted};
         lease_=id;kind_=kind;return {Status::Ok,{id}};
     }
-    Read request(Lease l){
+    // Reservation is non-consuming even when an outcome is already staged.
+    Read reserve(Lease l){
         if(!owns(l))return {Status::StaleLease};
         if(pending_)return {Status::ReadBusy};
-        pending_=true;return poll(l);
+        pending_=true;return {Status::Pending};
+    }
+    Read request(Lease l){
+        auto r=reserve(l);
+        return r.status==Status::Pending?poll(l):std::move(r);
     }
     Read poll(Lease l){
         if(!owns(l))return {Status::StaleLease};
