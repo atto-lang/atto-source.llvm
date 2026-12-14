@@ -318,8 +318,10 @@ public:
         return WriteStatus::Written;
     }
 
-    ReadResult try_read_result() {
-        NotificationBatch notifications;
+    // Trusted immediate read with notification publication deferred to caller.
+    // Caller must dispatch the batch after its own commit effects settle.
+    ReadResult try_read_result_deferred(NotificationBatch& notifications) {
+        require_empty_batch(notifications);
         ReadResult result;
         {
             std::lock_guard<std::mutex> guard(state_->mutex);
@@ -339,6 +341,12 @@ public:
             --state_->count;
             result.status = ReadStatus::Value;
         }
+        return result;
+    }
+
+    ReadResult try_read_result() {
+        NotificationBatch notifications;
+        const auto result = try_read_result_deferred(notifications);
         notifications.dispatch();
         return result;
     }
