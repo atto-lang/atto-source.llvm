@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <stdexcept>
 #include <thread>
@@ -376,7 +377,65 @@ static void seal_fails_waiters_but_not_irrevocable_transfers() {
     finish(f);
 }
 
+static void missing_output_handle_does_not_consume_descriptor_or_wake() {
+    Fixture f;
+    setup(f);
+    NativeAsyncMailboxAdmission admission(1, 8, 2, 16);
+    CHECK(!admission.begin_preparation(nullptr));
+    CHECK(admission.active_descriptors() == 0);
+    auto ticket = reserve(f, 91);
+    CHECK(admission.register_waiter(8, f.scheduler, ticket, nullptr)
+          == Registration::Rejected);
+    CHECK(admission.active_descriptors() == 0);
+    CHECK(admission.pending_waiters() == 0);
+    CHECK(admission.pending_bytes() == 0);
+    CHECK(admission.used_frames() == 0);
+    CHECK(ores_native_actor_scheduler_cancel_wake(f.scheduler, ticket));
+    finish(f);
+}
+
+static void rejected_registration_and_seal_conserve_preparation_ownership() {
+    Fixture f;
+    setup(f);
+    for (std::uint64_t trial = 0; trial < 512; ++trial) {
+        NativeAsyncMailboxAdmission admission(1, 8, 2, 16);
+        auto ticket = reserve(f, 2000 + trial);
+        NativeAsyncMailboxAdmission::Handle handle;
+        std::atomic<bool> go{false};
+        Registration result = Registration::Failed;
+        std::exception_ptr failure;
+        std::thread registrar([&] {
+            while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+            try {
+                // Zero byte charge forces rejection even if preparation wins.
+                result = admission.register_waiter(0, f.scheduler, ticket, &handle);
+            } catch (...) { failure = std::current_exception(); }
+        });
+        std::thread stopper([&] {
+            while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+            admission.seal();
+        });
+        go.store(true, std::memory_order_release);
+        registrar.join();
+        stopper.join();
+        if (failure) std::rethrow_exception(failure);
+        CHECK(result == Registration::Rejected);
+        CHECK(admission.sealed());
+        CHECK(admission.active_descriptors() == 0);
+        CHECK(admission.pending_waiters() == 0);
+        CHECK(admission.pending_bytes() == 0);
+        CHECK(admission.used_frames() == 0);
+        CHECK(admission.used_bytes() == 0);
+        CHECK(ores_native_actor_scheduler_cancel_wake(f.scheduler, ticket));
+    }
+    CHECK(f.ready.load() == 0);
+    CHECK(f.failed.load() == 0);
+    finish(f);
+}
+
 int main() {
+    missing_output_handle_does_not_consume_descriptor_or_wake();
+    rejected_registration_and_seal_conserve_preparation_ownership();
     fifo_transfer_prevents_sync_credit_steal();
     target_stop_fails_reserved_waiter_without_false_admission();
     cancelled_slot_reuse_is_generation_fenced();
