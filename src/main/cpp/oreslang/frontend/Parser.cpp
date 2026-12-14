@@ -10271,6 +10271,16 @@ private:
             std::unordered_set<std::string> labels;
             if (!accept(")")) {
                 do {
+                    if (token_.kind == Kind::Symbol && accept(":")) {
+                        const std::string label = std::string(token_.text);
+                        auto value = parse_named_argument_pun();
+                        if (!labels.insert(label).second)
+                            fail("duplicate named argument '" + label + "'");
+                        named_seen = true;
+                        expr->argument_names.push_back(label);
+                        expr->arguments.push_back(std::move(value));
+                        continue;
+                    }
                     if (named_argument_ahead()) {
                         std::string label = identifier();
                         if (!accept(":")) require("=");
@@ -10330,6 +10340,16 @@ private:
                 std::unordered_set<std::string> member_labels;
                 if (!accept(")")) {
                     do {
+                        if (token_.kind == Kind::Symbol && accept(":")) {
+                            const std::string label = std::string(token_.text);
+                            auto value = parse_named_argument_pun();
+                            if (!member_labels.insert(label).second)
+                                fail("duplicate named argument '" + label + "'");
+                            member_named_seen = true;
+                            field->argument_names.push_back(label);
+                            field->arguments.push_back(std::move(value));
+                            continue;
+                        }
                         if (named_argument_ahead()) {
                             std::string label = identifier();
                             if (!accept(":")) require("=");
@@ -10386,6 +10406,19 @@ private:
             return false;
         }
         return false;
+    }
+
+    std::unique_ptr<Expression> parse_named_argument_pun() {
+        if (token_.kind != Kind::Identifier || reserved(token_.text))
+            fail("named argument shorthand requires an identifier");
+        const Token next = peek_next();
+        if (next.kind != Kind::Symbol || (next.text != "," && next.text != ")"))
+            fail("named argument shorthand requires a single identifier");
+        const std::string name(token_.text);
+        auto value = expression();
+        if (value->kind != Expression::Kind::Variable || value->name != name)
+            fail("named argument shorthand requires a lexical variable");
+        return value;
     }
 
     bool named_argument_ahead() const {
