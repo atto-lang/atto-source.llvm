@@ -1,14 +1,24 @@
 #pragma once
+#include "oreslang/runtime/MonotonicDomainV1.hpp"
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <limits>
+#include <optional>
+#include <utility>
 #include <mutex>
 #include <stdexcept>
 
 namespace oreslang::runtime {
+namespace detail {
+inline std::uint64_t reserve_critical_scope(oreslang::MonotonicDomainV1& scopes) {
+    const auto scope = scopes.try_issue();
+    if (scope == 0) throw std::overflow_error("critical scope ids exhausted");
+    return scope;
+}
+} // namespace detail
 
 /**
  * A capacity-one, FIFO logical invocation queue; never an OS mutex held
@@ -45,15 +55,26 @@ public:
     };
     static constexpr std::size_t max_waiters = 8192;
 
-    CriticalGate() : scope_(next_scope_.fetch_add(1, std::memory_order_relaxed) + 1) {
-        if (scope_ == 0) throw std::overflow_error("critical scope ids exhausted");
-    }
+    /**
+     * Trusted scheduler owns these cancellation receipts after retirement.
+     * Every queued ticket is returned exactly once in FIFO order; owner is
+     * returned for cancellation fencing but MUST NOT be released before an
+     * already-executing protected callback physically finishes.
+     */
+    struct Retirement final {
+        std::deque<Token> cancelled_waiters;
+        Token owner;
+    };
+
+    CriticalGate() : scope_(detail::reserve_critical_scope(scopes_)) {}
     CriticalGate(const CriticalGate&) = delete;
     CriticalGate& operator=(const CriticalGate&) = delete;
 
-    /** Never blocks a scheduler carrier; requests a unique logical ticket. */
+    /** Requests a logical ticket; may contend on the short metadata mutex.
+     * A non-parking carrier must use a separately verified admission path. */
     [[nodiscard]] Request request() {
         std::lock_guard<std::mutex> lock(mu_);
+        if (retired_) throw std::logic_error("critical gate retired");
         const bool available = !owner_ && waiting_.empty();
         if (!available && waiting_.size() >= max_waiters) {
             throw std::overflow_error("critical waiter limit exceeded");
@@ -68,6 +89,52 @@ public:
         }
         waiting_.push_back(token);
         return {token, Admission::queued};
+    }
+
+    /**
+     * Nonqueuing, nonblocking try-enter. Failure also covers concurrent host
+     * metadata ownership: a carrier never parks on the short bookkeeping lock.
+     * A queued waiter cannot be overtaken even when the owner has retired.
+     */
+    [[nodiscard]] std::optional<Token> try_request() {
+        std::unique_lock<std::mutex> lock(mu_, std::try_to_lock);
+        if (!lock.owns_lock()) return std::nullopt;
+        if (retired_) throw std::logic_error("critical gate retired");
+        if (owner_ || !waiting_.empty()) return std::nullopt;
+        if (issued_ == std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("critical ticket sequence exhausted");
+        owner_ = Token(scope_, ++issued_);
+        return owner_;
+    }
+
+    /**
+     * Atomic STOP/restart/hotload fence. The caller MUST deliver cancellation
+     * to every returned waiter on the scheduler's control lane, outside mu_.
+     * Lost tokens would strand suspended Futures forever; returning only a
+     * count is therefore not a valid retirement interface.
+     *
+     * Preserve the already granted owner until physical completion or a
+     * scheduler-confirmed pre-entry cancellation. Returning owner here gives
+     * that scheduler an exact identity for its separate decision.
+     */
+    [[nodiscard]] Retirement retire() {
+        std::lock_guard<std::mutex> lock(mu_);
+        Retirement retired;
+        if (retired_) return retired;
+        retired_ = true;
+        retired.owner = owner_;
+        retired.cancelled_waiters.swap(waiting_);
+        return retired;
+    }
+
+    [[nodiscard]] bool retired() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return retired_;
+    }
+
+    [[nodiscard]] bool quiescent() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return retired_ && !owner_ && waiting_.empty();
     }
 
     /**
@@ -88,7 +155,7 @@ public:
             return {}; // idempotent stale/duplicate release
         }
         owner_ = {};
-        if (waiting_.empty()) return {};
+        if (retired_ || waiting_.empty()) return {};
         owner_ = waiting_.front();
         waiting_.pop_front();
         return owner_;
@@ -111,10 +178,11 @@ private:
         }
     }
 
-    inline static std::atomic<std::uint64_t> next_scope_{0};
+    inline static oreslang::MonotonicDomainV1 scopes_{};
     const std::uint64_t scope_;
     mutable std::mutex mu_;
     std::uint64_t issued_ = 0;
+    bool retired_ = false;
     Token owner_;
     std::deque<Token> waiting_;
 };
