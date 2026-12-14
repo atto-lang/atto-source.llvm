@@ -124,7 +124,8 @@ int main() {
             auto len=static_cast<std::int64_t>(4*(1+rng()%16));
             bool write=rng()%3==0;
             r.kernel.parameters.push_back(write?Parameter::WriteF32:Parameter::ReadF32);
-            r.arguments.push_back(buffer(id,1,off,len,write?Access::Write:Access::Read));
+            r.arguments.emplace_back(std::in_place_type<BufferView>,
+                                      buffer(id,1,off,len,write?Access::Write:Access::Read));
         }
         r.max_referenced_bytes=1024*48;
         bool expected=independent_alias_oracle(r.arguments);

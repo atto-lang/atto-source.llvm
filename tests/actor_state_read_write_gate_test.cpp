@@ -2,6 +2,8 @@
 #include "actor_state_terminal_matrix.hpp"
 
 #include <atomic>
+#include <array>
+#include <iostream>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -10,7 +12,108 @@ using oreslang::runtime::ActorStateReadWriteGate;
 using Gate = ActorStateReadWriteGate;
 #define CHECK(x) do { if (!(x)) throw std::runtime_error("failed: " #x); } while (false)
 
+// Independent FIFO oracle vs the real native gate. Exhaust 6^6 traces;
+// each prefix is checked, including terminal cancellation and stale releases.
+// Bounded sequential host check only, not guest execution or linearizability.
+static void bounded_gate_differential() {
+    struct Entry { Gate::Mode mode; bool live; bool granted; };
+    constexpr unsigned alphabet = 6, depth = 6;
+    constexpr unsigned traces = 46656;
+    std::size_t checks = 0;
+    for (unsigned code = 0; code < traces; ++code) {
+        Gate gate;
+        std::vector<Entry> entries;
+        std::vector<Gate::Token> tokens;
+        bool retired = false;
+        auto active = [&](Gate::Mode mode) {
+            return static_cast<std::size_t>(std::count_if(entries.begin(), entries.end(),
+                [&](const Entry& e) { return e.live && e.granted && e.mode == mode; }));
+        };
+        auto promote = [&]() {
+            std::vector<Gate::Token> wake;
+            if (retired) return wake;
+            for (std::size_t i = 0; i < entries.size(); ++i) {
+                auto& e = entries[i];
+                if (!e.live || e.granted) continue;
+                if (active(Gate::Mode::Write) != 0 ||
+                    (e.mode == Gate::Mode::Write && active(Gate::Mode::Read) != 0)) break;
+                e.granted = true;
+                wake.push_back(tokens[i]);
+                if (e.mode == Gate::Mode::Write) break;
+            }
+            return wake;
+        };
+        unsigned cursor = code;
+        for (unsigned step = 0; step < depth; ++step) {
+            const unsigned op = cursor % alphabet;
+            cursor /= alphabet;
+            if (op < 2) {
+                const auto mode = op == 0 ? Gate::Mode::Read : Gate::Mode::Write;
+                if (retired) {
+                    bool denied = false;
+                    try { (void)gate.request(mode); }
+                    catch (const std::logic_error&) { denied = true; }
+                    CHECK(denied);
+                } else {
+                    const bool queued = std::any_of(entries.begin(), entries.end(),
+                        [](const Entry& e) { return e.live && !e.granted; });
+                    const bool granted = !queued && active(Gate::Mode::Write) == 0 &&
+                        (mode == Gate::Mode::Read || active(Gate::Mode::Read) == 0);
+                    const auto req = gate.request(mode);
+                    CHECK((req.admission == Gate::Admission::acquired) == granted);
+                    CHECK(std::find(tokens.begin(), tokens.end(), req.token) == tokens.end());
+                    tokens.push_back(req.token);
+                    entries.push_back({mode, true, granted});
+                }
+            } else if (op < 5) {
+                const std::size_t i = op - 2;
+                if (i >= tokens.size()) {
+                    bool denied = false;
+                    try { (void)gate.release(Gate::Token{}); }
+                    catch (const std::invalid_argument&) { denied = true; }
+                    CHECK(denied);
+                } else {
+                    std::vector<Gate::Token> expected;
+                    if (!retired && entries[i].live) {
+                        entries[i].live = false;
+                        expected = promote();
+                    }
+                    CHECK(gate.release(tokens[i]) == expected);
+                }
+            } else {
+                std::vector<Gate::Token> expected;
+                if (!retired) {
+                    for (bool granted : {true, false}) {
+                        for (std::size_t i = 0; i < entries.size(); ++i) {
+                            if (entries[i].live && entries[i].granted == granted)
+                                expected.push_back(tokens[i]);
+                        }
+                    }
+                }
+                CHECK(gate.retire() == expected);
+                retired = true;
+                for (auto& e : entries) e.live = false;
+            }
+            CHECK(gate.active_readers() == active(Gate::Mode::Read));
+            CHECK(gate.waiting() == static_cast<std::size_t>(std::count_if(
+                entries.begin(), entries.end(), [](const Entry& e) { return e.live && !e.granted; })));
+            for (std::size_t i = 0; i < tokens.size(); ++i) {
+                for (auto mode : {Gate::Mode::Read, Gate::Mode::Write}) {
+                    CHECK(gate.holds(tokens[i], mode) ==
+                        (entries[i].live && entries[i].granted && entries[i].mode == mode));
+                }
+            }
+            CHECK(active(Gate::Mode::Write) <= 1);
+            CHECK(active(Gate::Mode::Write) == 0 || active(Gate::Mode::Read) == 0);
+            ++checks;
+        }
+    }
+    CHECK(checks == 279936);
+    std::cout << "NATIVE_GATE_DIFFERENTIAL traces=" << traces << " transitions=" << checks << '\n';
+}
+
 int main() {
+    bounded_gate_differential();
     check_actor_state_terminal_matrix();
     Gate gate;
     const auto a = gate.request(Gate::Mode::Read);

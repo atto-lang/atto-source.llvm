@@ -5,10 +5,19 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/BasicBlock.h"
+#include "llvm/IR/Instruction.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Module.h"
 
 namespace oreslang {
+// LLVM 23 getTerminator() assumes a well-formed, terminated block.
+// During incremental lowering the block may still be empty or end in an
+// ordinary instruction. Inspect the instruction kind before branching.
+inline bool native_block_has_terminator(const llvm::BasicBlock* block) {
+    return block && !block->empty() && block->back().isTerminator();
+}
+
 inline llvm::Type* native_pointer_type(llvm::LLVMContext& context, llvm::Type* pointee) {
     // Pointers are opaque from LLVM 17: getPointerTo() already returned this
     // `ptr` type, and it is deprecated (-Werror) from LLVM 21.
@@ -55,13 +64,13 @@ inline llvm::Function* native_intrinsic(llvm::Module& module,
 #endif
 }
 
-// LLVM 23 removed CreateGlobalStringPtr. With opaque pointers, the
-// address of the global array is also the address of its first byte.
-// Keep the legacy helper for typed-pointer LLVM releases.
+// CreateGlobalStringPtr is deprecated from LLVM 21 (-Werror) and removed in
+// 23. With opaque pointers (LLVM 17+) the address of the global array is the
+// address of its first byte, so CreateGlobalString is equivalent there.
 inline llvm::Constant* native_global_string_ptr(llvm::IRBuilder<>& builder,
                                                llvm::StringRef bytes,
                                                llvm::Twine name) {
-#if LLVM_VERSION_MAJOR >= 23
+#if LLVM_VERSION_MAJOR >= 17
     return builder.CreateGlobalString(bytes, name);
 #else
     return builder.CreateGlobalStringPtr(bytes, name);

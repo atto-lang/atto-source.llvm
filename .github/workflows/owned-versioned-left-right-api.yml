@@ -1,0 +1,28 @@
+name: Reusable owned native left-right snapshot API
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/*LeftRightSnapshotV1.h', 'tests/owned_versioned_left_right_snapshot_v1_test.cpp', '.github/workflows/owned-versioned-left-right-api.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/runtime/*LeftRightSnapshotV1.h', 'tests/owned_versioned_left_right_snapshot_v1_test.cpp', '.github/workflows/owned-versioned-left-right-api.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        opt: [0, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          ${{ matrix.compiler }} -std=c++17 -O${{ matrix.opt }} -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -I src/main/cpp/oreslang/runtime tests/owned_versioned_left_right_snapshot_v1_test.cpp -o /tmp/owned-api
+          timeout 30s /tmp/owned-api

@@ -13,7 +13,8 @@
 //    rather than a large contiguous reservation.
 //  * Offset32 (`CompressedActorRef`, offset/8 + 1) is the default reference:
 //    no per-object metadata at all, for compiler-proven actor-local lifetimes.
-//    It detects foreign, freed and misaligned refs (bitmap), not ABA.
+//    It detects freed and misaligned refs (bitmap), not ABA or heap identity.
+//    Raw release is denied for Handle32-owned allocations.
 //  * Handle32 is the explicit alternative where stale-reference protection
 //    needs indirection: 8 bytes per handle-table entry, slot bits sized to the
 //    configured capacity, FIFO slot reuse so generations wear evenly, and an
@@ -31,6 +32,7 @@
 #include "oreslang/runtime/ManagedRef.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -44,6 +46,18 @@
 #endif
 
 namespace oreslang::runtime {
+
+// Process-local monotonically issued identity, shared across page profiles.
+// Saturation denies new scoped issuance; zero is never an issuer.
+inline std::uint64_t next_slab_issuer() noexcept {
+    static std::atomic<std::uint64_t> last{0};
+    auto n = last.load(std::memory_order_relaxed);
+    while (n != std::numeric_limits<std::uint64_t>::max()) {
+        if (last.compare_exchange_weak(n, n + 1, std::memory_order_relaxed))
+            return n + 1;
+    }
+    return 0;
+}
 
 enum class SlabStatus : std::uint8_t {
     Ok,
@@ -67,6 +81,8 @@ struct ActorSlabHeapConfig final {
     // A smaller value is a deliberate workload profile (and makes exhaustion
     // testable); it never exceeds 32 - slot bits.
     std::uint32_t handle_generation_bits = 0;
+    // Independent cap for mixed-mode ownership bitmap payload only.
+    std::size_t ownership_metadata_budget = static_cast<std::size_t>(-1);
 };
 
 struct ActorSlabHeapStats final {
@@ -80,12 +96,27 @@ struct ActorSlabHeapStats final {
     std::uint32_t quarantined_handles = 0;
 };
 
-class ActorSlabHeap final {
+// PageBytes is a per-heap profile. 4096 is the default and the golden-contract
+// layout; small actors (tens of objects) can use 1024 to avoid paying a 4 KiB
+// page per size class. Classes that do not fit a page take the large path.
+template<std::size_t PageBytes>
+class BasicActorSlabHeap final {
+    static_assert(PageBytes == 1024 || PageBytes == 2048 || PageBytes == 4096,
+                  "slab page profile must be 1, 2 or 4 KiB (bitmap holds 384 blocks)");
 public:
     using Ref = CompressedActorRef;
     struct Handle32 final {
         std::uint32_t word = 0;
         friend bool operator==(Handle32 a, Handle32 b) noexcept { return a.word == b.word; }
+    };
+    class ScopedHandle final {
+        friend class BasicActorSlabHeap;
+        std::uint64_t issuer_ = 0;
+        Handle32 handle_{};
+        ScopedHandle(std::uint64_t issuer, Handle32 h) noexcept : issuer_(issuer), handle_(h) {}
+    public:
+        ScopedHandle() noexcept = default;
+        std::uint32_t word() const noexcept { return handle_.word; }
     };
     template<class T> struct Result final {
         SlabStatus status = SlabStatus::InvalidRef;
@@ -93,7 +124,7 @@ public:
         explicit operator bool() const noexcept { return status == SlabStatus::Ok; }
     };
 
-    static constexpr std::size_t kPageBytes = 4096;
+    static constexpr std::size_t kPageBytes = PageBytes;
     static constexpr std::size_t kHeaderBytes = 64;
     static constexpr std::size_t kMaxAlignment = 64;
     static constexpr std::array<std::uint16_t, 24> kClassBytes{
@@ -142,12 +173,16 @@ private:
     std::size_t reserve_ = 0;
     std::size_t budget_ = 0;
     std::size_t granule_ = 0;
+    std::size_t commit_alignment_ = kPageBytes;
     std::size_t committed_ = 0;
     bool owns_mapping_ = false;
     bool retired_ = false;
+    const std::uint64_t issuer_ = next_slab_issuer();
 
     std::uint32_t max_pages_ = 0;
     std::unique_ptr<std::uint8_t[]> kinds_; // one byte per page, allocated once
+    // Optional sidecar: one bit per possible block, only in mixed heaps.
+    std::unique_ptr<std::uint8_t[]> handle_owned_;
     std::uint32_t high_water_pages_ = 0; // pages ever carved
     std::array<std::uint32_t, kClasses> partial_{}; // class -> first partial page + 1
     std::uint32_t free_runs_ = kNone;   // free page runs (page + 1)
@@ -164,7 +199,8 @@ private:
 
     static constexpr std::uint8_t class_for(std::size_t bytes, std::size_t align) noexcept {
         for (std::size_t c = 0; c < kClasses; ++c)
-            if (kClassBytes[c] >= bytes && kClassBytes[c] % align == 0)
+            if (kClassBytes[c] >= bytes && kClassBytes[c] % align == 0
+                    && kClassBytes[c] <= kPageBytes - kHeaderBytes)
                 return static_cast<std::uint8_t>(c);
         return static_cast<std::uint8_t>(kClasses);
     }
@@ -179,8 +215,10 @@ private:
     SlabStatus commit_through(std::size_t end) noexcept {
         if (end <= committed_) return SlabStatus::Ok;
         if (end > reserve_) return SlabStatus::OutOfMemory;
-        std::size_t target = (end + granule_ - 1) / granule_ * granule_;
-        if (target > reserve_) target = reserve_;
+        // Round without overflowing size_t; clamp to the representable reserve.
+        const std::size_t remainder = end % granule_;
+        const std::size_t padding = remainder == 0 ? 0 : granule_ - remainder;
+        std::size_t target = padding > reserve_ - end ? reserve_ : end + padding;
         if (target > budget_) {
             if (end > budget_) return SlabStatus::BudgetExceeded;
             target = budget_;
@@ -304,19 +342,45 @@ private:
         return {SlabStatus::InvalidRef, {}};
     }
 
+    bool handle_owned(const Located& l) const noexcept {
+        if (!handle_owned_) return false;
+        const auto block = l.large ? 0u : l.block;
+        const auto i = std::size_t{l.page} * kBitmapBytes + (block >> 3);
+        return (handle_owned_[i] & (1u << (block & 7))) != 0;
+    }
+    void set_handle_owned(const Located& l, bool owned) noexcept {
+        const auto block = l.large ? 0u : l.block;
+        auto& byte = handle_owned_[std::size_t{l.page} * kBitmapBytes + (block >> 3)];
+        const auto mask = static_cast<std::uint8_t>(1u << (block & 7));
+        if (owned) byte = static_cast<std::uint8_t>(byte | mask);
+        else byte = static_cast<std::uint8_t>(byte & ~mask);
+    }
+
     void init(std::byte* base, std::size_t reserve, const ActorSlabHeapConfig& config) {
         base_ = base;
         reserve_ = reserve;
         budget_ = config.budget_bytes;
-        granule_ = config.commit_granule < kPageBytes ? kPageBytes
-                 : config.commit_granule / kPageBytes * kPageBytes;
+        if (owns_mapping_) {
+            if (budget_ > reserve_) budget_ = reserve_;
+            budget_ -= budget_ % commit_alignment_;
+        }
+        granule_ = config.commit_granule < commit_alignment_ ? commit_alignment_
+                 : config.commit_granule / commit_alignment_ * commit_alignment_;
         max_pages_ = static_cast<std::uint32_t>(reserve / kPageBytes);
         stats_.reserved_bytes = reserve;
+        if (config.handle_capacity != 0 &&
+            std::size_t{max_pages_} * kBitmapBytes > config.ownership_metadata_budget) {
+            retired_ = true;
+            return;
+        }
         // Construction-time host allocation (never on the fast path), counted.
         kinds_.reset(new (std::nothrow) std::uint8_t[max_pages_]());
         if (!kinds_) { retired_ = true; return; }
         stats_.metadata_bytes += max_pages_;
         if (config.handle_capacity == 0) return;
+        // Page count times bitmap bytes is bounded by the reserved span.
+        handle_owned_.reset(new (std::nothrow) std::uint8_t[std::size_t{max_pages_} * kBitmapBytes]());
+        if (!handle_owned_) { retired_ = true; return; }
         handle_capacity_ = config.handle_capacity;
         while ((std::uint64_t{1} << slot_bits_) <= handle_capacity_) ++slot_bits_;
         if (slot_bits_ >= 31) { retired_ = true; return; } // need >= 2 generation bits
@@ -329,8 +393,10 @@ private:
             gen_bits = config.handle_generation_bits;
         }
         max_gen_ = static_cast<std::uint32_t>((std::uint64_t{1} << gen_bits) - 1);
-        const std::size_t table = std::size_t{handle_capacity_} * sizeof(HandleEntry);
-        const auto pages = static_cast<std::uint32_t>((table + kHeaderBytes + kPageBytes - 1) / kPageBytes);
+        // Validate the full metadata extent before narrowing on 32-bit hosts.
+        const std::uint64_t table = std::uint64_t{handle_capacity_} * sizeof(HandleEntry) + kHeaderBytes;
+        if (table > reserve_) { retired_ = true; return; }
+        const auto pages = static_cast<std::uint32_t>((table + kPageBytes - 1) / kPageBytes);
         const auto run = take_pages(pages);
         if (!run) { retired_ = true; return; }
         PageHeader* h = page(run.value);
@@ -349,8 +415,8 @@ private:
 
 public:
     // Reserve address space and commit on demand (POSIX). Fails closed: check ok().
-    explicit ActorSlabHeap(const ActorSlabHeapConfig& config) {
-        const std::size_t reserve = config.reserve_bytes / kPageBytes * kPageBytes;
+    explicit BasicActorSlabHeap(const ActorSlabHeapConfig& config) {
+        std::size_t reserve = config.reserve_bytes / kPageBytes * kPageBytes;
         if (reserve == 0 || config.budget_bytes == 0 || config.budget_bytes > reserve
                 || reserve > Ref::max_addressable_span
                 || reserve / kPageBytes > std::numeric_limits<std::uint32_t>::max() - 1) {
@@ -358,6 +424,19 @@ public:
             return;
         }
 #if ORES_SLAB_HEAP_HAS_MMAP
+        // mprotect rounds lengths to OS pages and requires aligned addresses.
+        // Logical 1/2 KiB slab pages do not change that physical granularity.
+        const long os_page = ::sysconf(_SC_PAGESIZE);
+        if (os_page <= 0) { retired_ = true; return; }
+        const auto alignment = static_cast<std::size_t>(os_page);
+        if (alignment % kPageBytes != 0 && kPageBytes % alignment != 0) {
+            retired_ = true; return;
+        }
+        commit_alignment_ = alignment > kPageBytes ? alignment : kPageBytes;
+        reserve -= reserve % commit_alignment_;
+        if (reserve == 0 || config.budget_bytes < commit_alignment_) {
+            retired_ = true; return;
+        }
         void* mapping = ::mmap(nullptr, reserve, PROT_NONE, MAP_PRIVATE | MAP_ANON
 #if defined(MAP_NORESERVE)
                                | MAP_NORESERVE
@@ -375,7 +454,7 @@ public:
     }
 
     // Caller-provided, already committed memory (embedded / no-MMU targets).
-    ActorSlabHeap(void* buffer, std::size_t bytes, std::uint32_t handle_capacity = 0) {
+    BasicActorSlabHeap(void* buffer, std::size_t bytes, std::uint32_t handle_capacity = 0) {
         const auto addr = reinterpret_cast<std::uintptr_t>(buffer);
         const std::size_t reserve = bytes / kPageBytes * kPageBytes;
         if (!buffer || addr % kPageBytes != 0 || reserve == 0
@@ -389,12 +468,19 @@ public:
         else return;
     }
 
-    ActorSlabHeap(const ActorSlabHeap&) = delete;
-    ActorSlabHeap& operator=(const ActorSlabHeap&) = delete;
-    ~ActorSlabHeap() { retire(); }
+    BasicActorSlabHeap(const BasicActorSlabHeap&) = delete;
+    BasicActorSlabHeap& operator=(const BasicActorSlabHeap&) = delete;
+    ~BasicActorSlabHeap() { retire(); }
 
     bool ok() const noexcept { return !retired_; }
     const ActorSlabHeapStats& stats() const noexcept { return stats_; }
+    // Sidecar payload, excluding host allocator overhead; not process RSS.
+    std::size_t ownership_metadata_bytes() const noexcept {
+        return handle_owned_ ? std::size_t{max_pages_} * kBitmapBytes : 0;
+    }
+    std::size_t ownership_metadata_reservation_bytes() const noexcept {
+        return ownership_metadata_bytes();
+    }
     std::uint32_t handle_slot_bits() const noexcept { return slot_bits_; }
     std::uint32_t handle_max_generation() const noexcept { return max_gen_; }
 
@@ -446,10 +532,15 @@ public:
         return encode(offset);
     }
 
-    SlabStatus free(Ref ref) noexcept {
+    SlabStatus free(Ref ref) noexcept { return free_internal(ref, false); }
+
+private:
+    SlabStatus free_internal(Ref ref, bool via_handle) noexcept {
         const auto at = locate(ref);
         if (!at) return at.status;
         const Located& l = at.value;
+        if (handle_owned(l) != via_handle) return SlabStatus::InvalidRef;
+        if (via_handle) set_handle_owned(l, false);
         PageHeader* h = page(l.page);
         if (l.large) {
             for (std::uint32_t p = 0; p < l.block; ++p)
@@ -487,6 +578,7 @@ public:
         return SlabStatus::Ok;
     }
 
+public:
     // Checked dereference: `bytes` must fit inside the live block.
     Result<void*> resolve(Ref ref, std::size_t bytes) const noexcept {
         const auto at = locate(ref);
@@ -506,10 +598,29 @@ public:
         HandleEntry& e = handles_[slot];
         free_slot_head_ = e.ref;
         if (free_slot_head_ == kNone) free_slot_tail_ = kNone;
+        set_handle_owned(locate(obj.value).value, true);
         e.ref = obj.value.storage();
         const auto generation = e.gen;
         e.gen |= kHandleLive;
         return {SlabStatus::Ok, Handle32{(generation << slot_bits_) | (slot + 1)}};
+    }
+
+    Result<ScopedHandle> allocate_scoped_handle(std::size_t bytes, std::size_t align = 8) noexcept {
+        if (retired_) return {SlabStatus::Retired, {}};
+        if (!issuer_) return {SlabStatus::HandleTableFull, {}};
+        const auto h = allocate_handle(bytes, align);
+        if (!h) return {h.status, {}};
+        return {SlabStatus::Ok, ScopedHandle{issuer_, h.value}};
+    }
+    Result<Ref> resolve_scoped_handle(const ScopedHandle& h) const noexcept {
+        if (retired_) return {SlabStatus::Retired, {}};
+        if (!issuer_ || h.issuer_ != issuer_) return {SlabStatus::InvalidRef, {}};
+        return resolve_handle(h.handle_);
+    }
+    SlabStatus free_scoped_handle(const ScopedHandle& h) noexcept {
+        if (retired_) return SlabStatus::Retired;
+        if (!issuer_ || h.issuer_ != issuer_) return SlabStatus::InvalidRef;
+        return free_handle(h.handle_);
     }
 
     Result<Ref> resolve_handle(Handle32 handle) const noexcept {
@@ -521,13 +632,16 @@ public:
         const HandleEntry& e = handles_[slot1 - 1];
         if ((e.gen & kHandleLive) == 0 || (handle.word >> slot_bits_) != (e.gen & ~kHandleLive))
             return {SlabStatus::StaleHandle, {}};
-        return {SlabStatus::Ok, Ref::from_storage(e.ref)};
+        const auto ref = Ref::from_storage(e.ref);
+        const auto at = locate(ref);
+        if (!at || !handle_owned(at.value)) return {SlabStatus::StaleHandle, {}};
+        return {SlabStatus::Ok, ref};
     }
 
     SlabStatus free_handle(Handle32 handle) noexcept {
         const auto ref = resolve_handle(handle);
         if (!ref) return ref.status;
-        const SlabStatus s = free(ref.value);
+        const SlabStatus s = free_internal(ref.value, true);
         if (s != SlabStatus::Ok) return s;
         const std::uint32_t slot = (handle.word & ((std::uint32_t{1} << slot_bits_) - 1)) - 1;
         HandleEntry& e = handles_[slot];
@@ -578,6 +692,7 @@ public:
         base_ = nullptr;
         handles_ = nullptr;
         kinds_.reset();
+        handle_owned_.reset();
         retired_ = true;
         committed_ = 0;
         stats_ = ActorSlabHeapStats{};
@@ -585,9 +700,10 @@ public:
 
 private:
     Result<Ref> allocate_large(std::size_t bytes) noexcept {
-        if (bytes > reserve_) return {SlabStatus::OutOfMemory, {}};
+        if (reserve_ < kHeaderBytes || bytes > reserve_ - kHeaderBytes)
+            return {SlabStatus::OutOfMemory, {}};
         const std::size_t total = bytes + kHeaderBytes;
-        const auto pages = static_cast<std::uint32_t>((total + kPageBytes - 1) / kPageBytes);
+        const auto pages = static_cast<std::uint32_t>(total / kPageBytes + (total % kPageBytes != 0));
         const auto run = take_pages(pages);
         if (!run) return {run.status, {}};
         PageHeader* h = page(run.value);
@@ -605,13 +721,22 @@ private:
     }
 };
 
+// The default heap: 4 KiB pages, the layout the cross-backend golden fixtures pin.
+using ActorSlabHeap = BasicActorSlabHeap<4096>;
+// Small-actor profile: 1 KiB pages; classes above 960 B use the large path.
+using ActorSlabHeapSmall = BasicActorSlabHeap<1024>;
+
+
 // Many actors, one reservation. One mmap per actor costs a kernel mapping each
 // (and mprotect commits split them further): 100k actors exceed Linux's
 // default vm.max_map_count. The pool maps once; anonymous pages are demand-
 // paged, so untouched slot bytes cost no RSS. Each slot backs one
 // ActorSlabHeap through the caller-buffer constructor. Single owner (the
 // scheduler); acquire/release are O(1) and never allocate.
-class ActorHeapRegionPool final {
+// Slots are sized in the heap's page profile. With 1 KiB heaps several small
+// actors share one OS page, which is the only way a 1 KiB page saves RSS.
+template<std::size_t PageBytes>
+class BasicActorHeapRegionPool final {
     std::byte* base_ = nullptr;
     std::size_t slot_bytes_ = 0;
     std::uint32_t slots_ = 0;
@@ -620,13 +745,63 @@ class ActorHeapRegionPool final {
     // release must never publish the same slot twice for concurrent actors.
     std::unique_ptr<std::uint8_t[]> acquired_;
     std::uint32_t free_count_ = 0;
+    // Opt-in: legacy pointer-only callers cannot release scoped slots.
+    bool scoped_ = false;
+    std::uint64_t issuer_ = 0;
+    std::unique_ptr<std::uint64_t[]> generations_;
+
+    bool slot_index(void* slot, std::uint32_t& index) const noexcept {
+        if (!base_ || !slot) return false;
+        const auto address = reinterpret_cast<std::uintptr_t>(slot);
+        const auto base_address = reinterpret_cast<std::uintptr_t>(base_);
+        if (address < base_address) return false;
+        const auto delta = address - base_address;
+        if (delta >= slot_bytes_ * slots_ || delta % slot_bytes_ != 0) return false;
+        index = static_cast<std::uint32_t>(delta / slot_bytes_);
+        return true;
+    }
+
+    void recycle(std::uint32_t index, bool quarantine) noexcept {
+        acquired_[index] = 0;
+#if ORES_SLAB_HEAP_HAS_MMAP && defined(MADV_DONTNEED)
+        // Only advise complete OS pages; a sub-page neighbour may be live.
+        const long page = ::sysconf(_SC_PAGESIZE);
+        if (page > 0) {
+            const auto width = static_cast<std::size_t>(page);
+            auto* slot = base_ + std::size_t{index} * slot_bytes_;
+            const auto rem = reinterpret_cast<std::uintptr_t>(slot) % width;
+            const auto skip = rem == 0 ? 0 : width - rem;
+            if (skip < slot_bytes_) {
+                const auto length = (slot_bytes_ - skip) / width * width;
+                if (length != 0) ::madvise(slot + skip, length, MADV_DONTNEED);
+            }
+        }
+#endif
+        if (!quarantine) free_[free_count_++] = index;
+    }
 
 public:
-    ActorHeapRegionPool(std::uint32_t slots, std::size_t slot_bytes) {
-        slot_bytes_ = (slot_bytes + ActorSlabHeap::kPageBytes - 1)
-                    / ActorSlabHeap::kPageBytes * ActorSlabHeap::kPageBytes;
+    class Lease final {
+        friend class BasicActorHeapRegionPool;
+        std::uint64_t issuer_ = 0;
+        std::uint64_t generation_ = 0;
+        void* slot_ = nullptr;
+        Lease(std::uint64_t issuer, std::uint64_t generation, void* slot) noexcept
+            : issuer_(issuer), generation_(generation), slot_(slot) {}
+    public:
+        Lease() noexcept = default;
+        explicit operator bool() const noexcept { return slot_ != nullptr; }
+        // Nonempty receipt, not proof of current authority. Resolve via the pool.
+    };
+
+    BasicActorHeapRegionPool(std::uint32_t slots, std::size_t slot_bytes, bool scoped = false)
+        : scoped_(scoped), issuer_(scoped ? next_slab_issuer() : 0) {
+        if (scoped_ && issuer_ == 0) return;
+        if (slot_bytes > std::numeric_limits<std::size_t>::max() - (PageBytes - 1)) return;
+        slot_bytes_ = (slot_bytes + PageBytes - 1)
+                    / PageBytes * PageBytes;
         if (slots == 0 || slot_bytes_ == 0
-                || slot_bytes_ > ActorSlabHeap::Ref::max_addressable_span
+                || slot_bytes_ > CompressedActorRef::max_addressable_span
                 || slot_bytes_ > std::numeric_limits<std::size_t>::max() / slots)
             return;
 #if ORES_SLAB_HEAP_HAS_MMAP
@@ -645,9 +820,11 @@ public:
 #endif
         free_.reset(new (std::nothrow) std::uint32_t[slots]);
         acquired_.reset(new (std::nothrow) std::uint8_t[slots]());
-        if (!free_ || !acquired_) {
+        if (scoped_) generations_.reset(new (std::nothrow) std::uint64_t[slots]());
+        if (!free_ || !acquired_ || (scoped_ && !generations_)) {
             free_.reset();
             acquired_.reset();
+            generations_.reset();
             ::munmap(mapping, slot_bytes_ * slots);
             return;
         }
@@ -657,9 +834,9 @@ public:
         free_count_ = slots;
 #endif
     }
-    ActorHeapRegionPool(const ActorHeapRegionPool&) = delete;
-    ActorHeapRegionPool& operator=(const ActorHeapRegionPool&) = delete;
-    ~ActorHeapRegionPool() {
+    BasicActorHeapRegionPool(const BasicActorHeapRegionPool&) = delete;
+    BasicActorHeapRegionPool& operator=(const BasicActorHeapRegionPool&) = delete;
+    ~BasicActorHeapRegionPool() {
 #if ORES_SLAB_HEAP_HAS_MMAP
         if (base_) ::munmap(base_, slot_bytes_ * slots_);
 #endif
@@ -670,7 +847,7 @@ public:
     std::uint32_t available() const noexcept { return free_count_; }
 
     void* acquire() noexcept {
-        if (!base_ || free_count_ == 0) return nullptr;
+        if (scoped_ || !base_ || free_count_ == 0) return nullptr;
         const std::uint32_t index = free_[free_count_ - 1];
         // Fail closed if free-list metadata becomes corrupt; never hand a
         // live actor's memory to another actor.
@@ -680,25 +857,47 @@ public:
         return base_ + std::size_t{index} * slot_bytes_;
     }
 
-    // Call after the slot's heap retired (which scrubbed its carved pages).
+    // Pointer-only compatibility mode. It cannot distinguish stale addresses
+    // after reuse; new callers should choose the scoped pool profile.
     bool release(void* slot) noexcept {
-        if (!base_ || !slot || free_count_ == slots_) return false;
-        // Integer-range validation avoids relational/subtraction operations
-        // on an unrelated (possibly forged) pointer.
-        const auto address = reinterpret_cast<std::uintptr_t>(slot);
-        const auto base_address = reinterpret_cast<std::uintptr_t>(base_);
-        if (address < base_address) return false;
-        const std::size_t delta = static_cast<std::size_t>(address - base_address);
-        if (delta >= slot_bytes_ * slots_ || delta % slot_bytes_ != 0) return false;
-        const auto index = static_cast<std::uint32_t>(delta / slot_bytes_);
-        if (acquired_[index] == 0) return false; // duplicate or never acquired
-        acquired_[index] = 0;
-#if ORES_SLAB_HEAP_HAS_MMAP && defined(MADV_DONTNEED)
-        ::madvise(slot, slot_bytes_, MADV_DONTNEED); // give the RSS back
-#endif
-        free_[free_count_++] = index;
+        std::uint32_t index = 0;
+        if (scoped_ || free_count_ == slots_ || !slot_index(slot, index)
+                || acquired_[index] == 0) return false;
+        recycle(index, false);
+        return true;
+    }
+
+    Lease acquire_scoped() noexcept {
+        if (!scoped_ || !base_ || free_count_ == 0) return {};
+        const auto index = free_[free_count_ - 1];
+        if (index >= slots_ || acquired_[index] != 0
+                || generations_[index] == std::numeric_limits<std::uint64_t>::max()) return {};
+        --free_count_;
+        acquired_[index] = 1;
+        ++generations_[index];
+        return Lease(issuer_, generations_[index], base_ + std::size_t{index} * slot_bytes_);
+    }
+
+    // Revalidate on every new access. Returned address is a trusted host
+    // borrow; callers must not retain it across retirement or release.
+    void* resolve_scoped(const Lease& lease) const noexcept {
+        std::uint32_t index = 0;
+        if (!scoped_ || lease.issuer_ != issuer_ || !slot_index(lease.slot_, index)
+                || acquired_[index] == 0 || generations_[index] != lease.generation_) return nullptr;
+        return lease.slot_;
+    }
+
+    // Single scheduler owner; not a concurrent reclamation or pinning proof.
+    // Caller must retire the associated heap before releasing.
+    bool release_scoped(const Lease& lease) noexcept {
+        std::uint32_t index = 0;
+        if (!resolve_scoped(lease) || !slot_index(lease.slot_, index)) return false;
+        recycle(index, generations_[index] == std::numeric_limits<std::uint64_t>::max());
         return true;
     }
 };
+
+using ActorHeapRegionPool = BasicActorHeapRegionPool<4096>;
+using ActorHeapRegionPoolSmall = BasicActorHeapRegionPool<1024>;
 
 } // namespace oreslang::runtime

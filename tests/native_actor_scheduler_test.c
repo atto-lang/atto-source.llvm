@@ -118,12 +118,22 @@ static void fair_run(void* raw, size_t actor, uint64_t message) {
     ++f->count;
 }
 
-static void test_single_carrier_fairness(void) {
+static void test_single_carrier_fairness(OresNativeQueuePolicy policy) {
     Fairness f = {0};
     OresNativeActorScheduler* s = ores_native_actor_scheduler_open(
         FAIR_ACTORS, FAIR_MESSAGES, 1, fair_run, &f);
     check(s != NULL);
+    OresNativeQueuePolicy observed = ORES_NATIVE_QUEUE_ROUND_ROBIN;
+    check(ores_native_actor_scheduler_queue_policy(s, &observed));
+    check(observed == ORES_NATIVE_QUEUE_AUTO);
+    check(!ores_native_actor_scheduler_configure_queue_policy(s, (OresNativeQueuePolicy)1));
+    check(!ores_native_actor_scheduler_configure_queue_policy(s, (OresNativeQueuePolicy)11));
+    check(!ores_native_actor_scheduler_configure_queue_policy(s, (OresNativeQueuePolicy)-1));
+    check(ores_native_actor_scheduler_configure_queue_policy(s, policy));
+    check(ores_native_actor_scheduler_queue_policy(s, &observed) && observed == policy);
     check(ores_native_actor_scheduler_prestart_carriers(s));
+    check(!ores_native_actor_scheduler_configure_queue_policy(s, ORES_NATIVE_QUEUE_AUTO));
+    check(ores_native_actor_scheduler_queue_policy(s, &observed) && observed == policy);
     OresNativeActorRef refs[FAIR_ACTORS];
     for (size_t i = 0; i < FAIR_ACTORS; ++i) {
         refs[i] = ores_native_actor_scheduler_spawn(s, i);
@@ -141,7 +151,7 @@ static void test_single_carrier_fairness(void) {
     atomic_store_explicit(&f.release, 1, memory_order_release);
     check(ores_native_actor_scheduler_drain(s));
     check(f.count == FAIR_ACTORS * FAIR_MESSAGES);
-    check(f.longest <= 2);
+    check(f.longest <= (policy == ORES_NATIVE_QUEUE_ROUND_ROBIN ? 1u : 2u));
     for (size_t i = 0; i < FAIR_ACTORS; ++i) {
         check(f.next[i] == FAIR_MESSAGES);
         check(f.first[i] < 2 * FAIR_ACTORS);
@@ -154,8 +164,79 @@ static void test_single_carrier_fairness(void) {
            FAIR_ACTORS, f.count, f.longest);
 }
 
+enum { STEAL_PENDING = 12 };
+typedef struct {
+    pthread_t held[2];
+    atomic_int entered[2], release[2], completed;
+    size_t order[STEAL_PENDING];
+} StealProof;
+
+static void wait_until_at_least(atomic_int* counter, int target) {
+    const struct timespec pause = {0, 1000000};
+    for (unsigned attempt = 0; attempt < 5000 && atomic_load(counter) < target; ++attempt)
+        nanosleep(&pause, NULL);
+    check(atomic_load(counter) >= target);
+}
+
+static void steal_turn(void* raw, size_t actor, uint64_t message) {
+    StealProof* proof = raw;
+    check(actor == message);
+    if (actor < 2) {
+        proof->held[actor] = pthread_self();
+        atomic_store(&proof->entered[actor], 1);
+        wait_until_at_least(&proof->release[actor], 1);
+        return;
+    }
+    check(pthread_equal(pthread_self(), proof->held[0]));
+    const int index = atomic_load(&proof->completed);
+    check(index < STEAL_PENDING);
+    proof->order[index] = actor;
+    atomic_store(&proof->completed, index + 1);
+}
+
+static void test_worker_stealing(void) {
+    StealProof proof = {0};
+    OresNativeActorScheduler* s = ores_native_actor_scheduler_open(
+        STEAL_PENDING + 2, 1, 2, steal_turn, &proof);
+    check(s != NULL);
+    check(ores_native_actor_scheduler_configure_queue_policy(s, ORES_NATIVE_QUEUE_WORK_STEALING));
+    check(ores_native_actor_scheduler_prestart_carriers(s));
+    check(!ores_native_actor_scheduler_configure_queue_policy(s, ORES_NATIVE_QUEUE_AUTO));
+    OresNativeActorRef refs[STEAL_PENDING + 2];
+    for (size_t i = 0; i < STEAL_PENDING + 2; ++i) {
+        refs[i] = ores_native_actor_scheduler_spawn(s, i);
+        check(refs[i].scheduler_domain != 0);
+        check(ores_native_actor_scheduler_send(s, refs[i], i));
+        if (i < 2) wait_until_at_least(&proof.entered[i], 1);
+    }
+    check(!pthread_equal(proof.held[0], proof.held[1]));
+    const uint64_t before = ores_native_actor_scheduler_stolen_turns(s);
+    atomic_store(&proof.release[0], 1);
+    wait_until_at_least(&proof.completed, STEAL_PENDING);
+    /* Both homes had six runnable actors. One pthread processed both homes
+     * while the second was pinned. A peer ran within one local burst. */
+    check(ores_native_actor_scheduler_stolen_turns(s) - before == STEAL_PENDING / 2);
+    unsigned seen_homes = 0;
+    size_t next[2] = {2, 3};
+    for (size_t i = 0; i < STEAL_PENDING; ++i) {
+        const size_t home = proof.order[i] % 2;
+        seen_homes |= 1u << home;
+        check(proof.order[i] == next[home]);
+        next[home] += 2;
+        if (i == 4) check(seen_homes == 3);
+    }
+    atomic_store(&proof.release[1], 1);
+    check(ores_native_actor_scheduler_drain(s));
+    ores_native_actor_scheduler_retire(s);
+    check(ores_native_actor_scheduler_try_destroy(s));
+    puts("NATIVE_WORK_STEALING_PASS");
+}
+
 int main(void) {
-    test_single_carrier_fairness();
+    test_single_carrier_fairness(ORES_NATIVE_QUEUE_AUTO);
+    test_single_carrier_fairness(ORES_NATIVE_QUEUE_ROUND_ROBIN);
+    test_single_carrier_fairness(ORES_NATIVE_QUEUE_WORK_STEALING);
+    test_worker_stealing();
     State s = {0};
     s.submitter_thread = pthread_self();
     atomic_store(&s.require_worker_dispatch, 1);

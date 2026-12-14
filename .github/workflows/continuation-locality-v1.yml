@@ -33,7 +33,7 @@ jobs:
           rustc --edition=2021 -D warnings --test contracts/v2/test_continuation_locality_v1.rs -o /tmp/continuation-locality-tests
           /tmp/continuation-locality-tests
   native-llvm-actor-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -44,8 +44,17 @@ jobs:
         env:
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+      - name: Install native compiler toolchain
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake clang llvm-dev python3
       - name: Native compiler toolchain availability
-        run: command -v cmake && command -v clang && command -v llvm-config
+        run: |
+          set -euo pipefail
+          command -v cmake
+          command -v clang
+          command -v llvm-config
+          clang --version
+          llvm-config --version
+          test -d "$(llvm-config --cmakedir)"
       - name: Build native actor, continuation and source-compiled Oreslang tests
         run: |
           cmake -S . -B build-locality -DCMAKE_BUILD_TYPE=Debug -DLLVM_DIR="$(llvm-config --cmakedir)"

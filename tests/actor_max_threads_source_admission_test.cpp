@@ -153,6 +153,15 @@ int main() {
            "E_SPAWN_OPTION_SECTION");
     denied(std::string(valid_actor) + "\n pub fnc main(): int { val w = spawn Worker() with { init {} init {} }; return 0; }",
            "E_SPAWN_OPTION_DUPLICATE");
+    // Inferred val must use the same authenticated spawn route as typed ActorRef.
+    for (const auto* suffix : {"", "with {}", "with { init {} }", "/* comment */ with { resources {} }"}) {
+        auto program = parse_program(std::string(valid_actor) +
+            "\n pub fnc main(): int { val w = spawn Worker() " +
+            suffix + "; w.stop(); return 0; }");
+        check(program.actors.size() == 1);
+    }
+    denied(std::string(valid_actor) + "\n pub fnc main(): int { val w = spawn Worker() with { resources { heap_size = 64; } }; return 0; }",
+           "E_SPAWN_OPTIONS_UNSUPPORTED");
     auto legacy_spawn = parse_program(std::string(valid_actor) +
         "\n pub fnc main(): int { val w: ActorRef<Worker> = spawn Worker(); w.stop(); return 0; }");
     check(legacy_spawn.actors.size() == 1);
