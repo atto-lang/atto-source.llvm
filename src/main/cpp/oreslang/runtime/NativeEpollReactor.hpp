@@ -105,6 +105,10 @@ public:
         for (std::size_t i = 0; i < capacity; ++i) {
             auto& item = slots_[i];
             if (item.state != State::active) continue;
+        for (std::size_t i = 0; i < capacity; ++i) {
+            auto& item = slots_[i];
+            if (item.state != State::active) continue;
+            (void)::epoll_ctl(epoll_, EPOLL_CTL_DEL, item.fd, nullptr);
             item.state = State::completed;
             emit_locked({Ticket{encode(i, item.generation)}, item.fd, 0, Outcome::stopped});
         }
@@ -153,6 +157,7 @@ public:
         // authority is gone. A failed detach leaves the ticket ACTIVE so a
         // retry, readiness, or reactor shutdown can settle it safely.
         if (!detach_interest_locked(item->fd)) return false;
+        (void)::epoll_ctl(epoll_, EPOLL_CTL_DEL, item->fd, nullptr);
         item->state = State::completed;
         emit_locked({ticket, item->fd, 0, Outcome::cancelled});
         return true;
@@ -299,6 +304,7 @@ private:
                     closed_.store(true, std::memory_order_release);
                     break;
                 }
+                (void)::epoll_ctl(epoll_, EPOLL_CTL_DEL, item->fd, nullptr);
                 item->state = State::completed;
                 emit_locked({Ticket{token}, item->fd,
                     ready[static_cast<std::size_t>(i)].events, Outcome::ready});
@@ -319,6 +325,10 @@ private:
         for (std::size_t i = 0; i < capacity; ++i) {
             auto& item = slots_[i];
             if (item.state != State::active) continue;
+        for (std::size_t i = 0; i < capacity; ++i) {
+            auto& item = slots_[i];
+            if (item.state != State::active) continue;
+            (void)::epoll_ctl(epoll_, EPOLL_CTL_DEL, item.fd, nullptr);
             item.state = State::completed;
             emit_locked({Ticket{encode(i, item.generation)}, item.fd, 0, Outcome::stopped});
         }

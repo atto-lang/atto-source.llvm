@@ -30,6 +30,7 @@ int main() {
         auto c = gate.try_acquire();
         check(a.has_value() && b.has_value() && c.has_value());
         check(a->slot != b->slot && a->slot != c->slot && b->slot != c->slot);
+        check(a->slot() != b->slot() && a->slot() != c->slot() && b->slot() != c->slot());
         check(gate.in_flight() == 3);
         check(!gate.try_acquire().has_value());
         check(gate.release(*b));
