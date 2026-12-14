@@ -368,6 +368,37 @@ fn main() {
                  return 0;
                }"#,
             "ababc\n"),
+        // Merged atto-spec #513 permits heterogeneous scalar arguments.
+        // Preserve the former failing source as a positive exact-output case.
+        ("variadic-console-mixed-string-int",
+            r#"pub fnc main():int{stdio.println("a", 2);return 0;}"#,
+            "a2\n"),
+        ("variadic-console-mixed-string-local-int",
+            r#"pub fnc main():int{val int n=2;stdio.println("a", n);return 0;}"#,
+            "a2\n"),
+        ("variadic-console-dynamic-mixed-spacing",
+            r#"pub routine main():int{
+                val int n=42;val bool flag=true;val string empty="";
+                stdio.print("A", n, flag);
+                stdio.println("A", n, flag);
+                stdio.log("a", empty, n, flag);
+                stdio.log(n);
+                return 0;
+            }"#,
+            "A42trueA42true\na  42 true\n42\n"),
+        ("variadic-console-mixed-evaluation-order",
+            r#"fnc mark_i(int n):int{stdio.print(n);return n;}
+                fnc mark_s(string s):string{stdio.print(s);return s;}
+                pub routine main():int{stdio.log(mark_s("a"), mark_i(2), mark_s("b"));return 0;}"#,
+            "a2ba 2 b\n"),
+        ("variadic-console-mixed-scalar-spacing",
+            r#"pub routine main():int{
+                stdio.print("Hello", "World", 42, true);
+                stdio.println("Hello", "World", 42, true);
+                stdio.log("Hello", "World", 42, true);
+                return 0;
+            }"#,
+            "HelloWorld42trueHelloWorld42true\nHello World 42 true\n"),
         ("variadic-print-utf8-nul",
             r#"pub routine main():int{
                  stdio.print("A", "\u0000", "é");
@@ -667,6 +698,9 @@ fn main() {
     );
     // The pinned Java parser still requires an initializer for final class fields.
     let native_only = [
+        // The static scalar literal profile already accepts heterogeneous literals.
+        ("variadic-console-mixed-literals", r#"pub fnc main():int{stdio.println("a", 2);stdio.print("b", true, -3);return 0;}"#, "a2\nbtrue-3"),
+        ("variadic-console-literal-signed-boundaries", r#"pub fnc main():int{stdio.println(-9223372036854775808, ":", 9223372036854775807);return 0;}"#, "-9223372036854775808:9223372036854775807\n"),
         // The pinned Java reference predates declare-type source syntax.
         ("ordered-transparent-alias-and-extension", "declare type Count = int;define mtd double on Count():int{return self+self;}fnc touch():void{return;}pub fnc main():int{touch();let value:Count=21;value=value.double();return value==42?0:1;}", ""),
         // Java currently treats variant calls in field defaults as unproven
@@ -1172,6 +1206,8 @@ fn main() {
         (
             "variadic-console-type-mismatch",
             r#"pub fnc main():int{val int n=2;stdio.println("a", n);return 0;}"#.to_owned(),
+            "variadic-console-tagged-operand",
+            r#"pub routine main():int{val Option<int> item=Some(42);stdio.println("a", item);return 0;}"#.to_owned(),
             foo.to_owned(),
         ),
         (

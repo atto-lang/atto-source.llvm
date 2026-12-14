@@ -71,6 +71,27 @@ def carrier_contract(review_pr=None):
 
 
 class LlvmPrivateCiV3Test(unittest.TestCase):
+    def test_live_source_codeowners_matches_terminal_security_contract(self):
+        # The publisher reads the protected-main CODEOWNERS file, not a
+        # synthetic stand-in. Keep the source file itself in regression
+        # coverage so ownership ordering cannot silently block export.
+        codeowners = (
+            Path(__file__).resolve().parents[1] / ".github" / "CODEOWNERS"
+        ).read_bytes()
+        self.assertGreater(len(codeowners), 0)
+        v3.require_source_security_codeowners(codeowners)
+
+    def test_source_codeowners_nonterminal_owner_rule_fails_closed(self):
+        codeowners = (
+            Path(__file__).resolve().parents[1] / ".github" / "CODEOWNERS"
+        ).read_bytes()
+        # A syntactically valid owner rule after security terminators must
+        # remain a hard denial, even if all owners are still ORESoftware.
+        mutation = codeowners + b"/docs/security/ @ORESoftware\n"
+        with self.assertRaisesRegex(
+            v3.Denied, "terminal security-owner rules"
+        ):
+            v3.require_source_security_codeowners(mutation)
 
     def test_atto_migration_identity_does_not_enable_private_source_export(self):
         # Migration source identity is not permission to publish any source.
@@ -739,6 +760,11 @@ class LlvmPrivateCiV3Test(unittest.TestCase):
             v3.require_source_security_codeowners(
                 source_codeowners + b"/scripts/publish-private-ci-source-v3.py @other\n"
             )
+
+    def test_file_bound_covers_current_llvm_tree_and_remains_bounded(self):
+        self.assertEqual(v3.MAX_FILES, 2048)
+        self.assertGreaterEqual(v3.MAX_FILES, 1305)
+        self.assertLessEqual(v3.MAX_FILES, v3.MAX_TREE_ENTRIES)
 
     def test_decode_contents_authenticates_blob_digest(self):
         raw = b"reviewed bytes\n"

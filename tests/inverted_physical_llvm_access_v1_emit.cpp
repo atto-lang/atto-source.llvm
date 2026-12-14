@@ -14,6 +14,14 @@
 int main(int argc, char** argv) {
     try {
         if (argc != 5 && argc != 6) throw std::invalid_argument("usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row> <logical-length> [f64-hex-bits]");
+#include <utility>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+int main(int argc, char** argv) {
+    try {
+        if (argc != 5 && argc != 6) throw std::invalid_argument("usage: emitter <aos|soa|aosoa|soaos> <id|enabled|weight> <row> <logical-length> [16-hex-f64-bits]");
         oreslang::InvertedStructDecl decl;
         decl.name = "Particle";
         decl.fields = {
@@ -49,6 +57,11 @@ int main(int argc, char** argv) {
                 raw.find_first_not_of("0123456789abcdefABCDEF") != std::string_view::npos)
                 throw std::invalid_argument("expected exactly 16 hexadecimal f64 bits");
             bits = std::stoull(std::string(raw), nullptr, 16);
+            const std::string payload = argv[5];
+            if (field != "weight" || payload.size() != 16 ||
+                payload.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+                throw std::invalid_argument("explicit payload requires exactly 16 hexadecimal f64 digits");
+            bits = std::stoull(payload, nullptr, 16);
         }
         if (argv[3][0] == '-')
             throw std::invalid_argument("row must be an unsigned decimal integer");
@@ -83,6 +96,8 @@ int main(int argc, char** argv) {
         } catch (const std::logic_error&) { replay_denied = true; }
         if (!replay_denied) throw std::logic_error("access permit replay admitted");
         std::cout << ir;
+        std::cout << oreslang::dop::mir::emit_inverted_scalar_roundtrip_ir_v1(
+            plan, std::move(permit), bits);
         return std::cout.good() ? 0 : 74;
     } catch (const std::exception& e) {
         std::cerr << "INVERTED_LLVM_ACCESS_REJECTED: " << e.what() << "\n";

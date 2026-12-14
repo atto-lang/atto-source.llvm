@@ -428,6 +428,7 @@ static void registration_identity_exhaustion() {
     assert((calls == std::vector<int>{2, 3, 4, 5, 6}));
 }
 
+int main() {
 // Regression for #1631: no timing-based "early" assertion. A separate
 // thread holds the captured callback, and retire() returns before release.
 static void captured_callback_lifetime_retirement_barrier() {
