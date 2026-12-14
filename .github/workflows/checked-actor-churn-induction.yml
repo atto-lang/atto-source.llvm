@@ -1,0 +1,30 @@
+name: Checked actor churn induction
+on:
+  pull_request:
+    paths:
+      - 'formal/checked-actor-churn-induction.smt2'
+      - '.github/workflows/checked-actor-churn-induction.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check inductive safety and mutation witnesses
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/checked-actor-churn-induction.smt2)" = 108e830baf1366f823dd08ecbed210346c580c5b
+          sudo apt-get update
+          sudo apt-get install -y z3
+          timeout 60 z3 -smt2 formal/checked-actor-churn-induction.smt2 | tee "$RUNNER_TEMP/results"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat | diff -u - "$RUNNER_TEMP/results"
+          test -z "$(git status --porcelain)"
