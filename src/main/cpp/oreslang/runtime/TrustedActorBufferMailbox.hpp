@@ -40,7 +40,10 @@ public:
     // There is no allocation or throwable publication action after take().
     // If quota, ownership, loan or close validation fails, the old handle
     // remains owned by the sender and nothing is enqueued.
-    void send(const Handle& owned, TrustedBufferActor sender) {
+    void send(const Handle& owned, TrustedBufferActor sender) { (void)send_with_receipt(owned,sender); }
+
+    // Return the actual serial assigned under the publication lock.
+    std::uint64_t send_with_receipt(const Handle& owned, TrustedBufferActor sender) {
         std::lock_guard<std::mutex> guard(mutex_);
         if (closed_) throw std::logic_error("buffer mailbox closed");
         if (count_ == entries_.size()) throw std::logic_error("buffer mailbox full");
@@ -51,6 +54,7 @@ public:
         serials_[tail_] = ++last_serial_;
         tail_ = (tail_ + 1) % entries_.size();
         ++count_;
+        return last_serial_;
     }
 
     enum class PollStatus { OpenEmpty, Closed };
