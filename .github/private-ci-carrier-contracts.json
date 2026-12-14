@@ -21,6 +21,9 @@
         }
       }
     },
+    "streempilot-test/browser-studio-e2e": {
+      "repository_id": 1323599136,
+      "base_sha": "0f7eb6102e349607147786175ce334317c781d53",
     "sonus-auris-test/clients-api-contract": {
       "repository_id": 1323599063,
       "base_sha": "875d4a1eb44e4ed629c5afa3014703110302df62",
@@ -62,6 +65,10 @@
             931
           ]
         },
+        "ci/test-plans/llvm-pr1749.json": {
+          "blob_sha": "1622507232a61064e975af5ec6e05d97e6718262",
+          "allowed_prs": [
+            1749
         "ci/test-plans/llvm-pr1603-checked-copy.json": {
           "blob_sha": "a8c542967ddc983a0a28a7187c329b72506d7afe",
           "allowed_prs": [
