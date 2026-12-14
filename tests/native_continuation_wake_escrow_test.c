@@ -204,7 +204,8 @@ static void contest_reserved_failure(
         int opponent_action,
         int* failure_won,
         int* opponent_won) {
-    atomic_int go = ATOMIC_VAR_INIT(0);
+    atomic_int go;
+    atomic_init(&go, 0);
     ReservedRaceContender failure = {scheduler, ticket, &go, 2, 0};
     ReservedRaceContender opponent = {scheduler, ticket, &go, opponent_action, 0};
     pthread_t a, b;
