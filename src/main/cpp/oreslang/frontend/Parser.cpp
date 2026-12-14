@@ -6951,6 +6951,11 @@ private:
                     advance();
                     statement.kind = Statement::Kind::Conditional;
                     statement.condition = expression();
+                    const bool then_form = accept_keyword_if_header();
+                    if (then_form) {
+                        statement.then_statements = branch_arm(false, true);
+                        if (accept("else")) statement.else_statements = branch_arm(false, true);
+                        require("fi");
                     if (negated) {
                         auto inverted = make_expression(Expression::Kind::LogicalNot, statement.offset);
                         inverted->left = std::move(statement.condition);
@@ -7856,6 +7861,9 @@ private:
                         fail("native protected try return requires nonthrowing scalar/field read");
                     require(";");
                     if (!then_form) require("}");
+                    // Both braced and then/fi arms can contain an explicit
+                    // return. The brace grammar closes with '}', never fi.
+                    const bool full_conditional =
                     // Forward-port #786: braced terminal else uses the same
                     // typed structured CFG. Keep legacy single return guards
                     // and protected/class return restrictions unchanged.
@@ -7876,6 +7884,9 @@ private:
                             conditional.else_statements = branch_arm(false, then_form);
                             if (!then_form) require("}");
                         }
+                        if (then_form) require("fi");
+                        value.statements.push_back(std::move(conditional));
+                    } else {
                         if (then_form) require("fi");
                         else if (active_keyword_if == 0) accept("fi");
                         value.statements.push_back(std::move(conditional));
