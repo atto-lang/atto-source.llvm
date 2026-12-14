@@ -1,0 +1,29 @@
+name: Native frame obligation bounded refinement
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.*'
+      - 'tests/native_actor_frame_obligation_refinement_test.c'
+      - '.github/workflows/native-frame-obligation-refinement.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compare actual runtime with bounded obligation model
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          set -euo pipefail
+          "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.c tests/native_actor_frame_obligation_refinement_test.c -o "$RUNNER_TEMP/refine"
+          "$RUNNER_TEMP/refine" | tee "$RUNNER_TEMP/refine.log"
+          grep -E '^FRAME_OBLIGATION_REFINEMENT_PASS histories=248832 transitions=1244160 blocked_cancel=[1-9][0-9]* accepted_cancel=[1-9][0-9]* stale_replays=[1-9][0-9]*$' "$RUNNER_TEMP/refine.log"

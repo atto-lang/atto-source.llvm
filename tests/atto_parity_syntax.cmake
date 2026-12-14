@@ -27,8 +27,9 @@ function(run_case name source expected_exit)
   set(binary "${work}/${name}")
   execute_process(
     COMMAND bash "${ROOT}/scripts/compile-aot.sh" "${source}" "${binary}"
-    RESULT_VARIABLE compiled OUTPUT_VARIABLE ignored ERROR_VARIABLE compile_err)
-  if(NOT compiled EQUAL 0)
+    RESULT_VARIABLE compiled OUTPUT_VARIABLE ignored ERROR_VARIABLE compile_err
+    TIMEOUT 120)
+  if(NOT compiled MATCHES "^[0-9]+$" OR NOT compiled EQUAL 0)
     fail_case("${name}: compile failed: ${compile_err}")
     set(failures ${failures} PARENT_SCOPE)
     return()
@@ -38,18 +39,27 @@ function(run_case name source expected_exit)
   execute_process(COMMAND "${binary}" RESULT_VARIABLE status
     OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 30)
   file(READ "${dir}/${base}.expected" expected)
+  set(case_failures ${failures})
   if(NOT stdout STREQUAL expected)
     fail_case("${name}: stdout mismatch\n--- expected\n${expected}--- actual\n${stdout}--- stderr\n${stderr}")
   endif()
   if(expected_exit STREQUAL "nonzero")
-    if(status EQUAL 0)
-      fail_case("${name}: expected a nonzero (panic) exit, got 0")
+    # CMake returns a descriptive string for a signal, timeout or launch error.
+    # Permit the expected abort or a nonzero process exit, not a hung/missing guest.
+    if(status MATCHES "^[0-9]+$")
+      if(status EQUAL 0)
+        fail_case("${name}: expected a nonzero (panic) exit, got 0")
+      endif()
+    elseif(NOT status STREQUAL "Subprocess aborted")
+      fail_case("${name}: expected panic termination, got ${status}")
     endif()
   elseif(NOT status STREQUAL expected_exit)
     fail_case("${name}: exit ${status}, expected ${expected_exit}; stderr: ${stderr}")
   endif()
   set(failures ${failures} PARENT_SCOPE)
-  message(STATUS "PASS ${name}")
+  if(failures EQUAL case_failures)
+    message(STATUS "PASS ${name}")
+  endif()
 endfunction()
 
 # Negative case: compiler must reject `text` with a diagnostic containing `needle`.
@@ -60,9 +70,10 @@ function(reject_case name text needle)
   file(WRITE "${dir}/lib.atto"
     "pub fnc shown(int x): int { return x; }\nfnc hidden(int x): int { return x; }\n")
   execute_process(COMMAND "${BUILD}/oreslang-llvmc" "${dir}/main.atto"
-    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
-  if(status EQUAL 0 OR NOT stdout STREQUAL "")
-    fail_case("${name}: compiler admitted invalid source")
+    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr
+    WORKING_DIRECTORY "${dir}" TIMEOUT 20)
+  if(NOT status MATCHES "^[0-9]+$" OR status EQUAL 0 OR NOT stdout STREQUAL "")
+    fail_case("${name}: expected compiler rejection, got status ${status}")
   else()
     string(FIND "${stderr}" "${needle}" at)
     if(at EQUAL -1)
@@ -83,9 +94,10 @@ function(reject_target_case name text needle)
   file(WRITE "${dir}/main.atto" "${text}")
   execute_process(
     COMMAND "${BUILD}/oreslang-llvmc" ${ARGN} "${dir}/main.atto"
-    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
-  if(status EQUAL 0 OR NOT stdout STREQUAL "")
-    fail_case("${name}: target compiler admitted prohibited loop")
+    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr
+    WORKING_DIRECTORY "${dir}" TIMEOUT 20)
+  if(NOT status MATCHES "^[0-9]+$" OR status EQUAL 0 OR NOT stdout STREQUAL "")
+    fail_case("${name}: expected target rejection, got status ${status}")
   else()
     string(FIND "${stderr}" "${needle}" at)
     if(at EQUAL -1)
@@ -106,6 +118,57 @@ run_case(expect_err "${fixtures}/expect_err.atto" nonzero)
 run_case(import_fnc "${fixtures}/import_fnc/main.atto" 0)
 run_case(attolang_equality "${fixtures}/attolang_equality.atto" 0)
 run_case(do_ifnot_unless "${fixtures}/do_ifnot_unless.atto" 7)
+# Recover the Boolean-domain coverage from historical #788 without replacing
+# current-main parser logic. Both statement aliases and value aliases must
+# produce the same result as ordinary if with explicit negation.
+file(WRITE "${work}/negated_truth_table.atto" [=[
+fnc by_ifnot(bool flag): int {
+  do ifnot flag then return 1; else return 0; fi
+  return 9;
+}
+fnc by_unless(bool flag): int {
+  do unless flag then return 1; else return 0; fi
+  return 9;
+}
+fnc by_value(bool flag): int {
+  return unless flag then 1 else 0 fi;
+}
+fnc by_if(bool flag): int {
+  do if !flag then return 1; else return 0; fi
+  return 9;
+}
+pub fnc main(): int {
+  val int nf = by_ifnot(false);
+  val int nt = by_ifnot(true);
+  val int uf = by_unless(false);
+  val int ut = by_unless(true);
+  val int vf = by_value(false);
+  val int vt = by_value(true);
+  val int rf = by_if(false);
+  val int rt_result = by_if(true);
+  do if nf != 1 then return 1; fi
+  do if nt != 0 then return 2; fi
+  do if uf != rf then return 3; fi
+  do if ut != rt_result then return 4; fi
+  do if vf != rf then return 5; fi
+  do if vt != rt_result then return 6; fi
+  return 42;
+}
+]=])
+file(WRITE "${work}/negated_truth_table.expected" "")
+run_case(negated_truth_table "${work}/negated_truth_table.atto" 42)
+# A numeric predicate must not be accepted as truthy, including in value
+# position. Require the typed LogicalNot diagnostic rather than a parse error.
+foreach(alias IN ITEMS ifnot unless)
+  foreach(value IN ITEMS 0 1 -1)
+    reject_case("${alias}_integer_${value}"
+      "pub fnc main(): int { do ${alias} ${value} then return 1; else return 0; fi return 9; }\n"
+      "logical '!' requires bool, got int")
+    reject_case("${alias}_value_integer_${value}"
+      "pub fnc main(): int { return ${alias} ${value} then 1 else 0 fi; }\n"
+      "logical '!' requires bool, got int")
+  endforeach()
+endforeach()
 run_case(do_ifnot_loop_break "${fixtures}/do_ifnot_loop_break.atto" 3)
 run_case(do_unless_loop_break "${fixtures}/do_unless_loop_break.atto" 4)
 run_case(do_ifnot_nested_loops "${fixtures}/do_ifnot_nested_loops.atto" 2)
@@ -125,10 +188,10 @@ reject_case(comma_body_empty
   "empty item")
 
 # The native scalar compiler has no checked lambda closure/tuple stage ABI.
-# Lexical rejection is intentional until this gets real LLVM guest lowering.
+# Require the specific typed lowering rejection, not arbitrary syntax failure.
 reject_case(comma_lambda_not_lowered
   "fnc main() -> int :: val int x = 5, x |> |n| => int -> n + 1 end\n"
-  "unsupported Oreslang token")
+  "NATIVE_INLINE_LAMBDA_UNSUPPORTED")
 reject_case(typed_inline_lambda_not_lowered
   "fnc main(): int { val int f = || => int -> 42; return f(); }\n"
   "NATIVE_LAMBDA_CLOSURE_UNSUPPORTED")
