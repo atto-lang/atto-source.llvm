@@ -1,4 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE 1
+#else
+#define _DEFAULT_SOURCE 1
+#endif
 #include "atto/actor_process_isolation.h"
 /* Release builds define NDEBUG, disabling assert() and accidentally skipping
  * test operations that were written inside assertions. Keep all executable
@@ -29,6 +34,17 @@ static atto_actor_exit_notice run(const char *exe, const char *mode, int timeout
     return n;
 }
 
+/* Darwin can report a protection fault as SIGBUS (EXC_BAD_ACCESS).
+ * Keep Linux strict and separately test explicitly raised signal identities. */
+static int is_protected_page_fault(atto_actor_exit_notice n) {
+    if (n.kind != ATTO_ACTOR_EXIT_SIGNAL) return 0;
+#if defined(__APPLE__)
+    return n.signal_number == SIGSEGV || n.signal_number == SIGBUS;
+#else
+    return n.signal_number == SIGSEGV;
+#endif
+}
+
 typedef struct sibling_test {
     const char *executable;
     atto_actor_exit_notice result;
@@ -48,13 +64,19 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[1], "code17")) return 17;
         if (!strcmp(argv[1], "segv")) { raise(SIGSEGV); return 90; }
         if (!strcmp(argv[1], "pagefault")) {
-            /* A real protected-memory access, not merely raise(SIGSEGV).
-             * Works with the POSIX /dev/zero mapping on Linux and macOS. */
-            int zero = open("/dev/zero", O_RDONLY);
-            if (zero < 0) return 92;
-            void *page = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE, zero, 0);
-            (void)close(zero);
+            /* Real inaccessible memory, independent of /dev/zero support.
+             * Use the host page size (including Darwin arm64) and prove the
+             * mapping is writable before revoking all access. */
+            const long page_size = sysconf(_SC_PAGESIZE);
+            if (page_size <= 0) return 92;
+            void *page = mmap(NULL, (size_t)page_size, PROT_READ | PROT_WRITE,
+                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             if (page == MAP_FAILED) return 93;
+            *(volatile unsigned char *)page = 42;
+            if (mprotect(page, (size_t)page_size, PROT_NONE) != 0) {
+                (void)munmap(page, (size_t)page_size);
+                return 95;
+            }
             volatile unsigned char observed = *(volatile unsigned char *)page;
             (void)observed;
             return 94;
@@ -96,15 +118,20 @@ int main(int argc, char **argv) {
     assert(argc >= 1 && argv[0][0] == '/');
     const char *exe = argv[0];
     atto_actor_exit_notice n = run(exe, "pagefault", 5000);
-    assert(n.kind == ATTO_ACTOR_EXIT_SIGNAL && n.signal_number == SIGSEGV);
+    if (!is_protected_page_fault(n)) {
+        fprintf(stderr, "protected-page worker: kind=%d exit=%d signal=%d os_error=%d (%s)\n",
+                (int)n.kind, n.exit_code, n.signal_number, n.os_error,
+                strerror(n.os_error));
+    }
+    assert(is_protected_page_fault(n));
     /* The process supervising this worker is still alive and can launch
-     * another actor after a fatal child SIGSEGV. */
+     * another actor after a fatal child protection fault. */
     sibling_test sibling = { .executable = exe };
     pthread_t sibling_thread;
     assert(pthread_create(&sibling_thread, NULL, run_healthy_sibling, &sibling) == 0);
     /* The healthy sibling remains alive while an independent actor crashes. */
     n = run(exe, "pagefault", 5000);
-    assert(n.kind == ATTO_ACTOR_EXIT_SIGNAL && n.signal_number == SIGSEGV);
+    assert(is_protected_page_fault(n));
     assert(pthread_join(sibling_thread, NULL) == 0);
     assert(sibling.result.kind == ATTO_ACTOR_EXIT_CLEAN);
     n = run(exe, "segv", 5000);

@@ -125,8 +125,17 @@ public:
         if (max_items == 0) return result;
         std::lock_guard<std::mutex> lock(mutex_);
         if (closed_) return result;
-        const auto count = max_items < by_deadline_.size()
-                ? max_items : by_deadline_.size();
+        // Reserve only the due prefix. Polling before the first deadline
+        // must not allocate a delivery buffer; sparse expiry must not size
+        // the buffer from unrelated future timers. Count under the same lock
+        // before changing registrations, preserving exception safety.
+        std::size_t count = 0;
+        for (auto it = by_deadline_.begin();
+             it != by_deadline_.end() && count < max_items &&
+             it->first.first <= now_ns; ++it) {
+            ++count;
+        }
+        if (count == 0) return result;
         result.reserve(count);
         while (result.size() < max_items && !by_deadline_.empty()) {
             const auto it = by_deadline_.begin();
@@ -149,6 +158,42 @@ public:
             by_deadline_.erase(it);
         }
         return result;
+    }
+
+    /** Inspect the next due token under the queue lock, without consuming it.
+     * The owner supplies the trusted clock. The returned token is advisory.
+     */
+    std::optional<Expired> next_due_at(std::uint64_t now_ns) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_ || by_deadline_.empty()) return std::nullopt;
+        const auto& key = by_deadline_.begin()->first;
+        if (key.first > now_ns) return std::nullopt;
+        return Expired{NativeTimerHandle{domain_, key.second}, key.first};
+    }
+
+    /** Compare and move precisely the expected due token into ready_.
+     * Recheck under the same lock as cancellation, close and ordinary poll.
+     * No mutation on mismatch or allocation failure. Caller must separately
+     * claim delivery and validate actor ownership before executing guest code.
+     * Domain is the current runtime's domain, not a portable recorded ID.
+     */
+    bool replay_poll_one(std::uint64_t now_ns, Expired expected) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_ || expected.handle.domain != domain_ || by_deadline_.empty())
+            return false;
+        const auto it = by_deadline_.begin();
+        const auto [deadline, id] = it->first;
+        if (deadline > now_ns || deadline != expected.deadline_ns ||
+            id != expected.handle.id)
+            return false;
+        try {
+            if (!ready_.insert(id).second) return false;
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+        by_id_.erase(id);
+        by_deadline_.erase(it);
+        return true;
     }
 
     std::optional<std::uint64_t> next_deadline_ns() const {
