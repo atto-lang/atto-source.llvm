@@ -5,6 +5,7 @@
 #endif
 #include "oreslang/runtime/DbWalReplayV1.hpp"
 #include "oreslang/runtime/DbDurableWalFile.hpp"
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -87,9 +88,19 @@ static void check_maximum_wire_replay() {
     unsigned visited=0;
     auto full=DbWalReplayV1::scan(fd,7,4,
         [&](const std::uint8_t* bytes,std::size_t n,std::uint64_t off) {
-            if (visited==0) assert(n==31 && off==0 && bytes[5]==1);
-            if (visited==1) assert(n==1118 && off==31 && bytes[5]==1);
-            if (visited==2) assert(n==94 && off==1149 && bytes[5]==2);
+            if (visited==0) {
+                assert(n==31 && off==0 && bytes[5]==1);
+                assert(std::equal(first.begin(), first.end(), bytes));
+            }
+            if (visited==1) {
+                assert(n==1118 && off==31 && bytes[5]==1);
+                assert(std::equal(maximum.begin(), maximum.end(), bytes));
+            }
+            if (visited==2) {
+                assert(n==94 && off==1149 && bytes[5]==2);
+                assert(std::equal(deletion.begin(), deletion.end(), bytes));
+            }
+            assert(visited < 3);
             ++visited;
         });
     assert(visited==3 && full.records==3 && full.valid_bytes==1243);
