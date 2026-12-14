@@ -56,6 +56,17 @@ int main(int argc, char** argv) {
             ir.find("c\"left\\00\"") != std::string::npos,
             "field ABI name was not emitted as a bounded NUL-terminated constant");
 
+    // Four acquisitions: two Push fields, one WriteField, one ReadField.
+    // Each has five post-acquire guards (token, width, extent, generation, cell).
+    const std::string release_call = " = call i32 @atto_inverted_owner_release_v1(i64 ";
+    std::size_t cleanup_edges = 0;
+    for (std::size_t pos = 0; (pos = ir.find(release_call, pos)) != std::string::npos; pos += release_call.size()) {
+        const auto end = ir.find('\n', pos);
+        if (end != std::string::npos && ir.compare(end + 1, 24, "  call void @llvm.trap()") == 0)
+            ++cleanup_edges;
+    }
+    require(cleanup_edges == 20, "missing lease release on post-acquire trap edge");
+
     // Unsupported mutation must fail before it can return a partial module.
     oreslang::dop::hir::LinearPlan erase_plan(schema, 2);
     erase_plan.push(2);

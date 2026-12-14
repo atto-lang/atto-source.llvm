@@ -27,11 +27,18 @@ class OwnerAbiI64LlvmEmitter final {
     void emit(const std::string& instruction) { code_ += "  " + instruction + "\n"; }
     static std::string llvm_i64(std::int64_t value) { return std::to_string(value); }
 
-    void require_i1(const std::string& condition, const char* reason) {
+    void require_i1(const std::string& condition, const char* reason,
+                    const std::string& live_token = {}) {
         const auto ok = label("ok");
         const auto fail = label("fail");
         emit("br i1 " + condition + ", label %" + ok + ", label %" + fail);
         code_ += fail + ":\n";
+        // A successful acquire owns a lease even when later metadata is invalid.
+        // Release before the terminal trap; never resume or touch the cell.
+        if (!live_token.empty()) {
+            const auto cleanup_status = temp();
+            emit(cleanup_status + " = call i32 @atto_inverted_owner_release_v1(i64 " + live_token + ")");
+        }
         emit("call void @llvm.trap()");
         emit("unreachable");
         code_ += ok + ":\n";
@@ -45,24 +52,25 @@ class OwnerAbiI64LlvmEmitter final {
     void require_metadata(const std::string& width_slot,
                           const std::string& extent_slot,
                           const std::string& actual_generation_slot,
-                          const std::string& generation_slot) {
+                          const std::string& generation_slot,
+                          const std::string& live_token) {
         const auto width = temp();
         emit(width + " = load i64, ptr " + width_slot + ", align 8");
         const auto width_ok = temp();
         emit(width_ok + " = icmp eq i64 " + width + ", 8");
-        require_i1(width_ok, "i64 cell width");
+        require_i1(width_ok, "i64 cell width", live_token);
         const auto extent = temp();
         emit(extent + " = load i64, ptr " + extent_slot + ", align 8");
         const auto extent_ok = temp();
         emit(extent_ok + " = icmp uge i64 " + extent + ", 8");
-        require_i1(extent_ok, "owner allocation extent");
+        require_i1(extent_ok, "owner allocation extent", live_token);
         const auto actual = temp();
         emit(actual + " = load i64, ptr " + actual_generation_slot + ", align 8");
         const auto expected = temp();
         emit(expected + " = load i64, ptr " + generation_slot + ", align 8");
         const auto generation_ok = temp();
         emit(generation_ok + " = icmp eq i64 " + actual + ", " + expected);
-        require_i1(generation_ok, "owner generation");
+        require_i1(generation_ok, "owner generation", live_token);
     }
     static std::string llvm_bytes(const std::string& value) {
         std::ostringstream out;
@@ -107,11 +115,17 @@ class OwnerAbiI64LlvmEmitter final {
              token_slot + ", ptr " + cell_slot + ", ptr " + width_slot +
              ", ptr " + extent_slot + ", ptr " + actual_generation_slot + ")");
         require_status(status);
-        require_metadata(width_slot, extent_slot, actual_generation_slot, generation_slot);
-        const auto cell = temp();
-        emit(cell + " = load ptr, ptr " + cell_slot + ", align 8");
         const auto token = temp();
         emit(token + " = load i64, ptr " + token_slot + ", align 8");
+        const auto token_ok = temp();
+        emit(token_ok + " = icmp ne i64 " + token + ", 0");
+        require_i1(token_ok, "nonzero lease token", token);
+        require_metadata(width_slot, extent_slot, actual_generation_slot, generation_slot, token);
+        const auto cell = temp();
+        emit(cell + " = load ptr, ptr " + cell_slot + ", align 8");
+        const auto cell_ok = temp();
+        emit(cell_ok + " = icmp ne ptr " + cell + ", null");
+        require_i1(cell_ok, "nonnull cell", token);
         return cell + "|" + token;
     }
     void release_cell(const std::string& token) {
@@ -163,7 +177,7 @@ public:
         code_ += "declare i32 @atto_inverted_owner_release_v1(i64)\n";
         for (std::size_t column = 0; column < 2; ++column) {
             const auto& name = module.layout().column(column).name;
-            if (name.empty() || name.size() >= 64)
+            if (name.empty() || name.size() >= 64 || name.find('\0') != std::string::npos)
                 throw std::invalid_argument("owner ABI field name outside bounded C ABI");
             code_ += "@owner.abi.field." + std::to_string(column) +
                 " = private unnamed_addr constant [" + std::to_string(name.size() + 1) +
