@@ -426,7 +426,7 @@ static void rearm_mints_new_generation_and_stale_token_cannot_notify(void) {
 int main(void) {
     send_winner_publishes_one_common_wake();
     other_source_winner_uses_same_common_wake();
-    stop_failure_winner_publishes_failed_common_wake();
+    stop_failure_winner_publishes_common_wake_with_failed_descriptor();
     immediate_terminal_is_published_after_coordinator_records_result();
     rearm_mints_new_generation_and_stale_token_cannot_notify();
     puts("NATIVE_SELECT_COMMON_WAKE_PASS send=1 other=1 stop_failed=1 immediate_recorded=1 rearm=1 physical_wake_fence=1 stale_notify=1");
