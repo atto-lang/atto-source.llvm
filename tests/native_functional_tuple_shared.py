@@ -30,6 +30,7 @@ def main():
     compiler = a.compiler.resolve(strict=True)
     clang = a.clang.resolve(strict=True)
     require(sha(compiler.read_bytes()) == a.compiler_sha256, "compiler pin")
+    print("SHARED_TUPLE_COMPILER_SHA256", a.compiler_sha256, flush=True)
     data = (Path(__file__).resolve().parent / "fixtures/net-native-tuple-corpus-v1.json").read_bytes()
     blob = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
     require(blob == "d9c3aa4bdb6df10b0a97d384fc5a0d9e7ab09aec", "canonical corpus identity")
