@@ -107,8 +107,65 @@ static void mixed_history(int mode, bool early) {
     auto observer=f.subscribe_ready([&](const Future::Subscription& s){assert(f.try_commit(s,again));});
     assert(!observer.active() && again.status==f.status());
 }
+
+static void mixed_race() {
+    unsigned future_wins=0,channel_wins=0,cancel_wins=0;
+    for(unsigned round=0;round<2048;++round) {
+        Future f;
+        Channel c;
+        Arbiter arb;
+        auto fr=arb.register_case(0),cr=arb.register_case(1);
+        Future::Result fv;
+        Channel::ReadResult cv;
+        int fw=0,cw=0;
+        auto fs=f.subscribe_ready([&](const Future::Subscription& s){
+            Future::Result r;
+            if(fr.try_win_if([&]{return f.try_commit(s,r);})) {fv=r;++fw;}
+        });
+        fr.arm([fs]{(void)fs.close();});
+        auto cs=c.subscribe_readable([&](const Channel::Subscription& s){
+            Channel::ReadResult r;
+            Channel::NotificationBatch batch;
+            if(cr.try_win_if([&]{return c.try_commit_read(s,r,batch);})) {cv=r;++cw;}
+            batch.dispatch();
+        });
+        cr.arm([cs]{(void)cs.close();});
+        std::atomic<unsigned> ready{0};
+        std::atomic<bool> start{false};
+        auto gate=[&]{
+            ready.fetch_add(1,std::memory_order_release);
+            while(!start.load(std::memory_order_acquire)) std::this_thread::yield();
+        };
+        bool cancelled=false;
+        std::thread producer([&]{gate();assert(f.resolve(42));});
+        std::thread writer([&]{gate();assert(c.try_write(17));});
+        std::thread canceller([&]{gate();cancelled=arb.cancel();});
+        while(ready.load(std::memory_order_acquire)!=3) std::this_thread::yield();
+        start.store(true,std::memory_order_release);
+        producer.join();writer.join();canceller.join();
+        assert(f.pending_waiters()==0 && c.pending_readers()==0 && arb.unarmed_loser_count()==0);
+        auto w=arb.winner();
+        if(w==0) {
+            ++future_wins;
+            assert(!cancelled && fw==1 && cw==0 && fv.value==42 && c.try_read()==17);
+        } else if(w==1) {
+            ++channel_wins;
+            assert(!cancelled && fw==0 && cw==1 && cv.value==17 && !c.try_read());
+        } else {
+            ++cancel_wins;
+            assert(cancelled && fw==0 && cw==0 && c.try_read()==17);
+        }
+        Future::Result again;
+        auto receipt=f.subscribe_ready([&](const Future::Subscription& s){assert(f.try_commit(s,again));});
+        assert(!receipt.active() && again.status==Future::Status::Value && again.value==42);
+    }
+    assert(future_wins+channel_wins+cancel_wins==2048);
+    std::printf("MIXED_SELECT_RACE_PASS rounds=2048 future=%u channel=%u cancel=%u\n",future_wins,channel_wins,cancel_wins);
+}
+
 int main(){
     callback_lifetime();
     for(int mode=0;mode<5;++mode)for(bool early:{false,true})mixed_history(mode,early);
     std::puts("FUTURE_CALLBACK_AND_MIXED_SELECT_PASS histories=10");
+    mixed_race();
 }
