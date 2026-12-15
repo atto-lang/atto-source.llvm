@@ -1,7 +1,7 @@
-// Two fire-and-forget guest messages; stop drains the bounded FIFO.
+// Two fire-and-forget guest messages; stop seals the bounded FIFO.
 define actor Worker as {
   let total: int = 0;
-  pub method on_message(int n): int {
+  pub mtd on_message(int n): int {
     total = total + n;
     return total;
   }
