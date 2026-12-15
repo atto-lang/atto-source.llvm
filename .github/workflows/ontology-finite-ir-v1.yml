@@ -1,0 +1,29 @@
+name: Finite ontology IR v1 (host only)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/FiniteOntologyIr.hpp'
+      - 'tests/ontology_finite_ir_v1_test.cpp'
+      - 'verification/ontology/**'
+      - '.github/workflows/ontology-finite-ir-v1.yml'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  host-fixtures:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact finite ontology data fixture corpus
+        run: |
+          set -euo pipefail
+          python3 verification/ontology/ontology_finite_ir_vectors.py > "$RUNNER_TEMP/ontology-vectors.tsv"
+          echo "aee5344ca2f4c155775ff6f7e8c28ecfdf4e4199cd8972d355e96a85958acd1e  $RUNNER_TEMP/ontology-vectors.tsv" | sha256sum -c -
+          g++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O2 -I src/main/cpp/oreslang/runtime tests/ontology_finite_ir_v1_test.cpp -o "$RUNNER_TEMP/native-test"
+          "$RUNNER_TEMP/native-test" < "$RUNNER_TEMP/ontology-vectors.tsv"
+          clang++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -I src/main/cpp/oreslang/runtime tests/ontology_finite_ir_v1_test.cpp -o "$RUNNER_TEMP/native-san"
+          "$RUNNER_TEMP/native-san" < "$RUNNER_TEMP/ontology-vectors.tsv"
