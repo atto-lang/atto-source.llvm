@@ -4022,7 +4022,7 @@ impl Parser {
                 match t.tok {
                     Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
                     Tok::RParen | Tok::RBracket | Tok::RBrace => depth = depth.saturating_sub(1),
-                    Tok::PipeGt | Tok::PipeLt if depth == 0 => return Err(Diagnostic::new(
+                    Tok::PipeGt if depth == 0 => return Err(Diagnostic::new(
                         t.pos, "E_SYNTAX", "group a pipeline argument or the whole bare call")),
                     _ => {}
                 }
