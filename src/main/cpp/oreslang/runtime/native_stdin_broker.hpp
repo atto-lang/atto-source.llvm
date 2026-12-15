@@ -234,14 +234,26 @@ public:
     // preflight, winner dispatch and loser abandonment. Caller chooses arm;
     // this is not a scheduling/fairness policy. Allocation failure before
     // winner consumption leaves both reservations intact.
+    struct Arm { NativeStdinStreamContinuation* gate; Op op; };
+    // Bounded trusted owner-lane selection; validate the entire set before
+    // consuming any outcome. No allocation in the coordinator itself.
+    static Read commit_many(const Arm* arms,std::size_t count,std::size_t winner) {
+        if(!arms||count<2||count>64||winner>=count)return {Status::StaleLease};
+        for(std::size_t i=0;i<count;++i){
+            auto* g=arms[i].gate;
+            if(!g||!g->owns(arms[i].op)||!g->held_||g->abandoned_)return {Status::StaleLease};
+            for(std::size_t j=0;j<i;++j)if(g==arms[j].gate)return {Status::StaleLease};
+        }
+        auto& w=arms[winner];
+        if(w.gate->wake_token()!=w.op)return {Status::Pending};
+        auto result=w.gate->dispatch(w.op);
+        for(std::size_t i=0;i<count;++i)if(i!=winner&&!arms[i].gate->abandon(arms[i].op))std::terminate();
+        return result;
+    }
     static Read commit_pair(NativeStdinStreamContinuation& winner,Op w,
                             NativeStdinStreamContinuation& loser,Op l) {
-        if(&winner==&loser||!winner.owns(w)||!winner.held_||winner.abandoned_||
-           !loser.owns(l)||!loser.held_||loser.abandoned_)return {Status::StaleLease};
-        if(winner.wake_token()!=w)return {Status::Pending};
-        auto result=winner.dispatch(w);
-        if(!loser.abandon(l))std::terminate(); // violated serialized owner invariant
-        return result;
+        const Arm arms[]={{&winner,w},{&loser,l}};
+        return commit_many(arms,2,0);
     }
     bool retire(Op op) noexcept {
         if(!owns(op)||retired_)return false;
