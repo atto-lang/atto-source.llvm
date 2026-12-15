@@ -97,6 +97,30 @@ int main(){
         assert(store.load_fenced(id,1).version==0);assert(!store.verify(id,"no-proof",1,b("deposit:100")));
         raw_sql(proofrollback,"DROP TRIGGER reject_proof");assert(store.append(command("no-proof",1,0)).last_version==2);
     }
+    const auto suppressed=db+"-suppressed";
+    {
+        SqliteCommandStore store(suppressed,"tenant-a");store.grant_epoch("bank",1);
+        raw_sql(suppressed,"CREATE TRIGGER silent BEFORE UPDATE ON fences BEGIN SELECT RAISE(IGNORE); END");
+        fail("DURABLE_WRITE_SUPPRESSED",[&]{store.grant_epoch("bank",2);});
+        assert(store.load_fenced(id,1).version==0);
+        raw_sql(suppressed,"DROP TRIGGER silent");
+        for(const auto* table:{"native_command_v2_events","native_command_v2_heads","native_command_v2_receipts","native_command_v2_proofs"}){
+            const auto trigger=std::string("CREATE TRIGGER silent BEFORE INSERT ON ")+table+" BEGIN SELECT RAISE(IGNORE); END";
+            raw_sql(suppressed,trigger.c_str());
+            fail("DURABLE_WRITE_SUPPRESSED",[&]{store.append(command("silent",1,0));});
+            raw_sql(suppressed,"DROP TRIGGER silent");
+            assert(store.load_fenced(id,1).version==0);
+            assert(!store.verify(id,"silent",1,b("deposit:100")));
+        }
+        raw_sql(suppressed,"CREATE TRIGGER rewrite AFTER INSERT ON native_command_v2_heads BEGIN UPDATE native_command_v2_heads SET version=99; END");
+        fail("DURABLE_WRITE_MISMATCH",[&]{store.append(command("silent",1,0));});
+        raw_sql(suppressed,"DROP TRIGGER rewrite");
+        raw_sql(suppressed,"CREATE TRIGGER rewrite AFTER INSERT ON native_command_v2_events BEGIN UPDATE native_command_v2_events SET payload=x'00' WHERE version=NEW.version; END");
+        fail("CORRUPT_COMMAND_PROOF",[&]{store.append(command("silent",1,0));});
+        raw_sql(suppressed,"DROP TRIGGER rewrite");
+        assert(store.load_fenced(id,1).version==0);
+        assert(store.append(command("silent",1,0)).last_version==2);
+    }
     fail("INVALID_PATH",[]{SqliteCommandStore bad(":memory:","tenant-a");});
     // Real second-insert failure must roll back head, both events and receipt.
     std::string rollback=db+"-rollback";
