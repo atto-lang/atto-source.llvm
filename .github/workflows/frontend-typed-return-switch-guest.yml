@@ -28,3 +28,5 @@ jobs:
           ATTOC="$PWD/target/debug/attoc" node tests/typed-switch-guest.mjs
           ATTOC="$PWD/target/debug/attoc" node tests/typed-braced-return-match-guest.mjs
           cargo test --locked --test return_match_completion
+          cargo test --locked --test bare_invocation_root_v1
+          ATTOC="$PWD/target/debug/attoc" node tests/marker-free-invocation-guest.mjs
