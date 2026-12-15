@@ -27,3 +27,11 @@ jobs:
           "$RUNNER_TEMP/native-test" < "$RUNNER_TEMP/ontology-vectors.tsv"
           clang++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -I src/main/cpp/oreslang/runtime tests/ontology_finite_ir_v1_test.cpp -o "$RUNNER_TEMP/native-san"
           "$RUNNER_TEMP/native-san" < "$RUNNER_TEMP/ontology-vectors.tsv"
+      - name: Execute exact finite grounding and limit controls
+        run: |
+          set -euo pipefail
+          python3 verification/ontology/ontology_finite_ir_grounding_v1.py > "$RUNNER_TEMP/grounding.tsv"
+          echo "c22fee23382cd61de374384231dbcbc946c62e544d0e98bdbc1713f5c9500218  $RUNNER_TEMP/grounding.tsv" | sha256sum -c -
+          test "$(wc -l < "$RUNNER_TEMP/grounding.tsv")" -eq 516
+          "$RUNNER_TEMP/native-test" < "$RUNNER_TEMP/grounding.tsv"
+          "$RUNNER_TEMP/native-san" < "$RUNNER_TEMP/grounding.tsv"
