@@ -110,114 +110,85 @@ same/older generations and terminal generation exhaustion fail closed. Stale
 selection/arm generations fail closed. The select arbiter is fixed-capacity and
 performs no allocation or guest callback during commit.
 
+A source registration may also transfer its arm into a source-owned **BOUND**
+state. For selectable send this happens at scheduler submission: after the
+handoff, a copied generic token no longer has authority to call the generic
+commit/detach APIs. Only the scheduler may commit that BOUND arm at the real
+mailbox-credit boundary, or detach it during cancellation/setup failure. This
+prevents a coordinator or stale helper from naming the send arm as winner before
+the destination can actually accept the message.
+
+The runtime now also has one common, pre-reserved continuation wake per select
+generation. It is separate from every source descriptor and retains a
+generation-scoped physical loan on the arbiter. A winning source publishes this
+wake only after its winner commit; losing sources leave it untouched for the
+actual winner. The wake carries winner-arm identity as result metadata and runs
+on the selecting actor's authenticated continuation lane. Arbiter rearm requires
+both zero active arm tokens **and zero physical select loans**. Wake identity is
+cleared before the physical-loan count reaches zero, so a later generation
+cannot alias a RESERVED/READY/EXECUTING callback from the previous generation.
+
 This is intentionally **not** implemented by wrapping a normal READY
 `send_async` Future after the fact. Ordinary READY already means irrevocable
 mailbox admission, which is too late for a losing select arm to roll back.
 
+Static FAIR state is also scoped to the compiler source site, not to the
+process/VM group. The current two-send source scaffold keeps a fixed 64-entry
+table keyed by the compiler source token; each site owns its own monotonic
+ticket and normalizes that ticket by the arm count. Different static select
+sites therefore cannot perturb each other's first/next arm order. The table is
+bounded and site/ticket exhaustion fails closed rather than allocating or
+wrapping. This matches the Java static-ticket contract and must eventually be
+extended with explicit actor/site identity when native select is admitted
+inside actor methods.
+
+Additional stale-generation hardening is normative for this substrate:
+
+- the generation-scoped `arm_count` is atomic metadata and is published before
+  the OPEN release-store; registration acquires OPEN before reading the bound,
+  then rechecks generation/bound after taking its active-token fence;
+- seal requires the caller's exact selection generation. A delayed cancellation
+  or finalizer from generation N cannot detach registrations in N+1;
+- async scheduler callbacks observe the winner through a generation-fenced
+  query using the generation carried by their descriptor/common-wake capability.
+  A stale completion cannot attribute a later generation's winner to itself.
+
 Current non-claims remain important:
 - the source parser/type checker still rejects native static/dynamic select;
-- there is not yet a common source continuation wake bound to a select
-  generation;
+- the common wake is runtime substrate only; compiler-generated select
+  continuation capture/result storage is not yet lowered from `.ores`;
 - Channel/Future/stream arms are not yet integrated with this arbiter;
 - FAIR/priority/random source policies are not yet implemented;
 - object mailbox payloads remain outside the current scalar source slice.
 
-The next vertical step is a common generation-fenced select continuation that
-all registered sources can notify after arbitration, followed by one static
-compiled `.ores` fixture. Until then, existing fail-closed source fixtures
-must remain unchanged.
+The next vertical step is compiler-owned select continuation/result storage
+using this common generation wake, followed by one static two-arm compiled
+`.ores` fixture. Until that source lowering is complete, existing fail-closed
+select fixtures must remain unchanged.
 
-## October 26 — one common select-generation continuation wake
+## Common wake regression recovery
 
-The next runtime layer reserves **one** producer continuation wake for an
-entire select generation. It reuses the scheduler's existing preallocated
-eight-credit wake escrow; there is no per-arm guest callback queue.
+The historical common-wake branch is reconciled onto the stronger explicit
+generation-scoped physical-loan API above. READY on the common wake is a
+winner notification, not a successful operation status; the send descriptor
+or coordinator-owned result carries the exact outcome. A manually published
+synchronous terminal event records its status before publication. The
+forward-ported test exercises send and alternate-source winners, STOP failure,
+synchronous terminal publication, and stale generation/physical retirement.
+No historical per-token wake coordinate API is reintroduced.
 
-The scheduler mints the nonzero selection generation and reserves one generic
-wake bound to the producer continuation. The coordinator then:
+## Candidate immediate mailbox/default source slice
 
-1. registers **all** arm tokens in the fixed-capacity arbiter;
-2. attaches every token to that exact common wake identity;
-3. only then submits source-specific operations.
-
-An arm token carries numeric wake coordinates plus the arbiter pointer and
-selection generation. The underlying `WakeCredit` is independently tagged
-with that exact arbiter pointer/generation. This extra tag is required because
-ordinary generic wakes also use `descriptor_slot == UINT64_MAX`; descriptor
-coordinates alone are not proof of select authority.
-
-When an async mailbox send wins, the scheduler publishes the common wake
-automatically after the send outcome and mailbox admission are committed.
-A pending send that wins with STOP/resource failure publishes the same wake as
-FAILED. A losing send publishes nothing. For an **immediate synchronous
-terminal** result (for example, target already stopped), the send operation
-commits the select winner but does not publish the wake itself: the coordinator
-must first store the exact result, then publish the common wake, so the resumed
-continuation cannot race uninitialized result state. Non-send sources follow
-the same record-result-before-publish rule.
-
-The common wake's `completion_code` is `arm_index + 1`; it identifies the
-winner but is not a guest value or error payload. Source-specific result/error
-storage remains in the compiler/runtime select frame.
-
-Generation reuse is physically fenced, not merely logically fenced. A select
-arbiter may rearm only after:
-
-- the prior generation is terminal;
-- all prior arm tokens are retired; **and**
-- the prior common wake has fully left RESERVED/READY/EXECUTING and the wake
-  callback has returned.
-
-The scheduler tags and scans the exact arbiter/generation to prove that last
-condition. Old tokens cannot publish a new generation's wake, and ordinary
-generic wakes cannot alias a select wake.
-
-This still does **not** enable guest source `select`. The next compiler slice
-must allocate one bounded select continuation frame, lower a tiny static arm
-set to this runtime protocol, clean up all loser registrations on partial setup
-failure, and prove one real `.ores` program through LLVM and native execution.
-Existing unsupported source-select fixtures remain fail-closed until that
-vertical proof exists.
-
-## October 26 — first executable source try-select slice
-
-LLVM now has one deliberately closed source/compiler vertical slice over the
-same scheduler-native select authority:
-
-```ores
-try select {
-  when worker.send_async(1): -> {
-    chosen = 43;
-  }
-  default -> {
-    chosen = 42;
-  }
-}
-```
-
-This form is nonblocking and accepts exactly one `ActorRef.send_async(i64)`
-operation plus one explicit default arm in trusted zero-argument `main`.
-Both arms are synchronous scalar assignments in this first slice. The compiler
-builds an explicit `NativeTrySelectSite`, type/ownership checks both branches,
-and lowers one checked runtime call plus real LLVM winner/default CFG.
-
-The runtime uses the existing scheduler async-send descriptor and the same
-`OresNativeSelectArbiter`; there is no source-only mailbox queue or shadow
-credit state. If mailbox credit is immediately admissible, the send arm must
-win before message publication. If the send remains pending, default wins,
-the losing descriptor is cancelled/released, and no payload may later appear.
-Terminal send failure remains an operation event rather than silently falling
-through to default.
-
-Selection generations never wrap or recycle. Even this stack-local try-select
-fails closed at generation exhaustion so later suspension/general-select work
-cannot inherit an ABA exception.
-
-This does **not** implement blocking `select`, `nb select`, Channel
-read/write, Future completion arms, Observable/Stream arms, dynamic
-`select from`, arbitrary branch bodies, or source-level use of the common
-generation wake. Those remain fail-closed until their compiler/runtime
-continuation and ownership contracts are executable.
+This reconciled branch targets one discarded-result `try select` in trusted
+zero-argument scalar main: one selectable scalar mailbox send, one explicit
+default, synchronous scalar assignments, one matching STOP and a final return.
+The runtime performs a single scheduler-linearized try-send probe. Mailbox-full
+chooses default; terminal or resource failure remains an exact failure.
+No pending async descriptor, Future, wake or continuation is allocated for
+this slice. General typed Option results and multi-arm probe semantics remain
+unsupported. See the proposed immediate-probe refinement in atto-spec #820.
+This candidate must pass actual source compilation and native execution before
+qualification; it does not establish wider Future-first parity.
 
 ## Native implementation acceptance requirements
 

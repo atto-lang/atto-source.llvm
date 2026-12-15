@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define CHECK(x) do { if (!(x)) abort(); } while (0)
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "COMMON_WAKE_FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); abort(); } } while (0)
 
 typedef struct {
     atomic_int block;
@@ -20,6 +20,8 @@ typedef struct {
     atomic_uint wake_count;
     atomic_int wake_seen;
     atomic_int wake_outcome;
+    atomic_int require_recorded_status;
+    atomic_int recorded_status;
     atomic_int hold_wake;
     atomic_int wake_entered;
     atomic_int wake_exited;
@@ -53,6 +55,9 @@ static void wake_callback(
             &state->hold_wake, memory_order_acquire))
         sched_yield();
 
+    if (atomic_load_explicit(&state->require_recorded_status, memory_order_acquire))
+        CHECK(atomic_load_explicit(&state->recorded_status, memory_order_acquire)
+            == ORES_NATIVE_SEND_TERMINATED);
     state->wake_ticket = ticket;
     atomic_store_explicit(
         &state->wake_completion, ticket.completion_code, memory_order_release);
@@ -124,25 +129,25 @@ static void stop_pair(
     CHECK(ores_native_actor_scheduler_try_destroy(scheduler));
 }
 
+/* Current parent uses an explicit generation-scoped physical wake ticket.
+ * Notification READY indicates a committed winner, not success of its payload.
+ * The descriptor or coordinator-owned result retains the precise status. */
 static void reserve_and_attach(
         OresNativeActorScheduler* scheduler,
         OresNativeActorRef producer,
         OresNativeSelectArbiter* select,
-        OresNativeWakeTicket* wake,
+        OresNativeSelectWakeTicket* wake,
         OresNativeSelectToken* a,
         OresNativeSelectToken* b,
         uint64_t continuation_generation) {
-    CHECK(ores_native_actor_scheduler_reserve_select_wake(
-        scheduler, select, 2, producer,
-        71, continuation_generation, 1, wake));
-    CHECK(wake->descriptor_slot == UINT64_MAX);
-    CHECK(wake->descriptor_generation != 0);
+    CHECK(ores_native_select_arbiter_init(select, continuation_generation, 2));
     CHECK(ores_native_select_register(select, 0, a));
     CHECK(ores_native_select_register(select, 1, b));
-    CHECK(ores_native_actor_scheduler_attach_select_wake(
-        scheduler, a, *wake));
-    CHECK(ores_native_actor_scheduler_attach_select_wake(
-        scheduler, b, *wake));
+    CHECK(ores_native_actor_scheduler_reserve_select_wake(
+        scheduler, producer, select, continuation_generation,
+        71, continuation_generation, 1, wake));
+    CHECK(wake->wake.descriptor_slot == UINT64_MAX);
+    CHECK(wake->wake.descriptor_generation == continuation_generation);
 }
 
 static void send_winner_publishes_one_common_wake(void) {
@@ -158,15 +163,15 @@ static void send_winner_publishes_one_common_wake(void) {
     wait_entered(&state);
 
     OresNativeSelectArbiter select = {0};
-    OresNativeWakeTicket wake = {0};
+    OresNativeSelectWakeTicket wake = {0};
     OresNativeSelectToken send_arm = {0}, other_arm = {0};
     reserve_and_attach(
         scheduler, producer, &select, &wake,
         &send_arm, &other_arm, 101);
 
     OresNativeAsyncSendTicket send = {0};
-    CHECK(ores_native_actor_scheduler_submit_selectable_async(
-        scheduler, target, 2, send_arm, &send)
+    CHECK(ores_native_actor_scheduler_submit_selectable_async_with_wake(
+        scheduler, target, 2, send_arm, wake, &send)
         == ORES_NATIVE_SEND_ACCEPTED);
     expect_send_state(
         scheduler, send,
@@ -197,6 +202,7 @@ static void send_winner_publishes_one_common_wake(void) {
         &state.observed_count, memory_order_acquire) == 2);
     CHECK(state.observed[0] == 1 && state.observed[1] == 2);
 
+    CHECK(ores_native_actor_scheduler_wait_select_wake_retired(scheduler, wake));
     stop_pair(scheduler, target, producer);
 }
 
@@ -213,27 +219,28 @@ static void other_source_winner_uses_same_common_wake(void) {
     wait_entered(&state);
 
     OresNativeSelectArbiter select = {0};
-    OresNativeWakeTicket wake = {0};
+    OresNativeSelectWakeTicket wake = {0};
     OresNativeSelectToken send_arm = {0}, other_arm = {0};
     reserve_and_attach(
         scheduler, producer, &select, &wake,
         &send_arm, &other_arm, 102);
 
     OresNativeAsyncSendTicket send = {0};
-    CHECK(ores_native_actor_scheduler_submit_selectable_async(
-        scheduler, target, 11, send_arm, &send)
+    CHECK(ores_native_actor_scheduler_submit_selectable_async_with_wake(
+        scheduler, target, 11, send_arm, wake, &send)
         == ORES_NATIVE_SEND_ACCEPTED);
 
     CHECK(ores_native_select_try_commit(other_arm)
         == ORES_NATIVE_SELECT_WON);
     CHECK(ores_native_actor_scheduler_publish_select_wake(
-        scheduler, other_arm, ORES_NATIVE_WAKE_READY)
+        scheduler, wake, other_arm)
         == ORES_NATIVE_WAKE_PUBLISHED);
-    CHECK(ores_native_actor_scheduler_publish_select_wake(
-        scheduler, other_arm, ORES_NATIVE_WAKE_READY)
-        == ORES_NATIVE_WAKE_INVALID);
+
 
     wait_wake(&state);
+    CHECK(ores_native_actor_scheduler_wait_select_wake_retired(scheduler, wake));
+    CHECK(ores_native_actor_scheduler_publish_select_wake(
+        scheduler, wake, other_arm) == ORES_NATIVE_WAKE_INVALID);
     CHECK(atomic_load_explicit(
         &state.wake_count, memory_order_acquire) == 1);
     CHECK(atomic_load_explicit(
@@ -248,10 +255,11 @@ static void other_source_winner_uses_same_common_wake(void) {
     CHECK(atomic_load_explicit(
         &state.observed_count, memory_order_acquire) == 1);
     CHECK(state.observed[0] == 10);
+    CHECK(ores_native_actor_scheduler_wait_select_wake_retired(scheduler, wake));
     stop_pair(scheduler, target, producer);
 }
 
-static void stop_failure_winner_publishes_failed_common_wake(void) {
+static void stop_failure_winner_publishes_common_wake_with_failed_descriptor(void) {
     State state = {0};
     atomic_store(&state.block, 1);
     atomic_store(&state.wake_outcome, -1);
@@ -264,15 +272,15 @@ static void stop_failure_winner_publishes_failed_common_wake(void) {
     wait_entered(&state);
 
     OresNativeSelectArbiter select = {0};
-    OresNativeWakeTicket wake = {0};
+    OresNativeSelectWakeTicket wake = {0};
     OresNativeSelectToken send_arm = {0}, other_arm = {0};
     reserve_and_attach(
         scheduler, producer, &select, &wake,
         &send_arm, &other_arm, 103);
 
     OresNativeAsyncSendTicket send = {0};
-    CHECK(ores_native_actor_scheduler_submit_selectable_async(
-        scheduler, target, 21, send_arm, &send)
+    CHECK(ores_native_actor_scheduler_submit_selectable_async_with_wake(
+        scheduler, target, 21, send_arm, wake, &send)
         == ORES_NATIVE_SEND_ACCEPTED);
 
     CHECK(ores_native_actor_scheduler_stop_sealed(scheduler, target));
@@ -281,7 +289,7 @@ static void stop_failure_winner_publishes_failed_common_wake(void) {
         &state.wake_count, memory_order_acquire) == 1);
     CHECK(atomic_load_explicit(
         &state.wake_outcome, memory_order_acquire)
-        == ORES_NATIVE_WAKE_FAILED);
+        == ORES_NATIVE_WAKE_READY);
     CHECK(atomic_load_explicit(
         &state.wake_completion, memory_order_acquire) == 1);
     expect_send_state(
@@ -294,12 +302,15 @@ static void stop_failure_winner_publishes_failed_common_wake(void) {
 
     atomic_store_explicit(&state.block, 0, memory_order_release);
     CHECK(ores_native_actor_scheduler_wait_done(scheduler, target));
+    CHECK(ores_native_actor_scheduler_wait_select_wake_retired(scheduler, wake));
     stop_pair(scheduler, target, producer);
 }
 
 static void immediate_terminal_is_published_after_coordinator_records_result(void) {
     State state = {0};
     atomic_store(&state.wake_outcome, -1);
+    atomic_store(&state.require_recorded_status, 1);
+    atomic_store(&state.recorded_status, ORES_NATIVE_SEND_INVALID_REF);
     OresNativeActorRef target = {0}, producer = {0};
     OresNativeActorScheduler* scheduler =
         open_pair(&state, &target, &producer);
@@ -308,7 +319,7 @@ static void immediate_terminal_is_published_after_coordinator_records_result(voi
     CHECK(ores_native_actor_scheduler_wait_done(scheduler, target));
 
     OresNativeSelectArbiter select = {0};
-    OresNativeWakeTicket wake = {0};
+    OresNativeSelectWakeTicket wake = {0};
     OresNativeSelectToken send_arm = {0}, other_arm = {0};
     reserve_and_attach(
         scheduler, producer, &select, &wake,
@@ -326,21 +337,21 @@ static void immediate_terminal_is_published_after_coordinator_records_result(voi
     /* The coordinator records the synchronous exact status before publishing
      * the common continuation, so the resumed guest cannot race uninitialized
      * result state. */
-    const OresNativeSendStatus recorded = status;
-    CHECK(recorded == ORES_NATIVE_SEND_TERMINATED);
+    atomic_store_explicit(&state.recorded_status, status, memory_order_release);
     CHECK(ores_native_actor_scheduler_publish_select_wake(
-        scheduler, send_arm, ORES_NATIVE_WAKE_FAILED)
+        scheduler, wake, send_arm)
         == ORES_NATIVE_WAKE_PUBLISHED);
     wait_wake(&state);
     CHECK(atomic_load_explicit(
         &state.wake_completion, memory_order_acquire) == 1);
     CHECK(atomic_load_explicit(
         &state.wake_outcome, memory_order_acquire)
-        == ORES_NATIVE_WAKE_FAILED);
+        == ORES_NATIVE_WAKE_READY);
     CHECK(ores_native_select_try_commit(other_arm)
         == ORES_NATIVE_SELECT_LOST);
     CHECK(ores_native_select_active_tokens(&select) == 0);
 
+    CHECK(ores_native_actor_scheduler_wait_select_wake_retired(scheduler, wake));
     stop_pair(scheduler, target, producer);
 }
 
@@ -352,7 +363,7 @@ static void rearm_mints_new_generation_and_stale_token_cannot_notify(void) {
         open_pair(&state, &target, &producer);
 
     OresNativeSelectArbiter select = {0};
-    OresNativeWakeTicket first_wake = {0};
+    OresNativeSelectWakeTicket first_wake = {0};
     OresNativeSelectToken first = {0}, first_loser = {0};
     reserve_and_attach(
         scheduler, producer, &select, &first_wake,
@@ -365,17 +376,13 @@ static void rearm_mints_new_generation_and_stale_token_cannot_notify(void) {
 
     atomic_store_explicit(&state.hold_wake, 1, memory_order_release);
     CHECK(ores_native_actor_scheduler_publish_select_wake(
-        scheduler, first, ORES_NATIVE_WAKE_READY)
+        scheduler, first_wake, first)
         == ORES_NATIVE_WAKE_PUBLISHED);
     while (!atomic_load_explicit(
             &state.wake_entered, memory_order_acquire))
         sched_yield();
 
-    OresNativeWakeTicket refused = {0};
-    CHECK(!ores_native_actor_scheduler_rearm_select_wake(
-        scheduler, &select, 2, producer,
-        71, 106, 1, &refused));
-    CHECK(refused.slot_generation == 0);
+    CHECK(!ores_native_select_arbiter_rearm(&select, 106, 2));
 
     atomic_store_explicit(&state.hold_wake, 0, memory_order_release);
     wait_wake(&state);
@@ -386,26 +393,25 @@ static void rearm_mints_new_generation_and_stale_token_cannot_notify(void) {
         &state.wake_exited, memory_order_acquire));
 
     reset_wake(&state);
-    OresNativeWakeTicket second_wake = {0};
-    CHECK(ores_native_actor_scheduler_rearm_select_wake(
-        scheduler, &select, 2, producer,
-        71, 106, 1, &second_wake));
+    OresNativeSelectWakeTicket second_wake = {0};
+    CHECK(ores_native_actor_scheduler_wait_select_wake_retired(scheduler, first_wake));
+    CHECK(ores_native_select_arbiter_rearm(&select, 106, 2));
     OresNativeSelectToken second = {0}, second_loser = {0};
     CHECK(ores_native_select_register(&select, 0, &second));
     CHECK(ores_native_select_register(&select, 1, &second_loser));
     CHECK(second.selection_generation != first_generation);
-    CHECK(ores_native_actor_scheduler_attach_select_wake(
-        scheduler, &second, second_wake));
-    CHECK(ores_native_actor_scheduler_attach_select_wake(
-        scheduler, &second_loser, second_wake));
+    CHECK(ores_native_actor_scheduler_reserve_select_wake(
+        scheduler, producer, &select, 106, 71, 106, 1, &second_wake));
 
     CHECK(ores_native_actor_scheduler_publish_select_wake(
-        scheduler, first, ORES_NATIVE_WAKE_READY)
+        scheduler, first_wake, first)
         == ORES_NATIVE_WAKE_INVALID);
+    CHECK(ores_native_actor_scheduler_publish_select_wake(
+        scheduler, second_wake, first) == ORES_NATIVE_WAKE_INVALID);
     CHECK(ores_native_select_try_commit(second_loser)
         == ORES_NATIVE_SELECT_WON);
     CHECK(ores_native_actor_scheduler_publish_select_wake(
-        scheduler, second_loser, ORES_NATIVE_WAKE_READY)
+        scheduler, second_wake, second_loser)
         == ORES_NATIVE_WAKE_PUBLISHED);
     wait_wake(&state);
     CHECK(atomic_load_explicit(
@@ -413,13 +419,14 @@ static void rearm_mints_new_generation_and_stale_token_cannot_notify(void) {
     CHECK(ores_native_select_detach(second));
     CHECK(ores_native_select_active_tokens(&select) == 0);
 
+    CHECK(ores_native_actor_scheduler_wait_select_wake_retired(scheduler, second_wake));
     stop_pair(scheduler, target, producer);
 }
 
 int main(void) {
     send_winner_publishes_one_common_wake();
     other_source_winner_uses_same_common_wake();
-    stop_failure_winner_publishes_failed_common_wake();
+    stop_failure_winner_publishes_common_wake_with_failed_descriptor();
     immediate_terminal_is_published_after_coordinator_records_result();
     rearm_mints_new_generation_and_stale_token_cannot_notify();
     puts("NATIVE_SELECT_COMMON_WAKE_PASS send=1 other=1 stop_failed=1 immediate_recorded=1 rearm=1 physical_wake_fence=1 stale_notify=1");
