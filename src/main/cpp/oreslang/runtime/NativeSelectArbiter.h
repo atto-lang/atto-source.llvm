@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include "oreslang/runtime/NativeSelectToken.h"
 
 /*
@@ -44,6 +45,9 @@ typedef enum {
 typedef struct OresNativeSelectArbiter {
     atomic_uint_fast64_t generation;
     atomic_uint_fast64_t winner;
+    /* One arbitration word: transient operation pins plus persistent token/
+     * wake pins. SIZE_MAX is exclusive reset authority, never a count. */
+    atomic_size_t generation_entries;
     atomic_size_t active_tokens;
     /* Physical continuation/wake loans fence generation reuse even after
      * every source registration token has logically retired. */
@@ -64,6 +68,7 @@ static inline int ores_native_select_arbiter_init(
         return 0;
     atomic_init(&arbiter->generation, generation);
     atomic_init(&arbiter->winner, UINT64_C(0));
+    atomic_init(&arbiter->generation_entries, (size_t)0);
     atomic_init(&arbiter->active_tokens, (size_t)0);
     atomic_init(&arbiter->active_physical_loans, (size_t)0);
     atomic_init(&arbiter->arm_count, arm_count);
@@ -74,7 +79,34 @@ static inline int ores_native_select_arbiter_init(
     return 1;
 }
 
-static inline int ores_native_select_arbiter_rearm(
+/* Shared entry must precede any generation-specific mutation. Persistent
+ * pins keep the gate nonzero until each token/physical loan is retired.
+ * A valid mandatory retirement cannot encounter exclusive reset.
+ * Count overflow is an invariant violation, not a silently lost release. */
+static inline int ores_native_select_entry_pin(OresNativeSelectArbiter* arbiter) {
+    if (!arbiter) return 0;
+    size_t current = atomic_load_explicit(&arbiter->generation_entries,
+        memory_order_acquire);
+    while (current != SIZE_MAX) {
+        if (current == SIZE_MAX - 1) abort();
+        if (atomic_compare_exchange_weak_explicit(&arbiter->generation_entries,
+                &current, current + 1, memory_order_acq_rel, memory_order_acquire))
+            return 1;
+    }
+    return 0;
+}
+static inline void ores_native_select_entry_unpin(OresNativeSelectArbiter* arbiter) {
+    const size_t before = atomic_fetch_sub_explicit(&arbiter->generation_entries,
+        (size_t)1, memory_order_acq_rel);
+    if (before == 0 || before == SIZE_MAX) abort();
+}
+static inline void ores_native_select_retire_token_pinned(OresNativeSelectArbiter* arbiter) {
+    if (!atomic_fetch_sub_explicit(&arbiter->active_tokens, (size_t)1,
+            memory_order_acq_rel)) abort();
+    ores_native_select_entry_unpin(arbiter); /* persistent pin */
+}
+
+static inline int ores_native_select_arbiter_rearm_exclusive(
         OresNativeSelectArbiter* arbiter,
         uint64_t generation,
         size_t arm_count) {
@@ -144,11 +176,24 @@ static inline int ores_native_select_arbiter_rearm(
 
 /*
  * Retain one generation-scoped physical continuation/wake loan. The retain is
- * lock-free but rechecks generation/winner after increment; rearm also checks
- * the loan count before and after claiming REARMING, so neither side can reset
- * the generation underneath an in-flight retain.
+ * lock-free; a transient entry excludes reset while the persistent loan pin
+ * is installed. Retain defensive generation/winner rechecks.
  */
-static inline int ores_native_select_retain_physical_loan(
+static inline int ores_native_select_arbiter_rearm(
+        OresNativeSelectArbiter* arbiter, uint64_t generation, size_t arm_count) {
+    if (!arbiter) return 0;
+    size_t expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&arbiter->generation_entries,
+            &expected, SIZE_MAX, memory_order_acq_rel, memory_order_acquire))
+        return 0;
+    const int result = ores_native_select_arbiter_rearm_exclusive(
+        arbiter, generation, arm_count);
+    atomic_store_explicit(&arbiter->generation_entries, (size_t)0,
+        memory_order_release);
+    return result;
+}
+
+static inline int ores_native_select_retain_physical_loan_pinned(
         OresNativeSelectArbiter* arbiter,
         uint64_t generation) {
     if (!arbiter || !generation || generation == UINT64_MAX
@@ -158,6 +203,7 @@ static inline int ores_native_select_retain_physical_loan(
                 &arbiter->winner, memory_order_acquire) != 0)
         return 0;
 
+    if (!ores_native_select_entry_pin(arbiter)) abort(); /* persistent loan */
     atomic_fetch_add_explicit(
         &arbiter->active_physical_loans, (size_t)1, memory_order_acq_rel);
 
@@ -169,12 +215,13 @@ static inline int ores_native_select_retain_physical_loan(
         atomic_fetch_sub_explicit(
             &arbiter->active_physical_loans, (size_t)1,
             memory_order_acq_rel);
+        ores_native_select_entry_unpin(arbiter);
         return 0;
     }
     return 1;
 }
 
-static inline int ores_native_select_release_physical_loan(
+static inline int ores_native_select_release_physical_loan_pinned(
         OresNativeSelectArbiter* arbiter,
         uint64_t generation) {
     if (!arbiter || !generation
@@ -189,10 +236,26 @@ static inline int ores_native_select_release_physical_loan(
                 &current,
                 current - 1,
                 memory_order_acq_rel,
-                memory_order_acquire))
+                memory_order_acquire)) {
+            ores_native_select_entry_unpin(arbiter); /* persistent loan */
             return 1;
+        }
     }
     return 0;
+}
+
+static inline int ores_native_select_retain_physical_loan(OresNativeSelectArbiter* arbiter, uint64_t generation) {
+    if (!ores_native_select_entry_pin(arbiter)) return 0;
+    const int result = ores_native_select_retain_physical_loan_pinned(arbiter, generation);
+    ores_native_select_entry_unpin(arbiter);
+    return result;
+}
+
+static inline int ores_native_select_release_physical_loan(OresNativeSelectArbiter* arbiter, uint64_t generation) {
+    if (!ores_native_select_entry_pin(arbiter)) return 0;
+    const int result = ores_native_select_release_physical_loan_pinned(arbiter, generation);
+    ores_native_select_entry_unpin(arbiter);
+    return result;
 }
 
 static inline size_t ores_native_select_active_physical_loans(
@@ -203,7 +266,7 @@ static inline size_t ores_native_select_active_physical_loans(
         : 0;
 }
 
-static inline int ores_native_select_register(
+static inline int ores_native_select_register_pinned(
         OresNativeSelectArbiter* arbiter,
         uint64_t arm,
         OresNativeSelectToken* out) {
@@ -228,23 +291,32 @@ static inline int ores_native_select_register(
             || arm >= selection_arm_count)
         return 0;
 
+#ifdef ORES_NATIVE_SELECT_TEST_ENTRY_HOOK
+    ORES_NATIVE_SELECT_TEST_ENTRY_HOOK(arbiter, 1);
+#endif
+    if (!ores_native_select_entry_pin(arbiter)) abort(); /* persistent token */
     unsigned expected = ORES_NATIVE_SELECT_ARM_EMPTY;
     if (!atomic_compare_exchange_strong_explicit(
             &arbiter->arms[arm].state,
             &expected,
             ORES_NATIVE_SELECT_ARM_REGISTERING,
             memory_order_acq_rel,
-            memory_order_acquire))
+            memory_order_acquire)) {
+        ores_native_select_entry_unpin(arbiter);
         return 0;
+    }
+#ifdef ORES_NATIVE_SELECT_TEST_ENTRY_HOOK
+    ORES_NATIVE_SELECT_TEST_ENTRY_HOOK(arbiter, 2);
+#endif
 
     atomic_fetch_add_explicit(
         &arbiter->active_tokens, (size_t)1, memory_order_acq_rel);
 
     /*
-     * Seal or a completed rearm may have raced the initial OPEN observation.
-     * active_tokens now prevents any *new* rearm from completing until this
-     * registration retires, while the generation equality rejects one which
-     * linearized before our token fence became visible.
+     * Seal may have raced the initial OPEN observation. The transient entry
+     * pin excludes reset before claim/accounting, and the persistent pin
+     * excludes reset until the token retires. Retain defensive generation
+     * and bound revalidation.
      */
     if (atomic_load_explicit(
             &arbiter->winner, memory_order_acquire) != 0
@@ -257,8 +329,7 @@ static inline int ores_native_select_register(
             &arbiter->arms[arm].state,
             ORES_NATIVE_SELECT_ARM_DETACHED,
             memory_order_release);
-        atomic_fetch_sub_explicit(
-            &arbiter->active_tokens, (size_t)1, memory_order_acq_rel);
+        ores_native_select_retire_token_pinned(arbiter);
         return 0;
     }
 
@@ -269,8 +340,7 @@ static inline int ores_native_select_register(
             &arbiter->arms[arm].state,
             ORES_NATIVE_SELECT_ARM_DETACHED,
             memory_order_release);
-        atomic_fetch_sub_explicit(
-            &arbiter->active_tokens, (size_t)1, memory_order_acq_rel);
+        ores_native_select_retire_token_pinned(arbiter);
         return 0;
     }
     ++arm_generation;
@@ -303,17 +373,25 @@ static inline int ores_native_select_register(
                 ORES_NATIVE_SELECT_ARM_DETACHED,
                 memory_order_acq_rel,
                 memory_order_acquire))
-            atomic_fetch_sub_explicit(
-                &arbiter->active_tokens, (size_t)1, memory_order_acq_rel);
+            ores_native_select_retire_token_pinned(arbiter);
         *out = (OresNativeSelectToken){0};
         return 0;
     }
     return 1;
 }
 
+static inline int ores_native_select_register(OresNativeSelectArbiter* arbiter,
+        uint64_t arm, OresNativeSelectToken* out) {
+    if (out) *out = (OresNativeSelectToken){0};
+    if (!ores_native_select_entry_pin(arbiter)) return 0;
+    const int result = ores_native_select_register_pinned(arbiter, arm, out);
+    ores_native_select_entry_unpin(arbiter);
+    return result;
+}
+
 /* Identity and REGISTERED state are distinct from whether arbitration is OPEN.
  * A source handoff must still retire a valid registered loser after a winner. */
-static inline int ores_native_select_token_registration_identity(
+static inline int ores_native_select_token_registration_identity_pinned(
         OresNativeSelectToken token) {
     if (!token.arbiter || !token.selection_generation
             || !token.arm_generation
@@ -331,11 +409,25 @@ static inline int ores_native_select_token_registration_identity(
     return 1;
 }
 
-static inline int ores_native_select_token_registered(
+static inline int ores_native_select_token_registration_identity(OresNativeSelectToken token) {
+    if (!ores_native_select_entry_pin(token.arbiter)) return 0;
+    const int result = ores_native_select_token_registration_identity_pinned(token);
+    ores_native_select_entry_unpin(token.arbiter);
+    return result;
+}
+
+static inline int ores_native_select_token_registered_pinned(
         OresNativeSelectToken token) {
-    return ores_native_select_token_registration_identity(token)
+    return ores_native_select_token_registration_identity_pinned(token)
         && atomic_load_explicit(
             &token.arbiter->winner, memory_order_acquire) == 0;
+}
+
+static inline int ores_native_select_token_registered(OresNativeSelectToken token) {
+    if (!ores_native_select_entry_pin(token.arbiter)) return 0;
+    const int result = ores_native_select_token_registered_pinned(token);
+    ores_native_select_entry_unpin(token.arbiter);
+    return result;
 }
 
 /*
@@ -347,7 +439,7 @@ static inline int ores_native_select_token_registered(
  * or stale helper from declaring a selectable send the winner before the
  * source's real irreversible commit point (mailbox-credit publication).
  */
-static inline int ores_native_select_bind_source(
+static inline int ores_native_select_bind_source_pinned(
         OresNativeSelectToken token) {
     if (!token.arbiter || !token.selection_generation
             || !token.arm_generation
@@ -383,15 +475,20 @@ static inline int ores_native_select_bind_source(
                 ORES_NATIVE_SELECT_ARM_DETACHED,
                 memory_order_acq_rel,
                 memory_order_acquire))
-            atomic_fetch_sub_explicit(
-                &token.arbiter->active_tokens, (size_t)1,
-                memory_order_acq_rel);
+            ores_native_select_retire_token_pinned(token.arbiter);
         return 0;
     }
     return 1;
 }
 
-static inline int ores_native_select_token_bound(
+static inline int ores_native_select_bind_source(OresNativeSelectToken token) {
+    if (!ores_native_select_entry_pin(token.arbiter)) return 0;
+    const int result = ores_native_select_bind_source_pinned(token);
+    ores_native_select_entry_unpin(token.arbiter);
+    return result;
+}
+
+static inline int ores_native_select_token_bound_pinned(
         OresNativeSelectToken token) {
     if (!token.arbiter || !token.selection_generation
             || !token.arm_generation
@@ -410,8 +507,15 @@ static inline int ores_native_select_token_bound(
         &token.arbiter->winner, memory_order_acquire) == 0;
 }
 
+static inline int ores_native_select_token_bound(OresNativeSelectToken token) {
+    if (!ores_native_select_entry_pin(token.arbiter)) return 0;
+    const int result = ores_native_select_token_bound_pinned(token);
+    ores_native_select_entry_unpin(token.arbiter);
+    return result;
+}
+
 static inline OresNativeSelectCommitResult
-ores_native_select_try_commit_bound(OresNativeSelectToken token) {
+ores_native_select_try_commit_bound_pinned(OresNativeSelectToken token) {
     if (!token.arbiter || !token.selection_generation
             || !token.arm_generation
             || atomic_load_explicit(
@@ -444,8 +548,7 @@ ores_native_select_try_commit_bound(OresNativeSelectToken token) {
             &token.arbiter->arms[token.arm].state,
             ORES_NATIVE_SELECT_ARM_COMMITTED,
             memory_order_release);
-        atomic_fetch_sub_explicit(
-            &token.arbiter->active_tokens, (size_t)1, memory_order_acq_rel);
+        ores_native_select_retire_token_pinned(token.arbiter);
         return ORES_NATIVE_SELECT_WON;
     }
 
@@ -453,15 +556,21 @@ ores_native_select_try_commit_bound(OresNativeSelectToken token) {
         &token.arbiter->arms[token.arm].state,
         ORES_NATIVE_SELECT_ARM_DETACHED,
         memory_order_release);
-    atomic_fetch_sub_explicit(
-        &token.arbiter->active_tokens, (size_t)1, memory_order_acq_rel);
+    ores_native_select_retire_token_pinned(token.arbiter);
     return winner == ORES_NATIVE_SELECT_WINNER_SEALED
             || winner == ORES_NATIVE_SELECT_WINNER_REARMING
         ? ORES_NATIVE_SELECT_SEALED
         : ORES_NATIVE_SELECT_LOST;
 }
 
-static inline int ores_native_select_detach_bound(
+static inline OresNativeSelectCommitResult ores_native_select_try_commit_bound(OresNativeSelectToken token) {
+    if (!ores_native_select_entry_pin(token.arbiter)) return ORES_NATIVE_SELECT_INVALID;
+    const OresNativeSelectCommitResult result = ores_native_select_try_commit_bound_pinned(token);
+    ores_native_select_entry_unpin(token.arbiter);
+    return result;
+}
+
+static inline int ores_native_select_detach_bound_pinned(
         OresNativeSelectToken token) {
     if (!token.arbiter || !token.selection_generation
             || !token.arm_generation
@@ -481,12 +590,18 @@ static inline int ores_native_select_detach_bound(
             memory_order_acq_rel,
             memory_order_acquire))
         return 0;
-    atomic_fetch_sub_explicit(
-        &token.arbiter->active_tokens, (size_t)1, memory_order_acq_rel);
+    ores_native_select_retire_token_pinned(token.arbiter);
     return 1;
 }
 
-static inline OresNativeSelectCommitResult ores_native_select_try_commit(
+static inline int ores_native_select_detach_bound(OresNativeSelectToken token) {
+    if (!ores_native_select_entry_pin(token.arbiter)) return 0;
+    const int result = ores_native_select_detach_bound_pinned(token);
+    ores_native_select_entry_unpin(token.arbiter);
+    return result;
+}
+
+static inline OresNativeSelectCommitResult ores_native_select_try_commit_pinned(
         OresNativeSelectToken token) {
     if (!token.arbiter || !token.selection_generation
             || !token.arm_generation
@@ -520,8 +635,7 @@ static inline OresNativeSelectCommitResult ores_native_select_try_commit(
             &token.arbiter->arms[token.arm].state,
             ORES_NATIVE_SELECT_ARM_COMMITTED,
             memory_order_release);
-        atomic_fetch_sub_explicit(
-            &token.arbiter->active_tokens, (size_t)1, memory_order_acq_rel);
+        ores_native_select_retire_token_pinned(token.arbiter);
         return ORES_NATIVE_SELECT_WON;
     }
 
@@ -529,39 +643,51 @@ static inline OresNativeSelectCommitResult ores_native_select_try_commit(
         &token.arbiter->arms[token.arm].state,
         ORES_NATIVE_SELECT_ARM_DETACHED,
         memory_order_release);
-    atomic_fetch_sub_explicit(
-        &token.arbiter->active_tokens, (size_t)1, memory_order_acq_rel);
+    ores_native_select_retire_token_pinned(token.arbiter);
     return winner == ORES_NATIVE_SELECT_WINNER_SEALED
             || winner == ORES_NATIVE_SELECT_WINNER_REARMING
         ? ORES_NATIVE_SELECT_SEALED
         : ORES_NATIVE_SELECT_LOST;
+}
+
+static inline OresNativeSelectCommitResult ores_native_select_try_commit(OresNativeSelectToken token) {
+    if (!ores_native_select_entry_pin(token.arbiter)) return ORES_NATIVE_SELECT_INVALID;
+    const OresNativeSelectCommitResult result = ores_native_select_try_commit_pinned(token);
+    ores_native_select_entry_unpin(token.arbiter);
+    return result;
+}
+
+static inline int ores_native_select_detach_pinned(OresNativeSelectToken token) {
+    if (!token.arbiter || !token.selection_generation
+            || !token.arm_generation
+            || atomic_load_explicit(
+                &token.arbiter->generation, memory_order_acquire)
+                != token.selection_generation
+            || token.arm >= atomic_load_explicit(&token.arbiter->arm_count, memory_order_acquire)
+            || atomic_load_explicit(
+                &token.arbiter->arms[token.arm].generation,
+                memory_order_acquire) != token.arm_generation)
+        return 0;
+    unsigned expected = ORES_NATIVE_SELECT_ARM_REGISTERED;
+    if (!atomic_compare_exchange_strong_explicit(
+            &token.arbiter->arms[token.arm].state,
+            &expected,
+            ORES_NATIVE_SELECT_ARM_DETACHED,
+            memory_order_acq_rel,
+            memory_order_acquire))
+        return 0;
+    ores_native_select_retire_token_pinned(token.arbiter);
+    return 1;
 }
 
 static inline int ores_native_select_detach(OresNativeSelectToken token) {
-    if (!token.arbiter || !token.selection_generation
-            || !token.arm_generation
-            || atomic_load_explicit(
-                &token.arbiter->generation, memory_order_acquire)
-                != token.selection_generation
-            || token.arm >= atomic_load_explicit(&token.arbiter->arm_count, memory_order_acquire)
-            || atomic_load_explicit(
-                &token.arbiter->arms[token.arm].generation,
-                memory_order_acquire) != token.arm_generation)
-        return 0;
-    unsigned expected = ORES_NATIVE_SELECT_ARM_REGISTERED;
-    if (!atomic_compare_exchange_strong_explicit(
-            &token.arbiter->arms[token.arm].state,
-            &expected,
-            ORES_NATIVE_SELECT_ARM_DETACHED,
-            memory_order_acq_rel,
-            memory_order_acquire))
-        return 0;
-    atomic_fetch_sub_explicit(
-        &token.arbiter->active_tokens, (size_t)1, memory_order_acq_rel);
-    return 1;
+    if (!ores_native_select_entry_pin(token.arbiter)) return 0;
+    const int result = ores_native_select_detach_pinned(token);
+    ores_native_select_entry_unpin(token.arbiter);
+    return result;
 }
 
-static inline int ores_native_select_seal(
+static inline int ores_native_select_seal_pinned(
         OresNativeSelectArbiter* arbiter,
         uint64_t generation) {
     if (!arbiter || !generation || generation == UINT64_MAX
@@ -604,8 +730,7 @@ static inline int ores_native_select_seal(
                 ORES_NATIVE_SELECT_ARM_DETACHED,
                 memory_order_acq_rel,
                 memory_order_acquire)) {
-            atomic_fetch_sub_explicit(
-                &arbiter->active_tokens, (size_t)1, memory_order_acq_rel);
+            ores_native_select_retire_token_pinned(arbiter);
             continue;
         }
         state = ORES_NATIVE_SELECT_ARM_BOUND;
@@ -615,10 +740,16 @@ static inline int ores_native_select_seal(
                 ORES_NATIVE_SELECT_ARM_DETACHED,
                 memory_order_acq_rel,
                 memory_order_acquire))
-            atomic_fetch_sub_explicit(
-                &arbiter->active_tokens, (size_t)1, memory_order_acq_rel);
+            ores_native_select_retire_token_pinned(arbiter);
     }
     return sealed_before_winner;
+}
+
+static inline int ores_native_select_seal(OresNativeSelectArbiter* arbiter, uint64_t generation) {
+    if (!ores_native_select_entry_pin(arbiter)) return 0;
+    const int result = ores_native_select_seal_pinned(arbiter, generation);
+    ores_native_select_entry_unpin(arbiter);
+    return result;
 }
 
 static inline int ores_native_select_winner_generation(
