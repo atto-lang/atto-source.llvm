@@ -1,6 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "oreslang/runtime/NativeActorScheduler.h"
+static void select_entry_hook(void* arbiter, unsigned phase);
+#define ORES_NATIVE_SELECT_TEST_ENTRY_HOOK(a, p) select_entry_hook((void*)(a), (p))
 #include "oreslang/runtime/NativeSelectArbiter.h"
+#undef ORES_NATIVE_SELECT_TEST_ENTRY_HOOK
 
 #include <pthread.h>
 #include <sched.h>
@@ -10,6 +13,68 @@
 #include <stdlib.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "SELECT_SEND_FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); abort(); } } while (0)
+
+/* Only this test translation unit enables the hook. Force the exact
+ * pre-claim and claim-before-accounting interleavings from spec #817. */
+static _Atomic(void*) hook_arbiter;
+static atomic_uint hook_phase;
+static atomic_int hook_entered;
+static atomic_int hook_resume;
+
+static void select_entry_hook(void* arbiter, unsigned phase) {
+    if (atomic_load_explicit(&hook_arbiter, memory_order_acquire) != arbiter
+            || atomic_load_explicit(&hook_phase, memory_order_acquire) != phase)
+        return;
+    atomic_store_explicit(&hook_entered, 1, memory_order_release);
+    while (!atomic_load_explicit(&hook_resume, memory_order_acquire))
+        sched_yield();
+}
+
+typedef struct {
+    OresNativeSelectArbiter* arbiter;
+    int registered;
+    OresNativeSelectToken token;
+} EntryRace;
+
+static void* register_with_hook(void* raw) {
+    EntryRace* r = (EntryRace*)raw;
+    r->registered = ores_native_select_register(r->arbiter, 0, &r->token);
+    return NULL;
+}
+
+static void deterministic_generation_entry_fence(void) {
+    for (unsigned phase = 1; phase <= 2; ++phase) {
+        OresNativeSelectArbiter arbiter = {0};
+        CHECK(ores_native_select_arbiter_init(&arbiter, 900, 1));
+        atomic_store_explicit(&hook_phase, phase, memory_order_release);
+        atomic_store_explicit(&hook_entered, 0, memory_order_release);
+        atomic_store_explicit(&hook_resume, 0, memory_order_release);
+        atomic_store_explicit(&hook_arbiter, &arbiter, memory_order_release);
+        EntryRace r = {&arbiter, 0, {0}};
+        pthread_t thread;
+        CHECK(pthread_create(&thread, NULL, register_with_hook, &r) == 0);
+        while (!atomic_load_explicit(&hook_entered, memory_order_acquire))
+            sched_yield();
+        CHECK(ores_native_select_active_tokens(&arbiter) == 0);
+        CHECK(ores_native_select_seal(&arbiter, 900));
+        /* An old implementation that only checks active_tokens would
+         * successfully reset here and let the stale registrar poison N+1. */
+        CHECK(!ores_native_select_arbiter_rearm(&arbiter, 901, 1));
+        atomic_store_explicit(&hook_resume, 1, memory_order_release);
+        CHECK(pthread_join(thread, NULL) == 0);
+        atomic_store_explicit(&hook_arbiter, NULL, memory_order_release);
+        CHECK(!r.registered && !r.token.arbiter);
+        CHECK(ores_native_select_active_tokens(&arbiter) == 0);
+        CHECK(atomic_load_explicit(&arbiter.generation_entries,
+            memory_order_acquire) == 0);
+        CHECK(ores_native_select_arbiter_rearm(&arbiter, 901, 1));
+        OresNativeSelectToken next = {0};
+        CHECK(ores_native_select_register(&arbiter, 0, &next));
+        CHECK(ores_native_select_try_commit(next) == ORES_NATIVE_SELECT_WON);
+        CHECK(atomic_load_explicit(&arbiter.generation_entries,
+            memory_order_acquire) == 0);
+    }
+}
 
 typedef struct {
     atomic_int block;
@@ -980,12 +1045,13 @@ int main(void) {
     sealed_selection_never_publishes_pending_send();
     stale_bound_descriptor_cannot_commit_rearmed_generation();
     concurrent_arms_have_exactly_one_winner();
+    deterministic_generation_entry_fence();
     concurrent_rearm_and_registration_use_atomic_arm_bound();
     physical_select_loan_fences_generation_rearm();
     rearm_generation_is_strictly_monotonic();
     stale_seal_cannot_cancel_rearmed_generation();
     stale_winner_observer_cannot_read_rearmed_generation();
     stale_select_generation_fails_closed();
-    puts("NATIVE_SELECTABLE_SEND_PASS loser_no_publish=1 credit_commit=1 stop_terminal=1 stop_after_other=1 immediate=1 registration_exhaustion_not_winner=1 exhaustion_after_winner=cancelled monotonic_generation=1 immediate_terminated=1 common_wake=1 common_wake_idempotent=1 common_wake_cancel=1 scheduler_token_handoff=1 sealed_no_publish=1 stale_bound_rearm=1 concurrent_winner=512 atomic_arm_bound=1 physical_rearm_fence=1 stale_seal_fence=1 stale_winner_fence=1 stale_generation=1");
+    puts("NATIVE_SELECTABLE_SEND_PASS loser_no_publish=1 credit_commit=1 stop_terminal=1 stop_after_other=1 immediate=1 registration_exhaustion_not_winner=1 exhaustion_after_winner=cancelled monotonic_generation=1 immediate_terminated=1 common_wake=1 common_wake_idempotent=1 common_wake_cancel=1 scheduler_token_handoff=1 sealed_no_publish=1 stale_bound_rearm=1 concurrent_winner=512 atomic_arm_bound=1 deterministic_entry_fence=2 physical_rearm_fence=1 stale_seal_fence=1 stale_winner_fence=1 stale_generation=1");
     return 0;
 }
