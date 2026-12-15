@@ -354,6 +354,8 @@ static int run_native_effect_analysis(const oreslang::Program& program,
            << " shown=" << std::min(shown, std::size_t{100})
            << "; no full-language effect, guest execution, or runtime proof\n";
     return 0;
+}
+
 // This deliberately narrow strict AOT admission path proves *static scalar
 // call graph closure* before LLVM IR emission. It is not proof of actor heaps,
 // complete guest AOT, whole-program no-GC, WCET, or linker/FFI reachability.
@@ -1178,7 +1180,6 @@ int main(int argc, char** argv) {
     bool wasm32_target = false;
     bool owner_backed_inverted_abi = false;
     bool cortex_m_target = false;
-    bool tenant_vm_guest = false;
     std::string hosted_linux_triple;
     bool tenant_vm_guest = false;
     bool atto_scalar_actor_abi = false;
@@ -2320,7 +2321,6 @@ int main(int argc, char** argv) {
             // so unsupported target features cannot hide in unreachable code.
             (void)oreslang::emit_verified_llvm_ir(
                 ast, wasm32_target, cortex_m_target,
-                bounded_allocator_provider, {}, tenant_vm_guest);
                 bounded_allocator_provider, {}, actor_region_v1_aot, {}, {},
                 tenant_vm_guest, hosted_linux_triple.empty() ? nullptr : hosted_linux_triple.c_str(), atto_scalar_actor_abi);
 
@@ -2333,7 +2333,6 @@ int main(int argc, char** argv) {
         }
         std::cout << oreslang::emit_verified_llvm_ir(
                 ast, wasm32_target, cortex_m_target,
-                bounded_allocator_provider, isolate_entry, tenant_vm_guest);
                 bounded_allocator_provider, isolate_entry, actor_region_v1_aot,
                 checked_source_logs ? checked_source_logs->routines
                                     : std::vector<oreslang::CheckedSourceRoutineV1>{},

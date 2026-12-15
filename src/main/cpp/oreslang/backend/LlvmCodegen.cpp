@@ -1397,7 +1397,6 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                                   bool cortex_m_target,
                                   bool bounded_allocator_provider,
                                   const std::string& isolate_entry,
-                                  bool tenant_vm_guest) {
                                   bool actor_region_v1,
                                   const std::vector<CheckedSourceRoutineV1>& checked_routines,
                                   const std::vector<CheckedLogSiteV1>& checked_sites,
