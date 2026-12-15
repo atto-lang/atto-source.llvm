@@ -394,6 +394,41 @@ static void shared_descriptor_gate(){
     std::cout<<"PASS shared descriptor gate: one-shot/stream handoff, physical replay and selection\n";
 }
 
+
+static void multi_selection_commit(){
+    using G=atto::io::NativeStdinStreamContinuation<Host>;
+    for(unsigned winner=0;winner<3;winner++){
+        G a(8,8),b(8,8),c(8,8);G* gates[]={&a,&b,&c};
+        auto bl=b.open();auto x=a.reserve_read(),y=b.reserve_next(bl.token),z=c.reserve_read();
+        typename G::Arm arms[]={{&a,x.token},{&b,y.token},{&c,z.token}};
+        for(unsigned i=0;i<3;i++){
+            auto p=gates[i]->drive();assert(p.action==A::ReadChunk);
+            assert(gates[i]->complete_chunk(p.ticket,i==0?"a\n":i==1?"b\n":"c\n")==C::Accepted);
+            assert(gates[i]->drive().action==A::Published);
+        }
+        assert(G::commit_many(arms,3,winner).status==S::Pending);
+        assert(gates[winner]->retire(arms[winner].op));
+        auto invalid=arms[2];arms[2].op={};
+        assert(G::commit_many(arms,3,winner).status==S::StaleLease);
+        arms[2]=arms[0];assert(G::commit_many(arms,3,winner).status==S::StaleLease);
+        arms[2]=invalid;
+        assert(G::commit_many(arms,65,winner).status==S::StaleLease);
+        assert(G::commit_many(arms,3,3).status==S::StaleLease);
+        assert(gates[winner]->wake_token()==arms[winner].op);
+        assert(G::commit_many(arms,3,winner).record==std::string(1,char('a'+winner)));
+        assert(G::commit_many(arms,3,winner).status==S::StaleLease);
+        for(unsigned i=0;i<3;i++)if(i!=winner){
+            assert(gates[i]->dispatch(arms[i].op).status==S::StaleLease);
+            assert(gates[i]->retire(arms[i].op));
+            auto n=i==1?b.reserve_next(bl.token):gates[i]->begin_read();
+            assert(n.result.status==S::Pending&&gates[i]->retire(n.token));
+            assert(gates[i]->dispatch(n.token).record==std::string(1,char('a'+i)));
+        }
+        assert(b.close(bl.token));for(auto* g:gates){g->revoke();assert(g->quiescent());}
+    }
+    std::cout<<"PASS multi selection commit: mixed arms, all winners, preflight and loser replay\n";
+}
+
 static void persistent_stream_gate(){
     using G=atto::io::NativeStdinStreamContinuation<Host>;
     G g(8,16),other(8,16);
@@ -451,6 +486,7 @@ int main(int argc,char**){
     stream_demand_cancellation();
     pair_selection_commit();
     shared_descriptor_gate();
+    multi_selection_commit();
     persistent_stream_gate();
     for(unsigned cut=1;cut<6;++cut){
         B b(8,16); const std::string bytes="\xf0\x9f\x98\x80\r\n\nlast";
