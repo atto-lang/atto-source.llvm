@@ -16,11 +16,12 @@ template <std::size_t Limit = 64>
 class NativeRequiredOperationScope final {
     static_assert(Limit > 0 && Limit <= 4096);
     enum class Phase { Free, Active, Settled };
-    struct Slot { Phase phase = Phase::Free; std::uint64_t generation = 0; };
+    struct Slot { Phase phase = Phase::Free; std::uint64_t generation = 0; bool cancel_claimed = false; };
     struct State {
         std::mutex mutex;
         std::array<Slot, Limit> slots{};
         std::size_t pending = 0;
+        std::size_t deliveries = 0;
         std::uint64_t faults = 0;
         std::uint64_t next = 1;
         bool sealed = false;
@@ -29,7 +30,33 @@ class NativeRequiredOperationScope final {
     std::shared_ptr<State> state_ = std::make_shared<State>();
 public:
     enum class Outcome { Ok, Cancelled, Fault };
-    struct Snapshot { std::size_t pending; std::uint64_t faults; bool sealed; bool cancelled; bool drained; };
+    struct Snapshot { std::size_t pending; std::uint64_t faults; bool sealed; bool cancelled; bool drained; std::size_t cancellation_deliveries; };
+    class Lease;
+    // A scheduler claims a cancellation delivery once, then retains the claim
+    // until its notification/cleanup returns. Abandonment reports a fault.
+    // The delivery is advisory: operation commit/settlement still arbitrates
+    // separately. No user callback is invoked by this registry.
+    class CancellationClaim final {
+        friend class Lease;
+        std::shared_ptr<State> state_;
+        explicit CancellationClaim(std::shared_ptr<State> state) noexcept
+            : state_(std::move(state)) {}
+    public:
+        CancellationClaim(const CancellationClaim&) = delete;
+        CancellationClaim& operator=(const CancellationClaim&) = delete;
+        CancellationClaim(CancellationClaim&&) noexcept = default;
+        CancellationClaim& operator=(CancellationClaim&&) = delete;
+        ~CancellationClaim() { complete(true); }
+        bool complete(bool failed = false) {
+            if (!state_) return false;
+            auto state = std::move(state_);
+            std::lock_guard<std::mutex> guard(state->mutex);
+            if (failed && state->faults != std::numeric_limits<std::uint64_t>::max())
+                ++state->faults;
+            --state->deliveries;
+            return true;
+        }
+    };
     class Lease final {
         friend class NativeRequiredOperationScope;
         std::shared_ptr<State> state_;
@@ -68,6 +95,15 @@ public:
             if (!matches(Phase::Active) || state_->cancelled) return std::nullopt;
             return admit_locked(state_);
         }
+        std::optional<CancellationClaim> claim_cancellation() const {
+            std::lock_guard<std::mutex> guard(state_->mutex);
+            auto& slot = state_->slots[slot_];
+            if (!matches(Phase::Active) || !state_->cancelled || slot.cancel_claimed)
+                return std::nullopt;
+            slot.cancel_claimed = true;
+            ++state_->deliveries;
+            return CancellationClaim(state_);
+        }
         bool cancellation_requested() const {
             std::lock_guard<std::mutex> guard(state_->mutex);
             return matches(Phase::Active) && state_->cancelled;
@@ -82,6 +118,7 @@ private:
             if (s.phase != Phase::Free) continue;
             s.generation = state->next++;
             s.phase = Phase::Active;
+            s.cancel_claimed = false;
             ++state->pending;
             return Lease(state, i, s.generation);
         }
@@ -110,7 +147,8 @@ public:
     Snapshot snapshot() const {
         std::lock_guard<std::mutex> guard(state_->mutex);
         return {state_->pending, state_->faults, state_->sealed, state_->cancelled,
-                state_->sealed && state_->pending == 0};
+                state_->sealed && state_->pending == 0 && state_->deliveries == 0,
+                state_->deliveries};
     }
 };
 } // namespace oreslang::runtime
