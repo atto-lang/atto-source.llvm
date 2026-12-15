@@ -37,6 +37,7 @@ fn scalar_type(t: Type) -> Result<&'static str, String> {
     match t {
         Type::Int => Ok("i64"),
         Type::Bool => Ok("i1"),
+        Type::Float => Ok("double"),
         Type::Void => Ok("void"),
         // A generation checked capability, never an address or raw state pointer.
         Type::ActorRef(_) => Ok("i32"),
@@ -88,6 +89,8 @@ struct FunctionEmitter<'a> {
     terminated: bool,
     block_name: String,
     slots: Vec<Type>,
+    // Explicitly scoped hosted scalar FP64; actor/core/cache profiles unchanged.
+    allow_float: bool,
     // Only copied scalar parameters whose slots are never written use incoming SSA.
     direct_params: Vec<bool>,
     stable_symbols: Option<&'a [String]>,
@@ -97,9 +100,12 @@ struct FunctionEmitter<'a> {
 }
 
 impl<'a> FunctionEmitter<'a> {
-    fn new(program: &'a TProgram, func: &'a TFunc) -> Result<Self, String> {
+    fn new(program: &'a TProgram, func: &'a TFunc, allow_float: bool) -> Result<Self, String> {
         let mut slots = func.params.clone();
         slots.extend(func.locals.iter().copied());
+        if !allow_float && (func.ret == Type::Float || slots.contains(&Type::Float)) {
+            return Err("E_UNSUPPORTED_NATIVE_TYPE: float outside hosted scalar profile".into());
+        }
         for t in &slots {
             if scalar_type(*t)? == "void" {
                 return Err("E_UNSUPPORTED_NATIVE_TYPE: void local".into());
@@ -112,7 +118,7 @@ impl<'a> FunctionEmitter<'a> {
         Self::scan_parameter_writes(&func.body, &mut direct_params);
         Ok(Self {
             program, func, out: String::new(), counter: 0,
-            terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None, direct_callees: Default::default(),
+            terminated: false, block_name: String::new(), slots, allow_float, direct_params, stable_symbols: None, direct_callees: Default::default(),
             loop_targets: Vec::new(),
         })
     }
@@ -208,8 +214,25 @@ impl<'a> FunctionEmitter<'a> {
     }
 
     fn expr(&mut self, expr: &TE) -> Result<String, String> {
+        if expr.ty == Type::Float && !self.allow_float {
+            return Err("E_UNSUPPORTED_NATIVE_TYPE: float outside hosted scalar profile".into());
+        }
         match &expr.e {
             TExpr::I64(n) => Ok(n.to_string()),
+            // Exact binary64 literal encoding, including signed zero and subnormals.
+            TExpr::F64(n) => Ok(format!("0x{:016X}", n.to_bits())),
+            TExpr::FNeg(value) => {
+                let x = self.expr(value)?;
+                let tmp = self.id("v");
+                self.instr(format!("%{tmp} = fneg double {x}"));
+                Ok(format!("%{tmp}"))
+            }
+            TExpr::IntToFloat(value) => {
+                let x = self.expr(value)?;
+                let tmp = self.id("v");
+                self.instr(format!("%{tmp} = sitofp i64 {x} to double"));
+                Ok(format!("%{tmp}"))
+            }
             TExpr::Bool(b) => Ok(if *b { "true" } else { "false" }.to_string()),
             TExpr::Local(slot) => {
                 let idx = *slot as usize;
@@ -241,6 +264,20 @@ impl<'a> FunctionEmitter<'a> {
                 let a = self.expr(lhs)?;
                 let b = self.expr(rhs)?;
                 let ty = scalar_type(lhs.ty)?;
+                if ty == "double" {
+                    // No fast-math or contraction flags: retain IEEE ordered comparisons,
+                    // with unordered not-equal matching the existing Wasm scalar semantics.
+                    let operation = match op {
+                        BinOp::Add => "fadd", BinOp::Sub => "fsub", BinOp::Mul => "fmul",
+                        BinOp::Eq => "fcmp oeq", BinOp::Ne => "fcmp une",
+                        BinOp::Lt => "fcmp olt", BinOp::Le => "fcmp ole",
+                        BinOp::Gt => "fcmp ogt", BinOp::Ge => "fcmp oge",
+                        _ => return Err("E_UNSUPPORTED_NATIVE_FLOAT_OP: only add/sub/mul and comparisons".into()),
+                    };
+                    let tmp = self.id("v");
+                    self.instr(format!("%{tmp} = {operation} double {a}, {b}"));
+                    return Ok(format!("%{tmp}"));
+                }
                 match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul => {
                         if ty != "i64" {
@@ -638,7 +675,7 @@ impl<'a> FunctionEmitter<'a> {
             if idx < self.func.params.len() {
                 self.instr(format!("store {llty} %arg{idx}, ptr %local{idx}"));
             } else {
-                let zero = if ty == Type::Bool { "false" } else { "0" };
+                let zero = match ty { Type::Bool => "false", Type::Float => "0x0000000000000000", _ => "0" };
                 self.instr(format!("store {llty} {zero}, ptr %local{idx}"));
             }
         }
@@ -1063,7 +1100,8 @@ fn compile_ir_impl_export(
         }
     }
     for (idx, func) in typed.funcs.iter().enumerate() {
-        let mut emitter = FunctionEmitter::new(&typed, func)?;
+        let allow_float = profile == LibraryProfile::Hosted && effect_profile.is_none() && partitions.is_none() && !native_actor_mode && qualified_export.is_none();
+        let mut emitter = FunctionEmitter::new(&typed, func, allow_float)?;
         if partitions.is_some() { emitter.stable_symbols = Some(&symbols); }
         let (body, direct_callees) = emitter.emit_with_callees(idx)?;
         if let Some(parts) = partitions.as_deref_mut() {
@@ -1094,7 +1132,7 @@ fn compile_ir_impl_export(
                     TStmt::GlobalSet(*slot, value.clone())).collect(),
             };
             init.body.push(TStmt::Return(None));
-            out.push_str(&FunctionEmitter::new(&typed, &init)?
+            out.push_str(&FunctionEmitter::new(&typed, &init, false)?
                 .emit(typed.funcs.len() + idx)?);
             out.push('\n');
         }
@@ -1718,5 +1756,25 @@ mod native_mixed_scalar_ssa_tests {
         ] {
             assert!(compile_ir(&bad).is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod hosted_fp64_tests {
+    use super::*;
+    #[test]
+    fn hosted_fp64_lowers_exact_literals_and_arithmetic() {
+        let source = "pub fnc main(): int { val float a = 1.5; val float b = -0.25; val float c = a*b + 2.0; if c neq 1.625 then return 7; fi return 42; }";
+        let ir = compile_ir(source).expect("hosted scalar float");
+        for token in ["0x3FF8000000000000", "fneg double", "fmul double", "fadd double", "fcmp une double", "alloca double"] {
+            assert!(ir.contains(token), "missing {token}: {ir}");
+        }
+        assert!(!ir.contains(" fast "));
+        assert!(compile_ir_with_profile(source, LibraryProfile::FreestandingCore).is_err());
+    }
+    #[test]
+    fn unsupported_float_division_and_immutable_write_remain_rejected() {
+        assert!(compile_ir("pub fnc main(): int { val float a = 1.0 / 2.0; return 42; }").is_err());
+        assert!(compile_ir("pub fnc main(): int { val float a = 1.0; set a <- 2.0; return 42; }").is_err());
     }
 }
