@@ -86,6 +86,8 @@ def main():
     ap.add_argument("--clang", required=True)
     ap.add_argument("--root", required=True)
     ap.add_argument("--sanitize", action="store_true")
+    ap.add_argument("--try-select-only", action="store_true",
+                    help="Run only the explicit immediate try-select profile; not full actor qualification")
     args = ap.parse_args()
     root = pathlib.Path(args.root)
     fixtures = root / "tests" / "fixtures"
@@ -104,7 +106,7 @@ def main():
         ("source-actor-send-async-two-pc.ores", 1, 3, None),
         ("source-actor-send-async-future.ores", 1, 2, None),
         ("source-actor-send-async-future-local.ores", 1, 2, None),
-        ("source-actor-try-select-send-default.ores", 1, None, None),
+        ("source-actor-try-select-send-default.ores", 1, 1, None),
         ("source-actor-typed-ref.ores", 1, 2, 3),
         ("source-actor-await-ready.ores", 1, 2, 3),
         ("source-actor-await-worker.ores", 1, 2, 3),
@@ -195,6 +197,13 @@ def main():
         "source-actor-send-async-three-pc-reject.ores":
             "native source supports at most two direct send_async await PCs",
     }
+    if args.try_select_only:
+        positives = [case for case in positives
+                     if case[0] == "source-actor-try-select-send-default.ores"]
+        negatives = {name: diagnostic for name, diagnostic in negatives.items()
+                     if name.startswith("source-actor-try-select-send-default-")}
+        assert len(positives) == 1 and len(negatives) == 3, (
+            "try-select profile inventory drift", positives, negatives)
     for name, diagnostic in negatives.items():
         flags = ["--experimental-owned-int"] if (
             name.startswith("source-actor-scoped-owned-")
@@ -534,7 +543,10 @@ def main():
                     for i, r in enumerate(receipts)
                 ], (name, receipts)
             print("PASS native source actor:", name, "actors", actors, flush=True)
-    print("PASS current-source actor lowering and physical heap reclamation")
+    if args.try_select_only:
+        print("PASS scoped immediate try-select guest (1 positive, 3 negative; not full actor suite)")
+    else:
+        print("PASS current-source actor lowering and physical heap reclamation")
 
 if __name__ == "__main__":
     main()

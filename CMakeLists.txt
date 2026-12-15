@@ -1521,6 +1521,22 @@ if(BUILD_TESTING)
                 --clang "${ORE_CLANG}"
                 --root "${CMAKE_CURRENT_SOURCE_DIR}" --sanitize)
         set_tests_properties(source_actor_compiled_native_asan_ubsan PROPERTIES TIMEOUT 180)
+        # Dedicated positive/negative immediate selection profile. Retain
+        # the full actor suite above; scoped results do not certify it.
+        add_test(NAME source_actor_try_select_guest_release
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_actor_e2e.py"
+                --compiler "$<TARGET_FILE:oreslang-llvmc>"
+                --clang "${ORE_CLANG}"
+                --root "${CMAKE_CURRENT_SOURCE_DIR}" --try-select-only)
+        add_test(NAME source_actor_try_select_guest_asan_ubsan
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_actor_e2e.py"
+                --compiler "$<TARGET_FILE:oreslang-llvmc>"
+                --clang "${ORE_CLANG}"
+                --root "${CMAKE_CURRENT_SOURCE_DIR}" --try-select-only --sanitize)
+        set_tests_properties(source_actor_try_select_guest_release
+            source_actor_try_select_guest_asan_ubsan PROPERTIES TIMEOUT 120)
     endif()
 
     # Run both direct await and typed Future<void> source through real
