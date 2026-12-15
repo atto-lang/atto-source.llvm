@@ -524,12 +524,35 @@ static void discard_values(int64_t* values, uint64_t count) {
     free(values);
 }
 
+uint64_t atto_actor_heap_migrate_staged_bytes_v1(const OresActorI64Heap* old_heap,
+                                                 uint64_t new_slot_capacity,
+                                                 uint64_t new_field_count) {
+    if (!old_heap || !new_slot_capacity || new_slot_capacity > MAX_SLOTS
+        || new_field_count > new_slot_capacity) return 0;
+    /* Fresh heap plus the two scrubbed staging buffers. All terms are bounded
+     * by MAX_SLOTS, so the sum cannot overflow. */
+    return (uint64_t) heap_bytes(new_slot_capacity)
+         + old_heap->capacity * sizeof(int64_t)
+         + new_field_count * sizeof(int64_t);
+}
+
 int atto_actor_heap_migrate_v1(OresActorI64Heap* old_heap, uint64_t actor_id,
                                uint64_t incarnation, uint64_t new_incarnation,
                                uint64_t new_slot_capacity, uint64_t new_field_count,
                                const unsigned char* new_field_mutable,
                                AttoActorStateMigrateV1 migrate_fn, void* context,
                                OresActorI64Heap** out_heap) {
+    return atto_actor_heap_migrate_budgeted_v1(old_heap, actor_id, incarnation,
+        new_incarnation, new_slot_capacity, new_field_count, new_field_mutable,
+        migrate_fn, context, UINT64_MAX, out_heap);
+}
+
+int atto_actor_heap_migrate_budgeted_v1(OresActorI64Heap* old_heap, uint64_t actor_id,
+                               uint64_t incarnation, uint64_t new_incarnation,
+                               uint64_t new_slot_capacity, uint64_t new_field_count,
+                               const unsigned char* new_field_mutable,
+                               AttoActorStateMigrateV1 migrate_fn, void* context,
+                               uint64_t budget_bytes, OresActorI64Heap** out_heap) {
     if (!old_heap || !out_heap || !actor_id || !incarnation) rejected();
     *out_heap = NULL;
     if (!new_incarnation || !migrate_fn || !new_slot_capacity
@@ -537,6 +560,11 @@ int atto_actor_heap_migrate_v1(OresActorI64Heap* old_heap, uint64_t actor_id,
         || (new_field_count != 0 && !new_field_mutable))
         return ATTO_ACTOR_HEAP_UPGRADE_SHAPE;
     if (carrier_heap != NULL) return ATTO_ACTOR_HEAP_UPGRADE_BUSY;
+    /* CBC05 / HU14: refuse an over-budget staging before allocating or
+     * touching the old heap. */
+    if (atto_actor_heap_migrate_staged_bytes_v1(old_heap, new_slot_capacity,
+                                                new_field_count) > budget_bytes)
+        return ATTO_ACTOR_HEAP_UPGRADE_NO_MEMORY;
 
     /* Every allocation happens before the old heap is touched, so running
      * out of memory leaves it exactly as it was. capacity is immutable. */

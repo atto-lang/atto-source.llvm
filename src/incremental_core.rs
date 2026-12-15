@@ -6,9 +6,16 @@ use crate::{compile_ir_with_profile, LibraryProfile};
 
 const MAX_RETAINED: usize = 4 * 1024 * 1024;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct CoreIrSession {
     prior: Option<(String, String)>,
+    budget: usize,
+}
+
+impl Default for CoreIrSession {
+    fn default() -> Self {
+        Self { prior: None, budget: MAX_RETAINED }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -19,6 +26,19 @@ pub struct Build {
 }
 
 impl CoreIrSession {
+    /// Explicit retained source/IR payload budget; zero disables retention.
+    /// Returned IR and compiler temporary allocations are not included.
+    pub fn with_byte_budget(budget: usize) -> Result<Self, String> {
+        if budget > MAX_RETAINED {
+            return Err("E_INCREMENTAL_BUDGET: maximum 4 MiB".into());
+        }
+        Ok(Self { prior: None, budget })
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        self.prior.as_ref().map_or(0, |(source, ir)| source.len() + ir.len())
+    }
+
     pub fn build(&mut self, source: &str, cold: bool) -> Result<Build, String> {
         // Do not key by digest alone. Equality of source bytes is exact.
         if !cold {
@@ -31,7 +51,7 @@ impl CoreIrSession {
         // The full current compiler owns admission on every miss, with the
         // fixed freestanding profile and no optional effect profile.
         let ir = compile_ir_with_profile(source, LibraryProfile::FreestandingCore)?;
-        let retained = source.len().saturating_add(ir.len()) <= MAX_RETAINED;
+        let retained = source.len() <= self.budget && ir.len() <= self.budget - source.len();
         if retained {
             self.prior = Some((source.to_owned(), ir.clone()));
         } else {
@@ -111,5 +131,76 @@ mod tests {
             assert_eq!(Command::new(&binary).status().unwrap().code(),Some(expected));
             println!("LLVM_INCREMENTAL_CORE_GUEST|result={expected}");
         }
+    }
+
+    #[test]
+    fn bounded_history_matches_fresh_compiler_and_retention_oracle() {
+        let sources = [A, B, "pub fnc main(): int { return missing; }",
+            "pub fnc main(): int { return 42 + 0; }"];
+        let fresh: Vec<_> = sources.iter().map(|src|
+            compile_ir_with_profile(src, LibraryProfile::FreestandingCore)).collect();
+        assert!(fresh[0].is_ok() && fresh[1].is_ok() && fresh[2].is_err() && fresh[3].is_ok());
+        let (mut histories, mut steps, mut hits, mut rejected) = (0,0,0,0);
+        // Eight requests (four source revisions times warm/cold) per step.
+        // Independent oracle stores the last successful source index only.
+        for history in 0..512usize {
+            let mut session = CoreIrSession::default();
+            let mut prior = None;
+            let mut sequence = history;
+            for _ in 0..3 {
+                let request = sequence % 8;
+                sequence /= 8;
+                let index = request / 2;
+                let cold = request % 2 == 1;
+                let result = session.build(sources[index], cold);
+                match &fresh[index] {
+                    Ok(expected) => {
+                        let build = result.unwrap();
+                        assert_eq!(&build.ir, expected);
+                        assert_eq!(build.reused, !cold && prior == Some(index));
+                        assert!(build.retained);
+                        hits += usize::from(build.reused);
+                        prior = Some(index);
+                    }
+                    Err(expected) => {
+                        assert_eq!(&result.unwrap_err(), expected);
+                        rejected += 1;
+                    }
+                }
+                steps += 1;
+            }
+            histories += 1;
+        }
+        assert_eq!((histories, steps, rejected), (512, 1536, 384));
+        assert!(hits > 0);
+        println!("LLVM_CORE_HISTORY histories={histories} steps={steps} hits={hits} rejected={rejected}");
+    }
+
+    #[test]
+    fn explicit_retention_budget_matches_clean_ir_and_preserves_failure() {
+        let clean = compile_ir_with_profile(A, LibraryProfile::FreestandingCore).unwrap();
+        let cost = A.len() + clean.len();
+        assert!(cost > 1 && cost < MAX_RETAINED);
+        for budget in [0, cost - 1, cost, MAX_RETAINED] {
+            let mut s = CoreIrSession::with_byte_budget(budget).unwrap();
+            let first = s.build(A, false).unwrap();
+            assert_eq!(first.ir, clean);
+            assert!(!first.reused);
+            assert_eq!(first.retained, budget >= cost);
+            assert_eq!(s.retained_bytes(), if budget >= cost { cost } else { 0 });
+            let bad = "pub fnc main(): int { return missing; }";
+            let want = compile_ir_with_profile(bad, LibraryProfile::FreestandingCore).unwrap_err();
+            for cold in [false, true] {
+                assert_eq!(s.build(bad, cold).unwrap_err(), want);
+                let next = s.build(A, false).unwrap();
+                assert_eq!(next.ir, clean);
+                assert_eq!(next.reused, budget >= cost);
+                assert!(s.retained_bytes() <= budget);
+            }
+            assert!(!s.build(A, true).unwrap().reused);
+            assert_eq!(s.retained_bytes(), if budget >= cost { cost } else { 0 });
+        }
+        assert!(CoreIrSession::with_byte_budget(MAX_RETAINED + 1).is_err());
+        println!("LLVM_CORE_BUDGET_PASS exact={} lanes=4", cost);
     }
 }

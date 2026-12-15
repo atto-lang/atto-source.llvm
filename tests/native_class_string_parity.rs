@@ -373,6 +373,24 @@ fn main() {
         ("variadic-console-mixed-string-int",
             r#"pub fnc main():int{stdio.println("a", 2);return 0;}"#,
             "a2\n"),
+        ("variadic-console-mixed-string-local-int",
+            r#"pub fnc main():int{val int n=2;stdio.println("a", n);return 0;}"#,
+            "a2\n"),
+        ("variadic-console-dynamic-mixed-spacing",
+            r#"pub routine main():int{
+                val int n=42;val bool flag=true;val string empty="";
+                stdio.print("A", n, flag);
+                stdio.println("A", n, flag);
+                stdio.log("a", empty, n, flag);
+                stdio.log(n);
+                return 0;
+            }"#,
+            "A42trueA42true\na  42 true\n42\n"),
+        ("variadic-console-mixed-evaluation-order",
+            r#"fnc mark_i(int n):int{stdio.print(n);return n;}
+                fnc mark_s(string s):string{stdio.print(s);return s;}
+                pub routine main():int{stdio.log(mark_s("a"), mark_i(2), mark_s("b"));return 0;}"#,
+            "a2ba 2 b\n"),
         ("variadic-console-mixed-scalar-spacing",
             r#"pub routine main():int{
                 stdio.print("Hello", "World", 42, true);
@@ -680,6 +698,12 @@ fn main() {
     );
     // The pinned Java parser still requires an initializer for final class fields.
     let native_only = [
+        ("canonical-code-image-lease-v1", include_str!("fixtures/native-class-string/code-lease-v1.atto"), "ATTO_CODE_LEASE_V1=42\n"),
+        ("constructor-mutable-literal-default-overwrite", "define class Counter as pub let mut int value=0; pub let mut int untouched=7; constructor(int n){self.value=n;} end pub fnc main():int{let Counter c=new Counter(42);return c.value==42&&c.untouched==7?0:1;}", ""),
+        ("canonical-code-image-lease-v1", include_str!("fixtures/native-class-string/code-lease-v1.atto"), "ATTO_CODE_LEASE_V1=42\n"),
+        // The static scalar literal profile already accepts heterogeneous literals.
+        ("variadic-console-mixed-literals", r#"pub fnc main():int{stdio.println("a", 2);stdio.print("b", true, -3);return 0;}"#, "a2\nbtrue-3"),
+        ("variadic-console-literal-signed-boundaries", r#"pub fnc main():int{stdio.println(-9223372036854775808, ":", 9223372036854775807);return 0;}"#, "-9223372036854775808:9223372036854775807\n"),
         // The pinned Java reference predates declare-type source syntax.
         ("ordered-transparent-alias-and-extension", "declare type Count = int;define mtd double on Count():int{return self+self;}fnc touch():void{return;}pub fnc main():int{touch();let value:Count=21;value=value.double();return value==42?0:1;}", ""),
         // Java currently treats variant calls in field defaults as unproven
@@ -699,8 +723,8 @@ fn main() {
     ];
     for (case_index, (name, source, expected)) in positives.iter().chain(native_only.iter()).chain(panics.iter()).enumerate() {
         let expects_panic = case_index >= positives.len() + native_only.len();
-        // Canonical ADT regressions execute as actual .atto guest files.
-        let guest_name = if name.starts_with("adt-conditional-") {
+        // Canonical ADT and lease regressions execute as actual .atto guest files.
+        let guest_name = if name.starts_with("adt-conditional-") || *name == "canonical-code-image-lease-v1" {
             "main.atto"
         } else { "main.ores" };
         fs::write(scratch.0.join(guest_name), source).unwrap();
@@ -940,6 +964,10 @@ fn main() {
         }
     }
     let negatives = [
+        ("constructor-final-literal-overwrite-rejected", "define class Counter as pub final int value=0; constructor(int n){self.value=n;} end pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
+        ("constructor-mutable-literal-double-write-rejected", "define class Counter as pub let mut int value=0; constructor(int n){self.value=n;self.value=n;} end pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
+        ("constructor-mutable-nonliteral-default-overwrite-rejected", "define class Counter as pub let mut int value=1+2; constructor(int n){self.value=n;} end pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
+        ("constructor-mutable-literal-unknown-param-rejected", "define class Counter as pub let mut int value=0; constructor(int n){self.value=other;} end pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
         ("ordered-let-array-without-mut-cannot-mutate", "fnc touch():void{return;}pub fnc main():int{touch();let Array<int> values=new Array<int>();values.add(1);return 0;}".to_owned(), foo.to_owned()),
 
         ("ordered-array-readonly-cannot-mutate", "fnc touch():void{return;}pub fnc main():int{touch();const Array<int> values=new Array<int>();values.add(1);return 0;}".to_owned(), foo.to_owned()),
@@ -1243,6 +1271,10 @@ fn main() {
         );
         assert!(rejected.stdout.is_empty(), "{name}: emitted partial IR");
         let expected_boundary = match *name {
+            "constructor-final-literal-overwrite-rejected" |
+            "constructor-mutable-literal-double-write-rejected" |
+            "constructor-mutable-nonliteral-default-overwrite-rejected" |
+            "constructor-mutable-literal-unknown-param-rejected" => Some("E_CONSTRUCTOR_FIELD_INIT"),
             "legacy-mut-borrow-return-escape-rejected" |
             "canonical-mut-borrow-return-escape-rejected" => Some("borrowed reference may only be passed to a borrowed parameter"),
             "checked-copy-option-reject-string" |

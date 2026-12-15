@@ -49,12 +49,15 @@ public:
         bool close() const {
             auto s = state_.lock();
             if (!s) return false;
-            std::lock_guard<std::mutex> guard(s->mutex);
-            if (index_ >= MaxWaiters) return false;
-            auto& w = s->waiters[index_];
-            if (!w.active || w.id != id_) return false;
-            w.active = false;
-            w.notify = {};
+            std::function<void(const Subscription&)> retired;
+            {
+                std::lock_guard<std::mutex> guard(s->mutex);
+                if (index_ >= MaxWaiters) return false;
+                auto& w = s->waiters[index_];
+                if (!w.active || w.id != id_) return false;
+                w.active = false;
+                retired.swap(w.notify);
+            } // release captured objects after unlocking
             return true;
         }
         bool active() const {
@@ -101,6 +104,9 @@ private:
             std::forward<Callback>(callback));
         if (!fn) throw std::invalid_argument("future callback is empty");
 
+        // Copying a callback can execute user code or throw. Do it before
+        // acquiring the endpoint mutex; publication is then a noexcept swap.
+        auto stored = fn;
         Subscription sub;
         bool immediate = false;
         {
@@ -115,17 +121,14 @@ private:
             const auto id = state_->next_id;
             auto& w = state_->waiters[index];
 
-            // std::function copy may allocate and throw. Publish waiter
-            // identity/activeness only after the callback copy succeeds so
-            // subscription admission is failure-atomic and cannot consume an
-            // unusable slot.
-            w.notify = fn;
+            immediate = state_->status != Status::Pending;
+            // Terminal waiters carry only commit authority, no callback.
+            if (!immediate) w.notify.swap(stored);
             w.retain_terminal = retain_terminal;
             w.id = id;
             w.active = true;
             ++state_->next_id;
             sub = Subscription(state_, index, id);
-            immediate = state_->status != Status::Pending;
         }
         if (immediate) {
             try {
@@ -144,13 +147,13 @@ private:
 
 public:
     bool try_commit(const Subscription& sub, Result& result) {
-        std::lock_guard<std::mutex> guard(state_->mutex);
         result = {};
+        std::lock_guard<std::mutex> guard(state_->mutex);
         if (!matches_locked(sub) || state_->status == Status::Pending)
             return false;
         auto& w = state_->waiters[sub.index_];
+        // Terminal publication moved every callback out of its slot.
         w.active = false;
-        w.notify = {};
         result.status = state_->status;
         result.value = state_->value;
         result.failure = state_->failure;
@@ -205,9 +208,11 @@ private:
             std::lock_guard<std::mutex> guard(state_->mutex);
             if (state_->status != Status::Pending) return false;
             for (std::size_t i = 0; i < MaxWaiters; ++i) {
-                const auto& w = state_->waiters[i];
+                auto& w = state_->waiters[i];
                 if (!w.active || !w.notify) continue;
-                fns[count] = w.notify;
+                // Terminal readiness is a one-shot edge. Move, never copy,
+                // callbacks; retained advisory tickets need no callback.
+                fns[count].swap(w.notify);
                 subs[count] = Subscription(state_, i, w.id);
                 retain_terminal[count] = w.retain_terminal;
                 ++count;

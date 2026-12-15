@@ -77,4 +77,112 @@ int main(){
     assert(closed.try_admit_immediate(a,"")==R::Closed);
     std::cout<<"PASS: immediate admission, no receipt or ID on pressure, FIFO and physical charge\n";
 
+    // Empty open queue and failed-but-retired queue are not successful drains.
+    for(auto payload: {"", "é", "abc"}) for(bool abort: {false,true}) {
+        Q drain(1,4,1,4);
+        assert(drain.drained() && !drain.shutdown_drain_status());
+        assert(drain.admit(a,payload).result==R::Accepted);
+        auto held=drain.take_sink();assert(held);
+        drain.seal();assert(!drain.shutdown_drain_status() && !drain.drained());
+        if(abort){drain.abort();assert(drain.shutdown_drain_status()==R::Failed);}
+        assert(!drain.drained());
+        assert(drain.finish_sink(held->ticket,true)==(abort?R::Failed:R::Accepted));
+        assert(drain.drained() && drain.shutdown_drain_status()==(abort?R::Failed:R::Accepted));
+        assert(drain.finish_sink(held->ticket,true)==R::Stale);
+    }
+    Q emptyDrain;emptyDrain.seal();assert(emptyDrain.shutdown_drain_status()==R::Accepted);
+    std::cout<<"PASS: shutdown drain observation is distinct from physical retirement\n";
+
+    // Descriptor independence: a stalled stdout sink must not prevent stderr
+    // delivery, and abort must preserve physical charge until retirement.
+    Q out(1,8,2,8),err(1,8,2,8);
+    assert(out.try_admit_immediate(a,"full")==R::Accepted);
+    auto blocked=out.take_sink();assert(blocked && blocked->payload=="full");
+    auto keep=out.admit(b,"tail");assert(keep.result==R::Pending);
+    assert(err.try_admit_immediate(a,"diag\n")==R::Accepted);
+    auto diagnostic=err.take_sink();assert(diagnostic && diagnostic->payload=="diag\n");
+    assert(err.finish_sink(blocked->ticket,true)==R::Stale);
+    assert(err.finish_sink(diagnostic->ticket,true)==R::Accepted);
+    assert(err.drained() && !out.drained() && out.take_ready(b,keep.ticket)==R::Pending);
+    out.abort();
+    assert(out.take_ready(b,keep.ticket)==R::Failed);
+    assert(out.accepted_bytes()==4 && !out.drained());
+    assert(err.try_admit_immediate(a,"after\n")==R::Accepted);
+    err.seal();
+    auto after=err.take_sink();assert(after && after->payload=="after\n");
+    assert(err.finish_sink(after->ticket,true)==R::Accepted);
+    assert(err.shutdown_drain_status()==R::Accepted);
+    assert(out.finish_sink(blocked->ticket,true)==R::Failed);
+    assert(out.drained() && out.accepted_bytes()==0 && out.shutdown_drain_status()==R::Failed);
+    std::cout<<"PASS: independent diagnostic delivery and physical retirement\n";
+
+    // Differential check against owned admission. Rejected fast attempts
+    // are not replayed into the reference, so record IDs expose any hidden
+    // allocation of an identity or queue slot on the pressure path.
+    const std::array<std::string_view,7> vectors={"","a","é","€","😀","a😀","abcdefgh"};
+    std::size_t histories=0,probes=0;
+    for(std::size_t cap=1;cap<=8;++cap)for(std::size_t slots=1;slots<=3;++slots)
+    for(auto v1:vectors)for(auto v2:vectors)for(auto v3:vectors){
+        Q candidate(slots,cap,2,cap),reference(slots,cap,2,cap);
+        for(auto v:{v1,v2,v3}){
+            auto bytes=candidate.accepted_bytes(),count=candidate.accepted_records();
+            auto result=candidate.try_admit_immediate(a,v);
+            if(v.size()>cap)assert(result==R::Oversize);
+            else if(count<slots && v.size()<=cap-bytes){
+                assert(result==R::Accepted && reference.admit(a,v).result==R::Accepted);
+            }else assert(!result);
+            assert(candidate.accepted_bytes()==reference.accepted_bytes());
+            assert(candidate.accepted_records()==reference.accepted_records());
+            assert(candidate.pending_records()==0 && candidate.pending_bytes()==0);
+            ++probes;
+        }
+        candidate.seal();reference.seal();
+        while(auto lhs=candidate.take_sink()){
+            auto rhs=reference.take_sink();
+            assert(rhs && lhs->ticket.id==rhs->ticket.id && lhs->payload==rhs->payload);
+            assert(candidate.finish_sink(lhs->ticket,true)==R::Accepted);
+            assert(reference.finish_sink(rhs->ticket,true)==R::Accepted);
+        }
+        assert(candidate.shutdown_drain_status()==R::Accepted && reference.shutdown_drain_status()==R::Accepted);
+        ++histories;
+    }
+    assert(histories==8232 && probes==24696);
+    std::cout<<"LLVM_STDIO_IMMEDIATE_DIFFERENTIAL_PASS histories="<<histories<<" probes="<<probes<<"\n";
+
+    // Three independent trusted descriptor lanes. Rotate the blocked lane;
+    // physical credits and admission tickets must not escape that lane.
+    for(unsigned blocked_lane=0;blocked_lane<3;++blocked_lane)for(bool abort:{false,true}){
+        Q o(1,4,2,8),e(1,4,2,8),m(1,4,2,8);
+        Q* lanes[]={&o,&e,&m};auto& blocked=*lanes[blocked_lane];
+        assert(blocked.try_admit_immediate(a,"😀")==R::Accepted);
+        auto physical=blocked.take_sink();assert(physical && physical->payload=="😀");
+        auto drop=blocked.admit(a,"X"),keep=blocked.admit(b,"é");
+        assert(drop.result==R::Pending && keep.result==R::Pending);
+        assert(blocked.cancel(a,drop.ticket));
+        for(unsigned i=0;i<3;++i)if(i!=blocked_lane){
+            auto& peer=*lanes[i];
+            assert(peer.take_ready(b,keep.ticket)==R::Stale);
+            assert(!peer.cancel(b,keep.ticket));
+            assert(peer.try_admit_immediate(a,"peer")==R::Accepted);
+            auto item=peer.take_sink();assert(item && item->payload=="peer");
+            assert(peer.finish_sink(physical->ticket,true)==R::Stale);
+            peer.seal();assert(peer.finish_sink(item->ticket,true)==R::Accepted);
+            assert(peer.shutdown_drain_status()==R::Accepted && peer.drained());
+        }
+        assert(blocked.accepted_bytes()==4 && blocked.pending_bytes()==2);
+        if(abort){
+            blocked.abort();assert(blocked.take_ready(b,keep.ticket)==R::Failed);
+            assert(blocked.accepted_bytes()==4 && !blocked.drained());
+            assert(blocked.finish_sink(physical->ticket,true)==R::Failed);
+            assert(blocked.shutdown_drain_status()==R::Failed);
+        }else{
+            assert(blocked.finish_sink(physical->ticket,true)==R::Accepted);
+            assert(blocked.take_ready(b,keep.ticket)==R::Accepted);
+            blocked.seal();auto tail=blocked.take_sink();assert(tail && tail->payload=="é");
+            assert(blocked.finish_sink(tail->ticket,true)==R::Accepted);
+            assert(blocked.shutdown_drain_status()==R::Accepted);
+        }
+        assert(blocked.drained() && blocked.accepted_bytes()==0 && blocked.pending_bytes()==0);
+    }
+    std::cout<<"LLVM_STDMETA_THREE_LANE_PASS cases=6\n";
 }
