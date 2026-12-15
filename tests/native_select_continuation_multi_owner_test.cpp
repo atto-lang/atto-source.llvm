@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <stdexcept>
 #include <chrono>
-#include <condition_variable>
 #include <cstdlib>
 #include <iostream>
 #include <thread>
@@ -17,11 +16,20 @@ struct Owner {
     std::unique_ptr<Fence> fence = std::make_unique<Fence>();
     Fence::Ticket running = fence->register_continuation(1);
     Fence::Ticket pending = fence->register_continuation(1);
-    std::mutex lock;
-    std::condition_variable cv;
-    bool entered = false, release = false, settled = false;
+    std::atomic<bool> entered{false}, release{false}, settled{false};
     std::thread worker;
 };
+// The test harness owns only these handoff flags. Use explicit release/acquire
+// edges rather than timed condition-variable waits (GCC 11 TSan reported a
+// double lock in the previous harness). No production fence is changed, and
+// no sanitizer report is suppressed. Bound waits so a missing signal fails.
+static void await_flag(const std::atomic<bool>& flag) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!flag.load(std::memory_order_acquire)) {
+        check(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
 static void multi_owner_settlement() {
     for (int round = 0; round < 10; ++round) {
         std::array<Owner,64> owners;
@@ -30,20 +38,15 @@ static void multi_owner_settlement() {
                 try {
                     auto lease = o.fence->try_claim(o.running);
                     check(lease.valid());
-                    std::unique_lock guard(o.lock);
-                    o.entered = true;
-                    o.cv.notify_all();
-                    check(o.cv.wait_for(guard, std::chrono::seconds(10), [&]{ return o.release; }));
+                    o.entered.store(true, std::memory_order_release);
+                    await_flag(o.release);
                     throw 42;
                 } catch (int value) { check(value == 42); }
-                std::lock_guard guard(o.lock);
-                o.settled = true;
-                o.cv.notify_all();
+                o.settled.store(true, std::memory_order_release);
             });
         }
         for (auto& o : owners) {
-            std::unique_lock guard(o.lock);
-            check(o.cv.wait_for(guard, std::chrono::seconds(10), [&]{ return o.entered; }));
+            await_flag(o.entered);
         }
         for (std::size_t i = 0; i < owners.size(); ++i) {
             auto& o = owners[i];
@@ -60,10 +63,9 @@ static void multi_owner_settlement() {
         }
         for (std::size_t i = owners.size(); i-- > 0;) {
             auto& o = owners[i];
-            { std::lock_guard guard(o.lock); o.release = true; }
-            o.cv.notify_all();
+            o.release.store(true, std::memory_order_release);
             o.worker.join();
-            check(o.settled);
+            check(o.settled.load(std::memory_order_acquire));
             if (o.fence) check(o.fence->retirement_ready());
             check(!o.running.active() && !o.pending.active());
             Fence successor(2);
@@ -75,8 +77,7 @@ static void multi_owner_settlement() {
             check(successor.close() && successor.retirement_ready());
             if (i > 0) {
                 auto& peer = owners[i-1];
-                std::lock_guard guard(peer.lock);
-                check(!peer.settled);
+                check(!peer.settled.load(std::memory_order_acquire));
                 if (peer.fence) check(peer.fence->executing() == 1 && !peer.fence->retirement_ready());
             }
         }

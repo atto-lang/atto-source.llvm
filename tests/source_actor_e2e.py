@@ -45,38 +45,129 @@ def expected_prefix_last(name, actor_index, processed):
         return sum(sequences[actor_index][:processed])
     return sum([1, 2][:processed])
 
+def parse_native_decimal(value, *, signed=False):
+    """Parse only bounded, canonical ASCII C uint64_t/int64_t output."""
+    assert isinstance(value, str) and value, ("empty native integer", value)
+    negative = signed and value.startswith("-")
+    digits = value[1:] if negative else value
+    assert digits and len(digits) <= 20 and digits.isascii() and digits.isdecimal(), (
+        "invalid or oversized native integer", value)
+    assert (len(digits) == 1 or not digits.startswith("0")) and (
+        not negative or digits != "0"), ("noncanonical native integer", value)
+    number = int(value)
+    if signed:
+        assert -(1 << 63) <= number <= (1 << 63) - 1, (
+            "native signed integer overflow", value)
+    else:
+        assert 0 <= number <= (1 << 64) - 1, (
+            "native unsigned integer overflow", value)
+    return number
+
+
 def parse_actor_receipt(line):
-    """Strictly parse the complete current native stop receipt."""
+    """Strictly parse native actor completion, matching the C fprintf ABI."""
+    assert line.isascii(), ("non-ASCII actor receipt", line)
     parts = line.split()
     marker = "SOURCE_ACTOR_SPAWN_STOP_VERIFIED"
-    assert parts and parts[0] == marker, ("missing actor receipt marker", line)
-    expected = {
-        "constructor_on_worker", "released", "ready",
-        "accepted", "processed", "abandoned", "last",
-        # Failed-receive accounting (#1819): turns that completed, turns
-        # that failed, and the last typed failure code.
-        "successful", "failed", "failure_code",
-    }
+    assert parts and parts[0] == marker and line == " ".join(parts), (
+        "noncanonical actor receipt framing", line)
+    order = (
+        "constructor_on_worker", "released", "ready", "accepted",
+        "processed", "abandoned", "last", "successful", "failed", "failure_code",
+    )
     fields = {}
     for field in parts[1:]:
         key, sep, value = field.partition("=")
-        assert sep and key in expected and key not in fields, (
-            "invalid actor receipt field", field)
-        signed = key == "last" and value.startswith("-")
-        digits = value[1:] if signed else value
-        assert digits and digits.isascii() and digits.isdecimal(), (
-            "invalid integer actor receipt", field)
-        fields[key] = int(value)
-    assert set(fields) == expected, ("missing actor receipt fields", fields)
+        assert sep and key in order and key not in fields, (
+            "unknown or repeated actor receipt field", field)
+        fields[key] = parse_native_decimal(value, signed=key == "last")
+    assert tuple(fields) == order, ("missing or reordered actor receipt fields", fields)
     assert fields["released"] == 1, ("native actor release not verified", fields)
     assert fields["constructor_on_worker"] in (0, 1), fields
     assert fields["ready"] in (0, 1), ("invalid readiness receipt", fields)
-    # Immediate stop can win before initialization begins. It must never
-    # claim readiness or execute DATA in that canceled startup incarnation.
+    assert fields["successful"] + fields["failed"] == fields["processed"], fields
+    assert (fields["failed"] == 0) == (fields["failure_code"] == 0), fields
+    # Immediate stop may win before initialization. Preserve cancellation.
     if fields["constructor_on_worker"] == 0:
         assert fields["ready"] == fields["processed"] == fields["last"] == 0, fields
     return fields
 
+
+def parse_native_control_receipt(line, marker, expected, dynamic=()):
+    """Parse one complete C runtime control trace, rejecting prefix forgeries."""
+    assert line.isascii(), ("non-ASCII native control trace", line)
+    parts = line.split()
+    assert parts and parts[0] == marker and line == " ".join(parts), (
+        "noncanonical native control trace", line)
+    order = (*expected, *dynamic)
+    assert len(set(order)) == len(order), ("duplicate expected control field", order)
+    fields = {}
+    for field in parts[1:]:
+        key, sep, value = field.partition("=")
+        assert sep and key in order and key not in fields, (
+            "extra or duplicate native control field", field)
+        fields[key] = parse_native_decimal(value)
+    assert tuple(fields) == order, ("missing/reordered native control fields", fields)
+    for key, required in expected.items():
+        assert fields[key] == required, (
+            "native control field value mismatch", marker, key, fields)
+    return fields
+
+
+def verify_native_owned_ir(ir, name):
+    """Prove two issued three-word native tokens and subsequent LIFO drops.
+
+    A message constant "i64 3" is not ownership evidence. Every ownership
+    event must appear in one defined LLVM function, in causal instruction
+    order; mismatched tokens or extra/dropped operations fail closed.
+    """
+    alloca = re.compile(
+        r"^\s*%([A-Za-z_.$][A-Za-z0-9_.$-]*\.actor\.owned\.token)"
+        r"\s*=\s*alloca\s+\[3 x i64\](?:,\s*align\s+\d+)?\s*$"
+    )
+    call = re.compile(
+        r"^\s*call void @(ores_actor_i64_heap_scoped_(?:new|drop))"
+        r"\((.*)\)\s*$"
+    )
+    last_pointer = re.compile(r"(?:^|,)\s*ptr\s+%([A-Za-z_.$][A-Za-z0-9_.$-]*)\s*$")
+    events = []
+    current_function = None
+    for number, line in enumerate(ir.splitlines(), start=1):
+        if line.lstrip().startswith("define "):
+            assert current_function is None, (name, "nested LLVM function", number)
+            current_function = number
+        elif line.strip() == "}" and current_function is not None:
+            current_function = None
+        allocation = alloca.fullmatch(line)
+        if allocation is not None:
+            assert current_function is not None, (name, "token outside function", number)
+            events.append((current_function, "alloca", allocation.group(1)))
+        if "call void @ores_actor_i64_heap_scoped_" in line:
+            matched = call.fullmatch(line)
+            assert current_function is not None and matched is not None, (
+                name, "malformed native ownership call", number, line)
+            token = last_pointer.search(matched.group(2))
+            assert token is not None, (
+                name, "ownership call missing explicit token", number, line)
+            operation = "new" if matched.group(1).endswith("_new") else "drop"
+            events.append((current_function, operation, token.group(1)))
+    allocs = [(owner, token) for owner, kind, token in events if kind == "alloca"]
+    assert len(allocs) == 2 and allocs[0][1] != allocs[1][1], (
+        name, "expected two distinct three-word actor-native token allocas", allocs)
+    owner, first = allocs[0]
+    other_owner, second = allocs[1]
+    assert owner == other_owner, (name, "owned tokens split across functions", allocs)
+    expected = [
+        (owner, "alloca", first),
+        (owner, "new", first),
+        (owner, "alloca", second),
+        (owner, "new", second),
+        (owner, "drop", second),
+        (owner, "drop", first),
+    ]
+    assert events == expected, (
+        name, "native owned tokens must be issued then dropped exactly once in LIFO order",
+        events, expected)
 
 # Canonical source bytes are also pinned in oreslang-platform-conformance
 # fixtures/mailbox-linearizability-v1/manifest.json. This pins the actual
@@ -144,7 +235,7 @@ def main():
         "source-actor-late-spawn-duplicate-reject.atto": "duplicate actor reference",
         "source-actor-late-spawn-await-reject.atto": "late actor spawn requires straight-line synchronous root actor bootstrap",
         "source-actor-pipe-unlowered-reject.ores":
-            "NATIVE_ACTOR_PIPE_UNSUPPORTED: typed actor pipe requires guest port, mailbox and supervisor lowering",
+            "NATIVE_ACTOR_PIPE_UNSUPPORTED: typed continuous pipe/rpipe requires guest port, mailbox, checked error completion and supervisor lowering",
         "source-actor-transform-pipe-unlowered-reject.ores":
             "native transform-pipe actor requires typed pipeline role and transport lowering",
         "source-actor-pipeline-bidirectional.ores":
@@ -277,16 +368,7 @@ def main():
                 "source-actor-scoped-owned-i64.ores",
                 "source-actor-two-owned-heaps.ores",
             }:
-                assert guest.stdout.count(
-                    "call void @ores_actor_i64_heap_scoped_new(") == 2, name
-                assert guest.stdout.count(
-                    "call void @ores_actor_i64_heap_scoped_drop(") == 2, name
-                # One actor-native heap for the retained field plus two
-                # reusable temporary slots. Immediate stop may abandon queued
-                # DATA, so runtime repeat-turn proof belongs to dedicated host
-                # tests; this source gate pins the generated bounded reserve.
-                assert "i64 3" in guest.stdout, (
-                    name, "actor heap needs bounded local slot reserve")
+                verify_native_owned_ir(guest.stdout, name)
             if name in {"source-actor-await-ready.ores",
                         "source-actor-await-worker.ores",
                         "source-actor-future-void-ready.ores"}:
@@ -356,6 +438,10 @@ def main():
             assert executed.returncode == expected_exit, (name, executed.returncode, executed.stderr)
             vm_lines = [line for line in executed.stderr.splitlines()
                         if "SOURCE_ACTOR_VM_ROUTING_VERIFIED" in line]
+            assert len(vm_lines) == 1, (name, vm_lines)
+            parse_native_control_receipt(
+                vm_lines[0], "SOURCE_ACTOR_VM_ROUTING_VERIFIED",
+                {"domains": 4, "main": 1, "cold_carriers": 0, "root_slot": 63})
             assert len(vm_lines) == 1 and (
                 "domains=4 main=1 cold_carriers=0" in vm_lines[0]), (
                 name, vm_lines)
@@ -370,12 +456,20 @@ def main():
                 trace_lines = [line for line in executed.stderr.splitlines()
                                if "SOURCE_AWAIT_READY_TRACE_PASS" in line]
                 assert len(trace_lines) == 1, (name, trace_lines)
-                assert "execution_id_persisted=1 fresh_resume=1 root_slot=63" in trace_lines[0], trace_lines[0]
+                parse_native_control_receipt(
+                    trace_lines[0], "SOURCE_AWAIT_READY_TRACE_PASS",
+                    {"outcome": 2, "execution_id_persisted": 1,
+                     "fresh_resume": 1, "root_slot": 63},
+                    dynamic=("source_token",))
             if name == "source-actor-await-done.ores":
                 trace_lines = [line for line in executed.stderr.splitlines()
                                if "SOURCE_AWAIT_DONE_TRACE_PASS" in line]
                 assert len(trace_lines) == 1, (name, trace_lines)
-                assert "terminal_ack=1 execution_id_persisted=1 fresh_resume=1 root_slot=63" in trace_lines[0], trace_lines[0]
+                parse_native_control_receipt(
+                    trace_lines[0], "SOURCE_AWAIT_DONE_TRACE_PASS",
+                    {"terminal_ack": 1, "execution_id_persisted": 1,
+                     "fresh_resume": 1, "root_slot": 63},
+                    dynamic=("source_token",))
             lines = [line for line in executed.stderr.splitlines()
                      if "SOURCE_ACTOR_SPAWN_STOP_VERIFIED" in line]
             assert len(lines) == actors, (name, lines)

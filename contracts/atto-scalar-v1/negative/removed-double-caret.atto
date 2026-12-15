@@ -1,1 +1,1 @@
-pub fnc main(): int { return 2 ^^ 3; }
+pub fnc main(): int { return (true ^^ false) ? 1 : 0; }

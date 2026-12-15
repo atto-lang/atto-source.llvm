@@ -86,15 +86,16 @@ int main() {
         for (std::uint32_t row = 0; row <= all_effects; ++row) {
             const FunctionEffects effects{row};
             const auto suspend = static_cast<std::uint32_t>(FunctionEffect::Suspend);
+            const auto io = static_cast<std::uint32_t>(FunctionEffect::Io);
             const auto block = static_cast<std::uint32_t>(FunctionEffect::Block);
             const auto ffi = static_cast<std::uint32_t>(FunctionEffect::Ffi);
             const auto write = static_cast<std::uint32_t>(FunctionEffect::StateWrite);
             require(effects.admissible_with_state_loan(false) ==
-                    ((row & (suspend | block | ffi)) == 0),
-                    "write loan admission must reject suspend/block/ffi");
+                    ((row & (suspend | io | block | ffi)) == 0),
+                    "write loan admission must reject suspend/io/block/ffi");
             require(effects.admissible_with_state_loan(true) ==
-                    ((row & (suspend | block | ffi | write)) == 0),
-                    "read loan admission must reject write/suspend/block/ffi");
+                    ((row & (suspend | io | block | ffi | write)) == 0),
+                    "read loan admission must reject write/suspend/io/block/ffi");
         }
         require(!FunctionEffects::unresolved_call().admissible_with_state_loan(true),
                 "unresolved call must never be treated as safe inside a state read loan");

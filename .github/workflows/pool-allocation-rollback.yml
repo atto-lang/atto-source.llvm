@@ -1,0 +1,29 @@
+name: Actual pool allocation rollback (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/PoolRetirementRegistryV1.hpp','src/main/cpp/oreslang/runtime/ActorPooledIoV1.hpp','src/main/cpp/oreslang/runtime/ActorRetirementLedgerV1.hpp','tests/pool_allocation_rollback_test.cpp','.github/workflows/pool-allocation-rollback.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/runtime/PoolRetirementRegistryV1.hpp','src/main/cpp/oreslang/runtime/ActorPooledIoV1.hpp','src/main/cpp/oreslang/runtime/ActorRetirementLedgerV1.hpp','tests/pool_allocation_rollback_test.cpp','.github/workflows/pool-allocation-rollback.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          for cc in g++ clang++; do
+            for opt in 0 2; do
+              "$cc" -std=c++20 -O"$opt" -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc/main/cpp/oreslang/runtime tests/pool_allocation_rollback_test.cpp -o "$RUNNER_TEMP/rollback"
+              timeout 60 "$RUNNER_TEMP/rollback" | tee "$RUNNER_TEMP/rollback.log"
+              grep -Fx 'POOL_ALLOC_ROLLBACK_PASS registration_failpoints=8 launch_failpoints=8 reclaimed_payloads=8 physical_settled=4 quarantined=4' "$RUNNER_TEMP/rollback.log"
+            done
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
