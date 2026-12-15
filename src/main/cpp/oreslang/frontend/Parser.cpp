@@ -5655,6 +5655,8 @@ private:
                 if (token_.text == "?")
                     fail("E_OPTION_TYPE_ABI_UNSUPPORTED: 'T? name' is a required Option<T> "
                          "slot, not omittable; versioned Option payload ABI is not implemented");
+                if (!name_first && alias_extension && token_.text == "self")
+                    fail("EXTENSION_SELF_SHADOW: explicit extension parameter cannot be named self");
                 if (!name_first) parameter.name = identifier();
                 if (alias_extension && parameter.name == "self")
                     fail("EXTENSION_SELF_SHADOW: explicit extension parameter cannot be named self");
@@ -6181,7 +6183,9 @@ private:
                     binding.name = identifier();
                     if (!accept("as")) require(":");
                 }
-                if (alias_prefixed) {
+                if (alias_prefixed || (type_right_const &&
+                        token_.kind == Kind::Identifier &&
+                        scalar_alias_targets_.count(std::string(token_.text)))) {
                     binding.pending_type_alias = std::string(token_.text);
                     advance();
                     binding.scalar_type = resolve_scalar_alias(binding.pending_type_alias);
