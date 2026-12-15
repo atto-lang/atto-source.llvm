@@ -1,4 +1,7 @@
-// LLVM-local freestanding Atto byte-budget checks.
+define module byte_budget as
+// Shared AttoLang core source: stdlib/core/byte_budget.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// Freestanding Atto byte-budget checks.
 // Pure policy: no heap, OS, host interop, or actor authority.
 pub fnc can_fit_bytes(int used_bytes, int extra_bytes, int max_bytes): bool {
   if used_bytes < 0 then return false; fi
@@ -24,3 +27,4 @@ pub fnc can_replace_bytes(int used_bytes, int old_bytes, int new_bytes, int max_
   if used_bytes > max_bytes then return false; fi
   return new_bytes <= max_bytes - (used_bytes - old_bytes);
 }
+end

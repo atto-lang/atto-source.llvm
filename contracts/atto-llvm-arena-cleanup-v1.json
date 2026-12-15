@@ -4,8 +4,8 @@
   "source_paths": [
     {
       "path": "stdlib/policy/alloc/arena_lifecycle.atto",
-      "sha256": "3d155f4d0959ab01504b12d37cba1e10eae445fe11136635bd91013001482bae",
-      "bytes": 1255
+      "sha256": "31c3e37f31c2fc8230d2fb6a3501e1e7e8ff616698df9abcd98d1e57494a2e45",
+      "bytes": 1469
     },
     {
       "path": "stdlib/policy/alloc/scoped_arena.atto",

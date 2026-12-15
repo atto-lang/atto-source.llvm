@@ -27,6 +27,7 @@
 #include <limits>
 #include <memory>
 #include <cstring>
+#include <cstdio>
 #include <optional>
 #include <functional>
 #include <cctype>
@@ -5655,6 +5656,8 @@ private:
                 if (token_.text == "?")
                     fail("E_OPTION_TYPE_ABI_UNSUPPORTED: 'T? name' is a required Option<T> "
                          "slot, not omittable; versioned Option payload ABI is not implemented");
+                if (!name_first && alias_extension && token_.text == "self")
+                    fail("EXTENSION_SELF_SHADOW: explicit extension parameter cannot be named self");
                 if (!name_first) parameter.name = identifier();
                 if (alias_extension && parameter.name == "self")
                     fail("EXTENSION_SELF_SHADOW: explicit extension parameter cannot be named self");
@@ -6089,7 +6092,7 @@ private:
         while (token_.text == "const" || token_.text == "val" || token_.text == "let" ||
                 token_.text == "int" || token_.text == "bool" ||
                 token_.text == "string" || token_.text == "String" ||
-                token_.text == "mut" || token_.text == "stdio" ||
+                token_.text == "@" || token_.text == "mut" || token_.text == "stdio" ||
                 (token_.text == "process" && peek_next().text == ".") || array_effect_ahead()) {
             if (at_literal_transfer_binding()) {
                 value.locals.push_back(literal_transfer_binding());
@@ -6165,7 +6168,46 @@ private:
                     sum_first.kind == Kind::Identifier &&
                     scalar_alias_targets_.count(std::string(sum_first.text)) &&
                     sum_look.next().kind == Kind::Identifier;
-            if (alias_prefixed || type_first_const || type_right_const ||
+            if (token_.text == "@" ||
+                    ((token_.text == "int" || token_.text == "bool") && peek_next().text == "@") ||
+                    (token_.text == "val" && peek_next().text == "mut")) {
+                // Bounded root scalar alias admission. The ordinary semantic
+                // pass still checks inferred types and fixed-root permissions.
+                const bool redundant = token_.text == "val";
+                const bool typed_prefix = token_.text == "int" || token_.text == "bool";
+                bool typed = typed_prefix;
+                if (typed_prefix) {
+                    binding.scalar_type = token_.text == "bool" ? ScalarType::Bool : ScalarType::I64;
+                    advance(); require("@");
+                } else {
+                    advance();
+                }
+                if (redundant) {
+                    const auto warning_offset = token_.offset;
+                    require("mut");
+                    std::fprintf(stderr, "warning[redundant_mut] byte=%zu: 'val' already implies mutable contents\n", warning_offset);
+                    binding.owner_mutable = true;
+                } else {
+                    binding.owner_mutable = accept("mut");
+                }
+                binding.assignable = false;
+                auto scalar_type = [&]() {
+                    if (accept("int")) return ScalarType::I64;
+                    if (accept("bool")) return ScalarType::Bool;
+                    fail("E_SIGIL_SCALAR_ONLY: expected int or bool");
+                    return ScalarType::I64;
+                };
+                if (!typed && (token_.text == "int" || token_.text == "bool")) {
+                    binding.scalar_type = scalar_type(); typed = true;
+                }
+                binding.name = identifier();
+                if (!typed && (accept(":") || accept("as"))) {
+                    binding.scalar_type = scalar_type(); typed = true;
+                }
+                require("=");
+                binding.inferred_scalar = !typed;
+                binding.initializer = expression();
+            } else if (alias_prefixed || type_first_const || type_right_const ||
                     ((token_.text == "val" || token_.text == "const" || token_.text == "let") &&
                     (sum_first.text == "int" || sum_first.text == "bool" || sum_first.text == "String" || sum_first.text == "string" ||
                      (sum_first.text == "boolean" && sum_look.next().kind == Kind::Identifier)))) {
@@ -6181,7 +6223,9 @@ private:
                     binding.name = identifier();
                     if (!accept("as")) require(":");
                 }
-                if (alias_prefixed) {
+                if (alias_prefixed || (type_right_const &&
+                        token_.kind == Kind::Identifier &&
+                        scalar_alias_targets_.count(std::string(token_.text)))) {
                     binding.pending_type_alias = std::string(token_.text);
                     advance();
                     binding.scalar_type = resolve_scalar_alias(binding.pending_type_alias);
