@@ -1975,7 +1975,7 @@ impl Parser {
                 let ty = self.parse_type()?;
                 let (name, _) = self.ident("a variable name")?;
                 self.advance();
-                let init = self.parse_expr()?;
+                let init = self.parse_bare_root(false)?;
                 self.terminator()?;
                 Ok(Stmt::Bind {
                     kind: BindKind::Const,
@@ -2013,7 +2013,7 @@ impl Parser {
                     || matches!(self.word_at(0), Some("fi" | "end" | "done" | "elif" | "elseif" | "else"));
                 let explicit_void = self.is_word("void");
                 if explicit_void { self.advance(); }
-                let value = if at_end || explicit_void { None } else { Some(self.parse_expr()?) };
+                let value = if at_end || explicit_void { None } else { Some(self.parse_bare_root(false)?) };
                 if self.in_generator && value.is_some() {
                     return Err(Diagnostic::new(pos, "E_RETURN",
                         "generators may terminate with 'return;' but cannot return a value"));
@@ -2140,7 +2140,7 @@ impl Parser {
             Some(w) if UNSUPPORTED_STMT.contains(&w) => Err(unsupported(pos, &format!("'{w}'"))),
             Some("fnc" | "routine") => Err(unsupported(pos, "nested functions")),
             _ => {
-                let e = self.parse_expr()?;
+                let e = self.parse_bare_root(false)?;
                 // Compound addition uses the existing checked binary addition.
                 // Restrict it to locals: field/index targets need once-only lvalue lowering.
                 if *self.peek() == Tok::PlusAssign {
@@ -2276,7 +2276,7 @@ impl Parser {
             Expr { kind: ExprKind::Call("$struct_copy_operand".to_owned(),
                 vec![Expr { kind: ExprKind::Var(source), pos: source_pos }]), pos: copy_pos }
         } else {
-            self.parse_expr()?
+            self.parse_bare_root(false)?
         };
         if (kind == BindKind::Val || explicit_mut) && kind != BindKind::Const {
             if let Some(bindings) = self.struct_value_bindings.as_mut() {
@@ -3976,6 +3976,74 @@ impl Parser {
         }
     }
 
+    // Bounded, literal-led root invocation. No guessing from argument
+    // counts or type lookup; binary operators and typed declarations retain
+    // their existing syntax. Grouping creates an explicit expression root.
+    fn parse_bare_root(&mut self, grouped: bool) -> R<Expr> {
+        let pos = self.pos();
+        let receiver = match self.peek() {
+            Tok::Ident(name) if !is_reserved(name) => name.clone(),
+            _ => return self.parse_expr(),
+        };
+        let member = if *self.peek_at(1) == Tok::Dot {
+            match self.peek_at(2) {
+                Tok::Ident(name) if !is_reserved(name) => Some(name.clone()),
+                _ => return self.parse_expr(),
+            }
+        } else { None };
+        // The existing stdio/builtin qualified path has its own lowering.
+        // Do not widen that admission here.
+        if member.is_some() && receiver == "stdio" { return self.parse_expr(); }
+        let prefix = if member.is_some() { 3 } else { 1 };
+        let previous = &self.toks[self.i + prefix - 1];
+        let Some(first) = self.toks.get(self.i + prefix) else { return self.parse_expr(); };
+        let name = member.as_ref().unwrap_or(&receiver);
+        if first.pos.line < previous.pos.line
+            || (first.pos.line == previous.pos.line
+                && first.pos.col <= previous.pos.col.saturating_add(name.chars().count() as u32))
+            || !(matches!(&first.tok, Tok::Int(_) | Tok::Float(_) | Tok::Str(_))
+                || matches!(&first.tok, Tok::Ident(n) if n == "true" || n == "false")) {
+            return self.parse_expr();
+        }
+        let call_pos = if member.is_some() { self.toks[self.i + 1].pos } else { pos };
+        for _ in 0..prefix { self.advance(); }
+        let mut args = Vec::new();
+        loop {
+            if args.len() >= MAX_PARAMS {
+                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many bare-call arguments"));
+            }
+            if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
+                return Err(unsupported(self.pos(), "named arguments"));
+            }
+            let start = self.i;
+            let arg = self.parse_expr()?;
+            let mut depth = 0usize;
+            for t in &self.toks[start..self.i] {
+                match t.tok {
+                    Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                    Tok::RParen | Tok::RBracket | Tok::RBrace => depth = depth.saturating_sub(1),
+                    Tok::PipeGt | Tok::PipeLt if depth == 0 => return Err(Diagnostic::new(
+                        t.pos, "E_SYNTAX", "group a pipeline argument or the whole bare call")),
+                    _ => {}
+                }
+            }
+            args.push(arg);
+            if !self.eat(&Tok::Comma) { break; }
+        }
+        let required = if grouped { Tok::RParen } else { Tok::Semi };
+        if *self.peek() != required {
+            return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                if grouped { "grouped bare call requires ')'" }
+                else { "bare call statement requires an explicit ';'" }));
+        }
+        let kind = match member {
+            Some(name) => ExprKind::MethodCall(
+                Box::new(Expr { kind: ExprKind::Var(receiver), pos }), name, args),
+            None => ExprKind::Call(receiver, args),
+        };
+        Ok(Expr { kind, pos: call_pos })
+    }
+
     /// Call arguments after `(` up to and including `)`.
     fn parse_args(&mut self) -> R<Vec<Expr>> {
         self.expect(Tok::LParen, "'('")?;
@@ -4151,7 +4219,7 @@ impl Parser {
             }
             Tok::LParen => {
                 self.advance();
-                let inner = if self.cond > 0 { self.parse_cond()? } else { self.parse_expr()? };
+                let inner = if self.cond > 0 { self.parse_cond()? } else { self.parse_bare_root(true)? };
                 if *self.peek() == Tok::Comma {
                     return Err(unsupported(self.pos(), "tuples"));
                 }
