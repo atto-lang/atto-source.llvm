@@ -1234,7 +1234,8 @@ static void try_select_stopped_target_is_error_not_default(void) {
         actor, 952, &selected) == ORES_SOURCE_SEND_ASYNC_TERMINATED);
     CHECK(selected == -1);
     CHECK(oreslang_source_actor_test_pending_async_sends(actor) == 0);
-    oreslang_source_actor_stop(actor);
+    /* STOP was already requested; join exactly once. */
+    oreslang_source_actor_join_done(actor);
     fprintf(stderr, "SOURCE_TRY_SELECT_STOP_ERROR_PASS no_default=1 pending_descriptors=0\n");
 }
 
