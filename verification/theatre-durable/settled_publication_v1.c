@@ -34,7 +34,37 @@ static int admit(const Scope *s,const unsigned char *proof,size_t n,const unsign
     unsigned char m[160];for(unsigned i=0;i<3;i++){size_t len=settlement(m,s,(unsigned char)(i+1));if(!verify_sig(keys[i],m,len,proof+64*i))return 0;}
     size_t len=publication(m,s,proof);return verify_sig(keys[3],m,len,sig);
 }
+
+/* Host witness for the fixed Raft reservation authority v2. */
+static size_t reservation_message(unsigned char m[160],const char *scope,unsigned id,unsigned read,const char *decision){
+    int n=snprintf((char*)m,160,"atto-reservation-reference-v2/%s/%u/%u/%s",scope,id,read,decision);require(n>0&&n<160);return (size_t)n;
+}
+static int reservation_certificate(const char *scope,unsigned id,unsigned read,const char *decision,const unsigned char keys[5][32],const unsigned *voters,const unsigned char votes[5][64],unsigned count){
+    if(strlen(scope)!=64||id>1||read<1||read>3||(strcmp(decision,"commit")&&strcmp(decision,"abort"))||count<3||count>5)return 0;
+    unsigned seen=0;unsigned char m[160];size_t n=reservation_message(m,scope,id,read,decision);
+    for(unsigned i=0;i<count;i++){unsigned v=voters[i];if(v<1||v>5||(seen&(1u<<(v-1))))return 0;seen|=1u<<(v-1);if(!verify_sig(keys[v-1],m,n,votes[i]))return 0;}return 1;
+}
+static void reservation_certificate_test(void){
+    static const char scope[]="f5a5c89b9dc480de4742fc69e22dbebd441ffe8548da5c73d8cff2af2ce03a61",foreign[]="0000000000000000000000000000000000000000000000000000000000000000";
+    unsigned char keys[5][32],all[5][64],votes[5][64],m[160],tmp[32];unsigned voters[5];char hex[129];
+    size_t n=reservation_message(m,scope,0,3,"commit");
+    for(unsigned i=0;i<5;i++)require(sign_fixture((unsigned char)(i+1),m,n,all[i],keys[i]));
+    for(unsigned i=0;i<64;i++){hex[2*i]="0123456789abcdef"[all[0][i]>>4];hex[2*i+1]="0123456789abcdef"[all[0][i]&15];}hex[128]=0;
+    require(!strcmp(hex,"3cd0f806079bfe410edfc9f80325e50bd2f34c29498022067edd017ac4bb73ce8c41620ad6d1ed899f23cd827d8edf1bf5dc7a7fa37669d33bdebc25342b2703"));
+    for(unsigned mask=0;mask<32;mask++){unsigned k=0;for(unsigned i=0;i<5;i++)if(mask&(1u<<i)){voters[k]=i+1;memcpy(votes[k++],all[i],64);}require(reservation_certificate(scope,0,3,"commit",keys,voters,votes,k)==(k>=3));}
+    for(unsigned i=0;i<3;i++){voters[i]=i+1;memcpy(votes[i],all[i],64);}
+    require(!reservation_certificate(foreign,0,3,"commit",keys,voters,votes,3));
+    require(!reservation_certificate(scope,1,3,"commit",keys,voters,votes,3));
+    require(!reservation_certificate(scope,0,2,"commit",keys,voters,votes,3));
+    require(!reservation_certificate(scope,0,3,"abort",keys,voters,votes,3));
+    voters[1]=1;require(!reservation_certificate(scope,0,3,"commit",keys,voters,votes,3));voters[1]=2;
+    for(unsigned bit=0;bit<512;bit++){votes[1][bit/8]^=(unsigned char)(1u<<(bit%8));require(!reservation_certificate(scope,0,3,"commit",keys,voters,votes,3));votes[1][bit/8]^=(unsigned char)(1u<<(bit%8));}
+    n=reservation_message(m,scope,0,3,"abort");for(unsigned i=0;i<3;i++)require(sign_fixture((unsigned char)(i+1),m,n,votes[i],tmp));
+    require(reservation_certificate(scope,0,3,"abort",keys,voters,votes,3));require(!reservation_certificate(scope,0,3,"commit",keys,voters,votes,3));
+    puts("RESERVATION_INSTANCE_CERTIFICATE_PASS subsets=32 bitflips=512 cross_scope=4 abort=1 guest_atto=0");
+}
 int main(void){
+    reservation_certificate_test();
     Scope s;unsigned char m[160],proof[192],sig[64],keys[4][32],tmp[32],both[256],digest[32];char hex[65];
     static const char plan[]="fixture committed plan",payload[]="committed transfer",tag[]="atto-fixture-event-v1";
     hash(plan,sizeof plan-1,s.plan);hash(payload,sizeof payload-1,s.digest);memcpy(m,tag,sizeof tag);memcpy(m+sizeof tag,s.plan,32);hash(m,sizeof tag+32,s.event);
