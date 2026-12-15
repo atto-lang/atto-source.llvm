@@ -63,6 +63,15 @@ public:
         lease_ = scope.admit();
         if (!lease_) throw std::overflow_error("required pump admission refused");
     }
+    // A child uses the exact parent's scope even after root sealing.
+    NativeRequiredI64Pump(const typename Scope::Lease& parent, Source& source, Sink& sink, std::size_t quantum = 16)
+        : source_(source), sink_(sink), quantum_(quantum) {
+        if (static_cast<const void*>(&source) == static_cast<const void*>(&sink) ||
+            quantum == 0 || quantum > 1024)
+            throw std::invalid_argument("invalid required pump endpoints or quantum");
+        lease_ = parent.admit_child();
+        if (!lease_) throw std::overflow_error("required child pump admission refused");
+    }
     NativeRequiredI64Pump(const NativeRequiredI64Pump&) = delete;
     NativeRequiredI64Pump& operator=(const NativeRequiredI64Pump&) = delete;
     // Dropping an unfinished host descriptor is an error, not successful work.

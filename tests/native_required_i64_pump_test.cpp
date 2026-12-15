@@ -51,6 +51,23 @@ int main() {
         scope.seal(); assert(scope.snapshot().drained && scope.snapshot().faults==1);
         assert(source.pending_readers()==0 && sink.pending_writers()==0);
     }
+    {
+        Scope scope; S source; D sink; auto parent=scope.admit(); assert(parent);
+        scope.seal(); Pump p(*parent,source,sink,1);
+        assert(scope.snapshot().pending==2); assert(!scope.admit());
+        try { Pump denied(*parent,source,sink); assert(false); } catch(const std::overflow_error&) {}
+        assert(parent->settle(Outcome::Ok)&&parent->retire()); assert(!scope.snapshot().drained);
+        try { Pump denied(*parent,source,sink); assert(false); } catch(const std::overflow_error&) {}
+        assert(source.try_write(42)&&source.close()); assert(p.turn()); assert(p.turn());
+        assert(p.outcome()==Outcome::Ok&&scope.snapshot().drained); assert(sink.try_read()==42);
+    }
+    {
+        Scope scope; S source; D sink; auto parent=scope.admit(); assert(parent);
+        scope.seal(); Pump p(*parent,source,sink); assert(scope.request_cancel());
+        try { Pump denied(*parent,source,sink); assert(false); } catch(const std::overflow_error&) {}
+        assert(p.turn()&&p.outcome()==Outcome::Cancelled);
+        assert(parent->settle(Outcome::Cancelled)&&parent->retire()); assert(scope.snapshot().drained);
+    }
     for(int r=0;r<100;++r) {
         Scope scope; S source; D sink; Pump p(scope,source,sink,2); scope.seal();
         std::thread producer([&]{for(int i=0;i<64;++i){while(!source.try_write(i))std::this_thread::yield();}source.close();});
