@@ -166,6 +166,17 @@ using this common generation wake, followed by one static two-arm compiled
 `.ores` fixture. Until that source lowering is complete, existing fail-closed
 select fixtures must remain unchanged.
 
+## Common wake regression recovery
+
+The historical common-wake branch is reconciled onto the stronger explicit
+generation-scoped physical-loan API above. READY on the common wake is a
+winner notification, not a successful operation status; the send descriptor
+or coordinator-owned result carries the exact outcome. A manually published
+synchronous terminal event records its status before publication. The
+forward-ported test exercises send and alternate-source winners, STOP failure,
+synchronous terminal publication, and stale generation/physical retirement.
+No historical per-token wake coordinate API is reintroduced.
+
 ## Native implementation acceptance requirements
 
 1. Typed channel cases (read/write/default), copy/ownership rules, and
