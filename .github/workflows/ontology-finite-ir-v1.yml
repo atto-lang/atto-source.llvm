@@ -7,6 +7,7 @@ on:
       - 'src/main/cpp/oreslang/runtime/FiniteOntologyCertificate.hpp'
       - 'tests/ontology_finite_certificate_v1_test.cpp'
       - 'tests/ontology_typed_domains_v1_test.cpp'
+      - 'tests/ontology_tuple_order_v1_test.cpp'
       - 'tests/ontology_portable_trace_v1_test.cpp'
       - 'tests/ontology_finite_inference_v1_test.cpp'
       - 'tests/ontology_finite_work_v1_test.cpp'
@@ -86,3 +87,11 @@ jobs:
           "$RUNNER_TEMP/typed-domains"
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp/oreslang/runtime tests/ontology_typed_domains_v1_test.cpp -o "$RUNNER_TEMP/typed-domains-san"
           "$RUNNER_TEMP/typed-domains-san"
+      - name: Execute portable tuple order regression in optimized and sanitized native builds
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/ontology_tuple_order_v1_test.cpp)" = 1af1312f89068f60d5df008a04f28183df7c8752
+          g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Wpedantic -Werror -Isrc/main/cpp/oreslang/runtime tests/ontology_tuple_order_v1_test.cpp -o "$RUNNER_TEMP/tuple-order"
+          "$RUNNER_TEMP/tuple-order"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime tests/ontology_tuple_order_v1_test.cpp -o "$RUNNER_TEMP/tuple-order-san"
+          "$RUNNER_TEMP/tuple-order-san"
