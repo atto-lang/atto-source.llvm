@@ -64,6 +64,7 @@ class SqliteCommandStore {
         void blob(int col,const Bytes& x){if(x.size()>INT_MAX)throw std::length_error("PAYLOAD_TOO_LARGE");chk(sqlite3_bind_blob(s,col,x.empty()?static_cast<const void*>(""):x.data(),static_cast<int>(x.size()),SQLITE_TRANSIENT));}
         int step(){int rc=sqlite3_step(s);chk(rc);return rc;}
     };
+    void write_one(Stmt& q){if(q.step()!=SQLITE_DONE||sqlite3_changes(db_)!=1)throw std::logic_error("DURABLE_WRITE_SUPPRESSED");}
     static void bind(Stmt& q,const Identity& id){q.text(1,id.tenant);q.text(2,id.actor);q.text(3,id.slot);}
     static Bytes bytes(sqlite3_stmt* s,int col){const auto* p=static_cast<const std::uint8_t*>(sqlite3_column_blob(s,col));const int n=sqlite3_column_bytes(s,col);return n>0?Bytes(p,p+n):Bytes{};}
     static constexpr std::size_t MAX_BATCH=1u<<20;
@@ -167,7 +168,9 @@ public:
         begin();try{
             Identity id{tenant_,actor,"main"};if(epoch(id)>requested)throw std::logic_error("STALE_EPOCH");
             Stmt q(db_,"INSERT INTO fences VALUES(?,?,?) ON CONFLICT(tenant,actor) DO UPDATE SET epoch=excluded.epoch");
-            q.text(1,tenant_);q.text(2,actor);q.integer(3,requested);q.step();commit();
+            q.text(1,tenant_);q.text(2,actor);q.integer(3,requested);write_one(q);
+            if(epoch(id)!=requested)throw std::logic_error("DURABLE_WRITE_MISMATCH");
+            commit();
         }catch(...){rollback();throw;}
     }
     Receipt append(const Command& command){
@@ -191,12 +194,15 @@ public:
             for(const auto& ev:command.events){
                 Stmt q(db_,"INSERT INTO native_command_v2_events VALUES(?,?,?,?,?,?,?)");
                 bind(q,id);q.integer(4,version+ ++i);q.text(5,command.operation_id);
-                q.integer(6,command.schema_version);q.blob(7,ev);q.step();
+                q.integer(6,command.schema_version);q.blob(7,ev);write_one(q);
             }
             const auto next=version+i;
-            {Stmt q(db_,"INSERT INTO native_command_v2_heads VALUES(?,?,?,?) ON CONFLICT(tenant,actor,slot) DO UPDATE SET version=excluded.version");bind(q,id);q.integer(4,next);q.step();}
-            {Stmt q(db_,"INSERT INTO native_command_v2_receipts VALUES(?,?,?,?,?,?,?,?,?)");bind(q,id);q.text(4,command.operation_id);q.blob(5,command.command_bytes);q.integer(6,version+1);q.integer(7,next);q.integer(8,i);q.blob(9,command.result_bytes);q.step();}
-            {Stmt q(db_,"INSERT INTO native_command_v2_proofs VALUES(?,?,?,?,?)");bind(q,id);q.text(4,command.operation_id);q.blob(5,witness(command,version+1,next));q.step();}
+            {Stmt q(db_,"INSERT INTO native_command_v2_heads VALUES(?,?,?,?) ON CONFLICT(tenant,actor,slot) DO UPDATE SET version=excluded.version");bind(q,id);q.integer(4,next);write_one(q);}
+            {Stmt q(db_,"INSERT INTO native_command_v2_receipts VALUES(?,?,?,?,?,?,?,?,?)");bind(q,id);q.text(4,command.operation_id);q.blob(5,command.command_bytes);q.integer(6,version+1);q.integer(7,next);q.integer(8,i);q.blob(9,command.result_bytes);write_one(q);}
+            {Stmt q(db_,"INSERT INTO native_command_v2_proofs VALUES(?,?,?,?,?)");bind(q,id);q.text(4,command.operation_id);q.blob(5,witness(command,version+1,next));write_one(q);}
+            if(epoch(id)!=command.epoch||head(id)!=next)throw std::logic_error("DURABLE_WRITE_MISMATCH");
+            const auto stored=lookup(id,command.operation_id,&command.command_bytes,&command);
+            if(!stored||stored->first_version!=version+1||stored->last_version!=next||stored->event_count!=i||stored->result_bytes!=command.result_bytes)throw std::logic_error("DURABLE_WRITE_MISMATCH");
             commit();return Receipt{command.operation_id,version+1,next,i,command.result_bytes,false};
         }catch(...){rollback();throw;}
     }
