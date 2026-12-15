@@ -71,6 +71,12 @@ pub fn compile_physical_placement_c(source:&str)->Result<String,Diagnostic>{
     physical_placement::compile(source)
 }
 
+fn publish_binding_warnings(warnings: &[Diagnostic]) {
+    for warning in warnings {
+        eprintln!("{}:{}: warning[{}]: {}", warning.pos.line, warning.pos.col, warning.code, warning.message);
+    }
+}
+
 fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
@@ -198,7 +204,9 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
     let ordinary = if target && !explicit_target && !attached_actor_state {
         let mut parser = parser::Parser::new(toks.clone());
         if fixed_array { parser.enable_fixed_array_slots(); }
-        parser.parse_program().ok()
+        let result = parser.parse_program().ok();
+        if result.is_some() { publish_binding_warnings(parser.warnings()); }
+        result
     } else { None };
     let program = if let Some(program) = ordinary {
         program
@@ -214,7 +222,9 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
     } else {
         let mut parser = parser::Parser::new(toks);
         if fixed_array { parser.enable_fixed_array_slots(); }
-        parser.parse_program()?
+        let result = parser.parse_program();
+        publish_binding_warnings(parser.warnings());
+        result?
     };
     let program = if fixed_array {
         if isolated { return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED", "fixed Array requires the ordinary browser guest heap")); }

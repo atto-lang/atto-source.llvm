@@ -235,6 +235,7 @@ pub struct Parser {
     pattern_type_spellings: std::collections::BTreeMap<String, Pos>,
     pattern_type_aliases: std::collections::BTreeMap<String, Vec<Type>>,
     pattern_alias_uses: std::collections::BTreeSet<usize>,
+    warnings: Vec<Diagnostic>,
 }
 
 struct TypeFirstField {
@@ -367,6 +368,8 @@ fn guard_failure_returns(stmts: &[Stmt]) -> bool {
 }
 
 impl Parser {
+    pub fn warnings(&self) -> &[Diagnostic] { &self.warnings }
+
     pub fn new(toks: Vec<Token>) -> Self {
         Parser {
             named_literal_mode: None,
@@ -388,6 +391,7 @@ impl Parser {
             pattern_type_spellings: Default::default(),
             pattern_type_aliases: Default::default(),
             pattern_alias_uses: Default::default(),
+            warnings: Vec::new(),
         }
     }
 
@@ -1931,8 +1935,10 @@ impl Parser {
             if explicit { self.advance(); }
             return self.parse_conditional_return(pos, explicit);
         }
-        if *self.peek() == Tok::At {
-            return Err(unsupported(pos, "annotations"));
+        if *self.peek() == Tok::At || (matches!(self.word_at(0), Some("int" | "bool" | "string" | "String")) && *self.peek_at(1) == Tok::At) {
+            let s = self.parse_binding()?;
+            self.terminator()?;
+            return Ok(s);
         }
         if *self.peek() == Tok::LBrace || *self.peek() == Tok::LBracket {
             return Err(unsupported(pos, "destructuring"));
@@ -2190,30 +2196,26 @@ impl Parser {
     /// grammar.ebnf `binding_decl`: `("val"|"const"|"let") (IDENT ":" type_ref | [type_ref] IDENT) "=" expression`.
     fn parse_binding(&mut self) -> R<Stmt> {
         let pos = self.pos();
-        let kind = if self.eat_word("val") {
-            BindKind::Val
-        } else if self.eat_word("const") {
-            BindKind::Const
-        } else if self.eat_word("let") {
-            BindKind::Let
-        } else {
-            return Err(self.expected("'val', 'const' or 'let'"));
-        };
-        // Java Parser.parseReferentMutability: `const mut` / `let mut` request a
-        // mutable referent (no effect on scalar values); `val` already means
-        // `const mut`, so `val mut` is a duplicate qualifier.
+        let prefix_ty = if matches!(self.word_at(0), Some("int" | "bool" | "string" | "String")) && *self.peek_at(1) == Tok::At {
+            Some(self.parse_type()?)
+        } else { None };
+        let mut kind = if self.eat_word("val") { BindKind::Val }
+        else if self.eat_word("const") || self.eat(&Tok::At) { BindKind::Const }
+        else if self.eat_word("let") { BindKind::Let }
+        else { return Err(self.expected("'val', 'const', '@' or 'let'")); };
         let explicit_mut = self.is_word("mut");
         if explicit_mut {
             if kind == BindKind::Val {
-                return Err(Diagnostic::new(
-                    self.pos(),
-                    "E_SYNTAX",
-                    "'val' already means 'const mut'; 'val mut' is a duplicate mutability qualifier",
-                ));
+                self.warnings.push(Diagnostic::new(self.pos(), "redundant_mut", "'val' already implies mutable contents"));
             }
             self.advance();
+            // The attached struct lane retains its separate admission policy.
+            if kind == BindKind::Const && !self.struct_target { kind = BindKind::Val; }
         }
-        let (name, ty) = if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
+        let (name, ty) = if let Some(ty) = prefix_ty {
+            let (name, _) = self.ident("a variable name")?;
+            (name, Some(ty))
+        } else if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
             let (name, _) = self.ident("a variable name")?;
             self.advance();
             (name, Some(self.parse_type()?))
