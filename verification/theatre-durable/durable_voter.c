@@ -19,8 +19,8 @@ static EVP_PKEY *priv(unsigned id){unsigned char b[32];memset(b,(int)id,32);retu
 static void init(void){
     memset(domain,7,16);
     EVP_MD_CTX *c=EVP_MD_CTX_new();need(c!=NULL&&EVP_DigestInit_ex(c,EVP_sha256(),NULL)==1);
-    static const char tag[]="atto-reference-roster-v1";unsigned char countByte=(unsigned char)count;
-    need(EVP_DigestUpdate(c,tag,sizeof tag-1)==1&&EVP_DigestUpdate(c,domain,16)==1&&EVP_DigestUpdate(c,&countByte,1)==1);
+    static const char tag[]="atto-reference-roster-v1";unsigned char count=5;
+    need(EVP_DigestUpdate(c,tag,sizeof tag-1)==1&&EVP_DigestUpdate(c,domain,16)==1&&EVP_DigestUpdate(c,&count,1)==1);
     for(unsigned i=1;i<=5;i++){
         EVP_PKEY *k=priv(i);size_t n=32;unsigned char id[16];memset(id,(int)i,16);
         need(k!=NULL&&EVP_PKEY_get_raw_public_key(k,keys[i-1],&n)==1&&n==32);
@@ -158,8 +158,8 @@ static void effect_proof_test(void){
 // Fixed, trusted historical enrollment; signed-quorum wire, not a transition protocol.
 static void history_digest(unsigned first,unsigned count,unsigned char out[32]){
     EVP_MD_CTX *c=EVP_MD_CTX_new();need(c&&EVP_DigestInit_ex(c,EVP_sha256(),NULL)==1);
-    static const char tag[]="atto-reference-roster-v1";unsigned char count=5;
-    need(EVP_DigestUpdate(c,tag,sizeof tag-1)==1&&EVP_DigestUpdate(c,domain,16)==1&&EVP_DigestUpdate(c,&count,1)==1);
+    static const char tag[]="atto-reference-roster-v1";unsigned char countByte=(unsigned char)count;
+    need(EVP_DigestUpdate(c,tag,sizeof tag-1)==1&&EVP_DigestUpdate(c,domain,16)==1&&EVP_DigestUpdate(c,&countByte,1)==1);
     for(unsigned i=first;i<first+count;i++){unsigned char pk[32],id[16];size_t n=32;EVP_PKEY *k=priv(i);
         need(k&&EVP_PKEY_get_raw_public_key(k,pk,&n)==1&&n==32);EVP_PKEY_free(k);memset(id,(int)i,16);
         need(EVP_DigestUpdate(c,id,16)==1&&EVP_DigestUpdate(c,pk,32)==1);}
