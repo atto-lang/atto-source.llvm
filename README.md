@@ -1,215 +1,93 @@
-# AttoLang Native LLVM backend
+> **AI agent instructions (organization-wide):** Before working on code, issues, or pull requests, read and follow the [organization `AGENTS.md`](https://github.com/atto-lang/.github/blob/main/AGENTS.md), including its **merge-first stealth-development policy**. Honor any repository-local `AGENTS.md`, explicit holds, and GitHub-enforced rules.
 
-**AttoLang** is the current public language name (formerly **Oreslang**).
-This compiler/runtime remains the independent native LLVM implementation; existing tool names, `.ores` fixtures, module identifiers and compiled ABI remain unchanged.
-This branding change does not establish new syntax, source-extension support,
-execution parity, AOT capabilities or zero-GC guarantees. New source SHOULD
-use `.atto` only after this particular backend has passed a real compile/run
-admission test; `.ores` remains supported wherever already implemented.
-Do not rename repositories, dependencies, commands or fixed interfaces merely
-to make their names match the public brand.
+# atto-source.llvm
 
+LLVM-based AttoLang compiler and native runtime for high-performance and real-time systems.
 
-Native companion to [oreslang-source.java](https://github.com/ores-truffle-oreslang/oreslang-source.java).
-Tracks [LLVM port issue #1](https://github.com/ores-truffle-oreslang/oreslang-source.llvm/issues/1).
+## Native backend design role
 
-Please keep parity with oreslang-source.java in terms of features and capability. The same guest code that runs on graalvm should compile and execute with gcc/llvm.
-Do not use python for anything, use Rust instead of python to support the language.
+**Precision native engine — LLVM.** Motto: “Control every cycle.” LLVM is the precision-first backend: prioritize optimized native AOT, predictable costs and fine-grained developer control, including optional strict real-time profiles.
 
-Notes on the compiler and runtime:
+Expose explicit allocator/arena selection, memory and allocation budgets, layout/alignment, vectorization, CPU/NUMA placement, fixed-capacity mailboxes and scheduling controls in core/alloc/std-lib where supported. Keep portable defaults usable; stricter profiles should reject unsupported or unprovable constraints rather than silently relaxing them. Hard real-time is a target, not a blanket guarantee.
 
-* Strive for zero gc. The borrow checker should accomplish this, and having separate heaps/arenas per actor helps reduce any remaining gc overhead.
-* Borrow checking uses reserved keywords `rt copy, rt share, rt take, rt borrow`
-* Go for full AOT. Some JIT elements are ok, as long as they can be explicitly controlled/governed by user. But we need native binaries.
-* Strive for hard real time not just soft-real time by minimizing JIT (or having JIT switched off for certain paths) and moving towards full AOT.
-* Use data-oriented design and data oriented programming - be mindful of using AoS, SoA, AoSoA and SoAoS where possible.
-* Use 32 bit pointers instead of 64 bit pointers for allocation/heaps. Having separate heaps per actor helps with this. 32 bit pointers helps us save up to 50% on memory/RAM. The 32 bit pointers should be implemented so that it stays 32 bit even on Arm-64 machines, etc etc.
-* OresLang must be built around excellent tree-shaking so we can get final binary executables as small as possible and reduce startup overhead etc.
+Forge is the opinionated adaptive production backend; Cranelift is the rapid-compilation/lightweight execution backend. See [Forge](https://github.com/atto-lang/atto-source.forge), [Cranelift](https://github.com/atto-lang/atto-source.cranelift), and [LLVM](https://github.com/atto-lang/atto-source.llvm).
 
+### Shared contracts and profile boundaries
 
-## OresVM root host and tenant IsolateVM architecture
+- One language: [atto-spec](https://github.com/atto-lang/atto-spec) defines observable semantics; portable core, alloc and std-lib APIs remain shared through [atto-common-source](https://github.com/atto-lang/atto-common-source). Backend selection must not silently change ownership, actor isolation, message ordering, error behavior or permission enforcement.
+- Runtime policy and backend are separate axes. Defaults may vary, but explicit constraints must be honored or rejected with a diagnostic; unsupported capabilities must be reported, not emulated silently. Profile names and capabilities belong in [atto-target-profiles](https://github.com/atto-lang/atto-target-profiles).
+- Automatic resource decisions must remain within explicit budgets and preserve cancellation, backpressure, lifecycle and exactly-once cleanup. Zero guest tracing-GC and process zero-GC are different claims. Sealed full guest AOT forbids runtime source compilation and silent interpreter/JIT fallback; see the [controlled dynamism policy](https://github.com/atto-lang/.github/blob/main/docs/AOT_ZERO_GC_DYNAMISM_POLICY.md).
+- **Verification priorities:** Prioritize bounded resource and lifetime proofs, checked arithmetic lowering, mailbox linearizability and timing analysis under named hardware/OS/toolchain assumptions. Measure throughput, tail latency, allocation and memory bounds; distinguish measured latency from proven worst-case execution time.
+- Require exact-head positive and negative guest receipts, named toolchains and targets, nonzero executed steps, and separately identified host/model tests. A bounded model check is not an unbounded implementation proof.
 
-**OresVM** is the root supervisor and tenant admission runtime; each **IsolateVM** is a tenant-owned execution domain containing many Oreslang actors. The OresIsolateContext is a temporary guest-call ABI view, not a separate VM. This distinction and the relevant V8 isolate/context, pointer-compression and security lessons are documented in [OresVM vs IsolateVM](docs/ORESVM_VS_ISOLATEVM.md).
+**Roadmap, not current feature support:** these priorities describe the intended architecture, not implemented APIs, measured performance rankings, or certified parity. The existing implementation and evidence sections below remain authoritative about present scope.
 
-The host uses a concrete, privately owned IsolateVM C++ class. There is also a narrow opt-in synchronous scalar .ores-to-LLVM isolate entry, but general guest source lowering, the actor scheduler and OS-process sandboxing remain outstanding. See [OresVM tenant-isolate substrate status](docs/ORESVM_TENANT_ISOLATES.md).
+## Naming and specification migration
 
-**Parity commitment: LLVM and Java/GraalVM are first-class Oreslang backends with the same language and observable runtime semantics.** Full feature parity is a standing requirement for the compiler, type system, standard library, actors, supervision, ownership/borrowing, scheduling, async/await, I/O and error handling—not an optional stretch goal. Features added to either backend must be tracked against the other backend and covered by shared conformance tests. LLVM must not be treated as a permanently restricted dialect of Oreslang.
+This is the canonical [AttoLang backend repository](https://github.com/atto-lang/atto-source.llvm). Use `.atto` for portable AttoLang source and update local remotes to `https://github.com/atto-lang/atto-source.llvm.git`; do not use historical repository links or naming in new examples.
 
-**Current verification status (October 2026):** LLVM has a tested but incomplete native source-to-IR/AOT implementation. **Full end-to-end parity has not yet been verified.** The inventory below documents implementation gaps to close, not exceptions to the parity requirement. Unsupported source fails closed rather than silently compiling with different semantics.
+AttoLang (formerly Oreslang / ores-lang) uses `atto` as the canonical developer CLI and `attoc` as the compiler CLI where implemented. These are cross-backend naming targets, not a claim that this backend already installs both commands. Preserve verified historical executable, fixture and ABI identifiers until compatible replacements are independently tested. Record exact source head, actual executable names, supported help/version behavior, valid and invalid `.atto` inputs, and alias equivalence before certifying CLI parity.
 
-Static select, channels, reusable `SelectPlan`, and mutable `DynamicSelectPlan`
-are **not implemented** in the LLVM compiler. The CI regression fixtures
-reject them without producing IR. See [the native select parity contract](docs/SELECT_PLAN_PARITY.md).
+- **Normative grammar and semantics:** [atto-spec](https://github.com/atto-lang/atto-spec). Check the current versioned contracts for ownership operations (`borrow!`, `take!`, `share!`, `copy!`, `copy!!`), implicit argument borrowing, `lt!` binders, `eq`/`neq` value equality, `susp` effects and file/module `define const`. These are *specification targets*, not claims of executable support in this backend.
+- **Positive and negative guest execution evidence:** [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing). Report `passed`, `failed`, `unsupported` or `not executed`, and pin exact compiler, source tree, target and toolchain.
+- **Portable shared sources and target constraints:** [atto-common-source](https://github.com/atto-lang/atto-common-source) and [atto-target-profiles](https://github.com/atto-lang/atto-target-profiles). Keep backend-specific gaps explicit, and do not infer guest parity from host tests or zero-step CI runs.
 
-## Data-oriented design and programming priorities
+## Scope
 
-**Prioritize data-oriented design and data-oriented programming** throughout the
-LLVM compiler and native runtime. Design data representations around access
-patterns, locality and efficient processing, while preserving Oreslang semantics,
-ownership safety, full AOT compilation and zero tracing GC.
+This repository is the AttoLang ecosystem home for:
 
-Choose and evaluate layouts explicitly:
+- LLVM lowering, ownership-aware runtime semantics, native actor isolation, and target-specific code generation.
+- Compatibility with the [canonical language specification](https://github.com/atto-lang/atto-spec) where applicable.
+- Evidence-based tests, benchmark results, and cross-backend conformance reporting.
 
-- **AoS — Array of Structures:** keep fields together when work consumes whole records.
-- **SoA — Structure of Arrays:** keep each field contiguous when work scans selected fields or benefits from SIMD.
-- **AoSoA — Array of Structures of Arrays:** group field arrays into blocks suited to cache locality and vectorized processing.
-- **SoAoS — Structure of Arrays of Structures:** keep related fields together in records within separate arrays when access patterns favor those groups.
+## Architecture and compatibility
 
-Apply these choices to compiler tables, actor state, mailboxes, scheduling and I/O
-metadata. Favor compact contiguous storage, batching and fewer allocations or
-pointer indirections. Select layouts using representative benchmarks and profiles,
-including cache behavior, throughput and tail latency; no single layout is best
-for every workload.
+AttoLang is designed around actors, explicit ownership, and portable concurrency semantics. Backend-specific optimizations must not silently change the shared language contract. Runtime capabilities, target restrictions, and unsupported features should be documented explicitly.
 
-## Implemented and verified native functionality (October 2026)
+## Building and testing
 
-- The two-file `Foo` example now compiles natively with class imports,
-  fieldless instance methods, typed `val` declarations, string returns and
-  concatenation, and nonblocking console output. See
-  [native class/string parity and remaining limits](docs/NATIVE_CLASS_STRING_PARITY.md).
-- Scalar-payload `Option`/`Result` values use distinct checked types and
-  generation/schema/tag validation. Real routing capture fixtures run natively;
-  class payloads and the full Spin server remain work in progress. See
-  [native sums and lifetime boundaries](docs/NATIVE_SCALAR_SUMS.md).
-- Ordered scalar/sum locals and immutable record views can follow calls and
-  control flow. Mutable scalar slots preserve lexical scope, loan checks and
-  deferred cleanup lifetimes. See [ordered locals](docs/NATIVE_ORDERED_LOCALS.md).
-- Parse a relative module graph with one or more `fnc`/`routine` declarations returning `int`, with optional
-  `pub` and one optional `define module M [as] ... end` wrapper.
-- Typed `int` and `bool` parameters, scalar fields and loans; checked bool operators
-  and lazy ternary expressions. See [native bool types](docs/NATIVE_BOOL_TYPES.md).
-- `return` expressions, integer literals with underscores,
-  unary `-`, parentheses, `+`, `-`, `*`, parameter references and same-module function calls.
-- Forward declarations enable calls before definitions and recursion (not bounded recursion).
-- Scalar instance methods lower with implicit read/exclusive receiver loans,
-  lexical private access and qualified public class identity. See
-  [native class methods and remaining limits](docs/NATIVE_CLASS_METHODS.md).
-- Relative module selections are statically linked across files, preserving private
-  helpers, overload slots and whole-program ownership checking. See
-  [native module linking and limits](docs/NATIVE_MODULE_LINKING.md).
-- Reject undeclared names, duplicate function/parameter names, mismatched call arities,
-  overflowed positive i64 literals, malformed syntax, and unsupported language features.
-- Lower each function to i64 LLVM IR, verify the entire LLVM module before printing IR.
-- CI covers positive/negative source-to-IR contracts and Clang compilation/execution of
-  standalone `main` functions, when Clang is present.
-- A narrow nonescaping **stack-only class** form: `define class Box as` with
-  `let int` fields initialized by literals; `let Box b = new Box()` inside
-  a function; reading `b.field` in an integer expression. Compiles to LLVM
-  stack `alloca` storage, with no tracing GC or native malloc. Returning class objects or unsupported moves/shares fails closed; admitted
-  call-scoped borrows are checked by the current ownership CFG.
-- `OwnedHeap.hpp` provides move-only native RAII owners, runtime borrow leases,
-  accounting and deterministic destruction. `EpochArena.hpp` provides
-  actor-carrier-local, bounded typed regions with reverse-order drop and
-  quiescence fences. Both have CTest and sanitizers; general `.ores` objects
-  are **not yet lowered into these allocators**.
+Consult the checked-in source tree and CI workflows for verified commands and supported targets. Add target-specific build instructions and exact-head execution results as they become available; do not treat a passing host-unit test as proof of guest-language conformance.
 
-Oreslang `int` still lowers to `i64` for guest functions. For a
-zero-argument `main()` (unqualified or `module.main`), native compilation
-emits a separate `i32 @main()` C/OS wrapper that calls the Oreslang
-entrypoint. An unqualified guest main gets an internal generated symbol;
-a module-qualified main retains its own exported guest symbol. Falling off a
-`main(): void` body returns status `0`. An integer `main()` must return
-a code within `0..255`; values outside that range return failure status `1`
-rather than silently truncating to an unrelated shell status. Native source
-`std.process.exit()` and exception effects remain unsupported and fail closed.
+## Project status
 
-The `int` to `i64` mapping and other non-entrypoint calling conventions
-remain **provisional**, but default signed i64 add/subtract/multiply and unary
-negation now lower through LLVM checked-overflow intrinsics and trap on overflow;
-they no longer intentionally wrap. Native executable regression cases cover
-runtime and constant-source paths at O1/O2, including the signed minimum
-boundary. This is still a target trap ABI rather than the final typed Oreslang
-`ArithmeticOverflow` error contract, and it does not establish Math/BigInt/
-Decimal or floating-point parity. Cross-backend differential tests remain
-required before numeric parity is marked complete.
-Wasm32 remains governed by its distinct embedder/WASI entrypoint ABI and must
-pin a compiler revision carrying the same checked arithmetic semantics.
+This README describes the repository's intended responsibilities. Feature support and release readiness must be established from implementation, tests, and CI evidence rather than this description alone.
 
-## Build and test
+## Related repositories
 
-Requires LLVM development libraries 14+, CMake 3.20+, C++17, Rust and ideally Clang.
-The remaining legacy test harnesses also require Python3 during migration.
+- [AttoLang organization](https://github.com/atto-lang)
+- [Language specification](https://github.com/atto-lang/atto-spec)
+- [Platform conformance](https://github.com/atto-lang/atto-platform-conformance)
+- [Commercial infrastructure](https://github.com/atto-co)
 
-Use Rust for new and replacement test runners, benchmarks, build utilities and
-CI tooling. Keep shell scripts as thin entrypoints. Port existing Python tooling
-without losing its checks; invoking Python from Rust does not count as a port.
+## Repository ownership and contribution routing
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-cmake --build build --parallel 2
-ctest --test-dir build --output-on-failure
-./build/oreslang-llvmc tests/fixtures/forward-call-main.ores > /tmp/guest.ll
-clang -x ir /tmp/guest.ll -o /tmp/guest
-/tmp/guest
-echo $? # 42
-```
+**Belongs here:** LLVM frontend/lowering, native code generation, ownership and borrow checks, tenant/actor heap and stack ABI, native toolchains and sanitizer-backed execution.
 
-The compiler CLI prints LLVM IR; the AOT driver below links it into a host executable.
-Direct object output and a versioned ABI remain unimplemented.
+**Belongs elsewhere:** JVM, .NET and Wasm backend-specific lowering belongs in their respective atto-source.* repos; target declarations live in atto-target-profiles.
 
-**Mandatory parity work remaining:** actors, async/await, channels, traits,
-general heap-allocated classes, package/std imports, tuples, recursive/cyclic owned objects,
-memory management, scheduler semantics and compiler-integrated native actor
-memory domains. Currently unsupported constructs **fail closed**.
-The stack-only class subset and native RAII primitives above are verified
-building blocks, not a substitute for the remaining guest-language support.
+**Security and portability boundary:** Bound allocations/indices and 32-bit actor heap offsets, fence tenant generations and overflow, contain actor stack traps to the owning actor, and prove real native guest execution.
 
-## Parity development and release policy
+AttoLang is the canonical project identity. Use `.atto` source, `atto-*` package and repository names, and the active AttoLang CLI contract for current documentation. Do not duplicate normative semantics from [atto-spec](https://github.com/atto-lang/atto-spec).
 
-- **One language contract:** match Java/GraalVM for parsing, types, ADTs, modules,
-  errors, effects, ownership and all observable program behavior. Backend-specific
-  implementation choices are allowed; semantic deviations are not.
-- **One concurrency contract:** actor isolation, supervision, mailbox delivery,
-  channel/select behavior, cancellation, continuations and scheduling guarantees
-  must hold on LLVM as on Java/GraalVM.
-- **Continuous gap closure:** every feature requires a cross-backend capability
-  entry, associated regression fixtures, and explicit implementation/verification
-  status. Java-only or LLVM-only implementations remain open parity work.
-- **Evidence-driven parity claims:** promote a feature to *verified parity* only
-  after equivalent positive, negative and differential execution tests pass on
-  pinned revisions. Parser acceptance, rejection tests, or host-only C++ tests
-  do not establish source-level runtime parity.
-- **Release gate:** general-purpose LLVM distributions must not be labeled fully
-  parity-complete until the shared conformance suite and required safety/runtime
-  gates pass. Constrained embedded targets may document platform-specific
-  capability limits without weakening the full host backend parity target.
+**Evidence gate:** record exact compiler/runtime head and tree, target/toolchain, nonzero executed steps, positive and negative guest results, and explicit passed/failed/unsupported/not-executed states. Host-only CI and `steps=[]` do not establish guest support. README scope is not a feature-completeness claim.
 
-The detailed status matrix and open obligations live in the
-[source parity contract](docs/SOURCE_PARITY.md). The first strict source-level
-Java/GraalVM ↔ LLVM execution gate is documented in
-[Java/LLVM source-execution qualification](docs/JAVA_LLVM_SOURCE_EXECUTION_GATE.md).
-LLVM-only native CTests are important regression evidence, but never count as
-completed Java differential execution without a pinned, executed Java run.
+## Experimental Rust-hosted native AOT and actor slice
 
-Native I/O API naming: blocking I/O operations will require the `_blocking` suffix; async I/O may use `_async`. This is a documented target contract, **not yet an implemented compiler check**.
+The separate `Cargo.toml`, `frontend/`, `src/main.rs`, `src/target_native.rs`, and `runtime/` path stages an **experimental bounded native compiler and actor runtime** alongside the existing checked C++ LLVM compiler slice. It is not a replacement for the canonical language specification or a claim that both compiler pipelines have identical feature coverage.
 
-See [source parity contract](docs/SOURCE_PARITY.md), [LLVM roadmap](https://github.com/ores-truffle-oreslang/oreslang-source.llvm/issues/1),
-and the distinct [Java cyclic graph work](https://github.com/ores-truffle-oreslang/oreslang-source.java/pull/474).
+For the supported host profile, build the Rust-hosted compiler with `cargo build --offline --release --bin atto-llvm`. The source-owned smoke and actor regression scripts are `ci/test_native_aot.sh` and `ci/test_native_actors.sh`. See [native-AOT limits](docs/native-aot.md), [actor runtime scope](docs/native-actors.md) and [receiver method / sealed-state scope](docs/native-mtd-critical.md).
 
-## Standalone AOT executable
+The independent [exact-head private CI evidence](https://github.com/athlet-o/athleto-e2e/actions/runs/43669427959) covers the original isolated Rust-hosted compiler snapshot: compiled native actor scalar cases, negative compiler admissions, sanitizer checks, and protocol scalar fixtures. **That run does not certify the subsequently combined mainline tree.** In particular this slice does not implement complete actor supervision, full ownership across suspension, general FFI, QUIC/TLS/QPACK networking or five-backend parity. The HTTP/3 ABI contract is a proposed interface, not a working network engine.
 
-After building the compiler, compile its supported **host** subset without a JIT:
+## AttoLang test-CLI and native LLVM parity
 
-```sh
-CLANG=clang scripts/compile-aot.sh tests/fixtures/forward-call-main.ores /tmp/ores-app
-/tmp/ores-app
-```
-
-This driver emits verified IR, invokes Clang with `-O2`, and atomically publishes
-an executable. It needs the compiler and Clang only at build time; the output
-requires neither Java nor an Ores interpreter. A failed compile/link preserves
-any existing output. No unsupported source falls back to interpretation.
-This is not a static-linking or cross-compilation guarantee, and it does not
-make Spin compile: public module object/method surfaces, channels and async HTTP
-still require guest lowering and native runtime integration. See [the full-AOT target](docs/FULL_AOT.md).
-
-## Native HTTP actor integration
-
-An experimental same-process HTTP adapter now dispatches every valid request
-through the native bounded mailbox to an LLVM-compiled scalar Oreslang actor.
-It uses kqueue/epoll, actor-owned heaps, generation-fenced exchange ownership,
-keep-alive and a sustained benchmark. It does **not** compile the Spin framework
-or its async/OTel modules. See [build, ownership and limits](examples/native-http/README.md).
+The LLVM backend now carries a bounded Rust source-mutation regression
+for canonical `.atto` compilation and native execution, an equivalent legacy
+`.ores` guest, and independent negative parser/oracle checks. This is **source
+fuzzing of compiled scalar programs**. Separately, the new real `.atto` `fuzz_byte` function can be called from a bounded native C stdin adapter and used as a `[fuzz].command` target for the merged Rust `atto test --fuzz` runner. This adapter is not general AttoLang stdin I/O.
+Separate ASan+UBSan and TSan host-native actor lanes require positive and
+negative detector controls. Live `atto test --race` is still inconclusive
+until an authenticated, complete compiler/runtime race recorder is integrated.
 
 ## Experimental Cortex-M3 native AOT (scalar subset)
 
@@ -309,3 +187,32 @@ dot products, reductions and matrix multiplication remain unsupported here
 and must fail closed rather than silently map to i64. See the existing
 `native_float_division_unavailable` contract. Java/LLVM numerical parity is
 not claimed by this fixture.
+
+
+## Experimental no-codegen effect analysis (LLVM)
+
+`oreslang-llvmc --analyze FILE.atto` (legacy `.ores` accepted) performs
+the real native parser, module-loader and type/ownership admission path,
+but **does not emit LLVM IR, build artifacts or execute guest code**.
+It reports deterministic `ORES-ANALYZE-V0` records for native callable
+name/arity identities and conservatively collected known effect bits.
+A closed, nonrecursive directly resolved native subset returns exit 0
+with `status=known`; unsupported, imported, generic, dynamic, actor,
+recursive or otherwise unproven effects return `status=inconclusive`
+and exit 2. Invalid source fails with exit 1. An inconclusive report
+is not a compiler safety certificate.
+
+This is **native subset parity work**, not full AttoLang `throws/raises/panics`
+grammar or all-backend semantic parity. The report is based on the same
+`RealtimeAnalysis` AST effect collector used by hard-real-time admission,
+which is intentionally a conservative scanner rather than a complete
+typed transitive-exception checker. Never infer effect-freedom from
+`known_effects=none` outside that restricted native subset.
+It does not supersede the independent `atto test --effects` advisory
+scanner. Do not merge as full compiler-analysis parity without exact-head
+build/CTest and Java/GraalVM differential diagnostics.
+
+Run executable no-codegen integration evidence with
+`ctest --test-dir build -R native_effect_analysis_no_codegen_cli --output-on-failure`.
+See [LLVM test parity and evidence matrix](docs/ATTO_TEST_LLVM_PARITY.md) and the [runnable native fuzz example](examples/atto-native-fuzz-project/README.md)
+for exact commands and explicit unverified boundaries.

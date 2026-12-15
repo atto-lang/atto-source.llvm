@@ -1,0 +1,2 @@
+fnc f(int a, int b): int { return a * 10 + b; }
+pub fnc main(): int { const int a = 4; return f(:a + 1, b: 2); }

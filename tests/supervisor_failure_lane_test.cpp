@@ -179,5 +179,103 @@ int main() {
     } catch (const std::invalid_argument&) { mismatched = true; }
     CHECK(mismatched && normalized.pending_count() == 0);
     normalized.retire_gracefully(key(103));
+    // Attempt-specific settlement: stale retries/ACKs cannot erase a new offer,
+    // foreign lane receipts cannot settle, and key-only legacy APIs fail closed.
+    Lane strict(2), other(1);
+    const auto id = key(200);
+    strict.reserve(id); other.reserve(id);
+    CHECK(strict.publish_preallocated(id, Lane::Kind::Panic, "first"));
+    CHECK(other.publish_preallocated(id, Lane::Kind::Panic, "other"));
+    auto first = strict.poll_attempt();
+    auto foreign = other.poll_attempt();
+    CHECK(first && foreign && first->notice().summary == "first");
+    const auto rejects = [](auto fn) {
+        bool rejected = false;
+        try { fn(); } catch (const std::logic_error&) { rejected = true; }
+        CHECK(rejected);
+    };
+    rejects([&]{ strict.ack(id); });
+    rejects([&]{ strict.retry(id); });
+    rejects([&]{ strict.ack(*foreign); });
+    strict.retry(*first);
+    rejects([&]{ (void)strict.poll(); });
+    CHECK(strict.pending_count() == 1 && strict.reserved_count() == 1);
+    auto second = strict.poll_attempt();
+    CHECK(second && second->notice().summary == "first");
+    rejects([&]{ strict.ack(*first); });
+    rejects([&]{ strict.retry(*first); });
+    CHECK(strict.reserved_count() == 1 && strict.pending_count() == 0);
+    strict.ack(*second);
+    rejects([&]{ strict.ack(*second); });
+    CHECK(strict.reserved_count() == 0);
+    // Even re-reserving the same host key cannot revive an old receipt.
+    strict.reserve(id);
+    CHECK(strict.publish_preallocated(id, Lane::Kind::Panic, "replacement"));
+    auto third = strict.poll_attempt();
+    CHECK(third);
+    rejects([&]{ strict.ack(*second); });
+    strict.ack(*third);
+    other.ack(*foreign);
+    CHECK(strict.reserved_count() == 0 && other.reserved_count() == 0);
+    // Retain all old identities. No finite numeric sequence, pointer ABA,
+    // same-key replacement or moved-from token may grant stale settlement.
+    Lane identity_lane(1);
+    const auto reused = key(201);
+    identity_lane.reserve(reused);
+    CHECK(identity_lane.publish_preallocated(reused, Lane::Kind::Panic, "retained"));
+    std::vector<Lane::Delivery> retired;
+    retired.reserve(1024);
+    for (int i = 0; i < 1024; ++i) {
+        auto current = identity_lane.poll_attempt();
+        CHECK(current && current->notice().summary == "retained");
+        for (const auto& old : retired) CHECK(!old.same_attempt(*current));
+        if (!retired.empty()) {
+            rejects([&]{ identity_lane.ack(retired.back()); });
+            rejects([&]{ identity_lane.retry(retired.back()); });
+        }
+        auto copy = *current;
+        CHECK(copy.same_attempt(*current));
+        identity_lane.retry(copy);
+        retired.push_back(std::move(*current));
+        CHECK(identity_lane.pending_count() == 1 && identity_lane.reserved_count() == 1);
+    }
+    auto final_offer = identity_lane.poll_attempt();
+    CHECK(final_offer);
+    auto moved = std::move(*final_offer);
+    CHECK(!final_offer->same_attempt(moved));
+    rejects([&]{ identity_lane.ack(*final_offer); });
+    rejects([&]{ identity_lane.retry(*final_offer); });
+    identity_lane.ack(moved);
+    identity_lane.reserve(reused);
+    CHECK(identity_lane.publish_preallocated(reused, Lane::Kind::Panic, "retained"));
+    auto replacement = identity_lane.poll_attempt();
+    CHECK(replacement);
+    for (const auto& old : retired) {
+        CHECK(!old.same_attempt(*replacement));
+        rejects([&]{ identity_lane.ack(old); });
+        rejects([&]{ identity_lane.retry(old); });
+    }
+    rejects([&]{ identity_lane.ack(moved); });
+    CHECK(identity_lane.reserved_count() == 1 && identity_lane.pending_count() == 0);
+    identity_lane.ack(*replacement);
+    CHECK(identity_lane.reserved_count() == 0);
+
+    // An old lane token must not become authoritative when its owning lane
+    // is destroyed and a new lane offers an identical actor key.
+    const auto dead_receipt = [&] {
+        Lane temporary(1);
+        temporary.reserve(reused);
+        CHECK(temporary.publish_preallocated(reused, Lane::Kind::Panic, "same"));
+        return *temporary.poll_attempt();
+    }();
+    Lane successor(1);
+    successor.reserve(reused);
+    CHECK(successor.publish_preallocated(reused, Lane::Kind::Panic, "same"));
+    auto successor_receipt = successor.poll_attempt();
+    CHECK(successor_receipt && !dead_receipt.same_attempt(*successor_receipt));
+    rejects([&]{ successor.ack(dead_receipt); });
+    rejects([&]{ successor.retry(dead_receipt); });
+    successor.ack(*successor_receipt);
+    CHECK(successor.reserved_count() == 0);
     return 0;
 }
