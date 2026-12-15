@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 compiler = pathlib.Path(sys.argv[1]).resolve()
+clang = sys.argv[2]
 with tempfile.TemporaryDirectory() as tmp:
     path = pathlib.Path(tmp) / 'case.atto'
     rejects = 0
@@ -21,6 +22,6 @@ with tempfile.TemporaryDirectory() as tmp:
         ir = pathlib.Path(tmp) / 'case.ll'
         exe = pathlib.Path(tmp) / 'guest'
         ir.write_text(p.stdout)
-        subprocess.run(['clang', '-x', 'ir', str(ir), '-o', str(exe)], check=True, timeout=30)
+        subprocess.run([clang, '-x', 'ir', str(ir), '-o', str(exe)], check=True, timeout=30)
         assert subprocess.run([exe], timeout=10).returncode == 42
     print(f'LLVM_NATIVE_REMOVED_RT_FAIL_PASS rejects={rejects} guests=4')
