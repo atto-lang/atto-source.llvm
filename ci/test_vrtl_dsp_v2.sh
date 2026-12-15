@@ -6,7 +6,7 @@ trap 'rm -rf -- "$work"' EXIT
 run_guest() {
   local name="$1" status opt
   rm -f "$work/guest" "$work/guest.ll"
-  "$compiler" --target=host "$work/$name.atto" > "$work/guest.ll"
+  "$compiler" "$work/$name.atto" -o "$work/guest.ll" --emit-llvm
   test -s "$work/guest.ll"
   for opt in 0 2; do
     rm -f "$work/guest"
@@ -43,7 +43,7 @@ for invalid in \
   'let int q = 1; let int r = 2; set q = r = 3;'; do
   printf 'pub fnc main(): int { %s return 42; }\n' "$invalid" > "$work/set-negative.atto"
   rm -f "$work/negative" "$work/negative.ll" "$work/negative.err"
-  if "$compiler" --target=host "$work/set-negative.atto" > "$work/negative.ll" 2> "$work/negative.err"; then
+  if "$compiler" "$work/set-negative.atto" -o "$work/negative.ll" --emit-llvm 2> "$work/negative.err"; then
     echo "Unexpected explicit assignment admission: $invalid" >&2
     exit 1
   fi
