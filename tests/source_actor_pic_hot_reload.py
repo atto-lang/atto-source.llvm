@@ -171,6 +171,10 @@ def main():
         if private.stdout.count(
                 "ACTUAL_ORES_SOURCE_PRIVATE_AOT_PIC_ISOLATION_PASS") != 1:
             raise RuntimeError("private actor source PIC isolation proof missing")
+        # Forward only after both native subprocesses have exited successfully
+        # and each original output contains its required marker exactly once.
+        print("ACTUAL_ORES_SOURCE_AOT_PIC_V1_V2_PASS")
+        print("ACTUAL_ORES_SOURCE_PRIVATE_AOT_PIC_ISOLATION_PASS")
         print("PASS private source-generated AOT PIC: independent heaps,"
               " targeted code revision, no cross-actor mutation")
 
