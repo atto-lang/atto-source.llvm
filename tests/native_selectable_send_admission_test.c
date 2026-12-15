@@ -794,9 +794,13 @@ static void* rearm_register_race_thread(void* raw) {
     while (!atomic_load_explicit(race->stop, memory_order_acquire)) {
         OresNativeSelectToken token = {0};
         if (ores_native_select_register(race->arbiter, 63, &token)) {
+            /* The owner can seal and retire our exact token after register
+             * returns. Losing detach is legal only if that registration is
+             * no longer live; the final active count still must be zero. */
+            if (!ores_native_select_detach(token))
+                CHECK(!ores_native_select_token_registration_identity(token));
             atomic_fetch_add_explicit(
                 race->successes, 1u, memory_order_acq_rel);
-            CHECK(ores_native_select_detach(token));
         }
     }
     return NULL;
