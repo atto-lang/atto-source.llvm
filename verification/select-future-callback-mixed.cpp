@@ -163,9 +163,60 @@ static void mixed_race() {
     std::printf("MIXED_SELECT_RACE_PASS rounds=2048 future=%u channel=%u cancel=%u\n",future_wins,channel_wins,cancel_wins);
 }
 
+
+static void late_attachment_races() {
+    // A producer can publish readiness between subscribe and arbiter arm.
+    // Exercise every winner, with the losing registrations still unarmed.
+    for(unsigned round=0;round<384;++round) {
+        Future f;
+        Channel c;
+        Arbiter arb;
+        auto fr=arb.register_case(0),cr=arb.register_case(1);
+        Future::Result fv;
+        Channel::ReadResult cv;
+        int fw=0,cw=0;
+        auto fs=f.subscribe_ready([&](const Future::Subscription& s){
+            Future::Result r;
+            if(fr.try_win_if([&]{return f.try_commit(s,r);})) {fv=r;++fw;}
+        });
+        auto cs=c.subscribe_readable([&](const Channel::Subscription& s){
+            Channel::ReadResult r;
+            Channel::NotificationBatch batch;
+            if(cr.try_win_if([&]{return c.try_commit_read(s,r,batch);})) {cv=r;++cw;}
+            batch.dispatch();
+        });
+        const auto mode=round%3;
+        std::atomic<bool> terminal{false};
+        std::thread first([&]{
+            if(mode==0)assert(f.resolve(42));
+            else if(mode==1)assert(c.try_write(17));
+            else assert(arb.cancel());
+            terminal.store(true,std::memory_order_release);
+        });
+        std::thread late_arm([&]{
+            while(!terminal.load(std::memory_order_acquire))std::this_thread::yield();
+            fr.arm([fs]{(void)fs.close();});
+            cr.arm([cs]{(void)cs.close();});
+        });
+        first.join();late_arm.join();
+        // Late arm must retire the loser without consuming its endpoint.
+        assert(f.pending_waiters()==0 && c.pending_readers()==0 && arb.unarmed_loser_count()==0);
+        if(mode!=0)assert(f.resolve(42));
+        if(mode!=1)assert(c.try_write(17));
+        if(mode==0)assert(arb.winner()==0 && fw==1 && cw==0 && fv.value==42 && c.try_read()==17);
+        else if(mode==1)assert(arb.winner()==1 && fw==0 && cw==1 && cv.value==17 && !c.try_read());
+        else assert(!arb.winner() && fw==0 && cw==0 && c.try_read()==17);
+        Future::Result again;
+        auto receipt=f.subscribe_ready([&](const Future::Subscription& s){assert(f.try_commit(s,again));});
+        assert(!receipt.active() && again.value==42);
+    }
+    std::puts("MIXED_SELECT_LATE_ARM_PASS histories=384 future=128 channel=128 cancel=128");
+}
+
 int main(){
     callback_lifetime();
     for(int mode=0;mode<5;++mode)for(bool early:{false,true})mixed_history(mode,early);
     std::puts("FUTURE_CALLBACK_AND_MIXED_SELECT_PASS histories=10");
     mixed_race();
+    late_attachment_races();
 }
