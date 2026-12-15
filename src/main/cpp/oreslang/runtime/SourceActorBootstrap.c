@@ -1384,6 +1384,38 @@ void oreslang_source_actor_send(void* opaque, int64_t payload) {
         == ORES_NATIVE_SEND_ACCEPTED);
 }
 
+/* A single immediate mailbox probe has one operation linearization point.
+ * Do not create a pending send and race a subsequent default CAS against
+ * mailbox credit/STOP. The existing scheduler gives older queued producers
+ * first refusal and reports exact admission/terminal/setup status. */
+int oreslang_source_actor_try_select_send_default_checked(
+        void* opaque, int64_t payload, int* selected_arm) {
+    if (selected_arm) *selected_arm = -1;
+    SourceActor* instance = (SourceActor*)opaque;
+    if (!instance || !selected_arm)
+        return ORES_SOURCE_SEND_ASYNC_INVALID_REF;
+    if (ores_native_actor_scheduler_is_carrier_thread())
+        return ORES_SOURCE_SEND_ASYNC_WOULD_DEADLOCK;
+    group_lock();
+    if (instance->magic != SOURCE_ACTOR_MAGIC || !group.vm
+            || !instance->on_message
+            || instance->ref.actor_slot >= group.next_slot
+            || group.actors[instance->ref.actor_slot] != instance) {
+        group_unlock();
+        return ORES_SOURCE_SEND_ASYNC_INVALID_REF;
+    }
+    if (atomic_load_explicit(&instance->stop_requested, memory_order_acquire)) {
+        group_unlock();
+        return ORES_SOURCE_SEND_ASYNC_TERMINATED;
+    }
+    const OresNativeSendStatus outcome = ores_native_vm_try_send(
+        group.vm, ORES_NATIVE_VM_MAIN, instance->ref, (uint64_t)payload);
+    if (outcome == ORES_NATIVE_SEND_ACCEPTED) *selected_arm = 0;
+    else if (outcome == ORES_NATIVE_SEND_MAILBOX_FULL) *selected_arm = 1;
+    group_unlock();
+    return *selected_arm >= 0 ? ORES_SOURCE_SEND_ASYNC_ACCEPTED : (int)outcome;
+}
+
 int oreslang_source_actor_exact_scheduler_ref(
         void* opaque, OresNativeActorRef* out) {
     SourceActor* instance = (SourceActor*)opaque;

@@ -86,6 +86,8 @@ def main():
     ap.add_argument("--clang", required=True)
     ap.add_argument("--root", required=True)
     ap.add_argument("--sanitize", action="store_true")
+    ap.add_argument("--try-select-only", action="store_true",
+                    help="Run only the explicit immediate try-select profile; not full actor qualification")
     args = ap.parse_args()
     root = pathlib.Path(args.root)
     fixtures = root / "tests" / "fixtures"
@@ -104,6 +106,7 @@ def main():
         ("source-actor-send-async-two-pc.ores", 1, 3, None),
         ("source-actor-send-async-future.ores", 1, 2, None),
         ("source-actor-send-async-future-local.ores", 1, 2, None),
+        ("source-actor-try-select-send-default.ores", 1, 1, None),
         ("source-actor-typed-ref.ores", 1, 2, 3),
         ("source-actor-await-ready.ores", 1, 2, 3),
         ("source-actor-await-worker.ores", 1, 2, 3),
@@ -129,6 +132,12 @@ def main():
         "source-actor-static-method-reject.ores": "static method is invalid",
         "source-actor-typed-field-reject.ores": "native final actor fields require typed field initialization and ownership lowering",
         "source-actor-spawn-missing-stop.ores": "actor reference must be stopped",
+        "source-actor-try-select-send-default-bool-reject.ores":
+            "native try-select actor message payload",
+        "source-actor-try-select-send-default-post-effect-reject.ores":
+            "native try-select must be followed immediately by actor stop",
+        "source-actor-try-select-send-default-call-reject.ores":
+            "native try-select branches require nonempty scalar assignments only",
         "source-actor-send-move-then-call-reject.ores":
             "use of explicitly moved int 'count'",
         "source-actor-typed-ref-mismatch.ores": "ActorRef<T> type mismatch",
@@ -188,6 +197,13 @@ def main():
         "source-actor-send-async-three-pc-reject.ores":
             "native source supports at most two direct send_async await PCs",
     }
+    if args.try_select_only:
+        positives = [case for case in positives
+                     if case[0] == "source-actor-try-select-send-default.ores"]
+        negatives = {name: diagnostic for name, diagnostic in negatives.items()
+                     if name.startswith("source-actor-try-select-send-default-")}
+        assert len(positives) == 1 and len(negatives) == 3, (
+            "try-select profile inventory drift", positives, negatives)
     for name, diagnostic in negatives.items():
         flags = ["--experimental-owned-int"] if (
             name.startswith("source-actor-scoped-owned-")
@@ -217,8 +233,21 @@ def main():
                 "source-actor-send-async-two-pc.ores",
                 "source-actor-send-async-future.ores",
                 "source-actor-send-async-future-local.ores",
+                "source-actor-try-select-send-default.ores",
             }:
                 assert "oreslang_source_actor_send" in guest.stdout, name
+            if name == "source-actor-try-select-send-default.ores":
+                calls = [line for line in guest.stdout.splitlines()
+                         if "call i32 @oreslang_source_actor_try_select_send_default_checked(" in line]
+                assert len(calls) == 1, (
+                    name, "expected one scheduler-native try-select ABI call", calls)
+                assert "try.select.send" in guest.stdout, (
+                    name, "missing send-winner branch CFG")
+                assert "try.select.default" in guest.stdout, (
+                    name, "missing default-winner branch CFG")
+                assert "call void @oreslang_source_actor_await_send_async(" not in guest.stdout, (
+                    name, "try-select must not lower through blocking await compatibility ABI")
+
             if name in {
                     "source-actor-send-async.ores",
                     "source-actor-send-async-local.ores",
@@ -514,7 +543,10 @@ def main():
                     for i, r in enumerate(receipts)
                 ], (name, receipts)
             print("PASS native source actor:", name, "actors", actors, flush=True)
-    print("PASS current-source actor lowering and physical heap reclamation")
+    if args.try_select_only:
+        print("PASS scoped immediate try-select guest (1 positive, 3 negative; not full actor suite)")
+    else:
+        print("PASS current-source actor lowering and physical heap reclamation")
 
 if __name__ == "__main__":
     main()

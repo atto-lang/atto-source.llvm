@@ -157,11 +157,11 @@ def main():
         require(compile_result.returncode == 1,
                 f"invalid source must produce a compiler diagnostic (exit 1), got {compile_result.returncode}")
         require(args.diagnostic in compile_result.stderr,
-                "expected compiler diagnostic was absent")
+                f"expected compiler diagnostic was absent: {compile_result.stderr}")
         require(not compile_result.stdout, "compiler emitted stdout after rejection")
         return
     require(compile_result.returncode == 0,
-            f"compiler failed with exit code {compile_result.returncode}")
+            f"compiler failed with exit code {compile_result.returncode}: {compile_result.stderr}")
     require(compile_result.stdout.startswith("; ModuleID"),
             "compiler output lacks an LLVM IR module header")
     require(not compile_result.stderr,

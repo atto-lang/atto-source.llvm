@@ -177,6 +177,19 @@ forward-ported test exercises send and alternate-source winners, STOP failure,
 synchronous terminal publication, and stale generation/physical retirement.
 No historical per-token wake coordinate API is reintroduced.
 
+## Candidate immediate mailbox/default source slice
+
+This reconciled branch targets one discarded-result `try select` in trusted
+zero-argument scalar main: one selectable scalar mailbox send, one explicit
+default, synchronous scalar assignments, one matching STOP and a final return.
+The runtime performs a single scheduler-linearized try-send probe. Mailbox-full
+chooses default; terminal or resource failure remains an exact failure.
+No pending async descriptor, Future, wake or continuation is allocated for
+this slice. General typed Option results and multi-arm probe semantics remain
+unsupported. See the proposed immediate-probe refinement in atto-spec #820.
+This candidate must pass actual source compilation and native execution before
+qualification; it does not establish wider Future-first parity.
+
 ## Native implementation acceptance requirements
 
 1. Typed channel cases (read/write/default), copy/ownership rules, and
