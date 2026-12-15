@@ -89,10 +89,15 @@ public:
         if(!id)return {Status::IdentityExhausted};
         lease_=id;kind_=kind;return {Status::Ok,{id}};
     }
-    Read request(Lease l){
+    // Reservation is non-consuming even when an outcome is already staged.
+    Read reserve(Lease l){
         if(!owns(l))return {Status::StaleLease};
         if(pending_)return {Status::ReadBusy};
-        pending_=true;return poll(l);
+        pending_=true;return {Status::Pending};
+    }
+    Read request(Lease l){
+        auto r=reserve(l);
+        return r.status==Status::Pending?poll(l):std::move(r);
     }
     Read poll(Lease l){
         if(!owns(l))return {Status::StaleLease};
@@ -124,6 +129,11 @@ public:
         if(record->size()>buffer_.size()||!valid_utf8(*record)){failure_=Status::InvalidRecord;return Status::Ok;}
         std::copy(record->begin(),record->end(),buffer_.begin());staged_=record->size();
         return Status::Ok;
+    }
+    // Cancel one stream demand, not the stream lease or physical ticket.
+    bool cancel_pending(Lease l) noexcept {
+        if(!owns(l)||kind_!=Kind::Stream||!pending_)return false;
+        pending_=false;return true;
     }
     bool cancel(Lease l) noexcept {
         if(!owns(l))return false;

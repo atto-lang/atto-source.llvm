@@ -297,7 +297,7 @@ public:
             }
             // Transfer aliases require the same complete-bang ASCII separator
             // as the Rust frontend. Comparisons and bare identifiers are inert.
-            if ((first == "take" || first == "move") &&
+            if ((first == "take" || first == "move" || first == "mut") &&
                     at_ < source_.size() && source_[at_] == '!' &&
                     source_.substr(at_, 2) != "!=" &&
                     !(source_.substr(at_, 3) == "!eq" &&
@@ -306,8 +306,18 @@ public:
                 if (after == source_.size() ||
                         std::string_view(" \t\r\n\v\f").find(source_[after]) == std::string_view::npos)
                     throw std::runtime_error(
-                        "E_BANG_KEYWORD_WHITESPACE: whitespace required after complete transfer bang at byte " +
+                        "E_BANG_KEYWORD_WHITESPACE: whitespace required after complete ownership bang at byte " +
                         std::to_string(start));
+            }
+            // Normalize only the attached, validated single-bang qualifier.
+            // Keep its source offset and consume the bang, but return the
+            // existing mut spelling so no new ownership operation is created.
+            if (first == "mut" && at_ < source_.size() && source_[at_] == '!' &&
+                    source_.substr(at_, 2) != "!=" &&
+                    !(source_.substr(at_, 3) == "!eq" &&
+                      (at_ + 3 == source_.size() || !identifier_part_at(source_, at_ + 3)))) {
+                ++at_;
+                return {Kind::Identifier, first, start};
             }
             if (first == "susp")
                 return {Kind::Identifier, "suspends", start};
@@ -947,6 +957,7 @@ std::unique_ptr<Expression> clone_native_expression(const Expression& source) {
     result->resolved_class = source.resolved_class;
     result->name = source.name;
     result->console_receiver = source.console_receiver;
+    result->console_target = source.console_target;
     result->console_argument_types = source.console_argument_types;
     result->argument_names = source.argument_names;
     result->named_pun = source.named_pun;
@@ -10110,6 +10121,27 @@ private:
             // String unless the native type checker proves an int/bool argument.
             expr->resolved_type = ScalarType::String;
             expr->name = identifier();
+            using Target = Expression::ConsoleTarget;
+            const bool diagnostic =
+                (receiver == "stdio" && (expr->name == "err" || expr->name == "meta")) ||
+                (receiver == "process" && (expr->name == "stderr" || expr->name == "stdmeta"));
+            if (diagnostic) {
+                expr->console_target = (expr->name == "meta" || expr->name == "stdmeta") ? Target::Metadata : Target::Stderr;
+                require(".");
+                const std::string member = identifier();
+                if (member != "write" && member != "write_line")
+                    fail("E_STDIO: unsupported native diagnostic endpoint operation");
+                require("(");
+                expr->left = expression();
+                require(")");
+                const std::size_t newline = member == "write_line" ? 1 : 0;
+                if (expr->left->kind != Expression::Kind::String)
+                    fail("E_STDIO_LITERAL: native diagnostic output requires a closed string literal");
+                if (expr->left->name.size() > 65536 - newline)
+                    fail("E_STDOUT_RECORD_LIMIT: native diagnostic record exceeds 65536 bytes");
+                expr->name = newline ? "println" : "print";
+                return expr;
+            }
             if ((receiver == "stdio" && (expr->name == "out" || expr->name == "stdout")) ||
                     (receiver == "process" && expr->name == "stdout")) {
                 // Canonical stdout aliases share existing native Console lowering.
@@ -10118,7 +10150,7 @@ private:
                 require(".");
                 const std::string member = identifier();
                 if (member == "write") expr->name = "print";
-                else if (member == "println" && endpoint == "stdio.stdout") expr->name = "println";
+                else if (member == "write_line" || (member == "println" && endpoint == "stdio.stdout")) expr->name = "println";
                 else fail("unsupported native " + endpoint + " operation");
                 require("(");
                 expr->left = expression();
@@ -11316,6 +11348,11 @@ private:
                 if (!expr.console_receiver.empty() &&
                     (variables.count(expr.console_receiver) || functions.count(expr.console_receiver)))
                     throw std::runtime_error("E_STDOUT_SHADOW: native stdout requires an unshadowed endpoint");
+                if (expr.console_target != Expression::ConsoleTarget::Stdout &&
+                    (!expr.left || expr.left->kind != Expression::Kind::String || !expr.arguments.empty() ||
+                     (expr.name != "print" && expr.name != "println") ||
+                     expr.left->name.size() > 65536 - static_cast<std::size_t>(expr.name == "println")))
+                    throw std::runtime_error("E_STDIO_LITERAL: invalid native diagnostic AST");
                 // String, int or bool; int/bool are rendered as text by codegen.
                 const ScalarType argument = validate_scalar_expression(*expr.left, variables, functions, depth + 1);
                 if (argument != ScalarType::I64 && argument != ScalarType::Bool)

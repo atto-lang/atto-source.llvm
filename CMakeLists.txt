@@ -6932,6 +6932,12 @@ if(BUILD_TESTING)
         ownership-bang-v1/borrow-mut-compatible-native.atto
         --run 42 --clang "${ORE_CLANG}")
 
+    foreach(mode IN ITEMS 0 2)
+        oreslang_contract_test(native_ownership_mut_bang_alias_O${mode}
+            ownership-bang-v1/borrow-mut-bang-native.atto
+            --fixture-git-blob "1c29cd9ae0fedb0fbd2a285ac1f4b6af80c23f60" --run 42 --clang "${ORE_CLANG}" --opt-level "${mode}")
+    endforeach()
+
     # Optimization is an ABI/ownership-sensitive boundary: require both
     # unoptimized and optimized real native runs (not just IR shape tests).
     foreach(mode IN ITEMS 0 2)
@@ -12030,4 +12036,18 @@ if(BUILD_TESTING)
     target_link_libraries(atto-native-policy-combination-test PRIVATE Threads::Threads)
     add_test(NAME atto_native_policy_combination_host_only COMMAND atto-native-policy-combination-test)
     set_tests_properties(atto_native_policy_combination_host_only PROPERTIES TIMEOUT 120)
+endif()
+
+# Channel callback target lifetime and publication fence.
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    add_executable(atto-native-channel-callback-fence-test tests/native_channel_callback_fence_test.cpp)
+    target_include_directories(atto-native-channel-callback-fence-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-native-channel-callback-fence-test PRIVATE cxx_std_17)
+    target_compile_options(atto-native-channel-callback-fence-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    target_link_libraries(atto-native-channel-callback-fence-test PRIVATE Threads::Threads)
+    add_test(NAME atto_native_channel_callback_fence COMMAND atto-native-channel-callback-fence-test)
+    set_tests_properties(atto_native_channel_callback_fence PROPERTIES TIMEOUT 30)
 endif()

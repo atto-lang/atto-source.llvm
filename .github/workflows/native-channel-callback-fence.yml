@@ -1,0 +1,30 @@
+name: Native channel callback fence
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeSelectableI64Channel.hpp'
+      - 'tests/native_channel_callback_fence_test.cpp'
+      - 'tests/native_selectable_i64_channel_test.cpp'
+      - 'tests/native_policy_combination_test.cpp'
+      - '.github/workflows/native-channel-callback-fence.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -eu
+          for name in native_channel_callback_fence_test native_selectable_i64_channel_test native_policy_combination_test native_policy_read_probe_test; do
+            ${{ matrix.compiler }} -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -pthread -Isrc/main/cpp "tests/$name.cpp" -o "/tmp/$name"
+            timeout 120 "/tmp/$name"
+          done
