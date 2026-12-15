@@ -1,0 +1,63 @@
+{
+  "schema": "atto.counted-dynamic-overflow-v1",
+  "scope": "checked dynamic count failures precede source plan admission; projection arithmetic retains overflow classification",
+  "cases": [
+    {
+      "id": "dynamic-add-overflow",
+      "mode": "invalid-count",
+      "source": "suspends fnc main(): int {\n  val int k = 9223372036854775807;\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(k + 1) { when readch a: int v -> { return v; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "dynamic-subtract-overflow",
+      "mode": "invalid-count",
+      "source": "suspends fnc main(): int {\n  val int k = -9223372036854775808;\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(k - 1) { when readch a: int v -> { return v; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "dynamic-multiply-overflow",
+      "mode": "invalid-count",
+      "source": "suspends fnc main(): int {\n  val int k = 9223372036854775807;\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(k * 2) { when readch a: int v -> { return v; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "dynamic-negation-overflow",
+      "mode": "invalid-count",
+      "source": "suspends fnc main(): int {\n  val int k = -9223372036854775808;\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(-k) { when readch a: int v -> { return v; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "dynamic-intermediate-overflow",
+      "mode": "invalid-count",
+      "source": "suspends fnc main(): int {\n  val int k = 9223372036854775807;\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>((k + 1) - k) { when readch a: int v -> { return v; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "dynamic-negative",
+      "mode": "invalid-count",
+      "source": "suspends fnc main(): int {\n  val int k = -1;\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(k) { when readch a: int v -> { return v; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "dynamic-seventeen",
+      "mode": "invalid-count",
+      "source": "suspends fnc main(): int {\n  val int k = 16;\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(k + 1) { when readch a: int v -> { return v; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "mixed-child-overflow",
+      "mode": "invalid-count",
+      "source": "suspends fnc main(): int {\n  val int k = 1;\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(k + (9223372036854775807 + 1)) { when readch a: int v -> { return v; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "dynamic-success",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val int k = 2;\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(k - 1) { when readch a: int v -> { return v; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "dynamic-zero-preserves-channel",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val int k = 1;\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(k - 1) { when readch a: int v -> { return v; } };\n  if values.size == 0 then return readch a; fi\n  return 0;\n}\n"
+    },
+    {
+      "id": "projection-overflow-distinct",
+      "mode": "overflow",
+      "source": "suspends fnc main(): int {\n  val int k = 1;\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(k) { when readch a: int v -> { return v + 9223372036854775807; } };\n  return values[0];\n}\n"
+    }
+  ]
+}

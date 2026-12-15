@@ -1,0 +1,29 @@
+name: LLVM bounded vision scalar native guests
+on:
+  pull_request:
+    paths:
+      - 'tests/vision_scalar_native.mjs'
+      - '.github/workflows/vision-scalar-native.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y llvm-dev clang
+      - name: Build exact LLVM compiler and execute native vision guests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          git rev-parse HEAD 'HEAD^{tree}'
+          cmake -S . -B build-vision -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-vision --target oreslang-llvmc --parallel 2
+          node tests/vision_scalar_native.mjs build-vision/oreslang-llvmc clang

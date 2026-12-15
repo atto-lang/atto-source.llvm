@@ -35,6 +35,7 @@ fn braced_arms_close_at_brace_and_preserve_enclosing_keyword_fi() {
         "pub fnc main(): int { if true { if true { return 42; } } return 1; }",
         "pub fnc main(): int { if true then if true { return 42; } fi return 1; }",
         "pub fnc main(): int { if true { if true then return 42; fi } return 1; }",
+        "pub fnc main(): int { if true then if false { return 1; } else return 42; fi return 2; }",
     ] {
         let wasm = compile(source).unwrap_or_else(|e| panic!("{source}: {}", e.render()));
         assert!(wasm.starts_with(b"\0asm"));
