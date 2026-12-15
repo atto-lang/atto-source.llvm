@@ -28,6 +28,7 @@ static uint32_t ready;
 static uint32_t issued;
 
 static void reject(void) {
+    /* A violated compiler/CONTROL contract cannot become a silent success. */
     __builtin_trap();
     for (;;) {}
 }

@@ -1,4 +1,3 @@
-/* Host wrapper deliberately absent from Cortex-M ELF. */
 #include <stdio.h>
 int firmware_main(void);
 int main(void) {

@@ -1,5 +1,6 @@
 /* Cortex-M firmware entrypoint for ACTUAL LLVM-generated Oreslang actors.
  * NO native C actor constructor or message callback may be supplied here.
+ * Production actor implementation MUST be resolved from compiled guest IR.
  */
 #include "oreslang/runtime/FreestandingSourceActor.h"
 #include <stdint.h>

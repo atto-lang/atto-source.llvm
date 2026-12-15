@@ -1,4 +1,3 @@
-/* Cortex-M link/QEMU fixture with ABI-shaped C handlers; NOT Oreslang IR. */
 static volatile unsigned firmware_bss_witness;
 static volatile unsigned firmware_data_witness = 0x76543210u;
 #include "oreslang/runtime/FreestandingSourceActor.h"

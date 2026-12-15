@@ -1,4 +1,3 @@
-// Freestanding source-actor smoke test. Both actors must own private fields.
 define actor Source as {
     const base: int = 40;
     let total: int = 0;
