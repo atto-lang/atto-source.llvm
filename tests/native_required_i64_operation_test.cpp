@@ -47,6 +47,23 @@ int main() {
         Scope s; C c; {D r(s,c); r.turn(); assert(c.pending_readers()==1);} s.seal();
         assert(c.pending_readers()==0 && s.snapshot().drained && s.snapshot().faults==1);
     }
+    {
+        Scope s; C c; auto parent=s.admit(); assert(parent); s.seal();
+        R r(*parent,c); assert(s.snapshot().pending==2); assert(!s.admit());
+        try { W denied(*parent,c,7); assert(false); } catch(const std::overflow_error&) {}
+        assert(parent->settle(O::Ok)&&parent->retire()); assert(!s.snapshot().drained);
+        try { W denied(*parent,c,7); assert(false); } catch(const std::overflow_error&) {}
+        assert(c.try_write(42)); assert(r.turn()&&r.retired()&&r.value()==42);
+        assert(s.snapshot().drained);
+    }
+    {
+        Scope s; C c; auto parent=s.admit(); assert(parent); s.seal();
+        W w(*parent,c,42); assert(s.request_cancel());
+        try { R denied(*parent,c); assert(false); } catch(const std::overflow_error&) {}
+        assert(w.turn()&&w.retired()&&w.outcome()==O::Cancelled);
+        assert(!c.try_read()); assert(parent->settle(O::Cancelled)&&parent->retire());
+        assert(s.snapshot().drained);
+    }
     for(int i=0;i<100;++i) {
         Scope s; C c; R r(s,c); W w(s,c,i); s.seal();
         std::thread t([&]{while(!c.try_write(-1))std::this_thread::yield();});

@@ -69,6 +69,20 @@ public:
         lease_ = scope.admit();
         if (!lease_) throw std::overflow_error("required operation admission refused");
     }
+    // Descendant admission follows the parent's own scope identity. No
+    // independent root-scope argument can accidentally grant foreign access.
+    template <bool R = Read, std::enable_if_t<R, int> = 0>
+    NativeRequiredI64Operation(const typename Scope::Lease& parent, Channel& channel)
+        : channel_(channel), input_(0) {
+        lease_ = parent.admit_child();
+        if (!lease_) throw std::overflow_error("required child operation admission refused");
+    }
+    template <bool R = Read, std::enable_if_t<!R, int> = 0>
+    NativeRequiredI64Operation(const typename Scope::Lease& parent, Channel& channel, std::int64_t input)
+        : channel_(channel), input_(input) {
+        lease_ = parent.admit_child();
+        if (!lease_) throw std::overflow_error("required child operation admission refused");
+    }
     NativeRequiredI64Operation(const NativeRequiredI64Operation&) = delete;
     NativeRequiredI64Operation& operator=(const NativeRequiredI64Operation&) = delete;
     ~NativeRequiredI64Operation() { if (!outcome_) settle(Outcome::Fault); retire(); }
