@@ -6,6 +6,7 @@ on:
       - 'src/main.rs'
       - 'frontend/**'
       - 'verification/formal/incremental-core-ir.smt2'
+      - 'verification/formal/incremental-core-budget.smt2'
       - '.github/workflows/incremental-core-ir.yml'
   workflow_dispatch:
 permissions:
@@ -32,7 +33,11 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat sat > "$RUNNER_TEMP/expected"
           z3 verification/formal/incremental-core-ir.smt2 > "$RUNNER_TEMP/actual"
           diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          actual="$(z3 -smt2 verification/formal/incremental-core-budget.smt2 | paste -sd ' ' -)"
+          test "$actual" = 'unsat unsat unsat unsat unsat sat sat sat'
+          echo "LLVM_CORE_BUDGET_MODEL|$actual"
           cargo test --locked --offline --bin atto-llvm incremental_core:: -- --nocapture | tee "$RUNNER_TEMP/core-ir.log"
           grep -F 'LLVM_INCREMENTAL_CORE_GUEST|result=42' "$RUNNER_TEMP/core-ir.log"
           grep -F 'LLVM_INCREMENTAL_CORE_GUEST|result=43' "$RUNNER_TEMP/core-ir.log"
+          grep -F 'LLVM_CORE_BUDGET_PASS' "$RUNNER_TEMP/core-ir.log"
           git diff --exit-code HEAD

@@ -17,10 +17,11 @@ concurrency:
 
 jobs:
   shared-source:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@060ccb5a5f66d2f57a621776317b89d1cf85a369
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@f9980029fe59bc033af6a63bae41fa0cfd5dea35
     with:
-      tool_revision: '060ccb5a5f66d2f57a621776317b89d1cf85a369'
+      tool_revision: 'f9980029fe59bc033af6a63bae41fa0cfd5dea35'
       require_lock: true
+      profile_backend: 'llvm'
   llvm-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
