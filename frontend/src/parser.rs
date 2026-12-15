@@ -2032,6 +2032,25 @@ impl Parser {
             // Contextual explicit assignment to an existing local. Reuse the
             // existing Stmt::Assign checker/lowering, including mutability,
             // type and scope checks; do not admit new lvalue forms here.
+            // Closed scalar transfer pilot: a contiguous arrow and literal
+            // int/bool RHS only. The existing assignment checker decides
+            // target identity, mutability and type; no ownership transfer
+            // for aggregate or reference expressions is inferred.
+            Some("set") if matches!(self.peek_at(1), Tok::Ident(_))
+                && *self.peek_at(2) == Tok::Lt && *self.peek_at(3) == Tok::Minus
+                && self.toks.get(self.i+2).zip(self.toks.get(self.i+3)).is_some_and(|(a,b)|
+                    a.pos.line==b.pos.line && a.pos.col.checked_add(1)==Some(b.pos.col)) => {
+                self.advance();
+                let (name, _) = self.ident("a local variable name")?;
+                self.expect(Tok::Lt, "'<'")?;
+                self.expect(Tok::Minus, "'-'")?;
+                let value=self.parse_expr()?;
+                if !matches!(&value.kind, ExprKind::Int(Some(_)) | ExprKind::Bool(_)) {
+                    return Err(Diagnostic::new(value.pos,"E_OWNERSHIP","scalar replacement arrow requires an intrinsic literal"));
+                }
+                self.terminator()?;
+                Ok(Stmt::Assign {name,value,pos})
+            }
             Some("set") if matches!(self.peek_at(1), Tok::Ident(_))
                 && *self.peek_at(2) == Tok::Assign =>
             {
