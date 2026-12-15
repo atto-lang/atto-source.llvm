@@ -49,9 +49,9 @@ static int verify(unsigned kind,const Vote *v){
 }
 static int choose(uint64_t ballot,const Vote *p,size_t n,const unsigned char fallback[32],unsigned char out[32]){
     if(!ballot||n<3||n>5)return 0;
-    unsigned seen=0;uint64_t highest=0;memcpy(out,fallback,32);
+    const unsigned char zero[32]={0};unsigned seen=0;uint64_t highest=0;memcpy(out,fallback,32);
     for(size_t i=0;i<n;i++){
-        if(p[i].ballot!=ballot||p[i].prior>ballot||!verify(1,&p[i]))return 0;
+        if(p[i].ballot!=ballot||p[i].prior>ballot||(!p[i].prior&&memcmp(p[i].value,zero,32))||!verify(1,&p[i]))return 0;
         unsigned bit=1u<<(p[i].id-1);if(seen&bit)return 0;seen|=bit;
         for(size_t j=0;j<i;j++)if(p[i].prior&&p[i].prior==p[j].prior&&memcmp(p[i].value,p[j].value,32))return 0;
         if(p[i].prior>highest){highest=p[i].prior;memcpy(out,p[i].value,32);}
@@ -88,7 +88,7 @@ static int read_state(sqlite3 *db,unsigned id,State *out){
       sqlite3_column_int(s,2)==(int)id&&sqlite3_column_bytes(s,3)==8&&sqlite3_column_bytes(s,4)==8&&sqlite3_column_bytes(s,5)==32&&
       sqlite3_column_type(s,0)==SQLITE_BLOB&&sqlite3_column_type(s,1)==SQLITE_BLOB&&sqlite3_column_type(s,3)==SQLITE_BLOB&&sqlite3_column_type(s,4)==SQLITE_BLOB&&sqlite3_column_type(s,5)==SQLITE_BLOB&&
       !memcmp(sqlite3_column_blob(s,0),domain,16)&&!memcmp(sqlite3_column_blob(s,1),roster,32);
-    if(ok){out->promise=get64((const unsigned char*)sqlite3_column_blob(s,3));out->accepted=get64((const unsigned char*)sqlite3_column_blob(s,4));memcpy(out->value,sqlite3_column_blob(s,5),32);ok=out->accepted<=out->promise;}
+    if(ok){out->promise=get64((const unsigned char*)sqlite3_column_blob(s,3));out->accepted=get64((const unsigned char*)sqlite3_column_blob(s,4));memcpy(out->value,sqlite3_column_blob(s,5),32);unsigned char zero[32]={0};ok=out->accepted<=out->promise&&(out->accepted||!memcmp(out->value,zero,32));}
     sqlite3_finalize(s);return ok;
 }
 static int write_state(sqlite3 *db,const State *v){
@@ -105,7 +105,10 @@ static int vote(const char *path,unsigned id,unsigned kind,uint64_t ballot,const
         else if(ballot!=s.promise||(s.accepted==ballot&&memcmp(s.value,value,32)))ok=0;
         else{s.accepted=ballot;memcpy(s.value,value,32);}
     }
-    if(ok)ok=write_state(db,&s)&&exec(db,"COMMIT");
+    if(ok){
+        State actual;
+        ok=write_state(db,&s)&&read_state(db,id,&actual)&&actual.promise==s.promise&&actual.accepted==s.accepted&&!memcmp(actual.value,s.value,32)&&exec(db,"COMMIT");
+    }
     if(!ok)exec(db,"ROLLBACK");
     need(sqlite3_close(db)==SQLITE_OK);
     if(!ok)return 0;
@@ -166,6 +169,16 @@ int main(void){
     second[1].sig[0]^=1;need(!vote(paths[3],4,2,UINT64_MAX,a,second,3,&tmp));second[1].sig[0]^=1;
     sqlite3 *db=open_db(paths[3],0);need(exec(db,"CREATE TRIGGER fail BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT,'fixture'); END;"));sqlite3_close(db);
     need(!vote(paths[3],4,2,UINT64_MAX,a,second,3,&tmp));db=open_db(paths[3],0);State s;need(read_state(db,4,&s)&&s.accepted==0);need(exec(db,"DROP TRIGGER fail"));sqlite3_close(db);
+    // Trigger rewrites a successful UPDATE: readback must force rollback.
+    db=open_db(paths[3],0);need(exec(db,"CREATE TRIGGER rewrite AFTER UPDATE ON state BEGIN UPDATE state SET value=zeroblob(32) WHERE slot=1; END"));sqlite3_close(db);
+    need(!vote(paths[3],4,2,UINT64_MAX,a,second,3,&tmp));
+    db=open_db(paths[3],0);need(read_state(db,4,&s)&&s.accepted==0);need(exec(db,"DROP TRIGGER rewrite"));sqlite3_close(db);
+    // Absent prior is canonical zero, even though those value bytes are not signed.
+    Vote malformed[3];memcpy(malformed,second,sizeof malformed);malformed[1].value[0]=1;
+    need(!choose(UINT64_MAX,malformed,3,b,selected));
+    db=open_db(paths[3],0);need(exec(db,"UPDATE state SET value=randomblob(32) WHERE slot=1"));need(!read_state(db,4,&s));
+    need(exec(db,"UPDATE state SET value=zeroblob(32) WHERE slot=1"));need(read_state(db,4,&s)&&s.accepted==0);sqlite3_close(db);
+    puts("NATIVE_VOTER_READBACK_PASS rewrite=1 absent_prior=2 guest_atto=0");
     for(unsigned i=0;i<3;i++)need(vote(paths[i+2],i+3,2,UINT64_MAX,a,second,3,&next[i]));
     need(certify(UINT64_MAX,a,next,3)&&!certify(UINT64_MAX,b,next,3));need(!vote(paths[0],2,1,2,a,NULL,0,&tmp));
     for(unsigned i=0;i<5;i++)need(unlink(paths[i])==0);
