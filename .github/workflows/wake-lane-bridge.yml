@@ -8,6 +8,7 @@ on:
       - 'verification/pending_index.hpp'
       - 'verification/pending_index_test.cpp'
       - 'verification/pending_index_fairness.cpp'
+      - 'verification/pending_index_rank.cpp'
       - 'verification/wake_lane_retry.cpp'
       - 'verification/wake_lane_priority.cpp'
       - 'verification/wake_lane_domain.cpp'
@@ -86,6 +87,11 @@ jobs:
             g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize="$san" -no-pie verification/wake_lane_transaction.cpp -o "$RUNNER_TEMP/transaction-san"
             TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/transaction-san" | grep -Fx 'WAKE_TRANSACTION_PASS cancel_races=2000 lane_cycles=4000'
           done
+          test "$(git hash-object --no-filters verification/pending_index_rank.cpp)" = cb83b797d8068919b705f6f7ff67ed224d371ddd
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -UNDEBUG verification/pending_index_rank.cpp -o "$RUNNER_TEMP/pending-rank"
+          timeout 30 "$RUNNER_TEMP/pending-rank" | grep -Fx 'PENDING_RANK_PASS cases=65536 selections=16320 decreases=49216'
+          g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -UNDEBUG -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie verification/pending_index_rank.cpp -o "$RUNNER_TEMP/pending-rank-san"
+          timeout 30 "$RUNNER_TEMP/pending-rank-san" | grep -Fx 'PENDING_RANK_PASS cases=65536 selections=16320 decreases=49216'
           test "$(git hash-object --no-filters verification/pending_index_fairness.cpp)" = cb1c34bc1adfcde6af9cfe0d9a87f1b7eb187e93
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -UNDEBUG verification/pending_index_fairness.cpp -o "$RUNNER_TEMP/fairness"
           timeout 30 "$RUNNER_TEMP/fairness" | grep -Fx 'PENDING_FAIRNESS_PASS pairs=37250 churn=322'
