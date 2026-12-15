@@ -73,6 +73,7 @@ jobs:
           set -euo pipefail
           node verification/ontology/emit-finite-ir-work-v1.mjs > "$RUNNER_TEMP/work.tsv"
           test "$(wc -l < "$RUNNER_TEMP/work.tsv")" -eq 1541
+          echo "5162fc70476c4ff239c2a78f7b3e4b80de074d7de3e5ed4f17c997eaaaee7a5e  $RUNNER_TEMP/work.tsv" | sha256sum -c -
           g++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O2 -I src/main/cpp/oreslang/runtime tests/ontology_finite_work_v1_test.cpp -o "$RUNNER_TEMP/work"
           "$RUNNER_TEMP/work" < "$RUNNER_TEMP/work.tsv"
           clang++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp/oreslang/runtime tests/ontology_finite_work_v1_test.cpp -o "$RUNNER_TEMP/work-san"
