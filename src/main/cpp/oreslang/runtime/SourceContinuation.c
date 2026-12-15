@@ -832,11 +832,11 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
             if (scope->activations[0].ref.scheduler_domain &&
                     (activation_count == 1 || scope->activations[1].ref.scheduler_domain) &&
                     (!(services & ORES_SOURCE_CONT_SCALAR_JOIN) ||
-                        ((services & ORES_SOURCE_CONT_CHANNELS)
-                            ? ores_native_actor_scheduler_bind_closed_scalar_join(scope->scheduler,
-                                scope->activations[0].ref, scope->activations[1].ref, DATA_CHANNEL)
-                            : ores_native_actor_scheduler_bind_scalar_join(scope->scheduler,
-                                scope->activations[0].ref, scope->activations[1].ref))) &&
+                        ((services & ORES_SOURCE_CONT_CHANNELS) &&
+                            ores_native_actor_scheduler_bind_closed_scalar_join(scope->scheduler,
+                                scope->activations[0].ref, scope->activations[1].ref, DATA_CHANNEL)) ||
+                        ores_native_actor_scheduler_bind_scalar_join(scope->scheduler,
+                            scope->activations[0].ref, scope->activations[1].ref)) &&
                     ores_native_actor_scheduler_try_send(scope->scheduler,
                         scope->activations[0].ref, 1) == ORES_NATIVE_SEND_ACCEPTED) {
                 if (caller_driven) {
