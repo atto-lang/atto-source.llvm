@@ -102,3 +102,24 @@ oracle and checks the concrete cursor, target delivery or rank decrease.
 The finite test is not an exhaustive enumeration of all concrete heap
 states; the rank argument abstracts away payloads and non-selected slots.
 No guest or hard-real-time certification follows.
+
+### Admission churn: stronger finite abstraction
+
+A separate exhaustive graph over (active-slot mask, cursor) rotates the
+continuously runnable target to slot zero. It overapproximates spawn by
+allowing any inactive non-target slot, and overapproximates a bypassing
+tick by allowing any active slot before the target to deliver or retire.
+Stop, send and rejected admissions do not change the projected state.
+Target delivery is terminal; reset, target invalidation, concurrent access,
+non-returning handlers and corrupted kernel cursor are excluded.
+
+The graph checker explores all 1,024 abstract states and 7,168 edges,
+rejects cycles using DFS gray-state detection, and computes the maximum
+number of bypassing tick edges on any path: 127. Under the abstraction's
+assumptions this bounds selection by 128 successful scheduler tick calls,
+even with admission churn. The eight-tick bound above is tighter when
+spawn does not change the cursor. The 128-tick bound is conservative,
+not necessarily attainable in the concrete runtime. The abstraction
+does not prove concrete compiler-generated handlers terminate, guarantee
+time between calls, or establish a wall-clock deadline. A separate
+machine-checked full implementation refinement remains future work.
