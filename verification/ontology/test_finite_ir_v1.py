@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Host-only wire validator checks; no compiler/guest claims."""
-import hashlib, pathlib, struct, subprocess, sys, tempfile
+import hashlib, itertools, pathlib, struct, subprocess, sys, tempfile
 
 header=b'ATTO-ONTOLOGY-FINITE/1\n'
 base=header+b'C|a|N\nC|b|N\nR|edge|N|N\nR|reach|N|N\nF|edge|a|b\nQ|base|reach,?x,?y|edge,?x,?y\n'
@@ -11,6 +11,22 @@ for mask in range(512):
 for a,b in [(b'C|a|N',b'C|a|N\nC|a|Other'),(b'F|edge|a|b',b'F|edge|a|b\nF|edge|a|b'),(b'F|edge|a|b',b'F|edge|a|c'),(b'F|edge|a|b',b'F|edge|?x|b'),(b'reach,?x,?y',b'reach,?x,?z'),(b'N|N\nR|reach',b'N|Other\nR|reach'),(b'Q|base',b'Q|'),(b'C|a|N\nC|b|N',b'C|b|N\nC|a|N'),(b'\n',b'\r\n'),(b'FINITE/1',b'FINITE/2'),(b'C|a|N',b'C|a|N\n\n'),(b'C|a|N',b'C|\xff|N'),(b'C|a|N',b'C|\0|N'),(b'R|edge|N|N',b'R|edge|N|N\nR|edge|N|Other'),(b'Q|base|reach,?x,?y|edge,?x,?y',b'Q|base|reach,?x,?y|edge,?x,?y\nQ|base|reach,?x,?y|reach,?x,?y'),(b'C|a|N',b'C|a|N '),(b'F|edge|a|b',b'F'),(b'Q|base',b'Q|base|')]:
     cases.append((base.replace(a,b),'INVALID'))
 cases += [(base[:-1],'INVALID'),(base+b'X|unknown\n','INVALID'),(b'', 'INVALID'),(b'x'*65537,'INDETERMINATE'),(header+b'C|a|N\n'*513,'INDETERMINATE'),(header+b'C|'+b'a'*1025+b'|N\n','INDETERMINATE'),(header+b'R|a|'+b'N|'*8+b'N\n','INDETERMINATE'),(header+b'R|a\nQ|r|a|'+b'a|'*8+b'a\n','INDETERMINATE')]
+
+# Exhaust all two-type unary rule signatures and terms. Independent oracle:
+# a well-typed rule has a type-respecting grounding, and every head variable
+# occurs in the body. One declared constant per type makes grounding complete.
+for sig in itertools.product(('A','B'), repeat=3):
+    for terms in itertools.product(('a','b','?x','?y'), repeat=3):
+        head, left, right = terms
+        range_ok = not head.startswith('?') or head in (left,right)
+        has_grounding = any(
+            all({'a':'A','b':'B'}[env.get(term,term)] == ty for term,ty in zip(terms,sig))
+            for x,y in itertools.product(('a','b'), repeat=2)
+            for env in ({'?x':x,'?y':y},)
+        )
+        expected = 'COMPLETE' if range_ok and has_grounding else 'INVALID'
+        wire = header + (f'C|a|A\nC|b|B\nR|h|{sig[0]}\nR|p|{sig[1]}\nR|q|{sig[2]}\nQ|r|h,{head}|p,{left}|q,{right}\n').encode()
+        cases.append((wire,expected))
 
 source = pathlib.Path(__file__).resolve().parent
 # Vendored, byte-identical spec corpus; generator is pinned by Git blob and TSV digest.
