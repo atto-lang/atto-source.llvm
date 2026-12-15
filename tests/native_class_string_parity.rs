@@ -368,6 +368,19 @@ fn main() {
                  return 0;
                }"#,
             "ababc\n"),
+        // Merged atto-spec #513 permits heterogeneous scalar arguments.
+        // Preserve the former failing source as a positive exact-output case.
+        ("variadic-console-mixed-string-int",
+            r#"pub fnc main():int{stdio.println("a", 2);return 0;}"#,
+            "a2\n"),
+        ("variadic-console-mixed-scalar-spacing",
+            r#"pub routine main():int{
+                stdio.print("Hello", "World", 42, true);
+                stdio.println("Hello", "World", 42, true);
+                stdio.log("Hello", "World", 42, true);
+                return 0;
+            }"#,
+            "HelloWorld42trueHelloWorld42true\nHello World 42 true\n"),
         ("variadic-print-utf8-nul",
             r#"pub routine main():int{
                  stdio.print("A", "\u0000", "é");
@@ -1170,8 +1183,8 @@ fn main() {
             foo.to_owned(),
         ),
         (
-            "variadic-console-type-mismatch",
-            r#"pub fnc main():int{stdio.println("a", 2);return 0;}"#.to_owned(),
+            "variadic-console-tagged-operand",
+            r#"pub routine main():int{val Option<int> item=Some(42);stdio.println("a", item);return 0;}"#.to_owned(),
             foo.to_owned(),
         ),
         (

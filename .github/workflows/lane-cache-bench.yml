@@ -1,0 +1,36 @@
+name: Native lane cache microbenchmark
+on:
+  pull_request:
+    paths:
+      - 'verification/lane_cache_bench.cpp'
+      - '.github/workflows/lane-cache-bench.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head lane microbenchmark
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          REPO_ID: ${{ github.repository_id }}
+        run: |
+          set -euo pipefail
+          test "$HEAD_REPO_ID" = "$REPO_ID"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters verification/lane_cache_bench.cpp)" = c348c937ea58fbd3876901a7179c72c30425f246
+          lscpu
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror verification/lane_cache_bench.cpp -o "$RUNNER_TEMP/cache"
+          timeout 60 "$RUNNER_TEMP/cache" | tee "$RUNNER_TEMP/cache.log"
+          grep -Fx 'LANE_CACHE_BENCH_PASS cases=75' "$RUNNER_TEMP/cache.log"
+          g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all verification/lane_cache_bench.cpp -o "$RUNNER_TEMP/cache-san"
+          timeout 60 "$RUNNER_TEMP/cache-san" | tee "$RUNNER_TEMP/cache-san.log"
+          grep -Fx 'LANE_CACHE_BENCH_PASS cases=75' "$RUNNER_TEMP/cache-san.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
