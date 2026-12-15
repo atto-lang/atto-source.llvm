@@ -20,6 +20,8 @@ typedef struct {
     atomic_uint wake_count;
     atomic_int wake_seen;
     atomic_int wake_outcome;
+    atomic_int require_recorded_status;
+    atomic_int recorded_status;
     atomic_int hold_wake;
     atomic_int wake_entered;
     atomic_int wake_exited;
@@ -53,6 +55,9 @@ static void wake_callback(
             &state->hold_wake, memory_order_acquire))
         sched_yield();
 
+    if (atomic_load_explicit(&state->require_recorded_status, memory_order_acquire))
+        CHECK(atomic_load_explicit(&state->recorded_status, memory_order_acquire)
+            == ORES_NATIVE_SEND_TERMINATED);
     state->wake_ticket = ticket;
     atomic_store_explicit(
         &state->wake_completion, ticket.completion_code, memory_order_release);
@@ -254,7 +259,7 @@ static void other_source_winner_uses_same_common_wake(void) {
     stop_pair(scheduler, target, producer);
 }
 
-static void stop_failure_winner_publishes_failed_common_wake(void) {
+static void stop_failure_winner_publishes_common_wake_with_failed_descriptor(void) {
     State state = {0};
     atomic_store(&state.block, 1);
     atomic_store(&state.wake_outcome, -1);
@@ -304,6 +309,8 @@ static void stop_failure_winner_publishes_failed_common_wake(void) {
 static void immediate_terminal_is_published_after_coordinator_records_result(void) {
     State state = {0};
     atomic_store(&state.wake_outcome, -1);
+    atomic_store(&state.require_recorded_status, 1);
+    atomic_store(&state.recorded_status, ORES_NATIVE_SEND_INVALID_REF);
     OresNativeActorRef target = {0}, producer = {0};
     OresNativeActorScheduler* scheduler =
         open_pair(&state, &target, &producer);
@@ -330,8 +337,7 @@ static void immediate_terminal_is_published_after_coordinator_records_result(voi
     /* The coordinator records the synchronous exact status before publishing
      * the common continuation, so the resumed guest cannot race uninitialized
      * result state. */
-    const OresNativeSendStatus recorded = status;
-    CHECK(recorded == ORES_NATIVE_SEND_TERMINATED);
+    atomic_store_explicit(&state.recorded_status, status, memory_order_release);
     CHECK(ores_native_actor_scheduler_publish_select_wake(
         scheduler, wake, send_arm)
         == ORES_NATIVE_WAKE_PUBLISHED);
@@ -398,7 +404,7 @@ static void rearm_mints_new_generation_and_stale_token_cannot_notify(void) {
         scheduler, producer, &select, 106, 71, 106, 1, &second_wake));
 
     CHECK(ores_native_actor_scheduler_publish_select_wake(
-        scheduler, second_wake, first)
+        scheduler, first_wake, first)
         == ORES_NATIVE_WAKE_INVALID);
     CHECK(ores_native_actor_scheduler_publish_select_wake(
         scheduler, second_wake, first) == ORES_NATIVE_WAKE_INVALID);
