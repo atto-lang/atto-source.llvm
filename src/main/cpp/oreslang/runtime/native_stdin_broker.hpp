@@ -188,9 +188,9 @@ private:
     Broker broker_;
     Lease stream_{};
     Op wait_{};
-    bool retired_=false,abandoned_=false,held_=false;
+    bool retired_=false,abandoned_=false,held_=false,one_shot_=false;
     bool owns(Op op) const noexcept {return wait_.id&&wait_==op;}
-    void clear() noexcept {wait_={};retired_=abandoned_=held_=false;}
+    void clear() noexcept {wait_={};retired_=abandoned_=held_=one_shot_=false;}
 public:
     explicit NativeStdinStreamContinuation(std::size_t record=65536,std::size_t chunk=65536):broker_(record,chunk){}
     auto open() {
@@ -199,12 +199,28 @@ public:
         if(c.status==Status::Ok)stream_=c.token;
         return c;
     }
+    // One descriptor owner for both modes. One-shot admission is always held
+    // until authenticated retirement/dispatch; reserve_read also permits select.
+    Next begin_read() {return admit_read(false);}
+    Next reserve_read() {return admit_read(true);}
     Next next(Lease lease) {return admit(lease,false);}
     // Select must not consume an immediately ready outcome before winning.
     Next reserve_next(Lease lease) {return admit(lease,true);}
 private:
+    Next admit_read(bool held) {
+        if(wait_.id)return {{Status::ReadBusy},{}};
+        if(stream_.id)return {{Status::ConsumerBusy},{}};
+        const auto op=issue();
+        if(!op.id)return {{Status::IdentityExhausted},{}};
+        auto c=broker_.claim(Host::Kind::Read);
+        if(c.status!=Status::Ok)return {{c.status},{}};
+        auto r=broker_.reserve(c.token);
+        if(r.status!=Status::Pending){broker_.cancel(c.token);return {std::move(r),{}};}
+        stream_=c.token;wait_=op;held_=held;one_shot_=true;
+        return {std::move(r),op};
+    }
     Next admit(Lease lease,bool held) {
-        if(!stream_.id||lease.id!=stream_.id)return {{Status::StaleLease},{}};
+        if(one_shot_||!stream_.id||lease.id!=stream_.id)return {{Status::StaleLease},{}};
         if(wait_.id)return {{Status::ReadBusy},{}};
         const auto op=issue();
         if(!op.id)return {{Status::IdentityExhausted},{}};
@@ -239,17 +255,19 @@ public:
         if(!owns(op)||abandoned_)return {Status::StaleLease};
         if(!retired_)return {Status::Pending};
         auto r=broker_.poll(stream_);
-        if(r.status!=Status::Pending){if(r.status!=Status::Record)stream_={};clear();}
+        if(r.status!=Status::Pending){if(one_shot_||r.status!=Status::Record)stream_={};clear();}
         return r;
     }
     // A losing select arm abandons only this operation. The carrier still
     // owns its slot until retirement and the descriptor retains input.
     bool abandon(Op op) noexcept {
-        if(!owns(op)||abandoned_||!broker_.cancel_pending(stream_))return false;
+        if(!owns(op)||abandoned_)return false;
+        if(one_shot_){if(!broker_.cancel(stream_))return false;stream_={};}
+        else if(!broker_.cancel_pending(stream_))return false;
         abandoned_=true;if(retired_)clear();return true;
     }
     bool close(Lease lease) noexcept {
-        if(!stream_.id||stream_.id!=lease.id||!broker_.cancel(lease))return false;
+        if(one_shot_||!stream_.id||stream_.id!=lease.id||!broker_.cancel(lease))return false;
         stream_={};if(wait_.id){abandoned_=true;if(retired_)clear();}return true;
     }
     auto drive() noexcept {return broker_.drive();}

@@ -352,6 +352,48 @@ static void pair_selection_commit(){
     std::cout<<"PASS pair selection commit: 16 histories, exact held tokens, retirement and loser replay\n";
 }
 
+
+static void shared_descriptor_gate(){
+    using G=atto::io::NativeStdinStreamContinuation<Host>;
+    for(bool retire_first:{false,true}){
+        G g(8,16);
+        auto a=g.begin_read();assert(a.result.status==S::Pending&&a.token.id);
+        assert(g.open().status==S::ReadBusy&&g.begin_read().result.status==S::ReadBusy);
+        auto physical=g.drive();assert(physical.action==A::ReadChunk);
+        if(retire_first)assert(g.retire(a.token));
+        assert(g.abandon(a.token)&&g.dispatch(a.token).status==S::StaleLease);
+        if(!retire_first){assert(g.open().status==S::ReadBusy);assert(g.retire(a.token));}
+        auto s=g.open();assert(s.status==S::Ok);
+        assert(g.begin_read().result.status==S::ConsumerBusy);
+        auto b=g.reserve_next(s.token);assert(b.result.status==S::Pending&&b.token!=a.token);
+        assert(g.drive().action==A::Idle&&!g.retire(a.token));
+        assert(g.complete_chunk(physical.ticket,"a\nb\nc\n")==C::Accepted);
+        assert(g.drive().action==A::Published&&g.retire(b.token));
+        assert(g.dispatch(b.token).record=="a");
+        assert(g.begin_read().result.status==S::ConsumerBusy&&g.close(s.token));
+        auto c=g.begin_read();assert(c.result.status==S::Pending&&g.retire(c.token));
+        assert(g.drive().action==A::Published&&g.dispatch(c.token).record=="b");
+        auto t=g.open();assert(t.status==S::Ok);
+        auto d=g.next(t.token);assert(d.result.status==S::Pending&&g.retire(d.token));
+        assert(g.drive().action==A::Published&&g.dispatch(d.token).record=="c");
+        assert(g.close(t.token));auto e=g.reserve_read();assert(e.result.status==S::Pending&&g.retire(e.token));
+        auto q=g.drive();assert(q.action==A::ReadChunk&&g.complete_chunk(q.ticket,std::nullopt)==C::Accepted);
+        assert(g.drive().action==A::Published&&g.dispatch(e.token).status==S::Eof);
+        auto f=g.begin_read();assert(f.result.status==S::Pending&&g.retire(f.token)&&g.dispatch(f.token).status==S::Eof);
+        g.revoke();assert(g.quiescent());
+    }
+    G a(8,8),b(8,8);auto x=a.reserve_read(),y=b.reserve_read();
+    auto ap=a.drive(),bp=b.drive();
+    assert(a.complete_chunk(ap.ticket,"x\n")==C::Accepted&&a.drive().action==A::Published&&a.retire(x.token));
+    assert(b.complete_chunk(bp.ticket,"y\n")==C::Accepted&&b.drive().action==A::Published);
+    assert(G::commit_pair(a,x.token,b,y.token).record=="x");
+    assert(b.open().status==S::ReadBusy&&b.retire(y.token));
+    auto s=b.open();auto z=b.reserve_next(s.token);
+    assert(b.retire(z.token)&&b.dispatch(z.token).record=="y");
+    assert(b.close(s.token));a.revoke();b.revoke();assert(a.quiescent()&&b.quiescent());
+    std::cout<<"PASS shared descriptor gate: one-shot/stream handoff, physical replay and selection\n";
+}
+
 static void persistent_stream_gate(){
     using G=atto::io::NativeStdinStreamContinuation<Host>;
     G g(8,16),other(8,16);
@@ -408,6 +450,7 @@ int main(int argc,char**){
     held_select_two_descriptor_loser_retirement();
     stream_demand_cancellation();
     pair_selection_commit();
+    shared_descriptor_gate();
     persistent_stream_gate();
     for(unsigned cut=1;cut<6;++cut){
         B b(8,16); const std::string bytes="\xf0\x9f\x98\x80\r\n\nlast";
