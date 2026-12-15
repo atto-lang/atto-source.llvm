@@ -8,6 +8,7 @@ on:
       - 'tests/ontology_finite_certificate_v1_test.cpp'
       - 'tests/ontology_portable_trace_v1_test.cpp'
       - 'tests/ontology_finite_inference_v1_test.cpp'
+      - 'tests/ontology_finite_work_v1_test.cpp'
       - 'tests/ontology_finite_inference_typed_v1_test.cpp'
       - 'tests/ontology_finite_ir_v1_test.cpp'
       - 'verification/ontology/**'
@@ -67,3 +68,12 @@ jobs:
           "$RUNNER_TEMP/portable" verification/ontology/js-trace-corpus-v1.txt
           clang++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp/oreslang/runtime tests/ontology_portable_trace_v1_test.cpp -o "$RUNNER_TEMP/portable-san"
           "$RUNNER_TEMP/portable-san" verification/ontology/js-trace-corpus-v1.txt
+      - name: Replay common portable inference work oracle
+        run: |
+          set -euo pipefail
+          node verification/ontology/emit-finite-ir-work-v1.mjs > "$RUNNER_TEMP/work.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/work.tsv")" -eq 1541
+          g++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O2 -I src/main/cpp/oreslang/runtime tests/ontology_finite_work_v1_test.cpp -o "$RUNNER_TEMP/work"
+          "$RUNNER_TEMP/work" < "$RUNNER_TEMP/work.tsv"
+          clang++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp/oreslang/runtime tests/ontology_finite_work_v1_test.cpp -o "$RUNNER_TEMP/work-san"
+          "$RUNNER_TEMP/work-san" < "$RUNNER_TEMP/work.tsv"
