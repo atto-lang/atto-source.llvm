@@ -79,3 +79,26 @@ The C actor handler is hand-authored, **not compiler-generated Oreslang actor
 code**. No claim of source-actor semantics, Oreslang actor ABI integration,
 hardware memory protection, multi-core synchronization or safe raw-pointer
 capabilities follows from these checks.
+
+## Cooperative scheduler progress (bounded host refinement)
+
+For a continuously runnable target slot t and scheduler cursor c, define
+rank r = (t + N - c) mod N, where N is the fixed slot count. The scheduler
+selects the first event-ready slot s in circular order. If s is not t,
+then distance(c,s) < r, and the next cursor is (s+1) mod N. Consequently
+the new rank is r - distance(c,s) - 1, strictly smaller and nonnegative.
+With r initially at most N-1, the target is selected within N tick calls.
+This argument allows other actors to become runnable or retire between
+ticks, but excludes spawn/reset changing the cursor, target invalidation,
+non-returning handlers, and concurrent access. Spawn currently also moves
+the scheduling cursor, so the rank argument does not establish progress
+under unrestricted admission churn. This is not a wall-clock or WCET bound.
+
+The host test `freestanding_actor_scheduler_rank` checks 32,768 concrete
+one-step states: every cursor, every target, every ready mask containing
+the target, and four non-target event kinds (delivery, retirement, damaged
+metadata, and handler failure). It uses an independent minimum-distance
+oracle and checks the concrete cursor, target delivery or rank decrease.
+The finite test is not an exhaustive enumeration of all concrete heap
+states; the rank argument abstracts away payloads and non-selected slots.
+No guest or hard-real-time certification follows.

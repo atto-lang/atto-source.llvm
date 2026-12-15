@@ -1941,6 +1941,21 @@ if(BUILD_TESTING)
     add_test(NAME freestanding_actor_kernel_model_100k
         COMMAND oreslang-freestanding-actor-kernel-model-test)
     set_tests_properties(freestanding_actor_kernel_model_100k PROPERTIES TIMEOUT 30)
+    add_executable(oreslang-freestanding-scheduler-rank-test
+        tests/freestanding_actor_scheduler_rank_test.c
+        src/main/cpp/oreslang/runtime/FreestandingActorKernel.c)
+    target_include_directories(oreslang-freestanding-scheduler-rank-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-freestanding-scheduler-rank-test PRIVATE c_std_11)
+    if(MSVC)
+        target_compile_options(oreslang-freestanding-scheduler-rank-test PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(oreslang-freestanding-scheduler-rank-test PRIVATE
+            -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    add_test(NAME freestanding_actor_scheduler_rank
+        COMMAND oreslang-freestanding-scheduler-rank-test)
+    set_tests_properties(freestanding_actor_scheduler_rank PROPERTIES TIMEOUT 30)
 endif()
 
 # Standalone MCU firmware with C actor handlers, not Oreslang source actors.
