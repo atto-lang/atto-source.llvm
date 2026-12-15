@@ -104,6 +104,35 @@ int main() {
         assert(second[l].values[0]==(l==0?33:44)&&second[l].values[1]==(l==0?44:33));
         assert(a.size()==0&&b.size()==0);
     }
+    // Trusted serialized carrier migration; publication still owns the gate.
+    {
+        Channel a,b;
+        Pair p({&a,&b},2,{0,0,0,0,0},true);
+        std::thread first([&]{assert(p.try_read(0).result.status==Status::Miss);});
+        first.join();
+        assert(a.try_write(1)&&a.try_write(2)&&b.try_write(3)&&b.try_write(4));
+        std::atomic<bool> entered{false},release{false},reentered{false};
+        auto sub=a.subscribe_writable([&](const auto&){
+            try{(void)p.try_read(0);}catch(const std::logic_error&){reentered=true;}
+            entered.store(true,std::memory_order_release);
+            while(!release.load(std::memory_order_acquire))std::this_thread::yield();
+        });
+        std::thread worker([&]{assert(p.try_read(0).result.status==Status::Value);});
+        while(!entered.load(std::memory_order_acquire))std::this_thread::yield();
+        bool denied=false;
+        try{(void)p.try_read(0);}catch(const std::logic_error&){denied=true;}
+        release.store(true,std::memory_order_release);
+        worker.join();assert(denied&&reentered&&sub.close());
+        assert(p.try_read(1).result.status==Status::Value);
+        bool backward=false;try{(void)p.try_read(0);}catch(const std::invalid_argument&){backward=true;}
+        assert(backward&&p.try_read(1).result.status==Status::Miss);
+        Pair affine({&a,&b},2,{0,0,0,0,0});
+        std::thread foreign([&]{
+            bool rejected=false;try{(void)affine.try_read(0);}catch(const std::logic_error&){rejected=true;}
+            assert(rejected);
+        });foreign.join();
+    }
+    std::cout<<"NATIVE_COMBINATION_CARRIER_PASS\n";
     std::uint64_t traces=0,edges=0;
     for(std::size_t n=1;n<=3;n++)for(int seq=0;seq<32768;seq++){
         Channel a,b,c;std::array<Channel*,3> cs{&a,&b,&c};

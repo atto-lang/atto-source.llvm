@@ -2,6 +2,7 @@
 #include "oreslang/runtime/NativeReadyPolicy.hpp"
 #include "oreslang/runtime/NativeSelectableI64Channel.hpp"
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -10,7 +11,8 @@
 
 namespace oreslang::runtime {
 
-// Trusted owner-thread immediate combination. Channels outlive the probe.
+// Trusted immediate combination. Channels outlive the probe.
+// Default thread affinity; internal opt-in permits serialized carrier migration.
 // Each activation owns one policy, regardless of the number of endpoints.
 // No retained waiter, suspend, cross-owner cancellation, or guest lowering.
 template <std::size_t N, std::size_t History, std::size_t Capacity,
@@ -23,21 +25,26 @@ public:
     using Result = typename Channel::template CombinationReadResult<N>;
     struct Outcome { Result result; I next_tick = -1; };
 private:
-    const std::thread::id owner_ = std::this_thread::get_id();
+    const std::thread::id owner_;
     const std::array<Channel*, N> channels_;
     const std::size_t quorum_;
     oreslang::NativeReadyPolicy<History> policy_;
     I last_ = -1;
-    bool busy_ = false;
+    std::atomic<bool> busy_{false};
     struct BusyScope {
-        bool& flag;
-        explicit BusyScope(bool& f) : flag(f) { flag = true; }
-        ~BusyScope() { flag = false; }
+        std::atomic<bool>& flag;
+        explicit BusyScope(std::atomic<bool>& f) : flag(f) {
+            if (flag.exchange(true, std::memory_order_acquire))
+                throw std::logic_error("combination requires serialized owner");
+        }
+        ~BusyScope() { flag.store(false, std::memory_order_release); }
     };
 public:
     NativePolicyCombinationProbe(const std::array<Channel*, N>& channels,
-            std::size_t quorum, oreslang::ReadyPolicyConfig config)
-        : channels_(channels), quorum_(quorum), policy_(config) {
+            std::size_t quorum, oreslang::ReadyPolicyConfig config,
+            bool serialized_carrier_migration = false)
+        : owner_(serialized_carrier_migration ? std::thread::id{} : std::this_thread::get_id()),
+          channels_(channels), quorum_(quorum), policy_(config) {
         if (!quorum || quorum > N || policy_.probe(0) == oreslang::ReadyDecision::invalid)
             throw std::invalid_argument("invalid combination descriptor");
         for (std::size_t i = 0; i < N; ++i) {
@@ -51,10 +58,10 @@ public:
     NativePolicyCombinationProbe& operator=(const NativePolicyCombinationProbe&) = delete;
 
     Outcome try_read(I now) {
-        if (std::this_thread::get_id() != owner_ || busy_)
+        if (owner_ != std::thread::id{} && std::this_thread::get_id() != owner_)
             throw std::logic_error("combination requires serialized owner");
-        if (now < 0 || now < last_) throw std::invalid_argument("invalid policy clock");
         BusyScope guard(busy_);
+        if (now < 0 || now < last_) throw std::invalid_argument("invalid policy clock");
         last_ = now;
         const auto d = policy_.next_eligible(now);
         using D = oreslang::ReadyDeadlineKind;
