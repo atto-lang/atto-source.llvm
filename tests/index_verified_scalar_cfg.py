@@ -6,6 +6,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+sys.dont_write_bytecode = True
 from terminal_phi_receipt_oracle import check_terminal_phi_receipt
 
 compiler, clang = map(str, sys.argv[1:])
