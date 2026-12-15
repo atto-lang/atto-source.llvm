@@ -6092,7 +6092,7 @@ private:
         while (token_.text == "const" || token_.text == "val" || token_.text == "let" ||
                 token_.text == "int" || token_.text == "bool" ||
                 token_.text == "string" || token_.text == "String" ||
-                token_.text == "mut" || token_.text == "stdio" ||
+                token_.text == "@" || token_.text == "mut" || token_.text == "stdio" ||
                 (token_.text == "process" && peek_next().text == ".") || array_effect_ahead()) {
             if (at_literal_transfer_binding()) {
                 value.locals.push_back(literal_transfer_binding());
