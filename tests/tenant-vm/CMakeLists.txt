@@ -5,7 +5,11 @@ find_package(Threads REQUIRED)
 
 option(TENANT_VM_SANITIZE "ASan+UBSan on the host" OFF)
 option(TENANT_VM_TSAN "TSan on the host" OFF)
+# Release evidence MUST include compiler-generated .atto guests, not a host-only suite.
+option(TENANT_VM_REQUIRE_ATTO_GUESTS "Reject configurations without exact-source .atto compiler lowering" OFF)
 option(TENANT_VM_REQUIRE_FULL_COVERAGE "Fail configuration unless lowered Wasm, admission and real .atto source tests can run" OFF)
+# Security verification runners must not silently skip missing OpenSSL crypto.
+option(TENANT_VM_REQUIRE_SNP_CRYPTO "Reject host test configuration without OpenSSL::Crypto SNP tests" OFF)
 
 set(ROOT "${CMAKE_CURRENT_LIST_DIR}/../..")
 set(CMAKE_C_STANDARD 11)
@@ -37,6 +41,92 @@ endif()
 add_test(NAME tenant_vm_test COMMAND tenant_vm_test)
 set_tests_properties(tenant_vm_test PROPERTIES TIMEOUT 300)
 
+# Focused host arithmetic/concurrency regression; not guest execution evidence.
+add_executable(tenant_vm_cpu_accounting_test tenant_vm_cpu_accounting_test.cpp)
+target_include_directories(tenant_vm_cpu_accounting_test PRIVATE "${ROOT}/src/main/cpp/oreslang/runtime")
+target_link_libraries(tenant_vm_cpu_accounting_test PRIVATE Threads::Threads)
+if(TENANT_VM_SANITIZE)
+    target_compile_options(tenant_vm_cpu_accounting_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(tenant_vm_cpu_accounting_test PRIVATE -fsanitize=address,undefined)
+endif()
+if(TENANT_VM_TSAN)
+    target_compile_options(tenant_vm_cpu_accounting_test PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+    target_link_options(tenant_vm_cpu_accounting_test PRIVATE -fsanitize=thread)
+endif()
+add_test(NAME tenant_vm_cpu_accounting_test COMMAND tenant_vm_cpu_accounting_test)
+set_tests_properties(tenant_vm_cpu_accounting_test PROPERTIES TIMEOUT 60)
+
+add_executable(tenant_vm_cpu_accounting_oracle_test tenant_vm_cpu_accounting_oracle_test.cpp)
+target_include_directories(tenant_vm_cpu_accounting_oracle_test PRIVATE "${ROOT}/src/main/cpp/oreslang/runtime")
+target_link_libraries(tenant_vm_cpu_accounting_oracle_test PRIVATE Threads::Threads)
+if(TENANT_VM_SANITIZE)
+    target_compile_options(tenant_vm_cpu_accounting_oracle_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(tenant_vm_cpu_accounting_oracle_test PRIVATE -fsanitize=address,undefined)
+endif()
+if(TENANT_VM_TSAN)
+    target_compile_options(tenant_vm_cpu_accounting_oracle_test PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+    target_link_options(tenant_vm_cpu_accounting_oracle_test PRIVATE -fsanitize=thread)
+endif()
+add_test(NAME tenant_vm_cpu_accounting_oracle_test COMMAND tenant_vm_cpu_accounting_oracle_test)
+set_tests_properties(tenant_vm_cpu_accounting_oracle_test PROPERTIES TIMEOUT 60)
+
+
+
+# Security substrate only: checks live turn identity predicates and actor-private
+# Offset32 bounds. This is NOT an admitted guest ABI-v5 filesystem test.
+add_executable(tenant_vm_fs_turn_auth_test tenant_vm_fs_turn_auth_test.cpp)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(tenant_vm_fs_turn_auth_test PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+endif()
+add_test(NAME tenant_vm_fs_turn_auth_host_only COMMAND tenant_vm_fs_turn_auth_test)
+set_tests_properties(tenant_vm_fs_turn_auth_host_only PROPERTIES TIMEOUT 15)
+
+# Host-only policy preflight. This is not a hardware TEE attestation test.
+add_executable(tenant_vm_confidential_attestation_preflight_test
+    confidential_attestation_preflight_test.cpp)
+add_test(NAME tenant_vm_confidential_attestation_preflight_test
+    COMMAND tenant_vm_confidential_attestation_preflight_test)
+set_tests_properties(tenant_vm_confidential_attestation_preflight_test PROPERTIES TIMEOUT 10)
+
+# ABI-correct SNP raw report inspection and signature-only P384/SHA384 test.
+# This test signs a *synthetic* report using a locally generated key and MUST
+# NOT be recorded as AMD-backed hardware attestation or endorsement evidence.
+find_package(OpenSSL QUIET COMPONENTS Crypto)
+if(TENANT_VM_REQUIRE_SNP_CRYPTO AND NOT OpenSSL_FOUND)
+    message(FATAL_ERROR "SNP_CRYPTO_NOT_EXECUTED: OpenSSL::Crypto required for SNP signature and VCEK tests")
+endif()
+if(OpenSSL_FOUND)
+    add_executable(tenant_vm_sev_snp_report_verification_test
+        sev_snp_report_verification_test.cpp)
+    target_link_libraries(tenant_vm_sev_snp_report_verification_test PRIVATE OpenSSL::Crypto)
+    if(TENANT_VM_SANITIZE)
+        target_compile_options(tenant_vm_sev_snp_report_verification_test PRIVATE
+            -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(tenant_vm_sev_snp_report_verification_test PRIVATE
+            -fsanitize=address,undefined)
+    endif()
+    add_test(NAME tenant_vm_sev_snp_report_verification_test
+        COMMAND tenant_vm_sev_snp_report_verification_test)
+    set_tests_properties(tenant_vm_sev_snp_report_verification_test PROPERTIES TIMEOUT 30)
+
+    # Negative-only offline VCEK endorsement checks: synthetic/absent AMD roots
+    # must never turn into a hardware attestation claim.
+    add_executable(tenant_vm_sev_snp_vcek_endorsement_test
+        sev_snp_vcek_endorsement_test.cpp)
+    target_link_libraries(tenant_vm_sev_snp_vcek_endorsement_test PRIVATE OpenSSL::Crypto)
+    if(TENANT_VM_SANITIZE)
+        target_compile_options(tenant_vm_sev_snp_vcek_endorsement_test PRIVATE
+            -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(tenant_vm_sev_snp_vcek_endorsement_test PRIVATE
+            -fsanitize=address,undefined)
+    endif()
+    add_test(NAME tenant_vm_sev_snp_vcek_endorsement_test
+        COMMAND tenant_vm_sev_snp_vcek_endorsement_test)
+    set_tests_properties(tenant_vm_sev_snp_vcek_endorsement_test PROPERTIES TIMEOUT 30)
+else()
+    message(STATUS "SNP OpenSSL signature primitive NOT_EXECUTED: OpenSSL::Crypto unavailable")
+endif()
+
 # Enforced path: tenant source or Wasm, admitted and lowered to a loadable library. Needs WABT.
 find_program(WAT2WASM wat2wasm)
 find_program(WASM2C wasm2c)
@@ -47,7 +137,21 @@ find_package(Python3 COMPONENTS Interpreter)
 set(TENANT_VM_ATTO_COMPILER "" CACHE FILEPATH "oreslang-llvmc, to lower real .atto source")
 set(TENANT_VM_ATTO_IR_DIR "" CACHE PATH "IR already emitted by oreslang-llvmc --target=wasm32, one NAME.ll per fixture")
 set(TENANT_VM_WASM_CLANG "${LOWER_CLANG}" CACHE FILEPATH "clang that can target wasm32")
+if(TENANT_VM_REQUIRE_ATTO_GUESTS)
+    if(NOT TENANT_VM_ATTO_COMPILER OR NOT EXISTS "${TENANT_VM_ATTO_COMPILER}" OR IS_DIRECTORY "${TENANT_VM_ATTO_COMPILER}")
+        message(FATAL_ERROR "ATTO_E2E_NOT_EXECUTED: explicit executable TENANT_VM_ATTO_COMPILER required")
+    endif()
+    if(TENANT_VM_ATTO_IR_DIR)
+        message(FATAL_ERROR "ATTO_E2E_NOT_EXECUTED: pre-generated .ll is not a source compiler run")
+    endif()
+    if(NOT WAT2WASM OR NOT WASM2C OR NOT WASM_RT_INCLUDE OR NOT LOWER_CLANG OR NOT Python3_FOUND)
+        message(FATAL_ERROR "ATTO_E2E_NOT_EXECUTED: WABT, clang, Python and wasm-rt.h required")
+    endif()
+endif()
 find_program(TENANT_VM_WASM_LD NAMES wasm-ld wasm-ld-18 wasm-ld-19 wasm-ld-20)
+if(TENANT_VM_REQUIRE_ATTO_GUESTS AND NOT TENANT_VM_WASM_LD)
+    message(FATAL_ERROR "ATTO_E2E_NOT_EXECUTED: wasm-ld required for .atto guest lowering")
+endif()
 
 # CI must not report a green core-only build if the lowered guest, admission, or
 # real source toolchain was unavailable. Developer builds remain opt-in.
@@ -113,6 +217,9 @@ if(WAT2WASM AND WASM2C AND WASM_RT_INCLUDE AND LOWER_CLANG AND Python3_FOUND)
             endif()
         endforeach()
     endif()
+    if(TENANT_VM_REQUIRE_ATTO_GUESTS AND NOT ATTO_DEFINITION)
+        message(FATAL_ERROR "ATTO_E2E_NOT_EXECUTED: real source lowering was not configured")
+    endif()
     add_custom_target(tenant_vm_lowered_guests ALL DEPENDS ${LOWERED_OUTPUTS})
 
     add_executable(tenant_vm_lowered_test lowered/lowered_test.cpp
@@ -140,4 +247,69 @@ if(WAT2WASM AND WASM2C AND WASM_RT_INCLUDE AND LOWER_CLANG AND Python3_FOUND)
         "${LOWER}" --wat2wasm "${WAT2WASM}" --runner "$<TARGET_FILE:tenant_vm_lowered_test>" --hostile "${HOSTILE}"
         --lowered-root "${GEN}" ${LOWER_ARGS})
     set_tests_properties(tenant_vm_admission_test PROPERTIES TIMEOUT 900)
+    if(TENANT_VM_REQUIRE_ATTO_GUESTS)
+        # Require the compiler-dependent source cases, not just the hostile .wat suite.
+        add_test(NAME tenant_vm_source_main COMMAND tenant_vm_lowered_test "${GEN}" atto_main_spawns_sends_and_stops)
+        add_test(NAME tenant_vm_source_fleet COMMAND tenant_vm_lowered_test "${GEN}" atto_thousand_tenants_run_programs)
+        add_test(NAME tenant_vm_source_isolation COMMAND tenant_vm_lowered_test "${GEN}" atto_actor_state_is_private_and_durable)
+        set_tests_properties(tenant_vm_source_main tenant_vm_source_fleet tenant_vm_source_isolation PROPERTIES TIMEOUT 300)
+    endif()
+endif()
+
+# Trusted scheduler-to-real-broker actor-incarnation lifecycle test. All
+# filesystem I/O here is initiated by trusted host test code; there is no
+# guest ABI-v5 filesystem callback and no compiled Atto .atto FS guest.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(tenant_vm_fs_lifecycle_test
+        fs_lifecycle_test.cpp
+        "${ROOT}/src/main/cpp/oreslang/runtime/TenantVm.cpp"
+        "${ROOT}/native/src/host_fs_async.c"
+        "${ROOT}/native/src/host_fs_broker.c")
+    target_include_directories(tenant_vm_fs_lifecycle_test PRIVATE
+        "${ROOT}/src/main/cpp" "${ROOT}/native/include")
+    target_link_libraries(tenant_vm_fs_lifecycle_test PRIVATE tenant_vm_guests Threads::Threads)
+    add_test(NAME tenant_vm_fs_lifecycle_host_only COMMAND tenant_vm_fs_lifecycle_test)
+    set_tests_properties(tenant_vm_fs_lifecycle_host_only PROPERTIES TIMEOUT 45)
+endif()
+
+# Host-only, ABI-v5-shaped async FS adapter with synthetic trusted scheduler
+# witness and real six-layer Linux broker. No .atto guest or live v5 callbacks.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(tenant_vm_fs_host_dispatch_test
+        fs_host_dispatch_test.cpp
+        "${ROOT}/native/src/host_fs_async.c"
+        "${ROOT}/native/src/host_fs_broker.c")
+    target_include_directories(tenant_vm_fs_host_dispatch_test PRIVATE
+        "${ROOT}/src/main/cpp" "${ROOT}/native/include")
+    target_link_libraries(tenant_vm_fs_host_dispatch_test PRIVATE Threads::Threads)
+    if(TENANT_VM_SANITIZE)
+        target_compile_options(tenant_vm_fs_host_dispatch_test PRIVATE
+            -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(tenant_vm_fs_host_dispatch_test PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME tenant_vm_fs_host_dispatch_host_only COMMAND tenant_vm_fs_host_dispatch_test)
+    set_tests_properties(tenant_vm_fs_host_dispatch_host_only PROPERTIES TIMEOUT 30)
+endif()
+
+# Host-only signature admission test for the existing sealed-image loader.
+# The fixture is a C ABI-v4 .so, NOT a compiled .atto guest; v5 remains
+# explicitly unsupported by the live TenantVM runtime.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    add_library(tenant_vm_signed_fs_fixture SHARED signed_fs_guest.c)
+    target_include_directories(tenant_vm_signed_fs_fixture PRIVATE "${ROOT}/src/main/cpp")
+    set_target_properties(tenant_vm_signed_fs_fixture PROPERTIES PREFIX "" OUTPUT_NAME "signed_fs_fixture")
+    add_executable(tenant_vm_signed_fs_loader_test
+        signed_fs_loader_test.cpp
+        "${ROOT}/src/main/cpp/oreslang/runtime/TenantVmGuestLoader.cpp"
+        "${ROOT}/src/main/cpp/oreslang/runtime/TenantVmSignedFsLoader.cpp"
+        "${ROOT}/native/src/host_fs_signed_ceiling.c"
+        "${ROOT}/native/src/host_fs_broker.c")
+    target_include_directories(tenant_vm_signed_fs_loader_test PRIVATE
+        "${ROOT}/src/main/cpp" "${ROOT}/native/include")
+    target_link_libraries(tenant_vm_signed_fs_loader_test PRIVATE OpenSSL::Crypto Threads::Threads ${CMAKE_DL_LIBS})
+    add_dependencies(tenant_vm_signed_fs_loader_test tenant_vm_signed_fs_fixture)
+    add_test(NAME tenant_vm_signed_fs_loader_host_only
+        COMMAND tenant_vm_signed_fs_loader_test "$<TARGET_FILE:tenant_vm_signed_fs_fixture>")
+    set_tests_properties(tenant_vm_signed_fs_loader_host_only PROPERTIES TIMEOUT 30)
 endif()

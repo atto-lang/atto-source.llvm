@@ -485,7 +485,3 @@ targeted Wasmtime kill, actor restart, and the audit, which found what most need
 6. **Wire the Wasmtime and .NET spikes into their hosts.** They are spikes in their own repositories.
 7. **Very short turns on oversubscribed hosts.** Decide whether the cliff above matters before sharding the queue.
 8. **Hardening.** Sandbox the lowering tools. Timing-attack testing. PKU on x86. Multi-kind modules.
-
-## Integration candidate (2026-12-11)
-
-This candidate preserves the parent restart-policy safeguards, full-coverage configure gate and additional tenant recycling and restart regressions together with #782's upgrade implementation. The combined host inventory is 49 cases, not a test result. The lowered guest inventory is unchanged from the donor. Full guest qualification, exact-head platform execution, authenticated artifact admission and the existing hostile-native deployment hold remain required. No security boundary is certified by this reconciliation.

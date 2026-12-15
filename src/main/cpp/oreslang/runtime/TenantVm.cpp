@@ -2,6 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include "oreslang/runtime/TenantVmCpuAccounting.hpp"
+#include "oreslang/runtime/ActorSlabHeap32.hpp"
+#include "oreslang/runtime/TenantVmFsTurnAuth.hpp"
+
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -57,6 +61,7 @@ const char* to_string(Status s) noexcept {
         case Status::ActorTerminated: return "ActorTerminated";
         case Status::PipelineAborted: return "PipelineAborted";
         case Status::IncompatibleCode: return "IncompatibleCode";
+        case Status::ConfidentialComputeUnavailable: return "ConfidentialComputeUnavailable";
     }
     return "Unknown";
 }
@@ -95,8 +100,6 @@ constexpr std::uint32_t kMaxInstanceBytes = std::uint32_t{1} << 20;
 constexpr std::uint32_t kMaxGeneration = (std::uint32_t{1} << 31) - 1; // bit 63 of a ref marks guest refs
 constexpr std::uint64_t kMailOverheadBytes = 256;
 constexpr std::uint64_t kWallBackstopFactor = 16; // a host that is this oversubscribed is not healthy
-constexpr int kHeapClasses = 21;                  // 16 B to 16 MiB; larger blocks live until the actor ends
-constexpr std::uint32_t kMinHeapClassBytes = 16;
 constexpr int kCarrierSpins = 200;
 constexpr std::uint32_t kMaxCommitSends = 64;
 
@@ -179,8 +182,11 @@ struct Actor {
     std::uint32_t generation = 0; // bumped at every release, so stale refs never match
     std::uint32_t region = 0;
     std::uint32_t region_bytes = 0;
-    std::uint32_t heap_used = 0;
-    std::unique_ptr<std::uint32_t[]> heap_free; // per size class, allocated on the first free
+    std::uint64_t fs_incarnation = 1; // restart changes this even when actor ref remains
+    HostFsLifecycleBinding fs_lifecycle{}; // trusted borrowed service, never guest-visible
+    HostFsActorIdentity fs_bound_owner{};
+    // Trusted bitmap metadata; allocated at actor spawn, never in guest cage.
+    std::unique_ptr<ActorSlabHeap32> heap_allocator;
     std::unique_ptr<std::uint8_t[]> instance;   // outside the cage: instance_bytes, then stored_bytes
     std::deque<std::uint64_t> recent_failures_ns; // within the restart window, so at most budget + 1
     std::uint64_t backoff_until_ns = 0;           // not schedulable until the watchdog clears this
@@ -275,6 +281,8 @@ struct Carrier {
     void* core = nullptr; // TenantVmHost::Core
     const std::shared_ptr<Vm>* vm = nullptr;
     Actor* actor = nullptr;
+    std::uint32_t actor_slot = 0;
+    internal::FsTurnAuth fs_turn{}; // host-only, never guest-visible
 };
 
 // Read in signal handlers, including on threads that never ran a turn. In a library that was
@@ -400,14 +408,6 @@ bool thread_cpu_ns(pthread_t thread, std::uint64_t& out) {
 #endif
 }
 
-// Size class of a heap block, or -1 when it is too large to be recycled.
-int heap_class(std::uint32_t bytes, std::uint32_t alignment) {
-    std::uint64_t size = std::max(std::max(bytes, alignment), kMinHeapClassBytes);
-    int index = 0;
-    for (std::uint64_t c = kMinHeapClassBytes; c < size; c <<= 1) ++index;
-    return index < kHeapClasses ? index : -1;
-}
-std::uint64_t heap_class_bytes(int index) { return std::uint64_t{kMinHeapClassBytes} << index; }
 
 } // namespace
 
@@ -739,7 +739,7 @@ struct TenantVmHost::Core {
         actor.turn_traced = false;
         --vm->running;
         const std::uint64_t budget = vm->spec.limits.cpu_budget_ms;
-        over_budget = budget && vm->cpu_ns.load(std::memory_order_relaxed) / 1000000 > budget;
+        over_budget = internal::cpu_budget_exceeded(vm->cpu_ns.load(std::memory_order_relaxed), budget);
         const Phase phase = vm->current_phase();
         if (phase == Phase::Running || phase == Phase::Quiescing) {
             // An upgrade that landed during this turn takes effect here, at the turn boundary.
@@ -858,22 +858,35 @@ struct TenantVmHost::Core {
         return vm.actors[slot]->terminated_generation == generation;
     }
 
-    // As it was when spawned, except for what the guest committed to its stored state, and its mail.
-    void reset_actor_locked(Vm& vm, Actor& actor) {
-        std::memset(vm.cage + actor.region, 0, actor.region_bytes);
-        if (actor.kind->instance_bytes) std::memset(actor.instance.get(), 0, actor.kind->instance_bytes);
-        actor.heap_used = 0;
-        actor.heap_free.reset();
-        // It failed before it first committed, so it will start again from nothing, and spawn again.
-        // What it spawned the first time has no owner any more.
-        if (stored_version(actor) == 0) stop_children_locked(vm, actor);
-    }
-
     static std::uint32_t stored_version(const Actor& actor) {
         if (actor.kind->stored_bytes < sizeof(std::uint32_t)) return 0;
         std::uint32_t version = 0;
         std::memcpy(&version, actor.instance.get() + actor.kind->instance_bytes, sizeof version);
         return version;
+    }
+
+    // An I/O service is owned by a single actor incarnation. Revocation
+    // MUST precede restart, memory scrub, and slot reuse. It is a lock-free
+    // trusted host callback; an impossible failure is host-integrity fatal.
+    static void revoke_actor_fs_locked(Actor& actor) noexcept {
+        const HostFsLifecycleBinding bound = actor.fs_lifecycle;
+        if (!bound.revoke) return;
+        const HostFsActorIdentity identity = actor.fs_bound_owner;
+        actor.fs_lifecycle = {};
+        actor.fs_bound_owner = {};
+        if (!bound.revoke(bound.trusted_service, identity)) std::abort();
+    }
+
+    // As it was when spawned, except for what the guest committed to its stored state, and its mail.
+    void reset_actor_locked(Vm& vm, Actor& actor) {
+        revoke_actor_fs_locked(actor);
+        // Restart preserves actor_ref: deny old tickets on the new incarnation.
+        actor.fs_incarnation = internal::next_fs_incarnation(actor.fs_incarnation);
+        std::memset(vm.cage + actor.region, 0, actor.region_bytes);
+        if (actor.kind->instance_bytes) std::memset(actor.instance.get(), 0, actor.kind->instance_bytes);
+        if (actor.heap_allocator) actor.heap_allocator->reset();
+        // An actor that never committed cannot leave its first-turn children alive.
+        if (stored_version(actor) == 0) stop_children_locked(vm, actor);
     }
 
     FailReason classify(const Vm& vm, Carrier* c, std::uint64_t& fault_offset) const {
@@ -932,6 +945,7 @@ struct TenantVmHost::Core {
 
         c->vm = &shared;
         c->actor = &actor;
+        c->actor_slot = slot;
         c->trap_reason = FailReason::None;
         c->trap_was_checked = false;
         const std::uint64_t started = now_ns();
@@ -940,6 +954,9 @@ struct TenantVmHost::Core {
         c->restartable_turn.store((kind->flags & ORES_VM_KIND_RESTARTABLE) != 0, std::memory_order_relaxed);
         c->vm_generation.store(vm.generation, std::memory_order_seq_cst);
         c->current_seq = c->turn_seq.fetch_add(1, std::memory_order_seq_cst) + 1; // now odd
+        c->fs_turn = internal::FsTurnAuth{vm.generation, self, actor.fs_incarnation,
+                                            c->current_seq, actor.region, actor.region_bytes,
+                                            scratch, kind->scratch_bytes};
         std::int64_t value = 0;
         bool completed = false;
         // Pairs with fail(): it publishes the phase and then scans carriers, this announces
@@ -951,8 +968,10 @@ struct TenantVmHost::Core {
             c->trap_reason = FailReason::HostKill;
         }
         c->turn_seq.fetch_add(1, std::memory_order_seq_cst); // even again
+        c->fs_turn = {}; // cannot carry authority to a later tenant or turn
+        c->actor_slot = 0;
         const std::uint64_t spent = now_ns() - started;
-        vm.cpu_ns.fetch_add(spent, std::memory_order_relaxed);
+        internal::charge_cpu(vm.cpu_ns, spent);
         vm.vtime_ns.fetch_add(spent, std::memory_order_relaxed);
         c->vm = nullptr;
         c->actor = nullptr;
@@ -1043,6 +1062,11 @@ struct TenantVmHost::Core {
         std::unique_ptr<std::uint8_t[]> instance;
         const std::uint64_t instance_total = std::uint64_t{kind->instance_bytes} + kind->stored_bytes;
         if (instance_total) instance.reset(new std::uint8_t[instance_total]());
+        // Allocate trusted sidecars BEFORE region admission: no host allocation
+        // occurs when this actor calls alloc/free or after a guest restart.
+        std::unique_ptr<ActorSlabHeap32> heap_allocator;
+        if (kind->heap_bytes != 0)
+            heap_allocator = std::make_unique<ActorSlabHeap32>(kind->heap_bytes);
         std::uint32_t region = 0;
         if (!allocate_region_locked(v, bytes, region)) return Status::HeapBudget;
         std::uint32_t slot;
@@ -1062,8 +1086,12 @@ struct TenantVmHost::Core {
         actor.aborted = false;
         actor.region = region;
         actor.region_bytes = bytes;
-        actor.heap_used = 0;
-        actor.heap_free.reset();
+        actor.fs_lifecycle = {};
+        actor.fs_bound_owner = {};
+        actor.fs_incarnation = 1; // a reused slot has a new actor ref generation
+        if (heap_allocator) heap_allocator->bind(v.cage, static_cast<std::uint32_t>(
+            std::uint64_t{region} + kind->state_bytes));
+        actor.heap_allocator = std::move(heap_allocator);
         actor.instance = std::move(instance);
         v.instance_bytes += std::uint64_t{kind->instance_bytes} + kind->stored_bytes;
         actor.recent_failures_ns.clear();
@@ -1099,18 +1127,20 @@ struct TenantVmHost::Core {
     static std::vector<std::uint64_t>& pending_stops(Vm& vm) { return vm.pending_stops; }
 
     void release_one_locked(Vm& vm, Actor& actor, std::uint32_t slot) {
+        revoke_actor_fs_locked(actor);
         std::memset(vm.cage + actor.region, 0, actor.region_bytes);
         vm.free_regions[actor.region_bytes].push_back(actor.region);
         vm.used -= actor.region_bytes;
         vm.instance_bytes -= std::uint64_t{actor.kind->instance_bytes} + actor.kind->stored_bytes;
         actor.instance.reset();
-        actor.heap_free.reset();
         actor.kind = nullptr;
         actor.code.reset(); // may release an old code version once its last actor is gone
         vm.pending_stops.insert(vm.pending_stops.end(), actor.children.begin(), actor.children.end());
         actor.children.clear();
         actor.live = false;
         actor.stopping = false;
+        actor.heap_allocator.reset();
+        actor.fs_incarnation = internal::next_fs_incarnation(actor.fs_incarnation);
         ++actor.generation;
         // Past the last generation a ref could be reused, so this slot is simply retired.
         if (actor.generation < kMaxGeneration) vm.free_slots.push_back(slot);
@@ -1161,8 +1191,31 @@ struct TenantVmHost::Core {
     // of stack here is the guest's doing, and must not reach host code, where it would be fatal
     // for every tenant. in_guest is still set, so if these frames touch the guard that is
     // contained as well.
+    // Scheduler-only authority. No guest-supplied tenant/actor numbers, base
+    // pointers or bearer tokens may enter this path. ABI v5 stays disabled.
+    static bool authenticated_fs_turn(const Carrier* c) noexcept {
+        if (!c || c != t_carrier || !c->core || !c->vm || !(*c->vm) ||
+            !c->actor || !c->actor->kind || !c->in_guest) return false;
+        const Vm& vm = **c->vm;
+        const Actor& actor = *c->actor;
+        const Phase phase = vm.current_phase();
+        if (phase != Phase::Running && phase != Phase::Quiescing) return false;
+        const std::uint64_t seq = c->turn_seq.load(std::memory_order_seq_cst);
+        if (seq != c->current_seq ||
+            c->abort_seq.load(std::memory_order_acquire) == seq) return false;
+        const std::uint64_t scratch = std::uint64_t{actor.region} +
+                                      actor.kind->state_bytes + actor.kind->heap_bytes;
+        if (scratch > UINT32_MAX) return false;
+        const internal::FsTurnAuth live{vm.generation,
+            (std::uint64_t{actor.generation} << 32) | c->actor_slot,
+            actor.fs_incarnation, seq, actor.region, actor.region_bytes,
+            static_cast<std::uint32_t>(scratch), actor.kind->scratch_bytes};
+        return internal::same_fs_turn(c->fs_turn, live);
+    }
+
     static Carrier* host_enter() {
         Carrier* c = t_carrier;
+        if (!authenticated_fs_turn(c)) return nullptr;
         const auto sp = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
         const auto stack_low = reinterpret_cast<std::uintptr_t>(c->stack_guard_low) + kCarrierGuardBytes;
         if (sp < stack_low + kHostCallStackBytes) {
@@ -1184,51 +1237,25 @@ struct TenantVmHost::Core {
         std::atomic_signal_fence(std::memory_order_seq_cst);
     }
 
-    // Only this actor's turn touches its heap, and at most one turn runs per actor. Free lists
-    // are threaded through the blocks themselves, so they cost the host no memory whatever a
-    // guest does. A guest can overwrite those links, so every link is checked when followed:
-    // the worst it can arrange is for its own heap to hand out overlapping blocks of itself.
-    static std::uint32_t alloc_impl(Vm& vm, Actor& actor, std::uint32_t bytes, std::uint32_t alignment) {
-        if (bytes == 0 || alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 4096) return 0;
-        const std::uint64_t heap = actor.region + std::uint64_t{actor.kind->state_bytes};
-        const std::uint64_t heap_end = heap + actor.kind->heap_bytes;
-        const int index = heap_class(bytes, alignment);
-        const std::uint64_t size = index >= 0 ? heap_class_bytes(index) : bytes;
-        const std::uint64_t block_alignment = index >= 0 ? std::min<std::uint64_t>(size, 4096) : alignment;
-        if (index >= 0 && actor.heap_free && actor.heap_free[index] != 0) {
-            const std::uint32_t block = actor.heap_free[index];
-            std::uint32_t next = 0;
-            std::memcpy(&next, vm.cage + block, sizeof next); // once: the value may change under us
-            const bool valid = next != 0 && next >= heap && next + size <= heap_end && next % block_alignment == 0;
-            actor.heap_free[index] = valid ? next : 0;
-            std::memset(vm.cage + block, 0, sizeof next);
-            return block;
-        }
-        const std::uint64_t start = align_up(heap + actor.heap_used, block_alignment);
-        const std::uint64_t end = start + size;
-        if (end > heap_end) return 0;
-        actor.heap_used = static_cast<std::uint32_t>(end - heap);
-        return static_cast<std::uint32_t>(start);
+    // The C ABI still returns direct Offset32 values. All allocation state
+    // lives in a preallocated, trusted actor-private bitmap sidecar; guests
+    // cannot poison free-list links, double-free a currently free slab slot,
+    // or force host allocation from the alloc/free hot path. This is NOT a
+    // generational capability ABI: stale offsets after reuse are gated by
+    // compiler ownership/lifetime analysis until a separately versioned ABI.
+    static std::uint32_t alloc_impl(Vm&, Actor& actor, std::uint32_t bytes,
+                                    std::uint32_t alignment) noexcept {
+        return actor.heap_allocator ? actor.heap_allocator->allocate(bytes, alignment) : 0;
     }
-
-    static int free_impl(Vm& vm, Actor& actor, std::uint32_t offset, std::uint32_t bytes, std::uint32_t alignment) {
-        if (bytes == 0 || alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 4096) return 0;
-        const int index = heap_class(bytes, alignment);
-        if (index < 0) return 0; // too large to recycle; it lasts until the actor ends
-        const std::uint64_t size = heap_class_bytes(index);
-        const std::uint64_t heap = actor.region + std::uint64_t{actor.kind->state_bytes};
-        if (offset < heap || offset + size > heap + actor.heap_used || offset % std::min<std::uint64_t>(size, 4096) != 0) return 0;
-        if (!actor.heap_free) {
-            actor.heap_free.reset(new std::uint32_t[kHeapClasses]());
-        }
-        std::memcpy(vm.cage + offset, &actor.heap_free[index], sizeof(std::uint32_t));
-        actor.heap_free[index] = offset;
-        return 1;
+    static int free_impl(Vm&, Actor& actor, std::uint32_t offset,
+                         std::uint32_t bytes, std::uint32_t alignment) noexcept {
+        return actor.heap_allocator && actor.heap_allocator->release(offset, bytes, alignment) ? 1 : 0;
     }
 
     // Host calls run on the guest's stack, under a C frame. No exception may cross it.
     static std::uint32_t host_alloc(std::uint32_t bytes, std::uint32_t alignment) {
         Carrier* c = host_enter();
+        if (!c) return 0;
         const std::uint32_t result = alloc_impl(**c->vm, *c->actor, bytes, alignment);
         host_leave(c);
         return result;
@@ -1236,6 +1263,7 @@ struct TenantVmHost::Core {
 
     static int host_free(std::uint32_t offset, std::uint32_t bytes, std::uint32_t alignment) {
         Carrier* c = host_enter();
+        if (!c) return 0;
         int result = 0;
         try {
             result = free_impl(**c->vm, *c->actor, offset, bytes, alignment);
@@ -1245,14 +1273,22 @@ struct TenantVmHost::Core {
         return result;
     }
 
-    int send_impl(const std::shared_ptr<Vm>& shared, const Actor* self, std::uint64_t target, std::uint32_t offset, std::uint32_t length) {
+    int send_impl(const std::shared_ptr<Vm>& shared, const Actor& sender, std::uint64_t target,
+                  std::uint32_t offset, std::uint32_t length) {
         Vm& vm = *shared;
         if (length > vm.spec.limits.max_payload_bytes) return 0;
         std::lock_guard<std::mutex> lock(vm.mutex);
         if (vm.current_phase() != Phase::Running) return 0;
-        // The host is about to read these bytes with faults fatal, so the range must be mapped:
-        // above the unmapped first page, and within what is committed, which never shrinks here.
-        if (length != 0 && (offset < page_size() || std::uint64_t{offset} + length > vm.committed)) return 0;
+        // Host copies run outside guest mode: an invalid read here is a host-wide fault,
+        // and a mapped offset in the same VM may belong to a DIFFERENT actor. A caller
+        // must never turn the host into a read oracle for a sibling's private region.
+        // Widen BEFORE addition so UINT32_MAX + length cannot wrap.
+        const std::uint64_t begin = offset;
+        const std::uint64_t end = begin + length;
+        const std::uint64_t sender_end = std::uint64_t{sender.region} + sender.region_bytes;
+        if (begin < sender.region || begin >= sender_end || end > sender_end ||
+            begin < page_size() || end > vm.committed)
+            return 0;
         Actor* actor = resolve_actor_locked(vm, target);
         if (!actor || actor->stopping || actor->mailbox.size() >= vm.spec.limits.mailbox_capacity ||
             vm.inflight >= vm.spec.limits.max_inflight ||
@@ -1260,7 +1296,7 @@ struct TenantVmHost::Core {
             return 0;
         Mail mail;
         mail.bytes.assign(vm.cage + offset, vm.cage + offset + length);
-        stamp_mail(self, mail);
+        stamp_mail(&sender, mail);
         if (!charge_mail_locked(vm, length)) return 0;
         actor->mailbox.push_back(std::move(mail));
         ++vm.inflight;
@@ -1270,9 +1306,10 @@ struct TenantVmHost::Core {
 
     static int host_send(std::uint64_t target, std::uint32_t offset, std::uint32_t length) {
         Carrier* c = host_enter();
+        if (!c) return 0;
         int result = 0;
         try {
-            result = static_cast<Core*>(c->core)->send_impl(*c->vm, c->actor, target, offset, length);
+            result = static_cast<Core*>(c->core)->send_impl(*c->vm, *c->actor, target, offset, length);
         } catch (...) { // out of memory is this guest's refusal, not the process's end
         }
         host_leave(c);
@@ -1297,6 +1334,7 @@ struct TenantVmHost::Core {
 
     static std::uint64_t host_spawn(std::uint32_t kind) {
         Carrier* c = host_enter();
+        if (!c) return 0;
         std::uint64_t result = 0;
         try {
             result = static_cast<Core*>(c->core)->spawn_impl(*c->vm, *c->actor, kind);
@@ -1312,6 +1350,7 @@ struct TenantVmHost::Core {
         Actor* actor = resolve_actor_locked(*shared, target);
         if (!actor || actor->stopping) return 0;
         actor->stopping = true;
+        revoke_actor_fs_locked(*actor);
         if (!actor->running && actor->mailbox.empty())
             release_actor_locked(*shared, *actor, static_cast<std::uint32_t>(target));
         return 1;
@@ -1319,6 +1358,7 @@ struct TenantVmHost::Core {
 
     static int host_stop(std::uint64_t target) {
         Carrier* c = host_enter();
+        if (!c) return 0;
         int result = 0;
         try {
             result = static_cast<Core*>(c->core)->stop_impl(*c->vm, target);
@@ -1373,6 +1413,7 @@ struct TenantVmHost::Core {
 
     static int host_commit(const OresVmSend* sends, std::uint32_t count) {
         Carrier* c = host_enter();
+        if (!c) return 0;
         bool committed = false;
         try {
             committed = static_cast<Core*>(c->core)->commit_impl(*c->vm, *c->actor, sends, count);
@@ -1414,6 +1455,7 @@ struct TenantVmHost::Core {
             vm->terminal.reason = reason;
             vm->terminal.fault_offset = fault_offset;
             for (auto& actor : vm->actors) {
+                revoke_actor_fs_locked(*actor);
                 for (auto& mail : actor->mailbox) {
                     refund_mail_locked(*vm, mail.bytes.size());
                     doomed.push_back(std::move(mail));
@@ -1639,6 +1681,11 @@ TenantVmHost::~TenantVmHost() {
 VmOpenResult TenantVmHost::open(VmSpec spec) {
     VmOpenResult out;
     const auto refuse = [&](Status status) { out.status = status; return out; };
+    // A private mmap cage is not a hardware TEE. This host has no verified
+    // hardware quote/TCB verifier, freshness binding or secret release. Deny
+    // before allocation/tenant publication; never silently open a plain VM.
+    if (spec.require_confidential_compute)
+        return refuse(Status::ConfidentialComputeUnavailable);
     const VmLimits& l = spec.limits;
     if (!valid_tenant_id(spec.tenant_id) || !valid_module(spec.module) || l.heap_bytes == 0 ||
         l.heap_bytes > kAddressableBytes - (std::uint64_t{1} << 20) || l.max_actors == 0 ||
@@ -1730,6 +1777,30 @@ std::future<TurnResult> TenantVmHost::call(const VmActor& ref, std::vector<std::
     return future;
 }
 
+Status TenantVmHost::bind_actor_fs_lifecycle(const VmActor& ref,
+                                               const HostFsLifecycleBinding& binding) {
+    // Host-only: the verifier compares a fully admitted service's immutable
+    // actor owner with the identity resolved from this unforgeable VmActor.
+    if (!binding.trusted_tenant_id || !binding.trusted_service ||
+        !binding.matches || !binding.revoke) return Status::InvalidArgument;
+    Status status = Status::Ok;
+    auto vm = core_->resolve(ref.root_, ref.vm_, ref.generation_, status);
+    if (!vm) return status;
+    std::lock_guard<std::mutex> lock(vm->mutex);
+    if (vm->current_phase() != Phase::Running) return Status::NotRunning;
+    Actor* actor = core_->resolve_actor_locked(*vm, ref.ref_);
+    if (!actor) return Status::UnknownActor;
+    if (actor->stopping) return Status::ActorStopping;
+    if (actor->running || actor->fs_lifecycle.revoke) return Status::Busy;
+    if (!actor->fs_incarnation) return Status::NotRunning; // exhausted incarnation
+    const HostFsActorIdentity owner{binding.trusted_tenant_id, vm->generation,
+                                    ref.ref_, actor->fs_incarnation};
+    if (!binding.matches(binding.trusted_service, owner)) return Status::InvalidArgument;
+    actor->fs_bound_owner = owner;
+    actor->fs_lifecycle = binding;
+    return Status::Ok;
+}
+
 Status TenantVmHost::stop_actor(const VmActor& ref) {
     Status status = Status::Ok;
     auto vm = core_->resolve(ref.root_, ref.vm_, ref.generation_, status);
@@ -1740,6 +1811,7 @@ Status TenantVmHost::stop_actor(const VmActor& ref) {
     if (!actor) return core_->was_terminated_locked(*vm, ref.ref_) ? Status::ActorTerminated : Status::UnknownActor;
     if (actor->stopping) return Status::ActorStopping;
     actor->stopping = true;
+    Core::revoke_actor_fs_locked(*actor);
     if (!actor->running && actor->mailbox.empty())
         core_->release_actor_locked(*vm, *actor, static_cast<std::uint32_t>(ref.ref_));
     return Status::Ok;
@@ -1770,6 +1842,7 @@ Status TenantVmHost::begin_shutdown(const VmHandle& handle) {
         std::lock_guard<std::mutex> lock(vm->mutex);
         if (vm->current_phase() != Phase::Running) return Status::NotRunning;
         vm->phase.store(static_cast<int>(Phase::Quiescing), std::memory_order_seq_cst);
+        for (auto& actor : vm->actors) Core::revoke_actor_fs_locked(*actor);
     }
     core_->maybe_retire(vm);
     return Status::Ok;

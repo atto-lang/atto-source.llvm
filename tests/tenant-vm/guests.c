@@ -184,6 +184,7 @@ static int64_t restartable(const OresVmHostApi* h, void* inst, uint8_t* cage, ui
                            uint32_t in_len, uint32_t out, uint32_t cap) {
     (void)self; (void)cap; (void)in_len;
     int64_t* stored = (int64_t*)((char*)inst + 16 + 8); /* after the version word's 8 bytes */
+    int64_t* stored = (int64_t*)((char*)inst + 16);
     int64_t* ready = (int64_t*)inst;
     if (!*ready) { /* a fresh or restarted actor: load what was committed */
         WRITE_I64(cage, state, *stored);
@@ -256,5 +257,7 @@ static const OresVmGuestKind kinds[] = {
     [KIND_RESTARTABLE] = {restartable, 16, 8192, 64, 16, 16, ORES_VM_KIND_RESTARTABLE},
     [KIND_RESTART_UNFLAGGED] = {restartable, 16, 8192, 64, 16, 16, 0},
     [KIND_CHAIN] = {chain, 16, 0, 64, 0, 0, 0},
+    [KIND_RESTARTABLE] = {restartable, 16, 8192, 64, 16, 8, ORES_VM_KIND_RESTARTABLE},
+    [KIND_RESTART_UNFLAGGED] = {restartable, 16, 8192, 64, 16, 8, 0},
 };
 const OresVmGuestModule ores_vm_test_module = {ORES_VM_GUEST_ABI_VERSION, sizeof kinds / sizeof kinds[0], kinds};

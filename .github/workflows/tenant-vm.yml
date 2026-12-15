@@ -87,10 +87,10 @@ jobs:
           # -V preserves the per-executable case totals, including the real
           # compiler-generated guest cases. Missing cases are a failed gate.
           ctest --test-dir build/tv --verbose --output-on-failure | tee build/tv/test-execution.log
-          grep -Eq '^[0-9]+: 49 cases, 0 failed$' build/tv/test-execution.log || { echo "Native host case total or result mismatch" >&2; exit 1; }
+          grep -Eq '^[0-9]+: 51 cases, 0 failed$' build/tv/test-execution.log || { echo "Native host case total or result mismatch" >&2; exit 1; }
           grep -Eq '^[0-9]+: 25 cases, 0 failed$' build/tv/test-execution.log || { echo "Lowered guest case total or result mismatch" >&2; exit 1; }
           # Require each upgrade regression to have passed, not merely a total.
-          for case_name in hot_upgrade_switches_code_and_keeps_state an_inflight_turn_finishes_on_the_old_code upgrade_refuses_unsafe_changes upgrade_under_load_stress atto_hot_upgrade_keeps_actor_state; do
+          for case_name in host_send_rejects_sibling_regions_and_boundary_spans confidential_compute_request_never_falls_back_to_plain_vm hot_upgrade_switches_code_and_keeps_state an_inflight_turn_finishes_on_the_old_code upgrade_refuses_unsafe_changes upgrade_under_load_stress atto_hot_upgrade_keeps_actor_state; do
             grep -Eq "^[0-9]+: \\[ +OK +\\] ${case_name}( |$)" build/tv/test-execution.log || {
               echo "Missing passing upgrade regression: ${case_name}" >&2; exit 1;
             }
@@ -99,10 +99,10 @@ jobs:
           grep -Fq 'ADMISSION_PASS' build/tv/test-execution.log || { echo "Missing admission execution proof" >&2; exit 1; }
           {
             echo "### Required executable gate totals"
-            echo "- Native host: 49/49 cases passed"
+            echo "- Native host: 51/51 cases passed (including sender-region isolation)"
             echo "- Lowered guests: 25/25 cases passed"
             echo "- Source-contract and admission: pass markers present"
-            echo "- Plain suite: all four registered CTest tests ran"
+            echo "- Plain suite: all registered CTest tests ran"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: ASan and UBSan
         shell: bash
