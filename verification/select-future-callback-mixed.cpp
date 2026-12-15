@@ -72,6 +72,7 @@ static void mixed_history(int mode, bool early) {
     };
     if(early && mode<3)complete();
     if(early && mode==3)assert(c.try_write(17));
+    if(early && mode==4)assert(arb.cancel());
     auto fs=f.subscribe_ready([&](const Future::Subscription& s){
         Future::Result r;
         if(fr.try_win_if([&]{return f.try_commit(s,r);})) {fv=r;++fw;}
@@ -96,7 +97,7 @@ static void mixed_history(int mode, bool early) {
         assert(arb.winner()==1 && fw==0 && cw==1 && cv.value==17);
         assert(!c.try_read());
     } else {
-        assert(arb.cancel());
+        if(!early)assert(arb.cancel());
         assert(f.resolve(42) && c.try_write(17));
         assert(!arb.winner() && fw==0 && cw==0 && c.try_read()==17);
     }
