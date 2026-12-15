@@ -9149,6 +9149,8 @@ if(BUILD_TESTING)
           --compiler "$<TARGET_FILE:oreslang-llvmc>"
           --clang "${ORE_NATIVE_GUEST_V1_CLANG}")
     set_tests_properties(native_shared_borrow_v2_real_compiler PROPERTIES TIMEOUT 120)
+endif()
+
 # HOST-ONLY Option<T> recursive flatten substrate. Source-language admission,
 # Future<T> scheduler integration, and guest execution remain independent gates.
 if(BUILD_TESTING)

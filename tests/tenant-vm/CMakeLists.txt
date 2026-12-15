@@ -10,8 +10,6 @@ option(TENANT_VM_REQUIRE_ATTO_GUESTS "Reject configurations without exact-source
 option(TENANT_VM_REQUIRE_FULL_COVERAGE "Fail configuration unless lowered Wasm, admission and real .atto source tests can run" OFF)
 # Security verification runners must not silently skip missing OpenSSL crypto.
 option(TENANT_VM_REQUIRE_SNP_CRYPTO "Reject host test configuration without OpenSSL::Crypto SNP tests" OFF)
-# Release evidence MUST include compiler-generated .atto guests, not a host-only suite.
-option(TENANT_VM_REQUIRE_ATTO_GUESTS "Reject configurations without exact-source .atto compiler lowering" OFF)
 
 set(ROOT "${CMAKE_CURRENT_LIST_DIR}/../..")
 set(CMAKE_C_STANDARD 11)
@@ -193,7 +191,6 @@ if(WAT2WASM AND WASM2C AND WASM_RT_INCLUDE AND LOWER_CLANG AND Python3_FOUND)
     if(TENANT_VM_WASM_LD AND (TENANT_VM_ATTO_COMPILER OR TENANT_VM_ATTO_IR_DIR))
         set(ATTO_DEFINITION TENANT_VM_HAVE_ATTO)
         foreach(fixture counter counter_v2 doubler spin recurse work fleet misordered pair pipeline atomic abort)
-        foreach(fixture counter doubler spin recurse work fleet misordered pair)
             if(TENANT_VM_ATTO_COMPILER)
                 set(input "${CMAKE_CURRENT_LIST_DIR}/lowered/atto/${fixture}.atto")
             else()

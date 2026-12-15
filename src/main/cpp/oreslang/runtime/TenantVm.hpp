@@ -56,7 +56,7 @@ enum class Status {
     ActorRestarted,    // this turn failed. The actor restarted from its stored state and goes on
     ActorTerminated,   // the actor spent its restart budget and has ended; the rest of the VM goes on
     PipelineAborted,   // queued for an actor upstream of one that ended: its pipeline stopped
-    IncompatibleCode   // an upgrade would change the memory layout of a kind this VM already has
+    IncompatibleCode,  // an upgrade would change the memory layout of a kind this VM already has
     ConfidentialComputeUnavailable // no verified hardware-TEE attestation provider; never downgrade
 };
 const char* to_string(Status status) noexcept;

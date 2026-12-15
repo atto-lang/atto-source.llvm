@@ -477,6 +477,7 @@ public:
         if (source_.substr(at_, 2) == "==") {
             at_ += 2;
             return {Kind::Symbol, source_.substr(start, 2), start};
+        }
         // !eq is an atomic AttoLang inequality token. Never split it into
         // unary ! and identifier eq, and never consume the prefix of !eqname.
         // Legacy != remains supported until an explicit, versioned .ores
@@ -2399,11 +2400,10 @@ public:
             fail("NAMESPACE_HEADER_ORDER: namespace header must precede imports and declarations");
         }
         bool wrapped_module = false;
-        if (accept("define")) {
-            // Contextual type modifiers are recognized as unsupported syntax,
-            // never misparsed as ordinary class/actor/function declarations.
-            if (token_.text == "sealed" || token_.text == "final")
-                fail("native sealed/final/permits hierarchy unsupported");
+        // Look ahead without consuming define; the declaration dispatcher owns it.
+        if (token_.text == "define" &&
+                (peek_next().text == "sealed" || peek_next().text == "final"))
+            fail("native sealed/final/permits hierarchy unsupported");
         if (token_.text == "import")
             fail("native contract imports require a validated cross-unit linker");
         // An external mtd receive/init is an actor runtime-only entrypoint,
@@ -2557,9 +2557,9 @@ public:
         }
         while (token_.kind != Kind::End
                 && !(wrapped_module && token_.text == "end")) {
-            if (accept("define")) {
-                if (token_.text == "sealed" || token_.text == "final")
-                    fail("native sealed/final/permits hierarchy unsupported");
+            if (token_.text == "define" &&
+                    (peek_next().text == "sealed" || peek_next().text == "final"))
+                fail("native sealed/final/permits hierarchy unsupported");
             if (token_.text == "export") {
                 // File-level export metadata must not be minted inside a
                 // module wrapper and treated as a root symbol capability.

@@ -151,7 +151,6 @@ void attack_matrix(const char* library, bool bounded) {
     for (const std::int64_t bad : {std::int64_t{-1}, std::int64_t{1} << 40, std::int64_t{999},
                                    static_cast<std::int64_t>(secret_address)}) {
         for (const std::int64_t op : {std::int64_t{OP_VM_SEND}, std::int64_t{OP_VM_STOP}, std::int64_t{OP_VM_SPAWN}, std::int64_t{OP_VM_SEND_ON_COMMIT}}) {
-        for (const std::int64_t op : {std::int64_t{OP_VM_SEND}, std::int64_t{OP_VM_STOP}, std::int64_t{OP_VM_SPAWN}}) {
             auto v = host.open(spec("forger", guest));
             REQUIRE_OK(v);
             auto a = host.spawn_actor(v.handle, 0);
@@ -1035,7 +1034,6 @@ int run_accepted_guest(const std::string& name) {
         if (a.status != Status::Ok) return 6;
         for (int turn = 0; turn < 4; ++turn) {
             auto r = host.call(a.actor, msg(static_cast<std::int64_t>(next() % 14), static_cast<std::int64_t>(next() >> (next() % 64)),
-            auto r = host.call(a.actor, msg(static_cast<std::int64_t>(next() % 13), static_cast<std::int64_t>(next() >> (next() % 64)),
                                             static_cast<std::int64_t>(next()))).get();
             if (r.status == Status::TenantFailed || r.status == Status::NotRunning) break;
         }

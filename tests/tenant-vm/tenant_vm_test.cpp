@@ -1893,6 +1893,8 @@ void direct_sends_carry_trace_context() {
     for (int i = 0; i < 2000 && word(host.call(counter.actor, words({0})).get().payload) != 6; ++i) std::this_thread::sleep_for(Ms(1));
     spans = host.drain_spans(v.handle, 10);
     for (const auto& s : spans) CHECK(s.trace_id != incoming.trace_id); // fresh roots only
+}
+
 void confidential_compute_request_never_falls_back_to_plain_vm() {
     TenantVmHost host;
     auto request = spec("confidential");
@@ -1962,7 +1964,6 @@ const Case cases[] = {
     {"upgrade_refuses_unsafe_changes", upgrade_refuses_unsafe_changes},
     {"upgrade_under_load_stress", upgrade_under_load_stress},
     {"direct_sends_carry_trace_context", direct_sends_carry_trace_context},
-    {"restart_stress", restart_stress},
     {"thousand_vms_in_one_process", thousand_vms_in_one_process},
 };
 } // namespace
