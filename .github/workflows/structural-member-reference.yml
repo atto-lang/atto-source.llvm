@@ -20,7 +20,7 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          set -eu
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git diff --exit-code
           test -z "$(git status --porcelain --untracked-files=all)"
@@ -33,15 +33,15 @@ jobs:
       - name: Execute standalone reference and SMT obligations
         working-directory: verification/structural-member-namespace
         run: |
-          set -eu
+          set -euo pipefail
           g++ -std=c++17 -Wall -Wextra -Werror -O2 member_namespace.cpp -o /tmp/member_namespace
-          /tmp/member_namespace > /tmp/member_actual
+          /tmp/member_namespace | tee /tmp/member_actual
           diff -u expected.txt /tmp/member_actual
           g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -g member_namespace.cpp -o /tmp/member_namespace_san
-          /tmp/member_namespace_san > /tmp/member_actual_san
+          /tmp/member_namespace_san | tee /tmp/member_actual_san
           diff -u expected.txt /tmp/member_actual_san
-          timeout 30s z3 -smt2 member_namespace.smt2 > /tmp/smt_actual
+          timeout 30s z3 -smt2 member_namespace.smt2 | tee /tmp/smt_actual
           diff -u smt_expected.txt /tmp/smt_actual
-          timeout 30s z3 -smt2 member_order.smt2 > /tmp/order_actual
+          timeout 30s z3 -smt2 member_order.smt2 | tee /tmp/order_actual
           diff -u order_expected.txt /tmp/order_actual
           git diff --exit-code
