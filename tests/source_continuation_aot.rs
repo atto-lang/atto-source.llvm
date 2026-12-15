@@ -453,17 +453,35 @@ fn closed_join(harness: &Harness, work: &Path) {
                 "root -join-> child -channel-> root"),
         ] {
             let guest = harness.compile(work, &source, opt);
-            let output = collect(Command::new(guest).arg("--single-threaded")
+            let output = collect(Command::new(&guest).arg("--single-threaded")
                 .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
             assert_eq!(output.status.code(), Some(125), "{output:?}");
             assert_eq!(output.stderr, format!("DeadlockDetectedError: {expected}\n").as_bytes());
             assert!(output.stdout.is_empty());
+            let parallel = collect(Command::new(guest).args(["--carriers=2", "--scheduler-mode=3"])
+                .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+            assert_eq!(parallel.status.code(), Some(125), "{parallel:?}");
+            assert!(matches!(parallel.stderr.as_slice(),
+                b"DeadlockDetectedError: root -join-> child -channel-> root\n" |
+                b"DeadlockDetectedError: child -channel-> root -join-> child\n"), "{parallel:?}");
+            assert!(parallel.stdout.is_empty());
         }
         let control = CHANNEL_JOIN_CYCLE.replace(
             "    val int joined = await child;\n    val Future<void> sent = nb writech data, 42;\n    await sent;",
             "    val Future<void> sent = nb writech data, 42;\n    await sent;\n    val int joined = await child;",
         );
         let guest = harness.compile(work, &control, opt);
+        let output = collect(Command::new(guest).arg("--single-threaded")
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+        assert_eq!(output.status.code(), Some(42), "{output:?}");
+        assert!(output.stdout.is_empty() && output.stderr.is_empty(), "{output:?}");
+
+        // An already-submitted rendezvous send can unblock the child even
+        // while the parent has joined it. Queued operations are tested
+        // before recording a dependency on a future action by the peer.
+        let preissued = control.replace("    await sent;\n    val int joined = await child;",
+            "    val int joined = await child;\n    await sent;");
+        let guest = harness.compile(work, &preissued, opt);
         let output = collect(Command::new(guest).arg("--single-threaded")
             .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
         assert_eq!(output.status.code(), Some(42), "{output:?}");
