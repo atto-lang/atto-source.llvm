@@ -8,6 +8,7 @@ on:
       - 'tests/ontology_finite_certificate_v1_test.cpp'
       - 'tests/ontology_typed_domains_v1_test.cpp'
       - 'tests/ontology_tuple_order_v1_test.cpp'
+      - 'tests/ontology_join_matrix_v1_test.cpp'
       - 'tests/ontology_portable_trace_v1_test.cpp'
       - 'tests/ontology_finite_inference_v1_test.cpp'
       - 'tests/ontology_finite_work_v1_test.cpp'
@@ -95,3 +96,11 @@ jobs:
           "$RUNNER_TEMP/tuple-order"
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime tests/ontology_tuple_order_v1_test.cpp -o "$RUNNER_TEMP/tuple-order-san"
           "$RUNNER_TEMP/tuple-order-san"
+      - name: Execute exhaustive typed join matrix regression
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/ontology_join_matrix_v1_test.cpp)" = ef8c33ea5db73a3f06d0d0e2b64f4f6edce72f61
+          g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Wpedantic -Werror -Isrc/main/cpp/oreslang/runtime tests/ontology_join_matrix_v1_test.cpp -o "$RUNNER_TEMP/join-matrix"
+          "$RUNNER_TEMP/join-matrix"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime tests/ontology_join_matrix_v1_test.cpp -o "$RUNNER_TEMP/join-matrix-san"
+          "$RUNNER_TEMP/join-matrix-san"
