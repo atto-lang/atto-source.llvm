@@ -46,10 +46,14 @@ int main(void){
     require(admit(&s,proof,192,sig,64,keys));
     for(unsigned bit=0;bit<512;bit++){
         unsigned char bad[64],altered[192];memcpy(bad,sig,64);bad[bit/8]^=(unsigned char)(1u<<(bit%8));require(!admit(&s,proof,192,bad,64,keys));
-        memcpy(altered,proof,192);altered[64+bit/8]^=(unsigned char)(1u<<(bit%8));n=publication(m,&s,altered);require(sign_fixture(9,m,n,bad,tmp));require(!admit(&s,altered,192,bad,64,keys));
+        for(unsigned part=0;part<3;part++){
+            memcpy(altered,proof,192);altered[part*64+bit/8]^=(unsigned char)(1u<<(bit%8));n=publication(m,&s,altered);require(sign_fixture(9,m,n,bad,tmp));require(!admit(&s,altered,192,bad,64,keys));
+        }
     }
     unsigned char bad[64],duplicate[192];n=publication(m,&s,proof);require(sign_fixture(1,m,n,bad,tmp));require(!admit(&s,proof,192,bad,64,keys));
     require(!admit(&s,proof,128,sig,64,keys));memcpy(duplicate,proof,192);memcpy(duplicate+64,proof,64);n=publication(m,&s,duplicate);require(sign_fixture(9,m,n,bad,tmp));require(!admit(&s,duplicate,192,bad,64,keys));
-    s.digest[0]^=1;require(!admit(&s,proof,192,sig,64,keys));
-    puts("LLVM_SETTLED_PUBLICATION_PASS golden=1 bitflips=1024 duplicate=1 wrong_scope=1 wrong_key=1 guest_atto=0");return 0;
+    unsigned char *scopes[]={s.plan,s.event,s.digest};
+    for(unsigned i=0;i<3;i++){scopes[i][0]^=1;n=publication(m,&s,proof);require(sign_fixture(9,m,n,bad,tmp));require(!admit(&s,proof,192,bad,64,keys));scopes[i][0]^=1;}
+    require(admit(&s,proof,192,sig,64,keys));
+    puts("LLVM_SETTLED_PUBLICATION_PASS golden=1 bitflips=2048 duplicate=1 wrong_scope=3 wrong_key=1 guest_atto=0");return 0;
 }
