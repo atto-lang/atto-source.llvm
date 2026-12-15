@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Host-only wire validator checks; no compiler/guest claims."""
-import pathlib, struct, subprocess, sys, tempfile
+import hashlib, pathlib, struct, subprocess, sys, tempfile
 
 header=b'ATTO-ONTOLOGY-FINITE/1\n'
 base=header+b'C|a|N\nC|b|N\nR|edge|N|N\nR|reach|N|N\nF|edge|a|b\nQ|base|reach,?x,?y|edge,?x,?y\n'
@@ -13,6 +13,17 @@ for a,b in [(b'C|a|N',b'C|a|N\nC|a|Other'),(b'F|edge|a|b',b'F|edge|a|b\nF|edge|a
 cases += [(base[:-1],'INVALID'),(base+b'X|unknown\n','INVALID'),(b'', 'INVALID'),(b'x'*65537,'INDETERMINATE'),(header+b'C|a|N\n'*513,'INDETERMINATE'),(header+b'C|'+b'a'*1025+b'|N\n','INDETERMINATE'),(header+b'R|a|'+b'N|'*8+b'N\n','INDETERMINATE'),(header+b'R|a\nQ|r|a|'+b'a|'*8+b'a\n','INDETERMINATE')]
 
 source = pathlib.Path(__file__).resolve().parent
+# Vendored, byte-identical spec corpus; generator is pinned by Git blob and TSV digest.
+raw = subprocess.check_output([sys.executable, str(source/'ontology_finite_ir_vectors.py')], timeout=10)
+assert hashlib.sha256(raw).hexdigest() == 'aee5344ca2f4c155775ff6f7e8c28ecfdf4e4199cd8972d355e96a85958acd1e'
+rows = raw.decode('ascii').splitlines()
+assert len(rows) == 2588
+names = set()
+for row in rows:
+    expected, name, hex_data = row.split('\t')
+    assert expected in ('COMPLETE', 'INVALID', 'INDETERMINATE') and name not in names
+    names.add(name)
+    cases.append((bytes.fromhex(hex_data), expected))
 with tempfile.TemporaryDirectory() as tmp:
     p = pathlib.Path(tmp)
     if sys.argv[1:] == ['java']:
