@@ -7,6 +7,7 @@ on:
       - 'verification/wake_lane_diagnostic.cpp'
       - 'verification/pending_index.hpp'
       - 'verification/pending_index_test.cpp'
+      - 'verification/pending_index_fairness.cpp'
       - 'verification/wake_lane_retry.cpp'
       - 'verification/wake_lane_priority.cpp'
       - 'verification/wake_lane_domain.cpp'
@@ -85,6 +86,11 @@ jobs:
             g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize="$san" -no-pie verification/wake_lane_transaction.cpp -o "$RUNNER_TEMP/transaction-san"
             TSAN_OPTIONS=halt_on_error=1 timeout 30 "$RUNNER_TEMP/transaction-san" | grep -Fx 'WAKE_TRANSACTION_PASS cancel_races=2000 lane_cycles=4000'
           done
+          test "$(git hash-object --no-filters verification/pending_index_fairness.cpp)" = cb1c34bc1adfcde6af9cfe0d9a87f1b7eb187e93
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -UNDEBUG verification/pending_index_fairness.cpp -o "$RUNNER_TEMP/fairness"
+          timeout 30 "$RUNNER_TEMP/fairness" | grep -Fx 'PENDING_FAIRNESS_PASS pairs=37250 churn=322'
+          g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -UNDEBUG -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie verification/pending_index_fairness.cpp -o "$RUNNER_TEMP/fairness-san"
+          timeout 30 "$RUNNER_TEMP/fairness-san" | grep -Fx 'PENDING_FAIRNESS_PASS pairs=37250 churn=322'
           test "$(git hash-object --no-filters verification/pending_index_test.cpp)" = 1095c944b805d0dbc116818efb4bf4ae719546ca
           g++ -std=c++20 -O2 -Wall -Wextra -Werror verification/pending_index_test.cpp -o "$RUNNER_TEMP/hierarchy"
           timeout 30 "$RUNNER_TEMP/hierarchy" | grep -Fx 'PENDING_HIERARCHY_PASS sizes=10 random_ops=200000 dense_slots=6729'
