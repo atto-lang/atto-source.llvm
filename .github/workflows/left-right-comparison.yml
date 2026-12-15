@@ -38,4 +38,8 @@ jobs:
           timeout 120s /tmp/lr-compare > /tmp/lr-compare.csv
           test "$(wc -l < /tmp/lr-compare.csv)" -eq 73
           cat /tmp/lr-compare.csv
+          timeout 120s /tmp/lr-compare --latency > /tmp/lr-latency.csv
+          test "$(wc -l < /tmp/lr-latency.csv)" -eq 73
+          awk -F, 'NR>1 { if (NF!=19 || $8!=$3 || $14!=$4 || $9>$10 || $10>$11 || $11>$12 || $12>$13 || $15>$16 || $16>$17 || $17>$18 || $18>$19) exit 1 }' /tmp/lr-latency.csv
+          cat /tmp/lr-latency.csv
           git log -1 --format='EXECUTED_HEAD_TREE %H %T'
