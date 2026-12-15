@@ -23,9 +23,13 @@ namespace oreslang::runtime {
  * closes while registered. Buffered values drain before EOF.
  *
  * Lock order contract:
- *   select arbiter -> at most one channel mutex
+ *   select arbiter -> channel mutexes in stable identity order
  *
- * Readiness callbacks are never invoked while the channel mutex is held.
+ * Callback targets are copied, invoked and finally destroyed outside channel
+ * mutexes. Copies of immutable notification handles are noexcept snapshots.
+ * A target-copy failure during publication is a notification failure, not a
+ * rollback of a committed operation. Trusted target copies must be safe to
+ * perform concurrently; each delivery invokes its own target copy.
  */
 template <std::size_t Capacity, std::size_t MaxWaiters = 64>
 class NativeSelectableI64Channel final {
@@ -33,12 +37,15 @@ class NativeSelectableI64Channel final {
     static_assert(MaxWaiters > 0, "channel waiter capacity must be positive");
 
 private:
+    template <std::size_t, std::size_t> friend class NativeSelectableI64Channel;
     enum class WaitKind { Read, Write };
+
+    using Notify = std::shared_ptr<const std::function<void()>>;
 
     struct Waiter final {
         std::uint64_t id = 0;
         bool active = false;
-        std::function<void()> notify;
+        Notify notify;
     };
 
     struct State final {
@@ -79,14 +86,17 @@ public:
         bool close() const {
             auto state = state_.lock();
             if (!state) return false;
-            std::lock_guard<std::mutex> guard(state->mutex);
-            auto& waiters = kind_ == WaitKind::Read
-                    ? state->readers : state->writers;
-            if (index_ >= MaxWaiters) return false;
-            auto& waiter = waiters[index_];
-            if (!waiter.active || waiter.id != id_) return false;
-            waiter.active = false;
-            waiter.notify = {};
+            Notify retired;
+            {
+                std::lock_guard<std::mutex> guard(state->mutex);
+                auto& waiters = kind_ == WaitKind::Read
+                        ? state->readers : state->writers;
+                if (index_ >= MaxWaiters) return false;
+                auto& waiter = waiters[index_];
+                if (!waiter.active || waiter.id != id_) return false;
+                waiter.active = false;
+                retired = std::move(waiter.notify);
+            }
             return true;
         }
 
@@ -123,7 +133,8 @@ public:
         NotificationBatch(NotificationBatch&& other) noexcept
             : callbacks_(std::move(other.callbacks_)),
               count_(std::exchange(other.count_, 0)),
-              state_(std::move(other.state_)) {}
+              state_(std::move(other.state_)),
+              retired_(std::move(other.retired_)) {}
 
         NotificationBatch& operator=(NotificationBatch&& other) noexcept {
             if (this != &other) {
@@ -131,11 +142,12 @@ public:
                 callbacks_ = std::move(other.callbacks_);
                 count_ = std::exchange(other.count_, 0);
                 state_ = std::move(other.state_);
+                retired_ = std::move(other.retired_);
             }
             return *this;
         }
 
-        bool empty() const noexcept { return count_ == 0; }
+        bool empty() const noexcept { return count_ == 0 && !retired_; }
         std::size_t size() const noexcept { return count_; }
 
         void dispatch() noexcept {
@@ -144,13 +156,14 @@ public:
                 auto callback = std::move(callbacks_[i]);
                 callbacks_[i] = {};
                 try {
-                    if (callback) callback();
+                    if (callback) (*callback)();
                 } catch (...) {
                     if (!first_failure)
                         first_failure = std::current_exception();
                 }
             }
             count_ = 0;
+            retired_.reset(); // release winning target outside the commit locks
 
             auto state = state_;
             state_.reset();
@@ -166,18 +179,20 @@ public:
         ~NotificationBatch() noexcept = default;
 
     private:
-        friend class NativeSelectableI64Channel;
+        template <std::size_t, std::size_t> friend class NativeSelectableI64Channel;
 
         void reset() noexcept {
             for (std::size_t i = 0; i < count_; ++i)
                 callbacks_[i] = {};
             count_ = 0;
+            retired_.reset();
             state_.reset();
         }
 
-        std::array<std::function<void()>, MaxWaiters> callbacks_{};
+        std::array<Notify, MaxWaiters> callbacks_{};
         std::size_t count_ = 0;
         std::shared_ptr<State> state_;
+        Notify retired_;
     };
 
     NativeSelectableI64Channel()
@@ -243,7 +258,7 @@ public:
 
         if (state_->count == 0) {
             if (!state_->closed) return false;
-            close_locked(state_->readers[subscription.index_]);
+            notifications.retired_ = close_locked(state_->readers[subscription.index_]);
             result.status = ReadStatus::Eof;
             return true;
         }
@@ -256,7 +271,7 @@ public:
         result.value = state_->values[state_->head];
         state_->head = (state_->head + 1) % Capacity;
         --state_->count;
-        close_locked(state_->readers[subscription.index_]);
+        notifications.retired_ = close_locked(state_->readers[subscription.index_]);
         result.status = ReadStatus::Value;
         return true;
     }
@@ -272,7 +287,7 @@ public:
             return false;
 
         if (state_->closed) {
-            close_locked(state_->writers[subscription.index_]);
+            notifications.retired_ = close_locked(state_->writers[subscription.index_]);
             result = WriteStatus::Closed;
             return true;
         }
@@ -282,7 +297,7 @@ public:
         state_->values[state_->tail] = value;
         state_->tail = (state_->tail + 1) % Capacity;
         ++state_->count;
-        close_locked(state_->writers[subscription.index_]);
+        notifications.retired_ = close_locked(state_->writers[subscription.index_]);
         result = WriteStatus::Written;
         return true;
     }
@@ -318,8 +333,124 @@ public:
         return WriteStatus::Written;
     }
 
-    ReadResult try_read_result() {
-        NotificationBatch notifications;
+    enum class CombinationStatus { Miss, Value, Exhausted };
+    template <std::size_t N>
+    struct CombinationReadResult {
+        CombinationStatus status = CombinationStatus::Miss;
+        std::size_t count = 0;
+        std::array<std::size_t, N> indices{};
+        std::array<std::int64_t, N> values{};
+    };
+
+    // Trusted immediate combination. Stable state-identity lock order, no
+    // callbacks dispatched under channel locks. Caller must publish every
+    // nonempty batch after its private policy/selection commit.
+    template <std::size_t N>
+    static CombinationReadResult<N> try_read_combination_deferred(
+            const std::array<NativeSelectableI64Channel*, N>& channels,
+            std::size_t quorum, std::array<NotificationBatch, N>& notifications) {
+        static_assert(N >= 2 && N <= 64, "bounded combination arity");
+        if (!quorum || quorum > N) throw std::invalid_argument("invalid read quorum");
+        std::array<State*, N> order{};
+        for (std::size_t i = 0; i < N; ++i) {
+            if (!channels[i]) throw std::invalid_argument("null read channel");
+            require_empty_batch(notifications[i]);
+            order[i] = channels[i]->state_.get();
+        }
+        std::sort(order.begin(), order.end(), std::less<const void*>{});
+        if (std::adjacent_find(order.begin(), order.end()) != order.end())
+            throw std::invalid_argument("aliased combination channel");
+        std::array<std::unique_lock<std::mutex>, N> locks;
+        for (std::size_t i = 0; i < N; ++i)
+            locks[i] = std::unique_lock<std::mutex>(order[i]->mutex);
+        CombinationReadResult<N> result;
+        std::size_t possible = 0;
+        for (std::size_t i = 0; i < N; ++i) {
+            const auto& s = *channels[i]->state_;
+            if (s.count || !s.closed) ++possible;
+            if (s.count && result.count < quorum) {
+                result.indices[result.count] = i;
+                result.values[result.count++] = s.values[s.head];
+            }
+        }
+        if (result.count != quorum) {
+            result = {};
+            if (possible < quorum) result.status = CombinationStatus::Exhausted;
+            return result;
+        }
+        // Snapshot every selected endpoint before consuming even one value.
+        // Capture failure cannot publish a partial group.
+        try {
+            for (std::size_t k = 0; k < quorum; ++k) {
+                auto& c = *channels[result.indices[k]];
+                const auto& s = *c.state_;
+                if (s.closed && s.count == 1)
+                    c.capture_locked(s.readers, notifications[k]);
+                else c.capture_locked(s.writers, notifications[k]);
+            }
+        } catch (...) {
+            for (auto& batch : notifications) batch.reset();
+            throw;
+        }
+        for (std::size_t k = 0; k < quorum; ++k) {
+            auto& s = *channels[result.indices[k]]->state_;
+            s.head = (s.head + 1) % Capacity;
+            --s.count;
+        }
+        result.status = CombinationStatus::Value;
+        return result;
+    }
+
+    enum class TransferStatus { SourceEmpty, DestinationFull, SourceEof, DestinationClosed, Transferred };
+
+    // Bounded i64 host primitive across capacities and waiter budgets.
+    // All channel-lock ordering uses state identity, even across specializations.
+    template <std::size_t DCapacity, std::size_t DWaiters>
+    static TransferStatus try_transfer_deferred(
+            NativeSelectableI64Channel& source,
+            NativeSelectableI64Channel<DCapacity, DWaiters>& destination,
+            NotificationBatch& source_notifications,
+            typename NativeSelectableI64Channel<DCapacity, DWaiters>::NotificationBatch& destination_notifications) {
+        if (static_cast<const void*>(&source) == static_cast<const void*>(&destination) ||
+            static_cast<const void*>(&source_notifications) == static_cast<const void*>(&destination_notifications))
+            throw std::invalid_argument("aliased channel transfer");
+        require_empty_batch(source_notifications);
+        destination.require_empty_batch(destination_notifications);
+        auto& s = *source.state_;
+        auto& d = *destination.state_;
+        auto* first = &s.mutex;
+        auto* second = &d.mutex;
+        if (std::less<const void*>{}(&d, &s)) std::swap(first, second);
+        std::unique_lock<std::mutex> first_lock(*first);
+        std::unique_lock<std::mutex> second_lock(*second);
+        if (!s.count && s.closed) return TransferStatus::SourceEof;
+        if (d.closed) return TransferStatus::DestinationClosed;
+        if (!s.count) return TransferStatus::SourceEmpty;
+        if (d.count == DCapacity) return TransferStatus::DestinationFull;
+        try {
+            if (s.closed && s.count == 1)
+                source.capture_locked(s.readers, source_notifications);
+            else source.capture_locked(s.writers, source_notifications);
+            destination.capture_locked(d.readers, destination_notifications);
+        } catch (...) {
+            second_lock.unlock();
+            first_lock.unlock();
+            source_notifications.reset();
+            destination_notifications.reset();
+            throw;
+        }
+        d.values[d.tail] = s.values[s.head];
+        d.tail = (d.tail + 1) % DCapacity;
+        ++d.count;
+        s.head = (s.head + 1) % Capacity;
+        --s.count;
+        return TransferStatus::Transferred;
+    }
+
+    // Trusted immediate read with notification publication deferred to caller.
+    // Caller must dispatch the batch after its own commit effects settle.
+    ReadResult try_read_result_deferred(NotificationBatch& notifications) {
+        require_empty_batch(notifications);
         ReadResult result;
         {
             std::lock_guard<std::mutex> guard(state_->mutex);
@@ -339,6 +470,12 @@ public:
             --state_->count;
             result.status = ReadStatus::Value;
         }
+        return result;
+    }
+
+    ReadResult try_read_result() {
+        NotificationBatch notifications;
+        const auto result = try_read_result_deferred(notifications);
         notifications.dispatch();
         return result;
     }
@@ -378,13 +515,13 @@ public:
 private:
     template <class Callback>
     Subscription subscribe(WaitKind kind, Callback&& callback, bool retain_terminal = false) {
-        std::function<void(const Subscription&)> consumer(
+        auto consumer = std::make_shared<const std::function<void(const Subscription&)>>(
             std::forward<Callback>(callback));
-        if (!consumer)
+        if (!*consumer)
             throw std::invalid_argument("channel readiness callback is empty");
 
         Subscription token;
-        std::function<void()> immediate;
+        Notify immediate;
         {
             std::lock_guard<std::mutex> guard(state_->mutex);
             auto& waiters = kind == WaitKind::Read
@@ -406,15 +543,18 @@ private:
 
             const auto id = state_->next_waiter_id;
             token = Subscription(state_, kind, index, id);
-            std::function<void()> wrapped(
-                [consumer = std::move(consumer), token,
-                 weak_state = std::weak_ptr<State>(state_), retain_terminal]() mutable {
+            auto wrapped = std::make_shared<const std::function<void()>>(
+                [consumer, token,
+                 weak_state = std::weak_ptr<State>(state_), retain_terminal]() {
                     // The waiter lives inside State; a strong self-capture
                     // would leak State (and all remaining waiters) at teardown.
                     auto state = weak_state.lock();
                     if (!state) return;
                     try {
-                        consumer(token);
+                        // Copy the actual target only after every commit lock
+                        // is released. A throwing copy is a publication error.
+                        auto delivery = *consumer;
+                        delivery(token);
 
                         // Channel close is a terminal readiness edge. A
                         // callback may commit and consume its registration,
@@ -453,7 +593,7 @@ private:
 
         if (immediate) {
             try {
-                immediate();
+                (*immediate)();
             } catch (...) {
                 (void)token.close();
                 throw;
@@ -475,9 +615,9 @@ private:
         return waiter.active && waiter.id == subscription.id_;
     }
 
-    static void close_locked(Waiter& waiter) noexcept {
+    static Notify close_locked(Waiter& waiter) noexcept {
         waiter.active = false;
-        waiter.notify = {};
+        return std::move(waiter.notify);
     }
 
     static std::size_t active_count(
@@ -490,7 +630,6 @@ private:
 
     void capture_locked(const std::array<Waiter, MaxWaiters>& waiters,
                         NotificationBatch& notifications) {
-        notifications.state_ = state_;
         try {
             // Slot reuse must not promote a younger subscription ahead of
             // an older active waiter. Order snapshots by monotonic identity.
@@ -502,6 +641,7 @@ private:
                       [](const Waiter* a, const Waiter* b) {
                           return a && (!b || a->id < b->id);
                       });
+            if (count != 0) notifications.state_ = state_;
             for (std::size_t i = 0; i < count; ++i) {
                 const auto& waiter = *ordered[i];
                 if (notifications.count_ == MaxWaiters)

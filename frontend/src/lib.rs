@@ -19,10 +19,14 @@ pub mod directed_pipe;
 pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
+/// Declaration-only architecture metadata preview; not executable admission.
+pub mod architecture_metadata_v1;
 pub mod parser;
 mod contextual_ir;
 mod contextual_specialization;
 mod struct_value_guest;
+pub mod constructor_delegation_rank;
+mod array_slot_guest;
 mod native_scalar_c;
 mod physical_layout;
 mod physical_placement;
@@ -65,6 +69,12 @@ pub fn compile_contextual_native_c(source: &str) -> Result<String, Diagnostic> {
 /// Explicit closed source-defined physical placement -> native C/Clang lane.
 pub fn compile_physical_placement_c(source:&str)->Result<String,Diagnostic>{
     physical_placement::compile(source)
+}
+
+fn publish_binding_warnings(warnings: &[Diagnostic]) {
+    for warning in warnings {
+        eprintln!("{}:{}: warning[{}]: {}", warning.pos.line, warning.pos.col, warning.code, warning.message);
+    }
 }
 
 fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8>, Diagnostic> {
@@ -190,8 +200,13 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
     }
     // Preserve explicit target/attached actor gates above. Only ambiguous
     // mtd() names may try the full executable grammar first.
+    let fixed_array = array_slot_guest::selected(&toks);
     let ordinary = if target && !explicit_target && !attached_actor_state {
-        parser::Parser::new(toks.clone()).parse_program().ok()
+        let mut parser = parser::Parser::new(toks.clone());
+        if fixed_array { parser.enable_fixed_array_slots(); }
+        let result = parser.parse_program().ok();
+        if result.is_some() { publish_binding_warnings(parser.warnings()); }
+        result
     } else { None };
     let program = if let Some(program) = ordinary {
         program
@@ -205,8 +220,16 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
         return Err(Diagnostic::new(toks[0].pos, "E_UNSUPPORTED",
             "namespace-scoped actor declarations and mtd methods are syntax-only, not browser-lowered"));
     } else {
-        parser::Parser::new(toks).parse_program()?
+        let mut parser = parser::Parser::new(toks);
+        if fixed_array { parser.enable_fixed_array_slots(); }
+        let result = parser.parse_program();
+        publish_binding_warnings(parser.warnings());
+        result?
     };
+    let program = if fixed_array {
+        if isolated { return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED", "fixed Array requires the ordinary browser guest heap")); }
+        array_slot_guest::lower(program)?
+    } else { program };
     let typed = check::check(&program)?;
     let bytes = if isolated { wasm::emit_isolated_core(&typed)? } else { wasm::emit(&typed) };
     if bytes.len() > wasm::MAX_OUTPUT {
@@ -375,3 +398,6 @@ mod directional_pipe_guest_gate_tests {
         assert!(compile(source).is_ok());
     }
 }
+
+/// Opt-in bounded local nominal enum Wasm dispatch kernel (distinct ABI).
+pub mod nominal_enum_local_dispatch_v1;

@@ -6,6 +6,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+from terminal_phi_receipt_oracle import check_terminal_phi_receipt
 
 compiler, clang = map(str, sys.argv[1:])
 cases = {
@@ -163,6 +164,11 @@ with tempfile.TemporaryDirectory() as temp:
     assert pairs == 4
     print("LLVM_INDEX_NATIVE_INVARIANCE pairs=4 guest_calls=4 identity_pairs=12")
 
+# The independent receipt oracle must reject its own mutation controls.
+for mode in ([], ['-O']):
+    controls = run(sys.executable, '-B', *mode, str(pathlib.Path(__file__).with_name('terminal_phi_receipt_oracle.py')))
+    if controls.returncode != 0 or b'TERMINAL_PHI_ORACLE_CONTROLS positive=2 mutations=20' not in controls.stdout:
+        raise AssertionError(controls.stderr or controls.stdout)
 # Terminal value-if: checked Boolean ABI normalization, per-predecessor
 # selection of the verified LLVM PHI operand, native guest correspondence.
 with tempfile.TemporaryDirectory() as temp:
@@ -177,6 +183,7 @@ with tempfile.TemporaryDirectory() as temp:
         cfg=run(compiler,"--index-cfg-v1",str(src),"src/branch.atto")
         assert cfg.returncode==0 and cfg.stdout,(cfg.stderr,ir.stdout)
         doc=json.loads(cfg.stdout)
+        check_terminal_phi_receipt(doc, flag == 'true')
         fs={f["name"]:f for f in doc["functions"]}
         pick=fs["pick"]
         assert pick["params"]==["bool","int","int"],pick

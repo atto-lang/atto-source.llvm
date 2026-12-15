@@ -5,17 +5,30 @@ use std::io::{Read as IoRead, Write as IoWrite};
 use std::process::{Command, Stdio};
 
 mod target_native;
+mod portable_diagnostics_v1;
+mod launcher_check;
+mod closed_module;
 /// Experimental compiler metadata identity, not resolver or cache authority.
 pub mod incremental_declaration_id;
 mod owned_unwind;
 mod effect_check;
 mod native_readonly;
-mod sequence_index_guest;
-// Explicit host-side experimental API; no default CLI activation.
-pub mod incremental_core;
 // Experimental host-only native object cache; not enabled by the CLI.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod incremental_objects;
+mod sequence_index_guest;
+// Explicit host-side experimental API; no default CLI activation.
+pub mod incremental_core;
+mod sha256;
+mod compiler_cache_key;
+mod compiler_artifact_receipt;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod compiler_artifact_store;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod compiler_cache_key_policy;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod compiler_cache_ledger;
+mod qualified_provider;
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
@@ -24,6 +37,7 @@ fn scalar_type(t: Type) -> Result<&'static str, String> {
     match t {
         Type::Int => Ok("i64"),
         Type::Bool => Ok("i1"),
+        Type::Float => Ok("double"),
         Type::Void => Ok("void"),
         // A generation checked capability, never an address or raw state pointer.
         Type::ActorRef(_) => Ok("i32"),
@@ -75,6 +89,8 @@ struct FunctionEmitter<'a> {
     terminated: bool,
     block_name: String,
     slots: Vec<Type>,
+    // Explicitly scoped hosted scalar FP64; actor/core/cache profiles unchanged.
+    allow_float: bool,
     // Only copied scalar parameters whose slots are never written use incoming SSA.
     direct_params: Vec<bool>,
     stable_symbols: Option<&'a [String]>,
@@ -84,9 +100,12 @@ struct FunctionEmitter<'a> {
 }
 
 impl<'a> FunctionEmitter<'a> {
-    fn new(program: &'a TProgram, func: &'a TFunc) -> Result<Self, String> {
+    fn new(program: &'a TProgram, func: &'a TFunc, allow_float: bool) -> Result<Self, String> {
         let mut slots = func.params.clone();
         slots.extend(func.locals.iter().copied());
+        if !allow_float && (func.ret == Type::Float || slots.contains(&Type::Float)) {
+            return Err("E_UNSUPPORTED_NATIVE_TYPE: float outside hosted scalar profile".into());
+        }
         for t in &slots {
             if scalar_type(*t)? == "void" {
                 return Err("E_UNSUPPORTED_NATIVE_TYPE: void local".into());
@@ -99,7 +118,7 @@ impl<'a> FunctionEmitter<'a> {
         Self::scan_parameter_writes(&func.body, &mut direct_params);
         Ok(Self {
             program, func, out: String::new(), counter: 0,
-            terminated: false, block_name: String::new(), slots, direct_params, stable_symbols: None, direct_callees: Default::default(),
+            terminated: false, block_name: String::new(), slots, allow_float, direct_params, stable_symbols: None, direct_callees: Default::default(),
             loop_targets: Vec::new(),
         })
     }
@@ -195,8 +214,25 @@ impl<'a> FunctionEmitter<'a> {
     }
 
     fn expr(&mut self, expr: &TE) -> Result<String, String> {
+        if expr.ty == Type::Float && !self.allow_float {
+            return Err("E_UNSUPPORTED_NATIVE_TYPE: float outside hosted scalar profile".into());
+        }
         match &expr.e {
             TExpr::I64(n) => Ok(n.to_string()),
+            // Exact binary64 literal encoding, including signed zero and subnormals.
+            TExpr::F64(n) => Ok(format!("0x{:016X}", n.to_bits())),
+            TExpr::FNeg(value) => {
+                let x = self.expr(value)?;
+                let tmp = self.id("v");
+                self.instr(format!("%{tmp} = fneg double {x}"));
+                Ok(format!("%{tmp}"))
+            }
+            TExpr::IntToFloat(value) => {
+                let x = self.expr(value)?;
+                let tmp = self.id("v");
+                self.instr(format!("%{tmp} = sitofp i64 {x} to double"));
+                Ok(format!("%{tmp}"))
+            }
             TExpr::Bool(b) => Ok(if *b { "true" } else { "false" }.to_string()),
             TExpr::Local(slot) => {
                 let idx = *slot as usize;
@@ -228,6 +264,20 @@ impl<'a> FunctionEmitter<'a> {
                 let a = self.expr(lhs)?;
                 let b = self.expr(rhs)?;
                 let ty = scalar_type(lhs.ty)?;
+                if ty == "double" {
+                    // No fast-math or contraction flags: retain IEEE ordered comparisons,
+                    // with unordered not-equal matching the existing Wasm scalar semantics.
+                    let operation = match op {
+                        BinOp::Add => "fadd", BinOp::Sub => "fsub", BinOp::Mul => "fmul",
+                        BinOp::Eq => "fcmp oeq", BinOp::Ne => "fcmp une",
+                        BinOp::Lt => "fcmp olt", BinOp::Le => "fcmp ole",
+                        BinOp::Gt => "fcmp ogt", BinOp::Ge => "fcmp oge",
+                        _ => return Err("E_UNSUPPORTED_NATIVE_FLOAT_OP: only add/sub/mul and comparisons".into()),
+                    };
+                    let tmp = self.id("v");
+                    self.instr(format!("%{tmp} = {operation} double {a}, {b}"));
+                    return Ok(format!("%{tmp}"));
+                }
                 match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul => {
                         if ty != "i64" {
@@ -625,7 +675,7 @@ impl<'a> FunctionEmitter<'a> {
             if idx < self.func.params.len() {
                 self.instr(format!("store {llty} %arg{idx}, ptr %local{idx}"));
             } else {
-                let zero = if ty == Type::Bool { "false" } else { "0" };
+                let zero = match ty { Type::Bool => "false", Type::Float => "0x0000000000000000", _ => "0" };
                 self.instr(format!("store {llty} {zero}, ptr %local{idx}"));
             }
         }
@@ -868,8 +918,20 @@ fn compile_ir_with_effect_profile(
 fn compile_ir_impl(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
-    mut partitions: Option<&mut Vec<String>>,
+    partitions: Option<&mut Vec<String>>,
 ) -> Result<String, String> {
+    compile_ir_impl_export(source, profile, effect_profile, partitions, None)
+}
+
+fn compile_ir_impl_export(
+    source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>,
+    mut partitions: Option<&mut Vec<String>>,
+    qualified_export: Option<&str>,
+) -> Result<String, String> {
+    if qualified_export.is_some() && (partitions.is_some() || profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
+        return Err("E_QUALIFIED_PROVIDER: closed core export required".into());
+    }
     if partitions.is_some() && (profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
         return Err("E_INCREMENTAL_OBJECT: closed core profile required".into());
     }
@@ -916,6 +978,8 @@ fn compile_ir_impl(
         if profile != LibraryProfile::Hosted || effect_profile.is_some() || linked_http.is_some() {
             return Err("E_NATIVE_READONLY: incompatible library/effect profile".into());
         }
+        // Parse the original tokens directly; target-link rewrites must not
+        // erase declarations before the closed profile's admission proof.
         // Check original parsed declarations; target-link rewrites must not
         // remove unsupported declarations before whole-profile admission.
         let program = atto_compiler::parser::Parser::new(toks).parse_program()
@@ -924,8 +988,16 @@ fn compile_ir_impl(
         let candidate = check::check_native_readonly_candidate(&program).map_err(|e| e.to_string())?;
         return native_readonly::emit(&program, &candidate);
     }
-    let mut program = if target_native::requires_target_link(&toks) {
+    let mut program = if closed_module::present(&toks) {
+        if profile != LibraryProfile::Hosted || effect_profile.is_some() || linked_http.is_some() || partitions.is_some() {
+            return Err("E_UNSUPPORTED_NATIVE_MODULE: incompatible profile".into());
+        }
+        closed_module::lower(&toks)?
+    } else if target_native::requires_target_link(&toks) {
         target_native::lower(&toks)?
+    } else if profile == LibraryProfile::FreestandingCore && effect_profile.is_none() {
+        atto_compiler::parser::Parser::parse_freestanding_named_literals(toks)
+            .map_err(|e|e.to_string())?
     } else {
         atto_compiler::parser::Parser::new(toks).parse_program()
             .map_err(|e|e.to_string())?
@@ -1028,7 +1100,8 @@ fn compile_ir_impl(
         }
     }
     for (idx, func) in typed.funcs.iter().enumerate() {
-        let mut emitter = FunctionEmitter::new(&typed, func)?;
+        let allow_float = profile == LibraryProfile::Hosted && effect_profile.is_none() && partitions.is_none() && !native_actor_mode && qualified_export.is_none();
+        let mut emitter = FunctionEmitter::new(&typed, func, allow_float)?;
         if partitions.is_some() { emitter.stable_symbols = Some(&symbols); }
         let (body, direct_callees) = emitter.emit_with_callees(idx)?;
         if let Some(parts) = partitions.as_deref_mut() {
@@ -1059,7 +1132,7 @@ fn compile_ir_impl(
                     TStmt::GlobalSet(*slot, value.clone())).collect(),
             };
             init.body.push(TStmt::Return(None));
-            out.push_str(&FunctionEmitter::new(&typed, &init)?
+            out.push_str(&FunctionEmitter::new(&typed, &init, false)?
                 .emit(typed.funcs.len() + idx)?);
             out.push('\n');
         }
@@ -1102,10 +1175,14 @@ fn compile_ir_impl(
     let entry_symbol = if partitions.is_some() {
         symbols.get(typed.main as usize).cloned().ok_or("E_INCREMENTAL_OBJECT: missing entry symbol")?
     } else { format!("atto_func_{}",typed.main) };
-    let _ = writeln!(out,
-        "define i32 @main() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
-        finish
-    );
+    if let Some(export) = qualified_export {
+        let _ = writeln!(out, "define i64 @{export}() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n  ret i64 %answer\n}}\n");
+    } else {
+        let _ = writeln!(out,
+            "define i32 @main() {{\nentry:\n  %answer = call i64 @{entry_symbol}()\n{}  %code = trunc i64 %answer to i32\n  ret i32 %code\n}}\n",
+            finish
+        );
+    }
     if let Some(parts) = partitions {
         let mut wrapper = core_prelude;
         wrapper.push_str(declarations.get(&entry_symbol)
@@ -1234,6 +1311,26 @@ fn cli() -> Result<(), String> {
         return result.map_err(|e| e.to_string());
     }
 
+    // Restricted trusted-host provider export. Explicit IR only, no executable main.
+    if args.first().is_some_and(|v| v == "--emit-qualified-provider-ir-v1") {
+        if let [_, package, version, namespace, symbol, src, flag, out] = args.as_slice() {
+            if flag != "-o" || !src.ends_with(".atto") {
+                return Err("E_QUALIFIED_PROVIDER: expected source.atto -o output.ll".into());
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(src).map_err(|e|e.to_string())?
+                .take(4097).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+            let source = std::str::from_utf8(&bytes).map_err(|_|"E_QUALIFIED_PROVIDER: invalid UTF-8")?;
+            let ir = qualified_provider::compile(source, package, version, namespace, symbol)?;
+            let (stage, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
+            file.write_all(ir.as_bytes()).map_err(|e|e.to_string())?;
+            file.flush().map_err(|e|e.to_string())?;
+            drop(file);
+            return stage.publish();
+        }
+        return Err("E_QUALIFIED_PROVIDER: expected package version namespace symbol source.atto -o output.ll".into());
+    }
+
     // Isolated library ABI: explicit IR only, never an executable main.
     if let [src, flag, out, mode] = args.as_slice() {
         if flag == "-o" && (mode == "--owned-unwind-v1" || mode == "--growing-array-host-backed-v1") {
@@ -1327,6 +1424,13 @@ fn cli() -> Result<(), String> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--diagnostic-format=jsonl") {
+        std::process::exit(portable_diagnostics_v1::run(&args));
+    }
+    if args.first().is_some_and(|a| a == "--check" || a == "--permission-check=runtime") {
+        std::process::exit(launcher_check::run(&args));
+    }
     if let Err(e) = cli() {
         eprintln!("{e}");
         std::process::exit(1);
@@ -1652,5 +1756,25 @@ mod native_mixed_scalar_ssa_tests {
         ] {
             assert!(compile_ir(&bad).is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod hosted_fp64_tests {
+    use super::*;
+    #[test]
+    fn hosted_fp64_lowers_exact_literals_and_arithmetic() {
+        let source = "pub fnc main(): int { val float a = 1.5; val float b = -0.25; val float c = a*b + 2.0; if c neq 1.625 then return 7; fi return 42; }";
+        let ir = compile_ir(source).expect("hosted scalar float");
+        for token in ["0x3FF8000000000000", "fneg double", "fmul double", "fadd double", "fcmp une double", "alloca double"] {
+            assert!(ir.contains(token), "missing {token}: {ir}");
+        }
+        assert!(!ir.contains(" fast "));
+        assert!(compile_ir_with_profile(source, LibraryProfile::FreestandingCore).is_err());
+    }
+    #[test]
+    fn unsupported_float_division_and_immutable_write_remain_rejected() {
+        assert!(compile_ir("pub fnc main(): int { val float a = 1.0 / 2.0; return 42; }").is_err());
+        assert!(compile_ir("pub fnc main(): int { val float a = 1.0; set a <- 2.0; return 42; }").is_err());
     }
 }

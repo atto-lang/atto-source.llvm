@@ -1,0 +1,9 @@
+// flags: --target=wasm32-unknown-unknown --library-profile=core
+// expect-reject
+// expect-error: std/* requires a hosted target
+import module stream_watermarks from "atto.std/stream_watermarks";
+
+pub fnc main(): int {
+  if stream_watermarks.stream_should_pause(10, 10) then return 42; fi
+  return 0;
+}
