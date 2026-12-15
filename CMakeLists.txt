@@ -3366,9 +3366,9 @@ if(BUILD_TESTING)
             set(ORE_FRAME_RUST_SOURCE
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_rt_scalar_step_aot.rs")
             set(ORE_FRAME_RUST_DRIVER
-                "${CMAKE_CURRENT_BINARY_DIR}/native_rt_scalar_step_aot_rust")
+                "${CMAKE_CURRENT_BINARY_DIR}/native_rt_scalar_step_aot_rust.bin")
             set(ORE_FRAME_RUST_UNIT
-                "${CMAKE_CURRENT_BINARY_DIR}/native_rt_scalar_frame_ir_mutation_rust_unit")
+                "${CMAKE_CURRENT_BINARY_DIR}/native_rt_scalar_frame_ir_mutation_rust_unit.bin")
             add_custom_command(OUTPUT "${ORE_FRAME_RUST_DRIVER}"
                 COMMAND "${ORE_RUSTC}" --edition=2021 -C opt-level=2 -D warnings
                     "${ORE_FRAME_RUST_SOURCE}" -o "${ORE_FRAME_RUST_DRIVER}"
@@ -9061,6 +9061,7 @@ if(BUILD_TESTING AND ORE_CLANG)
                 -o "${ORE_CONTINUATION_AOT_TEST}"
             DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_continuation_aot.rs"
                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-continuation-channel-futures.atto"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-closed-channel-join-cycle.atto"
                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-scalar-child-critical.atto"
             VERBATIM)
         add_custom_target(oreslang-source-continuation-aot-test-build ALL
@@ -9070,6 +9071,11 @@ if(BUILD_TESTING AND ORE_CLANG)
                 "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${ORE_NO_GC_IR_AUDIT}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compile-aot.sh")
         set_tests_properties(native_source_continuation_aot PROPERTIES TIMEOUT 120)
+        add_test(NAME native_closed_channel_join_deadlock_aot
+            COMMAND "${ORE_CONTINUATION_AOT_TEST}"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}" "${ORE_NO_GC_IR_AUDIT}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compile-aot.sh" --closed-join)
+        set_tests_properties(native_closed_channel_join_deadlock_aot PROPERTIES TIMEOUT 60)
     else()
         add_test(NAME native_no_gc_ir_audit_unit COMMAND "${CMAKE_COMMAND}" -E false)
     endif()

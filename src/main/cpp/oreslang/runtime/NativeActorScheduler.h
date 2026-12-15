@@ -548,7 +548,8 @@ typedef enum {
     ORES_NATIVE_CHANNEL_WRITTEN,
     ORES_NATIVE_CHANNEL_EOF,
     ORES_NATIVE_CHANNEL_CLOSED,
-    ORES_NATIVE_CHANNEL_PARKED /* returned only by a direct transfer */
+    ORES_NATIVE_CHANNEL_PARKED, /* returned only by a direct transfer */
+    ORES_NATIVE_CHANNEL_DEADLOCK /* direct transfer in a closed scalar join */
 } OresNativeChannelWakeResult;
 typedef struct {
     uint64_t slot, generation, code_generation, descriptor_generation;
@@ -601,6 +602,11 @@ int ores_native_actor_scheduler_leave_critical(OresNativeActorScheduler* schedul
  * result wakes the live parent with failure. No data channel is allocated. */
 int ores_native_actor_scheduler_bind_scalar_join(OresNativeActorScheduler* scheduler,
     OresNativeActorRef parent, OresNativeActorRef child);
+/* Trusted source bootstrap only. The channel has exactly these two guest
+ * endpoints, no external producer/close, and direct waits cannot run another
+ * turn on the same activation until the wait resolves. */
+int ores_native_actor_scheduler_bind_closed_scalar_join(OresNativeActorScheduler* scheduler,
+    OresNativeActorRef parent, OresNativeActorRef child, uint32_t channel);
 typedef enum {
     ORES_NATIVE_SCALAR_JOIN_DENIED = 0,
     ORES_NATIVE_SCALAR_JOIN_READY,
@@ -610,6 +616,13 @@ OresNativeScalarJoinEntry ores_native_actor_scheduler_try_scalar_join(
     OresNativeActorScheduler* scheduler, int64_t* value);
 int ores_native_actor_scheduler_arm_scalar_join(OresNativeActorScheduler* scheduler,
     OresNativeWakeTicket ticket);
+typedef enum {
+    ORES_NATIVE_JOIN_ARM_DENIED = 0,
+    ORES_NATIVE_JOIN_ARMED,
+    ORES_NATIVE_JOIN_ARM_DEADLOCK
+} OresNativeJoinArmResult;
+OresNativeJoinArmResult ores_native_actor_scheduler_arm_scalar_join_checked(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 int ores_native_actor_scheduler_complete_scalar_child(OresNativeActorScheduler* scheduler,
     int64_t value);
 int ores_native_actor_scheduler_current_scalar_join(OresNativeActorScheduler* scheduler,
