@@ -219,9 +219,10 @@ public:
         : source_(source), unsafe_base_offset_(unsafe_base_offset),
           allow_pointer_int_(allow_pointer_int), channel_lexing_(channel_lexing) {}
 
-    Token next() {
+private:
+    void skip_trivia() {
         for (;;) {
-            if (at_ == source_.size()) return {Kind::End, {}, at_};
+            if (at_ == source_.size()) return;
             const unsigned char ch = static_cast<unsigned char>(source_[at_]);
             if (std::isspace(ch)) { ++at_; continue; }
             if (source_.substr(at_, 2) == "//") {
@@ -255,6 +256,11 @@ public:
             }
             break;
         }
+    }
+public:
+    Token next() {
+        skip_trivia();
+        if (at_ == source_.size()) return {Kind::End, {}, at_};
         const std::size_t start = at_;
         const char ch = source_[at_];
         if (channel_lexing_ == ChannelLexing::ClosedTask &&
@@ -291,6 +297,16 @@ public:
             // Existing nb-select recognition is intentionally unchanged
             // until native select lowering supports that grammar.
             const auto first = source_.substr(start, at_ - start);
+            if (first == "rt") {
+                auto lookahead = *this;
+                lookahead.skip_trivia();
+                const auto next = lookahead.at_;
+                if (source_.substr(next, 4) == "fail" &&
+                        !identifier_part_at(source_, next + 4))
+                    throw std::runtime_error(
+                        "E_REMOVED_RT_FAIL: use typed throw! or raise! at byte " +
+                        std::to_string(start));
+            }
             if (first == "return" && at_ < source_.size() && source_[at_] == '?') {
                 ++at_;
                 if (at_ < source_.size() && source_[at_] == '=') ++at_;
