@@ -19,6 +19,8 @@ pub mod directed_pipe;
 pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
+/// Declaration-only architecture metadata preview; not executable admission.
+pub mod architecture_metadata_v1;
 pub mod parser;
 mod contextual_ir;
 mod contextual_specialization;
@@ -386,3 +388,6 @@ mod directional_pipe_guest_gate_tests {
         assert!(compile(source).is_ok());
     }
 }
+
+/// Opt-in bounded local nominal enum Wasm dispatch kernel (distinct ABI).
+pub mod nominal_enum_local_dispatch_v1;

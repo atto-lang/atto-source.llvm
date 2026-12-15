@@ -5,6 +5,8 @@ on:
       - 'src/main/cpp/oreslang/runtime/MultiPool*V1.hpp'
       - 'verification/multi_pool_scoped_allocation.cpp'
       - 'formal/ScopedAllocationCharge.smt2'
+      - 'formal/ScopedArrayLifecycle.smt2'
+      - 'verification/scoped-array-failure.cpp'
       - '.github/workflows/scoped-multi-pool-allocation.yml'
   push:
     branches: ['feat/scoped-multi-pool-allocation-dec05']
@@ -43,5 +45,17 @@ jobs:
             timeout 60s "$RUNNER_TEMP/$mode" > "$RUNNER_TEMP/$mode.out"
             printf '%s\n' 'SCOPED_ALLOC_PASS cases=756 success=432 rollback=324 freed=810 denials=2' | diff -u - "$RUNNER_TEMP/$mode.out"
             cat "$RUNNER_TEMP/$mode.out"
+          done
+          test "$(git hash-object verification/scoped-array-failure.cpp)" = 2534d16cc19c4ae76c0e61333117001555837dc3
+          test "$(git hash-object formal/ScopedArrayLifecycle.smt2)" = 109b780f97dc1faa7b4b5df3b34a32b1e4312653
+          timeout 60s z3 -smt2 formal/ScopedArrayLifecycle.smt2 > "$RUNNER_TEMP/lifecycle.actual" 2> "$RUNNER_TEMP/lifecycle.err"
+          test ! -s "$RUNNER_TEMP/lifecycle.err"
+          printf '%s\n' unsat unsat unsat sat sat | diff -u - "$RUNNER_TEMP/lifecycle.actual"
+          for compiler in g++ clang++; do
+            for opt in 0 2; do
+              "$compiler" -std=c++20 -O"$opt" -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie -pthread -I"$inc" verification/scoped-array-failure.cpp -o "$RUNNER_TEMP/fault"
+              timeout 60s "$RUNNER_TEMP/fault" | tee "$RUNNER_TEMP/fault.out"
+              grep -Fx 'SCOPED_ARRAY_FAILURE_PASS faults=482 retries=482' "$RUNNER_TEMP/fault.out"
+            done
           done
           test -z "$(git status --porcelain --untracked-files=all)"

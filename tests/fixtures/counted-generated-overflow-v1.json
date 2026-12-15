@@ -1,0 +1,37 @@
+{
+  "schema": "atto.counted-generated-overflow-v1",
+  "scope": "actual emitted scalar counted guest; successful first channel projection then Future projection, no successful aggregate on overflow",
+  "cases": [
+    {
+      "id": "late-negation",
+      "mode": "overflow",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(2);\n  val Future<int> f = select<int> { default: -> { return -9223372036854775808; } };\n  writech a, 7; writech a, 9;\n  val Array[int] values = await select<int>(3) fair over\n    when readch a: int v -> { return v; }\n    when await f: int v -> { return -v; }\n  end;\n  return values[0] + values[1] + values[2];\n}\n"
+    },
+    {
+      "id": "late-add",
+      "mode": "overflow",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(2);\n  val Future<int> f = select<int> { default: -> { return 9223372036854775807; } };\n  writech a, 7; writech a, 9;\n  val Array[int] values = await select<int>(3) fair over\n    when readch a: int v -> { return v; }\n    when await f: int v -> { return v + 1; }\n  end;\n  return values[0] + values[1] + values[2];\n}\n"
+    },
+    {
+      "id": "late-subtract",
+      "mode": "overflow",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(2);\n  val Future<int> f = select<int> { default: -> { return -9223372036854775808; } };\n  writech a, 7; writech a, 9;\n  val Array[int] values = await select<int>(3) fair over\n    when readch a: int v -> { return v; }\n    when await f: int v -> { return v - 1; }\n  end;\n  return values[0] + values[1] + values[2];\n}\n"
+    },
+    {
+      "id": "late-multiply",
+      "mode": "overflow",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(2);\n  val Future<int> f = select<int> { default: -> { return 9223372036854775807; } };\n  writech a, 7; writech a, 9;\n  val Array[int] values = await select<int>(3) fair over\n    when readch a: int v -> { return v; }\n    when await f: int v -> { return v * 2; }\n  end;\n  return values[0] + values[1] + values[2];\n}\n"
+    },
+    {
+      "id": "intermediate-overflow",
+      "mode": "overflow",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(2);\n  val Future<int> f = select<int> { default: -> { return 9223372036854775807; } };\n  writech a, 7; writech a, 9;\n  val Array[int] values = await select<int>(3) fair over\n    when readch a: int v -> { return v; }\n    when await f: int v -> { return (v + 1) - v; }\n  end;\n  return values[0] + values[1] + values[2];\n}\n"
+    },
+    {
+      "id": "near-boundary-success",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(2);\n  val Future<int> f = select<int> { default: -> { return -9223372036854775807; } };\n  writech a, 7; writech a, 9;\n  val Array[int] values = await select<int>(3) fair over\n    when readch a: int v -> { return v; }\n    when await f: int v -> { return (-v) - 9223372036854775781; }\n  end;\n  return values[0] + values[1] + values[2];\n}\n"
+    }
+  ]
+}
