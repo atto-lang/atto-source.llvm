@@ -154,8 +154,51 @@ static void effect_proof_test(void){
     need(effect_verify(1,1,-7,p,3));puts("NATIVE_COMMITTED_EFFECT_PROOF_PASS subsets=32 bitflips=512 golden=1 guest_atto=0");
 }
 
+
+// Fixed, trusted historical enrollment; signed-quorum wire, not a transition protocol.
+static void history_digest(unsigned first,unsigned char out[32]){
+    EVP_MD_CTX *c=EVP_MD_CTX_new();need(c&&EVP_DigestInit_ex(c,EVP_sha256(),NULL)==1);
+    static const char tag[]="atto-reference-roster-v1";unsigned char count=5;
+    need(EVP_DigestUpdate(c,tag,sizeof tag-1)==1&&EVP_DigestUpdate(c,domain,16)==1&&EVP_DigestUpdate(c,&count,1)==1);
+    for(unsigned i=first;i<first+5;i++){unsigned char pk[32],id[16];size_t n=32;EVP_PKEY *k=priv(i);
+        need(k&&EVP_PKEY_get_raw_public_key(k,pk,&n)==1&&n==32);EVP_PKEY_free(k);memset(id,(int)i,16);
+        need(EVP_DigestUpdate(c,id,16)==1&&EVP_DigestUpdate(c,pk,32)==1);}
+    unsigned n=0;need(EVP_DigestFinal_ex(c,out,&n)==1&&n==32);EVP_MD_CTX_free(c);
+}
+static size_t history_message(unsigned char b[160],const unsigned char digest[32],const Vote *v){
+    size_t n=message(b,2,v);memcpy(b+sizeof("atto-reference-vote-v1")-1+1+16,digest,32);return n;
+}
+static int history_verify(unsigned version,const unsigned char digest[32],const Vote *p,size_t n){
+    if(version<1||version>2||n<3||n>5)return 0;
+    unsigned first=version==1?1:4,seen=0;unsigned char pinned[32],value[32];history_digest(first,pinned);memset(value,9,32);
+    if(memcmp(digest,pinned,32))return 0;
+    for(size_t j=0;j<n;j++){const Vote *v=&p[j];if(v->id<first||v->id>=first+5||v->ballot!=UINT64_MAX||memcmp(v->value,value,32))return 0;
+        unsigned bit=1u<<(v->id-first);if(seen&bit)return 0;seen|=bit;
+        unsigned char pk[32],b[160];size_t pn=32,len=history_message(b,pinned,v);EVP_PKEY *k=priv(v->id);
+        int ok=k&&EVP_PKEY_get_raw_public_key(k,pk,&pn)==1&&pn==32;EVP_PKEY_free(k);if(!ok)return 0;
+        k=EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519,NULL,pk,32);EVP_MD_CTX *c=EVP_MD_CTX_new();
+        ok=k&&c&&EVP_DigestVerifyInit(c,NULL,NULL,NULL,k)==1&&EVP_DigestVerify(c,v->sig,64,b,len)==1;EVP_MD_CTX_free(c);EVP_PKEY_free(k);if(!ok)return 0;
+    }return 1;
+}
+static void history_test(void){
+    unsigned char d[2][32];Vote all[2][5],p[5];
+    static const unsigned char golden[32]={0x99,0xd3,0x42,0xac,0xd1,0x17,0x03,0x68,0x06,0xce,0x0c,0x85,0xed,0x98,0xca,0x0e,0x28,0xa7,0xcd,0xa7,0xfb,0xa2,0x9c,0x8f,0xac,0x8f,0xac,0xce,0x55,0x42,0x53,0x5c};
+    for(unsigned v=0;v<2;v++){unsigned first=v?4:1;history_digest(first,d[v]);
+        need(!memcmp(d[v],v?golden:roster,32));
+        for(unsigned j=0;j<5;j++){Vote *a=&all[v][j];memset(a,0,sizeof *a);a->id=first+j;a->ballot=UINT64_MAX;memset(a->value,9,32);
+            unsigned char b[160];size_t n=history_message(b,d[v],a),sn=64;EVP_PKEY *k=priv(a->id);EVP_MD_CTX *c=EVP_MD_CTX_new();
+            need(k&&c&&EVP_DigestSignInit(c,NULL,NULL,NULL,k)==1&&EVP_DigestSign(c,a->sig,&sn,b,n)==1&&sn==64);EVP_MD_CTX_free(c);EVP_PKEY_free(k);}
+        for(unsigned mask=0;mask<32;mask++){size_t n=0;for(unsigned j=0;j<5;j++)if(mask&(1u<<j))p[n++]=all[v][j];need(history_verify(v+1,d[v],p,n)==(n>=3));}
+    }
+    need(!history_verify(0,d[0],all[0],5)&&!history_verify(3,d[1],all[1],5)&&!history_verify(2,d[0],all[0],5));
+    p[0]=all[0][0];p[1]=all[1][0];p[2]=all[1][1];need(!history_verify(1,d[0],p,3));
+    p[0]=all[0][0];p[1]=all[0][0];p[2]=all[0][2];need(!history_verify(1,d[0],p,3));
+    need(history_verify(1,d[0],all[0],5)&&history_verify(2,d[1],all[1],5));
+    puts("NATIVE_HISTORY_PASS subsets=64 negative=5 guest_atto=0");
+}
+
 int main(void){
-    init();effect_proof_test();char root[]="/tmp/atto-native-voters-XXXXXX";need(mkdtemp(root)!=NULL);char paths[5][128];
+    init();history_test();effect_proof_test();char root[]="/tmp/atto-native-voters-XXXXXX";need(mkdtemp(root)!=NULL);char paths[5][128];
     for(unsigned i=0;i<5;i++){need(snprintf(paths[i],sizeof paths[i],"%s/v%u",root,i+1)>0);provision(paths[i],i+1);}
     unsigned char a[32],b[32],selected[32];memset(a,8,32);memset(b,9,32);
     Vote first[3],old[3],second[3],next[3],tmp;
