@@ -6,6 +6,7 @@ on:
       - 'src/main/cpp/oreslang/runtime/FiniteOntologyInference.hpp'
       - 'src/main/cpp/oreslang/runtime/FiniteOntologyCertificate.hpp'
       - 'tests/ontology_finite_certificate_v1_test.cpp'
+      - 'tests/ontology_typed_domains_v1_test.cpp'
       - 'tests/ontology_portable_trace_v1_test.cpp'
       - 'tests/ontology_finite_inference_v1_test.cpp'
       - 'tests/ontology_finite_work_v1_test.cpp'
@@ -78,3 +79,10 @@ jobs:
           "$RUNNER_TEMP/work" < "$RUNNER_TEMP/work.tsv"
           clang++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp/oreslang/runtime tests/ontology_finite_work_v1_test.cpp -o "$RUNNER_TEMP/work-san"
           "$RUNNER_TEMP/work-san" < "$RUNNER_TEMP/work.tsv"
+      - name: Replay multivalued typed domains and proof mutations
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Wpedantic -Werror -I src/main/cpp/oreslang/runtime tests/ontology_typed_domains_v1_test.cpp -o "$RUNNER_TEMP/typed-domains"
+          "$RUNNER_TEMP/typed-domains"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp/oreslang/runtime tests/ontology_typed_domains_v1_test.cpp -o "$RUNNER_TEMP/typed-domains-san"
+          "$RUNNER_TEMP/typed-domains-san"
