@@ -141,7 +141,7 @@ int main() {
     rejects(program("worker.send(9); "
                     "const Future<void> pending = worker.send_async(1); "
                     "await pending; stop worker; return 43;"),
-            "native send_async Future<void> declaration must precede actor effects");
+            "native Future<void> declaration must precede actor effects");
     rejects(program("await worker.get_ready(); await worker.send_async(1); "
                     "stop worker; return 43;"),
             "native source supports only one async await boundary");
@@ -188,7 +188,7 @@ int main() {
     })", "native send_async direct await requires trusted zero-argument main");
 
     auto try_select = oreslang::parse_program(program(
-        "let chosen: int = 0; "
+        "let int chosen = 0; "
         "try select { "
         "when worker.send_async(1): -> { chosen = 43; } "
         "default -> { chosen = 42; } "
@@ -210,21 +210,21 @@ int main() {
         == oreslang::ActorAction::Kind::Stop);
 
     rejects(program(
-        "let chosen: int = 0; "
+        "let int chosen = 0; "
         "try select { "
         "when worker.send_async(true): -> { chosen = 43; } "
         "default -> { chosen = 42; } "
         "} stop worker; return chosen;"),
         "native try-select actor message payload");
     rejects(program(
-        "let chosen: int = 0; "
+        "let int chosen = 0; "
         "try select { "
         "when worker.send_async(1): -> { chosen = 43; } "
         "default -> { chosen = 42; } "
         "} chosen = 7; stop worker; return chosen;"),
         "native try-select must be followed immediately by actor stop");
     rejects(program(
-        "let chosen: int = 0; "
+        "let int chosen = 0; "
         "try select { "
         "when worker.send_async(1): -> { stdio.println(1); } "
         "default -> { chosen = 42; } "
