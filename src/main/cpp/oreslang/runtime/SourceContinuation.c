@@ -50,6 +50,7 @@ typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t completion;
     atomic_int finished;
+    atomic_int deadlock_at;
     int report;
     int caller_driven;
     int sibling_started_during_cooperation;
@@ -119,9 +120,14 @@ static int arm(Scope* scope, Activation* activation, uint32_t next_pc,
                 armed = ores_native_actor_scheduler_arm_channel_read(
                     scope->scheduler, RESULT_CHANNEL, ticket);
                 break;
-            case ORES_SOURCE_CONT_JOIN:
-                armed = ores_native_actor_scheduler_arm_scalar_join(scope->scheduler, ticket);
+            case ORES_SOURCE_CONT_JOIN: {
+                const OresNativeJoinArmResult result =
+                    ores_native_actor_scheduler_arm_scalar_join_checked(scope->scheduler, ticket);
+                if (result == ORES_NATIVE_JOIN_ARM_DEADLOCK)
+                    atomic_store_explicit(&scope->deadlock_at, ORES_SOURCE_CONT_JOIN, memory_order_relaxed);
+                armed = result == ORES_NATIVE_JOIN_ARMED;
                 break;
+            }
             case ORES_SOURCE_CONT_ITER_PULL_SEND:
             case ORES_SOURCE_CONT_ITER_CLOSE_SEND:
                 armed = ores_native_actor_scheduler_arm_channel_write(
@@ -286,6 +292,8 @@ int oreslang_source_continuation_channel(void* opaque, uint32_t lane, uint32_t n
         ++a->channel_fast;
         return ORES_SOURCE_CONT_ENTERED;
     }
+    if (result == ORES_NATIVE_CHANNEL_DEADLOCK)
+        atomic_store_explicit(&scope->deadlock_at, operation, memory_order_relaxed);
     /* This checked source profile unwraps both read-result layers. EOF
      * and closed writes therefore take its existing terminal failure path. */
     if (result != ORES_NATIVE_CHANNEL_PARKED) return ORES_SOURCE_CONT_FAILED;
@@ -760,6 +768,7 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
     Scope* scope = calloc(1, sizeof(*scope));
     if (!scope) return FAILED_EXIT;
     atomic_init(&scope->finished, 0);
+    atomic_init(&scope->deadlock_at, 0);
     scope->step = compiled_step;
     scope->services = services;
     scope->reduction_quantum = reduction_quantum;
@@ -823,8 +832,11 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
             if (scope->activations[0].ref.scheduler_domain &&
                     (activation_count == 1 || scope->activations[1].ref.scheduler_domain) &&
                     (!(services & ORES_SOURCE_CONT_SCALAR_JOIN) ||
-                        ores_native_actor_scheduler_bind_scalar_join(scope->scheduler,
-                            scope->activations[0].ref, scope->activations[1].ref)) &&
+                        ((services & ORES_SOURCE_CONT_CHANNELS)
+                            ? ores_native_actor_scheduler_bind_closed_scalar_join(scope->scheduler,
+                                scope->activations[0].ref, scope->activations[1].ref, DATA_CHANNEL)
+                            : ores_native_actor_scheduler_bind_scalar_join(scope->scheduler,
+                                scope->activations[0].ref, scope->activations[1].ref))) &&
                     ores_native_actor_scheduler_try_send(scope->scheduler,
                         scope->activations[0].ref, 1) == ORES_NATIVE_SEND_ACCEPTED) {
                 if (caller_driven) {
@@ -842,6 +854,11 @@ int oreslang_source_continuation_run(int argc, char** argv, uint32_t capacity,
             stolen_turns = ores_native_actor_scheduler_stolen_turns(scope->scheduler);
         if (!ores_native_actor_scheduler_try_destroy(scope->scheduler)) abort();
     }
+    const int deadlock_at = atomic_load_explicit(&scope->deadlock_at, memory_order_relaxed);
+    if (deadlock_at)
+        fprintf(stderr, "DeadlockDetectedError: %s\n", deadlock_at == ORES_SOURCE_CONT_JOIN
+            ? "root -join-> child -channel-> root"
+            : "child -channel-> root -join-> child");
     if (report) {
         fprintf(stderr, "timer_wakes=%u io_wakes=%u cooperations=%u\n",
             scope->activations[0].timer_wakes + scope->activations[1].timer_wakes,
