@@ -4,6 +4,8 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/FiniteOntologyIr.hpp'
       - 'src/main/cpp/oreslang/runtime/FiniteOntologyInference.hpp'
+      - 'src/main/cpp/oreslang/runtime/FiniteOntologyCertificate.hpp'
+      - 'tests/ontology_finite_certificate_v1_test.cpp'
       - 'tests/ontology_finite_inference_v1_test.cpp'
       - 'tests/ontology_finite_inference_typed_v1_test.cpp'
       - 'tests/ontology_finite_ir_v1_test.cpp'
@@ -49,3 +51,10 @@ jobs:
           "$RUNNER_TEMP/typed"
           clang++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp/oreslang/runtime tests/ontology_finite_inference_typed_v1_test.cpp -o "$RUNNER_TEMP/typed-san"
           "$RUNNER_TEMP/typed-san"
+      - name: Independent typed certificate verification
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O2 -I src/main/cpp/oreslang/runtime tests/ontology_finite_certificate_v1_test.cpp -o "$RUNNER_TEMP/cert"
+          "$RUNNER_TEMP/cert"
+          clang++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp/oreslang/runtime tests/ontology_finite_certificate_v1_test.cpp -o "$RUNNER_TEMP/cert-san"
+          "$RUNNER_TEMP/cert-san"
