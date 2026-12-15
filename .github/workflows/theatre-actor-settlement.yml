@@ -1,0 +1,24 @@
+name: Theatre native actor settlement (HOST ONLY)
+on:
+  pull_request:
+    paths: ['tests/native_theatre_actor_settlement.c','runtime/actor_runtime.c','runtime/actor_ticket_v1.h','.github/workflows/theatre-actor-settlement.yml']
+permissions:
+  contents: read
+jobs:
+  actor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          for cc in gcc clang; do
+            tmp=$(mktemp -d)
+            "$cc" -std=c11 -O2 -Wall -Wextra -Werror -pedantic -pthread runtime/actor_runtime.c tests/native_theatre_actor_settlement.c -lsqlite3 -o "$tmp/test"
+            timeout 45 "$tmp/test" "$tmp/a.db" "$tmp/b.db"
+            rm -rf "$tmp"
+          done
