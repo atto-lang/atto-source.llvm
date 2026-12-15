@@ -92,6 +92,7 @@ typedef struct {
     OresNativeActorRef parent, child;
     WakeCredit* waiter;
     int64_t value;
+    uint32_t closed_channel1;
     unsigned returned, observed, delivered;
 } SchedulerScalarJoin;
 struct WakeCredit {
@@ -115,6 +116,7 @@ struct WakeCredit {
     ChannelWaitQueue* channel_queue;
     WakeCredit* channel_prev;
     WakeCredit* channel_next;
+    unsigned closed_join_dependency;
     int64_t channel_value;
     OresNativeChannelWakeResult channel_result;
     OresNativeSuspensionReason reason;
@@ -1923,6 +1925,7 @@ static WakeCredit* reserve_wake_locked(
     }
     if (ok) {
         ++w->generation;
+        w->closed_join_dependency = 0;
         /* Scheduler->authority lock order. A producer thread, CONTROL or
          * WAKE callback cannot forge the original DATA-mail provenance. */
         w->originating_data_mail =
@@ -2111,17 +2114,29 @@ static void publish_scalar_join_locked(OresNativeActorScheduler* s, const ActorL
         join->returned ? ORES_NATIVE_WAKE_READY : ORES_NATIVE_WAKE_FAILED);
 }
 
-int ores_native_actor_scheduler_bind_scalar_join(OresNativeActorScheduler* s,
-        OresNativeActorRef parent, OresNativeActorRef child) {
+static int bind_scalar_join(OresNativeActorScheduler* s,
+        OresNativeActorRef parent, OresNativeActorRef child, uint32_t closed_channel1) {
     if (!s) return 0;
     lock(s);
     const int ok = s->wake_callback && !s->retired && !s->accepted
         && !s->scalar_join.child.scheduler_domain && parent.actor_slot != child.actor_slot
         && matching(s, parent) && matching(s, child)
-        && !s->actors[parent.actor_slot].retired && !s->actors[child.actor_slot].retired;
-    if (ok) s->scalar_join = (SchedulerScalarJoin){.parent = parent, .child = child};
+        && !s->actors[parent.actor_slot].retired && !s->actors[child.actor_slot].retired
+        && (!closed_channel1 || (s->actor_count == 2 && closed_channel1 <= s->channel_count));
+    if (ok) s->scalar_join = (SchedulerScalarJoin){
+        .parent = parent, .child = child, .closed_channel1 = closed_channel1};
     unlock(s);
     return ok;
+}
+
+int ores_native_actor_scheduler_bind_scalar_join(OresNativeActorScheduler* s,
+        OresNativeActorRef parent, OresNativeActorRef child) {
+    return bind_scalar_join(s, parent, child, 0);
+}
+
+int ores_native_actor_scheduler_bind_closed_scalar_join(OresNativeActorScheduler* s,
+        OresNativeActorRef parent, OresNativeActorRef child, uint32_t channel) {
+    return channel != UINT32_MAX && bind_scalar_join(s, parent, child, channel + 1);
 }
 
 static int owns_scalar_join_locked(OresNativeActorScheduler* s) {
@@ -2151,25 +2166,42 @@ OresNativeScalarJoinEntry ores_native_actor_scheduler_try_scalar_join(
     return result;
 }
 
-int ores_native_actor_scheduler_arm_scalar_join(OresNativeActorScheduler* s,
+OresNativeJoinArmResult ores_native_actor_scheduler_arm_scalar_join_checked(OresNativeActorScheduler* s,
         OresNativeWakeTicket ticket) {
     if (!ores_native_actor_scheduler_is_current_actor(s, ticket.producer)
         || ticket.producer.scheduler_domain != ticket.target.scheduler_domain
         || ticket.producer.actor_slot != ticket.target.actor_slot
-        || ticket.producer.generation != ticket.target.generation) return 0;
+        || ticket.producer.generation != ticket.target.generation) return ORES_NATIVE_JOIN_ARM_DENIED;
     lock(s);
     SchedulerScalarJoin* join = &s->scalar_join;
     WakeCredit* wake = matching_wake_locked(s, ticket);
-    const int ok = wake && wake->state == WAKE_RESERVED && owns_scalar_join_locked(s);
-    if (ok) {
+    OresNativeJoinArmResult result = ORES_NATIVE_JOIN_ARM_DENIED;
+    if (wake && wake->state == WAKE_RESERVED && owns_scalar_join_locked(s)) {
+        const ActorLane* child = &s->actors[join->child.actor_slot];
+        if (join->closed_channel1 && matching(s, join->child)) {
+            for (size_t i = 0; i < ORES_NATIVE_WAKE_CREDITS_PER_ACTOR; ++i) {
+                const WakeCredit* dependency = &child->wakes[i];
+                if (dependency->state == WAKE_TRANSFERRED && dependency->channel_queue
+                        && dependency->closed_join_dependency) {
+                    unlock(s);
+                    return ORES_NATIVE_JOIN_ARM_DEADLOCK;
+                }
+            }
+        }
         join->observed = 1;
         join->waiter = wake;
         wake->state = WAKE_TRANSFERRED;
         wake->reason = ORES_NATIVE_REASON_TASK_JOIN;
-        publish_scalar_join_locked(s, &s->actors[join->child.actor_slot]);
+        publish_scalar_join_locked(s, child);
+        result = ORES_NATIVE_JOIN_ARMED;
     }
     unlock(s);
-    return ok;
+    return result;
+}
+
+int ores_native_actor_scheduler_arm_scalar_join(OresNativeActorScheduler* s,
+        OresNativeWakeTicket ticket) {
+    return ores_native_actor_scheduler_arm_scalar_join_checked(s, ticket) == ORES_NATIVE_JOIN_ARMED;
 }
 
 int ores_native_actor_scheduler_current_scalar_join(OresNativeActorScheduler* s,
@@ -2507,6 +2539,14 @@ OresNativeChannelWakeResult ores_native_actor_scheduler_channel_transfer_i64(
         result = write ? channel_write_locked(s, channel, NULL, input)
                        : channel_read_locked(s, channel, NULL, output);
         if (result == ORES_NATIVE_CHANNEL_NONE) {
+            const SchedulerScalarJoin* join = &s->scalar_join;
+            const int child_depends_on_parent = join->closed_channel1 == id + 1
+                && join->child.actor_slot == actor.actor_slot
+                && join->child.generation == actor.generation;
+            if (child_depends_on_parent && join->waiter) {
+                unlock(s);
+                return ORES_NATIVE_CHANNEL_DEADLOCK;
+            }
             /* No counterpart can race between this miss and registration. */
             WakeCredit* wake = reserve_wake_locked(s, actor, actor, continuation.slot,
                 continuation.generation, continuation.code_generation, continuation.descriptor_generation);
@@ -2515,6 +2555,7 @@ OresNativeChannelWakeResult ores_native_actor_scheduler_channel_transfer_i64(
                     wake->state = WAKE_TRANSFERRED;
                     wake->reason = ORES_NATIVE_REASON_CHANNEL_WAIT;
                     wake->channel_value = input;
+                    wake->closed_join_dependency = child_depends_on_parent;
                     result = ORES_NATIVE_CHANNEL_PARKED;
                 } else {
                     release_wake_locked(s, (size_t)actor.actor_slot, wake);
