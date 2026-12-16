@@ -8,6 +8,7 @@ cc=$(realpath -e "$1")
 clang=$(realpath -e "$2")
 audit=$(realpath -e "$3")
 helper=$(realpath -e "$(dirname "$0")/../scripts/link-scalar-provider-v1.sh")
+builder=$(realpath -e "$(dirname "$0")/../scripts/build-scalar-consumer-v1.sh")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -50,7 +51,56 @@ echo 'import namespace prices from "prices"; pub fnc main(): int { return prices
 args=(shop shop/prices@one prices "$(hash app.atto)" app.atto)
 compile consumer "${args[@]}" "$(hash one.oresi)" one.oresi > app.ll
 "$audit" app.ll
-"$clang" -Wno-override-module -O2 -x ir -c app.ll -o app.o
+# A fixture installation pin. Real callers pin the entire toolchain closure.
+install=$(hash "$cc")
+cache_build() {
+    bash "$builder" "$cc" "$clang" "$audit" cache "$install" "$@"
+}
+cached() {
+    local state=$1
+    shift
+    cache_build "$@" > candidate.o 2>cache.log || { cat cache.log >&2; exit 1; }
+    grep -Fx "scalar cache $state" cache.log
+    test -s candidate.o
+}
+mkdir -m700 cache
+pin=$(hash one.oresi)
+cached miss "${args[@]}" "$pin" one.oresi
+mv candidate.o app.o
+cached hit "${args[@]}" "$pin" one.oresi
+cmp app.o candidate.o
+printf corrupt > cache/consumer.o
+cached miss "${args[@]}" "$pin" one.oresi
+cmp app.o candidate.o
+printf interrupted > cache/receipt
+cached miss "${args[@]}" "$pin" one.oresi
+sha256sum cache/receipt cache/consumer.o > saved
+echo 'invalid source' > changed.atto
+for digest in "$(hash app.atto)" "$(hash changed.atto)"; do
+    if cache_build shop shop/prices@one prices "$digest" changed.atto "$pin" one.oresi > rejected.o 2>err; then exit 1; fi
+    test ! -s rejected.o
+    test -s err
+    sha256sum -c saved
+done
+sed 's/+ 2/+ 3/' app.atto > changed.atto
+cached miss shop shop/prices@one prices "$(hash changed.atto)" changed.atto "$pin" one.oresi
+"$clang" candidate.o libprices.a -o changed
+expect 43 changed
+cached miss "${args[@]}" "$pin" one.oresi
+install=$(hash "$audit")
+cached miss "${args[@]}" "$pin" one.oresi
+install=$(hash "$cc")
+# One writer builds, all others must reuse the same complete object.
+pids=()
+for i in {1..6}; do
+    cache_build "${args[@]}" "$pin" one.oresi > "$i.o" 2>"$i.log" &
+    pids+=("$!")
+done
+for pid in "${pids[@]}"; do wait "$pid"; done
+for i in {1..6}; do cmp app.o "$i.o"; done
+test "$(grep -hx 'scalar cache miss' [1-6].log | wc -l)" = 1
+test "$(grep -hx 'scalar cache hit' [1-6].log | wc -l)" = 5
+echo 'PASS concurrent cache 1 miss 5 hits'
 "$clang" app.o ./libprices.so.1 -Wl,-z,now '-Wl,-rpath,$ORIGIN' -o app
 readelf -d app > dynamic
 grep -Fq 'Shared library: [libprices.so.1]' dynamic
@@ -67,6 +117,8 @@ sha256sum app app.ll app.o one.oresi > stable
 expect 42
 provider two quote 41
 cmp one.oresi two.oresi
+cached hit "${args[@]}" "$pin" two.oresi
+cmp app.o candidate.o
 # Seed a stale member to catch accidental in-place archive updates.
 cp app.o stale.o
 ar rcsD libprices.a stale.o
@@ -80,6 +132,14 @@ link_static
 expect 43 static
 sha256sum libprices.a libprices.so.1 static > published
 provider three renamed 41
+sha256sum cache/receipt cache/consumer.o > saved
+for digest in "$pin" "$(hash three.oresi)"; do
+    if cache_build "${args[@]}" "$digest" three.oresi > rejected.o 2>err; then exit 1; fi
+    test ! -s rejected.o
+    test -s err
+    sha256sum -c saved
+done
+cached hit "${args[@]}" "$pin" one.oresi
 deny consumer "${args[@]}" "$(hash one.oresi)" three.oresi
 deny consumer "${args[@]}" "$(hash three.oresi)" three.oresi
 sed 's/():int/():i32/' one.oresi > bad.oresi

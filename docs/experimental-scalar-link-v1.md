@@ -66,3 +66,31 @@ object and matches the sole exported slot against the caller before rename.
 A failure leaves the previous output in place. Each rename publishes one
 file independently. Use a staged release directory for multi-file updates.
 This does not protect against forged symbols or untrusted build inputs.
+
+## Reusing the consumer object
+
+For a local build with a trusted installation, create a dedicated mode 0700
+directory and use the following from the repository root. The build system
+must supply the pinned compiler, Clang and auditor paths, the SHA-256 of
+the installation closure (including sysroot, configuration and environment),
+and approved source and header digests.
+
+```bash
+set -eu
+mkdir -p -m700 .scalar-cache
+bash scripts/build-scalar-consumer-v1.sh "$cc" "$clang" "$audit" .scalar-cache \
+  "$installation_sha" shop shop/prices@one prices "$app_sha" app.atto \
+  "$interface_sha" prices.oresi > app.next.o
+mv -T app.next.o app.o
+```
+
+The single entry binds the tool paths and contents, flags, installation,
+domain, release, module and input hashes. A compatible provider rebuild
+under the same release and header can reuse it. A new explicit release pin
+conservatively causes a miss. Changing compiler semantics or the cache
+protocol requires updating the tool or bumping the script's key version.
+The script locks the directory and copies the selected object to stdout
+before releasing it. Use a different temporary output per concurrent caller.
+If either cached file is incomplete or corrupt, the next build recompiles.
+The receipt detects accidental corruption. Anyone who can rewrite both
+files could forge it. Never share this directory with untrusted writers.
