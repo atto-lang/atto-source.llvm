@@ -10,7 +10,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <span>
 #include <stdexcept>
 #include <system_error>
 #include <sys/stat.h>
@@ -53,8 +52,6 @@ public:
             const std::uint64_t remaining = size - result.valid_bytes;
             if (remaining < 26) {
                 // A truncated tail must still match all known header bytes.
-                read_exact(fd, std::span<std::uint8_t>(bytes).first(
-                        static_cast<std::size_t>(remaining)),
                 read_exact(fd, bytes, 0,
                         static_cast<std::size_t>(remaining),
                         result.valid_bytes);
@@ -65,8 +62,6 @@ public:
                 result.incomplete_tail = true;
                 break;
             }
-            read_exact(fd, std::span<std::uint8_t>(bytes).first(26),
-                    result.valid_bytes);
             read_exact(fd, bytes, 0, 26, result.valid_bytes);
             validate_header_prefix(bytes.data(), 26, tenant,
                     generation, result.last_sequence,
@@ -87,7 +82,6 @@ public:
                 result.incomplete_tail = true;
                 break;
             }
-            read_exact(fd, std::span<std::uint8_t>(bytes).subspan(26, frame_size - 26),
             read_exact(fd, bytes, 26, frame_size - 26,
                     result.valid_bytes + 26);
             const std::uint32_t op = u32(bytes.data(), 18);
@@ -165,15 +159,6 @@ private:
     static std::uint32_t u32(const std::uint8_t* p, std::size_t at) noexcept {
         return u16(p, at) | (u16(p, at + 2) << 16);
     }
-    static void read_exact(int fd, std::span<std::uint8_t> into,
-            std::uint64_t offset) {
-        // Bound the system-call destination independently of the caller's span.
-        std::array<std::uint8_t, 1118> scratch{};
-        const auto max_offset = static_cast<std::uint64_t>(
-                std::numeric_limits<off_t>::max());
-        if (into.size() > scratch.size() || offset > max_offset
-                || into.size() > max_offset - offset)
-            throw std::overflow_error("WAL replay read bounds");
     static void read_exact(int fd, std::array<std::uint8_t, 1118>& into,
             std::size_t start, std::size_t bytes, std::uint64_t offset) {
         const auto max_offset =
@@ -186,10 +171,8 @@ private:
         // Fixed stack storage; no heap allocation and no partial publication.
         std::array<std::uint8_t, 1118> scratch{};
         std::size_t done = 0;
-        while (done < into.size()) {
-            const auto count = std::min(into.size() - done, scratch.size());
+        while (done < bytes) {
             const auto pos = static_cast<off_t>(offset + done);
-            const ssize_t n = ::pread(fd, scratch.data(), count, pos);
             const auto request = std::min(bytes - done, scratch.size());
             const ssize_t n = ::pread(fd, scratch.data(), request, pos);
             if (n < 0 && errno == EINTR) continue;
@@ -197,11 +180,6 @@ private:
                     errno, std::generic_category(), "WAL replay pread");
             if (n == 0) throw std::runtime_error(
                     "WAL changed during recovery; abort without publishing");
-            const auto received = static_cast<std::size_t>(n);
-            if (received > count)
-                throw std::runtime_error("WAL replay invalid read count");
-            std::copy_n(scratch.data(), received, into.data() + done);
-            done += received;
             const auto count = static_cast<std::size_t>(n);
             if (count > request)
                 throw std::runtime_error("WAL replay invalid read count");
