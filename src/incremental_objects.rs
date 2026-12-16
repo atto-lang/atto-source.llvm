@@ -93,6 +93,7 @@ fn read_bounded(path:&Path,limit:usize)->Result<Vec<u8>,String>{
 pub struct NativeObjectSession {
     clang:PathBuf,
     version:Vec<u8>,
+    driver_digest:Vec<u8>,
     previous:BTreeMap<String,Vec<u8>>,
     observation:Option<BuildObservation>,
 }
@@ -116,8 +117,17 @@ impl NativeObjectSession {
             return Err("E_INCREMENTAL_OBJECT: Linux x86_64 and absolute Clang path required".into());
         }
         let clang=fs::canonicalize(clang).map_err(|e|e.to_string())?;
+        let driver_digest=persistent::file_digest(&clang)?;
         let version=version(&clang)?;
-        Ok(Self{clang,version,previous:BTreeMap::new(),observation:None})
+        Ok(Self{clang,version,driver_digest,previous:BTreeMap::new(),observation:None})
+    }
+    // A driver replacement can preserve the version banner. This checks
+    // the driver itself, not its shared libraries, linker or environment.
+    fn check_driver(&self) -> Result<(),String> {
+        if persistent::file_digest(&self.clang)? != self.driver_digest {
+            return Err("E_INCREMENTAL_OBJECT: toolchain changed".into());
+        }
+        Ok(())
     }
     pub fn new_observed(clang:&Path)->Result<(Self,BuildObservation),String>{
         let mut session=Self::new(clang)?;
@@ -139,6 +149,7 @@ impl NativeObjectSession {
         if partitions.is_empty()||partitions.len()>129{
             return Err("E_INCREMENTAL_OBJECT: invalid partition count".into());
         }
+        self.check_driver()?;
         if version(&self.clang)?!=self.version{return Err("E_INCREMENTAL_OBJECT: toolchain changed".into());}
         let scratch=Scratch::new()?;
         let mut next=BTreeMap::new();
@@ -172,13 +183,30 @@ impl NativeObjectSession {
         if !status.success(){return Err("E_INCREMENTAL_OBJECT: native link failed".into());}
         let executable=read_bounded(&binary,MAX_BINARY)?;
         let candidate=NativeBuild{executable,compiled,reused,retained};
+        self.check_driver()?;
         validate(&candidate)?;
+        self.check_driver()?;
         // Publication only after actual successful link, bounded read and
         // trusted validation (including on non-retained candidates).
         self.previous=next;
         if let (Some(reader),Some(token))=(&self.observation,observation){reader.commit(&token,&candidate);}
         Ok(candidate)
     }
+}
+
+#[cfg(test)]
+fn run_test_guest(path: &Path) -> i32 {
+    // Concurrent forks can briefly retain a write descriptor until exec.
+    // Retry only Linux ETXTBSY before launch. Never repeat a guest that ran.
+    for attempt in 0..=5 {
+        match Command::new(path).status() {
+            Ok(status) => return status.code().expect("guest terminated by signal"),
+            Err(e) if e.raw_os_error()==Some(26) && attempt<5 =>
+                std::thread::sleep(std::time::Duration::from_millis(1 << attempt)),
+            Err(e) => panic!("failed to launch test guest: {e}"),
+        }
+    }
+    unreachable!()
 }
 
 #[cfg(test)]
@@ -197,7 +225,7 @@ mod tests {
         let path=scratch.0.join("guest");
         fs::write(&path,bytes).unwrap();
         fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap();
-        Command::new(path).status().unwrap().code().unwrap()
+        run_test_guest(&path)
     }
     fn monolithic(source:&str)->i32{
         let ir=crate::compile_ir_with_profile(source,LibraryProfile::FreestandingCore).unwrap();
@@ -207,7 +235,35 @@ mod tests {
             .arg(&path).stdin(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(ir.as_bytes()).unwrap();
         assert!(child.wait().unwrap().success());
-        Command::new(path).status().unwrap().code().unwrap()
+        run_test_guest(&path)
+    }
+    #[test]
+    fn same_version_driver_change_preserves_last_good_generation() {
+        let scratch = Scratch::new().unwrap();
+        let driver = scratch.0.join("driver");
+        std::os::unix::fs::symlink(clang(), scratch.0.join("real")).unwrap();
+        let original = "#!/bin/sh\nexec \"${0%/*}/real\" \"$@\"\n";
+        let changed = format!("{original}# different installation\n");
+        fs::write(&driver, original).unwrap();
+        fs::set_permissions(&driver, fs::Permissions::from_mode(0o700)).unwrap();
+        let (mut session, reader) = NativeObjectSession::new_observed(&driver).unwrap();
+        assert_eq!(run(&session.build(A,false).unwrap().executable),42);
+        let prior = reader.read(0).unwrap();
+        fs::write(&driver, &changed).unwrap();
+        assert_eq!(version(&driver).unwrap(), session.version);
+        assert!(session.build(A,false).is_err_and(|e|e.contains("toolchain changed")));
+        assert_eq!(reader.read(0).unwrap(),prior);
+        fs::write(&driver, original).unwrap();
+        let rejected = session.build_checked(B,false,|candidate| {
+            assert_eq!(run(&candidate.executable),43);
+            fs::write(&driver, &changed).unwrap();
+            Ok(())
+        });
+        assert!(rejected.is_err_and(|e|e.contains("toolchain changed")));
+        assert_eq!(reader.read(0).unwrap(),prior);
+        fs::write(&driver, original).unwrap();
+        let warm = session.build(A,false).unwrap();
+        assert_eq!((warm.compiled,warm.reused,run(&warm.executable)),(0,4,42));
     }
     #[test]
     fn checked_publication_rejects_linked_candidate_and_validates_hits(){
