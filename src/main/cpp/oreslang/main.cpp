@@ -904,6 +904,81 @@ static void require_actor_region_v1_aot_graph(const oreslang::Program& program) 
 }
 
 int main(int argc, char** argv) {
+    // Local build tool only. The caller supplies trusted pins, never a guest.
+    if (argc>1 && std::string_view(argv[1])=="--experimental-scalar-link-v1") {
+        using namespace oreslang::package_interface;
+        const std::string mode=argc>2?argv[2]:"";
+        if (!((argc==8 && (mode=="header" || mode=="provider")) ||
+              (argc==10 && mode=="consumer"))) {
+            std::cerr<<"usage: --experimental-scalar-link-v1 header|provider|consumer DOMAIN RELEASE MODULE SOURCE_SHA256 SOURCE [INTERFACE_SHA256 INTERFACE]\n";
+            return 2;
+        }
+        try {
+            const std::string domain=argv[3], release=argv[4], module=argv[5];
+            if (!detail::package_instance(domain) || !detail::package_instance(release) ||
+                !detail::alias(module))
+                throw std::runtime_error("invalid scalar link identity");
+            auto read=[](const char* path,std::size_t limit) {
+                const auto id=capture_source_identity(path,limit,"scalar link input too large");
+                return read_regular_source(path,limit,"scalar link input too large",nullptr,&id);
+            };
+            const auto source=read(argv[7],65536);
+            require_valid_source_utf8(source);
+            using Bytes=std::vector<std::uint8_t>;
+            if (sha256(Bytes(source.begin(),source.end()))!=argv[6])
+                throw std::runtime_error("scalar link source digest mismatch");
+            if (source.find("// ores:")!=std::string::npos)
+                throw std::runtime_error("target directives unsupported");
+
+            DependencyPin pin{module,release,"atto-llvm-1","llvm-aot-v1","ownership-strict-v1",{}};
+            Bytes bytes;
+            std::string fn;
+            if (mode=="consumer") {
+                const auto file=read(argv[9],4096);
+                bytes.assign(file.begin(),file.end());
+                pin.namespaces.push_back({module,argv[8]});
+            } else {
+                const auto program=oreslang::parse_unresolved_program(source);
+                if (program.functions.size()!=1)
+                    throw std::runtime_error("expected one scalar function");
+                fn=program.functions.front().name;
+                // Project ORESI v1, then validate the complete provider before publishing.
+                bytes={'O','R','E','S','I',0,1};
+                auto field=[&](std::string_view value) {
+                    const auto n=static_cast<std::uint32_t>(value.size());
+                    for(int i=3;i>=0;--i) bytes.push_back(static_cast<std::uint8_t>(n>>(8*i)));
+                    bytes.insert(bytes.end(),value.begin(),value.end());
+                };
+                field(module); field(pin.compiler_version); field(pin.target_abi); field(pin.feature_policy);
+                bytes.insert(bytes.end(),{0,0,0,2});
+                field(module); bytes.push_back(0); field(module); field("");
+                field(module); bytes.push_back(1); field(fn); field("():int");
+                pin.namespaces.push_back({module,sha256(bytes)});
+            }
+            const auto proof=admit(pin,{{module,bytes}});
+            const auto& entries=proof.namespace_exports(module);
+            if (entries.size()!=2 || entries[0].kind!=0 || entries[0].module!=module ||
+                entries[0].name!=module || !entries[0].signature.empty() ||
+                entries[1].kind!=1 || entries[1].module!=module || entries[1].signature!="():int" ||
+                !detail::alias(entries[1].name) || entries[1].name=="main")
+                throw std::runtime_error("unexpected scalar interface");
+            const ScalarLogicalSlotPin slot{domain,module,release,pin.compiler_version,pin.feature_policy};
+            const oreslang::VerifiedScalarNamespaceBinding binding{proof,slot,module};
+            const auto ir=mode=="consumer"
+                ? oreslang::emit_verified_scalar_namespace_consumer(source,{binding})
+                : oreslang::emit_verified_scalar_namespace_provider(source,argv[6],binding,module,fn);
+            std::cout.exceptions(std::ios::badbit|std::ios::failbit);
+            if (mode=="header")
+                std::cout.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+            else std::cout<<ir;
+            std::cout.flush();
+            return 0;
+        } catch (const std::exception& e) {
+            print_safe_diagnostic(std::cerr,e.what(),512);
+            std::cerr<<'\n';
+            return 1;
+        }
+    }
     if (argc > 1 && std::string_view(argv[1])=="--experimental-scalar-wrapper-elision-v1") {
         if(argc!=3 || argv[2][0]=='-') { std::cerr<<"usage: --experimental-scalar-wrapper-elision-v1 SOURCE\n"; return 2; }
         try {

@@ -1,0 +1,43 @@
+# Separate compilation with one scalar export
+
+The normal LLVM compiler has an experimental local build command. It accepts
+one public pure function with no arguments and an int result in one named
+module. The caller imports one namespace and returns a scalar expression
+from main. No C adapter or selftest build flag is needed.
+
+Run this example in a fresh directory on Linux x86-64 with the compiler on PATH.
+
+```bash
+set -eu
+cc=oreslang-llvmc
+hash() { sha256sum "$1" | cut -d' ' -f1; }
+echo 'define module prices as pub fnc quote(): int { return 40; } end' > prices.atto
+echo 'import namespace prices from "prices"; pub fnc main(): int { return prices.quote() + 2; }' > app.atto
+link() { "$cc" --experimental-scalar-link-v1 "$1" shop shop/prices@one prices "${@:2}"; }
+pin=$(hash prices.atto)
+link header "$pin" prices.atto > prices.oresi
+link provider "$pin" prices.atto > prices.ll
+clang-19 -fPIC -shared -Wl,-z,defs,-soname,libprices.so.1 prices.ll -o libprices.so.1
+rm prices.atto prices.ll
+link consumer "$(hash app.atto)" app.atto "$(hash prices.oresi)" prices.oresi > app.ll
+clang-19 app.ll ./libprices.so.1 '-Wl,-rpath,$ORIGIN' -Wl,-z,now -o app
+rc=0
+./app || rc=$?
+test "$rc" = 42
+```
+
+The arguments after the mode are link domain, package release, module,
+source SHA-256 and source path. Consumer mode adds interface SHA-256 and
+interface path. Use a trusted build manifest for pins in real builds.
+Computing them from local files here demonstrates consistency only.
+
+The header is the existing binary ORESI v1 format. Domain, module, function,
+compiler profile, ownership policy and physical signature determine the
+stable symbol. Release labels come from the caller and are excluded from
+the symbol so compatible releases can replace the library on the next launch.
+The loader cannot authenticate a library or verify its implementation.
+Only load trusted artifacts. This profile excludes borrowed values, heap
+objects, effectful exports, multiple modules and live in-process unloading.
+
+Run the full replacement and rejection test with
+`bash tests/scalar-link-v1.sh /path/to/oreslang-llvmc /usr/bin/clang-19 /path/to/oreslang-no-gc-ir-audit`.
