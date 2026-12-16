@@ -2909,10 +2909,14 @@ static int io_register(OresNativeActorScheduler* s, int fd, uint32_t events, uin
 #elif defined(ORES_SCHED_IO_KQUEUE)
     struct kevent ev[2];
     int n = 0;
-    if (events & ORES_NATIVE_IO_READABLE)
-        EV_SET(&ev[n++], (uintptr_t)fd, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, (void*)(uintptr_t)token);
-    if (events & ORES_NATIVE_IO_WRITABLE)
-        EV_SET(&ev[n++], (uintptr_t)fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, (void*)(uintptr_t)token);
+    if (events & ORES_NATIVE_IO_READABLE) {
+        EV_SET(&ev[n], (uintptr_t)fd, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, (void*)(uintptr_t)token);
+        ++n;
+    }
+    if (events & ORES_NATIVE_IO_WRITABLE) {
+        EV_SET(&ev[n], (uintptr_t)fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, (void*)(uintptr_t)token);
+        ++n;
+    }
     return kevent(s->io_poll_fd, ev, n, NULL, 0, NULL) == 0;
 #else
     (void)s; (void)fd; (void)events; (void)token;
@@ -3117,8 +3121,8 @@ int ores_native_actor_scheduler_configure_io(
 #endif
 }
 
-int ores_native_actor_scheduler_arm_wake_io(
-        OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events) {
+static int arm_io_request(OresNativeActorScheduler* s, OresNativeWakeTicket ticket,
+        int fd, uint32_t events, int timed, uint64_t delay_ns) {
     if (!s || fd < 0 || !(events & (ORES_NATIVE_IO_READABLE | ORES_NATIVE_IO_WRITABLE))
             || (events & ~(uint32_t)(ORES_NATIVE_IO_READABLE | ORES_NATIVE_IO_WRITABLE)))
         return 0;
@@ -3127,6 +3131,12 @@ int ores_native_actor_scheduler_arm_wake_io(
     int ok = w && w->state == WAKE_TRANSFERRED && !w->io_watch && !w->channel_queue
         && !w->critical_slot1 && w != s->scalar_join.waiter && !s->retired
         && !s->actors[ticket.producer.actor_slot].retired && s->io_free >= 0;
+    uint64_t deadline = 0;
+    if (ok && timed) {
+        const uint64_t now = timer_now_locked(s);
+        ok = armable_timer_locked(s, ticket) == w && delay_ns < UINT64_MAX - now;
+        if (ok) deadline = now + delay_ns;
+    }
     /* One watch per descriptor: kqueue would silently merge a second filter
      * registration, so reject duplicates on every platform. */
     for (uint32_t i = 0; ok && i < s->io_capacity; ++i)
@@ -3140,6 +3150,13 @@ int ores_native_actor_scheduler_arm_wake_io(
             s->io_owner_slot[i] = (uint32_t)ticket.producer.actor_slot;
             s->io_owner_credit[i] = (uint32_t)ticket.slot;
             ++s->io_armed;
+            /* A keeper may already have dequeued readiness. Roll back
+             * through normal release to invalidate its generation token. */
+            if (timed && !arm_timer_at_locked(s, ticket, w, deadline)) {
+                io_release_watch_locked(s, i + 1);
+                unlock(s);
+                return 0;
+            }
             w->io_watch = i + 1;
             w->io_revents = 0;
             w->reason = ORES_NATIVE_REASON_IO_WAIT;
@@ -3150,11 +3167,27 @@ int ores_native_actor_scheduler_arm_wake_io(
             if (!s->timer_keeper_waiting && s->spinners == 0 && s->idle_waiters > 0
                     && pthread_cond_signal(&s->ready) != 0) abort();
         } else {
+#if defined(ORES_SCHED_IO_KQUEUE)
+            /* A failed changelist can still have installed one filter. */
+            io_deregister(s, fd, events);
+            if (++s->io_generation[i] == 0) s->io_generation[i] = 1;
+#endif
             ok = 0;
         }
     }
     unlock(s);
     return ok;
+}
+
+int ores_native_actor_scheduler_arm_wake_io(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events) {
+    return arm_io_request(s, ticket, fd, events, 0, 0);
+}
+
+int ores_native_actor_scheduler_arm_wake_io_timeout(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events,
+        uint64_t delay_ns) {
+    return arm_io_request(s, ticket, fd, events, 1, delay_ns);
 }
 
 int ores_native_actor_scheduler_cancel_wake_io(
