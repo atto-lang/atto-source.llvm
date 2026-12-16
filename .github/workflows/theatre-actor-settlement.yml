@@ -18,7 +18,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
           for cc in gcc clang; do
             tmp=$(mktemp -d)
-            "$cc" -std=c11 -O2 -Wall -Wextra -Werror -pedantic -pthread runtime/actor_runtime.c tests/native_theatre_actor_settlement.c -lsqlite3 -o "$tmp/test"
-            timeout 45 "$tmp/test" "$tmp/a.db" "$tmp/b.db"
+            "$cc" -std=c11 -O2 -Wall -Wextra -Werror -pedantic -pthread runtime/actor_runtime.c tests/native_theatre_actor_settlement.c -lsqlite3 -lcrypto -o "$tmp/test"
+            timeout 45 "$tmp/test" "$tmp/a.db" "$tmp/b.db" "$tmp/c.db"
             rm -rf "$tmp"
           done
