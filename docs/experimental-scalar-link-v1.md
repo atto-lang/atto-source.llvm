@@ -41,3 +41,28 @@ objects, effectful exports, multiple modules and live in-process unloading.
 
 Run the full replacement and rejection test with
 `bash tests/scalar-link-v1.sh /path/to/oreslang-llvmc /usr/bin/clang-19 /path/to/oreslang-no-gc-ir-audit`.
+
+## Updating one provider
+
+Run these commands from the repository root with paths to the updated
+provider IR and existing consumer object. Use a private output directory
+with a single writer. The example assumes that the executable already
+depends on libprices.so.1 and searches its own directory.
+
+```bash
+bash scripts/link-scalar-provider-v1.sh /usr/bin/clang-19 shared prices.ll app.o libprices.so.1
+bash scripts/link-scalar-provider-v1.sh /usr/bin/clang-19 static prices.ll app.o libprices.a
+clang-19 app.o ./libprices.a -o static.next && mv -T static.next static
+```
+
+Compare the newly generated header against the trusted previous header
+before reusing app.o. Recompile the consumer if its source, resolved
+interface, domain, target, compiler or build policy changed. A body-only
+change can reuse app.o. Restart the dynamic consumer after replacing its
+library. Static consumers need a relink using the new archive.
+
+The helper requires compiler-checked IR, builds a fresh archive or shared
+object and matches the sole exported slot against the caller before rename.
+A failure leaves the previous output in place. Each rename publishes one
+file independently. Use a staged release directory for multi-file updates.
+This does not protect against forged symbols or untrusted build inputs.

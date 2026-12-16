@@ -7,6 +7,7 @@ unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT
 cc=$(realpath -e "$1")
 clang=$(realpath -e "$2")
 audit=$(realpath -e "$3")
+helper=$(realpath -e "$(dirname "$0")/../scripts/link-scalar-provider-v1.sh")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -27,15 +28,20 @@ provider() {
     "$clang" -shared -Wl,-z,defs,-z,now,-soname,libprices.so.1 prices.o -o "$rev.so"
     nm -D --defined-only --format=posix "$rev.so" |
         awk '$1 ~ /^__atto_slot_v1_/ && $2=="T" {n++} END {exit !(NR==1 && n==1)}'
-    rm prices.atto prices.ll prices.o
+    if [[ $rev == one ]]; then
+        ar rcsD libprices.a prices.o
+    else
+        mv prices.ll "$rev.ll"
+    fi
+    rm -f prices.atto prices.ll prices.o
 }
 expect() {
     local rc=0
-    ./app >out 2>err || rc=$?
+    "./${2:-app}" >out 2>err || rc=$?
     test "$rc" = "$1"
     test ! -s out
     test ! -s err
-    echo "PASS app=$rc"
+    echo "PASS ${2:-app}=$rc"
 }
 provider one quote 40
 mv one.so libprices.so.1
@@ -48,12 +54,31 @@ compile consumer "${args[@]}" "$(hash one.oresi)" one.oresi > app.ll
 "$clang" app.o ./libprices.so.1 -Wl,-z,now '-Wl,-rpath,$ORIGIN' -o app
 readelf -d app > dynamic
 grep -Fq 'Shared library: [libprices.so.1]' dynamic
+link_static() {
+    "$clang" app.o ./libprices.a -o static.next
+    readelf -d static.next > static.dynamic
+    if grep -Fq 'libprices.so' static.dynamic; then exit 1; fi
+    mv static.next static
+}
+link_static
+expect 42 static
+sha256sum static > before
 sha256sum app app.ll app.o one.oresi > stable
 expect 42
 provider two quote 41
 cmp one.oresi two.oresi
-mv two.so libprices.so.1
+# Seed a stale member to catch accidental in-place archive updates.
+cp app.o stale.o
+ar rcsD libprices.a stale.o
+bash "$helper" "$clang" static two.ll app.o libprices.a
+test "$(ar t libprices.a)" = provider.o
+bash "$helper" "$clang" shared two.ll app.o libprices.so.1
 expect 43
+expect 42 static
+sha256sum -c before
+link_static
+expect 43 static
+sha256sum libprices.a libprices.so.1 static > published
 provider three renamed 41
 deny consumer "${args[@]}" "$(hash one.oresi)" three.oresi
 deny consumer "${args[@]}" "$(hash three.oresi)" three.oresi
@@ -64,7 +89,17 @@ for decl in 'quote(int x): int { return x; }' 'quote(): int using ffi { return 4
     echo "define module prices as pub fnc $decl end" > invalid.atto
     deny header shop shop/prices@one prices "$(hash invalid.atto)" invalid.atto
 done
+printf 'invalid IR\n' > broken.ll
+for pair in static:libprices.a shared:libprices.so.1; do
+    if bash "$helper" "$clang" "${pair%:*}" three.ll app.o "${pair#*:}" 2>err; then exit 1; fi
+    grep -Fq 'provider does not match consumer slot' err
+    if bash "$helper" "$clang" "${pair%:*}" broken.ll app.o "${pair#*:}" 2>err; then exit 1; fi
+    test -s err
+    sha256sum -c published
+done
+test -z "$(find . -name '.scalar-link.*' -print)"
 mv libprices.so.1 good.so
+expect 43 static
 mv three.so libprices.so.1
 rc=0
 ./app >out 2>err || rc=$?
