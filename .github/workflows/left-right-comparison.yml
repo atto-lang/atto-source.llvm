@@ -1,0 +1,45 @@
+name: Native left-right comparative benchmark (host only)
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/*LeftRightSnapshotV1.h', 'tests/left_right_comparison.cpp', '.github/workflows/left-right-comparison.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/runtime/*LeftRightSnapshotV1.h', 'tests/left_right_comparison.cpp', '.github/workflows/left-right-comparison.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, arch: x86_64, compiler: g++, flags: '-O2'}
+          - {os: ubuntu-24.04, arch: x86_64, compiler: clang++, flags: '-O2'}
+          - {os: ubuntu-24.04, arch: x86_64, compiler: g++, flags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie'}
+          - {os: ubuntu-24.04, arch: x86_64, compiler: clang++, flags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie'}
+          - {os: ubuntu-24.04, arch: x86_64, compiler: g++, flags: '-O1 -g -fsanitize=thread -fno-omit-frame-pointer -no-pie'}
+          - {os: ubuntu-24.04-arm, arch: aarch64, compiler: g++, flags: '-O2'}
+          - {os: ubuntu-24.04-arm, arch: aarch64, compiler: g++, flags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie'}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          ${{ matrix.compiler }} --version
+          git hash-object src/main/cpp/oreslang/runtime/*LeftRightSnapshotV1.h tests/left_right_comparison.cpp
+          ${{ matrix.compiler }} -std=c++17 -pthread -Wall -Wextra -Werror ${{ matrix.flags }} -I src/main/cpp/oreslang/runtime tests/left_right_comparison.cpp -o /tmp/lr-compare
+          export TSAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ASAN_OPTIONS=halt_on_error=1
+          timeout 120s /tmp/lr-compare > /tmp/lr-compare.csv
+          test "$(wc -l < /tmp/lr-compare.csv)" -eq 73
+          cat /tmp/lr-compare.csv
+          timeout 120s /tmp/lr-compare --latency > /tmp/lr-latency.csv
+          test "$(wc -l < /tmp/lr-latency.csv)" -eq 73
+          awk -F, 'NR>1 { if (NF!=19 || $8!=$3 || $14!=$4 || $9>$10 || $10>$11 || $11>$12 || $12>$13 || $15>$16 || $16>$17 || $17>$18 || $18>$19) exit 1 }' /tmp/lr-latency.csv
+          cat /tmp/lr-latency.csv
+          git log -1 --format='EXECUTED_HEAD_TREE %H %T'

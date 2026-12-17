@@ -12,6 +12,30 @@ import subprocess
 import tempfile
 
 VALID = {
+    # Both runtime label spellings are semantic aliases; type arguments keep '='.
+    "dual-label-colon": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(b: 2, a: 4); }
+""", 42),
+    "dual-label-equals": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(b = 2, a = 4); }
+""", 42),
+    "dual-label-mixed": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(b: 2, a = 4); }
+""", 42),
+    "dual-label-reverse-mixed": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(b = 2, a: 4); }
+""", 42),
+    "dual-label-comment": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(b /* gap */ = 2, a: 4); }
+""", 42),
+    "dual-label-positional-prefix": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(4, b = 2); }
+""", 42),
+    "dual-label-lexical-ir": ("""fnc source_two(): int { return 2; }
+fnc source_four(): int { return 4; }
+fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(b = source_two(), a: source_four()); }
+""", 42),
     "explicit-scalar": ("""fnc identity<T>(T value): T { return value; }
 pub fnc main(): int { return identity<int>(42); }
 """, 42),
@@ -30,6 +54,13 @@ pub fnc main(): int { return identity<T=_>(42); }
     "default-omission": ("""fnc fixed<T=int>(): int { return 42; }
 pub fnc main(): int { return fixed(); }
 """, 42),
+    "specialization-reuse": ("""fnc identity<T>(T value): T { return value; }
+pub fnc main(): int { return identity<int>(20) + identity(22); }
+""", 42),
+    "nested-generic-direct-chain": ("""fnc leaf<T>(T value): T { return value; }
+fnc outer<T>(T value): T { return leaf(value); }
+pub fnc main(): int { return outer<int>(42); }
+""", 42),
     "dependent-chain": ("""fnc sum<A, B=A, C=B, D=C>(A x, B y): int { return x + y; }
 pub fnc main(): int { return sum<A=int, D=int>(19, 23); }
 """, 42),
@@ -41,6 +72,15 @@ pub fnc main(): int { return identity<_, B=int>(42); }
 """, 42),
 }
 INVALID = {
+    "dual-label-duplicate": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(a: 4, a = 2); }
+""", "duplicate named argument"),
+    "dual-label-reverse-duplicate": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(a = 4, a: 2); }
+""", "duplicate named argument"),
+    "dual-label-positional-after": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(a = 4, 2); }
+""", "positional argument cannot follow named argument"),
     "missing-required": ("""fnc fixed<T>(): int { return 42; }
 pub fnc main(): int { return fixed(); }
 """, "cannot infer generic parameter"),
@@ -178,11 +218,47 @@ def verify(compiler, clang):
     with tempfile.TemporaryDirectory(prefix="oreslang-native-generics-") as tmp:
         tmp = Path(tmp)
         for name, (source, exit_code) in VALID.items():
-            path = tmp / (name + ".ores")
+            path = tmp / (name + ".atto")
             path.write_text(source)
             result = run([str(compiler), str(path)])
             if result.returncode or not result.stdout.startswith(b"; ModuleID"):
                 raise AssertionError(f"{name}: compiler rc={result.returncode}, stderr={result.stderr!r}")
+            # A source-level generic is only an AOT specialization when
+            # LLVM contains a compiler-generated concrete symbol, not an
+            # erased unspecialized generic entry or a runtime lookup.
+            if name == "specialization-reuse":
+                ir = result.stdout.decode("utf-8")
+                symbol = r'@(?:"identity\$atto_g1\$int"|identity\$atto_g1\$int)'
+                definitions = re.findall(
+                    rf'(?m)^define\s+internal\s+[^\n]*?{symbol}\s*\(', ir)
+                direct_calls = re.findall(
+                    rf'\bcall\s+[^\n]*?{symbol}\s*\(', ir)
+                if len(definitions) != 1 or len(direct_calls) != 2:
+                    raise AssertionError(
+                        f"generic AOT must emit one reused exact symbol; "
+                        f"defs={len(definitions)}, calls={len(direct_calls)}")
+                if re.search(r'(?m)^define\s+[^\n]*?@identity\s*\(', ir):
+                    raise AssertionError("uninstantiated generic symbol still emitted")
+            if name == "nested-generic-direct-chain":
+                ir = result.stdout.decode("utf-8")
+                for callee in ("leaf", "outer"):
+                    symbol = rf'@(?:"{callee}\$atto_g1\$int"|{callee}\$atto_g1\$int)'
+                    defs = re.findall(rf'(?m)^define\s+internal\s+[^\n]*?{symbol}\s*\(', ir)
+                    calls = re.findall(rf'\bcall\s+[^\n]*?{symbol}\s*\(', ir)
+                    if len(defs) != 1 or len(calls) != 1:
+                        raise AssertionError(
+                            f"{name}: missing exact frozen static call witness for {callee}: "
+                            f"definitions={len(defs)}, calls={len(calls)}")
+                if re.search(r'(?m)^define\s+[^\n]*?@(leaf|outer)\s*\(', ir):
+                    raise AssertionError("nested generic emitted an unspecialized fallback")
+            if name == "dual-label-lexical-ir":
+                # Require exactly one direct call to each operand, in lexical
+                # order rather than formal/ABI order.
+                two = b"call i64 @source_two()"
+                four = b"call i64 @source_four()"
+                if (result.stdout.count(two) != 1 or result.stdout.count(four) != 1
+                        or result.stdout.index(two) >= result.stdout.index(four)):
+                    raise AssertionError("named arguments reordered or duplicated in LLVM IR")
             ll = tmp / (name + ".ll")
             exe = tmp / name
             ll.write_bytes(result.stdout)
@@ -194,7 +270,7 @@ def verify(compiler, clang):
                 raise AssertionError(f"{name}: guest exit {executed.returncode}, expected {exit_code}, stderr={executed.stderr!r}")
             print(f"PASS guest {name}: {exit_code}", flush=True)
         for name, (source, diagnostic) in INVALID.items():
-            path = tmp / (name + ".ores")
+            path = tmp / (name + ".atto")
             path.write_text(source)
             result = run([str(compiler), str(path)])
             if result.returncode == 0 or result.returncode < 0 or result.stdout:

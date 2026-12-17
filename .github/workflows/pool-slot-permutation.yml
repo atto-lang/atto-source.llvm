@@ -1,0 +1,23 @@
+name: Actual pool slot permutation
+on:
+  pull_request:
+    paths: ['verification/pool-slot-permutation-v1.cpp', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp', '.github/workflows/pool-slot-permutation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run actual ledger permutation histories
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/pool-slot-permutation-v1.cpp)" = c8c062abecd2d80fd05cc498ba51d71cdb24ba33
+          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src/main/cpp/oreslang/runtime verification/pool-slot-permutation-v1.cpp -o "$RUNNER_TEMP/pool-slots"
+          "$RUNNER_TEMP/pool-slots"

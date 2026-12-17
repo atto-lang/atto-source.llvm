@@ -1,0 +1,47 @@
+name: Structural member namespace reference
+on:
+  pull_request:
+    paths:
+      - 'verification/structural-member-namespace/**'
+      - '.github/workflows/structural-member-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+      - name: Install solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+      - name: Execute standalone reference and SMT obligations
+        working-directory: verification/structural-member-namespace
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -O2 member_namespace.cpp -o /tmp/member_namespace
+          /tmp/member_namespace | tee /tmp/member_actual
+          diff -u expected.txt /tmp/member_actual
+          g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -g member_namespace.cpp -o /tmp/member_namespace_san
+          /tmp/member_namespace_san | tee /tmp/member_actual_san
+          diff -u expected.txt /tmp/member_actual_san
+          timeout 30s z3 -smt2 member_namespace.smt2 | tee /tmp/smt_actual
+          diff -u smt_expected.txt /tmp/smt_actual
+          timeout 30s z3 -smt2 member_order.smt2 | tee /tmp/order_actual
+          diff -u order_expected.txt /tmp/order_actual
+          git diff --exit-code
