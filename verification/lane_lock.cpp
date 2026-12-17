@@ -1,5 +1,6 @@
 // Host reference: actor lock first, then lane locks in ascending order.
 #include "migration_budget.hpp"
+#include "../src/main/cpp/oreslang/runtime/CarrierProbePolicy.hpp"
 #include <array>
 #include <barrier>
 #include <cassert>
@@ -44,6 +45,28 @@ public:
         if(!a.migration.consume(t.gen)) std::terminate();
         --src.size; dst.entries[dst.size++]=t; a.lane=to; return true;
     }
+    // Snapshot under the lane lock, then release it before acquiring the
+    // actor lock inside transfer. A snapshot never grants authority.
+    std::optional<Ticket> peek_tail(unsigned lane) {
+        if (lane>=lanes.size()) return std::nullopt;
+        auto& q=lanes[lane]; std::lock_guard guard(q.lock);
+        if(!q.size) return std::nullopt;
+        return q.entries[q.size-1];
+    }
+    // Cursor is owned by the calling carrier, not shared. Topology ranks
+    // candidates only; transfer revalidates domain, ticket, tail and budget.
+    std::optional<Ticket> steal_for(oreslang::numa::ProbeCursor& cursor,
+                                    const oreslang::numa::Plan& plan,
+                                    unsigned to,bool soft,std::size_t budget) {
+        const auto batch=cursor.next(plan,to,lanes.size(),soft,budget);
+        for(std::size_t i=0;i<batch.count;++i) {
+            const auto from=static_cast<unsigned>(batch.lanes[i]);
+            if(domain(from)!=domain(to)) continue;
+            auto t=peek_tail(from);
+            if(t&&transfer(*t,from,to)) return t;
+        }
+        return std::nullopt;
+    }
     bool claim(Ticket t,unsigned lane) {
         if(t.actor>=actors.size()||lane>=lanes.size()) return false;
         auto& a=actors[t.actor]; std::lock_guard actor_guard(a.lock);
@@ -83,6 +106,22 @@ public:
 };
 int main() {
     using T=Queues::Ticket;
+    using namespace oreslang::numa;
+    const auto plan=Plan::build({{0,0,0,0,0,0},{1,1,0,0,0,1},
+                                 {2,0,0,0,0,0},{3,0,1,1,0,0}});
+    assert(plan);
+    Queues probe;
+    ProbeCursor c0,c1;
+    assert(probe.enqueue(0,1)==1&&probe.enqueue(1,2)==1);
+    assert(!probe.steal_for(c0,*plan,0,false,63));
+    assert(!probe.steal_for(c0,*plan,0,true,0));
+    // Lane 2 is physically closest but outside the scheduler domain.
+    assert((probe.steal_for(c0,*plan,0,true,63)==T{0,1}));
+    assert((probe.steal_for(c1,*plan,1,true,63)==T{0,1}));
+    assert(!probe.steal_for(c0,*plan,0,true,63)); // budget exhausted
+    assert(probe.claim(T{0,1},1)&&probe.finish(T{0,1},1));
+    assert(probe.claim(T{1,1},2)&&probe.finish(T{1,1},2));
+    assert(probe.invariant());
     Queues bounded;
     assert(bounded.enqueue(0,0)==1);
     assert(bounded.transfer(T{0,1},0,1)&&bounded.transfer(T{0,1},1,0));
