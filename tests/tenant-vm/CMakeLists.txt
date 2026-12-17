@@ -45,6 +45,37 @@ set_tests_properties(tenant_vm_restart_backoff_test PROPERTIES TIMEOUT 30)
 add_test(NAME tenant_vm_restart_zero_window COMMAND tenant_vm_test zero_restart_window_is_rejected_and_zero_budget_is_bounded)
 set_tests_properties(tenant_vm_restart_zero_window PROPERTIES TIMEOUT 30)
 
+# Focused host arithmetic/concurrency regression; not guest execution evidence.
+add_executable(tenant_vm_cpu_accounting_test tenant_vm_cpu_accounting_test.cpp)
+target_include_directories(tenant_vm_cpu_accounting_test PRIVATE "${ROOT}/src/main/cpp/oreslang/runtime")
+target_link_libraries(tenant_vm_cpu_accounting_test PRIVATE Threads::Threads)
+if(TENANT_VM_SANITIZE)
+    target_compile_options(tenant_vm_cpu_accounting_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(tenant_vm_cpu_accounting_test PRIVATE -fsanitize=address,undefined)
+endif()
+if(TENANT_VM_TSAN)
+    target_compile_options(tenant_vm_cpu_accounting_test PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+    target_link_options(tenant_vm_cpu_accounting_test PRIVATE -fsanitize=thread)
+endif()
+add_test(NAME tenant_vm_cpu_accounting_test COMMAND tenant_vm_cpu_accounting_test)
+set_tests_properties(tenant_vm_cpu_accounting_test PROPERTIES TIMEOUT 60)
+
+add_executable(tenant_vm_cpu_accounting_oracle_test tenant_vm_cpu_accounting_oracle_test.cpp)
+target_include_directories(tenant_vm_cpu_accounting_oracle_test PRIVATE "${ROOT}/src/main/cpp/oreslang/runtime")
+target_link_libraries(tenant_vm_cpu_accounting_oracle_test PRIVATE Threads::Threads)
+if(TENANT_VM_SANITIZE)
+    target_compile_options(tenant_vm_cpu_accounting_oracle_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(tenant_vm_cpu_accounting_oracle_test PRIVATE -fsanitize=address,undefined)
+endif()
+if(TENANT_VM_TSAN)
+    target_compile_options(tenant_vm_cpu_accounting_oracle_test PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+    target_link_options(tenant_vm_cpu_accounting_oracle_test PRIVATE -fsanitize=thread)
+endif()
+add_test(NAME tenant_vm_cpu_accounting_oracle_test COMMAND tenant_vm_cpu_accounting_oracle_test)
+set_tests_properties(tenant_vm_cpu_accounting_oracle_test PROPERTIES TIMEOUT 60)
+
+
+
 # Security substrate only: checks live turn identity predicates and actor-private
 # Offset32 bounds. This is NOT an admitted guest ABI-v5 filesystem test.
 add_executable(tenant_vm_fs_turn_auth_test tenant_vm_fs_turn_auth_test.cpp)

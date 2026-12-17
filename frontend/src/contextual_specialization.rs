@@ -667,7 +667,28 @@ mod tests {
             "const x = Scale::(2); return x.apply(true);",
             "return Scale::(1, 2).apply(3);",
             "return Scale::(2).apply();",
+            "const x = Scale::(2); return _atto_context_v1_slot_0;",
             "const x = Scale::(2); return _atto_context_v1_slot_0_0;",
         ] { assert!(crate::compile(&program(body)).is_err(),"{body}"); }
     }
+    #[test] fn reject_mismatched_context_delimiters_before_rewrite() {
+        for body in [
+            "return Scale::([2).apply(3);",
+            "return Scale::(2]).apply(3);",
+            "return Scale::(2).apply([3);",
+            "const x = Scale::(2]); return x.apply(3);",
+        ] {
+            let tokens = crate::lexer::lex(&program(body)).expect("lexical tokens");
+            assert!(lower(tokens).is_err(), "{body}");
+        }
+    }
+
+    #[test] fn contextual_capture_count_is_bounded() {
+        let body: String = (0..64).map(|i| format!("const cap{i} = Scale::(2); ")).collect();
+        let accepted = program(&format!("{body}return cap63.apply(3);"));
+        assert!(lower(crate::lexer::lex(&accepted).unwrap()).is_ok());
+        let denied = program(&format!("{body}const extra = Scale::(2); return extra.apply(3);"));
+        assert!(lower(crate::lexer::lex(&denied).unwrap()).is_err());
+    }
+
 }

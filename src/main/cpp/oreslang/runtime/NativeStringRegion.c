@@ -25,13 +25,18 @@ enum { STRING_LIMIT = 65536, BYTE_LIMIT = 64 * 1024 * 1024, OUTPUT_SLOTS = 1024 
 typedef struct { const char *data; size_t size; char *owned; } String;
 typedef struct { String value; int newline; } Output;
 typedef struct {
-    String *strings;
-    size_t count, capacity, bytes;
-    int active, console, fd, original_flags, wake[2];
+    int active, fd, original_flags, wake[2];
     pthread_t writer;
     Output output[OUTPUT_SLOTS];
     _Atomic size_t head, tail;
     _Atomic int failed, done;
+} OutputLane;
+typedef struct {
+    String *strings;
+    size_t count, capacity, bytes;
+    int active, mask, diagnostic_lane;
+    OutputLane lanes[2];
+    _Atomic int failed;
 } Region;
 static _Thread_local Region region;
 
@@ -40,7 +45,7 @@ static int64_t milliseconds(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
-static int write_ready(Region *r, const char *data, size_t size) {
+static int write_ready(OutputLane *r, const char *data, size_t size) {
     const int64_t start = milliseconds();
     if (start < 0) return 0;
     while (size) {
@@ -58,7 +63,7 @@ static int write_ready(Region *r, const char *data, size_t size) {
     return 1;
 }
 static void *output_reactor(void *argument) {
-    Region *r = argument;
+    OutputLane *r = argument;
     sigset_t blocked;
     sigemptyset(&blocked); sigaddset(&blocked, SIGPIPE);
     if (pthread_sigmask(SIG_BLOCK, &blocked, NULL)) { atomic_store(&r->failed, 1); return NULL; }
@@ -88,55 +93,97 @@ static void *output_reactor(void *argument) {
         }
     }
 }
-static void wake_writer(Region *r) {
+static void wake_writer(OutputLane *r) {
     /* Full wake pipe already represents readiness; the queue is authoritative. */
     char byte = 1;
     ssize_t written = write(r->wake[1], &byte, 1);
     if (written < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
         atomic_store(&r->failed, 1);
 }
-int64_t ores_string_region_begin(int64_t console) {
-    Region *r = &region;
-    if (r->active) return 1;
-    memset(r, 0, sizeof *r);
-    atomic_init(&r->head, 0); atomic_init(&r->tail, 0);
-    atomic_init(&r->failed, 0); atomic_init(&r->done, 0);
-    r->fd = r->wake[0] = r->wake[1] = -1;
-    if (console) {
-        struct stat status;
-        /* Regular-file writes cannot promise strict NIO, including on macOS. */
-        if (fstat(STDOUT_FILENO, &status)) return 1;
-        if (!S_ISFIFO(status.st_mode) && !S_ISSOCK(status.st_mode) &&
-                !(S_ISCHR(status.st_mode) && isatty(STDOUT_FILENO))) return 1;
-        r->fd = dup(STDOUT_FILENO);
-        if (r->fd < 0) return 1;
-        r->original_flags = fcntl(r->fd, F_GETFL);
-        if (r->original_flags < 0) { close(r->fd); return 1; }
-        if (fcntl(r->fd, F_SETFL, r->original_flags | O_NONBLOCK)) { close(r->fd); return 1; }
+static int descriptor_supported(int fd, struct stat *status) {
+    if (fstat(fd, status)) return 0;
+    if (!S_ISFIFO(status->st_mode) && !S_ISSOCK(status->st_mode) &&
+            !(S_ISCHR(status->st_mode) && isatty(fd))) return 0;
+    int flags = fcntl(fd, F_GETFL);
+    return flags >= 0 && (flags & O_ACCMODE) != O_RDONLY;
+}
+static void init_lane(OutputLane *lane) {
+    atomic_init(&lane->head, 0); atomic_init(&lane->tail, 0);
+    atomic_init(&lane->failed, 0); atomic_init(&lane->done, 0);
+    lane->fd = lane->wake[0] = lane->wake[1] = -1;
+}
+static int start_lane(OutputLane *r, int fd) {
+    r->fd = dup(fd);
+    if (r->fd < 0) return 0;
+    r->original_flags = fcntl(r->fd, F_GETFL);
+    if (r->original_flags < 0) { close(r->fd); return 0; }
+    if (fcntl(r->fd, F_SETFL, r->original_flags | O_NONBLOCK)) { close(r->fd); return 0; }
 #ifdef F_SETNOSIGPIPE
-        /* Darwin's per-descriptor protection also covers pipes; do not alter
-         * the embedding process's global SIGPIPE disposition. */
-        if (fcntl(r->fd, F_SETNOSIGPIPE, 1)) goto fail;
+    if (fcntl(r->fd, F_SETNOSIGPIPE, 1)) goto fail;
 #endif
-        if (pipe(r->wake)) goto fail;
-        for (int i = 0; i != 2; ++i) {
-            int flags = fcntl(r->wake[i], F_GETFL);
-            if (flags < 0 || fcntl(r->wake[i], F_SETFL, flags | O_NONBLOCK)) goto fail;
-            if (fcntl(r->wake[i], F_SETFD, FD_CLOEXEC)) goto fail;
-        }
-        if (fcntl(r->fd, F_SETFD, FD_CLOEXEC)) goto fail;
-#ifdef F_SETNOSIGPIPE
-        if (fcntl(r->wake[1], F_SETNOSIGPIPE, 1)) goto fail;
-#endif
-        if (pthread_create(&r->writer, NULL, output_reactor, r)) goto fail;
-        r->console = 1;
+    if (pipe(r->wake)) goto fail;
+    for (int i = 0; i != 2; ++i) {
+        int flags = fcntl(r->wake[i], F_GETFL);
+        if (flags < 0 || fcntl(r->wake[i], F_SETFL, flags | O_NONBLOCK)) goto fail;
+        if (fcntl(r->wake[i], F_SETFD, FD_CLOEXEC)) goto fail;
     }
+    if (fcntl(r->fd, F_SETFD, FD_CLOEXEC)) goto fail;
+#ifdef F_SETNOSIGPIPE
+    if (fcntl(r->wake[1], F_SETNOSIGPIPE, 1)) goto fail;
+#endif
+    if (pthread_create(&r->writer, NULL, output_reactor, r)) goto fail;
     r->active = 1;
-    return 0;
+    return 1;
 fail:
     for (int i = 0; i != 2; ++i) if (r->wake[i] >= 0) close(r->wake[i]);
     (void)fcntl(r->fd, F_SETFL, r->original_flags); close(r->fd);
-    return 1;
+    return 0;
+}
+static void finish_lanes(Region *r) {
+    /* Signal every lane before joining any lane: healthy peers can drain
+     * independently of a blocked or failed destination. */
+    for (int i = 0; i != 2; ++i) if (r->lanes[i].active) {
+        atomic_store_explicit(&r->lanes[i].done, 1, memory_order_release);
+        wake_writer(&r->lanes[i]);
+    }
+    for (int i = 0; i != 2; ++i) if (r->lanes[i].active) {
+        OutputLane *lane = &r->lanes[i];
+        if (pthread_join(lane->writer, NULL)) abort();
+        if (fcntl(lane->fd, F_SETFL, lane->original_flags)) atomic_store(&lane->failed, 1);
+        close(lane->fd); close(lane->wake[0]); close(lane->wake[1]); lane->active = 0;
+    }
+}
+int64_t ores_string_region_begin_outputs(int64_t mask) {
+    Region *r = &region;
+    if (r->active || mask < 0 || mask > 3) return 1;
+    memset(r, 0, sizeof *r);
+    atomic_init(&r->failed, 0);
+    for (int i = 0; i != 2; ++i) init_lane(&r->lanes[i]);
+    r->mask = (int)mask; r->diagnostic_lane = 1;
+    struct stat out_status, err_status;
+    /* Validate all requested descriptors before changing either open-file
+     * description. No ambient fd3 discovery; regular-file NIO unsupported. */
+    if ((mask & 1) && !descriptor_supported(STDOUT_FILENO, &out_status)) return 1;
+    if ((mask & 2) && !descriptor_supported(STDERR_FILENO, &err_status)) return 1;
+    const int shared = mask == 3 && out_status.st_dev == err_status.st_dev &&
+        out_status.st_ino == err_status.st_ino && out_status.st_rdev == err_status.st_rdev;
+    if (shared) {
+        /* Explicitly aliased physical sink: preserve one FIFO and one flag
+         * restoration. stderr is the canonical physical diagnostic sink. */
+        r->diagnostic_lane = 0;
+        if (!start_lane(&r->lanes[0], STDERR_FILENO)) return 1;
+    } else {
+        if ((mask & 1) && !start_lane(&r->lanes[0], STDOUT_FILENO)) return 1;
+        if ((mask & 2) && !start_lane(&r->lanes[1], STDERR_FILENO)) {
+            finish_lanes(r); return 1;
+        }
+    }
+    r->active = 1;
+    return 0;
+}
+/* Keep the legacy stdout-only boolean ABI for older generated guests. */
+int64_t ores_string_region_begin(int64_t console) {
+    return ores_string_region_begin_outputs(console ? 1 : 0);
 }
 static int64_t publish(String value) {
     Region *r = &region;
@@ -273,18 +320,37 @@ OresStringViewsStatus ores_string_region_publish_views(
     return ORES_STRING_VIEWS_OK;
 }
 
-int64_t ores_string_print(int64_t handle, int64_t newline) {
+static int64_t print_to(int64_t handle, int64_t newline, int diagnostic) {
     Region *r = &region;
-    String value = lookup(handle);
-    size_t head = atomic_load_explicit(&r->head, memory_order_relaxed);
-    if (!r->console || atomic_load(&r->failed) ||
-            head - atomic_load_explicit(&r->tail, memory_order_acquire) == OUTPUT_SLOTS) {
+    const int required = diagnostic ? 2 : 1;
+    if (!r->active || !(r->mask & required) || atomic_load(&r->failed)) {
         atomic_store(&r->failed, 1); return 1;
     }
-    r->output[head % OUTPUT_SLOTS] = (Output){value, newline != 0};
-    atomic_store_explicit(&r->head, head + 1, memory_order_release);
-    wake_writer(r);
+    OutputLane *lane = &r->lanes[diagnostic ? r->diagnostic_lane : 0];
+    if (!lane->active || atomic_load(&lane->failed)) return 1;
+    String value = lookup(handle);
+    if (atomic_load(&r->failed)) return 1;
+    if (diagnostic && ((newline != 0 && newline != 1) ||
+            value.size > 65536u - (size_t)newline)) {
+        atomic_store(&r->failed, 1); return 1;
+    }
+    size_t head = atomic_load_explicit(&lane->head, memory_order_relaxed);
+    if (head - atomic_load_explicit(&lane->tail, memory_order_acquire) == OUTPUT_SLOTS) {
+        atomic_store(&lane->failed, 1); return 1;
+    }
+    lane->output[head % OUTPUT_SLOTS] = (Output){value, newline != 0};
+    atomic_store_explicit(&lane->head, head + 1, memory_order_release);
+    wake_writer(lane);
     return 0;
+}
+int64_t ores_string_print(int64_t handle, int64_t newline) {
+    return print_to(handle, newline, 0);
+}
+int64_t ores_string_print_error(int64_t handle, int64_t newline) {
+    return print_to(handle, newline, 1);
+}
+int64_t ores_string_print_metadata(int64_t handle, int64_t newline) {
+    return print_to(handle, newline, 1);
 }
 /* Render a complete variadic display record before publishing any output.
  * All source operands have already been evaluated by the compiler. Handles
@@ -292,7 +358,8 @@ int64_t ores_string_print(int64_t handle, int64_t newline) {
 int64_t ores_string_print_record(const int64_t *handles, int64_t count, int64_t spaced, int64_t newline) {
     enum { RECORD_LIMIT = 65536, ARG_LIMIT = 32 };
     Region *r = &region;
-    if (!r->active || !r->console || atomic_load(&r->failed) ||
+    if (atomic_load(&r->lanes[0].failed)) return 1;
+    if (!r->active || !(r->mask & 1) || !r->lanes[0].active || atomic_load(&r->failed) ||
             count < 0 || count > ARG_LIMIT || (count && !handles) ||
             (spaced != 0 && spaced != 1) || (newline != 0 && newline != 1))
         goto fail;
@@ -330,24 +397,15 @@ fail:
  * text printed before the panic is not lost (Java flushes stdout per write). */
 void ores_string_panic_flush(void) {
     Region *r = &region;
-    if (!r->active || !r->console) return;
-    atomic_store_explicit(&r->done, 1, memory_order_release);
-    wake_writer(r);
-    (void)pthread_join(r->writer, NULL);
-    r->console = 0;
+    if (!r->active) return;
+    finish_lanes(r);
 }
 int64_t ores_string_region_end(void) {
     Region *r = &region;
     if (!r->active) return 1;
-    if (r->console) {
-        atomic_store_explicit(&r->done, 1, memory_order_release);
-        wake_writer(r);
-        /* Join occurs in the OS wrapper after guest code, before region drop. */
-        if (pthread_join(r->writer, NULL)) abort();
-        if (fcntl(r->fd, F_SETFL, r->original_flags)) atomic_store(&r->failed, 1);
-        close(r->fd); close(r->wake[0]); close(r->wake[1]);
-    }
+    finish_lanes(r);
     for (size_t i = 0; i != r->count; ++i) free(r->strings[i].owned);
     free(r->strings); r->strings = NULL; r->active = 0;
-    return atomic_load(&r->failed) ? 1 : 0;
+    return atomic_load(&r->failed) || atomic_load(&r->lanes[0].failed) ||
+        atomic_load(&r->lanes[1].failed) ? 1 : 0;
 }

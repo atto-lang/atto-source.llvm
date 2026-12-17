@@ -3,6 +3,7 @@
 #include "oreslang/backend/LlvmCodegen.hpp"
 #include "oreslang/backend/VerifiedScalarPromotionV1.hpp"
 #include "oreslang/backend/IndexVerifiedLlvmCfgV1.hpp"
+#include "oreslang/backend/IndexCfgReceiptBudgetV1.hpp"
 #include "oreslang/backend/ContinuationCheckpointGraphV1.hpp"
 #include "oreslang/backend/PointerIntCodegen.hpp"
 #include "oreslang/backend/NativeFlatClasses.hpp"
@@ -33,6 +34,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "oreslang/backend/LlvmCompat.hpp"
+#include "oreslang/backend/AttoActorCodeImageV1.hpp"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
@@ -381,6 +383,17 @@ llvm::Value* lower(const Expression& expr,
         case Expression::Kind::Console: {
             auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             auto* module = builder.GetInsertBlock()->getModule();
+            if (expr.console_target != Expression::ConsoleTarget::Stdout) {
+                if (expr.left->kind != Expression::Kind::String || !expr.arguments.empty() ||
+                    (expr.name != "print" && expr.name != "println") ||
+                    expr.left->name.size() > 65536 - static_cast<std::size_t>(expr.name == "println"))
+                    throw std::runtime_error("E_STDIO_LITERAL: invalid native diagnostic lowering");
+                auto runtime = module->getOrInsertFunction(
+                    expr.console_target == Expression::ConsoleTarget::Metadata
+                        ? "ores_string_print_metadata" : "ores_string_print_error",
+                    llvm::FunctionType::get(i64, {i64, i64}, false));
+                return builder.CreateCall(runtime, {value, llvm::ConstantInt::get(i64, expr.name == "println")}, "diagnostic.status");
+            }
             if (!expr.arguments.empty() || expr.name == "log") {
                 if (expr.arguments.size() > 31 ||
                         expr.console_argument_types.size() != expr.arguments.size())
@@ -1400,7 +1413,13 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                                   const std::vector<CheckedLogSiteV1>& checked_sites,
                                   bool tenant_vm_guest,
                                   const std::unordered_set<std::string>& interface_declarations,
-                                  const char* hosted_linux_triple = nullptr, std::string* cfg_functions = nullptr) {
+                                  const char* hosted_linux_triple = nullptr, std::string* cfg_functions = nullptr,
+                                  bool atto_scalar_actor_abi = false) {
+    if (atto_scalar_actor_abi && (!wasm32_target || tenant_vm_guest || source.actors.size() != 1 ||
+            cortex_m_target || bounded_allocator_provider || !isolate_entry.empty() || actor_region_v1 ||
+            hosted_linux_triple || cfg_functions || !checked_routines.empty() || !checked_sites.empty() ||
+            !interface_declarations.empty()))
+        throw std::runtime_error("Atto scalar actor ABI requires one actor and isolated wasm32 lowering");
     for (const auto& fn : source.functions) {
         if (fn.bounded_actor_churn && (wasm32_target || cortex_m_target ||
                 bounded_allocator_provider || !isolate_entry.empty() || actor_region_v1 ||
@@ -1765,7 +1784,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         [](const Function& fn) { return fn.name == "main"; });
     const bool native_main = !wasm32_target && !cortex_m_target &&
         main_it != source.functions.end();
-    bool string_runtime = false, console_runtime = false, record_runtime = !source.sum_types.empty(), iteration_runtime = false;
+    bool string_runtime = false, record_runtime = !source.sum_types.empty(), iteration_runtime = false;
+    unsigned console_mask = 0;
     const NativeClassLayouts layouts(source);
     std::unordered_map<std::string, ClassDecl> flat_classes;
     for (const auto& cls : source.classes) flat_classes.emplace(cls.name, native_flat_class(cls, layouts));
@@ -1780,7 +1800,10 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         if (!e) return;
         if (e->kind == Expression::Kind::RecordConstruct && !class_owns_arrays(e->name)) record_runtime = true;
         if (e->kind == Expression::Kind::String || e->resolved_type == ScalarType::String) string_runtime = true;
-        if (e->kind == Expression::Kind::Console) console_runtime = string_runtime = true;
+        if (e->kind == Expression::Kind::Console) {
+            string_runtime = true;
+            console_mask |= e->console_target == Expression::ConsoleTarget::Stdout ? 1u : 2u;
+        }
         scan_string(e->left.get()); scan_string(e->right.get()); scan_string(e->condition.get());
         scan_string(e->condition_lhs.get()); scan_string(e->condition_rhs.get());
         scan_string(e->when_true.get()); scan_string(e->when_false.get());
@@ -2223,13 +2246,19 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             llvm::FunctionType::get(i64, {i64, native_ptr, i64}, false));
         for (const auto& actor : source.actors) {
             const std::string prefix = "oreslang_actor_" + actor.name + "_";
-            actorInits.emplace(actor.name, llvm::Function::Create(
+            auto* actorInit = llvm::Function::Create(
                 llvm::FunctionType::get(voidTy, {native_ptr, i64, i64}, false),
-                llvm::Function::ExternalLinkage, prefix + "init", module));
+                llvm::Function::ExternalLinkage, prefix + "init", module);
+            // Preserve the target's unwind attributes while selecting exactly
+            // one handler ABI (ordinary or task-backed).
+            if (cortex_m_target) actorInit->addFnAttr(llvm::Attribute::NoUnwind);
+            actorInits.emplace(actor.name, actorInit);
             if (actor.on_message.actor_task_await_name.empty()) {
-                actorHandlers.emplace(actor.name, llvm::Function::Create(
+                auto* actorHandler = llvm::Function::Create(
                     llvm::FunctionType::get(i64, {native_ptr, i64, i64, i64}, false),
-                    llvm::Function::ExternalLinkage, prefix + "on_message", module));
+                    llvm::Function::ExternalLinkage, prefix + "on_message", module);
+                if (cortex_m_target) actorHandler->addFnAttr(llvm::Attribute::NoUnwind);
+                actorHandlers.emplace(actor.name, actorHandler);
             } else {
                 sourceSpawnTask = module.getOrInsertFunction("oreslang_source_actor_spawn_task_id",
                     llvm::FunctionType::get(i64, {native_ptr, native_ptr, native_ptr, i64}, false));
@@ -2383,6 +2412,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 ? llvm::Function::InternalLinkage
                 : llvm::Function::ExternalLinkage,
             symbol, module);
+        if (cortex_m_target)
+            declaration->addFnAttr(llvm::Attribute::NoUnwind);
         // LLVM may silently uniquify a symbol after a collision with a
         // runtime/import declaration. That would sever the frozen dispatch
         // target even when our source-function symbol set is collision-free.
@@ -4425,6 +4456,24 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     // Native source actors execute only on OresVM scheduler turns. The
     // portable guest below uses an independent, no-import single-actor ABI.
     if (!wasm32_target) for (const auto& actor : source.actors) {
+        // Code-image descriptor v1: lets a trusted hot-deploy loader check
+        // that an independently compiled image targets the same actor-owned
+        // heap layout and DATA protocol before publishing its handler.
+        {
+            namespace img = atto::actor_image_v1;
+            auto* words = llvm::ArrayType::get(i64, img::kWords);
+            const std::uint64_t values[img::kWords] = {
+                img::kMagic, img::kAbiVersion, actor.fields.size(),
+                img::fnv1a64(img::state_schema_canonical(actor)),
+                img::fnv1a64(img::protocol_canonical(actor)),
+                img::flags(actor), img::fnv1a64(img::supervisor_protocol_canonical(actor))};
+            std::vector<llvm::Constant*> init;
+            for (std::uint64_t v : values) init.push_back(llvm::ConstantInt::get(i64, v));
+            auto* descriptor = new llvm::GlobalVariable(module, words, true,
+                llvm::GlobalValue::ExternalLinkage, llvm::ConstantArray::get(words, init),
+                "atto_actor_" + actor.name + "_abi_v1");
+            descriptor->setAlignment(llvm::Align(8));
+        }
         auto* ctor = actorInits.at(actor.name);
         llvm::BasicBlock* initial = llvm::BasicBlock::Create(context, "entry", ctor);
         llvm::IRBuilder<> init(initial);
@@ -4552,7 +4601,13 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             actor_index < (tenant_vm_guest ? source.actors.size() : std::size_t{1}); ++actor_index) {
         const auto& actor = source.actors[actor_index];
         const std::string export_prefix = tenant_vm_guest
-            ? "oreslang_vm_actor_" + std::to_string(actor_index) + "_" : std::string("oreslang_wasm_actor_");
+            ? "oreslang_vm_actor_" + std::to_string(actor_index) + "_"
+            : std::string(atto_scalar_actor_abi ? "atto_wasm_actor_" : "oreslang_wasm_actor_");
+        if (atto_scalar_actor_abi) {
+            for (const auto* suffix : {"init", "on_message", "teardown"})
+                if (module.getNamedValue(export_prefix + suffix))
+                    throw std::runtime_error("reserved Atto scalar actor ABI symbol collision");
+        }
         auto* voidTy = llvm::Type::getVoidTy(context);
         auto* zero = llvm::ConstantInt::get(i64, 0);
         auto* one = llvm::ConstantInt::get(i64, 1);
@@ -4770,11 +4825,12 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         llvm::FunctionCallee string_end;
         llvm::FunctionCallee record_end;
         if (string_runtime) {
-            auto begin = module.getOrInsertFunction("ores_string_region_begin",
+            auto begin = module.getOrInsertFunction(
+                (console_mask & 2u) ? "ores_string_region_begin_outputs" : "ores_string_region_begin",
                 llvm::FunctionType::get(i64, {i64}, false));
             string_end = module.getOrInsertFunction("ores_string_region_end",
                 llvm::FunctionType::get(i64, {}, false));
-            auto* status = builder.CreateCall(begin, {llvm::ConstantInt::get(i64, console_runtime)});
+            auto* status = builder.CreateCall(begin, {llvm::ConstantInt::get(i64, console_mask)});
             auto* ready = llvm::BasicBlock::Create(context, "string.region.ready", host_main);
             auto* failed = llvm::BasicBlock::Create(context, "string.region.error", host_main);
             builder.CreateCondBr(builder.CreateICmpEQ(status, llvm::ConstantInt::get(i64, 0)), ready, failed);
@@ -4972,13 +5028,16 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target,
                                   const std::string& isolate_entry, bool actor_region_v1,
                                   const std::vector<CheckedSourceRoutineV1>& checked_routines,
                                   const std::vector<CheckedLogSiteV1>& checked_sites,
-                                  bool tenant_vm_guest, const char* hosted_linux_triple) {
+                                  bool tenant_vm_guest, const char* hosted_linux_triple,
+                                  bool atto_scalar_actor_abi) {
     return emit_verified_llvm_ir_impl(source, wasm32_target, cortex_m_target,
         bounded_allocator_provider, isolate_entry, actor_region_v1,
-        checked_routines, checked_sites, tenant_vm_guest, {}, hosted_linux_triple);
+        checked_routines, checked_sites, tenant_vm_guest, {}, hosted_linux_triple, nullptr, atto_scalar_actor_abi);
 }
 
 std::string emit_verified_scalar_cfg_v1(const Program& source, std::string_view text, std::string_view unit) {
+    if (!index_cfg_receipt_budget_v1::quoted_unit_fits(unit))
+        throw std::runtime_error("CFG receipt byte budget");
     // Reuse the existing closed-declaration gate; the actual body is obtained
     // from verified LLVM instructions, not the declaration facts.
     (void)index_facts_v1::declarations(source,text,unit,/*allow_public_cfg=*/true);
@@ -4986,9 +5045,12 @@ std::string emit_verified_scalar_cfg_v1(const Program& source, std::string_view 
     (void)emit_verified_llvm_ir_impl(source,false,false,false,{},false,{},{},false,{},nullptr,&functions);
     if (functions.empty()) throw std::runtime_error("lowering did not reach CFG receipt hook");
     const auto digest=package_interface::sha256(std::vector<std::uint8_t>(text.begin(),text.end()));
-    return "{\"schema\":\"atto-index-scalar-cfg-v1\",\"producer\":\"atto-source.llvm\",\"unit\":"+
+    auto receipt = "{\"schema\":\"atto-index-scalar-cfg-v1\",\"producer\":\"atto-source.llvm\",\"unit\":"+
         index_facts_v1::json_unit(unit)+",\"source_sha256\":"+index_facts_v1::json_ascii(digest)+
         ",\"scope\":\"normal-flow-scalar-ssa\",\"functions\":["+functions+"]}";
+    if (!index_cfg_receipt_budget_v1::body_fits(receipt.size()))
+        throw std::runtime_error("CFG receipt byte budget");
+    return receipt;
 }
 
 std::string emit_verified_scalar_namespace_consumer(

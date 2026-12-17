@@ -61,12 +61,17 @@ struct Expression {
     // Minted ONLY by the parser for a compiler-owned Box<int>.get() call.
     // The raw Box owner is non-Copy and must never lower as an i64 value.
     bool native_box_read = false;
+    // Source-only unresolved name-bearing argument. Pair-aware binding must
+    // prove the effective key/type before any native scalar emission.
+    bool named_pun = false;
     mutable ScalarType resolved_type = ScalarType::I64;
     ScalarType cast_target = ScalarType::I64; // checked, identity-only native scalar cast
     mutable std::string resolved_class;
     std::string name;
     // Preserve source receiver through native endpoint admission, before lowering.
     std::string console_receiver;
+    enum class ConsoleTarget { Stdout, Stderr, Metadata };
+    ConsoleTarget console_target = ConsoleTarget::Stdout;
     // Checked scalar types of the remaining variadic operands, in lexical order.
     mutable std::vector<ScalarType> console_argument_types;
     std::unique_ptr<Expression> left;
@@ -106,7 +111,7 @@ struct Expression {
 inline std::optional<ScalarType> closed_recur_operand(
         const Expression& e, const std::vector<std::string>& scope, unsigned depth = 0) {
     using K = Expression::Kind;
-    if (depth > 32 || e.native_box_read || !e.resolved_class.empty() ||
+    if (depth > 32 || e.native_box_read || e.named_pun || !e.resolved_class.empty() ||
         !e.sum_type.empty() || !e.arguments.empty() || !e.argument_names.empty() ||
         !e.type_arguments.empty() || e.type_arguments_present || e.trap_origin ||
         e.pipeline_stage || e.condition || e.condition_lhs || e.condition_rhs ||
@@ -180,6 +185,13 @@ inline bool native_trap_pure_integer(const Expression& e, std::size_t depth = 0)
 }
 
 
+// Compile-time readonly structural projection metadata. The parser and
+// lowering must explicitly resolve/admit this before it can affect the ABI.
+struct StructuralField {
+    std::string name;
+    ScalarType scalar_type = ScalarType::I64;
+};
+
 struct Parameter {
     enum class Mode { Value, Borrow, BorrowMut };
     std::string name;
@@ -189,6 +201,9 @@ struct Parameter {
     ScalarType scalar_type = ScalarType::I64;
     Mode mode = Mode::Value;
     std::string sum_type;
+    // Append to preserve the existing positional aggregate member order.
+    std::string structural_contract{};
+    std::vector<StructuralField> structural_fields{};
 };
 
 // Immutable, lexical i64 slot with initializer-before-publication semantics.
@@ -595,6 +610,10 @@ struct ModuleContract {
 // without claiming full generic/typeclass or cross-unit linker support.
 struct TypeOnlyDecl {
     enum class Kind { Alias, Trait, Interface };
+    struct Field {
+        std::string name;
+        std::string type_name; // scalar or transparent scalar alias; unresolved
+    };
     struct Constraint {
         enum class Kind { MinInclusive, MaxInclusive };
         Kind kind = Kind::MinInclusive;
@@ -613,6 +632,8 @@ struct TypeOnlyDecl {
     std::vector<Constraint> constraints; // canonical min then max, compiler-only
     std::vector<std::string> parents;
     std::vector<Method> methods;
+    // Declaration-only slots; no implicit runtime shape or nominal ABI cast.
+    std::vector<Field> fields{};
 };
 
 // First AOT-only resumable source slice. No owned borrows, calls, FFI,
@@ -817,6 +838,9 @@ inline bool valid_bounded_actor_churn_program(const Program& source, const Funct
 // Actors remain incompatible with wasm32. The only admitted source suspension
 // is one zero-local actor lifecycle await in trusted zero-argument main:
 // direct/typed get_ready readiness or explicit ActorRef.get_done().
+// Host-only first declaration inspection; never returns a Program or validates callable bodies.
+std::vector<std::string> inspect_par_unary_graph_rows(std::string_view source);
+
 Program parse_program(std::string_view source, bool experimental_owned_int = false,
                       bool experimental_rt_scalar_loop = false,
                       bool experimental_pointer_int_aot = false,

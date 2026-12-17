@@ -173,6 +173,13 @@ int main(void) {
         assert(out == NULL && fail_next == 0);
     }
     assert(ctx.calls == 1);
+    /* Declared staging budget (CBC21 HU14): one byte short is refused before
+     * anything is allocated or the transform runs; the exact size is admitted
+     * below by migrate.ok's budgeted twin. */
+    const uint64_t staged = atto_actor_heap_migrate_staged_bytes_v1(heap, 8, 4);
+    assert(staged != 0 && atto_actor_heap_migrate_staged_bytes_v1(heap, 8, 9) == 0);
+    line("migrate.over_budget", atto_actor_heap_migrate_budgeted_v1(heap, 7, 1, 2, 8, 4, v2_mutable, to_v2, &ctx, staged - 1, &out));
+    assert(out == NULL && ctx.calls == 1);
     t = ores_actor_i64_heap_enter(heap, 7, 1);
     printf("v1.fields %lld %lld %lld\n",
            (long long) ores_actor_i64_heap_field_read(heap, t.domain, t.epoch, 0),
@@ -183,7 +190,7 @@ int main(void) {
 
     /* Schema change: v1 (3 fields) -> v2 (4 fields), new incarnation. */
     const unsigned before = outstanding();
-    line("migrate.ok", atto_actor_heap_migrate_v1(heap, 7, 1, 2, 8, 4, v2_mutable, to_v2, &ctx, &out));
+    line("migrate.ok", atto_actor_heap_migrate_budgeted_v1(heap, 7, 1, 2, 8, 4, v2_mutable, to_v2, &ctx, staged, &out));
     assert(out && out != heap && ctx.calls == 2);
     assert(outstanding() == before); /* old heap + both buffers freed, new one live */
     OresActorI64Heap* v2 = out;
