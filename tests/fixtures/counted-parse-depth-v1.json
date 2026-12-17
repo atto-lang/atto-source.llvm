@@ -1,0 +1,42 @@
+{
+  "schema": "atto.counted-parse-depth-v1",
+  "scope": "parenthesized scalar recursion bound independent of AST node count; one leaf plus at most 63 groups",
+  "cases": [
+    {
+      "id": "count-group-depth-64",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) {\n    when readch a: int v -> { return v; }\n  };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "projection-group-depth-64",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(1) {\n    when readch a: int v -> { return (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((v))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))); }\n  };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "count-group-depth-65",
+      "mode": "reject",
+      "diagnostic": "budget",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) {\n    when readch a: int v -> { return v; }\n  };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "projection-group-depth-65",
+      "mode": "reject",
+      "diagnostic": "budget",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(1) {\n    when readch a: int v -> { return ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((v)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))); }\n  };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "count-group-depth-257",
+      "mode": "reject",
+      "diagnostic": "budget",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) {\n    when readch a: int v -> { return v; }\n  };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "projection-group-depth-257",
+      "mode": "reject",
+      "diagnostic": "budget",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42;\n  val Array[int] values = await select<int>(1) {\n    when readch a: int v -> { return ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((v)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))); }\n  };\n  return values[0];\n}\n"
+    }
+  ]
+}
