@@ -29,6 +29,17 @@ target_link_libraries(oreslang-llvmc PRIVATE ${ORE_LLVM_LIBS})
 
 include(CTest)
 if(BUILD_TESTING)
+    # Trusted owner-lane policy retention, not compiled guest middleware.
+    add_executable(oreslang-native-supervisor-policy-slot-test
+        tests/native_supervisor_policy_slot_test.cpp)
+    target_include_directories(oreslang-native-supervisor-policy-slot-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime")
+    target_compile_options(oreslang-native-supervisor-policy-slot-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME native_supervisor_policy_slot_host_only
+        COMMAND oreslang-native-supervisor-policy-slot-test)
+    set_tests_properties(native_supervisor_policy_slot_host_only PROPERTIES TIMEOUT 60)
+
     # CPU-only MoE planning parity proof. NOT an Oreslang guest or GPU kernel.
     add_executable(oreslang-native-neural-moe-plan-test
         tests/neural_moe_routing_plan_test.cpp)
