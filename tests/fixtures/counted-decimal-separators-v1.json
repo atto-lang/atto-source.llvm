@@ -1,0 +1,54 @@
+{
+  "schema": "atto.counted-decimal-separators-v1",
+  "scope": "restricted counted-ready scalar decimal token validation and signed i64 bounds",
+  "cases": [
+    {
+      "id": "grouped-decimal",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 4_2;\n  val Array[int] values = await select<int>(0_1) { when readch a: int n -> { return n; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "signed-minimum-grouped",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, -9_223_372_036_854_775_808;\n  val Array[int] values = await select<int>(1) { when readch a: int n -> { return n + 9_223_372_036_854_775_807 + 43; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "leading-zero",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 0_0_4_2;\n  val Array[int] values = await select<int>(1) { when readch a: int n -> { return n; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "double-separator",
+      "mode": "reject",
+      "diagnostic": "literal",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 4__2;\n  val Array[int] values = await select<int>(1) { when readch a: int n -> { return n; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "trailing-separator",
+      "mode": "reject",
+      "diagnostic": "literal",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 42_;\n  val Array[int] values = await select<int>(1) { when readch a: int n -> { return n; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "negative-double-separator",
+      "mode": "reject",
+      "diagnostic": "literal",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, -4__2;\n  val Array[int] values = await select<int>(1) { when readch a: int n -> { return n; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "above-max",
+      "mode": "reject",
+      "diagnostic": "literal",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, 9_223_372_036_854_775_808;\n  val Array[int] values = await select<int>(1) { when readch a: int n -> { return n; } };\n  return values[0];\n}\n"
+    },
+    {
+      "id": "below-min",
+      "mode": "reject",
+      "diagnostic": "literal",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(1);\n  writech a, -9_223_372_036_854_775_809;\n  val Array[int] values = await select<int>(1) { when readch a: int n -> { return n; } };\n  return values[0];\n}\n"
+    }
+  ]
+}

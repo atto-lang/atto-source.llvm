@@ -1,0 +1,89 @@
+name: Pipe template native host witnesses
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/frontend/pipe_template*_v1.hpp'
+      - 'verification/pipe_template*_witness.cpp'
+      - 'verification/pipe_template_native_guest.sh'
+      - 'src/main/cpp/oreslang/frontend/Parser.cpp'
+      - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
+      - 'src/main/cpp/oreslang/backend/ScalarLoopLowering.cpp'
+      - 'CMakeLists.txt'
+      - '.github/workflows/pipe-template-native-v1.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/cpp/oreslang/frontend/pipe_template*_v1.hpp'
+      - 'verification/pipe_template*_witness.cpp'
+      - 'verification/pipe_template_native_guest.sh'
+      - 'src/main/cpp/oreslang/frontend/Parser.cpp'
+      - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
+      - 'src/main/cpp/oreslang/backend/ScalarLoopLowering.cpp'
+      - 'CMakeLists.txt'
+      - '.github/workflows/pipe-template-native-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute static and dynamic host witnesses
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          "$CXX" --version
+          for witness in pipe_template_text_witness pipe_template_segments_witness; do
+            "$CXX" -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -Isrc/main/cpp/oreslang/frontend "verification/$witness.cpp" -o "$work/$witness"
+            "$work/$witness"
+          done
+          # libstdc++ regex internals trigger GCC's maybe-uninitialized warning.
+          # Restrict the suppression to this independent oracle, not production witnesses.
+          extra=()
+          if test "$CXX" = g++; then extra+=(-Wno-maybe-uninitialized); fi
+          "$CXX" -std=c++17 -O1 -Wall -Wextra -Werror "${extra[@]}" -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -Isrc/main/cpp/oreslang/frontend verification/pipe_template_raw_refinement_witness.cpp -o "$work/raw-refinement"
+          "$work/raw-refinement"
+          git hash-object verification/pipe_template_raw_refinement_witness.cpp
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object src/main/cpp/oreslang/frontend/pipe_template_text_v1.hpp src/main/cpp/oreslang/frontend/pipe_template_segments_v1.hpp verification/pipe_template_text_witness.cpp verification/pipe_template_segments_witness.cpp
+          echo 'HOST_ONLY: no compiler guest, AOT, or SQL evidence'
+
+  native-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build compiler with matching LLVM and Clang
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential cmake clang-18 llvm-18-dev
+          clang-18 --version
+          llvm-config-18 --version
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config-18 --cmakedir)" -DORE_CLANG="$(command -v clang-18)"
+          cmake --build build --target oreslang-llvmc oreslang-native-string-region-test --parallel 2
+      - name: Run actual native template guests and affected compiler regressions
+        run: |
+          set -euo pipefail
+          bash verification/pipe_template_native_guest.sh "$PWD/build/oreslang-llvmc" "$(command -v clang-18)"
+          ctest --test-dir build --output-on-failure --no-tests=error -R '^(native_string_region_lifetime_and_budgets|native_owned_lexical_lifetime|native_owned_local_shared_borrow|native_owned_local_mutable_borrow|native_class_final_read|native_class_colon_write|reject_native_bare_fixed_slot_write|native_class_val_final_mut_read|source_actor_compiled_task_await_release|source_actor_compiled_task_await_sanitize|source_actor_compiled_native_lifecycle|source_actor_compiled_native_asan_ubsan)$'

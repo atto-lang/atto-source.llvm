@@ -1,0 +1,27 @@
+name: Physical receipt race product (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['tests/physical_receipt_race_product_test.cpp', 'src/main/cpp/oreslang/runtime/PoolRetirementRegistryV1.hpp', '.github/workflows/physical-receipt-race-product.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++17 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime tests/physical_receipt_race_product_test.cpp -o "$RUNNER_TEMP/race"
+            timeout 120 "$RUNNER_TEMP/race"
+          done

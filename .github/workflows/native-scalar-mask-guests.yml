@@ -1,0 +1,37 @@
+name: Native scalar mask compiled guest qualification
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'frontend/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/native_scalar_mask_guest.mjs'
+      - '.github/workflows/native-scalar-mask-guests.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact head and actual native guest execution
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD^{tree}
+          test -z "$(git status --porcelain)"
+          git hash-object src/main.rs frontend/src/check.rs tests/native_scalar_mask_guest.mjs
+          rustc --version
+          clang --version
+          node --version
+          cargo build --locked --bin atto-llvm
+          ATTO_LLVM="$PWD/target/debug/atto-llvm" node tests/native_scalar_mask_guest.mjs | tee "$RUNNER_TEMP/mask-guest.log"
+          grep -Fx 'NATIVE_MASK_GUEST_PASS probes=143 executions=22 negative=2' "$RUNNER_TEMP/mask-guest.log"
+          git diff --exit-code HEAD

@@ -5,6 +5,12 @@
 #undef NDEBUG
 #endif
 #include <atomic>
+#include <algorithm>
+#include <mutex>
+#include <set>
+#include <vector>
+#include <sys/socket.h>
+#include <netinet/in.h>
 #include <cassert>
 #include <chrono>
 #include <cstdint>
@@ -60,7 +66,148 @@ static bool cancel(OresNativeVM* vm, OresNativeNioWatch watch_value) {
     return false;
 }
 
+
+// Host-only: occupy every SHARED carrier; actual NIO and a separate MAIN
+// domain continue. Same-domain actor CONTROL must remain single-flight.
+struct MixedProgress {
+    std::atomic<unsigned> entered{0}, exited{0}, supervisor{0}, local_control{0};
+    std::atomic<uint64_t> work{0};
+    std::atomic<bool> release{false};
+    std::mutex mutex;
+    std::set<std::thread::id> carriers;
+};
+static void mixed_cpu(void* opaque, size_t, uint64_t value) {
+    auto& m = *static_cast<MixedProgress*>(opaque);
+    assert(value == 1);
+    {
+        std::lock_guard<std::mutex> lock(m.mutex);
+        m.carriers.insert(std::this_thread::get_id());
+    }
+    m.entered.fetch_add(1, std::memory_order_release);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!m.release.load(std::memory_order_acquire)) {
+        assert(std::chrono::steady_clock::now() < deadline);
+        m.work.fetch_add(1, std::memory_order_relaxed);
+    }
+    m.exited.fetch_add(1, std::memory_order_release);
+}
+static void mixed_supervisor(void* opaque, size_t, uint64_t value) {
+    auto& m = *static_cast<MixedProgress*>(opaque);
+    assert(value == 2);
+    m.supervisor.fetch_add(1, std::memory_order_release);
+}
+static void mixed_local_control(void* opaque, size_t, uint64_t value) {
+    auto& m = *static_cast<MixedProgress*>(opaque);
+    assert(value == 3);
+    assert(m.release.load(std::memory_order_acquire));
+    m.local_control.fetch_add(1, std::memory_order_release);
+}
+static void await_count(std::atomic<unsigned>& count, unsigned expected) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (count.load(std::memory_order_acquire) < expected) {
+        assert(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::yield();
+    }
+    assert(count.load(std::memory_order_acquire) == expected);
+}
+static void mixed_progress(unsigned n) {
+    MixedProgress m;
+    auto cfg = configuration();
+    auto& shared = cfg.domains[ORES_NATIVE_VM_SHARED];
+    shared.actor_slots = n;
+    shared.carrier_workers = n;
+    shared.on_message = mixed_cpu;
+    shared.on_control = mixed_local_control;
+    shared.context = &m;
+    auto& main = cfg.domains[ORES_NATIVE_VM_MAIN];
+    main.on_control = mixed_supervisor;
+    main.context = &m;
+    auto* vm = ores_native_vm_open(&cfg);
+    assert(vm);
+    assert(ores_native_vm_start_main_control_loop(vm));
+    assert(ores_native_vm_enable_nio(vm, 1, 0, 1));
+    auto sup = ores_native_vm_spawn(vm, ORES_NATIVE_VM_MAIN, 0);
+    assert(sup.scheduler_domain);
+    std::vector<OresNativeActorRef> actors;
+    for (unsigned i=0;i<n;++i) {
+        auto a=ores_native_vm_spawn(vm, ORES_NATIVE_VM_SHARED, i);
+        assert(a.scheduler_domain);
+        actors.push_back(a);
+    }
+    for (auto a:actors)
+        assert(ores_native_vm_try_send(vm, ORES_NATIVE_VM_SHARED, a, 1)==ORES_NATIVE_SEND_ACCEPTED);
+    await_count(m.entered,n);
+    {
+        std::lock_guard<std::mutex> lock(m.mutex);
+        assert(m.carriers.size()==n);
+    }
+    assert(ores_native_vm_started_carriers(vm, ORES_NATIVE_VM_SHARED)==n);
+    const int listener=::socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
+    assert(listener>=0);
+    sockaddr_in addr{};
+    addr.sin_family=AF_INET;
+    addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    assert(::bind(listener,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0);
+    assert(::listen(listener,1)==0);
+    socklen_t length=sizeof(addr);
+    assert(::getsockname(listener,reinterpret_cast<sockaddr*>(&addr),&length)==0);
+    const int writer=::socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
+    assert(writer>=0);
+    assert(::connect(writer,reinterpret_cast<sockaddr*>(&addr),length)==0);
+    const int reader=::accept4(listener,nullptr,nullptr,SOCK_NONBLOCK|SOCK_CLOEXEC);
+    assert(reader>=0);
+    NativeTransportCallbackGate gate(17,19,23,29);
+    assert(ores_native_vm_publish_control(vm, ORES_NATIVE_VM_SHARED, actors[0],3));
+    const auto prior=m.work.load(std::memory_order_relaxed);
+    uint64_t max_ns=0;
+    for(unsigned i=0;i<32;++i) {
+        const auto start=std::chrono::steady_clock::now();
+        const auto w=watch(vm,gate,reader);
+        const unsigned char byte=static_cast<unsigned char>(i);
+        assert(::write(writer,&byte,1)==1);
+        auto completed=pop(vm);
+        assert(completed.event.outcome==ORES_NATIVE_NIO_READY);
+        assert(completed.event.watch.ticket==w.ticket);
+        unsigned char got=255;
+        assert(::read(reader,&got,1)==1&&got==byte);
+        assert(vm_nio_actor_acknowledge(vm,completed));
+        assert(ores_native_vm_publish_control(vm,ORES_NATIVE_VM_MAIN,sup,2));
+        await_count(m.supervisor,i+1);
+        const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-start).count();
+        max_ns=std::max(max_ns,static_cast<uint64_t>(elapsed));
+        assert(m.exited.load(std::memory_order_acquire)==0);
+        assert(m.local_control.load(std::memory_order_acquire)==0);
+    }
+    assert(m.work.load(std::memory_order_relaxed)>prior);
+    gate.stop_admission();
+    assert(gate.try_drain());
+    const auto wakes=ores_native_vm_control_wakes_dispatched(vm);
+    assert(ores_native_vm_control_notify(vm,ORES_NATIVE_VM_SHARED));
+    const auto wake_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(ores_native_vm_control_wakes_dispatched(vm)==wakes) {
+        assert(std::chrono::steady_clock::now()<wake_deadline);
+        std::this_thread::yield();
+    }
+    assert(m.exited.load(std::memory_order_acquire)==0);
+    m.release.store(true,std::memory_order_release);
+    await_count(m.exited,n);
+    await_count(m.local_control,1);
+    for(auto a:actors) {
+        assert(ores_native_vm_stop(vm,ORES_NATIVE_VM_SHARED,a));
+        assert(ores_native_vm_wait_done(vm,ORES_NATIVE_VM_SHARED,a));
+    }
+    assert(ores_native_vm_stop(vm,ORES_NATIVE_VM_MAIN,sup));
+    assert(ores_native_vm_wait_done(vm,ORES_NATIVE_VM_MAIN,sup));
+    assert(vm_nio_actor_stop(vm));
+    ::close(reader); ::close(writer); ::close(listener);
+    assert(ores_native_vm_close(vm));
+    std::printf("NATIVE_MIXED_PROGRESS_PASS carriers=%u tcp=32 control=32 same_domain_deferred=1 max_ns=%llu\n",
+        n, static_cast<unsigned long long>(max_ns));
+}
+
 int main() {
+    for(unsigned n:{1u,2u,4u}) mixed_progress(n);
     auto cfg = configuration();
     auto* vm = ores_native_vm_open(&cfg);
     assert(vm != nullptr);

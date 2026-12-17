@@ -1,0 +1,26 @@
+name: Theatre historical roster LLVM (HOST ONLY)
+on:
+  pull_request:
+    paths: ['verification/theatre-durable/historical_roster_v1.c','.github/workflows/theatre-historical-roster.yml']
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact native IR and sanitizer witness
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          clang -std=c17 -Wall -Wextra -Werror -O2 -S -emit-llvm verification/theatre-durable/historical_roster_v1.c -o "$RUNNER_TEMP/roster.ll"
+          clang "$RUNNER_TEMP/roster.ll" -lcrypto -o "$RUNNER_TEMP/roster"
+          "$RUNNER_TEMP/roster"
+          clang -std=c17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-pie -no-pie verification/theatre-durable/historical_roster_v1.c -lcrypto -o "$RUNNER_TEMP/roster-san"
+          "$RUNNER_TEMP/roster-san"

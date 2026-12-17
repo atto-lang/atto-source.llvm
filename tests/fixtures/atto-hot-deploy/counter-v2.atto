@@ -1,0 +1,9 @@
+// Atto hot deploy v1 fixture: independently compiled candidate. Same state
+// schema and DATA protocol as v1; changed behavior (counts double).
+define actor Counter as {
+    let total: int = 0;
+    pub fnc on_message(int amount): int {
+        total = total + amount + amount;
+        return total;
+    }
+}

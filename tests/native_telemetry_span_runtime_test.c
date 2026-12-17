@@ -1,4 +1,5 @@
 #include "oreslang/runtime/NativeTelemetrySpan.h"
+#include "oreslang/runtime/NativeTelemetryLoss.h"
 #include <assert.h>
 #include <stdint.h>
 
@@ -35,5 +36,15 @@ int main(void) {
     const OresNativeTelemetrySnapshot finished = ores_native_telemetry_snapshot();
     assert(finished.active == 0 && finished.started == finished.ended);
     assert(finished.started == 66 && finished.dropped == 1);
+    OresNativeTelemetryLossSnapshot loss = ores_native_telemetry_loss_snapshot();
+    assert(loss.span_dropped == 1 && loss.span_lower_bound == 0);
+    assert(loss.log_dropped == 0 && loss.log_lower_bound == 0);
+    OresTelemetryLoss counter = {UINT64_MAX - 1, 0};
+    ores_telemetry_loss_record(&counter);
+    assert(counter.count == UINT64_MAX && counter.lower_bound == 0);
+    ores_telemetry_loss_record(&counter);
+    assert(counter.count == UINT64_MAX && counter.lower_bound == 1);
+    ores_telemetry_loss_record(&counter);
+    assert(counter.count == UINT64_MAX && counter.lower_bound == 1);
     return 0;
 }

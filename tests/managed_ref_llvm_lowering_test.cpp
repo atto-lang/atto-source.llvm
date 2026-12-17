@@ -50,7 +50,7 @@ static void produce_checked_llvm(llvm::Module& module, std::uint64_t node_bytes)
     auto* i1 = llvm::Type::getInt1Ty(ctx);
     auto* i32 = llvm::Type::getInt32Ty(ctx);
     auto* i64 = llvm::Type::getInt64Ty(ctx);
-    auto* ptr = llvm::Type::getInt8Ty(ctx)->getPointerTo();
+    auto* ptr = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx)->getContext(), 0);
     // Object payload is a native 64-bit scalar plus a physical i32 edge.
     // C++ test ABI mirrors this exact, non-packed native representation.
     auto* object_ty = llvm::StructType::create(ctx, {i64, i32}, "ActorNode");
@@ -78,7 +78,7 @@ static void produce_checked_llvm(llvm::Module& module, std::uint64_t node_bytes)
         auto* base = &*arg++;
         auto* span = &*arg++;
         auto* original = &*arg++;
-        auto* typed = b.CreatePointerCast(object, object_ty->getPointerTo());
+        auto* typed = b.CreatePointerCast(object, llvm::PointerType::get(object_ty->getContext(), 0));
         auto* field = b.CreateStructGEP(object_ty, typed, 1, "actor.link.i32");
         ActorRef32Access access{field, base, span, original, auth};
         b.CreateRet(emit_checked_actor_ref32_load(module, b, access, i64, 8));
@@ -96,7 +96,7 @@ static void produce_checked_llvm(llvm::Module& module, std::uint64_t node_bytes)
         auto* span = &*arg++;
         auto* original = &*arg++;
         auto* incoming = &*arg++;
-        auto* typed = b.CreatePointerCast(object, object_ty->getPointerTo());
+        auto* typed = b.CreatePointerCast(object, llvm::PointerType::get(object_ty->getContext(), 0));
         auto* field = b.CreateStructGEP(object_ty, typed, 1, "actor.link.i32");
         ActorRef32Access access{field, base, span, original, auth};
         emit_checked_actor_ref32_store(module, b, access, incoming, 8);
@@ -146,6 +146,20 @@ int main(int argc, char** argv) {
             // validator ABI is always (ptr, ptr, i64 span, i32 stored).
             includes("type { i64, i32 }");
             includes("load i32");
+            // The source field must be admitted by a conditional branch
+            // BEFORE any attempt to dereference its i32 encoded bits.
+            const auto guard_at = printed.find("br i1 %ref32.source.valid");
+            const auto first_load_at = printed.find("%ref32.encoded = load i32");
+            require(guard_at != std::string::npos &&
+                    first_load_at != std::string::npos &&
+                    guard_at < first_load_at,
+                    "source ref32 field read precedes source arena bounds check");
+            includes("ref32.source.bounds");
+            includes("ref32.source.read");
+            includes("ref32.source.delta");
+            includes("ref32.source.fits");
+            includes("ref32.arena.no_wrap");
+            includes("ref32.source.valid");
             includes("ref32.proof");
             includes("ref32.bounds");
             includes("ref32.deref");
@@ -173,6 +187,23 @@ int main(int argc, char** argv) {
                 ++conversions;
             }
             require(conversions == 2, "expected one checked base conversion per accessor");
+            // Same target pointer width must be used for the source field.
+            const std::string source_conv = "%ref32.source.address = ptrtoint ptr ";
+            std::size_t source_conversions = 0;
+            for (std::size_t at = printed.find(source_conv);
+                 at != std::string::npos;
+                 at = printed.find(source_conv, at + 1)) {
+                const auto eol = printed.find('\n', at);
+                const auto line = printed.substr(at, eol - at);
+                require(line.size() >= want_width.size() &&
+                        line.compare(line.size() - want_width.size(),
+                                     want_width.size(), want_width) == 0,
+                        "source ref32 address conversion has wrong pointer width");
+                ++source_conversions;
+            }
+            require(source_conversions == 2,
+                    "expected source address guard in both load and store");
+
             if (target.pointer_bits == 32) {
                 // 32-bit: base is widened for the i64 checks, the access end
                 // is capped by the 32-bit address space, and GEP receives the
@@ -198,7 +229,7 @@ int main(int argc, char** argv) {
             probe_module.setDataLayout(unsupported);
             auto* fn = llvm::Function::Create(
                 llvm::FunctionType::get(llvm::Type::getVoidTy(ctx),
-                    {llvm::Type::getInt8Ty(ctx)->getPointerTo(),
+                    {llvm::PointerType::get(llvm::Type::getInt8Ty(ctx)->getContext(), 0),
                      llvm::Type::getInt64Ty(ctx)}, false),
                 llvm::Function::ExternalLinkage, "probe", probe_module);
             llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
@@ -224,7 +255,7 @@ int main(int argc, char** argv) {
         {
             llvm::Module negative("ref32-invalid-admission", ctx);
             negative.setDataLayout("e-p:64:64-i64:64-n8:16:32:64");
-            auto* pty = llvm::Type::getInt8Ty(ctx)->getPointerTo();
+            auto* pty = llvm::PointerType::get(llvm::Type::getInt8Ty(ctx)->getContext(), 0);
             auto* span_ty = llvm::Type::getInt64Ty(ctx);
             auto* fail_fn = llvm::Function::Create(
                 llvm::FunctionType::get(llvm::Type::getVoidTy(ctx),

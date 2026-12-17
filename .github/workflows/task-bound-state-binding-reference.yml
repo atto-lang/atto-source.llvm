@@ -1,0 +1,25 @@
+name: Task-bound state queue binding reference
+on:
+  pull_request:
+    paths:
+      - 'verification/formal/task-bound-state-binding-reference.mjs'
+      - '.github/workflows/task-bound-state-binding-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute finite reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          node verification/formal/task-bound-state-binding-reference.mjs
+          test -z "$(git status --porcelain)"

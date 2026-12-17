@@ -1,0 +1,64 @@
+name: Actual shared RNG map LLVM native guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'CMakeLists.txt'
+      - 'scripts/compile-aot.sh'
+      - 'tests/fixtures/random-u32-map-guest-v1.atto'
+      - 'tests/fixtures/philox-word-at-v1.atto'
+      - '.github/workflows/random-u32-map-guest-v1.yml'
+  push:
+    branches: [test/random-u32-map-guest-v1]
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build actual compiler and audit tool
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/fixtures/random-u32-map-guest-v1.atto)" = 78d3541c39677d2e67fbb63eb150a30c8706c09b
+          test "$(git hash-object tests/fixtures/philox-word-at-v1.atto)" = 87e0e295357af9839ed45a8fa628abdfa2930495
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build rustc nodejs
+          cmake -G Ninja -S . -B "$RUNNER_TEMP/atto-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/atto-build" --target oreslang-llvmc oreslang-no-gc-ir-audit-build --parallel 2
+          sha256sum "$RUNNER_TEMP/atto-build/oreslang-llvmc"
+      - name: Compile and execute O0 and O2 guests
+        env:
+          ORESLANG_LLVMC: ${{ runner.temp }}/atto-build/oreslang-llvmc
+          ORES_NO_GC_IR_AUDIT: ${{ runner.temp }}/atto-build/oreslang-no-gc-ir-audit
+        run: |
+          set -euo pipefail
+          for level in 0 2; do
+            export ORESLANG_LLVM_AOT_OPT_LEVEL="$level"
+            bin="$RUNNER_TEMP/random-u32-O$level.bin"
+            test ! -e "$bin"
+            bash scripts/compile-aot.sh tests/fixtures/random-u32-map-guest-v1.atto "$bin"
+            test -s "$bin" && test -x "$bin"
+            sha256sum "$bin"
+            result=0
+            timeout 30s "$bin" || result=$?
+            test "$result" = 42
+            echo "RANDOM_U32_MAP_GUEST_PASS cases=14 O$level"
+            philox="$RUNNER_TEMP/philox-word-at-O$level.bin"
+            test ! -e "$philox"
+            bash scripts/compile-aot.sh tests/fixtures/philox-word-at-v1.atto "$philox"
+            test -s "$philox" && test -x "$philox"
+            sha256sum "$philox"
+            result=0
+            timeout 30s "$philox" || result=$?
+            test "$result" = 42
+            echo "PHILOX_WORD_AT_GUEST_PASS cases=26 O$level"
+          done
+          git diff --exit-code HEAD --

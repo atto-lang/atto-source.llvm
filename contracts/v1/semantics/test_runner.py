@@ -21,6 +21,21 @@ class DiagnosticProof(unittest.TestCase):
         self.assertFalse(run.check_diagnostic(1, "partial IR", "unknown parameter", "unknown_name", "llvm"))
         self.assertTrue(run.check_diagnostic(1, "", "duplicate function", "duplicate_declaration", "llvm"))
 
+    def test_llvm_duplicate_arity_diagnostic_is_specific(self):
+        message = ("oreslang-llvmc: function 'f' already has arity 0; "
+                   "parameter and return types do not select overloads at byte 27 "
+                   "[file: duplicate.ores]")
+        self.assertTrue(run.check_diagnostic(1, "", message, "duplicate_declaration", "llvm"))
+        for status, stdout, stderr in (
+                (1, "", "wrong call arity"),
+                (1, "", "function 'f' already has arity 0"),
+                (1, "", "parameter and return types do not select overloads"),
+                (1, "partial IR", message),
+                (0, "", message), (2, "", message), (-11, "", message)):
+            with self.subTest(status=status, stdout=stdout, stderr=stderr):
+                self.assertFalse(run.check_diagnostic(
+                    status, stdout, stderr, "duplicate_declaration", "llvm"))
+
     def test_command_requires_one_placeholder(self):
         for command in ("", "clang foo", "tool {source} {source}"):
             with self.subTest(command=command):
@@ -173,11 +188,38 @@ class ComparatorParityProof(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("SUITE_COMPLETE=no", summary)
 
+    def test_strict_gate_tracks_real_fixture_inventory_with_pinned_heads(self):
+        # Real pending entries must stay pending; this is not a production
+        # compiler receipt. The fixture inventory may become complete later.
+        pending = sum(state == "pending"
+                      for case in self.suite["cases"]
+                      for state in case["backends"].values())
+        status, summary = self.compare(strict=True, revisions=self.sha)
+        self.assertEqual(status, int(pending != 0))
+        self.assertIn(f"SUITE_COMPLETE={'no' if pending else 'yes'}", summary)
+        self.assertIn(f"BACKEND_PENDING={pending} ", summary)
+
     def test_strict_gate_accepts_complete_fixture_suite_with_pinned_heads(self):
+        # Positive comparator control only. Modify only this test's in-memory
+        # suite and reports, not the checked-in inventory or production reports.
+        for case in self.suite["cases"]:
+            for backend, state in case["backends"].items():
+                if state != "pending":
+                    continue
+                case["backends"][backend] = "required"
+                record = next(r for r in self.reports[backend]["results"]
+                              if r["id"] == case["id"])
+                record.clear()
+                record.update(id=case["id"], status="pass", detail="")
+                if case["kind"] == "diagnostic":
+                    record["diagnostic_class"] = case["diagnostic_class"]
+                else:
+                    record["observed_exit"] = case["expected_exit"]
+            case.pop("pending_reason", None)
         status, summary = self.compare(strict=True, revisions=self.sha)
         self.assertEqual(status, 0)
         self.assertIn("SUITE_COMPLETE=yes", summary)
-        self.assertIn("BACKEND_PENDING=0", summary)
+        self.assertIn("BACKEND_PENDING=0 ", summary)
 
     def test_strict_gate_demands_pinned_heads(self):
         with self.assertRaisesRegex(ValueError, "requires pinned"):

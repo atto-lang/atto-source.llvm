@@ -1,0 +1,26 @@
+name: Bounded native Array host storage
+on:
+  pull_request:
+    paths: ['verification/bounded-array-v1/**','.github/workflows/bounded-array-v1.yml']
+  push:
+    branches: [main]
+    paths: ['verification/bounded-array-v1/**','.github/workflows/bounded-array-v1.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          cd verification/bounded-array-v1
+          g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Wpedantic -Werror test.cpp -o "$RUNNER_TEMP/native"
+          "$RUNNER_TEMP/native" | tee "$RUNNER_TEMP/gcc"
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer test.cpp -o "$RUNNER_TEMP/san"
+          ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/san" | tee "$RUNNER_TEMP/clang"
+          cmp "$RUNNER_TEMP/gcc" "$RUNNER_TEMP/clang"

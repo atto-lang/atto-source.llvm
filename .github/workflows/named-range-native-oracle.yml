@@ -1,0 +1,48 @@
+name: Named-range native guest oracle
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/**'
+      - 'frontend/**'
+      - 'ci/named_range_partition_oracle_native.mjs'
+      - '.github/workflows/named-range-native-oracle.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/**'
+      - 'frontend/**'
+      - 'ci/named_range_partition_oracle_native.mjs'
+      - '.github/workflows/named-range-native-oracle.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Build actual native compiler and execute O0 and O2 guest oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --version
+          clang --version
+          cargo build --locked --release --bin atto-llvm
+          node --check ci/named_range_partition_oracle_native.mjs
+          node ci/named_range_partition_oracle_native.mjs | tee "$RUNNER_TEMP/named-range-native.log"
+          grep -Fx 'NAMED_RANGE_NATIVE_GUEST_PASS programs=126 comparisons=924 profiles=O0,O2' "$RUNNER_TEMP/named-range-native.log"
+          git diff --exit-code HEAD --

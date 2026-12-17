@@ -1,0 +1,117 @@
+name: Shared linkage qualification candidate
+on:
+  pull_request:
+    paths:
+      - 'tests/shared-link-host-baseline.sh'
+      - 'tests/shared-link-m1-guest.sh'
+      - 'tests/linkage-invalidation-model.cpp'
+      - 'tests/header-import-host-baseline.sh'
+      - 'tests/fixed-header-m1-fixture.sh'
+      - 'tests/scalar-interface-host.sh'
+      - 'tests/scalar-native-call-host.sh'
+      - '.github/workflows/shared-linkage-candidate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify head and execute host-only baseline
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CC: ${{ matrix.cc }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD HEAD^{tree}
+          git hash-object tests/shared-link-host-baseline.sh
+          bash tests/shared-link-host-baseline.sh
+  fixed-header-import-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head and exercise fixed scalar header AST
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CLANG: clang
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD HEAD^{tree}
+          git hash-object tests/header-import-host-baseline.sh tests/fixed-header-m1-fixture.sh
+          command -v jq
+          bash tests/header-import-host-baseline.sh
+          git hash-object tests/scalar-interface-host.sh
+          bash tests/scalar-interface-host.sh
+          git hash-object tests/scalar-native-call-host.sh
+          bash tests/scalar-native-call-host.sh
+  bounded-invalidation-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute host-only bounded model with two native toolchains
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD HEAD^{tree}
+          git hash-object tests/linkage-invalidation-model.cpp
+          g++ --version
+          clang++ --version
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror tests/linkage-invalidation-model.cpp -o "$RUNNER_TEMP/linkage-model-gcc"
+          "$RUNNER_TEMP/linkage-model-gcc"
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer tests/linkage-invalidation-model.cpp -o "$RUNNER_TEMP/linkage-model-clang"
+          "$RUNNER_TEMP/linkage-model-clang"
+  restricted-m1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LLVM_DIR: /usr/lib/llvm-18/lib/cmake/llvm
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head and fixture
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD HEAD^{tree}
+          git hash-object tests/shared-link-m1-guest.sh tests/fixed-header-m1-fixture.sh
+      - name: Install pinned major LLVM toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq llvm-18-dev clang-18 lld-18 libzstd-dev cmake file jq
+          test -d "$LLVM_DIR"
+      - name: Build real compiler
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/shared-link -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$LLVM_DIR"
+          cmake --build build/shared-link --target oreslang-llvmc -j2
+          test -x build/shared-link/oreslang-llvmc
+          sha256sum build/shared-link/oreslang-llvmc
+      - name: Execute restricted normal-parser Atto shared linkage candidate
+        run: |
+          set -euo pipefail
+          bash tests/shared-link-m1-guest.sh build/shared-link/oreslang-llvmc /usr/bin/clang-18

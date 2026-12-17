@@ -1,0 +1,29 @@
+name: Native scalar closure SSA promotion
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/**'
+      - 'CMakeLists.txt'
+      - 'tests/native_leading_scalar_ssa.sh'
+      - '.github/workflows/native-leading-scalar-ssa.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and execute emitted native IR
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-18-dev clang-18 ninja-build
+          cmake -S . -B build -G Ninja -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oreslang-llvmc -j2
+          bash tests/native_leading_scalar_ssa.sh build/oreslang-llvmc clang-18
+          bash tests/native_leading_scalar_lambda.sh build/oreslang-llvmc clang-18
+          bash tests/native_nested_scalar_traps.sh build/oreslang-llvmc clang-18
+          git diff --exit-code HEAD --

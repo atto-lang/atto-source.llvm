@@ -1,0 +1,42 @@
+name: Native multi-lease retirement (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'tests/pool_multi_lease_test.cpp'
+      - 'src/main/cpp/oreslang/runtime/PoolRetirementRegistryV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorPooledIoV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorRetirementLedgerV1.hpp'
+      - '.github/workflows/pool-multi-lease.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.cxx }}
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          "$CXX" --version
+          "$CXX" -std=c++17 -O2 -pthread -Wall -Wextra -Wpedantic -Werror -Isrc/main/cpp/oreslang/runtime tests/pool_multi_lease_test.cpp -o "$RUNNER_TEMP/test"
+          timeout 90 "$RUNNER_TEMP/test" | tee "$RUNNER_TEMP/result"
+          grep -Fx 'MULTI_LEASE_PASS cases=384 settlements=1536 abandoned=64' "$RUNNER_TEMP/result"
+          "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime tests/pool_multi_lease_test.cpp -o "$RUNNER_TEMP/test-san"
+          timeout 90 "$RUNNER_TEMP/test-san" | tee "$RUNNER_TEMP/result"
+          grep -Fx 'MULTI_LEASE_PASS cases=384 settlements=1536 abandoned=64' "$RUNNER_TEMP/result"
+          git diff --exit-code HEAD --

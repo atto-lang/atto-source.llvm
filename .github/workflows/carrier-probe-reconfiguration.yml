@@ -1,0 +1,47 @@
+name: Dynamic carrier probe host regression
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/CarrierProbePolicy.hpp'
+      - 'src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp'
+      - 'tests/carrier_probe_reconfiguration_test.cpp'
+      - '.github/workflows/carrier-probe-reconfiguration.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/cpp/oreslang/runtime/CarrierProbePolicy.hpp'
+      - 'src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp'
+      - 'tests/carrier_probe_reconfiguration_test.cpp'
+      - '.github/workflows/carrier-probe-reconfiguration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute actual native component
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for f in 'src/main/cpp/oreslang/runtime/CarrierProbePolicy.hpp' 'src/main/cpp/oreslang/runtime/CarrierTopologyPlan.hpp' 'tests/carrier_probe_reconfiguration_test.cpp'; do
+            test "$(git hash-object --no-filters "$f")" = "$(git rev-parse "HEAD:$f")"
+          done
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -pthread -I'src/main/cpp/oreslang/runtime' 'tests/carrier_probe_reconfiguration_test.cpp' -o "$work/gcc"
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror -pthread -I'src/main/cpp/oreslang/runtime' 'tests/carrier_probe_reconfiguration_test.cpp' -o "$work/clang"
+          for profile in gcc clang; do
+            timeout 45 "$work/$profile" > "$work/$profile.out"
+            cat "$work/$profile.out"
+            printf '%s\n' 'RECONFIGURATION_PASS accepted=36032 rejected=90080 selections=1343199' | diff - "$work/$profile.out"
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"

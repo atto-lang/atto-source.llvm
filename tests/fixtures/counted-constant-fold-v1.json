@@ -1,0 +1,60 @@
+{
+  "schema": "atto.counted-constant-fold-v1",
+  "scope": "pure name-free checked + - * count expressions, 64 AST nodes; lexical counts remain dynamic",
+  "cases": [
+    {
+      "id": "computed-zero",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(4);\n  writech a, 22;\n  val Future<int> f = select<int> { default: -> { return 20; } };\n  val Array[int] empty = await select<int>((3 * 7) - 21) fair over\n    when await f: int n -> { return n; }\n    when readch a: int n -> { return n; }\n  end;\n  if empty.size == 0 then return (await f) + (readch a); fi\n  return 0;\n}\n"
+    },
+    {
+      "id": "budget-63-node-zero",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(4);\n  writech a, 22;\n  val Future<int> f = select<int> { default: -> { return 20; } };\n  val Array[int] empty = await select<int>(0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0) fair over\n    when await f: int n -> { return n; }\n    when readch a: int n -> { return n; }\n  end;\n  if empty.size == 0 then return (await f) + (readch a); fi\n  return 0;\n}\n"
+    },
+    {
+      "id": "computed-three",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(4);\n  writech a, 11; writech a, 13; writech a, 18; writech a, 99;\n  val Array[int] values = await select<int>((2 * 2) - 1) { when readch a: int n -> { return n; } };\n  if values.size == 3 && values[0] == 11 && values[1] == 13 && values[2] == 18 && (1 == 1) then return values[0] + values[1] + values[2]; fi\n  return 0;\n}\n"
+    },
+    {
+      "id": "lexical-count",
+      "mode": "run",
+      "expected": 42,
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(4);\n  val int k = 2;\n  writech a, 11; writech a, 13; writech a, 18;\n  val Array[int] values = await select<int>(k + 1) { when readch a: int n -> { return n; } };\n  return values[0] + values[1] + values[2];\n}\n"
+    },
+    {
+      "id": "computed-negative",
+      "mode": "reject",
+      "diagnostic": "count",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(4);\n  val Array[int] values = await select<int>(1 - 2) { when readch a: int n -> { return n; } };\n  return 42;\n}\n"
+    },
+    {
+      "id": "computed-seventeen",
+      "mode": "reject",
+      "diagnostic": "count",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(4);\n  val Array[int] values = await select<int>(8 * 2 + 1) { when readch a: int n -> { return n; } };\n  return 42;\n}\n"
+    },
+    {
+      "id": "intermediate-overflow",
+      "mode": "reject",
+      "diagnostic": "count",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(4);\n  val Array[int] values = await select<int>((9223372036854775807 + 1) - 9223372036854775807) { when readch a: int n -> { return n; } };\n  return 42;\n}\n"
+    },
+    {
+      "id": "multiplication-overflow",
+      "mode": "reject",
+      "diagnostic": "count",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(4);\n  val Array[int] values = await select<int>(9223372036854775807 * 2) { when readch a: int n -> { return n; } };\n  return 42;\n}\n"
+    },
+    {
+      "id": "budget-65-node-zero",
+      "mode": "reject",
+      "diagnostic": "count",
+      "source": "suspends fnc main(): int {\n  val Channel<int> a = Channel.new<int>(4);\n  val Array[int] values = await select<int>(0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0) { when readch a: int n -> { return n; } };\n  return 42;\n}\n"
+    }
+  ]
+}

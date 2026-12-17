@@ -1,0 +1,38 @@
+name: Native physical quarantine races (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'tests/physical_quarantine_race_test.cpp'
+      - 'src/main/cpp/oreslang/runtime/PoolRetirementRegistryV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorPooledIoV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorRetirementLedgerV1.hpp'
+      - '.github/workflows/physical-quarantine-races.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        opt: [0, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run native concurrent receipts under sanitizers
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          "$CXX" -std=c++17 -O"$OPT" -pthread -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc/main/cpp/oreslang/runtime tests/physical_quarantine_race_test.cpp -o "$RUNNER_TEMP/test"
+          timeout 90 "$RUNNER_TEMP/test" | tee "$RUNNER_TEMP/test.log"
+          grep -Fx 'NATIVE_QUARANTINE_RACE_PASS races=256 directed=4 same_address=1' "$RUNNER_TEMP/test.log"
+          git diff --exit-code HEAD --

@@ -1,0 +1,26 @@
+name: Theatre settled publication LLVM (HOST ONLY)
+on:
+  pull_request:
+    paths: ['verification/theatre-durable/settled_publication_v1.c','.github/workflows/theatre-settled-publication.yml']
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact head and signed publication
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          clang -std=c17 -Wall -Wextra -Werror -O2 -S -emit-llvm verification/theatre-durable/settled_publication_v1.c -o "$RUNNER_TEMP/settled.ll"
+          clang "$RUNNER_TEMP/settled.ll" -lcrypto -o "$RUNNER_TEMP/settled"
+          "$RUNNER_TEMP/settled"
+          clang -std=c17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-pie -no-pie verification/theatre-durable/settled_publication_v1.c -lcrypto -o "$RUNNER_TEMP/settled-san"
+          "$RUNNER_TEMP/settled-san"

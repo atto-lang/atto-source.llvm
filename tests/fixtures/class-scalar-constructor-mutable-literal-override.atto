@@ -1,0 +1,11 @@
+define class Counter as
+  pub let mut int value = 0;
+  pub let mut int untouched = 7;
+  constructor(int n) {
+    self.value = n;
+  }
+end
+pub fnc main(): int {
+  let Counter c = new Counter(42);
+  return c.value == 42 && c.untouched == 7 ? 42 : 1;
+}

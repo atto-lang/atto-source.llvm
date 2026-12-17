@@ -1,0 +1,58 @@
+{
+  "schema": "atto.structural-member.local-reference-receipt.v1",
+  "date": "2026-12-13",
+  "tested_head": "af4a2c6a93e1fa9d3ed5b4d63d8f019d029500a4",
+  "classification": "LOCAL_STANDALONE_REFERENCE_ONLY",
+  "results": [
+    {
+      "file": "member_namespace.cpp",
+      "blob": "7b4c9e4ad2f848f3ba2e4c1aae243b32b9114916",
+      "toolchain": "GCC 14.2.0",
+      "command": "c++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all member_namespace.cpp -o member-ref; ./member-ref",
+      "status": "PASS",
+      "stdout": "STRUCTURAL_MEMBER_REFERENCE_PASS cases=299593 accepted=2057 rejected=297536 old_false_accepts=6024"
+    },
+    {
+      "file": "member_namespace.smt2",
+      "blob": "58744b154d2eb1260fcdbce76d46c49b2525a02d",
+      "expected_blob": "c7ea568dd514addaf23da4e2ed273bf1f6d30255",
+      "status": "PASS",
+      "results": [
+        "unsat",
+        "unsat",
+        "unsat",
+        "unsat",
+        "unsat",
+        "unsat",
+        "unsat",
+        "unsat",
+        "unsat",
+        "unsat",
+        "sat",
+        "sat"
+      ]
+    },
+    {
+      "file": "member_order.smt2",
+      "blob": "024086a8f33139219a50ea104d4c588f7381c27f",
+      "expected_blob": "661e4ac22b4108ab1efe0c75fa1e6e161dea647a",
+      "status": "PASS",
+      "results": [
+        "unsat",
+        "unsat",
+        "unsat",
+        "unsat",
+        "unsat",
+        "unsat",
+        "sat",
+        "sat"
+      ]
+    }
+  ],
+  "method": "Reconstructed exact text from connector and verified Git blob hashes with git hash-object. Compiled and executed in local sandbox. SMT executed with local ctypes libz3 adapter; diff of stdout against exact-blob expected files was empty.",
+  "limitations": [
+    "Not GitHub Actions execution.",
+    "No production parser, CMake, or compiler-level execution.",
+    "The C++ result matches the recorded expected line; SMT expected files were independently hash-verified. Abstract symbolic namespace model assumes injective string encoding."
+  ]
+}

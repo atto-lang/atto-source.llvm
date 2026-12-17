@@ -1,0 +1,35 @@
+name: Native checked distributivity differential
+on:
+  pull_request:
+    paths: ['tests/native_checked_distributivity.py', 'tests/native_checked_add_sub.py', '.github/workflows/native-checked-distributivity.yml', 'CMakeLists.txt', 'src/**']
+  push:
+    branches: [main]
+    paths: ['tests/native_checked_distributivity.py', 'tests/native_checked_add_sub.py', '.github/workflows/native-checked-distributivity.yml', 'CMakeLists.txt', 'src/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build real compiler and execute checked guests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          if ! command -v llvm-config; then sudo apt-get update && sudo apt-get install -y llvm-dev clang binutils; fi
+          cmake -S . -B "$RUNNER_TEMP/build" -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc --parallel 2
+          python3 -I tests/native_checked_distributivity.py --compiler "$RUNNER_TEMP/build/oreslang-llvmc"
+          test "$(git hash-object tests/native_checked_add_sub.py)" = 5a514db241187c5f45d2dd97f7be31717ab29e80
+          python3 -I tests/native_checked_add_sub.py --reference
+          python3 -I tests/native_checked_add_sub.py --compiler "$RUNNER_TEMP/build/oreslang-llvmc" | tee "$RUNNER_TEMP/add-sub.log"
+          grep -Fx 'ATTO_NATIVE_CHECKED_ADD_SUB_CANCELLATION_PASS executions=648' "$RUNNER_TEMP/add-sub.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'

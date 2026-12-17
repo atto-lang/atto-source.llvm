@@ -1,0 +1,28 @@
+name: Native scalar regex DFA (HOST ONLY)
+on:
+  pull_request:
+    paths:
+      - verification/regex_scalar_dfa_v1.cpp
+      - .github/workflows/regex-scalar-dfa-v1.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        optimization: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and execute standalone kernel
+        env:
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
+        run: |
+          set -euo pipefail
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -O"$OPT" -fsanitize=address,undefined -fno-sanitize-recover=all verification/regex_scalar_dfa_v1.cpp -o "$RUNNER_TEMP/regex-dfa"
+          "$RUNNER_TEMP/regex-dfa"

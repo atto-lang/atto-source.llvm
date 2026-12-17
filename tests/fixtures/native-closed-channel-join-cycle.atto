@@ -1,0 +1,12 @@
+pub suspends fnc main(): int {
+    val Channel<int> data = Channel.new<int>(0);
+    val TaskFuture<int> child = task<int> {
+        val message = readch data;
+        val int received = message.unwrap().unwrap();
+        return received;
+    };
+    val int joined = await child;
+    val Future<void> sent = nb writech data, 42;
+    await sent;
+    return joined;
+}

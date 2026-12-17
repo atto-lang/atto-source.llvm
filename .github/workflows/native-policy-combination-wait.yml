@@ -1,0 +1,25 @@
+name: Native combination advisory wait
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/NativePolicyCombinationWait.hpp','tests/native_policy_combination_wait_test.cpp','src/main/cpp/oreslang/runtime/NativeSelectableI64Channel.hpp','.github/workflows/native-policy-combination-wait.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/runtime/NativePolicyCombinationWait.hpp','tests/native_policy_combination_wait_test.cpp','src/main/cpp/oreslang/runtime/NativeSelectableI64Channel.hpp','.github/workflows/native-policy-combination-wait.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          ${{ matrix.compiler }} -std=c++17 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Isrc/main/cpp tests/native_policy_combination_wait_test.cpp -o /tmp/wait
+          /tmp/wait | tee /tmp/log
+          grep -Fx 'NATIVE_COMBINATION_WAIT_PASS races=512' /tmp/log

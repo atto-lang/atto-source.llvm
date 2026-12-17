@@ -1,0 +1,34 @@
+name: SQLite aggregate main-image budget witness
+on:
+  pull_request:
+    paths:
+      - 'native/sqlite-host/sqlite_aggregate_budget_test.cpp'
+      - '.github/workflows/sqlite-aggregate-budget.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: atto-lang/atto-db
+          ref: cfcfd8100f5482ad78fbd9b8ba48405f33c7c9e5
+          path: .sqlite-provider
+          persist-credentials: false
+      - name: Run pinned shared budget witness
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git -C .sqlite-provider rev-parse HEAD)" = "cfcfd8100f5482ad78fbd9b8ba48405f33c7c9e5"
+          cc -std=c11 -Wall -Wextra -Werror -O2 -I.sqlite-provider/native -c .sqlite-provider/native/sqlite_local_store.c -o /tmp/store.o
+          cc -std=c11 -Wall -Wextra -Werror -O2 -I.sqlite-provider/native -c .sqlite-provider/native/sqlite_scheduled_snapshot.c -o /tmp/driver.o
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 -I.sqlite-provider/native native/sqlite-host/sqlite_aggregate_budget_test.cpp /tmp/store.o /tmp/driver.o -lsqlite3 -o /tmp/witness
+          /tmp/witness

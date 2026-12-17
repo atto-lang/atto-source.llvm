@@ -1,0 +1,34 @@
+name: Dynamic checked i64 multiplication native qualification
+on:
+  pull_request:
+    paths:
+      - tests/checked_i64_dynamic_mul.py
+      - .github/workflows/checked-i64-dynamic-mul-native.yml
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      CARGO_NET_OFFLINE: 'true'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build and execute actual compiler
+        env:
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
+          test "$(git hash-object tests/checked_i64_dynamic_mul.py)" = 02ea747e897dca38310020c15bc1f929e61e15ae
+          test "$(git hash-object tests/atto_i64_original_guest_probe.c)" = 5ed4fc46e1f18d0d188d9b1d65dd34a70ecce83d
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/llvm-target"
+          cargo build --locked --offline --release --bin atto-llvm
+          python3 tests/checked_i64_dynamic_mul.py --compiler "$CARGO_TARGET_DIR/release/atto-llvm" --clang clang --objcopy objcopy --probe "$PWD/tests/atto_i64_original_guest_probe.c" --source-dir "$PWD" --expected-head "$SOURCE_HEAD" > "$RUNNER_TEMP/receipt.json"
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["execution"]=="NATIVE_HARNESS_EXECUTED" and r["guest_processes"]==338 and r["wrong_oracle_controls"]==198 and len(r["results"])==169; print("PASS 169 cases, 338 primary executions, 198 wrong-oracle controls")' "$RUNNER_TEMP/receipt.json"
+          test -z "$(git status --porcelain --untracked-files=all)"

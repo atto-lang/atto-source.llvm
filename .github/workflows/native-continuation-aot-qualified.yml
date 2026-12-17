@@ -1,0 +1,46 @@
+name: Native compiled continuation qualification
+on:
+  pull_request:
+    paths: ['src/**','tests/**','scripts/**','CMakeLists.txt','.github/workflows/native-continuation-aot-qualified.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify source-local immutable head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+      - name: Provision LLVM 19
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-19 libclang-rt-19-dev llvm-19-dev llvm-19-tools cmake ninja-build build-essential libssl-dev libffi-dev zlib1g-dev python3
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      - name: Build actual native compiler and execute continuation suite
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          cmake -S . -B "$RUNNER_TEMP/build-native" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config-19 --cmakedir)" -DORE_CLANG=/usr/lib/llvm-19/bin/clang -DORE_CLANGXX=/usr/lib/llvm-19/bin/clang++
+          cmake --build "$RUNNER_TEMP/build-native" --target oreslang-llvmc oreslang-source-continuation-aot-test-build -j2
+          ctest --test-dir "$RUNNER_TEMP/build-native" --no-tests=error --output-on-failure -R '^native_source_continuation_aot$'
+          git diff --exit-code HEAD --
+      - name: Execute actual native retained cooperation frames
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          for cc in gcc clang; do
+            "$cc" -std=c11 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -DORESLANG_NATIVE_SCHED_VALIDATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -I src/main/cpp tests/native_cooperation_slot_retained_frame_test.c src/main/cpp/oreslang/runtime/NativeActorScheduler.c src/main/cpp/oreslang/runtime/NativeActorLogicalFramesV1.c -o "$RUNNER_TEMP/coop"
+            timeout 90 "$RUNNER_TEMP/coop"
+            node tests/native_callback_receipt.mjs "$RUNNER_TEMP/coop" "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})"
+          done

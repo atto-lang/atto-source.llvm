@@ -1,0 +1,53 @@
+name: Atto actor hot deploy v1 (native LLVM, same process)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/AttoActorDeployV1.*'
+      - 'src/main/cpp/oreslang/runtime/AttoImageIdentityV1.h'
+      - 'tests/atto_image_identity_v1_test.c'
+      - 'src/main/cpp/oreslang/runtime/SourceActorBootstrap.*'
+      - 'src/main/cpp/oreslang/backend/AttoActorCodeImageV1.hpp'
+      - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
+      - 'tests/atto_actor_hot_deploy_v1_test.c'
+      - 'tests/atto_stdlib_deploy_route_guest.c'
+      - 'tests/fixtures/atto-hot-deploy/**'
+      - 'scripts/test-atto-actor-hot-deploy-v1.sh'
+      - '.github/workflows/atto-actor-hot-deploy-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Shared stdlib (atto-common-source main)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-common-source
+          path: _common
+          persist-credentials: false
+      - name: Build compiler and run the hot deploy gate
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          sudo apt-get update -qq
+          sudo apt-get install -y clang llvm-dev cmake ninja-build
+          for cc in gcc clang; do
+            for opt in 1 2; do
+              "$cc" -std=c17 -Wall -Wextra -Werror -pedantic -O"$opt" -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -pthread -Isrc/main/cpp tests/atto_image_identity_v1_test.c -o "$RUNNER_TEMP/image-identity"
+              ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 timeout 30s "$RUNNER_TEMP/image-identity"
+            done
+          done
+          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build build --target oreslang-llvmc --parallel 2
+          common=""
+          if [ -f _common/stdlib/core/deploy_route.atto ]; then common="$PWD/_common"; fi
+          ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CLANG=clang CC=clang ATTO_COMMON_SOURCE="$common" \
+            timeout 1200 scripts/test-atto-actor-hot-deploy-v1.sh

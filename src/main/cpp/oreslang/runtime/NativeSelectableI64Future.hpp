@@ -29,6 +29,7 @@ private:
     struct Waiter {
         std::uint64_t id = 0;
         bool active = false;
+        bool retain_terminal = false;
         std::function<void(const Subscription&)> notify;
     };
     struct State {
@@ -48,12 +49,15 @@ public:
         bool close() const {
             auto s = state_.lock();
             if (!s) return false;
-            std::lock_guard<std::mutex> guard(s->mutex);
-            if (index_ >= MaxWaiters) return false;
-            auto& w = s->waiters[index_];
-            if (!w.active || w.id != id_) return false;
-            w.active = false;
-            w.notify = {};
+            std::function<void(const Subscription&)> retired;
+            {
+                std::lock_guard<std::mutex> guard(s->mutex);
+                if (index_ >= MaxWaiters) return false;
+                auto& w = s->waiters[index_];
+                if (!w.active || w.id != id_) return false;
+                w.active = false;
+                retired.swap(w.notify);
+            } // release captured objects after unlocking
             return true;
         }
         bool active() const {
@@ -77,12 +81,32 @@ public:
 
     NativeSelectableI64Future() : state_(std::make_shared<State>()) {}
 
+    // Copyable Future handles alias the same producer state.
+    bool valid_source() const noexcept { return bool(state_); }
+    bool same_source(const NativeSelectableI64Future& other) const noexcept {
+        return state_ == other.state_;
+    }
+
     template <class Callback>
     Subscription subscribe_ready(Callback&& callback) {
+        return subscribe_ready_impl(std::forward<Callback>(callback), false);
+    }
+
+    template <class Callback>
+    Subscription subscribe_ready_advisory(Callback&& callback) {
+        return subscribe_ready_impl(std::forward<Callback>(callback), true);
+    }
+
+private:
+    template <class Callback>
+    Subscription subscribe_ready_impl(Callback&& callback, bool retain_terminal) {
         std::function<void(const Subscription&)> fn(
             std::forward<Callback>(callback));
         if (!fn) throw std::invalid_argument("future callback is empty");
 
+        // Copying a callback can execute user code or throw. Do it before
+        // acquiring the endpoint mutex; publication is then a noexcept swap.
+        auto stored = fn;
         Subscription sub;
         bool immediate = false;
         {
@@ -97,16 +121,14 @@ public:
             const auto id = state_->next_id;
             auto& w = state_->waiters[index];
 
-            // std::function copy may allocate and throw. Publish waiter
-            // identity/activeness only after the callback copy succeeds so
-            // subscription admission is failure-atomic and cannot consume an
-            // unusable slot.
-            w.notify = fn;
+            immediate = state_->status != Status::Pending;
+            // Terminal waiters carry only commit authority, no callback.
+            if (!immediate) w.notify.swap(stored);
+            w.retain_terminal = retain_terminal;
             w.id = id;
             w.active = true;
             ++state_->next_id;
             sub = Subscription(state_, index, id);
-            immediate = state_->status != Status::Pending;
         }
         if (immediate) {
             try {
@@ -114,7 +136,7 @@ public:
                 // A terminal Future has no later readiness transition. If the
                 // callback observed readiness without consuming the waiter,
                 // retire it now rather than leaving a permanently inert slot.
-                (void)sub.close();
+                if (!retain_terminal) (void)sub.close();
             } catch (...) {
                 (void)sub.close();
                 throw;
@@ -123,14 +145,15 @@ public:
         return sub;
     }
 
+public:
     bool try_commit(const Subscription& sub, Result& result) {
-        std::lock_guard<std::mutex> guard(state_->mutex);
         result = {};
+        std::lock_guard<std::mutex> guard(state_->mutex);
         if (!matches_locked(sub) || state_->status == Status::Pending)
             return false;
         auto& w = state_->waiters[sub.index_];
+        // Terminal publication moved every callback out of its slot.
         w.active = false;
-        w.notify = {};
         result.status = state_->status;
         result.value = state_->value;
         result.failure = state_->failure;
@@ -179,15 +202,19 @@ private:
                   std::exception_ptr failure) {
         std::array<std::function<void(const Subscription&)>, MaxWaiters> fns{};
         std::array<Subscription, MaxWaiters> subs{};
+        std::array<bool, MaxWaiters> retain_terminal{};
         std::size_t count = 0;
         {
             std::lock_guard<std::mutex> guard(state_->mutex);
             if (state_->status != Status::Pending) return false;
             for (std::size_t i = 0; i < MaxWaiters; ++i) {
-                const auto& w = state_->waiters[i];
+                auto& w = state_->waiters[i];
                 if (!w.active || !w.notify) continue;
-                fns[count] = w.notify;
+                // Terminal readiness is a one-shot edge. Move, never copy,
+                // callbacks; retained advisory tickets need no callback.
+                fns[count].swap(w.notify);
                 subs[count] = Subscription(state_, i, w.id);
+                retain_terminal[count] = w.retain_terminal;
                 ++count;
             }
             state_->status = status;
@@ -204,7 +231,7 @@ private:
                 // arbiter, or merely observe readiness. In the observation
                 // case there can never be another readiness edge, so retire
                 // the exact waiter after this one notification.
-                (void)subs[i].close();
+                if (!retain_terminal[i]) (void)subs[i].close();
             } catch (...) {
                 // A failed terminal callback is also one-shot and must not
                 // strand an inert waiter.

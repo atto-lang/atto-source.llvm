@@ -25,5 +25,21 @@ int main() {
     auto* trap = oreslang::native_trap(module);
     if (!trap || trap->arg_size() != 0 || !trap->getReturnType()->isVoidTy()) return 3;
     if (oreslang::native_trap(module) != trap) return 4;
+    // Native lowering inspects blocks before their terminator is emitted.
+    auto* fn = llvm::Function::Create(llvm::FunctionType::get(i64, {i64}, false),
+        llvm::GlobalValue::ExternalLinkage, "unfinished_block", module);
+    auto* block = llvm::BasicBlock::Create(context, "entry", fn);
+    llvm::IRBuilder<> builder(block);
+    if (oreslang::native_block_has_terminator(nullptr)) return 6;
+    if (oreslang::native_block_has_terminator(block)) return 7;
+    auto* value = builder.CreateAdd(fn->getArg(0), llvm::ConstantInt::get(i64, 1));
+    if (block->empty() || oreslang::native_block_has_terminator(block)) return 8;
+    auto* next = llvm::BasicBlock::Create(context, "next", fn);
+    builder.CreateBr(next);
+    if (!oreslang::native_block_has_terminator(block)) return 9;
+    builder.SetInsertPoint(next);
+    if (oreslang::native_block_has_terminator(next)) return 10;
+    builder.CreateRet(value);
+    if (!oreslang::native_block_has_terminator(next)) return 11;
     return llvm::verifyModule(module, &llvm::errs()) ? 5 : 0;
 }

@@ -15,6 +15,7 @@ namespace oreslang::dop {
 // Grouped SoAoS is one compact AoS record *per group*, stored in a distinct
 // array; unlike AoSoA, it never uses scalar-column tiles.
 enum class HeterogeneousLayout { AoS, SoA, AoSoA, SoAoS };
+enum class QuotaProfile { Occupied, AlignedReservation };
 struct FieldSpec {
     std::uint32_t bytes;
     std::uint32_t alignment;
@@ -38,8 +39,11 @@ public:
                       std::uint32_t lanes = 1,
                       const std::vector<std::vector<std::uint32_t>>& groups = {},
                       std::uint64_t max_segment_bytes = std::numeric_limits<std::uint64_t>::max(),
-                      std::uint64_t max_total_bytes = std::numeric_limits<std::uint64_t>::max())
-        : layout_(layout), rows_(rows), fields_(fields), lanes_(lanes) {
+                      std::uint64_t max_total_bytes = std::numeric_limits<std::uint64_t>::max(),
+                      QuotaProfile quota_profile = QuotaProfile::Occupied)
+        : layout_(layout), rows_(rows), fields_(fields), lanes_(lanes), quota_profile_(quota_profile) {
+        if (quota_profile != QuotaProfile::Occupied && quota_profile != QuotaProfile::AlignedReservation)
+            throw std::invalid_argument("unknown heterogeneous quota profile");
         if (fields.empty() || fields.size() > 1024)
             throw std::invalid_argument("heterogeneous layout requires 1..1024 fields");
         for (const auto& field : fields) {
@@ -53,7 +57,7 @@ public:
             throw std::invalid_argument("invalid AoSoA tile width");
         if (layout_ != HeterogeneousLayout::SoAoS && !groups.empty())
             throw std::invalid_argument("field groups are exclusive to SoAoS");
-        if (layout_ == HeterogeneousLayout::SoAoS && groups.empty())
+        if (layout_ == HeterogeneousLayout::SoAoS && (groups.empty() || groups.size() > fields.size()))
             throw std::invalid_argument("SoAoS requires an explicit nonempty partition");
 
         locations_.resize(fields.size());
@@ -93,7 +97,8 @@ public:
             std::vector<bool> seen(fields.size(), false);
             std::size_t accounted = 0;
             for (const auto& group : groups) {
-                if (group.empty()) throw std::invalid_argument("SoAoS field group is empty");
+                if (group.empty() || group.size() > fields.size() - accounted)
+                    throw std::invalid_argument("SoAoS field group exceeds remaining fields");
                 for (const auto index : group) {
                     if (index >= fields.size() || seen[index])
                         throw std::invalid_argument("SoAoS field groups are not a partition");
@@ -121,6 +126,7 @@ public:
                 throw std::length_error("heterogeneous segment exceeds physical quota");
             // All segments inhabit ONE actor-owned allocation. Charge the
             // base-alignment holes, not only the sum of field payloads.
+            if (segment.alignment > allocation_alignment_) allocation_alignment_ = segment.alignment;
             physical = align_up(physical, segment.alignment);
             segment.base = physical;
             physical = checked_add(physical, segment.bytes);
@@ -130,6 +136,12 @@ public:
         }
         total_bytes_ = payload;
         physical_bytes_ = physical;
+        // Compare against a rounded-down quota before computing the reservation.
+        // This also rejects a reservation that cannot fit in uint64_t.
+        if (quota_profile_ == QuotaProfile::AlignedReservation &&
+            physical > max_total_bytes - max_total_bytes % allocation_alignment_)
+            throw std::length_error("heterogeneous aligned reservation exceeds actor quota");
+        charged_bytes_ = quota_profile_ == QuotaProfile::Occupied ? physical : aligned_reservation_bytes();
     }
 
     HeterogeneousLayout layout() const noexcept { return layout_; }
@@ -139,6 +151,14 @@ public:
     std::uint64_t total_bytes() const noexcept { return total_bytes_; }
     const std::vector<SegmentSpec>& segments() const noexcept { return segments_; }
     std::uint64_t physical_bytes() const noexcept { return physical_bytes_; }
+    QuotaProfile quota_profile() const noexcept { return quota_profile_; }
+    std::uint64_t charged_bytes() const noexcept { return charged_bytes_; }
+    // Geometry for allocators requiring trailing alignment. In the occupied
+    // profile, a hypothetical rounded extent may overflow uint64_t.
+    std::uint32_t allocation_alignment() const noexcept { return allocation_alignment_; }
+    std::uint64_t aligned_reservation_bytes() const {
+        return align_up(physical_bytes_, allocation_alignment_);
+    }
 
     std::uint64_t absolute_address(std::uint64_t row, std::uint32_t field) const {
         const auto location = address(row, field);
@@ -234,8 +254,11 @@ private:
     std::uint64_t rows_;
     std::vector<FieldSpec> fields_;
     std::uint32_t lanes_;
+    QuotaProfile quota_profile_;
+    std::uint64_t charged_bytes_ = 0;
     std::uint64_t total_bytes_ = 0;
     std::uint64_t physical_bytes_ = 0;
+    std::uint32_t allocation_alignment_ = 1;
     std::vector<FieldLocator> locations_;
     std::vector<SegmentSpec> segments_;
 };

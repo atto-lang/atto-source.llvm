@@ -96,6 +96,10 @@ struct DirectFacts {
     bool bounded_cleanup = true;
     bool bounded_calls = true;
     bool unsupported_runtime = false;
+    // Explicit copy/share needs a verified scalar-vs-buffer and ownership/
+    // refcount lowering proof. Do not presume these are free register moves.
+    bool unqualified_copy_or_share = false;
+    bool unmodeled_expression = false;
     bool call_budget_exceeded = false;
     std::size_t call_limit = 0;
     std::uint64_t loop_iterations = 0;
@@ -103,6 +107,39 @@ struct DirectFacts {
 
 inline void add_effect(DirectFacts& facts, FunctionEffect effect) {
     facts.effects.bits |= static_cast<std::uint32_t>(effect);
+}
+
+// Narrow structural proof for a positive divisor, not general flow analysis.
+// Both reads are the same scalar binding with no intervening effectful node.
+// The ordinary type/ownership checker and recursive effect scan still run.
+inline bool proven_positive_remainder_divisor(const Expression* expr) {
+    using K = Expression::Kind;
+    const auto scalar = [](const Expression* e, K kind) {
+        return e && e->kind == kind && e->resolved_type == ScalarType::I64 &&
+            e->resolved_class.empty() && e->sum_type.empty() &&
+            !e->left && !e->right && !e->condition && !e->condition_lhs &&
+            !e->condition_rhs && !e->when_true && !e->when_false &&
+            e->arguments.empty() && e->argument_names.empty() &&
+            e->type_arguments.empty() && !e->type_arguments_present &&
+            !e->native_box_read;
+    };
+    if (!expr || expr->kind != K::Conditional ||
+        expr->resolved_type != ScalarType::I64 ||
+        !expr->resolved_class.empty() || !expr->sum_type.empty() ||
+        expr->left || expr->right || expr->condition_lhs || expr->condition_rhs ||
+        !expr->arguments.empty() || !expr->condition ||
+        expr->condition->kind != K::Greater ||
+        expr->condition->resolved_type != ScalarType::Bool)
+        return false;
+    const auto* condition = expr->condition.get();
+    const auto* variable = condition->left.get();
+    const auto* zero = condition->right.get();
+    const auto* selected = expr->when_true.get();
+    const auto* fallback = expr->when_false.get();
+    return scalar(variable, K::Variable) && scalar(zero, K::Integer) &&
+        zero->integer == 0 && scalar(selected, K::Variable) &&
+        !variable->name.empty() && variable->name == selected->name &&
+        scalar(fallback, K::Integer) && fallback->integer > 0;
 }
 
 inline void scan_expression(const Expression* expr, DirectFacts& facts) {
@@ -135,7 +172,7 @@ inline void scan_expression(const Expression* expr, DirectFacts& facts) {
             add_effect(facts, FunctionEffect::Alloc); facts.unsupported_runtime = true; break;
         case Expression::Kind::SumAccess:
             add_effect(facts, FunctionEffect::StateRead); facts.unsupported_runtime = true;
-            if (expr->name == "unwrap") add_effect(facts, FunctionEffect::Panic);
+            if (expr->name == "unwrap" || expr->name == "expect") add_effect(facts, FunctionEffect::Panic);
             break;
         case Expression::Kind::String:
             add_effect(facts, FunctionEffect::Alloc);
@@ -173,6 +210,13 @@ inline void scan_expression(const Expression* expr, DirectFacts& facts) {
         case Expression::Kind::Add:
             if (expr->resolved_type == ScalarType::String) add_effect(facts, FunctionEffect::Alloc);
             break;
+        case Expression::Kind::BitXor:
+            break;
+        case Expression::Kind::Divide:
+            // General dynamic division may terminate. No sealed/RT admission.
+            add_effect(facts, FunctionEffect::Panic);
+            break;
+        case Expression::Kind::Modulo:
         case Expression::Kind::Remainder: {
             // Qualify only a proven literal divisor. Keep the analyzer's
             // -1 proof conservative until it shares the code generator's
@@ -184,7 +228,8 @@ inline void scan_expression(const Expression* expr, DirectFacts& facts) {
                 (rhs->integer != -1 ||
                  (lhs && lhs->kind == Expression::Kind::Integer &&
                   lhs->integer != std::numeric_limits<std::int64_t>::min()));
-            if (!safe_literal_divisor) add_effect(facts, FunctionEffect::Panic);
+            if (!safe_literal_divisor && !proven_positive_remainder_divisor(rhs))
+                add_effect(facts, FunctionEffect::Panic);
             break;
         }
         case Expression::Kind::Subtract:
@@ -199,9 +244,23 @@ inline void scan_expression(const Expression* expr, DirectFacts& facts) {
         case Expression::Kind::LogicalOr:
         case Expression::Kind::LogicalXor:
         case Expression::Kind::Conditional:
+            // These scalar operators are not explicit ownership transfers.
+            // Their operands and lazy conditional arms are scanned above.
+            break;
         case Expression::Kind::Copy:
+        case Expression::Kind::DeepCopy:
         case Expression::Kind::Share:
+            // Until the typed MIR proves a register-only copy or a bounded
+            // zero-allocation share, these operations cannot enter strict RT
+            // just because a shallow AST expression has no Alloc effect.
+            facts.unqualified_copy_or_share = true;
+            break;
         case Expression::Kind::Borrow:
+            break;
+        default:
+            // Newly introduced or corrupted AST kinds are not pure by default.
+            // The strict profile must explicitly classify every expression.
+            facts.unmodeled_expression = true;
             break;
     }
 }
@@ -503,6 +562,8 @@ inline RealtimeAnalysisReport analyze_native_hard_rt(
     bool bounded_cleanup = true;
     bool bounded_calls = true;
     bool unsupported_runtime = false;
+    bool unqualified_copy_or_share = false;
+    bool unmodeled_expression = false;
     std::string failure;
     std::string failure_diagnostic;
 
@@ -538,6 +599,9 @@ inline RealtimeAnalysisReport analyze_native_hard_rt(
         bounded_cleanup = bounded_cleanup && facts.bounded_cleanup;
         bounded_calls = bounded_calls && facts.bounded_calls;
         unsupported_runtime = unsupported_runtime || facts.unsupported_runtime;
+        unqualified_copy_or_share =
+            unqualified_copy_or_share || facts.unqualified_copy_or_share;
+        unmodeled_expression = unmodeled_expression || facts.unmodeled_expression;
 
         for (const auto& child : facts.calls) {
             const FunctionEffects child_effects = visit(child);
@@ -608,6 +672,16 @@ inline RealtimeAnalysisReport analyze_native_hard_rt(
     if (!report.bounded_cleanup) {
         report.diagnostic = "RT006_UNBOUNDED_CLEANUP";
         report.reason = "defer/exception cleanup bound is not proven";
+        return report;
+    }
+    if (unmodeled_expression) {
+        report.diagnostic = "RT015_UNMODELED_EXPRESSION";
+        report.reason = "reachable AST expression kind lacks strict RT effect classification";
+        return report;
+    }
+    if (unqualified_copy_or_share) {
+        report.diagnostic = "RT014_ZERO_COPY_UNPROVEN";
+        report.reason = "reachable explicit copy/share lacks verified bounded, allocation-free native lowering";
         return report;
     }
     if (unsupported_runtime) {

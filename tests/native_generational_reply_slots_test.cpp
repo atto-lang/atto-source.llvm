@@ -1,6 +1,8 @@
 #include "oreslang/runtime/NativeGenerationalReplySlots.hpp"
 #include <atomic>
 #include <cassert>
+#include <chrono>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -13,8 +15,47 @@ template<typename F> void denied(F&& f) {
     assert(rejected);
 }
 
+struct ThrowingReplyMove {
+    ThrowingReplyMove() = default;
+    ThrowingReplyMove(const ThrowingReplyMove&) = delete;
+    ThrowingReplyMove(ThrowingReplyMove&&) { throw std::runtime_error("reply move failed"); }
+};
+
+static void test_failed_payload_settlement() {
+    NativeGenerationalReplySlots registry(1);
+    const auto caller = registry.endpoint(NativeGenerationalReplySlots::Role::Actor);
+    const auto callee = registry.endpoint(NativeGenerationalReplySlots::Role::Actor);
+    auto failed = registry.reserve<ThrowingReplyMove>(caller, callee);
+    bool responder_failed = false;
+    try { failed.ticket.reply(callee, ThrowingReplyMove{}); }
+    catch (const std::runtime_error& e) { responder_failed = std::string(e.what()) == "reply move failed"; }
+    assert(responder_failed);
+    assert(registry.pending_count() == 0);
+    assert(failed.future.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+    bool caller_failed = false;
+    try { (void)failed.future.get(); }
+    catch (const std::runtime_error& e) { caller_failed = std::string(e.what()) == "reply move failed"; }
+    assert(caller_failed);
+    assert(!failed.ticket.cancel(caller));
+    assert(!failed.ticket.reply(callee, ThrowingReplyMove{}));
+    auto fresh = registry.reserve<int>(caller, callee);
+    assert(failed.ticket.local_handle() != fresh.ticket.local_handle());
+    assert(!failed.ticket.timeout(caller));
+    assert(registry.pending_count() == 1);
+    assert(fresh.ticket.reply(callee, 42));
+    assert(fresh.future.get() == 42);
+    assert(registry.pending_count() == 0);
+}
+
 int main() {
-    denied([] { NativeGenerationalReplySlots excessive(65'537); });
+    test_failed_payload_settlement();
+    // Reject before any capacity-sized allocation, including at SIZE_MAX.
+    for (const auto capacity : {std::size_t{65'537}, std::numeric_limits<std::size_t>::max()}) {
+        bool invalid = false;
+        try { NativeGenerationalReplySlots registry(capacity); }
+        catch (const std::invalid_argument&) { invalid = true; }
+        assert(invalid);
+    }
     denied([] { NativeGenerationalReplySlots empty(0); });
     NativeGenerationalReplySlots registry(2048);
     const auto actor = registry.endpoint(NativeGenerationalReplySlots::Role::Actor);
@@ -41,7 +82,16 @@ int main() {
     assert(old.ticket.cancel(actor));
     auto fresh = registry.reserve<int>(actor, child);
     assert(oldHandle != fresh.ticket.local_handle());
+    assert(static_cast<std::uint32_t>(oldHandle) ==
+           static_cast<std::uint32_t>(fresh.ticket.local_handle()));
     assert(!old.ticket.reply(child, 2));
+    assert(!old.ticket.cancel(actor));
+    assert(!old.ticket.timeout(actor));
+    const auto late_failure = std::make_exception_ptr(std::runtime_error("late failure"));
+    assert(!old.ticket.reject(child, late_failure));
+    assert(!old.ticket.fail_admission(actor, late_failure));
+    assert(registry.pending_count() == 1);
+    assert(fresh.future.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
     denied([&] { fresh.ticket.reply(supervisor, 3); });
     denied([&] { fresh.ticket.cancel(child); });
     assert(fresh.ticket.reply(child, 4));

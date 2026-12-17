@@ -1,5 +1,5 @@
 define class Pair as
-  pub int a: 1;
+  pub let int a: 1;
 end
 pub fnc main(): int {
   let mut Pair p = new Pair();

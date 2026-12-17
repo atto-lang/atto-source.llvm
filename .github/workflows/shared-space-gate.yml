@@ -1,0 +1,31 @@
+name: Shared execution space gate
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/SharedSpaceGate.hpp'
+      - 'src/main/cpp/oreslang/runtime/SingleSpaceGate.hpp'
+      - 'tests/shared_space_gate_test.cpp'
+      - '.github/workflows/shared-space-gate.yml'
+permissions:
+  contents: read
+jobs:
+  shared-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute shared-gate regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 2; do
+            g++ -std=c++17 -O"$opt" -Wall -Wextra -Wpedantic -Werror -pthread -Isrc/main/cpp/oreslang/runtime tests/shared_space_gate_test.cpp -o "$RUNNER_TEMP/gate"
+            timeout 30 "$RUNNER_TEMP/gate"
+          done
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -Isrc/main/cpp/oreslang/runtime tests/shared_space_gate_test.cpp -o "$RUNNER_TEMP/gate-san"
+          timeout 30 "$RUNNER_TEMP/gate-san"

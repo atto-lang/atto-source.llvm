@@ -1,0 +1,18 @@
+name: Native stdin composition
+on:
+  pull_request:
+    paths: ['tests/native_stdin_composition_test.cpp', 'src/main/cpp/oreslang/runtime/*StdinLease*', 'src/main/cpp/oreslang/runtime/native_stdin*', '.github/workflows/native-stdin-composition.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  composition:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          ${{ matrix.cxx }} -std=c++20 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -no-pie -Isrc/main/cpp/oreslang/runtime tests/native_stdin_composition_test.cpp -o /tmp/atto-stdin-composition
+          /tmp/atto-stdin-composition

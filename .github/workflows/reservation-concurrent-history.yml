@@ -1,0 +1,32 @@
+name: Host reservation ledger concurrent histories
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp'
+      - 'verification/reservation-concurrent-history.cpp'
+      - '.github/workflows/reservation-concurrent-history.yml'
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and run actual ledger
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          h=src/main/cpp/oreslang/runtime
+          test "$(git hash-object "$h/MultiPoolReservationLedgerV1.hpp")" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          test "$(git hash-object verification/reservation-concurrent-history.cpp)" = 85e226c02b3aee66a42bd7d0c06e5a7b9f17f04f
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I"$h" verification/reservation-concurrent-history.cpp -o "$RUNNER_TEMP/ledger"
+          "$RUNNER_TEMP/ledger" | grep -Fx 'LEDGER_HISTORY_PASS histories=1296 stale=2592 duplicate_races=1296 ordering_controls=2'
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread -I"$h" verification/reservation-concurrent-history.cpp -o "$RUNNER_TEMP/ledger-san"
+          "$RUNNER_TEMP/ledger-san" | grep -Fx 'LEDGER_HISTORY_PASS histories=1296 stale=2592 duplicate_races=1296 ordering_controls=2'
+          git diff --exit-code HEAD --

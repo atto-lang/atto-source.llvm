@@ -1,0 +1,28 @@
+name: Federated scalar LLVM native guest
+on:
+  pull_request:
+    paths: ['tests/federated-scalar-v1.mjs','.github/workflows/federated-scalar-v1.yml','src/**','CMakeLists.txt']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang llvm-dev cmake ninja-build nodejs
+      - name: Build exact compiler
+        run: |
+          cmake -G Ninja -S . -B "$RUNNER_TEMP/fed-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/fed-build" --target oreslang-llvmc --parallel 2
+      - name: Execute actual guest functions
+        env:
+          ORESLANG_LLVMC: ${{ runner.temp }}/fed-build/oreslang-llvmc
+        run: node tests/federated-scalar-v1.mjs

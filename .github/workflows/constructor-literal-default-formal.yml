@@ -1,0 +1,32 @@
+name: Scalar constructor literal-default reference (MODEL_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'formal/constructor-literal-default-fold.smt2'
+      - 'src/main/cpp/oreslang/frontend/Parser.cpp'
+      - '.github/workflows/constructor-literal-default-formal.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and replay scalar constructor admission model
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git hash-object formal/constructor-literal-default-fold.smt2
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          result="$(z3 formal/constructor-literal-default-fold.smt2)"
+          printf '%s\n' "$result"
+          test "$(printf '%s\n' "$result" | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat unsat sat sat sat'

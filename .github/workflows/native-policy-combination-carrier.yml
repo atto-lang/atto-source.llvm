@@ -1,0 +1,27 @@
+name: Native policy combination carrier
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativePolicyCombinationProbe.hpp'
+      - 'tests/native_policy_combination_test.cpp'
+      - '.github/workflows/native-policy-combination-carrier.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          ${{ matrix.compiler }} -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -pthread -Isrc/main/cpp tests/native_policy_combination_test.cpp -o /tmp/policy
+          /tmp/policy | tee /tmp/log
+          grep -Fx NATIVE_COMBINATION_CARRIER_PASS /tmp/log
+          grep -Fx 'NATIVE_COMBINATION_PASS traces=98304 transitions=491520 races=128' /tmp/log

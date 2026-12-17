@@ -130,6 +130,58 @@ pub fnc main(): int {
 ATTO
 compile_and_run conditional-false 46 0
 
+# Observe release while the next guest acquisition is entering the real host
+# runtime. Rename only the implementation's begin symbol for the test wrapper.
+cat > "$OUT/boundary.atto" <<'ATTO'
+pub fnc main(): int {
+  using telemetry.span("outer") as outer {
+    using telemetry.span("inner") as inner {}
+    using telemetry.span("after-inner") as after_inner {}
+  }
+  using telemetry.span("after-outer") as after_outer {}
+  return 42;
+}
+ATTO
+"$COMPILER" "$OUT/boundary.atto" > "$OUT/boundary.ll"
+cat > "$OUT/boundary-observer.c" <<'C'
+#include "oreslang/runtime/NativeTelemetrySpan.h"
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+extern uint64_t test_actual_span_begin(const char*, uint64_t);
+static unsigned observation_index;
+uint64_t ores_native_telemetry_span_begin(const char* name, uint64_t size) {
+    static const char* names[] = {"outer", "inner", "after-inner", "after-outer"};
+    static const unsigned depths[] = {0, 1, 1, 0};
+    static const unsigned ended[] = {0, 0, 1, 3};
+    OresNativeTelemetrySnapshot s = ores_native_telemetry_snapshot();
+    if (observation_index >= 4 || !name || strlen(names[observation_index]) != size ||
+        memcmp(name, names[observation_index], size) != 0 ||
+        s.started != observation_index || s.active != depths[observation_index] ||
+        s.ended != ended[observation_index] || s.dropped != 0) abort();
+    ++observation_index;
+    return test_actual_span_begin(name, size);
+}
+__attribute__((destructor)) static void verify_observations(void) {
+    if (observation_index != 4) abort();
+}
+C
+for OPT in 0 2; do
+  "$CLANG" "-O$OPT" -I"$ROOT/src/main/cpp" \
+    -Dores_native_telemetry_span_begin=test_actual_span_begin \
+    -c "$RUNTIME" -o "$OUT/boundary-runtime-$OPT.o"
+  "$CLANG" "-O$OPT" -I"$ROOT/src/main/cpp" -x ir "$OUT/boundary.ll" \
+    -x c "$OUT/host-proof.c" "$OUT/boundary-observer.c" \
+    -x none "$OUT/boundary-runtime-$OPT.o" -o "$OUT/boundary-O$OPT"
+  observed=0
+  ORES_TEST_TRACING_ON=1 ORES_EXPECT_SPANS=4 "$OUT/boundary-O$OPT" \
+    > "$OUT/boundary.stdout" 2> "$OUT/boundary.stderr" || observed=$?
+  test "$observed" -eq 42
+  test ! -s "$OUT/boundary.stdout"
+  grep -qx 'NATIVE_GUEST_SPAN_CLEANUP_PASS:4' "$OUT/boundary.stderr"
+done
+echo 'LLVM_NATIVE_SCOPE_RELEASE_BOUNDARY_PASS:O0:O2'
+
 reject_source() {
   local name="$1"
   if "$COMPILER" "$OUT/$name.atto" > "$OUT/$name.ll" 2> "$OUT/$name.err"; then
@@ -154,6 +206,28 @@ pub fnc main(): int {
 }
 ATTO
 reject_source nonliteral
+
+cat > "$OUT/macro-nonliteral.atto" <<'ATTO'
+define macro operation(Syntax<Expr> value) -> Syntax<Expr> { return value; }
+pub fnc main(): int {
+  using telemetry.span(operation!(syntax expr 42)) as span { return 2; }
+  return 3;
+}
+ATTO
+reject_source macro-nonliteral
+grep -q 'compile-time string literal operation name' "$OUT/macro-nonliteral.err"
+
+cat > "$OUT/macro-invalid-literal.atto" <<'ATTO'
+define macro operation(Syntax<Expr> value) -> Syntax<Expr> { return value; }
+pub fnc main(): int {
+  using telemetry.span(operation!(syntax expr "")) as span { return 2; }
+  return 3;
+}
+ATTO
+reject_source macro-invalid-literal
+grep -q 'requires 1..256 UTF-8 bytes' "$OUT/macro-invalid-literal.err"
+echo 'LLVM_AOT_TELEMETRY_MACRO_ADMISSION_NEGATIVES_PASS:2'
+
 cat > "$OUT/escape.atto" <<'ATTO'
 pub fnc main(): int {
   using telemetry.span("checkout") as span { return span; }

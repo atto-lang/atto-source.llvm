@@ -1,0 +1,42 @@
+name: Functional tuple guest regression
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and canonical fixture
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git diff --exit-code
+          test -z "$(git ls-files --others --exclude-standard)"
+          test "$(git hash-object tests/fixtures/net-native-tuple-corpus-v1.json)" = d9c3aa4bdb6df10b0a97d384fc5a0d9e7ab09aec
+          echo "EXACT_TREE=$(git rev-parse HEAD^{tree})"
+      - name: Install toolchain and compile real LLVM compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-dev clang cmake build-essential
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oreslang-llvmc --parallel 2
+      - name: Execute canonical native guests at O0 and O2
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          compiler="$(realpath build/oreslang-llvmc)"
+          pin="$(sha256sum "$compiler" | cut -d' ' -f1)"
+          for opt in O0 O2; do
+            python3 tests/native_functional_tuple_shared.py --compiler "$compiler" --compiler-sha256 "$pin" --clang "$(command -v clang)" --opt "$opt" | tee "$RUNNER_TEMP/tuple-$opt.txt"
+            test "$(grep -Ec '^SHARED_TUPLE_PASS (positive|negative|overflow) [a-z0-9-]+ [0-9a-f]{64} [0-9a-f]{64}$' "$RUNNER_TEMP/tuple-$opt.txt")" -eq 23
+            grep -Fx "SHARED_TUPLE_COMPILER_SHA256 $pin" "$RUNNER_TEMP/tuple-$opt.txt"
+          done

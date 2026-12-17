@@ -62,17 +62,43 @@ static int64_t producer(void) {
 typedef struct {
     OresNativeActorScheduler* scheduler;
     OresNativeActorRef actor;
+    void* external_task;
     _Atomic int invoked;
     _Atomic int status;
+    _Atomic int await_status;
+    _Atomic int shutdown_status;
 } ActorPoolFallbackProbe;
+
+static pthread_mutex_t foreign_probe_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t foreign_probe_cond = PTHREAD_COND_INITIALIZER;
+static int foreign_probe_finished = 0;
+
+static int64_t producer_after_foreign_probe(void) {
+    struct timespec deadline;
+    assert(timespec_get(&deadline, TIME_UTC) == TIME_UTC);
+    deadline.tv_sec += 10;
+    assert(pthread_mutex_lock(&foreign_probe_mutex) == 0);
+    while (!foreign_probe_finished)
+        assert(pthread_cond_timedwait(
+            &foreign_probe_cond, &foreign_probe_mutex, &deadline) == 0);
+    assert(pthread_mutex_unlock(&foreign_probe_mutex) == 0);
+    return 7;
+}
 
 static void attempt_actor_task_on_native_carrier(
         void* raw, size_t actor_index, uint64_t payload) {
     ActorPoolFallbackProbe* probe = (ActorPoolFallbackProbe*)raw;
-    assert(actor_index == 0 && payload == 1);
+    assert(actor_index == 0 && (payload == 1 || payload == 2));
     assert(ores_native_actor_scheduler_in_any_actor_turn());
     assert(ores_native_actor_scheduler_is_current_actor(
         probe->scheduler, probe->actor));
+    if (payload == 2) {
+        /* The host has already consumed the foreign Task. Even when
+         * teardown would otherwise succeed, a carrier must not perform it. */
+        atomic_store_explicit(&probe->shutdown_status,
+            oreslang_source_task_runtime_shutdown(), memory_order_release);
+        return;
+    }
 
     /* The scalar legacy ABI must not create its separate synthetic actor
      * scheduler when called from a genuine actor's admitted turn. */
@@ -81,6 +107,17 @@ static void attempt_actor_task_on_native_carrier(
         simple_producer, &task);
     assert(task == NULL);
     atomic_store_explicit(&probe->status, status, memory_order_release);
+
+    // The foreign task is valid, but this carrier cannot use the
+    // synchronous host wait or consume the task's result.
+    int64_t untouched = -1;
+    status = oreslang_source_task_await_i64_checked(probe->external_task, &untouched);
+    assert(untouched == -1);
+    atomic_store_explicit(&probe->await_status, status, memory_order_release);
+    assert(pthread_mutex_lock(&foreign_probe_mutex) == 0);
+    foreign_probe_finished = 1;
+    assert(pthread_cond_signal(&foreign_probe_cond) == 0);
+    assert(pthread_mutex_unlock(&foreign_probe_mutex) == 0);
     atomic_store_explicit(&probe->invoked, 1, memory_order_release);
 }
 
@@ -177,6 +214,9 @@ int main(void) {
      * identity may leak onto this host thread. */
     assert(!ores_native_actor_scheduler_in_any_actor_turn());
     ActorPoolFallbackProbe probe = {0};
+    assert(oreslang_source_task_start_i64_checked(
+        producer_after_foreign_probe, &probe.external_task)
+        == ORES_SOURCE_TASK_OK);
     OresNativeActorScheduler* actor_scheduler =
         ores_native_actor_scheduler_open(
             1, 4, 1, attempt_actor_task_on_native_carrier, &probe);
@@ -190,6 +230,17 @@ int main(void) {
     assert(atomic_load_explicit(&probe.invoked, memory_order_acquire) == 1);
     assert(atomic_load_explicit(&probe.status, memory_order_acquire)
         == ORES_SOURCE_TASK_ACTOR_POOL_UNSUPPORTED);
+    assert(atomic_load_explicit(&probe.await_status, memory_order_acquire)
+        == ORES_SOURCE_TASK_CARRIER_WAIT_UNSUPPORTED);
+    int64_t external_result = 0;
+    assert(oreslang_source_task_await_i64_checked(probe.external_task, &external_result)
+        == ORES_SOURCE_TASK_OK);
+    assert(external_result == 7);
+    atomic_store_explicit(&probe.shutdown_status, -1, memory_order_release);
+    assert(ores_native_actor_scheduler_try_send(
+        actor_scheduler, probe.actor, 2) == ORES_NATIVE_SEND_ACCEPTED);
+    assert(ores_native_actor_scheduler_drain(actor_scheduler));
+    assert(atomic_load_explicit(&probe.shutdown_status, memory_order_acquire) == 0);
     assert(ores_native_actor_scheduler_stop(actor_scheduler, probe.actor));
     ores_native_actor_scheduler_retire(actor_scheduler);
     assert(ores_native_actor_scheduler_try_destroy(actor_scheduler));

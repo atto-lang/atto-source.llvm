@@ -71,6 +71,31 @@ public:
         return NativeTimerHandle{domain_, id};
     }
 
+    /**
+     * Adapter for Atto std/time's current signed-i64 nanosecond values.
+     * Enforce the guest's range BEFORE native unsigned arithmetic; never
+     * turn negative timestamps/durations into enormous future deadlines.
+     * The owner must obtain now_ns from its trusted monotonic clock, not
+     * from an untrusted source-constructible Instant or ManualClock.
+     *
+     * This is a native runtime adapter, not source compiler lowering.
+     */
+    NativeTimerHandle arm_after_atto(std::int64_t now_ns, std::int64_t delay_ns) {
+        if (now_ns < 0 || delay_ns < 0)
+            throw std::invalid_argument("negative Atto timer timestamp or duration");
+        if (now_ns > std::numeric_limits<std::int64_t>::max() - delay_ns)
+            throw std::overflow_error("Atto signed timer deadline overflow");
+        return arm_after(static_cast<std::uint64_t>(now_ns),
+                         static_cast<std::uint64_t>(delay_ns));
+    }
+
+    /** Poll against a validated signed-i64 Atto clock reading. */
+    std::vector<Expired> poll_atto(std::int64_t now_ns, std::size_t max_items) {
+        if (now_ns < 0)
+            throw std::invalid_argument("negative Atto monotonic clock reading");
+        return poll(static_cast<std::uint64_t>(now_ns), max_items);
+    }
+
     bool cancel(NativeTimerHandle handle) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (handle.domain != domain_ || closed_) return false;
@@ -100,8 +125,17 @@ public:
         if (max_items == 0) return result;
         std::lock_guard<std::mutex> lock(mutex_);
         if (closed_) return result;
-        const auto count = max_items < by_deadline_.size()
-                ? max_items : by_deadline_.size();
+        // Reserve only the due prefix. Polling before the first deadline
+        // must not allocate a delivery buffer; sparse expiry must not size
+        // the buffer from unrelated future timers. Count under the same lock
+        // before changing registrations, preserving exception safety.
+        std::size_t count = 0;
+        for (auto it = by_deadline_.begin();
+             it != by_deadline_.end() && count < max_items &&
+             it->first.first <= now_ns; ++it) {
+            ++count;
+        }
+        if (count == 0) return result;
         result.reserve(count);
         while (result.size() < max_items && !by_deadline_.empty()) {
             const auto it = by_deadline_.begin();
@@ -124,6 +158,42 @@ public:
             by_deadline_.erase(it);
         }
         return result;
+    }
+
+    /** Inspect the next due token under the queue lock, without consuming it.
+     * The owner supplies the trusted clock. The returned token is advisory.
+     */
+    std::optional<Expired> next_due_at(std::uint64_t now_ns) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_ || by_deadline_.empty()) return std::nullopt;
+        const auto& key = by_deadline_.begin()->first;
+        if (key.first > now_ns) return std::nullopt;
+        return Expired{NativeTimerHandle{domain_, key.second}, key.first};
+    }
+
+    /** Compare and move precisely the expected due token into ready_.
+     * Recheck under the same lock as cancellation, close and ordinary poll.
+     * No mutation on mismatch or allocation failure. Caller must separately
+     * claim delivery and validate actor ownership before executing guest code.
+     * Domain is the current runtime's domain, not a portable recorded ID.
+     */
+    bool replay_poll_one(std::uint64_t now_ns, Expired expected) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_ || expected.handle.domain != domain_ || by_deadline_.empty())
+            return false;
+        const auto it = by_deadline_.begin();
+        const auto [deadline, id] = it->first;
+        if (deadline > now_ns || deadline != expected.deadline_ns ||
+            id != expected.handle.id)
+            return false;
+        try {
+            if (!ready_.insert(id).second) return false;
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+        by_id_.erase(id);
+        by_deadline_.erase(it);
+        return true;
     }
 
     std::optional<std::uint64_t> next_deadline_ns() const {

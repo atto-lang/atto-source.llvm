@@ -1,0 +1,29 @@
+name: Native LLVM stdin lease host
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeStdinLease.hpp'
+      - 'tests/native_stdin_lease_test.cpp'
+      - '.github/workflows/native-stdin-lease.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact source and sanitized native tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          "$CXX" -std=c++17 -I. -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer tests/native_stdin_lease_test.cpp -o /tmp/native-stdin-lease
+          /tmp/native-stdin-lease

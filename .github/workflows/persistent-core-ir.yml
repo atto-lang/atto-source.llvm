@@ -1,0 +1,29 @@
+name: Persistent core LLVM IR qualification
+on:
+  pull_request:
+    paths:
+      - 'src/compiler_artifact_store/**'
+      - 'src/compiler_artifact_store.rs'
+      - 'src/compiler_cache*.rs'
+      - 'src/compiler_artifact_receipt.rs'
+      - 'src/sha256.rs'
+      - 'src/main.rs'
+      - '.github/workflows/persistent-core-ir.yml'
+permissions: {contents: read}
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute native cache and admission
+        run: |
+          set -euo pipefail
+          for filter in sha256::tests:: compiler_cache_key::tests:: compiler_artifact_receipt::tests:: compiler_artifact_store::tests:: compiler_cache_key_policy::tests:: compiler_cache_ledger::tests:: incremental_core::; do
+            cargo test --offline --locked --bin atto-llvm "$filter" -- --nocapture --test-threads=1 | tee "$RUNNER_TEMP/cache.log"
+            grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed;' "$RUNNER_TEMP/cache.log"
+            if [ "$filter" = compiler_artifact_store::tests:: ]; then grep -F 'RESTRICTED_NATIVE_SESSION|guest=42/43|reopen-hit|toolchain-fence|rollback|source-budget' "$RUNNER_TEMP/cache.log"; fi
+          done
+          git diff --exit-code HEAD --

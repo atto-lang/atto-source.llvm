@@ -1,0 +1,46 @@
+name: Compiled source task frame pin settlement
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/**'
+      - 'tests/source_actor_task_await*'
+      - 'tests/fixtures/source-actor-task-await*'
+      - '.github/workflows/source-task-frame-pin.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/cpp/oreslang/**'
+      - 'tests/source_actor_task_await*'
+      - 'tests/fixtures/source-actor-task-await*'
+      - '.github/workflows/source-task-frame-pin.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y llvm-dev clang binutils
+      - name: Build compiler and execute actual task guests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cmake -S . -B "$RUNNER_TEMP/build" -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc --parallel 2
+          for profile in release sanitize; do
+            python3 tests/source_actor_task_await_e2e.py --compiler "$RUNNER_TEMP/build/oreslang-llvmc" --clang clang --root "$PWD" --profile "$profile" | tee "$RUNNER_TEMP/$profile.log"
+            grep -E '^COMPILED_TASK_FRAME_PIN_PASS acquired=[1-9][0-9]* released=[1-9][0-9]*$' "$RUNNER_TEMP/$profile.log"
+            python3 - "$RUNNER_TEMP/$profile.log" <<'PY'
+          import pathlib,re,sys
+          s=pathlib.Path(sys.argv[1]).read_text()
+          m=re.findall(r'^COMPILED_TASK_AFFINE_PIN_PASS unique=([1-9][0-9]*) settled=([1-9][0-9]*) outstanding=0$',s,re.M)
+          if len(m)!=1 or m[0][0]!=m[0][1]: raise SystemExit("missing or inconsistent affine receipt")
+          PY
+          done
+          git diff --exit-code HEAD --

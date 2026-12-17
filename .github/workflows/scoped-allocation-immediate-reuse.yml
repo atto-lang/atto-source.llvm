@@ -1,0 +1,36 @@
+name: Scoped native backing immediate reuse
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/MultiPool*V1.hpp','verification/scoped_allocation_immediate_reuse.cpp','.github/workflows/scoped-allocation-immediate-reuse.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/runtime/MultiPool*V1.hpp','verification/scoped_allocation_immediate_reuse.cpp','.github/workflows/scoped-allocation-immediate-reuse.yml']
+permissions:
+  contents: read
+jobs:
+  reuse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Actual host backing and capacity-one ledger
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          inc=src/main/cpp/oreslang/runtime
+          src=verification/scoped_allocation_immediate_reuse.cpp
+          test "$(git hash-object "$inc/MultiPoolReservationLedgerV1.hpp")" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          test "$(git hash-object "$inc/MultiPoolScopedAllocationV1.hpp")" = ef24c41f1b1bae1f0f8bae1050bd70ff4cd3257e
+          test "$(git hash-object "$src")" = 8df419c497a4779aa6a1930d904ae56e4b70a351
+          for opt in 0 2; do
+            g++ -std=c++20 "-O$opt" -Wall -Wextra -Werror -pthread -I"$inc" "$src" -o "$RUNNER_TEMP/reuse"
+            "$RUNNER_TEMP/reuse" | grep -Fx 'SCOPED_IMMEDIATE_REUSE_PASS normal=256 rollback=256 unwind=256'
+          done
+          clang++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -pthread -I"$inc" "$src" -o "$RUNNER_TEMP/reuse-san"
+          ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/reuse-san" | grep -Fx 'SCOPED_IMMEDIATE_REUSE_PASS normal=256 rollback=256 unwind=256'

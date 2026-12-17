@@ -1,0 +1,320 @@
+/*
+ * Atto actor hot deploy v1 — native LLVM end-to-end test.
+ *
+ * Real compiler output only: v1 Counter IR is linked into this host; v2, v3
+ * and v4 are independently compiled shared objects loaded at runtime. One OS
+ * process throughout. Checks:
+ *   - keyed canary: exactly { bucket(key) < bps } members run the candidate;
+ *   - stable actor IDs, same PID, state continuity across v1 -> v2 -> v1;
+ *   - mail admitted before publication runs on the image current at its turn;
+ *   - stale routing epoch rejected; schema change refused at staging;
+ *   - a canary DATA frame fault self-seals one child; its root supervisor
+ *     receives one PANIC after join, and restart follows keyed routing;
+ *   - unhealthy candidate detected, traffic rolled back, acknowledged write kept;
+ *   - image retirement is BUSY while any actor still leases it, then unloads;
+ *   - portable bucket vectors (shared with other Atto backends).
+ * Usage: test <v2.so> <v3.so> <v4.so> <bucket-vectors.txt>
+ */
+#define _POSIX_C_SOURCE 200809L
+#include "oreslang/runtime/AttoActorDeployV1.h"
+#include "oreslang/runtime/SourceActorBootstrap.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+extern void oreslang_actor_Counter_init(OresActorI64Heap*, uint64_t, uint64_t);
+extern int64_t oreslang_actor_Counter_on_message(OresActorI64Heap*, uint64_t, uint64_t, int64_t);
+extern const AttoActorCodeAbiV1 atto_actor_Counter_abi_v1;
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "ATTO_HOT_DEPLOY_FAIL line %d: %s\n", __LINE__, #x); abort(); } } while (0)
+#define N 48
+#define SALT UINT64_C(0xA770DE9107)
+static uint64_t affinity_key(int i) { return i == 0 ? UINT64_C(78) : (uint64_t)i * 7919u + 11u; }
+
+static OresSourceActorId ids[N];
+static int64_t expected_total[N];
+
+static void pause_ms(void) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); }
+
+static OresSourceActorMessageReceipt receipt(OresSourceActorId id) {
+    OresSourceActorMessageReceipt r;
+    CHECK(oreslang_source_actor_message_receipt_id(id, &r));
+    return r;
+}
+
+static void wait_processed(OresSourceActorId id, uint64_t n) {
+    for (int i = 0; i < 10000 && receipt(id).processed_callbacks < n; ++i) pause_ms();
+    CHECK(receipt(id).processed_callbacks == n);
+}
+
+/* Send `amount` to every actor, wait for the turn, check result against the
+ * image each member is expected to run (2x for "doubling" members). */
+static uint64_t sent[N];      /* per incarnation */
+static int restarted[N];
+static void round_trip(AttoActorCohortV1* cohort, int doubling_on_candidate, int stable_doubles,
+                       int negate_on_candidate) {
+    for (int i = 0; i < N; ++i) ++sent[i];
+    for (int i = 0; i < N; ++i) CHECK(oreslang_source_actor_try_send_id(ids[i], 1));
+    for (int i = 0; i < N; ++i) {
+        AttoDeployMemberV1 m;
+        CHECK(atto_actor_cohort_member_v1(cohort, (size_t)i, &m) == ATTO_DEPLOY_OK && m.actor == ids[i]);
+        wait_processed(ids[i], sent[i]);
+        const int doubles = m.on_candidate ? doubling_on_candidate : stable_doubles;
+        expected_total[i] += doubles ? 2 : 1;
+        const int64_t want = (m.on_candidate && negate_on_candidate) ? -expected_total[i] : expected_total[i];
+        const OresSourceActorMessageReceipt r = receipt(ids[i]);
+        if (r.last_success_result != want)
+            fprintf(stderr, "member %d cand=%d got=%" PRId64 " want=%" PRId64 "\n",
+                    i, m.on_candidate, r.last_success_result, want);
+        CHECK(r.last_success_result == want);
+        uint64_t published = 0, adopted = 0;
+        CHECK(atto_source_actor_code_generation_v1(ids[i], &published, &adopted));
+        CHECK(published == m.code_generation && adopted == published);
+    }
+}
+
+/* The host requests restart after the old incarnation physically retires. */
+static AttoDeployRestartV1 restart_retired_member(AttoActorCohortV1* cohort, int i) {
+    AttoDeployRestartV1 r;
+    CHECK(!oreslang_source_actor_try_send_id(ids[i], 1));
+    CHECK(atto_actor_cohort_restart_member_v1(cohort, ids[i], &r) == ATTO_DEPLOY_OK);
+    CHECK(r.failed == ids[i] && r.replacement > ids[i]);
+    CHECK(oreslang_source_actor_wait_ready_blocking_id(r.replacement) == ORES_SOURCE_ACTOR_STARTUP_READY);
+    CHECK(atto_actor_cohort_restart_member_v1(cohort, ids[i], &r) == ATTO_DEPLOY_BAD_MEMBER); /* rebound */
+    ids[i] = r.replacement;
+    sent[i] = 0;
+    expected_total[i] = 0;          /* restart = new incarnation, fresh heap */
+    restarted[i] = 1;
+    return r;
+}
+
+static AttoDeployRestartV1 supervisor_restart(AttoActorCohortV1* cohort, int i) {
+    AttoDeployRestartV1 ignored;
+    CHECK(atto_actor_cohort_restart_member_v1(cohort, ids[i], &ignored) == ATTO_DEPLOY_BUSY);
+    oreslang_source_actor_stop_id(ids[i]);
+    return restart_retired_member(cohort, i);
+}
+
+static int nonnegative(OresSourceActorId actor, const OresSourceActorMessageReceipt* r, void* ctx) {
+    (void)actor; (void)ctx;
+    return r->last_success_result >= 0;
+}
+
+static size_t expect_assignment(AttoActorCohortV1* c, uint32_t bps) {
+    size_t on = 0;
+    for (int i = 0; i < N; ++i) {
+        AttoDeployMemberV1 m;
+        CHECK(atto_actor_cohort_member_v1(c, (size_t)i, &m) == ATTO_DEPLOY_OK);
+        CHECK(m.bucket == atto_deploy_bucket_v1(SALT, affinity_key(i)));
+        CHECK(m.on_candidate == (m.bucket < bps));
+        on += (size_t)m.on_candidate;
+    }
+    return on;
+}
+
+static void check_bucket_vectors(const char* path) {
+    FILE* f = fopen(path, "r");
+    CHECK(f);
+    char line[256];
+    int vectors = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || line[0] == '\n') continue;
+        unsigned long long salt, key; unsigned bucket;
+        CHECK(sscanf(line, "%llx %llx %u", &salt, &key, &bucket) == 3);
+        CHECK(atto_deploy_bucket_v1(salt, key) == bucket);
+        ++vectors;
+    }
+    fclose(f);
+    CHECK(vectors >= 16);
+    /* 1% of 100000 sequential keys must land on the candidate (+-10%). */
+    unsigned hit = 0;
+    for (uint64_t k = 0; k < 100000; ++k) hit += atto_deploy_bucket_v1(SALT, k) < 100;
+    CHECK(hit >= 900 && hit <= 1100);
+    printf("ATTO_DEPLOY_BUCKET_VECTORS_PASS vectors=%d one_percent_of_100000=%u\n", vectors, hit);
+}
+
+int main(int argc, char** argv) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    CHECK(argc == 5);
+    check_bucket_vectors(argv[4]);
+    const pid_t pid = getpid();
+
+    AttoActorImageV1 *v1 = NULL, *v2 = NULL, *v3 = NULL, *v4 = NULL;
+    CHECK(atto_actor_image_static_v1("Counter", &atto_actor_Counter_abi_v1,
+        oreslang_actor_Counter_init, oreslang_actor_Counter_on_message, &v1) == ATTO_DEPLOY_OK);
+    CHECK(atto_actor_image_load_v1(argv[1], "Counter", &v2) == ATTO_DEPLOY_OK);
+    CHECK(atto_actor_image_load_v1(argv[2], "Counter", &v3) == ATTO_DEPLOY_OK);
+    CHECK(atto_actor_image_load_v1(argv[3], "Counter", &v4) == ATTO_DEPLOY_OK);
+    CHECK(atto_actor_image_handler_v1(v2) != oreslang_actor_Counter_on_message);
+    CHECK(atto_actor_image_load_v1("/nonexistent/atto.so", "Counter", &v4) == ATTO_DEPLOY_INVALID_ARTIFACT);
+    AttoActorImageV1* missing = NULL;
+    CHECK(atto_actor_image_load_v1(argv[1], "NoSuchActor", &missing) == ATTO_DEPLOY_INVALID_ARTIFACT);
+
+    AttoActorCohortV1* cohort = NULL;
+    CHECK(atto_actor_cohort_open_v1(v1, SALT, N, &cohort) == ATTO_DEPLOY_OK);
+    for (int i = 0; i < N; ++i) {
+        ids[i] = oreslang_source_actor_spawn_id(oreslang_actor_Counter_init, oreslang_actor_Counter_on_message, 1);
+        CHECK(ids[i] && oreslang_source_actor_wait_ready_blocking_id(ids[i]) == ORES_SOURCE_ACTOR_STARTUP_READY);
+        CHECK(atto_actor_cohort_add_v1(cohort, ids[i], affinity_key(i)) == ATTO_DEPLOY_OK);
+    }
+    OresSourceActorId original[N];
+    memcpy(original, ids, sizeof ids);
+
+    round_trip(cohort, 0, 0, 0);                     /* everyone on v1: total = 1 */
+
+    /* Schema change is refused before any routing change. */
+    CHECK(atto_actor_cohort_stage_v1(cohort, v4) == ATTO_DEPLOY_INCOMPATIBLE);
+    CHECK(atto_actor_image_retire_v1(v4) == ATTO_DEPLOY_OK);
+    printf("ATTO_DEPLOY_SCHEMA_GATE_PASS refused=1 routing_epoch=%" PRIu64 "\n", atto_actor_cohort_epoch_v1(cohort));
+
+    /* Canary 10% (1000 bps) of keys to v2. */
+    CHECK(atto_actor_cohort_stage_v1(cohort, v2) == ATTO_DEPLOY_OK);
+    AttoDeployRoutingReceiptV1 rr;
+    uint64_t epoch = atto_actor_cohort_epoch_v1(cohort);
+    /* The 1% policy must execute actual candidate handlers, not merely count buckets. */
+    CHECK(atto_actor_cohort_set_traffic_v1(cohort, 100, epoch, &rr) == ATTO_DEPLOY_OK);
+    CHECK(rr.routing_epoch == epoch + 1);
+    const size_t one_percent = expect_assignment(cohort, 100);
+    CHECK(one_percent > 0 && one_percent < N && rr.on_candidate == one_percent);
+    epoch = rr.routing_epoch;
+    round_trip(cohort, 1, 0, 0);
+    printf("ATTO_DEPLOY_ONE_PERCENT_GUEST_PASS members=%d candidate=%zu bps=100\n", N, one_percent);
+    CHECK(atto_actor_cohort_set_traffic_v1(cohort, 1000, epoch, &rr) == ATTO_DEPLOY_OK);
+    CHECK(rr.routing_epoch == epoch + 1);
+    const size_t canary = expect_assignment(cohort, 1000);
+    CHECK(canary > 0 && canary < N && rr.on_candidate == canary && rr.moved_to_candidate == canary - one_percent);
+    CHECK(atto_actor_cohort_set_traffic_v1(cohort, 2000, epoch, &rr) == ATTO_DEPLOY_STALE_EPOCH);
+    epoch = rr.routing_epoch;
+    round_trip(cohort, 1, 0, 0);
+    AttoDeployHealthReportV1 health;
+    CHECK(atto_actor_cohort_health_v1(cohort, nonnegative, NULL, &health) == ATTO_DEPLOY_OK);
+    CHECK(health.candidate_members == canary && health.candidate_unhealthy == 0 && health.stable_unhealthy == 0);
+    printf("ATTO_DEPLOY_CANARY_PASS pid=%d members=%d candidate=%zu bps=1000 epoch=%" PRIu64 "\n",
+           (int)pid, N, canary, epoch);
+
+    /* Supervisor seam during the canary: a restarted candidate member must
+     * come back on v2 (leased), a restarted stable member on v1. */
+    int cand_i = -1, stable_i = -1;
+    for (int i = 0; i < N; ++i) {
+        AttoDeployMemberV1 m;
+        CHECK(atto_actor_cohort_member_v1(cohort, (size_t)i, &m) == ATTO_DEPLOY_OK);
+        if (m.on_candidate && cand_i < 0) cand_i = i;
+        if (!m.on_candidate && stable_i < 0) stable_i = i;
+    }
+    CHECK(cand_i >= 0 && stable_i >= 0);
+    const uint64_t v2_leases_before = atto_actor_image_leases_v1(v2);
+    /* Inject failure at the runtime frame boundary of the canary's next
+     * DATA turn. The candidate has already run its compiled handler. */
+    const OresSourceActorId failing = ids[cand_i], sibling = ids[stable_i];
+    const OresSourceActorMessageReceipt before = receipt(failing);
+    CHECK(oreslang_source_actor_test_panic_notices() == 0);
+    CHECK(oreslang_source_actor_test_fail_frame_admission(failing));
+    CHECK(oreslang_source_actor_try_send_id(failing, 1));
+    for (int i = 0; i < 10000 && !receipt(failing).stop_requested; ++i) pause_ms();
+    const OresSourceActorMessageReceipt failed = receipt(failing);
+    CHECK(failed.stop_requested && failed.processed_callbacks == before.processed_callbacks + 1);
+    CHECK(failed.failed_messages == 1 && failed.failure_code == ORES_SOURCE_ACTOR_FAILURE_FRAME);
+    CHECK(failed.successful_messages == before.successful_messages);
+    CHECK(failed.last_success_result == before.last_success_result);
+    CHECK(atto_actor_cohort_health_v1(cohort, nonnegative, NULL, &health) == ATTO_DEPLOY_OK);
+    CHECK(health.candidate_unhealthy == 1 && health.stable_unhealthy == 0);
+
+    AttoDeployRestartV1 early;
+    CHECK(atto_actor_cohort_restart_member_v1(cohort, failing, &early) == ATTO_DEPLOY_BUSY);
+    CHECK(atto_actor_image_leases_v1(v2) == v2_leases_before);
+    CHECK(oreslang_source_actor_try_send_id(sibling, 1));
+    wait_processed(sibling, ++sent[stable_i]);
+    CHECK(receipt(sibling).last_success_result == ++expected_total[stable_i]);
+    CHECK(oreslang_source_actor_test_panic_notices() == 0);
+    oreslang_source_actor_join_done_id(failing);
+    for (int i = 0; i < 10000 && !oreslang_source_actor_test_panic_notices(); ++i) pause_ms();
+    CHECK(oreslang_source_actor_test_panic_notices() == 1);
+    CHECK(oreslang_source_actor_test_last_panic_code() == ORES_SOURCE_ACTOR_FAILURE_FRAME);
+    CHECK(atto_actor_image_leases_v1(v2) == v2_leases_before - 1);
+    CHECK(!oreslang_source_actor_test_fail_frame_admission(failing));
+
+    const AttoDeployRestartV1 rc = restart_retired_member(cohort, cand_i);
+    const AttoDeployRestartV1 rs = supervisor_restart(cohort, stable_i);
+    CHECK(rc.on_candidate && rc.image_id == atto_actor_image_id_v1(v2));
+    CHECK(!rs.on_candidate && rs.image_id == atto_actor_image_id_v1(v1));
+    CHECK(atto_actor_image_leases_v1(v2) == v2_leases_before); /* old lease released, new one held */
+    round_trip(cohort, 1, 0, 0);    /* restarted candidate doubles from 0, restarted stable adds 1 */
+    CHECK(receipt(ids[cand_i]).last_success_result == 2 && receipt(ids[stable_i]).last_success_result == 1);
+    CHECK(oreslang_source_actor_test_panic_notices() == 1);
+    printf("ATTO_DEPLOY_CANARY_PANIC_PASS notices=1 sibling_served=1 stale_restart_rejected=1\n");
+    printf("ATTO_DEPLOY_SUPERVISOR_RESTART_PASS candidate_member=%d->v2 stable_member=%d->v1 epoch=%" PRIu64 "\n",
+           cand_i, stable_i, epoch);
+
+    /* Full rollout, promote v2 to stable. v1 is static; retire just drops the struct. */
+    CHECK(atto_actor_cohort_set_traffic_v1(cohort, ATTO_DEPLOY_BPS_TOTAL, epoch, &rr) == ATTO_DEPLOY_OK);
+    epoch = rr.routing_epoch;
+    CHECK(rr.on_candidate == N && rr.moved_to_candidate == N - canary);
+    round_trip(cohort, 1, 0, 0);
+    CHECK(atto_actor_cohort_promote_v1(cohort, epoch, &epoch) == ATTO_DEPLOY_OK);
+    CHECK(atto_actor_image_retire_v1(v1) == ATTO_DEPLOY_OK);
+    round_trip(cohort, 0, 1, 0);                     /* stable is v2 now */
+    printf("ATTO_DEPLOY_PROMOTE_PASS stable=v2 v2_leases=%" PRIu64 "\n", atto_actor_image_leases_v1(v2));
+    CHECK(atto_actor_image_leases_v1(v2) == N);
+    CHECK(atto_actor_image_retire_v1(v2) == ATTO_DEPLOY_BUSY);
+
+    /* Unhealthy candidate: canary 25%, detect, automatic traffic rollback. */
+    CHECK(atto_actor_cohort_stage_v1(cohort, v3) == ATTO_DEPLOY_OK);
+    CHECK(atto_actor_cohort_set_traffic_v1(cohort, 2500, epoch, &rr) == ATTO_DEPLOY_OK);
+    epoch = rr.routing_epoch;
+    const size_t bad = expect_assignment(cohort, 2500);
+    CHECK(bad > 0 && bad < N);
+    /* v3 increments by 1 and reports -total. */
+    for (int i = 0; i < N; ++i) ++sent[i];
+    for (int i = 0; i < N; ++i) CHECK(oreslang_source_actor_try_send_id(ids[i], 1));
+    for (int i = 0; i < N; ++i) {
+        AttoDeployMemberV1 m;
+        CHECK(atto_actor_cohort_member_v1(cohort, (size_t)i, &m) == ATTO_DEPLOY_OK);
+        wait_processed(ids[i], sent[i]);
+        expected_total[i] += m.on_candidate ? 1 : 2;
+        CHECK(receipt(ids[i]).last_success_result == (m.on_candidate ? -expected_total[i] : expected_total[i]));
+    }
+    CHECK(atto_actor_cohort_health_v1(cohort, nonnegative, NULL, &health) == ATTO_DEPLOY_OK);
+    CHECK(health.candidate_members == bad && health.candidate_unhealthy == bad && health.stable_unhealthy == 0);
+    CHECK(atto_actor_cohort_set_traffic_v1(cohort, 0, epoch, &rr) == ATTO_DEPLOY_OK);
+    epoch = rr.routing_epoch;
+    CHECK(rr.on_candidate == 0 && rr.moved_to_stable == bad);
+    /* Routes are pending until each actor's next turn: v3 is still leased. */
+    CHECK(atto_actor_image_leases_v1(v3) == bad);
+    CHECK(atto_actor_cohort_abort_v1(cohort, epoch, &epoch) == ATTO_DEPLOY_OK);
+    CHECK(atto_actor_image_retire_v1(v3) == ATTO_DEPLOY_BUSY);
+    round_trip(cohort, 0, 1, 0);                     /* back on v2, v3's writes kept */
+    CHECK(atto_actor_image_leases_v1(v3) == 0);
+    CHECK(atto_actor_image_retire_v1(v3) == ATTO_DEPLOY_OK);
+    printf("ATTO_DEPLOY_ROLLBACK_PASS unhealthy=%zu rolled_back=%zu acknowledged_writes_kept=1 v3_unloaded=1\n",
+           bad, bad);
+
+    /* Supervisor seam after rollback: a member that ran the bad candidate,
+     * restarted now, reconnects to the rolled-back stable image (v2). */
+    int was_bad = -1;
+    for (int i = 0; i < N && was_bad < 0; ++i) {
+        AttoDeployMemberV1 m;
+        CHECK(atto_actor_cohort_member_v1(cohort, (size_t)i, &m) == ATTO_DEPLOY_OK);
+        if (m.bucket < 2500 && !restarted[i]) was_bad = i;
+    }
+    CHECK(was_bad >= 0);
+    const AttoDeployRestartV1 rb = supervisor_restart(cohort, was_bad);
+    CHECK(!rb.on_candidate && rb.image_id == atto_actor_image_id_v1(v2));
+    round_trip(cohort, 0, 1, 0);
+    CHECK(receipt(ids[was_bad]).last_success_result == 2);
+
+    for (int i = 0; i < N; ++i) CHECK(restarted[i] ? ids[i] != original[i] : ids[i] == original[i]);
+    CHECK(getpid() == pid);
+
+    for (int i = 0; i < N; ++i) oreslang_source_actor_stop_id(ids[i]);
+    CHECK(atto_actor_image_leases_v1(v2) == 0);
+    atto_actor_cohort_close_v1(cohort);
+    CHECK(atto_actor_image_retire_v1(v2) == ATTO_DEPLOY_OK);
+    printf("ATTO_ACTOR_HOT_DEPLOY_V1_PASS pid=%d actors=%d same_ids=1 images=v1,v2,v3 refused=v4 final_epoch=%" PRIu64 "\n",
+           (int)pid, N, epoch);
+    return 0;
+}

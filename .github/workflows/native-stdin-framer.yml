@@ -1,0 +1,30 @@
+name: Native bounded stdin byte framing
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/native_stdin_framer.hpp'
+      - 'tests/native_stdin_framer_test.cpp'
+      - '.github/workflows/native-stdin-framer.yml'
+permissions:
+  contents: read
+jobs:
+  framing:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head native framing and OS pipe
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          "$CXX" -std=c++20 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime tests/native_stdin_framer_test.cpp -o /tmp/atto-framer
+          /tmp/atto-framer
+          printf '\360\237\230\200\r\n\nx\r' | /tmp/atto-framer --pipe

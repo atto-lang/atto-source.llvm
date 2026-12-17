@@ -1,0 +1,5 @@
+define class Counter as
+  pub let mut int value = 1 + 2;
+  constructor(int n) { self.value = n; }
+end
+pub fnc main(): int { return 0; }

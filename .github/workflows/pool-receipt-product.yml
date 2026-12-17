@@ -1,0 +1,48 @@
+name: Native pooled and physical receipt product (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'tests/pool_receipt_product_test.cpp'
+      - 'tests/pool_multi_lease_test.cpp'
+      - 'src/main/cpp/oreslang/runtime/PoolRetirementRegistryV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorPooledIoV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/ActorRetirementLedgerV1.hpp'
+      - 'tests/physical_receipt_tail_test.cpp'
+      - '.github/workflows/pool-receipt-product.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.cxx }}
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          "$CXX" --version
+          for test in pool_receipt_product_test pool_multi_lease_test physical_receipt_tail_test; do
+            "$CXX" -std=c++17 -O2 -pthread -Wall -Wextra -Wpedantic -Werror -Isrc/main/cpp/oreslang/runtime "tests/$test.cpp" -o "$RUNNER_TEMP/test"
+            timeout 90 "$RUNNER_TEMP/test" | tee "$RUNNER_TEMP/$test.log"
+          done
+          grep -Fx 'NATIVE_RECEIPT_PRODUCT_PASS histories=11520 leases=46080 receipts=23040 quarantine=64' "$RUNNER_TEMP/pool_receipt_product_test.log"
+          grep -Fx 'MULTI_LEASE_PASS cases=384 settlements=1536 abandoned=64' "$RUNNER_TEMP/pool_multi_lease_test.log"
+          grep -Fx 'NATIVE_PHYSICAL_TAIL_PASS cases=64 reads=128 joins=128 seal_races=128' "$RUNNER_TEMP/physical_receipt_tail_test.log"
+          "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime tests/pool_receipt_product_test.cpp -o "$RUNNER_TEMP/test-san"
+          timeout 90 "$RUNNER_TEMP/test-san" | tee "$RUNNER_TEMP/san.log"
+          grep -Fx 'NATIVE_RECEIPT_PRODUCT_PASS histories=11520 leases=46080 receipts=23040 quarantine=64' "$RUNNER_TEMP/san.log"
+          git diff --exit-code HEAD --

@@ -1,0 +1,35 @@
+name: DST compiled LLVM counter replay (GUEST_SUBSET)
+on:
+  pull_request:
+    paths:
+      - 'tests/native_compiled_counter_replay.cpp'
+      - 'tests/fixtures/dst-native-counter-v1.atto'
+      - 'scripts/test-dst-native-counter-v1.sh'
+      - '.github/workflows/dst-native-counter-v1.yml'
+      - 'src/main/cpp/oreslang/backend/**'
+      - 'src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.*'
+      - 'src/main/cpp/oreslang/runtime/TrustedActor*Mailbox*.hpp'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y clang-19 libclang-rt-19-dev llvm-19-dev cmake ninja-build
+      - name: Build compiler and execute real guest
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CLANG: clang-19
+          CLANGXX: clang++-19
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          cmake -S . -B "$RUNNER_TEMP/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm
+          cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc --parallel 2
+          ORESLANG_LLVMC="$RUNNER_TEMP/build/oreslang-llvmc" bash scripts/test-dst-native-counter-v1.sh

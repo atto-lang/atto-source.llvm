@@ -1,0 +1,204 @@
+// Code-image lease ledger (alloc layer). One ledger per loaded code image.
+//
+// A runtime may unload an image only when nothing can still execute it:
+// every incarnation running the image, and every pending code route that
+// names it, holds one LEASE; every deployment cohort that may route to it
+// holds one REFERENCE. Retirement is admissible only when both reach zero,
+// and a retired ledger never admits a new lease (no resurrection).
+//
+// Status codes match the deployment ABI (std/deployment.atto and each
+// backend's native deployment API): 0 OK, 4 BUSY, 7 INVALID_ARGUMENT.
+// Counters are bounded and fail closed instead of wrapping.
+
+define class CodeImageLedger as
+  private let mut int image_id = 0;
+  private let mut int leases = 0;
+  private let mut int references = 0;
+  private let mut bool retired = false;
+
+  constructor(int id) {
+    self.image_id = id;
+  }
+
+  // Returns a ledger, or one with image id 0 (unusable) for id < 1.
+  pub static fnc open(int id): CodeImageLedger {
+    if id < 1 then
+      return new CodeImageLedger(0);
+    fi
+    return new CodeImageLedger(id);
+  }
+
+  pub id(): int {
+    return self.image_id;
+  }
+
+  pub lease_count(): int {
+    return self.leases;
+  }
+
+  pub reference_count(): int {
+    return self.references;
+  }
+
+  pub is_retired(): bool {
+    return self.retired;
+  }
+
+  pub retire_admissible(): bool {
+    return self.image_id >= 1 && self.retired == false
+        && self.leases == 0 && self.references == 0;
+  }
+end
+
+// Acquire one lease. Returns the new lease count, or -1 if the image is
+// retired, unusable, or the counter would exceed its bound.
+pub mtd (mut self: CodeImageLedger) acquire_lease(): int {
+  if self.image_id < 1 || self.retired || self.leases >= 4294967295 then
+    return -1;
+  fi
+  self.leases = self.leases + 1;
+  return self.leases;
+}
+
+// Release one lease. Returns the remaining count, or -1 on underflow
+// (a double release is a runtime bug and must be reported, not absorbed).
+pub mtd (mut self: CodeImageLedger) release_lease(): int {
+  if self.leases <= 0 then
+    return -1;
+  fi
+  self.leases = self.leases - 1;
+  return self.leases;
+}
+
+pub mtd (mut self: CodeImageLedger) add_reference(): int {
+  if self.image_id < 1 || self.retired || self.references >= 4294967295 then
+    return -1;
+  fi
+  self.references = self.references + 1;
+  return self.references;
+}
+
+pub mtd (mut self: CodeImageLedger) drop_reference(): int {
+  if self.references <= 0 then
+    return -1;
+  fi
+  self.references = self.references - 1;
+  return self.references;
+}
+
+// 0 OK (now retired; the runtime may unload), 4 BUSY (leased or
+// referenced), 7 INVALID_ARGUMENT (unusable or already retired).
+pub mtd (mut self: CodeImageLedger) retire(): int {
+  if self.image_id < 1 || self.retired then
+    return 7;
+  fi
+  if self.leases != 0 || self.references != 0 then
+    return 4;
+  fi
+  self.retired = true;
+  return 0;
+}
+
+// Generated exact-source guest candidate; exit 0 only after all checks.
+pub fnc main() -> int {
+  let mut ledger_0 = CodeImageLedger.open(1);
+  if ledger_0.id() != 1 || ledger_0.lease_count() != 0 || ledger_0.reference_count() != 0 || ledger_0.is_retired() || ledger_0.retire_admissible() != true then return 101; fi
+  let actual_1 = ledger_0.acquire_lease();
+  if actual_1 != 1 || ledger_0.lease_count() != 1 || ledger_0.reference_count() != 0 || ledger_0.is_retired() != false || ledger_0.retire_admissible() != false then return 1; fi
+  let actual_2 = ledger_0.retire();
+  if actual_2 != 4 || ledger_0.lease_count() != 1 || ledger_0.reference_count() != 0 || ledger_0.is_retired() != false || ledger_0.retire_admissible() != false then return 2; fi
+  let actual_3 = ledger_0.release_lease();
+  if actual_3 != 0 || ledger_0.lease_count() != 0 || ledger_0.reference_count() != 0 || ledger_0.is_retired() != false || ledger_0.retire_admissible() != true then return 3; fi
+  let actual_4 = ledger_0.retire();
+  if actual_4 != 0 || ledger_0.lease_count() != 0 || ledger_0.reference_count() != 0 || ledger_0.is_retired() != true || ledger_0.retire_admissible() != false then return 4; fi
+  let actual_5 = ledger_0.acquire_lease();
+  if actual_5 != -1 || ledger_0.lease_count() != 0 || ledger_0.reference_count() != 0 || ledger_0.is_retired() != true || ledger_0.retire_admissible() != false then return 5; fi
+  let mut ledger_1 = CodeImageLedger.open(2);
+  if ledger_1.id() != 2 || ledger_1.lease_count() != 0 || ledger_1.reference_count() != 0 || ledger_1.is_retired() || ledger_1.retire_admissible() != true then return 102; fi
+  let actual_6 = ledger_1.add_reference();
+  if actual_6 != 1 || ledger_1.lease_count() != 0 || ledger_1.reference_count() != 1 || ledger_1.is_retired() != false || ledger_1.retire_admissible() != false then return 6; fi
+  let actual_7 = ledger_1.retire();
+  if actual_7 != 4 || ledger_1.lease_count() != 0 || ledger_1.reference_count() != 1 || ledger_1.is_retired() != false || ledger_1.retire_admissible() != false then return 7; fi
+  let actual_8 = ledger_1.drop_reference();
+  if actual_8 != 0 || ledger_1.lease_count() != 0 || ledger_1.reference_count() != 0 || ledger_1.is_retired() != false || ledger_1.retire_admissible() != true then return 8; fi
+  let actual_9 = ledger_1.retire();
+  if actual_9 != 0 || ledger_1.lease_count() != 0 || ledger_1.reference_count() != 0 || ledger_1.is_retired() != true || ledger_1.retire_admissible() != false then return 9; fi
+  let actual_10 = ledger_1.add_reference();
+  if actual_10 != -1 || ledger_1.lease_count() != 0 || ledger_1.reference_count() != 0 || ledger_1.is_retired() != true || ledger_1.retire_admissible() != false then return 10; fi
+  let mut ledger_2 = CodeImageLedger.open(3);
+  if ledger_2.id() != 3 || ledger_2.lease_count() != 0 || ledger_2.reference_count() != 0 || ledger_2.is_retired() || ledger_2.retire_admissible() != true then return 103; fi
+  let actual_11 = ledger_2.acquire_lease();
+  if actual_11 != 1 || ledger_2.lease_count() != 1 || ledger_2.reference_count() != 0 || ledger_2.is_retired() != false || ledger_2.retire_admissible() != false then return 11; fi
+  let actual_12 = ledger_2.acquire_lease();
+  if actual_12 != 2 || ledger_2.lease_count() != 2 || ledger_2.reference_count() != 0 || ledger_2.is_retired() != false || ledger_2.retire_admissible() != false then return 12; fi
+  let actual_13 = ledger_2.add_reference();
+  if actual_13 != 1 || ledger_2.lease_count() != 2 || ledger_2.reference_count() != 1 || ledger_2.is_retired() != false || ledger_2.retire_admissible() != false then return 13; fi
+  let actual_14 = ledger_2.release_lease();
+  if actual_14 != 1 || ledger_2.lease_count() != 1 || ledger_2.reference_count() != 1 || ledger_2.is_retired() != false || ledger_2.retire_admissible() != false then return 14; fi
+  let actual_15 = ledger_2.drop_reference();
+  if actual_15 != 0 || ledger_2.lease_count() != 1 || ledger_2.reference_count() != 0 || ledger_2.is_retired() != false || ledger_2.retire_admissible() != false then return 15; fi
+  let actual_16 = ledger_2.retire();
+  if actual_16 != 4 || ledger_2.lease_count() != 1 || ledger_2.reference_count() != 0 || ledger_2.is_retired() != false || ledger_2.retire_admissible() != false then return 16; fi
+  let actual_17 = ledger_2.release_lease();
+  if actual_17 != 0 || ledger_2.lease_count() != 0 || ledger_2.reference_count() != 0 || ledger_2.is_retired() != false || ledger_2.retire_admissible() != true then return 17; fi
+  let actual_18 = ledger_2.retire();
+  if actual_18 != 0 || ledger_2.lease_count() != 0 || ledger_2.reference_count() != 0 || ledger_2.is_retired() != true || ledger_2.retire_admissible() != false then return 18; fi
+  let actual_19 = ledger_2.retire();
+  if actual_19 != 7 || ledger_2.lease_count() != 0 || ledger_2.reference_count() != 0 || ledger_2.is_retired() != true || ledger_2.retire_admissible() != false then return 19; fi
+  let mut ledger_3 = CodeImageLedger.open(4);
+  if ledger_3.id() != 4 || ledger_3.lease_count() != 0 || ledger_3.reference_count() != 0 || ledger_3.is_retired() || ledger_3.retire_admissible() != true then return 104; fi
+  let actual_20 = ledger_3.release_lease();
+  if actual_20 != -1 || ledger_3.lease_count() != 0 || ledger_3.reference_count() != 0 || ledger_3.is_retired() != false || ledger_3.retire_admissible() != true then return 20; fi
+  let actual_21 = ledger_3.drop_reference();
+  if actual_21 != -1 || ledger_3.lease_count() != 0 || ledger_3.reference_count() != 0 || ledger_3.is_retired() != false || ledger_3.retire_admissible() != true then return 21; fi
+  let actual_22 = ledger_3.acquire_lease();
+  if actual_22 != 1 || ledger_3.lease_count() != 1 || ledger_3.reference_count() != 0 || ledger_3.is_retired() != false || ledger_3.retire_admissible() != false then return 22; fi
+  let actual_23 = ledger_3.release_lease();
+  if actual_23 != 0 || ledger_3.lease_count() != 0 || ledger_3.reference_count() != 0 || ledger_3.is_retired() != false || ledger_3.retire_admissible() != true then return 23; fi
+  let actual_24 = ledger_3.release_lease();
+  if actual_24 != -1 || ledger_3.lease_count() != 0 || ledger_3.reference_count() != 0 || ledger_3.is_retired() != false || ledger_3.retire_admissible() != true then return 24; fi
+  let actual_25 = ledger_3.add_reference();
+  if actual_25 != 1 || ledger_3.lease_count() != 0 || ledger_3.reference_count() != 1 || ledger_3.is_retired() != false || ledger_3.retire_admissible() != false then return 25; fi
+  let actual_26 = ledger_3.drop_reference();
+  if actual_26 != 0 || ledger_3.lease_count() != 0 || ledger_3.reference_count() != 0 || ledger_3.is_retired() != false || ledger_3.retire_admissible() != true then return 26; fi
+  let actual_27 = ledger_3.drop_reference();
+  if actual_27 != -1 || ledger_3.lease_count() != 0 || ledger_3.reference_count() != 0 || ledger_3.is_retired() != false || ledger_3.retire_admissible() != true then return 27; fi
+  let actual_28 = ledger_3.retire();
+  if actual_28 != 0 || ledger_3.lease_count() != 0 || ledger_3.reference_count() != 0 || ledger_3.is_retired() != true || ledger_3.retire_admissible() != false then return 28; fi
+  let mut ledger_4 = CodeImageLedger.open(0);
+  if ledger_4.id() != 0 || ledger_4.lease_count() != 0 || ledger_4.reference_count() != 0 || ledger_4.is_retired() || ledger_4.retire_admissible() != false then return 105; fi
+  let actual_29 = ledger_4.acquire_lease();
+  if actual_29 != -1 || ledger_4.lease_count() != 0 || ledger_4.reference_count() != 0 || ledger_4.is_retired() != false || ledger_4.retire_admissible() != false then return 29; fi
+  let actual_30 = ledger_4.add_reference();
+  if actual_30 != -1 || ledger_4.lease_count() != 0 || ledger_4.reference_count() != 0 || ledger_4.is_retired() != false || ledger_4.retire_admissible() != false then return 30; fi
+  let actual_31 = ledger_4.release_lease();
+  if actual_31 != -1 || ledger_4.lease_count() != 0 || ledger_4.reference_count() != 0 || ledger_4.is_retired() != false || ledger_4.retire_admissible() != false then return 31; fi
+  let actual_32 = ledger_4.drop_reference();
+  if actual_32 != -1 || ledger_4.lease_count() != 0 || ledger_4.reference_count() != 0 || ledger_4.is_retired() != false || ledger_4.retire_admissible() != false then return 32; fi
+  let actual_33 = ledger_4.retire();
+  if actual_33 != 7 || ledger_4.lease_count() != 0 || ledger_4.reference_count() != 0 || ledger_4.is_retired() != false || ledger_4.retire_admissible() != false then return 33; fi
+  let mut ledger_5 = CodeImageLedger.open(-1);
+  if ledger_5.id() != 0 || ledger_5.lease_count() != 0 || ledger_5.reference_count() != 0 || ledger_5.is_retired() || ledger_5.retire_admissible() != false then return 106; fi
+  let actual_34 = ledger_5.acquire_lease();
+  if actual_34 != -1 || ledger_5.lease_count() != 0 || ledger_5.reference_count() != 0 || ledger_5.is_retired() != false || ledger_5.retire_admissible() != false then return 34; fi
+  let actual_35 = ledger_5.add_reference();
+  if actual_35 != -1 || ledger_5.lease_count() != 0 || ledger_5.reference_count() != 0 || ledger_5.is_retired() != false || ledger_5.retire_admissible() != false then return 35; fi
+  let actual_36 = ledger_5.retire();
+  if actual_36 != 7 || ledger_5.lease_count() != 0 || ledger_5.reference_count() != 0 || ledger_5.is_retired() != false || ledger_5.retire_admissible() != false then return 36; fi
+  let mut ledger_6 = CodeImageLedger.open(5);
+  if ledger_6.id() != 5 || ledger_6.lease_count() != 0 || ledger_6.reference_count() != 0 || ledger_6.is_retired() || ledger_6.retire_admissible() != true then return 107; fi
+  let actual_37 = ledger_6.retire();
+  if actual_37 != 0 || ledger_6.lease_count() != 0 || ledger_6.reference_count() != 0 || ledger_6.is_retired() != true || ledger_6.retire_admissible() != false then return 37; fi
+  let actual_38 = ledger_6.retire();
+  if actual_38 != 7 || ledger_6.lease_count() != 0 || ledger_6.reference_count() != 0 || ledger_6.is_retired() != true || ledger_6.retire_admissible() != false then return 38; fi
+  let actual_39 = ledger_6.acquire_lease();
+  if actual_39 != -1 || ledger_6.lease_count() != 0 || ledger_6.reference_count() != 0 || ledger_6.is_retired() != true || ledger_6.retire_admissible() != false then return 39; fi
+  let actual_40 = ledger_6.add_reference();
+  if actual_40 != -1 || ledger_6.lease_count() != 0 || ledger_6.reference_count() != 0 || ledger_6.is_retired() != true || ledger_6.retire_admissible() != false then return 40; fi
+  let actual_41 = ledger_6.release_lease();
+  if actual_41 != -1 || ledger_6.lease_count() != 0 || ledger_6.reference_count() != 0 || ledger_6.is_retired() != true || ledger_6.retire_admissible() != false then return 41; fi
+  let actual_42 = ledger_6.drop_reference();
+  if actual_42 != -1 || ledger_6.lease_count() != 0 || ledger_6.reference_count() != 0 || ledger_6.is_retired() != true || ledger_6.retire_admissible() != false then return 42; fi
+  stdio.println("ATTO_CODE_LEASE_V1=42");
+  return 0;
+}

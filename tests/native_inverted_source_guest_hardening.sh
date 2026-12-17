@@ -70,7 +70,10 @@ expect_reject inverted_class 'DOP_INVERTED_CLASS_UNSUPPORTED' \
 end
 fnc main(): int { return 42; }'
 
-expect_reject unsupported_bool_schema 'production inverted main requires precisely two i64 fields' \
+# A malformed payload must fail at typed source admission, even before the
+# restricted legacy two-i64 backend guard. A well-typed heterogeneous source
+# still must not silently enter that legacy backend path.
+expect_reject invalid_bool_payload 'inverted bool payload requires true or false literal' \
 'define inverted struct Row as
     let value: bool;
     token: int;
@@ -78,7 +81,18 @@ end
 fnc main(): int {
     let rows = InvertedArray<Row>.with_capacity(3);
     rows.push(7, 70);
-    return rows.get(0, value);
+    return rows.get(0, token);
+}'
+
+expect_reject unsupported_bool_schema 'production inverted source requires matching two-i64 schema' \
+'define inverted struct Row as
+    let value: bool;
+    token: int;
+end
+fnc main(): int {
+    let rows = InvertedArray<Row>.with_capacity(3);
+    rows.push(true, 70);
+    return rows.get(0, token);
 }'
 
 expect_reject duplicate_field 'duplicate inverted struct field' \
@@ -156,7 +170,9 @@ fnc main(): int {
 }
 fnc other(): int { return 1; }'
 
-expect_reject pointer_member 'inverted struct member requires fixed scalar' \
+# Pointer<T> is rejected earlier by the general native-AOT provenance gate;
+# still require nonzero exit and zero emitted IR in expect_reject.
+expect_reject pointer_member 'native Pointer<T> full-AOT lowering unsupported: requires typed region/generation provenance, bounds, ownership and deterministic cleanup before LLVM IR' \
 'define inverted struct Row as
     let value: Pointer<int>;
     token: int;

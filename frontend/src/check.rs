@@ -14,9 +14,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::*;
+use crate::actor_send_effect_graph::{audit_effect, EffectNode};
 use crate::diag::{Diagnostic, Pos};
 
 mod generator_lower;
+
+/// Shared identity check for ordinary and early specialized guest admission.
+pub fn reserved_top_level_function_name(name: &str) -> bool {
+    matches!(name, "And" | "Or" | "Xor" | "stdio" | "Ok" | "Err" | "Some" | "None")
+}
 
 pub const MAX_LOCALS: usize = 1024;
 /// Fixed-size i64 continuation slots; all guest generator frames use one size.
@@ -114,6 +120,8 @@ pub enum TExpr {
     /// operand type is the type of `l`
     Bin(BinOp, Box<TE>, Box<TE>),
     Ternary(Box<TE>, Box<TE>, Box<TE>),
+    /// Explicit typed IR boundary for caller-inline task execution. Never spawn.
+    InlineTask { body: Vec<TStmt>, value: Option<Box<TE>> },
     Call(u32, Vec<TE>),
     Builtin(Builtin, Box<TE>, Box<TE>),
     /// `stdio.print` / `stdio.println` of an int or bool value
@@ -295,6 +303,8 @@ struct FieldInfo {
     ty: Type,
     public: bool,
     mode: FieldMode,
+    referent_mutable: bool,
+    fixed_val: bool,
     /// byte offset (classes) or state global (actors)
     slot: u32,
 }
@@ -304,6 +314,7 @@ struct MethodInfo {
     name: String,
     public: bool,
     is_static: bool,
+    mutable_receiver: bool,
     idx: u32,
     params: Vec<Type>,
     ret: Type,
@@ -311,9 +322,13 @@ struct MethodInfo {
 
 struct ClassInfo {
     name: String,
+    immutable_leaf: bool,
+    closed_copy_tree: bool,
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
     new_idx: u32,
+    shallow_idx: Option<u32>,
+    deep_idx: Option<u32>,
     ctor_idx: Option<u32>,
     ctor_params: Vec<Type>,
 }
@@ -329,11 +344,15 @@ struct ActorInfo {
 /// Program-wide declaration tables shared by every body check.
 struct Globals<'a> {
     sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)>,
+    overloads: BTreeMap<(String, usize), Vec<(u32, Vec<Type>, Type)>>,
+    presence_families: BTreeMap<String, Vec<(u32, Vec<crate::call_presence_v2::Formal>, Type)>>,
     names: BTreeMap<String, Vec<usize>>,
+    exclusive_mutators: BTreeSet<u32>,
     classes: Vec<ClassInfo>,
     enums: &'a [EnumDecl],
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
+    native_readonly_candidate: bool,
 }
 
 /// Where the code being checked lives.
@@ -375,8 +394,20 @@ struct FnCx<'a> {
     loops: u32,
     /// First slot declared inside each enclosing loop body.
     loop_floors: Vec<u32>,
+    /// Immutable integer parameter proved positive by the immediately preceding terminal guard.
+    return_divisor: Option<u32>,
+    /// Only a statically untaken ternary arm may contain unproved signed division.
+    /// Both arms still undergo ordinary type, name and ownership checking.
+    dead_division_arm: bool,
     /// Class-typed locals whose value has been moved out.
     moved: BTreeSet<u32>,
+    // Monotonic proof: fresh locally allocated roots, never parameters or
+    // reassigned bindings. Conservative across all control-flow branches.
+    fresh_copy_roots: BTreeSet<u32>,
+    nested_linear: bool,
+    mutable_method_receiver: bool,
+    nested_groups: BTreeMap<(u32, u32), u64>,
+    next_nested_group: u64,
     imports: &'a mut Vec<Import>,
     data: &'a mut Vec<u8>,
 }
@@ -464,6 +495,12 @@ fn isolation(pos: Pos, actor: &str, what: &str, name: &str) -> Diagnostic {
 
 /// Field initializers run while the object is under construction: the Java
 /// reference forbids calls there, and this compiler admits only constants.
+fn fresh_nested_init(e: &Expr, expected: &str) -> bool {
+    matches!(&e.kind, ExprKind::New(name, args) if name == expected &&
+        (args.is_empty() || (expected == crate::array_slot_guest::INTERNAL
+            && args.iter().all(crate::array_slot_guest::literal_int))))
+}
+
 fn const_init(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Float(_) | ExprKind::Str(_) => true,
@@ -639,6 +676,53 @@ fn generator_arg(f: &Func, target: &Func, args: &[Expr]) -> Option<TGenArg> {
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
+    check_impl(p, false)
+}
+
+/// Candidate typed tree only; whole-tree native admission must follow.
+/// Candidate typed tree only. The native backend must subsequently prove
+/// the closed readonly stack-object profile before emitting any artifact.
+/// Never select this candidate checker for ordinary browser or native code.
+pub fn check_native_readonly_candidate(p: &Program) -> R<TProgram> {
+    check_impl(p, true)
+}
+
+fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
+    // Independently validate source and synthesized parameter metadata.
+    // Inspect ASTs independently of parsing, including generated signatures.
+    let params = p.funcs.iter().flat_map(|f| f.params.iter())
+        .chain(p.classes.iter().flat_map(|c| c.ctor.iter().flat_map(|k| k.params.iter())))
+        .chain(p.classes.iter().flat_map(|c| c.methods.iter().flat_map(|m| m.params.iter())))
+        .chain(p.actors.iter().flat_map(|a| a.methods.iter().flat_map(|m| m.params.iter())))
+        .chain(p.actor_interface.iter().flat_map(|a| a.methods.iter().flat_map(|m| m.params.iter())));
+    for q in params {
+        if q.exclusive && !q.mutable {
+            return Err(Diagnostic::new(q.pos, "E_COPY_UNPROVEN", "exclusive formal must be mutable"));
+        }
+        if q.omittable {
+            if q.mutable || q.exclusive || !matches!(q.ty, Type::OptionInt | Type::OptionResultIntStr) {
+                return Err(Diagnostic::new(q.pos, "E_OMITTABLE_DEFAULT", "omission requires an immutable Option formal"));
+            }
+        }
+    }
+    // Keep exclusive declaration families isolated until typed overload
+    // and omission selection support exclusive projected operands.
+    let mut family_counts = BTreeMap::new();
+    let mut arity_counts = BTreeMap::new();
+    let mut presence_names = BTreeSet::new();
+    for f in &p.funcs {
+        *family_counts.entry(f.name.as_str()).or_insert(0usize) += 1;
+        *arity_counts.entry((f.name.as_str(), f.params.len())).or_insert(0usize) += 1;
+        if f.params.iter().any(|q| q.omittable) { presence_names.insert(f.name.as_str()); }
+    }
+    for f in &p.funcs {
+        if f.params.iter().any(|q| q.exclusive)
+            && (arity_counts[&(f.name.as_str(), f.params.len())] != 1
+                || (family_counts[f.name.as_str()] > 1 && presence_names.contains(f.name.as_str()))) {
+            return Err(Diagnostic::new(f.pos, "E_COPY_UNPROVEN",
+                "exclusive call authority requires an unambiguous declaration"));
+        }
+    }
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -743,10 +827,11 @@ pub fn check(p: &Program) -> R<TProgram> {
     let res = |t: Type| resolve(t, tn, &class_names, &p.enums, &actor_names);
 
     // ---- top-level signatures keep indices 0..funcs.len()
-    let mut sigs = BTreeMap::new();
+    let mut sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)> = BTreeMap::new();
+    let mut overloads: BTreeMap<(String, usize), Vec<(u32, Vec<Type>, Type)>> = BTreeMap::new();
     let mut names: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, f) in p.funcs.iter().enumerate() {
-        if matches!(f.name.as_str(), "And" | "Or" | "Xor" | "stdio" | "Ok" | "Err" | "Some" | "None") {
+        if reserved_top_level_function_name(&f.name) {
             return Err(Diagnostic::new(
                 f.pos,
                 "E_DUPLICATE",
@@ -754,20 +839,54 @@ pub fn check(p: &Program) -> R<TProgram> {
             ));
         }
         let key = (f.name.clone(), f.params.len());
-        if sigs.contains_key(&key) {
-            return Err(Diagnostic::new(
-                f.pos,
-                "E_DUPLICATE",
-                format!(
-                    "function '{}' already has arity {}; overload identity is name + arity",
-                    f.name,
-                    f.params.len()
-                ),
-            ));
-        }
         let params = f.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?;
-        sigs.insert(key, (i as u32, params, res(f.ret)?));
-        names.entry(f.name.clone()).or_default().push(f.params.len());
+        let ret = res(f.ret)?;
+        if let Some(first) = sigs.get(&key) {
+            // This bounded profile only admits exact, concrete Copy-like
+            // caller types. Never select a generator or nominal owner by guess.
+            let admitted = |t: Type| matches!(t, Type::Int | Type::Bool | Type::Float
+                | Type::Str | Type::OptionInt | Type::OptionResultIntStr);
+            let family = overloads.entry(key.clone()).or_insert_with(|| vec![first.clone()]);
+            if f.name == "main" || f.is_generator || family.iter().any(|s| p.funcs[s.0 as usize].is_generator)
+                || !params.iter().copied().all(admitted)
+                || family.iter().any(|s| !s.1.iter().copied().all(admitted) || s.1 == params) {
+                return Err(Diagnostic::new(f.pos, "E_DUPLICATE",
+                    format!("function '{}' has duplicate or unsupported typed overload", f.name)));
+            }
+            family.push((i as u32, params, ret));
+        } else {
+            sigs.insert(key, (i as u32, params, ret));
+            names.entry(f.name.clone()).or_default().push(f.params.len());
+        }
+    }
+
+    // The full family is kept for any name with an omittable formal.
+    // Do not let the legacy name/arity table bypass provenance lowering.
+    if p.classes.iter().any(|c| c.ctor.as_ref().is_some_and(|k| k.params.iter().any(|q| q.omittable)) || c.methods.iter().any(|m| m.params.iter().any(|q| q.omittable)))
+        || p.actors.iter().any(|a| a.methods.iter().any(|m| m.params.iter().any(|q| q.omittable))) {
+        return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED", "omittable method and constructor ABI is not implemented"));
+    }
+    let mut presence_families: BTreeMap<String, Vec<(u32, Vec<crate::call_presence_v2::Formal>, Type)>> = BTreeMap::new();
+    for f in &p.funcs {
+        if f.params.iter().any(|q| q.omittable) {
+            if f.name == "main" || f.is_generator || f.params.len() + f.params.iter().filter(|q| q.omittable).count() > crate::parser::MAX_PARAMS {
+                return Err(Diagnostic::new(f.pos, "E_UNSUPPORTED", "entrypoints, generators and over-budget hidden parameter frames cannot have omittable parameters in this slice"));
+            }
+            presence_families.entry(f.name.clone()).or_default();
+        }
+    }
+    for (i, f) in p.funcs.iter().enumerate() {
+        if let Some(family) = presence_families.get_mut(&f.name) {
+            if f.is_generator || f.params.iter().any(|q| !matches!(q.ty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::OptionInt | Type::OptionResultIntStr)) || f.params.iter().any(|q| q.omittable &&
+                (q.mutable || !matches!(q.ty, Type::OptionInt | Type::OptionResultIntStr))) {
+                return Err(Diagnostic::new(f.pos, "E_UNSUPPORTED", "unsupported omittable overload family"));
+            }
+            let formals = f.params.iter().map(|q| Ok(crate::call_presence_v2::Formal {
+                ty: res(q.ty)?, omittable: q.omittable,
+                none_default: false, omission_default: false,
+            })).collect::<R<Vec<_>>>()?;
+            family.push((i as u32, formals, res(f.ret)?));
+        }
     }
 
     // ---- member function indices follow the top-level functions
@@ -790,6 +909,7 @@ pub fn check(p: &Program) -> R<TProgram> {
                 name: m.name.clone(),
                 public: m.public,
                 is_static: m.is_static,
+                mutable_receiver: m.mutable_receiver,
                 idx: 0,
                 params: m.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?,
                 ret: res(m.ret)?,
@@ -797,6 +917,70 @@ pub fn check(p: &Program) -> R<TProgram> {
         }
         Ok(out)
     };
+    // Only fixed scalar storage with no constructor/methods is a closed
+    // immutable leaf. A nominal reference or a fixed outer slot alone is
+    // never proof of transitive immutability.
+    // A method-bearing leaf is eligible only for an explicit, nonescaping
+    // scalar setter profile. No calls, allocation, self escape, arbitrary RHS
+    // effects, nested writes, or overriding generated copy hooks are admitted.
+    let bounded_setters = |c: &ClassDecl| {
+        c.methods.iter().all(|m| {
+            m.mutable_receiver && !m.is_static && m.ret == Type::Void
+                && m.name != "copy" && m.name != "copy_deep"
+                && m.params.iter().all(|q| !q.mutable && !q.exclusive && q.name != "self"
+                    && res(q.ty).is_ok_and(|t| matches!(t,
+                        Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_))))
+                && !m.body.is_empty()
+                && m.body.iter().all(|stmt| matches!(stmt,
+                    Stmt::FieldAssign { target, value, .. } if matches!(&target.kind, ExprKind::SelfRef)
+                        && (matches!(&value.kind, ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Float(_) | ExprKind::Str(_))
+                            || matches!(&value.kind, ExprKind::Var(n) if m.params.iter().any(|q| &q.name == n)))))
+        })
+    };
+    for c in &p.classes {
+        if c.methods.iter().any(|m| m.mutable_receiver)
+            && (c.ctor.is_some() || !bounded_setters(c)
+                || !c.fields.iter().all(|f| !f.referent_mutable
+                    && const_init(&f.init)
+                    && res(f.ty).is_ok_and(|t| matches!(t,
+                        Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_))))) {
+            return Err(Diagnostic::new(c.pos, "E_COPY_UNPROVEN",
+                "mutable method requires a closed scalar leaf with nonescaping explicit setters"));
+        }
+    }
+    let mut closed_copy_trees: Vec<bool> = p.classes.iter().map(|c| {
+        c.ctor.is_none() && bounded_setters(c) && c.fields.iter().all(|f|
+            !f.referent_mutable && const_init(&f.init)
+                && res(f.ty).is_ok_and(|t| matches!(t,
+                    Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_))))
+    }).collect();
+    // Closed fresh-only tree witness, at most three object levels and
+    // 64 objects per root. No reference injection or cyclic constructors.
+    let mut sizes: Vec<usize> = closed_copy_trees.iter().map(|ok| usize::from(*ok)).collect();
+    for _ in 0..2 {
+        let prior = sizes.clone();
+        for (ci, c) in p.classes.iter().enumerate() {
+            if prior[ci] != 0 || c.ctor.is_some() || !c.methods.is_empty() { continue; }
+            let mut size = 1usize;
+            let valid = c.fields.iter().all(|f| match res(f.ty) {
+                Ok(Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)) =>
+                    !f.referent_mutable && const_init(&f.init),
+                Ok(Type::Class(child)) if (f.referent_mutable || f.fixed_val) && prior[child as usize] != 0 => {
+                    size = size.saturating_add(prior[child as usize]);
+                    fresh_nested_init(&f.init, &class_names[child as usize])
+                }
+                _ => false,
+            });
+            if valid && size <= 64 { sizes[ci] = size; }
+        }
+    }
+    for (ci, size) in sizes.iter().enumerate() { closed_copy_trees[ci] = *size != 0; }
+    let immutable_leaves: Vec<bool> = p.classes.iter().map(|c| {
+        c.ctor.is_none() && c.methods.is_empty() && c.fields.iter().all(|f|
+            f.mode == FieldMode::Final && !f.referent_mutable && const_init(&f.init)
+                && res(f.ty).is_ok_and(|t| matches!(t,
+                    Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_))))
+    }).collect();
     let fields_of = |owner: &str, fs: &[Field], actor: bool, global_base: u32| -> R<Vec<FieldInfo>> {
         let mut out: Vec<FieldInfo> = Vec::new();
         for (i, f) in fs.iter().enumerate() {
@@ -811,6 +995,8 @@ pub fn check(p: &Program) -> R<TProgram> {
             let ok = match ty {
                 Type::Int | Type::Bool => true,
                 Type::Float | Type::Str | Type::Enum(_) => !actor,
+                Type::Class(ci) => !actor && ((!f.referent_mutable && immutable_leaves[ci as usize]) || ((f.referent_mutable || f.fixed_val) && closed_copy_trees[ci as usize]))
+                    && fresh_nested_init(&f.init, &class_names[ci as usize]),
                 _ => false,
             };
             if !ok {
@@ -831,6 +1017,8 @@ pub fn check(p: &Program) -> R<TProgram> {
                 ty,
                 public: f.public,
                 mode: f.mode,
+                referent_mutable: f.referent_mutable,
+                fixed_val: f.fixed_val,
                 slot: if actor { global_base + i as u32 } else { i as u32 * FIELD_BYTES },
             });
         }
@@ -838,23 +1026,40 @@ pub fn check(p: &Program) -> R<TProgram> {
     };
 
     let mut classes = Vec::new();
-    for c in &p.classes {
+    for (ci, c) in p.classes.iter().enumerate() {
         let fields = fields_of(&c.name, &c.fields, false, 0)?;
+        if fields.iter().any(|f| matches!(f.ty, Type::Class(child) if f.referent_mutable || (f.fixed_val && !immutable_leaves[child as usize])))
+            && !closed_copy_trees[ci] {
+            return Err(Diagnostic::new(c.pos, "E_COPY_UNPROVEN", "mutable nested root requires a bounded fresh-only tree"));
+        }
         let mut methods = methods_of(&c.name, &c.methods, &c.fields)?;
         let new_idx = take();
+        // fields_of has already proved this closed class layout contains
+        // only immutable scalar representations. Custom methods cannot
+        // grant either generated capability.
+        // Native readonly candidates admit only stack-owned integer-field objects.
+        // Do not synthesize heap-backed copier functions in this restricted profile.
+        // Explicit copy/copy_deep still require a checked capability and are rejected.
+        let shallow_idx = (!native_readonly_candidate && !methods.iter().any(|m| m.name == "copy")).then(&mut take);
+        let deep_idx = (!native_readonly_candidate && !methods.iter().any(|m| m.name == "copy_deep")).then(&mut take);
         let ctor_idx = c.ctor.as_ref().map(|_| take());
         for m in &mut methods {
             m.idx = take();
         }
         let ctor_params = match &c.ctor {
             Some(k) => k.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?,
+            None if c.name == crate::array_slot_guest::INTERNAL => vec![Type::Int; c.fields.len()],
             None => Vec::new(),
         };
         classes.push(ClassInfo {
             name: c.name.clone(),
+            immutable_leaf: immutable_leaves[ci],
+            closed_copy_tree: closed_copy_trees[ci],
             fields,
             methods,
             new_idx,
+            shallow_idx,
+            deep_idx,
             ctor_idx,
             ctor_params,
         });
@@ -893,6 +1098,26 @@ pub fn check(p: &Program) -> R<TProgram> {
             }
             None => Type::Void,
         };
+        // Defense in depth: annotation/lowering passes must not be able to
+        // erase or alter an inbound contract after the parser checked it.
+        // A missing handler is never a valid receives T implementation.
+        if let Some(header) = a.receives {
+            let declared = res(header)?;
+            if a.receive.is_none() || declared != payload {
+                return Err(Diagnostic::new(a.pos, "E_ACTOR_RECEIVES",
+                    "actor receives contract disagrees with its concrete ActorMail<T> handler"));
+            }
+        }
+        if let Some(declared) = a.sends {
+            // Defense in depth: a forged/lowered AST must not introduce
+            // Payload(void), even though the parser rejects "sends void".
+            if let ActorSendEffect::Payload(payload_type) = declared {
+                if res(payload_type)? == Type::Void {
+                    return Err(Diagnostic::new(a.pos, "E_ACTOR_SEND_CONTRACT",
+                        "an actor's outbound DATA payload may not be void"));
+                }
+            }
+        }
         actors.push(ActorInfo {
             name: a.name.clone(),
             fields,
@@ -903,14 +1128,67 @@ pub fn check(p: &Program) -> R<TProgram> {
     }
     let total = next as usize;
 
+    // The bounded call-loan slice deliberately requires a single class
+    // formal, void result, no calls/transfer and literal scalar writes.
+    // Preserve the legacy suffix-mut consuming ABI; prefix mut never falls
+    // back to it. Broader effects/profile migration remain unadmitted.
+    let mut exclusive_mutators = BTreeSet::new();
+    for (declaration_id, f) in p.funcs.iter().enumerate() {
+        if !f.params.iter().any(|q| q.exclusive) { continue; }
+        let valid = f.params.len() == 1 && f.params[0].exclusive && !f.is_generator && res(f.ret)? == Type::Void
+            && matches!(res(f.params[0].ty)?, Type::Class(ci) if classes[ci as usize].closed_copy_tree
+                && classes[ci as usize].fields.iter().all(|field| matches!(field.ty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_))))
+            && !f.body.is_empty() && f.body.iter().all(|stmt| matches!(stmt,
+                Stmt::FieldAssign { target, value, .. } if matches!(&target.kind, ExprKind::Var(n) if n == &f.params[0].name)
+                    && matches!(&value.kind, ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Float(_) | ExprKind::Str(_))));
+        if !valid {
+            return Err(Diagnostic::new(f.pos, "E_COPY_UNPROVEN", "exclusive formal requires a closed single-leaf synchronous scalar mutator"));
+        }
+        exclusive_mutators.insert(declaration_id as u32);
+    }
+    for c in &p.classes {
+        if c.ctor.as_ref().is_some_and(|k| k.params.iter().any(|q| q.exclusive)) ||
+            c.methods.iter().any(|m| m.params.iter().any(|q| q.exclusive)) {
+            return Err(Diagnostic::new(c.pos, "E_COPY_UNPROVEN", "exclusive formal on methods/constructors is not admitted"));
+        }
+    }
+    for a in &p.actors {
+        if a.methods.iter().any(|m| m.params.iter().any(|q| q.exclusive)) {
+            return Err(Diagnostic::new(a.pos, "E_COPY_UNPROVEN", "exclusive actor formal is not admitted"));
+        }
+    }
     let g = Globals {
         sigs,
+        overloads,
+        presence_families,
         names,
+        exclusive_mutators,
         classes,
         enums: &p.enums,
         actors,
         type_names: tn,
+        native_readonly_candidate,
     };
+
+    let nested_root_type = |t: Type| matches!(t, Type::Class(ci)
+        if g.classes[ci as usize].fields.iter().any(|f| matches!(f.ty, Type::Class(child)
+            if f.referent_mutable || (f.fixed_val && !g.classes[child as usize].immutable_leaf))));
+    for f in &p.funcs {
+        if nested_root_type(res(f.ret)?) || f.params.iter().any(|q| res(q.ty).is_ok_and(nested_root_type)) {
+            return Err(Diagnostic::new(f.pos, "E_COPY_UNPROVEN", "mutable nested roots cannot cross callable boundaries"));
+        }
+    }
+    for c in &g.classes {
+        if c.ctor_params.iter().copied().any(nested_root_type) ||
+            c.methods.iter().any(|m| nested_root_type(m.ret) || m.params.iter().copied().any(nested_root_type)) {
+            return Err(Diagnostic::new(Pos::default(), "E_COPY_UNPROVEN", "mutable nested roots cannot cross class callable boundaries"));
+        }
+    }
+    for a in &g.actors {
+        if a.methods.iter().any(|m| nested_root_type(m.ret) || m.params.iter().copied().any(nested_root_type)) {
+            return Err(Diagnostic::new(Pos::default(), "E_COPY_UNPROVEN", "mutable nested roots cannot cross actor callable boundaries"));
+        }
+    }
 
     let main = match g.sigs.get(&("main".to_string(), 0)) {
         Some((i, _, ret)) => {
@@ -945,7 +1223,8 @@ pub fn check(p: &Program) -> R<TProgram> {
     // ---- top-level functions
     let mut generators = Vec::new();
     for (i, f) in p.funcs.iter().enumerate() {
-        let (_, params, ret) = g.sigs[&(f.name.clone(), f.params.len())].clone();
+        let params = f.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?;
+        let ret = res(f.ret)?;
         if f.is_generator {
             if let Some(mut plan) = generator_lower::lower(f)? {
                 plan.function = i as u32;
@@ -984,15 +1263,19 @@ pub fn check(p: &Program) -> R<TProgram> {
             });
             continue;
         }
-        let named: Vec<(&str, Type, bool)> = f
+        let mut named: Vec<(&str, Type, bool)> = f
             .params
             .iter()
             .zip(&params)
             .map(|(q, t)| (q.name.as_str(), *t, q.mutable))
             .collect();
+        let hidden_names = f.params.iter().enumerate().filter(|(_, q)| q.omittable)
+            .map(|(i, _)| format!("\0omitted:{i}")).collect::<Vec<_>>();
+        named.extend(hidden_names.iter().map(|n| (n.as_str(), Type::Bool, false)));
         let body = body_check(
             &g,
             Owner::TopLevel,
+            Some(i as u32),
             &named,
             None,
             ret,
@@ -1004,7 +1287,7 @@ pub fn check(p: &Program) -> R<TProgram> {
         )?;
         funcs[i] = Some(TFunc {
             name: f.name.clone(),
-            params,
+            params: named.iter().map(|n| n.1).collect(),
             ret,
             locals: body.1,
             body: body.0,
@@ -1036,6 +1319,7 @@ pub fn check(p: &Program) -> R<TProgram> {
             let body = body_check(
                 &g,
                 owner,
+                None,
                 &named,
                 None,
                 Type::Void,
@@ -1068,7 +1352,10 @@ pub fn check(p: &Program) -> R<TProgram> {
                 ty: me,
             },
         )];
-        for (offset, ty, v) in field_inits {
+        for (i, (offset, ty, v)) in field_inits.into_iter().enumerate() {
+            let v = if c.name == crate::array_slot_guest::INTERNAL {
+                TE { e: TExpr::Local(i as u32), ty: Type::Int }
+            } else { v };
             body.push(TStmt::FieldSet {
                 obj: obj.clone(),
                 offset,
@@ -1095,6 +1382,37 @@ pub fn check(p: &Program) -> R<TProgram> {
             locals: vec![me],
             body,
         });
+        // Private compiler-issued functions, not source-callable methods.
+        // Both flat witnesses allocate a fresh root and load/store each
+        // scalar field exactly once; neither invokes constructors.
+        for (mode, index) in [("shallow", info.shallow_idx), ("deep", info.deep_idx)] {
+            let Some(index) = index else { continue; };
+            let source = TE { e: TExpr::Local(0), ty: me };
+            let target = TE { e: TExpr::Local(1), ty: me };
+            let mut body = vec![TStmt::Set(1, TE {
+                e: TExpr::Alloc((info.fields.len() as u32 * FIELD_BYTES).max(FIELD_BYTES)), ty: me,
+            })];
+            for f in &info.fields {
+                let mut value = TE { e: TExpr::FieldGet { obj: Box::new(source.clone()), offset: f.slot }, ty: f.ty };
+                if mode == "deep" {
+                    if let Type::Class(child) = f.ty {
+                        if f.referent_mutable || (f.fixed_val && !g.classes[child as usize].immutable_leaf) {
+                            let idx = g.classes[child as usize].deep_idx.ok_or_else(||
+                                Diagnostic::new(c.pos, "E_COPY_AOT_WITNESS", "missing mutable leaf copier"))?;
+                            value = TE { e: TExpr::Call(idx, vec![value]), ty: f.ty };
+                        }
+                    }
+                }
+                body.push(TStmt::FieldSet {
+                    obj: target.clone(), offset: f.slot, ty: f.ty, value,
+                });
+            }
+            body.push(TStmt::Return(Some(target)));
+            funcs[index as usize] = Some(TFunc {
+                name: format!("{}.$copy_{mode}", c.name), params: vec![me],
+                ret: me, locals: vec![me], body,
+            });
+        }
         for (m, mi) in c.methods.iter().zip(&info.methods) {
             let owner = Owner::Class {
                 c: ci as u32,
@@ -1103,11 +1421,11 @@ pub fn check(p: &Program) -> R<TProgram> {
             };
             let mut named = Vec::new();
             if !m.is_static {
-                named.push(("self", me, false));
+                named.push(("self", me, mi.mutable_receiver));
             }
             named.extend(m.params.iter().zip(&mi.params).map(|(q, t)| (q.name.as_str(), *t, q.mutable)));
             let label = format!("{}.{}", c.name, m.name);
-            let body = body_check(&g, owner, &named, None, mi.ret, &m.body, &label, m.pos, &mut imports, &mut data)?;
+            let body = body_check(&g, owner, None, &named, None, mi.ret, &m.body, &label, m.pos, &mut imports, &mut data)?;
             funcs[mi.idx as usize] = Some(TFunc {
                 name: label,
                 params: named.iter().map(|x| x.1).collect(),
@@ -1133,6 +1451,7 @@ pub fn check(p: &Program) -> R<TProgram> {
             let body = body_check(
                 &g,
                 owner,
+                None,
                 &named,
                 Some((r.mail.as_str(), info.payload)),
                 Type::Void,
@@ -1153,9 +1472,11 @@ pub fn check(p: &Program) -> R<TProgram> {
         for (m, mi) in a.methods.iter().zip(&info.methods) {
             for (q, t) in m.params.iter().zip(&mi.params).map(|(q, t)| (q, *t)).chain(std::iter::once((
                 &Param {
+                    omittable: false,
                     name: String::new(),
                     ty: mi.ret,
                     mutable: false,
+                    exclusive: false,
                     pos: m.pos,
                 },
                 mi.ret,
@@ -1169,7 +1490,7 @@ pub fn check(p: &Program) -> R<TProgram> {
                 .map(|(q, t)| (q.name.as_str(), *t, q.mutable))
                 .collect();
             let label = format!("{}.{}", a.name, m.name);
-            let body = body_check(&g, owner, &named, None, mi.ret, &m.body, &label, m.pos, &mut imports, &mut data)?;
+            let body = body_check(&g, owner, None, &named, None, mi.ret, &m.body, &label, m.pos, &mut imports, &mut data)?;
             funcs[mi.idx as usize] = Some(TFunc {
                 name: label,
                 params: mi.params.clone(),
@@ -1189,13 +1510,68 @@ pub fn check(p: &Program) -> R<TProgram> {
     imports.sort();
     imports.dedup();
     let funcs: Vec<TFunc> = funcs.into_iter().map(|f| f.expect("every function index is defined")).collect();
+    // Typed IR audit, not lexical inspection: traverse every reachable call
+    // edge from each actor's handler and methods. CONTROL messages do not
+    // inhabit the application Send node. No recipient cardinality is implied.
+    // The same byte-pinned, independently unit-tested DATA graph closure is
+    // used in both frontends. Caller metadata is type-checked before this point.
+    let send_graph: Vec<EffectNode<Type>> = funcs.iter().map(|f| {
+        let sends = std::cell::RefCell::new(Vec::<Type>::new());
+        let calls = std::cell::RefCell::new(Vec::<u32>::new());
+        let _ = any_in_stmts(&f.body, &|node| {
+            match &node.e {
+                TExpr::Send { value, .. } => sends.borrow_mut().push(value.ty),
+                TExpr::Call(index, _) => calls.borrow_mut().push(*index),
+                _ => {}
+            }
+            false
+        });
+        EffectNode { sends: sends.into_inner(), calls: calls.into_inner() }
+    }).collect();
+    for (actor_index, actor) in p.actors.iter().enumerate() {
+        let Some(clause) = actor.sends else { continue };
+        // None is an *explicit* Never, not an omitted declaration.
+        let allowed: Option<Type> = match clause {
+            ActorSendEffect::Never => None,
+            ActorSendEffect::Payload(message_type) => Some(res(message_type)?),
+        };
+        let info = &g.actors[actor_index];
+        let mut roots = Vec::<u32>::new();
+        if let Some(entry) = info.receive_idx { roots.push(entry); }
+        roots.extend(info.methods.iter().map(|m| m.idx));
+        // Field expressions and their reachable helpers belong to this same
+        // outbound effect. A post-lowering initializer must not bypass it.
+        let mut initializers = Vec::<EffectNode<Type>>::new();
+        for (_, init) in &tactors[actor_index].inits {
+            let sends = std::cell::RefCell::new(Vec::<Type>::new());
+            let calls = std::cell::RefCell::new(Vec::<u32>::new());
+            let _ = any_in(init, &|node| {
+                match &node.e {
+                    TExpr::Send { value, .. } => sends.borrow_mut().push(value.ty),
+                    TExpr::Call(index, _) => calls.borrow_mut().push(*index),
+                    _ => {}
+                }
+                false
+            });
+            initializers.push(EffectNode {
+                sends: sends.into_inner(), calls: calls.into_inner(),
+            });
+        }
+        audit_effect(allowed, &send_graph, &roots, &initializers)
+            .map_err(|e| Diagnostic::new(actor.pos, "E_ACTOR_SEND_CONTRACT",
+                format!("actor '{}' has an invalid transitive DATA send effect: {e:?}",
+                    actor.name)))?;
+    }
     let strings = funcs
         .iter()
         .any(|f| f.params.contains(&Type::Str) || f.ret == Type::Str || f.locals.contains(&Type::Str) || any_in_stmts(&f.body, &uses_str))
         || tactors.iter().any(|a| a.inits.iter().any(|(_, e)| any_in(e, &uses_str)));
     let concat = funcs.iter().any(|f| any_in_stmts(&f.body, &uses_concat));
-    let adt_alloc = funcs.iter().any(|f| any_in_stmts(&f.body,
-        &|e| matches!(e.e, TExpr::AdtNew { .. } | TExpr::Trap { .. })));
+    // Even uncalled match-only functions emit tag and payload loads.
+    // The module's memory must not depend on a call constructing an ADT.
+    let adt_memory_access = funcs.iter().any(|f| any_in_stmts(&f.body,
+        &|e| matches!(e.e, TExpr::AdtNew { .. } | TExpr::AdtIs { .. }
+            | TExpr::AdtPayload(_) | TExpr::AdtPropagate { .. } | TExpr::Trap { .. })));
     let guest_eh = funcs.iter().any(|f| guest_eh_in_stmts(&f.body)
         || any_in_stmts(&f.body, &|e| matches!(e.e, TExpr::Trap { .. })));
     Ok(TProgram {
@@ -1203,7 +1579,7 @@ pub fn check(p: &Program) -> R<TProgram> {
         main,
         imports,
         data,
-        heap: !p.classes.is_empty() || concat || adt_alloc || !generators.is_empty(),
+        heap: !p.classes.is_empty() || concat || adt_memory_access || !generators.is_empty(),
         generators,
         globals,
         actors: tactors,
@@ -1233,6 +1609,19 @@ fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
 }
 
 fn field_init(g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, imports: &mut Vec<Import>, data: &mut Vec<u8>) -> R<TE> {
+    if let Type::Class(ci) = ty {
+        let info = &g.classes[ci as usize];
+        if !actor && ((!f.referent_mutable && info.immutable_leaf) || ((f.referent_mutable || f.fixed_val) && info.closed_copy_tree)) && fresh_nested_init(&f.init, &info.name) {
+            let ExprKind::New(_, args) = &f.init.kind else { unreachable!() };
+            if args.len() != info.ctor_params.len() {
+                return Err(Diagnostic::new(f.init.pos, "E_COPY_UNPROVEN", "fresh field factory arity mismatch"));
+            }
+            let mut cx = FnCx::new(g, Owner::FieldInit { actor }, Type::Void, imports, data);
+            let values = cx.args(&info.name, args, &info.ctor_params)?;
+            return Ok(TE { e: TExpr::Call(info.new_idx, values), ty });
+        }
+        return Err(Diagnostic::new(f.init.pos, "E_COPY_UNPROVEN", "nested field requires a fresh immutable leaf"));
+    }
     if !const_init(&f.init) {
         return Err(Diagnostic::new(
             f.init.pos,
@@ -1264,6 +1653,7 @@ fn field_init(g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, import
 fn body_check(
     g: &Globals,
     owner: Owner,
+    declaration_id: Option<u32>,
     named: &[(&str, Type, bool)],
     mail: Option<(&str, Type)>,
     ret: Type,
@@ -1274,6 +1664,8 @@ fn body_check(
     data: &mut Vec<u8>,
 ) -> R<(Vec<TStmt>, Vec<Type>)> {
     let mut cx = FnCx::new(g, owner, ret, imports, data);
+    cx.mutable_method_receiver = matches!(owner, Owner::Class { ctor: false, is_static: false, .. })
+        && named.first().is_some_and(|(name, _, mutable)| *name == "self" && *mutable);
     cx.nparams = named.len() as u32;
     if let Some((mail_name, payload)) = mail {
         cx.scopes[0].push(Local {
@@ -1293,6 +1685,9 @@ fn body_check(
                 mail: None,
             });
         }
+    }
+    if owner == Owner::TopLevel && declaration_id.is_some_and(|id| g.exclusive_mutators.contains(&id)) {
+        cx.fresh_copy_roots.insert(0);
     }
     cx.scopes.push(Vec::new());
     let tbody = cx.stmts(body)?;
@@ -1346,6 +1741,8 @@ fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) => any_in(a, f),
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => any_in(a, f) || any_in(b, f),
         TExpr::Ternary(c, a, b) => any_in(c, f) || any_in(a, f) || any_in(b, f),
+        TExpr::InlineTask { body, value } => any_in_stmts(body, f)
+            || value.as_ref().is_some_and(|v| any_in(v, f)),
         TExpr::Str(_, a, b) => any_in(a, f) || b.as_ref().is_some_and(|b| any_in(b, f)),
         TExpr::Call(_, args) => args.iter().any(|a| any_in(a, f)),
         TExpr::AdtNew { payload, .. } => payload.as_ref().is_some_and(|p| any_in(p, f)),
@@ -1403,7 +1800,14 @@ impl<'a> FnCx<'a> {
             nparams: 0,
             loops: 0,
             loop_floors: Vec::new(),
+            return_divisor: None,
+            dead_division_arm: false,
             moved: BTreeSet::new(),
+            fresh_copy_roots: BTreeSet::new(),
+            nested_linear: true,
+            mutable_method_receiver: false,
+            nested_groups: BTreeMap::new(),
+            next_nested_group: 0,
             imports,
             data,
         }
@@ -1466,10 +1870,67 @@ impl<'a> FnCx<'a> {
         Ok(slot)
     }
 
+    fn has_mutable_nested(&self, ty: Type) -> bool {
+        matches!(ty, Type::Class(ci) if self.g.classes[ci as usize].fields.iter().any(|f|
+            matches!(f.ty, Type::Class(child) if f.referent_mutable || (f.fixed_val && !self.g.classes[child as usize].immutable_leaf))))
+    }
+    fn nested_unique(&self, root: u32, offset: u32) -> bool {
+        self.nested_groups.get(&(root, offset)).is_some_and(|group|
+            self.nested_groups.values().filter(|g| *g == group).take(2).count() == 1)
+    }
+    fn new_nested_group(&mut self, root: u32, offset: u32, pos: Pos) -> R<()> {
+        self.next_nested_group = self.next_nested_group.checked_add(1).ok_or_else(||
+            Diagnostic::new(pos, "E_COPY_GRAPH_BUDGET", "nested identity counter exhausted"))?;
+        self.nested_groups.insert((root, offset), self.next_nested_group);
+        Ok(())
+    }
+
+    // No actor reference, object owner or non-scalar temporary may enter the
+    // first pure-inline profile, including through a parent lexical capture.
+    // The existing checker proves types and loans before this admission gate.
+    // Independently inspect typed operands: a scalar result alone does not
+    // prove that evaluation is free of ownership, allocation or host effects.
+    fn pure_inline_scalar_value(value: &TE) -> bool {
+        if !matches!(value.ty, Type::Int | Type::Bool | Type::Void) {
+            return false;
+        }
+        match &value.e {
+            TExpr::I64(_) | TExpr::Bool(_) | TExpr::Local(_) => true,
+            TExpr::Neg(v) | TExpr::Not(v) => Self::pure_inline_scalar_value(v),
+            TExpr::Bin(_, a, b) =>
+                Self::pure_inline_scalar_value(a) && Self::pure_inline_scalar_value(b),
+            TExpr::Ternary(c, a, b) => c.ty == Type::Bool
+                && Self::pure_inline_scalar_value(c)
+                && Self::pure_inline_scalar_value(a)
+                && Self::pure_inline_scalar_value(b),
+            TExpr::InlineTask { body, value } => Self::pure_inline_scalar_body(body)
+                && value.as_ref().is_none_or(|v| Self::pure_inline_scalar_value(v)),
+            _ => false,
+        }
+    }
+
+    fn pure_inline_scalar_body(body: &[TStmt]) -> bool {
+        body.iter().all(|s| match s {
+            TStmt::Set(_, value) | TStmt::Expr(value) =>
+                Self::pure_inline_scalar_value(value),
+            TStmt::Block(nested) => Self::pure_inline_scalar_body(nested),
+            TStmt::If(arms, otherwise) => arms.iter().all(|(cond, branch)|
+                cond.ty == Type::Bool && Self::pure_inline_scalar_value(cond)
+                    && Self::pure_inline_scalar_body(branch))
+                && otherwise.as_ref().is_none_or(|x| Self::pure_inline_scalar_body(x)),
+            _ => false,
+        })
+    }
+
     fn scoped(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
         self.scopes.push(Vec::new());
         let r = self.stmts(body);
-        self.scopes.pop();
+        if let Some(ended) = self.scopes.pop() {
+            for l in ended {
+                self.nested_groups.retain(|(root, _), _| *root != l.slot);
+                self.fresh_copy_roots.remove(&l.slot);
+            }
+        }
         r
     }
 
@@ -1482,8 +1943,42 @@ impl<'a> FnCx<'a> {
         r
     }
 
+    // This is deliberately not general flow-sensitive range analysis. Only a
+    // typed single-arm terminal guard on an immutable parameter can provide
+    // a fact, and only to the immediately following direct return statement.
+    fn positive_parameter_after(&self, prior: Option<&TStmt>, next: &Stmt) -> Option<u32> {
+        if self.owner != Owner::TopLevel || self.scopes.len() != 2 || self.loops != 0
+            || self.ret != Type::Int || !matches!(next, Stmt::Return(Some(_), _))
+        {
+            return None;
+        }
+        let TStmt::If(arms, None) = prior? else { return None; };
+        let [(condition, body)] = arms.as_slice() else { return None; };
+        if !matches!(body.as_slice(), [TStmt::Return(Some(_))]) {
+            return None;
+        }
+        let TExpr::Bin(BinOp::Le, left, right) = &condition.e else { return None; };
+        let TExpr::Local(slot) = &left.e else { return None; };
+        if left.ty != Type::Int || right.ty != Type::Int
+            || !matches!(&right.e, TExpr::I64(0)) || *slot >= self.nparams
+        {
+            return None;
+        }
+        self.scopes.first()?.iter().any(|local| {
+            local.slot == *slot && local.ty == Type::Int && !local.mutable && local.mail.is_none()
+        }).then_some(*slot)
+    }
+
     fn stmts(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
-        body.iter().map(|s| self.stmt(s)).collect()
+        let mut checked = Vec::with_capacity(body.len());
+        for stmt in body {
+            let fact = self.positive_parameter_after(checked.last(), stmt);
+            let previous = std::mem::replace(&mut self.return_divisor, fact);
+            let result = self.stmt(stmt);
+            self.return_divisor = previous;
+            checked.push(result?);
+        }
+        Ok(checked)
     }
 
     fn cond(&mut self, e: &Expr, what: &str) -> R<TE> {
@@ -1498,15 +1993,28 @@ impl<'a> FnCx<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) -> R<TStmt> {
+        if !matches!(s, Stmt::Bind { .. } | Stmt::Assign { .. } | Stmt::FieldAssign { .. } | Stmt::Expr(_) | Stmt::Return(..) | Stmt::Block(_)) {
+            self.nested_linear = false;
+            self.nested_groups.clear();
+        }
         Ok(match s {
             Stmt::Bind { kind, name, ty, init, pos } => {
                 let want = match ty {
                     Some(t) => Some(self.resolve(*t, *pos)?),
                     None => None,
                 };
-                let v = match want {
-                    Some(t) => self.consume_expected(init, t)?,
-                    None => self.consume(init)?,
+                let shared_source = match &init.kind {
+                    ExprKind::Call(op, args) if op == "$copy_shallow" => args.first().and_then(|e|
+                        if let ExprKind::Var(n) = &e.kind { self.lookup(n).map(|l| l.slot) } else { None }),
+                    _ => None,
+                };
+                let v = match &init.kind {
+                    ExprKind::Call(op, args) if matches!(op.as_str(), "$copy_shallow" | "$copy_deep") =>
+                        self.copy_value(op, args, init.pos, true)?,
+                    _ => match want {
+                        Some(t) => self.consume_expected(init, t)?,
+                        None => self.consume(init)?,
+                    },
                 };
                 if let Some(t) = want {
                     if t != v.ty {
@@ -1526,6 +2034,27 @@ impl<'a> FnCx<'a> {
                         "generator handles must be consumed by for-in until owned bindings support close"));
                 }
                 let slot = self.declare(name, v.ty, *kind == BindKind::Let, *pos)?;
+                if self.owner == Owner::TopLevel && matches!(v.ty, Type::Class(_))
+                    && (matches!(init.kind, ExprKind::New(..)) || matches!(&init.kind,
+                        ExprKind::Call(op, _) if matches!(op.as_str(), "$copy_shallow" | "$copy_deep"))) {
+                    self.fresh_copy_roots.insert(slot);
+                    if self.nested_linear {
+                        if let Type::Class(ci) = v.ty {
+                            let offsets: Vec<u32> = self.g.classes[ci as usize].fields.iter()
+                                .filter(|f| matches!(f.ty, Type::Class(child) if f.referent_mutable || (f.fixed_val && !self.g.classes[child as usize].immutable_leaf)))
+                                .map(|f| f.slot).collect();
+                            for offset in offsets {
+                                if let Some(source) = shared_source {
+                                    let group = *self.nested_groups.get(&(source, offset)).ok_or_else(||
+                                        Diagnostic::new(*pos, "E_COPY_UNPROVEN", "missing source field identity"))?;
+                                    self.nested_groups.insert((slot, offset), group);
+                                } else {
+                                    self.new_nested_group(slot, offset, *pos)?;
+                                }
+                            }
+                        }
+                    }
+                }
                 TStmt::Set(slot, v)
             }
             Stmt::Assign { name, value, pos } => {
@@ -1540,6 +2069,9 @@ impl<'a> FnCx<'a> {
                         format!("cannot reassign val binding '{name}'"),
                     ));
                 }
+                if self.has_mutable_nested(ty) {
+                    return Err(Diagnostic::new(*pos, "E_COPY_UNPROVEN", "mutable nested root rebinding is unproved"));
+                }
                 let v = self.consume_expected(value, ty)?;
                 if v.ty != ty {
                     return Err(type_err(
@@ -1547,6 +2079,8 @@ impl<'a> FnCx<'a> {
                         format!("cannot assign {} to '{name}' of type {}", self.tn(v.ty), self.tn(ty)),
                     ));
                 }
+                // Rebinding cannot recover this narrow fresh-root proof.
+                self.fresh_copy_roots.remove(&slot);
                 // a reassigned object binding owns a value again
                 self.moved.remove(&slot);
                 TStmt::Set(slot, v)
@@ -1715,6 +2249,21 @@ impl<'a> FnCx<'a> {
     fn match_stmt(&mut self, subject: &Expr, arms: &[MatchArm], pos: Pos) -> R<TStmt> {
         let subj = self.value(subject)?;
         let sty = subj.ty;
+        // Expand only the parser-owned approval arm before ordinary match
+        // checking. The subject is already checked once, and the existing
+        // match lowering evaluates it once into a temp. Ordinary Return
+        // checking handles type compatibility, ownership and cleanup.
+        let lowered;
+        let arms = if let Some(MatchArm {
+            pattern: Pattern::Approval { binding, selectors }, ..
+        }) = arms.first() {
+            let mut a = arms.to_vec();
+            let (pattern, guard) = Self::conditional_approval(sty, binding, selectors.as_ref(), pos)?;
+            a[0].pattern = pattern;
+            a[0].guard = guard;
+            lowered = a;
+            lowered.as_slice()
+        } else { arms };
         if matches!(sty, Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr) {
             return self.match_adt(subj, arms, pos);
         }
@@ -1738,6 +2287,7 @@ impl<'a> FnCx<'a> {
         let mut seen: BTreeSet<i64> = BTreeSet::new();
         let mut covered = false;
         let mut out = Vec::new();
+        let mut match_setup = vec![TStmt::Set(tmp, subj)];
         let mut after: BTreeSet<u32> = BTreeSet::new();
         for (i, arm) in arms.iter().enumerate() {
             if covered {
@@ -1748,7 +2298,8 @@ impl<'a> FnCx<'a> {
                 ));
             }
             // (pattern test, literal key for reachability, binding name)
-            let (test, key, bind): (Option<TE>, Option<i64>, Option<&str>) = match &arm.pattern {
+            let (test, keys, bind): (Option<TE>, Option<Vec<i64>>, Option<&str>) = match &arm.pattern {
+                Pattern::Approval { .. } => return Err(Diagnostic::new(arm.pos, "E_MATCH", "conditional approval outside checked gate")),
                 Pattern::Wild => (None, None, None),
                 Pattern::Bind(n) => (None, None, Some(n.as_str())),
                 Pattern::Int(v) => {
@@ -1764,9 +2315,63 @@ impl<'a> FnCx<'a> {
                             e: TExpr::Bin(BinOp::Eq, Box::new(get()), Box::new(lit)),
                             ty: Type::Bool,
                         }),
-                        Some(*v),
+                        Some(vec![*v]),
                         None,
                     )
+                }
+                Pattern::ConstSet { ints, bools, types } => {
+                    if types.contains(&sty) {
+                        (None, None, None)
+                    } else {
+                        let literals: Vec<TE> = match sty {
+                            Type::Int => ints.iter().map(|v| TE { e: TExpr::I64(*v), ty: sty }).collect(),
+                            Type::Bool => bools.iter().map(|v| TE { e: TExpr::Bool(*v), ty: sty }).collect(),
+                            _ => Vec::new(),
+                        };
+                        if literals.is_empty() {
+                            return Err(Diagnostic::new(arm.pos, "E_MATCH", "stored pattern set has no alternative for subject"));
+                        }
+                        let keys = if sty == Type::Int { ints.clone() } else { bools.iter().map(|b| i64::from(*b)).collect() };
+                        let mut test = TE { e: TExpr::Bool(false), ty: Type::Bool };
+                        for lit in literals.into_iter().rev() {
+                            let eq = TE { e: TExpr::Bin(BinOp::Eq, Box::new(get()), Box::new(lit)), ty: Type::Bool };
+                            test = TE { e: TExpr::Ternary(Box::new(eq),
+                                Box::new(TE { e: TExpr::Bool(true), ty: Type::Bool }), Box::new(test)), ty: Type::Bool };
+                        }
+                        (Some(test), Some(keys), None)
+                    }
+                }
+                Pattern::StaticTypes(types) => {
+                    if !types.contains(&sty) {
+                        return Err(Diagnostic::new(arm.pos, "E_MATCH",
+                            "unreachable type arm: subject has no listed static scalar type"));
+                    }
+                    (None, None, None)
+                }
+                Pattern::InInts(values) => {
+                    if sty != Type::Int {
+                        return Err(type_err(arm.pos, "int membership requires an int subject"));
+                    }
+                    if values.is_empty() || values.len() > 64 {
+                        return Err(Diagnostic::new(arm.pos, "E_MATCH", "invalid membership list size"));
+                    }
+                    // Reuse the once-evaluated scrutinee and existing lazy
+                    // conditional IR; emit one body, no temporary guest array.
+                    let mut test = TE { e: TExpr::Bool(false), ty: Type::Bool };
+                    for v in values.iter().rev() {
+                        let eq = TE {
+                            e: TExpr::Bin(BinOp::Eq, Box::new(get()),
+                                Box::new(TE { e: TExpr::I64(*v), ty: Type::Int })),
+                            ty: Type::Bool,
+                        };
+                        test = TE {
+                            e: TExpr::Ternary(Box::new(eq),
+                                Box::new(TE { e: TExpr::Bool(true), ty: Type::Bool }),
+                                Box::new(test)),
+                            ty: Type::Bool,
+                        };
+                    }
+                    (Some(test), Some(values.clone()), None)
                 }
                 Pattern::Bool(b) => {
                     if sty != Type::Bool {
@@ -1781,7 +2386,7 @@ impl<'a> FnCx<'a> {
                             e: TExpr::Bin(BinOp::Eq, Box::new(get()), Box::new(lit)),
                             ty: Type::Bool,
                         }),
-                        Some(*b as i64),
+                        Some(vec![*b as i64]),
                         None,
                     )
                 }
@@ -1808,13 +2413,13 @@ impl<'a> FnCx<'a> {
                             e: TExpr::Bin(BinOp::Eq, Box::new(get()), Box::new(ev)),
                             ty: Type::Bool,
                         }),
-                        Some(ord),
+                        Some(vec![ord]),
                         None,
                     )
                 }
             };
-            if let Some(k) = key {
-                if seen.contains(&k) {
+            if let Some(keys) = &keys {
+                if keys.iter().all(|k| seen.contains(k)) {
                     return Err(Diagnostic::new(
                         arm.pos,
                         "E_MATCH",
@@ -1830,7 +2435,13 @@ impl<'a> FnCx<'a> {
                 let mut body = Vec::new();
                 if let Some(n) = bind {
                     let slot = self.declare(n, sty, false, arm.pos)?;
-                    body.push(TStmt::Set(slot, get()));
+                    let assignment = TStmt::Set(slot, get());
+                    if arm.guard.is_some() {
+                        // Guard reads the scalar binding before entering its arm.
+                        match_setup.push(assignment);
+                    } else {
+                        body.push(assignment);
+                    }
                 }
                 let guard = match &arm.guard {
                     Some(g) => Some(self.cond(g, "match guard")?),
@@ -1868,9 +2479,9 @@ impl<'a> FnCx<'a> {
             self.scopes.pop();
             let (cond, body) = r?;
             if arm.guard.is_none() {
-                match key {
-                    Some(k) => {
-                        seen.insert(k);
+                match keys {
+                    Some(keys) => {
+                        seen.extend(keys);
                         if seen.len() == variants {
                             covered = true;
                         }
@@ -1891,12 +2502,64 @@ impl<'a> FnCx<'a> {
             ));
         }
         self.moved = after;
-        Ok(TStmt::Block(vec![
-            TStmt::Set(tmp, subj),
-            TStmt::If(out, Some(vec![TStmt::Unreachable])),
-        ]))
+        match_setup.push(TStmt::If(out, Some(vec![TStmt::Unreachable])));
+        Ok(TStmt::Block(match_setup))
     }
 
+
+    /// Resolve approval using the static carrier type, not payload
+    /// truthiness or integer/boolean coercion. Use the ordinary match
+    /// predicate and payload binding path, so inactive payloads are unread.
+    fn conditional_approval(sty: Type, binding: &str,
+        selectors: Option<&(Vec<i64>, Vec<bool>)>, pos: Pos) -> R<(Pattern, Option<Expr>)> {
+        let var = || Expr { kind: ExprKind::Var(binding.to_owned()), pos };
+        let int = |n: i64| {
+            let magnitude = if n == i64::MIN { None } else { Some(n.unsigned_abs()) };
+            let literal = Expr { kind: ExprKind::Int(magnitude), pos };
+            if n < 0 {
+                Expr { kind: ExprKind::Unary(UnOp::Neg, Box::new(literal)), pos }
+            } else { literal }
+        };
+        let boolean = |b| Expr { kind: ExprKind::Bool(b), pos };
+        let compare = |op, rhs| Expr {
+            kind: ExprKind::Binary(op, Box::new(var()), Box::new(rhs)), pos
+        };
+        let scalar = |guard| Ok((Pattern::Bind(binding.to_owned()), Some(guard)));
+        if let Some((ints, bools)) = selectors {
+            let literals: Vec<Expr> = match sty {
+                Type::Int if !ints.is_empty() && bools.is_empty() =>
+                    ints.iter().map(|n| int(*n)).collect(),
+                Type::Bool if !bools.is_empty() && ints.is_empty() =>
+                    bools.iter().map(|b| boolean(*b)).collect(),
+                _ => return Err(type_err(pos,
+                    "conditional return selectors must match the exact static scalar operand type")),
+            };
+            // A balanced reduction is unnecessary at the bounded 64-item
+            // selector limit; every comparison reads the same typed local.
+            // Build the guard as a balanced tree to keep checker depth small.
+            let mut layer: Vec<Expr> = literals.into_iter().map(|v| compare(BinOp::Eq, v)).collect();
+            while layer.len() > 1 {
+                let mut next = Vec::new();
+                let mut items = layer.into_iter();
+                while let Some(a) = items.next() {
+                    next.push(if let Some(b) = items.next() {
+                        Expr { kind: ExprKind::Binary(BinOp::Or, Box::new(a), Box::new(b)), pos }
+                    } else { a });
+                }
+                layer = next;
+            }
+            return scalar(layer.pop().expect("nonempty checked selector set"));
+        }
+        match sty {
+            Type::Bool => scalar(var()),
+            Type::Int => scalar(compare(BinOp::Ne, int(0))),
+            Type::OptionInt | Type::OptionResultIntStr =>
+                Ok((Pattern::Adt("Some".into(), Some(binding.into())), None)),
+            Type::ResultIntStr =>
+                Ok((Pattern::Adt("Ok".into(), Some(binding.into())), None)),
+            _ => Err(type_err(pos, "conditional return requires bool, int or an admitted Option/Result carrier")),
+        }
+    }
 
     /// Check a concrete tagged ADT match. Only v1 profiles are admitted:
     /// Option<int> and Result<int,string>. Each variant has a unique tag;
@@ -1907,7 +2570,24 @@ impl<'a> FnCx<'a> {
         let get = || TE { e: TExpr::Local(tmp), ty: sty };
         let mut seen: BTreeSet<i64> = BTreeSet::new();
         let mut covered = false;
-        let mut out = Vec::new();
+        // A value-returning exhaustive match is a definite function exit.
+        // Non-returning statement matches must retain normal continuation.
+        let mut all_exiting = true;
+        // A previous arm's successful body must suppress every later arm.
+        // Keep dispatch linear in the number of cases; do not hoist payload
+        // reads for later candidates ahead of first-match selection.
+        let selected = self.temp(Type::Bool, pos)?;
+        let not_selected = || TE {
+            e: TExpr::Not(Box::new(TE {
+                e: TExpr::Local(selected),
+                ty: Type::Bool,
+            })),
+            ty: Type::Bool,
+        };
+        let mut out = vec![
+            TStmt::Set(tmp, subj),
+            TStmt::Set(selected, TE { e: TExpr::Bool(false), ty: Type::Bool }),
+        ];
         let mut after: BTreeSet<u32> = BTreeSet::new();
         for (i, arm) in arms.iter().enumerate() {
             if covered {
@@ -1928,9 +2608,13 @@ impl<'a> FnCx<'a> {
                         _ => return Err(type_err(arm.pos,
                             format!("variant '{name}' is not part of {}", self.tn(sty)))),
                     };
-                    if bind.is_some() != needed.is_some() {
+                    // A tagged variant can be tested without extracting its
+                    // payload: Ok() / Err() / Some() and their (_) spellings.
+                    // Only *binding* a non-existent payload is an arity error.
+                    // No implicit 'value' or 'error' local is manufactured.
+                    if needed.is_none() && bind.is_some() {
                         return Err(Diagnostic::new(arm.pos, "E_ARITY",
-                            format!("pattern '{name}' has incorrect payload arity")));
+                            format!("pattern '{name}' has no payload to bind")));
                     }
                     (Some(tag), bind.as_deref(), needed)
                 }
@@ -1947,7 +2631,7 @@ impl<'a> FnCx<'a> {
             });
             self.scopes.push(Vec::new());
             let r = (|| -> R<(TE, Vec<TStmt>)> {
-                let mut body = Vec::new();
+                let mut candidate_body = Vec::new();
                 if let Some(name) = payload_name {
                     let ty = payload_ty.expect("the pattern binds a value");
                     let slot = self.declare(name, ty, false, arm.pos)?;
@@ -1956,32 +2640,48 @@ impl<'a> FnCx<'a> {
                     } else {
                         TE { e: TExpr::AdtPayload(Box::new(get())), ty }
                     };
-                    body.push(TStmt::Set(slot, value));
+                    // Binding takes place only when this candidate is reached
+                    // and its variant was confirmed by the outer If. Guarded
+                    // values must be available *before* the guard is called.
+                    candidate_body.push(TStmt::Set(slot, value));
                 }
                 let guard = match &arm.guard {
                     Some(g) => Some(self.cond(g, "match guard")?),
                     None => None,
                 };
                 let at_arm = self.moved.clone();
-                body.extend(self.stmts(&arm.body)?);
-                if !returns(&body) {
+                let checked_body = self.stmts(&arm.body)?;
+                let exits = returns(&checked_body);
+                all_exiting &= exits;
+                if !exits {
                     after.extend(self.moved.iter().copied());
                 }
                 self.moved = at_arm;
-                let truth = TE { e: TExpr::Bool(true), ty: Type::Bool };
-                let cond = match (test, guard) {
-                    (None, None) => truth,
-                    (Some(t), None) => t,
-                    (None, Some(g)) => g,
-                    (Some(t), Some(g)) => TE {
+                let mut chosen_body = vec![TStmt::Set(selected, TE {
+                    e: TExpr::Bool(true),
+                    ty: Type::Bool,
+                })];
+                chosen_body.extend(checked_body);
+                if let Some(g) = guard {
+                    // A failed guard leaves 'selected' false so the next arm
+                    // is tried. A successful guard selects before entering a
+                    // possibly non-returning body.
+                    candidate_body.push(TStmt::If(vec![(g, chosen_body)], None));
+                } else {
+                    candidate_body.extend(chosen_body);
+                }
+                let cond = match test {
+                    None => not_selected(),
+                    Some(tag_test) => TE {
                         e: TExpr::Ternary(
-                            Box::new(t), Box::new(g),
+                            Box::new(not_selected()),
+                            Box::new(tag_test),
                             Box::new(TE { e: TExpr::Bool(false), ty: Type::Bool }),
                         ),
                         ty: Type::Bool,
                     },
                 };
-                Ok((cond, body))
+                Ok((cond, candidate_body))
             })();
             self.scopes.pop();
             let (cond, body) = r?;
@@ -1994,21 +2694,155 @@ impl<'a> FnCx<'a> {
                     None => covered = true,
                 }
             }
-            out.push((cond, body));
+            out.push(TStmt::If(vec![(cond, body)], None));
         }
         if !covered {
             return Err(Diagnostic::new(pos, "E_MATCH",
                 format!("non-exhaustive match for {}; cover both variants or use on _", self.tn(sty))));
         }
         self.moved = after;
-        Ok(TStmt::Block(vec![
-            TStmt::Set(tmp, subj),
-            TStmt::If(out, Some(vec![TStmt::Unreachable])),
-        ]))
+        // The static exhaustiveness proof guarantees selection.  When
+        // every chosen arm definitely exits, reaching the end is impossible,
+        // and the unconditional trap also preserves the function-level
+        // definite-return proof.  Otherwise, successful statement arms must
+        // continue after the match; trap only if no arm was selected.
+        if all_exiting {
+            out.push(TStmt::Unreachable);
+        } else {
+            out.push(TStmt::If(
+                vec![(not_selected(), vec![TStmt::Unreachable])],
+                None,
+            ));
+        }
+        Ok(TStmt::Block(out))
     }
 
     fn field_assign(&mut self, target: &Expr, field: &str, value: &Expr, pos: Pos) -> R<TStmt> {
+        // All descendants of one immediate root field share its identity
+        // group. A unique subtree may write scalar slots or replace an inner
+        // writable slot with a fresh closed tree along a mutable public path.
+        if matches!(target.kind, ExprKind::Member(..)) {
+            let mut members = Vec::new();
+            let mut base = target;
+            while let ExprKind::Member(parent, member) = &base.kind {
+                members.push(member.as_str());
+                base = parent;
+            }
+            if let ExprKind::Var(name) = &base.kind {
+                if let Some((root, Type::Class(ci), mutable)) = self.lookup(name).map(|l| (l.slot, l.ty, l.mutable)) {
+                    let mut current = ci;
+                    let mut obj = TE { e: TExpr::Local(root), ty: Type::Class(ci) };
+                    let mut top_offset = None;
+                    let mut proven = true;
+                    for member in members.into_iter().rev() {
+                        let Some(edge) = self.g.classes[current as usize].fields.iter().find(|f| f.name == member) else { proven = false; break; };
+                        let Type::Class(child) = edge.ty else { proven = false; break; };
+                        if !edge.referent_mutable || !self.g.classes[child as usize].closed_copy_tree {
+                            proven = false; break;
+                        }
+                        if !edge.public {
+                            return Err(Diagnostic::new(pos, "E_PRIVATE", "private nested path"));
+                        }
+                        top_offset.get_or_insert(edge.slot);
+                        obj = TE { e: TExpr::FieldGet { obj: Box::new(obj), offset: edge.slot }, ty: Type::Class(child) };
+                        current = child;
+                    }
+                    if let Some(edge_offset) = top_offset.filter(|_| proven) {
+                        if !self.nested_linear || self.owner != Owner::TopLevel || !mutable ||
+                            !self.fresh_copy_roots.contains(&root) || self.moved.contains(&root) ||
+                            !self.nested_unique(root, edge_offset) {
+                            return Err(Diagnostic::new(pos, "E_COPY_READONLY", "nested referent has no independent write authority"));
+                        }
+                        let f = self.g.classes[current as usize].fields.iter().find(|f| f.name == field).ok_or_else(||
+                            Diagnostic::new(pos, "E_UNBOUND", "unknown nested field"))?;
+                        if !f.public {
+                            return Err(Diagnostic::new(pos, "E_PRIVATE", "private nested field"));
+                        }
+                        if f.mode != FieldMode::Constructor {
+                            return Err(Diagnostic::new(pos, "E_IMMUTABLE", "fixed nested field"));
+                        }
+                        // The entire immediate subtree is uniquely held. A
+                        // fresh same-type closed tree cannot introduce a
+                        // sibling alias, so retain its existing group after
+                        // replacing an inner slot. No existing reference,
+                        // arbitrary factory, or constructor argument is
+                        // accepted by this bounded profile.
+                        let admitted_rhs = match f.ty {
+                            Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) =>
+                                const_init(value),
+                            Type::Class(child) => {
+                                let leaf = &self.g.classes[child as usize];
+                                f.referent_mutable && leaf.closed_copy_tree && matches!(&value.kind,
+                                    ExprKind::New(name, args) if name == &leaf.name && args.is_empty())
+                            }
+                            _ => false,
+                        };
+                        if !admitted_rhs {
+                            return Err(Diagnostic::new(pos, "E_COPY_UNPROVEN", "nested write requires a proven scalar RHS or fresh closed subtree"));
+                        }
+                        let (offset, ty) = (f.slot, f.ty);
+                        let v = self.value(value)?;
+                        if v.ty != ty { return Err(type_err(value.pos, "nested field assignment type mismatch")); }
+                        if !self.nested_unique(root, edge_offset) || self.moved.contains(&root) {
+                            return Err(Diagnostic::new(pos, "E_COPY_READONLY", "nested field RHS invalidated authority"));
+                        }
+                        return Ok(TStmt::FieldSet { obj, offset, ty, value: v });
+                    }
+                }
+            }
+        }
         if !matches!(target.kind, ExprKind::SelfRef) {
+            // Closed flat class only. No general receiver-write or borrowing
+            // authority; loops and all parameters/rebound owners fail closed.
+            if self.owner == Owner::TopLevel && self.loops == 0 {
+                if let ExprKind::Var(name) = &target.kind {
+                    if let Some(local) = self.lookup(name) {
+                        let (slot, ty, mutable) = (local.slot, local.ty, local.mutable);
+                        if let Type::Class(ci) = ty {
+                            if self.fresh_copy_roots.contains(&slot) && !self.moved.contains(&slot) {
+                                if !mutable {
+                                    return Err(Diagnostic::new(pos, "E_IMMUTABLE", "class root binding is read-only"));
+                                }
+                                let class = &self.g.classes[ci as usize];
+                                let f = class.fields.iter().find(|f| f.name == field)
+                                    .ok_or_else(|| Diagnostic::new(pos, "E_UNBOUND", "unknown class field"))?;
+                                if !f.public {
+                                    return Err(Diagnostic::new(pos, "E_PRIVATE", "private class field"));
+                                }
+                                if f.mode != FieldMode::Constructor {
+                                    if matches!(f.ty, Type::Class(_)) && self.has_mutable_nested(Type::Class(ci)) {
+                                        return Err(Diagnostic::new(pos, "E_COPY_READONLY_SLOT", "cannot replace fixed nested root field"));
+                                    }
+                                    return Err(Diagnostic::new(pos, "E_IMMUTABLE", "fixed class field"));
+                                }
+                                let (offset, fty) = (f.slot, f.ty);
+                                let fresh_leaf = match fty {
+                                    Type::Class(child) => {
+                                        let leaf = &self.g.classes[child as usize];
+                                        ((!f.referent_mutable && leaf.immutable_leaf) ||
+                                            (self.nested_linear && f.referent_mutable && leaf.closed_copy_tree)) && fresh_nested_init(value, &leaf.name)
+                                    }
+                                    _ => false,
+                                };
+                                if !fresh_leaf && !matches!(fty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)) {
+                                    return Err(Diagnostic::new(pos, "E_COPY_UNPROVEN", "field requires a reference ownership proof"));
+                                }
+                                let v = self.value(value)?;
+                                if v.ty != fty { return Err(type_err(value.pos, "field replacement type mismatch")); }
+                                if !self.fresh_copy_roots.contains(&slot) || self.moved.contains(&slot) {
+                                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", "field owner moved while evaluating replacement"));
+                                }
+                                if fresh_leaf && matches!(fty, Type::Class(_)) && self.nested_linear {
+                                    self.new_nested_group(slot, offset, pos)?;
+                                }
+                                return Ok(TStmt::FieldSet {
+                                    obj: TE { e: TExpr::Local(slot), ty }, offset, ty: fty, value: v,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             return Err(Diagnostic::new(
                 pos,
                 "E_OWNERSHIP",
@@ -2032,6 +2866,9 @@ impl<'a> FnCx<'a> {
                     }
                 };
                 let (offset, fty, mode) = (f.slot, f.ty, f.mode);
+                if matches!(fty, Type::Class(_)) {
+                    return Err(Diagnostic::new(pos, "E_COPY_UNPROVEN", "nested reference constructor reassignment is not admitted"));
+                }
                 if mode == FieldMode::Final {
                     return Err(Diagnostic::new(
                         pos,
@@ -2042,7 +2879,7 @@ impl<'a> FnCx<'a> {
                         ),
                     ));
                 }
-                if !ctor {
+                if !ctor && !self.mutable_method_receiver {
                     return Err(Diagnostic::new(
                         pos,
                         "E_OWNERSHIP",
@@ -2147,6 +2984,9 @@ impl<'a> FnCx<'a> {
     /// An expression used as a value (not void).
     fn value(&mut self, e: &Expr) -> R<TE> {
         let v = self.expr(e)?;
+        if matches!(v.ty, Type::Class(_)) && matches!(v.e, TExpr::FieldGet { .. }) {
+            return Err(Diagnostic::new(e.pos, "E_BORROW", "nested reference projections cannot escape as owned handles"));
+        }
         if v.ty == Type::Void {
             return Err(type_err(e.pos, "a void call has no value"));
         }
@@ -2157,6 +2997,9 @@ impl<'a> FnCx<'a> {
     /// assignment, argument, return): naming an object local moves it.
     fn consume(&mut self, e: &Expr) -> R<TE> {
         let v = self.value(e)?;
+        if self.has_mutable_nested(v.ty) && !matches!(e.kind, ExprKind::New(..)) {
+            return Err(Diagnostic::new(e.pos, "E_COPY_UNPROVEN", "mutable nested root cannot escape lexical identity tracking"));
+        }
         if let (ExprKind::Var(name), TExpr::Local(slot), Type::Class(_)) = (&e.kind, &v.e, v.ty) {
             let slot = *slot;
             if self.loop_floors.last().is_some_and(|floor| slot < *floor) {
@@ -2166,6 +3009,7 @@ impl<'a> FnCx<'a> {
                     format!("cannot move '{name}' inside a loop: it is declared outside the loop"),
                 ));
             }
+            self.fresh_copy_roots.remove(&slot);
             self.moved.insert(slot);
         }
         Ok(v)
@@ -2250,8 +3094,13 @@ impl<'a> FnCx<'a> {
             }
             // receivers that are not names recurse; keep that path thin
             ExprKind::Member(base, name) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
-                let obj = self.value(base)?;
+                let obj = if matches!(base.kind, ExprKind::Member(..)) {
+                    self.expr(base)?
+                } else { self.value(base)? };
                 self.member_on(obj, name, e.pos)
+            }
+            ExprKind::MethodCall(base, name, args) if matches!(base.kind, ExprKind::Member(..)) => {
+                self.method_call(base, name, args, e.pos)
             }
             ExprKind::MethodCall(base, name, args) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
                 let recv = self.value(base)?;
@@ -2368,11 +3217,33 @@ impl<'a> FnCx<'a> {
                 }
                 if a.ty == Type::Int && b.ty == Type::Int {
                     if *op == BinOp::Div {
-                        return Err(Diagnostic::new(
-                            pos,
-                            "E_UNSUPPORTED",
-                            "'/' on two ints is not admitted: whether int / int yields float or int is undecided (spec S-25); write a float operand, e.g. 7.0 / 2",
-                        ));
+                        // Signed quotient truncates toward zero. Admit only
+                        // divisions proved incapable of a division-specific
+                        // ordinary error until typed error edges are available.
+                        let literal = |v: &TE| match &v.e {
+                            TExpr::I64(n) => Some(*n),
+                            TExpr::Neg(inner) => match &inner.e {
+                                TExpr::I64(n) => n.checked_neg(),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let safe = match literal(&b) {
+                            Some(0) => false,
+                            None => matches!(&b.e, TExpr::Local(slot) if Some(*slot) == self.return_divisor),
+                            Some(-1) => literal(&a).is_some_and(|n| n != i64::MIN),
+                            Some(_) => true,
+                        };
+                        if !safe {
+                            if !self.dead_division_arm {
+                                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                                    "checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering"));
+                            }
+                            // Operands have already been checked. Do not emit a
+                            // potentially trapping divide even in the statically
+                            // unreachable arm. Its value cannot be observed.
+                            return Ok(TE { e: TExpr::I64(0), ty: Type::Int });
+                        }
                     }
                 } else {
                     // Java binary numeric promotion: an int operand widens to float.
@@ -2398,8 +3269,7 @@ impl<'a> FnCx<'a> {
                 }
             }
             let ty = match op {
-                BinOp::Add | BinOp::Sub | BinOp::Mul => Type::Int,
-                BinOp::Div => unreachable!("int / int rejected above"),
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => Type::Int,
                 BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => Type::Bool,
                 BinOp::Eq | BinOp::Ne => {
                     if a.ty != b.ty {
@@ -2451,12 +3321,20 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn ternary_arm(&mut self, expr: &Expr, untaken: bool) -> R<TE> {
+        let previous = self.dead_division_arm;
+        self.dead_division_arm = previous || untaken;
+        let result = self.value(expr);
+        self.dead_division_arm = previous;
+        result
+    }
+
     #[inline(never)]
     fn ternary(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos) -> R<TE> {
         Ok({
             let c = self.cond(c, "ternary")?;
-            let a = self.value(a)?;
-            let b = self.value(b)?;
+            let a = self.ternary_arm(a, matches!(&c.e, TExpr::Bool(false)))?;
+            let b = self.ternary_arm(b, matches!(&c.e, TExpr::Bool(true)))?;
             if a.ty != b.ty {
                 return Err(type_err(
                     pos,
@@ -2563,12 +3441,46 @@ impl<'a> FnCx<'a> {
                         format!("the type name '{name}' is not a value"),
                     ))
                 }
-                None => return Err(Diagnostic::new(pos, "E_UNBOUND", format!("unknown name '{name}'"))),
+                None => return Err(Diagnostic::unresolved_value(pos, name)),
             },
             ExprKind::Unary(..) | ExprKind::Trap(..) | ExprKind::Binary(..) | ExprKind::Ternary(..)
             | ExprKind::Propagate(..) => unreachable!("handled by expr"),
             ExprKind::Call(name, _) if matches!(name.as_str(), "Ok" | "Err" | "Some" | "None") =>
                 return Err(type_err(pos, format!("'{name}' requires a contextual Result/Option type"))),
+            ExprKind::InlineTask { declared, prelude, result } => {
+                // A lexical scope within the caller; no child TaskId/Future is made.
+                // The parser has already restricted this v1 admission to pure
+                // scalar statements without suspensions, cleanup or early exits.
+                self.scopes.push(Vec::new());
+                let checked = (|| -> R<TE> {
+                    let body = self.stmts(prelude)?;
+                    if !Self::pure_inline_scalar_body(&body) {
+                        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                            "inline task body cannot capture or move non-scalar owners"));
+                    }
+                    let value = match result {
+                        Some(expr) => Some(Box::new(self.value(expr)?)),
+                        None => None,
+                    };
+                    let actual = value.as_ref().map_or(Type::Void, |v| v.ty);
+                    if !matches!(actual, Type::Int | Type::Bool | Type::Void)
+                        || value.as_ref().is_some_and(|v| !Self::pure_inline_scalar_value(v)) {
+                        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                            "inline task currently admits only int, bool or void results"));
+                    }
+                    if let Some(ty) = declared {
+                        let expected = self.resolve(*ty, pos)?;
+                        if actual != expected {
+                            return Err(Diagnostic::new(pos, "E_TASK_RETURN_TYPE",
+                                format!("sync task declared {} but returns {}",
+                                    self.tn(expected), self.tn(actual))));
+                        }
+                    }
+                    Ok(TE { e: TExpr::InlineTask { body, value }, ty: actual })
+                })();
+                self.scopes.pop();
+                checked?
+            },
             ExprKind::Call(name, args) => self.call(name, args, pos)?,
             ExprKind::SelfRef => {
                 return Err(match self.owner {
@@ -2673,10 +3585,65 @@ impl<'a> FnCx<'a> {
     }
 
     /// Check arguments against parameter types; object arguments move.
+    /// Exclusive call loan on a verified immediate or transitive subtree.
+    /// Single argument, no user call during projection, no escape in the
+    /// callee. Do not give general value()/consume() a class field handle.
+    fn exclusive_nested_arg(&mut self, arg: &Expr, want: Type) -> R<TE> {
+        let ExprKind::Call(marker, inner) = &arg.kind else {
+            return Err(Diagnostic::new(arg.pos, "E_BORROW", "exclusive formal requires explicit mut argument"));
+        };
+        if marker != "$mut_arg" || inner.len() != 1 {
+            return Err(Diagnostic::new(arg.pos, "E_BORROW", "exclusive formal requires explicit mut argument"));
+        }
+        let mut path = Vec::new();
+        let mut base = &inner[0];
+        while let ExprKind::Member(parent, member) = &base.kind {
+            path.push(member.as_str());
+            base = parent;
+        }
+        let ExprKind::Var(name) = &base.kind else {
+            return Err(Diagnostic::new(arg.pos, "E_COPY_UNPROVEN", "exclusive argument requires a named lexical root"));
+        };
+        let Some((root, Type::Class(ci), mutable)) = self.lookup(name).map(|l| (l.slot,l.ty,l.mutable)) else {
+            return Err(Diagnostic::new(arg.pos, "E_COPY_UNPROVEN", "exclusive argument requires a class root"));
+        };
+        if !self.nested_linear || self.owner != Owner::TopLevel || !mutable ||
+            !self.fresh_copy_roots.contains(&root) || self.moved.contains(&root) {
+            return Err(Diagnostic::new(arg.pos, "E_COPY_READONLY", "exclusive argument has no independent write authority"));
+        }
+        let mut obj = TE { e: TExpr::Local(root), ty: Type::Class(ci) };
+        let mut current = ci;
+        let mut first = true;
+        for member in path.into_iter().rev() {
+            let edge = self.g.classes[current as usize].fields.iter().find(|f| f.name == member)
+                .ok_or_else(|| Diagnostic::new(arg.pos, "E_UNBOUND", "unknown exclusive projection"))?;
+            let Type::Class(child) = edge.ty else { return Err(type_err(arg.pos, "exclusive projection requires class field")); };
+            if !edge.public {
+                return Err(Diagnostic::new(arg.pos, "E_PRIVATE", "private exclusive projection"));
+            }
+            if !edge.referent_mutable || !self.g.classes[child as usize].closed_copy_tree ||
+                (first && !self.nested_unique(root, edge.slot)) {
+                return Err(Diagnostic::new(arg.pos, "E_COPY_READONLY", "exclusive argument is a shared or read-only descendant"));
+            }
+            first = false;
+            obj = TE { e: TExpr::FieldGet { obj: Box::new(obj), offset: edge.slot }, ty: Type::Class(child) };
+            current = child;
+        }
+        if obj.ty != want { return Err(type_err(arg.pos, "exclusive argument type mismatch")); }
+        Ok(obj)
+    }
+
     fn args(&mut self, callee: &str, args: &[Expr], params: &[Type]) -> R<Vec<TE>> {
         let mut out = Vec::new();
         for (i, (a, want)) in args.iter().zip(params).enumerate() {
-            let v = self.consume_expected(a, *want)?;
+            let v = if self.g.native_readonly_candidate && matches!(*want, Type::Class(_)) {
+                if !matches!(&a.kind, ExprKind::Var(_)) {
+                    return Err(Diagnostic::new(a.pos, "E_BORROW", "native readonly candidate needs a named local class argument"));
+                }
+                self.value(a)?
+            } else {
+                self.consume_expected(a, *want)?
+            };
             if v.ty != *want {
                 return Err(type_err(
                     a.pos,
@@ -2926,6 +3893,48 @@ impl<'a> FnCx<'a> {
                 _ => return Err(Diagnostic::new(base.pos, "E_UNBOUND", "unknown name 'self'")),
             }
         }
+        // Explicit mutable setters use the same checked projection gate as
+        // exclusive call arguments. Only a named root or immediate child
+        // is admitted; all other receiver paths must fail closed below.
+        let mutable_target = match &base.kind {
+            ExprKind::Var(n) => self.lookup(n).and_then(|l| match l.ty {
+                Type::Class(c) => Some(c), _ => None,
+            }),
+            ExprKind::Member(parent, field) => {
+                if let ExprKind::Var(n) = &parent.kind {
+                    self.lookup(n).and_then(|l| match l.ty {
+                        Type::Class(c) => self.g.classes[c as usize].fields.iter()
+                            .find(|f| &f.name == field).and_then(|f| match f.ty {
+                                Type::Class(child) => Some(child), _ => None,
+                            }),
+                        _ => None,
+                    })
+                } else { None }
+            }
+            _ => None,
+        };
+        if let Some(c) = mutable_target {
+            if let Some(m) = self.g.classes[c as usize].methods.iter()
+                .find(|m| m.name == name && m.mutable_receiver).cloned() {
+                if !m.public && self.inside_class() != Some(c) {
+                    return Err(Diagnostic::new(pos, "E_PRIVATE", "private mutable method"));
+                }
+                self.arity(name, m.params.len(), args.len(), pos)?;
+                if args.iter().any(|a| !matches!(&a.kind,
+                    ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Var(_))) {
+                    return Err(Diagnostic::new(pos, "E_COPY_UNPROVEN",
+                        "mutable setter arguments must be effect-free scalar literals or bindings"));
+                }
+                let projected = Expr {
+                    kind: ExprKind::Call("$mut_arg".to_string(), vec![base.clone()]),
+                    pos,
+                };
+                let receiver = self.exclusive_nested_arg(&projected, Type::Class(c))?;
+                let mut targs = vec![receiver];
+                targs.extend(self.args(name, args, &m.params)?);
+                return Ok(TE { e: TExpr::Call(m.idx, targs), ty: m.ret });
+            }
+        }
         let recv = self.value(base)?;
         self.method_on(recv, name, args, pos)
     }
@@ -2997,6 +4006,10 @@ impl<'a> FnCx<'a> {
             }
         };
         let cname = class.name.clone();
+        if m.mutable_receiver {
+            return Err(Diagnostic::new(pos, "E_COPY_READONLY",
+                "mutable method requires a proven exclusive named receiver"));
+        }
         if m.is_static {
             return Err(type_err(
                 pos,
@@ -3020,7 +4033,82 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn copy_value(&mut self, name: &str, args: &[Expr], pos: Pos, binding: bool) -> R<TE> {
+        if args.len() != 1 || matches!(self.owner, Owner::FieldInit { .. }) {
+            return Err(Diagnostic::new(pos, "E_COPY_UNPROVEN", "invalid copy operand context"));
+        }
+        let value = self.value(&args[0])?;
+        match value.ty {
+            Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) => Ok(value),
+            Type::Class(ci) if binding && self.owner == Owner::TopLevel
+                && matches!(&args[0].kind, ExprKind::Var(_))
+                && matches!(&value.e, TExpr::Local(_)) => {
+                if self.has_mutable_nested(value.ty) {
+                    let TExpr::Local(slot) = &value.e else { unreachable!() };
+                    if !self.nested_linear || !self.fresh_copy_roots.contains(slot) || self.moved.contains(slot) {
+                        return Err(Diagnostic::new(pos, "E_COPY_UNPROVEN", "mutable nested copy requires a proven direct lexical root"));
+                    }
+                }
+                let info = &self.g.classes[ci as usize];
+                let idx = if name == "$copy_deep" { info.deep_idx } else { info.shallow_idx };
+                let idx = idx.ok_or_else(|| Diagnostic::new(pos, "E_COPY_OVERRIDE",
+                    "custom copy method is not a verified copy capability"))?;
+                let ty = value.ty;
+                Ok(TE { e: TExpr::Call(idx, vec![value]), ty })
+            }
+            _ => Err(Diagnostic::new(pos, "E_COPY_UNPROVEN",
+                "copy requires an intrinsic scalar or a named flat class in a local binding")),
+        }
+    }
+
+    /// Read only syntactically stable argument types before selecting a
+    /// target. No speculative consumption, effect execution or AST rewriting.
+    /// More complex expressions need an explicitly typed local in this slice.
+    fn overload_item(&self, arg: &Expr) -> R<crate::call_presence_v2::Item> {
+        use crate::call_presence_v2::Item;
+        let ty = match &arg.kind {
+            ExprKind::Int(_) => Type::Int,
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::Float(_) => Type::Float,
+            ExprKind::Str(_) => Type::Str,
+            ExprKind::Var(name) if name == "None" => return Ok(Item::UntypedNone),
+            ExprKind::Var(name) => self.lookup(name)
+                .filter(|l| l.mail.is_none())
+                .map(|l| l.ty)
+                .ok_or_else(|| Diagnostic::new(arg.pos, "E_UNBOUND",
+                    format!("unknown or unsupported overload argument '{name}'")))?,
+            ExprKind::Call(name, args) if name == "Some" && args.len() == 1 => {
+                match self.overload_item(&args[0])? {
+                    Item::Typed(Type::Int) => Type::OptionInt,
+                    Item::Typed(Type::ResultIntStr) => Type::OptionResultIntStr,
+                    _ => return Err(type_err(arg.pos, "unsupported Some payload for typed overload")),
+                }
+            }
+            _ => return Err(Diagnostic::new(arg.pos, "E_UNSUPPORTED",
+                "typed overload argument needs a literal, typed binding, or supported Some payload")),
+        };
+        Ok(Item::Typed(ty))
+    }
+
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if name == "$mut_arg" { return Err(Diagnostic::new(pos, "E_BORROW", "mut argument requires a verified exclusive formal")); }
+        if matches!(name, "$copy_shallow" | "$copy_deep") {
+            return self.copy_value(name, args, pos, false);
+        }
+        if name == "\0is_omitted" {
+            if self.owner != Owner::TopLevel || args.len() != 1 {
+                return Err(Diagnostic::new(pos, "E_OMISSION_PROVENANCE", "is omitted requires an omittable formal"));
+            }
+            if let ExprKind::Var(n) = &args[0].kind {
+                if let Some(local) = self.lookup(n) {
+                    let hidden = format!("\0omitted:{}", local.slot);
+                    if let Some(bit) = self.lookup(&hidden) {
+                        return Ok(TE { e: TExpr::Local(bit.slot), ty: Type::Bool });
+                    }
+                }
+            }
+            return Err(Diagnostic::new(pos, "E_OMISSION_PROVENANCE", "is omitted requires an original omittable formal binding"));
+        }
         if matches!(self.owner, Owner::FieldInit { .. }) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
         }
@@ -3124,7 +4212,70 @@ impl<'a> FnCx<'a> {
                 return Err(isolation(pos, me, "file/module callable", name));
             }
         }
-        let (idx, params, ret) = match self.g.sigs.get(&(name.to_string(), args.len())) {
+        if let Some(family) = self.g.presence_families.get(name) {
+            use crate::call_presence_v2::{self, Item, Origin, Error};
+            let items = args.iter().map(|a| {
+                if matches!(&a.kind, ExprKind::Var(n) if (n == "omit" || n == "_") && self.lookup(n).is_none()) {
+                    Ok(Item::Hole)
+                } else {
+                    self.overload_item(a)
+                }
+            }).collect::<R<Vec<_>>>()?;
+            let candidates = family.iter().map(|s| s.1.clone()).collect::<Vec<_>>();
+            let plan = call_presence_v2::select(&candidates, &items).map_err(|err| {
+                Diagnostic::new(pos, match err {
+                    Error::Ambiguous => "E_AMBIGUOUS",
+                    Error::NoMatch => "E_ARITY",
+                    _ => "E_DUPLICATE",
+                }, format!("omittable overload selection for '{name}' failed: {err:?}"))
+            })?;
+            let (idx, formals, ret) = family[plan.candidate].clone();
+            if self.g.exclusive_mutators.contains(&idx) { return Err(Diagnostic::new(pos, "E_COPY_UNPROVEN", "exclusive authority requires direct call lowering")); }
+            let mut typed = Vec::new();
+            let mut provenance = Vec::new();
+            for (formal, slot) in formals.iter().zip(&plan.slots) {
+                let supplied = match slot.origin {
+                    Origin::Supplied(i) => {
+                        let value = self.consume_expected(&args[i], formal.ty)?;
+                        if value.ty != formal.ty { return Err(type_err(pos, "selected argument type differs")); }
+                        typed.push(value);
+                        true
+                    }
+                    Origin::ExplicitHole(_) | Origin::Absent => {
+                        let none = Expr { kind: ExprKind::Var("None".into()), pos };
+                        typed.push(self.consume_expected(&none, formal.ty)?);
+                        false
+                    }
+                };
+                if formal.omittable {
+                    provenance.push(TE { e: TExpr::Bool(!supplied), ty: Type::Bool });
+                }
+            }
+            typed.extend(provenance);
+            return Ok(TE { e: TExpr::Call(idx, typed), ty: ret });
+        }
+        let key = (name.to_string(), args.len());
+        if let Some(family) = self.g.overloads.get(&key) {
+            use crate::call_presence_v2::{self, Formal, Error};
+            let items = args.iter().map(|a| self.overload_item(a)).collect::<R<Vec<_>>>()?;
+            let candidates = family.iter().map(|s| s.1.iter().map(|&ty| Formal {
+                ty, omittable: false, none_default: false, omission_default: false,
+            }).collect::<Vec<_>>()).collect::<Vec<_>>();
+            let plan = call_presence_v2::select(&candidates, &items).map_err(|err| {
+                Diagnostic::new(pos, match err {
+                    Error::Ambiguous => "E_AMBIGUOUS",
+                    Error::NoMatch => "E_TYPE",
+                    _ => "E_DUPLICATE",
+                }, format!("typed overload selection for '{name}' failed: {err:?}"))
+            })?;
+            let (idx, params, ret) = family[plan.candidate].clone();
+            if self.g.exclusive_mutators.contains(&idx) { return Err(Diagnostic::new(pos, "E_COPY_UNPROVEN", "exclusive authority requires direct call lowering")); }
+            // The ordinary ownership/type checker still verifies every operand
+            // against the selected signature, in source order, exactly once.
+            let targs = self.args(name, args, &params)?;
+            return Ok(TE { e: TExpr::Call(idx, targs), ty: ret });
+        }
+        let (idx, params, ret) = match self.g.sigs.get(&key) {
             Some(s) => s.clone(),
             None => {
                 return Err(match self.g.names.get(name) {
@@ -3146,7 +4297,9 @@ impl<'a> FnCx<'a> {
                 })
             }
         };
-        let targs = self.args(name, args, &params)?;
+        let targs = if self.g.exclusive_mutators.contains(&idx) {
+            vec![self.exclusive_nested_arg(&args[0], params[0])?]
+        } else { self.args(name, args, &params)? };
         Ok(TE {
             e: TExpr::Call(idx, targs),
             ty: ret,
@@ -3196,6 +4349,9 @@ impl<'a> FnCx<'a> {
         let mut text = format!("{}{{", class.name);
         let mut plan: Vec<(String, Option<(u32, Type)>)> = Vec::new();
         for (i, f) in class.fields.iter().enumerate() {
+            if matches!(f.ty, Type::Class(_)) {
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "printing nested object fields is not supported"));
+            }
             if let Type::Enum(_) = f.ty {
                 return Err(Diagnostic::new(
                     pos,

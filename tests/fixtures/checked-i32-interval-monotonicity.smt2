@@ -1,0 +1,22 @@
+; Mathematical interval transfer monotonicity; not a lowering proof.
+(set-logic QF_LIA)
+(declare-const a Int)(declare-const b Int)(declare-const l Int)(declare-const h Int)
+(declare-const k Int)(declare-const x Int)
+(define-fun mn ((p Int)(q Int)) Int (ite (< p q) p q))
+(define-fun mx ((p Int)(q Int)) Int (ite (> p q) p q))
+(define-fun mem ((v Int)(p Int)(q Int)) Bool (and (<= p v)(<= v q)))
+(define-fun dom ((p Int)(q Int)) Bool (or (and (= p 1)(= q 0)) (and (<= (- 2147483648) p)(<= p q)(<= q 2147483647))))
+(assert (and (dom a b)(dom l h)(mem k (- 2147483648) 2147483647)))
+; Nonempty narrow interval is a subset of the wide interval; empty is trivial.
+(assert (or (> a b) (and (<= l a)(<= b h))))
+(push)(assert (mem x a (mn b (- k 1))))(assert (not (mem x l (mn h (- k 1)))))(check-sat)(pop)
+(push)(assert (mem x a (mn b k)))(assert (not (mem x l (mn h k))))(check-sat)(pop)
+(push)(assert (mem x (mx a (+ k 1)) b))(assert (not (mem x (mx l (+ k 1)) h)))(check-sat)(pop)
+(push)(assert (mem x (mx a k) b))(assert (not (mem x (mx l k) h)))(check-sat)(pop)
+(push)(assert (mem x (mx a k) (mn b k)))(assert (not (mem x (mx l k) (mn h k))))(check-sat)(pop)
+(define-fun ne-lo ((p Int)) Int (ite (= p k) (+ p 1) p))
+(define-fun ne-hi ((q Int)) Int (ite (= q k) (- q 1) q))
+(push)(assert (mem x (ne-lo a) (ne-hi b)))(assert (not (mem x (ne-lo l) (ne-hi h))))(check-sat)(pop)
+; Controls: incorrect strict upper bound and incorrect exclusion of a half.
+(push)(assert (mem x a (mn b k)))(assert (not (mem x l (mn h (- k 1)))))(check-sat)(pop)
+(push)(assert (mem x (ne-lo a) (ne-hi b)))(assert (< l k h))(assert (not (mem x (+ k 1) h)))(check-sat)(pop)

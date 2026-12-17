@@ -1,0 +1,25 @@
+name: Actual retirement observer mutations (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['verification/retirement-observer-mutations.mjs', '.github/workflows/retirement-observer-mutations.yml', 'src/**', 'runtime/**', 'tests/**', 'verification/PhysicalReceiptRaceProduct/**', 'verification/physical_receipt_race_product_test.cpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mutations:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute baseline and three compilable mutants
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          ulimit -c 0
+          node verification/retirement-observer-mutations.mjs llvm
+          git diff --exit-code HEAD --

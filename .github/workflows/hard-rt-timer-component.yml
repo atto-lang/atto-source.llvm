@@ -1,0 +1,35 @@
+name: Hard realtime fixed timer component
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/HardRealtimeTimerQueue.hpp'
+      - 'tests/native_realtime_timer_queue_test.cpp'
+      - '.github/workflows/hard-rt-timer-component.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-component:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and compile standalone timer tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters src/main/cpp/oreslang/runtime/HardRealtimeTimerQueue.hpp)" = 57a3b0c6e548e49954078252775dbdb4685c8019
+          test "$(git hash-object --no-filters tests/native_realtime_timer_queue_test.cpp)" = d2231d1801422c4d990c7d09a875b8721c942e3b
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++17 -Wall -Wextra -Wpedantic -Werror -O2 -Isrc/main/cpp tests/native_realtime_timer_queue_test.cpp -o "$RUNNER_TEMP/timer-test"
+            timeout 30s "$RUNNER_TEMP/timer-test"
+          done
+          clang++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp tests/native_realtime_timer_queue_test.cpp -o "$RUNNER_TEMP/timer-sanitized"
+          timeout 30s "$RUNNER_TEMP/timer-sanitized"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          echo HARD_RT_TIMER_COMPONENT_PASS

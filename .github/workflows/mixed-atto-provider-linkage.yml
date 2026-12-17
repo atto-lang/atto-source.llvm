@@ -1,0 +1,37 @@
+name: Real mixed Atto provider linkage
+on:
+  pull_request:
+    paths:
+      - 'tests/mixed_atto_provider_linkage.py'
+      - '.github/workflows/mixed-atto-provider-linkage.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LLVM_DIR: /usr/lib/llvm-18/lib/cmake/llvm
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source and build actual compiler
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/mixed_atto_provider_linkage.py)" = 301dbe722832fe911368aec1e38b6ebf636f3474
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq llvm-18-dev clang-18 lld-18 libzstd-dev cmake file jq
+          cmake -S . -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$LLVM_DIR"
+          cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc -j2
+      - name: Execute real mixed provider guest
+        run: |
+          set -euo pipefail
+          python3 tests/mixed_atto_provider_linkage.py --compiler "$RUNNER_TEMP/build/oreslang-llvmc" --clang /usr/bin/clang-18
+          git diff --exit-code HEAD --

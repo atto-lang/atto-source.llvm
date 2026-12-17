@@ -21,8 +21,10 @@ import subprocess
 import sys
 import tempfile
 
-SOURCE_REPO = "ores-truffle-oreslang/oreslang-source.llvm"
-SOURCE_REPO_ID = 1410897874
+# Migrated private source identity only; the unconditional export hold below
+# and incident/carrier independent approvals are unchanged.
+SOURCE_REPO = "atto-lang/atto-source.llvm"
+SOURCE_REPO_ID = 1448700962
 SOURCE_BRANCH = "main"
 INCIDENT_REPO = "ores-truffle-oreslang/oreslang-platform-conformance"
 INCIDENT_GATES = (
@@ -62,6 +64,8 @@ MAX_MAVEN_PREFETCH_ARTIFACTS = 16
 CARRIER_REVIEW_LOGIN = INCIDENT_REVIEW_LOGIN
 CARRIER_REVIEW_USER_ID = INCIDENT_REVIEW_USER_ID
 MAX_GOVERNANCE_FILE = 1024 * 1024
+MAX_FILES = 2048  # Explicit, bounded headroom for reviewed ~1822-file LLVM PR trees.
+MAX_FILES = 2048  # REVIEW ONLY: exact-tree file-count gate; retain 40 MiB/10 MiB caps
 # Reviewed snapshot cap for full LLVM trees (1822 blobs at PR #1571).
 # Does NOT authorize transfer: source protection, incidents, carrier identity,
 # reviewed test plan and exact-tree checks remain mandatory.
@@ -1016,8 +1020,12 @@ def verify_source_pr(source_pr, source_commit):
             or head.get("sha") != source_commit
             or not isinstance(head.get("repo"), dict)
             or head["repo"].get("full_name") != SOURCE_REPO
+            or head["repo"].get("id") != SOURCE_REPO_ID
             or not isinstance(base, dict)
-            or base.get("ref") != SOURCE_BRANCH):
+            or base.get("ref") != SOURCE_BRANCH
+            or not isinstance(base.get("repo"), dict)
+            or base["repo"].get("full_name") != SOURCE_REPO
+            or base["repo"].get("id") != SOURCE_REPO_ID):
         raise Denied("source commit is not exact open PR head against main")
     return SOURCE_REPO_ID
 

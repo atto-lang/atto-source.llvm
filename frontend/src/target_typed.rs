@@ -188,8 +188,9 @@ pub fn build_actor_program(headers: &TargetHeaders, module: &TypedActorModule) -
             owner: m.actor as u32,
             name: m.method.clone(),
             params: m.params.iter().map(|p| Param {
+                omittable: false,
                 name: p.name.clone(), ty: p.ty.as_ast_type(),
-                mutable: false, pos: p.pos,
+                mutable: false, exclusive: false, pos: p.pos,
             }).collect(),
             ret: m.returns.as_ast_type(),
             mutable: m.mutable, public: m.public, pos: m.pos,

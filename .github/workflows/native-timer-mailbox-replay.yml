@@ -1,0 +1,52 @@
+name: Native timer mailbox replay composition (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/NativeTimerQueue.hpp'
+      - 'src/main/cpp/oreslang/runtime/TrustedActor*Mailbox*.hpp'
+      - 'src/main/cpp/oreslang/runtime/TrustedActorBufferPool.hpp'
+      - 'src/main/cpp/oreslang/runtime/NativeActorAdtDataWireV1.hpp'
+      - 'tests/native_timer_mailbox_replay_test.cpp'
+      - '.github/workflows/native-timer-mailbox-replay.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [gcc-o0, gcc-o2, clang-sanitized]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact native composition test
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD 'HEAD^{tree}'
+          for header in NativeTimerQueue TrustedActorBufferMailbox TrustedActorBufferPool TrustedActorAdtMailboxV1 NativeActorAdtDataWireV1; do
+            path="src/main/cpp/oreslang/runtime/$header.hpp"
+            test "$(git hash-object "$path")" = "$(git rev-parse "HEAD:$path")"
+          done
+          path=tests/native_timer_mailbox_replay_test.cpp
+          test "$(git hash-object "$path")" = "$(git rev-parse "HEAD:$path")"
+          case "$PROFILE" in
+            gcc-o0) cc=g++; flags=(-O0);;
+            gcc-o2) cc=g++; flags=(-O2);;
+            clang-sanitized) cc=clang++; flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all);;
+            *) exit 1;;
+          esac
+          "$cc" --version
+          "$cc" -std=c++17 -Wall -Wextra -Werror -pedantic -pthread "${flags[@]}" -Isrc/main/cpp "$path" -o "$RUNNER_TEMP/native-compose"
+          timeout 120s "$RUNNER_TEMP/native-compose" | tee "$RUNNER_TEMP/native-compose.log"
+          test "$(grep -Fxc 'NATIVE_TIMER_MAILBOX_REPLAY_PASS cases=4 replays=8 failures=1 guest=no' "$RUNNER_TEMP/native-compose.log")" = 1
+          test -z "$(git status --porcelain)"

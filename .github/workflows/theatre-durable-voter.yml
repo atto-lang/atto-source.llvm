@@ -1,0 +1,26 @@
+name: Theatre native durable voter host
+on:
+  pull_request:
+    paths: ['verification/theatre-durable/durable_voter.c','.github/workflows/theatre-durable-voter.yml']
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact source and durable voter
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -S -emit-llvm verification/theatre-durable/durable_voter.c -o "$RUNNER_TEMP/voter.ll"
+          clang "$RUNNER_TEMP/voter.ll" -lsqlite3 -lcrypto -o "$RUNNER_TEMP/voter"
+          "$RUNNER_TEMP/voter"
+          clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie verification/theatre-durable/durable_voter.c -lsqlite3 -lcrypto -o "$RUNNER_TEMP/voter-san"
+          "$RUNNER_TEMP/voter-san"

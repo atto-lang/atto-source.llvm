@@ -1,4 +1,5 @@
 #include "oreslang/runtime/NativeOresVM.h"
+#include <pthread.h>
 #include <stdatomic.h>
 #include <sched.h>
 #include <stdint.h>
@@ -12,6 +13,7 @@ typedef struct {
     atomic_int attempted_close;
     atomic_int blocked_entered;
     atomic_int unblock;
+    pthread_t first_carrier;
     OresNativeVM* vm;
 } State;
 static void require(int ok) { if (!ok) abort(); }
@@ -34,6 +36,12 @@ static void deliver(void* opaque, size_t actor, uint64_t value) {
         return;
     }
     if (value != 42) abort();
+    if (atomic_load(&state->messages) == 0) {
+        state->first_carrier = pthread_self();
+        if (state->vm)
+            require(!ores_native_vm_configure_queue_policy(state->vm, ORES_NATIVE_VM_SHARED,
+                ORES_NATIVE_QUEUE_AUTO));
+    }
     atomic_fetch_add(&state->messages, 1);
 }
 static void control(void* opaque, size_t actor, uint64_t value) {
@@ -55,11 +63,22 @@ int main(void) {
     cfg.domains[ORES_NATIVE_VM_MAIN].actor_slots = 2;
     OresNativeVM* vm = ores_native_vm_open(&cfg);
     require(vm != NULL);
+    state[ORES_NATIVE_VM_MAIN].vm = vm;
+    const OresNativeQueuePolicy policies[ORES_NATIVE_VM_DOMAIN_COUNT] = {
+        ORES_NATIVE_QUEUE_WORK_STEALING, ORES_NATIVE_QUEUE_ROUND_ROBIN,
+        ORES_NATIVE_QUEUE_WORK_STEALING, ORES_NATIVE_QUEUE_WORK_STEALING
+    };
+    require(!ores_native_vm_configure_queue_policy(vm, ORES_NATIVE_VM_SHARED,
+        (OresNativeQueuePolicy)11));
+    for (int i = 0; i < ORES_NATIVE_VM_DOMAIN_COUNT; ++i)
+        require(ores_native_vm_configure_queue_policy(vm, (enum OresNativeVMDomain)i, policies[i]));
     OresNativeActorRef refs[ORES_NATIVE_VM_DOMAIN_COUNT];
     for (int i = 0; i < ORES_NATIVE_VM_DOMAIN_COUNT; ++i) {
         enum OresNativeVMDomain kind = (enum OresNativeVMDomain)i;
         require(ores_native_vm_workers(vm, kind) == (i == ORES_NATIVE_VM_SHARED ? 2u : 5u));
         require(ores_native_vm_started_carriers(vm, kind) == 0);
+        OresNativeQueuePolicy policy = ORES_NATIVE_QUEUE_AUTO;
+        require(ores_native_vm_queue_policy(vm, kind, &policy) && policy == policies[i]);
         /* Even the UNTRUSTED lane is only a host scheduler, not a
          * security boundary; never accept it as secure actor placement. */
         require(!ores_native_vm_has_hard_security_boundary(vm, kind));
@@ -68,6 +87,13 @@ int main(void) {
         require(refs[i].scheduler_domain != 0);
         require(ores_native_vm_try_send(vm, kind, refs[i], 42) == ORES_NATIVE_SEND_ACCEPTED);
         require(ores_native_vm_publish_control(vm, kind, refs[i], 7));
+        require(!ores_native_vm_configure_queue_policy(vm, kind, ORES_NATIVE_QUEUE_AUTO));
+        /* MAIN attempts to change SHARED while SHARED is still cold. */
+        if (kind == ORES_NATIVE_VM_MAIN) {
+            for (int tries = 0; tries < 1000000 && !atomic_load(&state[i].messages); ++tries)
+                sched_yield();
+            require(atomic_load(&state[i].messages) == 1);
+        }
     }
     /* Every distinct domain pair must reject the other's ActorRef, even
      * when the numeric actor slot and generation are identical. Check all
@@ -89,7 +115,10 @@ int main(void) {
     for (int bad = -1; bad <= ORES_NATIVE_VM_DOMAIN_COUNT; bad +=
             ORES_NATIVE_VM_DOMAIN_COUNT + 1) {
         enum OresNativeVMDomain kind = (enum OresNativeVMDomain)bad;
+        OresNativeQueuePolicy policy;
         require(ores_native_vm_workers(vm, kind) == 0);
+        require(!ores_native_vm_configure_queue_policy(vm, kind, ORES_NATIVE_QUEUE_AUTO));
+        require(!ores_native_vm_queue_policy(vm, kind, &policy));
         require(ores_native_vm_spawn(vm, kind, 0).scheduler_domain == 0);
         require(ores_native_vm_try_send(vm, kind, refs[0], 42)
             == ORES_NATIVE_SEND_INVALID_REF);
@@ -98,6 +127,15 @@ int main(void) {
         OresNativeActorTerminalState bad_terminal = {0};
         require(!ores_native_vm_actor_terminal_state(
             vm, kind, refs[0], &bad_terminal));
+    }
+    /* All four pools are still live during comparison, so pthread identities
+     * cannot have been recycled by a worker that already exited. */
+    for (int i = 0; i < ORES_NATIVE_VM_DOMAIN_COUNT; ++i) {
+        for (int tries = 0; tries < 1000000 && !atomic_load(&state[i].messages); ++tries)
+            sched_yield();
+        require(atomic_load(&state[i].messages) == 1);
+        for (int j = 0; j < i; ++j)
+            require(!pthread_equal(state[i].first_carrier, state[j].first_carrier));
     }
     OresNativeActorRef other_main = ores_native_vm_spawn(vm, ORES_NATIVE_VM_MAIN, 1);
     require(other_main.scheduler_domain == refs[ORES_NATIVE_VM_MAIN].scheduler_domain);

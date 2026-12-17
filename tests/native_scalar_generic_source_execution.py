@@ -12,6 +12,30 @@ import subprocess
 import tempfile
 
 VALID = {
+    # Both runtime label spellings are semantic aliases; type arguments keep '='.
+    "dual-label-colon": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(b: 2, a: 4); }
+""", 42),
+    "dual-label-equals": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(b = 2, a = 4); }
+""", 42),
+    "dual-label-mixed": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(b: 2, a = 4); }
+""", 42),
+    "dual-label-reverse-mixed": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(b = 2, a: 4); }
+""", 42),
+    "dual-label-comment": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(b /* gap */ = 2, a: 4); }
+""", 42),
+    "dual-label-positional-prefix": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(4, b = 2); }
+""", 42),
+    "dual-label-lexical-ir": ("""fnc source_two(): int { return 2; }
+fnc source_four(): int { return 4; }
+fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(b = source_two(), a: source_four()); }
+""", 42),
     "explicit-scalar": ("""fnc identity<T>(T value): T { return value; }
 pub fnc main(): int { return identity<int>(42); }
 """, 42),
@@ -48,6 +72,15 @@ pub fnc main(): int { return identity<_, B=int>(42); }
 """, 42),
 }
 INVALID = {
+    "dual-label-duplicate": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(a: 4, a = 2); }
+""", "duplicate named argument"),
+    "dual-label-reverse-duplicate": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(a = 4, a: 2); }
+""", "duplicate named argument"),
+    "dual-label-positional-after": ("""fnc combine<T=int>(T a, T b): int { return a * 10 + b; }
+pub fnc main(): int { return combine<T=int>(a = 4, 2); }
+""", "positional argument cannot follow named argument"),
     "missing-required": ("""fnc fixed<T>(): int { return 42; }
 pub fnc main(): int { return fixed(); }
 """, "cannot infer generic parameter"),
@@ -218,6 +251,14 @@ def verify(compiler, clang):
                             f"definitions={len(defs)}, calls={len(calls)}")
                 if re.search(r'(?m)^define\s+[^\n]*?@(leaf|outer)\s*\(', ir):
                     raise AssertionError("nested generic emitted an unspecialized fallback")
+            if name == "dual-label-lexical-ir":
+                # Require exactly one direct call to each operand, in lexical
+                # order rather than formal/ABI order.
+                two = b"call i64 @source_two()"
+                four = b"call i64 @source_four()"
+                if (result.stdout.count(two) != 1 or result.stdout.count(four) != 1
+                        or result.stdout.index(two) >= result.stdout.index(four)):
+                    raise AssertionError("named arguments reordered or duplicated in LLVM IR")
             ll = tmp / (name + ".ll")
             exe = tmp / name
             ll.write_bytes(result.stdout)

@@ -1,0 +1,38 @@
+name: Owned left-right scalar probe (host only)
+on:
+  pull_request:
+    paths:
+      - 'experiments/owned_left_right_probe.cpp'
+      - '.github/workflows/owned-left-right-probe.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'experiments/owned_left_right_probe.cpp'
+      - '.github/workflows/owned-left-right-probe.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        opt: [0, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head scalar sanitizer probe
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          "$CXX" -std=c++17 -O"$OPT" -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie experiments/owned_left_right_probe.cpp -o /tmp/owned-lr
+          timeout 30s /tmp/owned-lr
+          git log -1 --format='EXECUTED_HEAD_TREE %H %T'

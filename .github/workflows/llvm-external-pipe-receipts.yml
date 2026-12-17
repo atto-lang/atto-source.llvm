@@ -1,0 +1,35 @@
+name: llvm external physical pipe receipts
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp', 'verification/multi-pool-actual-refinement-v2/external_pipe_receipts.cpp', '.github/workflows/llvm-external-pipe-receipts.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp', 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp', 'verification/multi-pool-actual-refinement-v2/external_pipe_receipts.cpp', '.github/workflows/llvm-external-pipe-receipts.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='QUALIFIED_HEAD_TREE %H %T'
+          inc="$RUNNER_TEMP/headers"
+          mkdir -p "$inc"
+          cp 'src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp' "$inc/NativeSelectContinuationFence.hpp"
+          cp 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp' "$inc/MultiPoolScopedAllocationV1.hpp"
+          cp 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp' "$inc/MultiPoolReservationLedgerV1.hpp"
+          for profile in gcc sanitize; do
+            if test "$profile" = gcc; then cxx=g++; flags=(-O2); else cxx=clang++; flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all); fi
+            "$cxx" -std=c++20 -pthread -Wall -Wextra -Wpedantic -Werror "${flags[@]}" -I"$inc" 'verification/multi-pool-actual-refinement-v2/external_pipe_receipts.cpp' -o "$RUNNER_TEMP/pipe"
+            timeout 120 "$RUNNER_TEMP/pipe" | tee "$RUNNER_TEMP/$profile"
+            grep -Fx 'NATIVE_EXTERNAL_PIPE_PASS cases=128 receipts=256 frees=256' "$RUNNER_TEMP/$profile"
+          done
+          git diff --exit-code HEAD --

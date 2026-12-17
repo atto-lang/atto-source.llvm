@@ -98,6 +98,12 @@ size_t ores_native_vm_active_physical_turns(const OresNativeVM* vm);
 /* Host-detected snapshot, 1 minimum; not the count of exclusive CPU cores. */
 size_t ores_native_vm_effective_cpu_budget(void);
 size_t ores_native_vm_workers(const OresNativeVM* vm, enum OresNativeVMDomain domain);
+/* Trusted host bootstrap. Scheduling policy is local to a cold domain.
+ * Ready queues and carrier claims are owned by that domain's scheduler. */
+int ores_native_vm_configure_queue_policy(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeQueuePolicy policy);
+int ores_native_vm_queue_policy(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeQueuePolicy* out);
 /* Security admission probe, NOT a capability grant.
  * All four native scheduler domains are in-process host callbacks and have
  * zero independent VM heaps or OS address-space boundaries, even UNTRUSTED.
@@ -112,11 +118,24 @@ size_t ores_native_vm_started_carriers(
     OresNativeVM* vm, enum OresNativeVMDomain domain);
 OresNativeActorRef ores_native_vm_spawn(
     OresNativeVM* vm, enum OresNativeVMDomain domain, size_t actor_slot);
+/* Java/Graal first-actor parity, opt-in: start one native worker in this
+ * domain, await its scheduler-loop receipt, then publish ActorRef.
+ * Further idle actor refs use the same worker; independent runnable lanes
+ * scale up to carrier_workers. This does not enable untrusted isolation. */
+OresNativeActorRef ores_native_vm_spawn_ready(
+    OresNativeVM* vm, enum OresNativeVMDomain domain, size_t actor_slot);
 /* Trusted host-only immutable parentage. Child and supervisor must be distinct
- * live actors in the SAME VM domain. A child slot is single-use. No delegation
+ * live actors in the SAME VM domain. A child slot stays occupied until
+ * explicitly reclaimed by the trusted leaf gate. No delegation
  * capability is granted to guest code, and no cross-domain parent is allowed.
  * Failed registration leaves the child slot unspawned. */
 OresNativeActorRef ores_native_vm_spawn_supervised(
+    OresNativeVM* vm, enum OresNativeVMDomain domain,
+    size_t actor_slot, OresNativeActorRef supervisor);
+/* Identical supervised parent/child identity gate, with first native carrier
+ * started and checked in before the child reference/parentage is published.
+ * Failed creation consumes neither child slot nor supervisor registration. */
+OresNativeActorRef ores_native_vm_spawn_supervised_ready(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     size_t actor_slot, OresNativeActorRef supervisor);
 /* Return immutable registered parent, or zero ref for missing, stale,
@@ -138,6 +157,14 @@ int ores_native_vm_confirm_supervised_finalized(
 int ores_native_vm_publish_supervised_failure(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeActorTerminalFailure failure);
+/* Trusted external host only. Reclaim an exact retired supervised leaf
+ * after confirmed finalization and acknowledged terminal CONTROL. No live
+ * children, active turns, resource loans, DONE waiters or TASK/WAKE profile.
+ * Caller must finish external policy and all untracked host references.
+ * Returns 0 without changing identity until all gates hold. The next spawn
+ * in this slot gets a fresh generation; old references stay invalid. */
+int ores_native_vm_reclaim_supervised_leaf_v1(
+    OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeActorRef child);
 OresNativeSendStatus ores_native_vm_try_send(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeActorRef actor, uint64_t payload);
@@ -146,6 +173,9 @@ OresNativeSendStatus ores_native_vm_try_send(
  * already be owned by the calling actor and remains runtime-managed until its
  * task or cancellation callback completes. Never expose as a guest syscall. */
 OresNativeTaskAdmissionStatus ores_native_vm_try_schedule_task(
+    OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeActorRef actor, uint64_t task_handle);
+OresNativeTaskAdmissionStatus ores_native_vm_try_schedule_cooperation(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeActorRef actor, uint64_t task_handle);
 /* Reject supervisor stop until all its registered direct children have
@@ -166,6 +196,16 @@ int ores_native_vm_actor_resource_retain(
     OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeActorRef actor);
 int ores_native_vm_actor_resource_release(
     OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeActorRef actor);
+/* A retained DATA receipt keeps mailbox credit while the actor releases
+ * its physical carrier. Install the cleanup callback before admission. */
+int ores_native_vm_configure_retained_cleanup(OresNativeVM*, enum OresNativeVMDomain,
+    OresNativeActorRetainedCleanupFn);
+int ores_native_vm_retain_current_data(OresNativeVM*, enum OresNativeVMDomain,
+    OresNativeRetainedDataTicket*);
+int ores_native_vm_is_current_retained_data(OresNativeVM*, enum OresNativeVMDomain,
+    OresNativeRetainedDataTicket);
+int ores_native_vm_complete_retained_data(OresNativeVM*, enum OresNativeVMDomain,
+    OresNativeRetainedDataTicket);
 /* Trusted runtime continuation-wake escrow. Source guest code cannot mint
  * these tickets. Reserve must happen before an external operation can suspend;
  * publish schedules the configured on_wake callback and never runs guest code
@@ -193,6 +233,25 @@ OresNativeWakePublishStatus ores_native_vm_actor_publish_wake(
 int ores_native_vm_actor_is_current_wake(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeWakeTicket ticket);
+int ores_native_vm_actor_is_current_ready_wake(
+    OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket);
+int ores_native_vm_configure_timers(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t capacity);
+int ores_native_vm_actor_arm_wake_timer(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeWakeTicket ticket, uint64_t delay_ns);
+/* Channel slots are bound to one VM scheduling domain at bootstrap. */
+int ores_native_vm_configure_channels(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t channels, uint32_t capacity_per_channel);
+int ores_native_vm_actor_arm_channel_read(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t channel, OresNativeWakeTicket ticket);
+int ores_native_vm_actor_arm_channel_write(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t channel, OresNativeWakeTicket ticket, int64_t value);
+int ores_native_vm_actor_cancel_channel_wait(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    OresNativeWakeTicket ticket);
+int ores_native_vm_close_channel(OresNativeVM* vm, enum OresNativeVMDomain domain,
+    uint32_t channel);
+OresNativeChannelWakeResult ores_native_vm_actor_current_channel_result(
+    OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket, int64_t* out_value);
 size_t ores_native_vm_actor_outstanding_wake_loans(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeActorRef producer);
@@ -269,7 +328,8 @@ void ores_native_vm_nio_cancel_bootstrap(OresNativeVM* vm);
 int ores_native_vm_attach_nio(OresNativeVM* vm, void* backend,
                               OresNativeVMNioDestroy destroy);
 /* Nonblocking trusted-host pin. Every successful acquisition requires one
- * release, including when VM retirement begins during an operation.
+ * release on the acquiring host thread, including during VM retirement.
+ * At most 16 distinct VMs may be borrowed per host thread; nested pins count separately.
  * External callers must fence new API entry before freeing the VM object.
  */
 void* ores_native_vm_nio_acquire(OresNativeVM* vm);
@@ -277,7 +337,8 @@ void ores_native_vm_nio_release(OresNativeVM* vm, void* backend);
 
 /* No new admissions after retire. Existing mail/control drains before destroy.
  * The caller MUST fence all producer/API calls before close and MUST NOT call
- * close from a carrier callback. Returns 0 if a carrier calls close (VM remains
+ * close from a carrier callback or while owning a NIO pin/reservation.
+ * Returns 0 on such a self-owned close attempt (VM remains
  * retired, and an external host must retry); 1 after complete destruction.
  * No forceful termination of an uncooperative guest callback is attempted.
  */

@@ -54,12 +54,15 @@ concatenates without implicit separators, and emits one console operation.
 
 The compiler lowers this through its **existing typed String addition and
 region-owned string runtime** rather than a second parser or a direct libc
-`printf` escape hatch. Mixed `string`/`int` calls currently fail
-closed until the common stringification contract is implemented.
+`printf` escape hatch. The closed scalar literal profile additionally folds
+mixed String/int/bool literals (including signed int boundaries) into one
+bounded UTF-8 record, preserving print/println newline semantics. Dynamic
+mixed String/int calls still reject before IR emission; this is not a claim
+of general dynamic stringification.
 
 The native class/String parity runner includes the cross-file `Foo` program
-with `stdio.println("x", x)`, side-effect-order tests, and invalid mixed-type
-rejections. This is a source-to-native regression; an unexecuted CI job does
+with `stdio.println("x", x)`, side-effect-order tests, mixed literal
+positive cases, and dynamic mixed-type rejections. This is a source-to-native regression; an unexecuted CI job does
 not constitute verification.
 
 ## Nonblocking console transport

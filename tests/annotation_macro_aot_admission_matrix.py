@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Closed-world LLVM AOT admission: unsupported attributes/macros must fail without IR."""
 import argparse
+import base64
+import binascii
+import re
 import pathlib
 import shutil
 import subprocess
@@ -24,6 +27,13 @@ NEGATIVE_CASES = {
     "actor_state_capability": "@RequiresState(write)\n" + BASE,
     "generated_builder": "@GenerateBuilder\n" + BASE,
     "generated_json_accessor": "@FromJson(\"id\")\n" + BASE,
+    "duplicate_return_contract": "@Ret(int) @Ret(bool)\n" + BASE,
+    "return_annotation_on_module": "@Ret(int)\ndefine module demo as end\n",
+    "field_annotation_on_module": "@FromJson(\"id\")\ndefine module demo as end\n",
+    "unlowered_deadline": "@Critical(1)\n" + BASE,
+    "permission_annotation": "@RequiresPermission(\"ffi\")\n" + BASE,
+    "unknown_compiler_macro": "@UnrecognizedMacro\n" + BASE,
+    "parallel_actor_annotation": "@ActorMaxThreads(MaxActorThreads.HIGH)\ndefine actor Worker as end\n" + BASE,
     "role_authorization": "@CallerRole(Admin)\n" + BASE,
     "role_call_permissions": "@CallableBy(Admin)\n" + BASE,
     "named_defaults": "@DefaultArgVals(x=1)\n" + BASE,
@@ -33,6 +43,71 @@ NEGATIVE_CASES = {
     "trailing_attribute_after_valid_program": BASE + "@derive(Eq)\n",
     "trailing_macro_after_valid_program": BASE + "macro_rules! x { () => { 42 }; }\n",
 }
+
+# Candidate AttoLang v2 target inventory: every unsupported target remains a
+# compiler-level rejection until typed AST/HIR retention, a resolved schema,
+# and native AOT lowering are independently proved. These are negative
+# admission fixtures, not a claim that their source grammars are implemented.
+TARGET_ANNOTATION_CASES = {
+    "module_target": "@deprecated\ndefine module demo as end\n",
+    "class_target": "@deprecated\ndefine class Item as end\n" + BASE,
+    "struct_target": "@derive(Eq)\ndefine struct Item as id: int; end\n" + BASE,
+    "enum_target": "@serde(tag=kind)\ndefine enum Status as Ready; end\n" + BASE,
+    "enum_variant_target": "define enum Status as @serde(name=ready) Ready; end\n" + BASE,
+    "actor_target": "@actor_policy(serial=true)\ndefine actor Worker as end\n" + BASE,
+    "isoactor_target": "@supervision(strategy=restart)\ndefine isoactor Worker as end\n" + BASE,
+    "interface_target": "@deprecated\ndefine interface Readable as end\n" + BASE,
+    "trait_target": "@deprecated\ndefine trait Readable as end\n" + BASE,
+    "type_alias_target": "@deprecated\ndefine type Count = int;\n" + BASE,
+    "fnc_target": "@must_use\n" + BASE,
+    "routine_target": "@pure\nroutine answer(): int { return 42; }\n" + BASE,
+    "method_target": "define class Item as @inline(always) read(): int { return 42; } end\n" + BASE,
+    "constructor_target": "define class Item as @requires(Capability.Read) constructor() {} end\n" + BASE,
+    "field_target": "define class Item as @serde(name=id) id: int; end\n" + BASE,
+    "actor_state_target": "define actor Worker as @refine(min=0) private count: int; end\n" + BASE,
+    "parameter_target": "pub fnc value(@borrow int x): int { return x; }\n" + BASE,
+    "return_type_target": "pub fnc answer(): @refine(min=0) int { return 42; }\n" + BASE,
+    "generic_parameter_target": "pub fnc id<@refine(min=0) T>(T x): T { return x; }\n" + BASE,
+    "local_binding_target": "pub fnc main(): int { @refine(min=0) const int x = 42; return x; }\n",
+    "type_use_target": "pub fnc value(@align(16) int x): int { return x; }\n" + BASE,
+    "lambda_target": "pub fnc main(): int { const f = @pure |int x| -> x; return 42; }\n",
+    "macro_target": "@derive_macro\nmacro_rules! make { () => { 42 }; }\n" + BASE,
+    "import_target": "@cfg(feature=network)\nimport module network;\n" + BASE,
+    "doc_class_unlowered": '@Doc("description")\ndefine class Item as end\n' + BASE,
+    "doc_actor_unlowered": '@Doc("worker")\ndefine actor Worker as end\n' + BASE,
+    "doc_method_unlowered": 'define class Item as @Doc("read") read(): int { return 1; } end\n' + BASE,
+}
+
+
+def shared_annotation_cases():
+    """Schema-checked byte-identical corpus; expected index 2 is LLVM."""
+    path = pathlib.Path(__file__).resolve().parents[1] / (
+        "contracts/v1/annotation-admission-v1.cases")
+    cases = []
+    seen = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split("|")
+        if len(fields) != 7:
+            raise ValueError("invalid annotation parity row schema")
+        key, *expected, encoded = fields
+        if not re.fullmatch(r"[a-z][a-z_0-9]*", key) or key in seen:
+            raise ValueError("invalid or duplicate annotation parity id: " + key)
+        seen.add(key)
+        if any(value not in {"pass", "reject"} for value in expected):
+            raise ValueError("invalid annotation parity expectation: " + key)
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+            source = raw.decode("utf-8", errors="strict")
+        except (ValueError, UnicodeError, binascii.Error) as ex:
+            raise ValueError("invalid annotation parity source: " + key) from ex
+        if base64.b64encode(raw).decode("ascii") != encoded:
+            raise ValueError("noncanonical source bytes: " + key)
+        cases.append((key, source, expected[1]))
+    if len(cases) != 17:
+        raise ValueError("incomplete annotation parity corpus")
+    return cases
 
 
 
@@ -85,6 +160,28 @@ def invoke(compiler, directory, case, source, target=None):
                      for item in workdir.rglob("*")
                      if item.is_file() and item != path)
     return result, emitted
+
+
+def rejected_compiler_outcome(result, emitted, label):
+    """Require compiler rejection, never crash, partial IR, or sidecar output."""
+    errors = []
+    # Subprocess return codes below zero mean signal death; 128+ commonly
+    # encode signals/aborts and must never count as a successful rejection.
+    if result.returncode <= 0 or result.returncode >= 128:
+        errors.append(label + ": invalid compiler reject exit " + str(result.returncode))
+    if result.stdout.strip():
+        errors.append(label + ": rejected source emitted stdout/IR")
+    if emitted:
+        errors.append(label + ": rejected source emitted artifacts: " + ", ".join(emitted))
+    if not result.stderr.strip():
+        errors.append(label + ": missing compiler rejection diagnostic")
+    if re.search(
+        r"segmentation fault|internal compiler error|assertion failed|"
+        r"stack backtrace|panicked at|traceback|fatal signal|"
+        r"bus error", result.stderr, re.IGNORECASE
+    ):
+        errors.append(label + ": compiler crash is not a semantic rejection")
+    return errors
 
 
 def execute_host_ir(clang, directory, case, ir):
@@ -161,6 +258,25 @@ def main():
                 error = execute_host_ir(args.clang, directory, "typed_calls", calls.stdout)
                 if error:
                     failures.append("host typed-call guest AOT: " + error)
+            for label, source, expectation in shared_annotation_cases():
+                result, emitted = invoke(args.compiler, directory,
+                                         "parity_" + label + "_" + target,
+                                         source, target)
+                if expectation == "reject":
+                    failures.extend(rejected_compiler_outcome(
+                        result, emitted, "annotation parity/" + label + "/" + target))
+                else:
+                    if result.returncode or any(sig not in result.stdout for sig in main_signatures) or emitted:
+                        failures.append("annotation parity positive failed: " + label
+                                        + "/" + target + " stderr=" + result.stderr[:250])
+            # V2 candidate placement matrix: both native host and wasm32
+            # must reject before emitting IR or a sidecar artifact.
+            for label, source in TARGET_ANNOTATION_CASES.items():
+                result, emitted = invoke(args.compiler, directory,
+                                         "v2_" + label + "_" + target, source, target)
+                failures.extend(rejected_compiler_outcome(
+                    result, emitted, "v2/" + label + "/" + target))
+            for label, source in NEGATIVE_CASES.items():
             for label, source in corpus_allowed.items():
                 result, emitted = invoke(args.compiler, directory, label + "_" + target, source, target)
                 if result.returncode or any(signature not in result.stdout for signature in main_signatures):
@@ -175,15 +291,8 @@ def main():
                         failures.append("host shared parity control " + label + ": " + error)
             for label, source in {**NEGATIVE_CASES, **corpus_denied}.items():
                 result, emitted = invoke(args.compiler, directory, label + "_" + target, source, target)
-                if result.returncode == 0:
-                    failures.append(label + "/" + target + " accepted unsupported syntax")
-                if result.stdout.strip():
-                    failures.append(label + "/" + target + " emitted IR on rejected source")
-                if emitted:
-                    failures.append(label + "/" + target
-                                    + " wrote artifacts on rejected source: " + ", ".join(emitted))
-                if not result.stderr.strip():
-                    failures.append(label + "/" + target + " gave no rejection diagnostic")
+                failures.extend(rejected_compiler_outcome(
+                    result, emitted, label + "/" + target))
     if failures:
         for failure in failures:
             print("FAIL:", failure, file=sys.stderr)

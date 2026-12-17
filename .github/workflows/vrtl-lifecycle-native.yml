@@ -1,0 +1,31 @@
+name: Native LLVM Atto lifecycle guest
+on:
+  pull_request:
+    paths:
+      - 'tests/vrtl-lifecycle/**'
+      - 'ci/test_vrtl_lifecycle_native.sh'
+      - '.github/workflows/vrtl-lifecycle-native.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact compiler and fixture
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git hash-object tests/vrtl-lifecycle/lifecycle.atto)" = "b2e900250142f1d2b0a05d503427c1da5e1d5aec"
+          git rev-parse HEAD HEAD^{tree}
+          clang --version
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 build --locked --offline --release --bin atto-llvm
+      - name: Execute exact lifecycle guests at O0 and O2
+        run: bash ci/test_vrtl_lifecycle_native.sh target/release/atto-llvm tests/vrtl-lifecycle/lifecycle.atto

@@ -1,0 +1,19 @@
+name: Actor READY retirement model
+on:
+  pull_request:
+    paths:
+      - 'tests/formal/actor_ready_retirement_model.mjs'
+      - '.github/workflows/actor-ready-retirement-model.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bounded-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exhaust reachable states and reject all five mutants
+        run: node tests/formal/actor_ready_retirement_model.mjs

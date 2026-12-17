@@ -203,8 +203,13 @@ end
             ),
             (
                 "generic_alias",
-                "declare type Box<T> = int with min 0;\n",
+                "declare type GenericCode<T> = int with min 0;\n",
                 "TYPE_ONLY_GENERIC_UNSUPPORTED",
+            ),
+            (
+                "generic_reserved_ownership_alias",
+                "declare type Box<T> = int with min 0;\n",
+                "NATIVE_OWNERSHIP_INTRINSIC_RESERVED",
             ),
             (
                 "trailing_and",

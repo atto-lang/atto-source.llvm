@@ -50,6 +50,8 @@ jobs:
           echo "commit=$(git rev-parse HEAD)"
           echo "tree=$(git rev-parse 'HEAD^{tree}')"
           echo "run=${{ github.run_id }}"
+          test ! -L tests/fixtures/native-class-string/code-lease-v1.atto
+          test "$(git hash-object --no-filters tests/fixtures/native-class-string/code-lease-v1.atto)" = 1fc38c11fd6b686b83ef1459832d33a348e0387e
       - name: Install requested LLVM
         shell: bash
         run: |

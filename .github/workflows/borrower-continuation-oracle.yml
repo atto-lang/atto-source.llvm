@@ -1,0 +1,32 @@
+name: Borrower continuation shared oracle
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/PinnedContinuationGate.hpp','src/main/cpp/oreslang/runtime/AsyncIoCompletionGate.hpp','tests/borrower_continuation_oracle.cpp','.github/workflows/borrower-continuation-oracle.yml','tests/pinned_continuation_gate_test.cpp']
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Actual production adapter and native regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for cc in g++ clang++; do
+            "$cc" --version
+            "$cc" -std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -pthread -I src/main/cpp tests/borrower_continuation_oracle.cpp -o "$RUNNER_TEMP/oracle"
+            "$RUNNER_TEMP/oracle" | tee "$RUNNER_TEMP/oracle.log"
+            grep -Fx 'CONTINUATION_ORACLE_PASS states=698 edges=13806 accepted=1985 rejected=11821 retired=5 capacity=1325' "$RUNNER_TEMP/oracle.log"
+            "$cc" -std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -pthread -I src/main/cpp tests/pinned_continuation_gate_test.cpp -o "$RUNNER_TEMP/native"
+            "$RUNNER_TEMP/native"
+          done
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

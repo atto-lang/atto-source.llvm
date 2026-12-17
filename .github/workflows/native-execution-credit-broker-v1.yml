@@ -1,0 +1,35 @@
+name: Native execution credit broker (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/ExecutionCreditBrokerV1.hpp', 'tests/execution_credit_broker_v1_test.cpp', 'formal/LeaseRetirementAtomic.smt2', '.github/workflows/native-execution-credit-broker-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute native broker and shared formal contract
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE %H %T'
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++17 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp/oreslang/runtime tests/execution_credit_broker_v1_test.cpp -o "$RUNNER_TEMP/broker"
+            timeout 90 "$RUNNER_TEMP/broker"
+          done
+          test "$(git hash-object formal/LeaseRetirementAtomic.smt2)" = a1dfc755297d4129b7b65863662786ab77014be1
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -smt2 formal/LeaseRetirementAtomic.smt2 > "$RUNNER_TEMP/proof"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/proof"
+          git diff --exit-code

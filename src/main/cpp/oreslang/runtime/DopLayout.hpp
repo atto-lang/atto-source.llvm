@@ -28,6 +28,8 @@ inline std::uint64_t checked_mul(std::uint64_t a, std::uint64_t b) {
 }
 
 inline std::uint64_t align_up(std::uint64_t value, std::uint64_t alignment) {
+    if (!power_of_two(alignment))
+        throw std::invalid_argument("invalid DOP alignment");
     if (value == 0) return 0;
     return checked_mul(checked_add((value - 1) / alignment, 1), alignment);
 }

@@ -1,0 +1,35 @@
+name: Native mailbox conservation (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'tests/actor_mailbox_ownership_conservation_v1_test.cpp'
+      - '.github/workflows/actor-mailbox-conservation-v1.yml'
+      - 'src/main/cpp/oreslang/runtime/TrustedActorBufferPool.hpp'
+      - 'src/main/cpp/oreslang/runtime/TrustedActorBufferMailbox.hpp'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  conservation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and run native conservation tests
+        env:
+          CXX: ${{ matrix.cxx }}
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD HEAD^{tree}
+          "$CXX" --version
+          "$CXX" -std=c++20 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/main/cpp tests/actor_mailbox_ownership_conservation_v1_test.cpp -o "$RUNNER_TEMP/conservation"
+          "$RUNNER_TEMP/conservation"

@@ -152,6 +152,9 @@ private:
         reject_commit_reentry(state.get());
         if (index >= Capacity) return false;
 
+        // Winning cancellation authority is no longer useful after commit.
+        // Move it out with swap and destroy captures only after unlocking.
+        std::function<void()> winning_revoker;
         std::array<std::function<void()>, Capacity> callbacks{};
         std::size_t callback_count = 0;
         {
@@ -173,6 +176,7 @@ private:
             state->terminal = Terminal::Won;
             state->winner = index;
             state->slots[index].state = SlotState::Winner;
+            winning_revoker.swap(state->slots[index].revoke);
 
             for (std::size_t i = 0; i < Capacity; ++i) {
                 if (i == index) continue;

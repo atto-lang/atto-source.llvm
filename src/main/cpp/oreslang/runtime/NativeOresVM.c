@@ -39,6 +39,25 @@ struct OresNativeVM {
     pthread_cond_t nio_idle;
 };
 
+/* Fixed-capacity host-only, thread-affine NIO borrow ledger. Nested leases
+ * have separate counts; at most 16 distinct VMs per host thread. No heap
+ * allocation, blocking, or guest-owned state on NIO acquisition paths.
+ */
+#define ORES_NIO_THREAD_LEASE_CAPACITY 16
+typedef struct { OresNativeVM* vm; size_t depth; } OresNioLocalBorrow;
+static _Thread_local OresNioLocalBorrow nio_local_borrows[ORES_NIO_THREAD_LEASE_CAPACITY];
+static OresNioLocalBorrow* nio_local_find(OresNativeVM* vm) {
+    if (!vm) return NULL;
+    for (size_t i = 0; i < ORES_NIO_THREAD_LEASE_CAPACITY; ++i)
+        if (nio_local_borrows[i].vm == vm) return &nio_local_borrows[i];
+    return NULL;
+}
+static OresNioLocalBorrow* nio_local_empty(void) {
+    for (size_t i = 0; i < ORES_NIO_THREAD_LEASE_CAPACITY; ++i)
+        if (!nio_local_borrows[i].vm) return &nio_local_borrows[i];
+    return NULL;
+}
+
 static int valid_domain(enum OresNativeVMDomain domain) {
     return domain >= ORES_NATIVE_VM_MAIN && domain < ORES_NATIVE_VM_DOMAIN_COUNT;
 }
@@ -249,6 +268,16 @@ size_t ores_native_vm_started_carriers(
 size_t ores_native_vm_workers(const OresNativeVM* vm, enum OresNativeVMDomain domain) {
     return vm && valid_domain(domain) ? vm->workers[domain] : 0;
 }
+int ores_native_vm_configure_queue_policy(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeQueuePolicy policy) {
+    return vm && valid_domain(domain) && !ores_native_actor_scheduler_is_any_current_carrier()
+        && ores_native_actor_scheduler_configure_queue_policy(vm->schedulers[domain], policy);
+}
+int ores_native_vm_queue_policy(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeQueuePolicy* out) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_queue_policy(vm->schedulers[domain], out);
+}
 
 int ores_native_vm_has_hard_security_boundary(
     const OresNativeVM* vm, enum OresNativeVMDomain domain) {
@@ -262,18 +291,34 @@ int ores_native_vm_has_hard_security_boundary(
 static void control_lock(OresNativeVM* vm);
 static void control_unlock(OresNativeVM* vm);
 
-OresNativeActorRef ores_native_vm_spawn(
-    OresNativeVM* vm, enum OresNativeVMDomain domain, size_t actor_slot) {
+/* Control-plane lock makes VM retirement, native pthread admission and
+ * ActorRef publication one ordered transition. A failed first worker leaves
+ * the slot unused; no phantom actor is published. */
+static OresNativeActorRef vm_spawn_common(
+    OresNativeVM* vm, enum OresNativeVMDomain domain,
+    size_t actor_slot, int with_ready_carrier) {
     OresNativeActorRef invalid = {0, 0, 0};
     if (!vm || !valid_domain(domain)) return invalid;
     control_lock(vm);
     OresNativeActorRef admitted = invalid;
     if (!vm->control_retired && !vm->nio_bootstrap_in_progress) {
-        admitted = ores_native_actor_scheduler_spawn(vm->schedulers[domain], actor_slot);
+        admitted = with_ready_carrier
+            ? ores_native_actor_scheduler_spawn_ready(vm->schedulers[domain], actor_slot)
+            : ores_native_actor_scheduler_spawn(vm->schedulers[domain], actor_slot);
         if (admitted.scheduler_domain) vm->guest_actor_admitted = 1;
     }
     control_unlock(vm);
     return admitted;
+}
+
+OresNativeActorRef ores_native_vm_spawn(
+    OresNativeVM* vm, enum OresNativeVMDomain domain, size_t actor_slot) {
+    return vm_spawn_common(vm, domain, actor_slot, 0);
+}
+
+OresNativeActorRef ores_native_vm_spawn_ready(
+    OresNativeVM* vm, enum OresNativeVMDomain domain, size_t actor_slot) {
+    return vm_spawn_common(vm, domain, actor_slot, 1);
 }
 
 
@@ -284,9 +329,9 @@ static int same_actor(OresNativeActorRef a, OresNativeActorRef b) {
         && a.scheduler_domain == b.scheduler_domain
         && a.actor_slot == b.actor_slot && a.generation == b.generation;
 }
-OresNativeActorRef ores_native_vm_spawn_supervised(
+static OresNativeActorRef vm_spawn_supervised_common(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
-    size_t actor_slot, OresNativeActorRef supervisor) {
+    size_t actor_slot, OresNativeActorRef supervisor, int with_ready_carrier) {
     OresNativeActorRef invalid = {0, 0, 0};
     if (!vm || !valid_domain(domain)) return invalid;
     control_lock(vm);
@@ -298,7 +343,9 @@ OresNativeActorRef ores_native_vm_spawn_supervised(
         && ores_native_actor_scheduler_poll_ready(vm->schedulers[domain], supervisor)) {
         /* Serializes with VM stop/retire. The scheduler atomically rejects a
          * reused slot; only a successful spawn can install parentage. */
-        child = ores_native_actor_scheduler_spawn(vm->schedulers[domain], actor_slot);
+        child = with_ready_carrier
+            ? ores_native_actor_scheduler_spawn_ready(vm->schedulers[domain], actor_slot)
+            : ores_native_actor_scheduler_spawn(vm->schedulers[domain], actor_slot);
         /* Per-child terminal receipts require scheduler-side parentage bound
          * before any USER admission; a fresh child cannot legitimately fail
          * this, so a refusal is a broken invariant, never a silent fallback. */
@@ -316,6 +363,18 @@ OresNativeActorRef ores_native_vm_spawn_supervised(
     }
     control_unlock(vm);
     return child;
+}
+
+OresNativeActorRef ores_native_vm_spawn_supervised(
+    OresNativeVM* vm, enum OresNativeVMDomain domain,
+    size_t actor_slot, OresNativeActorRef supervisor) {
+    return vm_spawn_supervised_common(vm, domain, actor_slot, supervisor, 0);
+}
+
+OresNativeActorRef ores_native_vm_spawn_supervised_ready(
+    OresNativeVM* vm, enum OresNativeVMDomain domain,
+    size_t actor_slot, OresNativeActorRef supervisor) {
+    return vm_spawn_supervised_common(vm, domain, actor_slot, supervisor, 1);
 }
 
 OresNativeActorRef ores_native_vm_supervisor_of(
@@ -384,6 +443,27 @@ int ores_native_vm_publish_supervised_failure(
     return accepted;
 }
 
+/* Explicit opt-in host reclamation after physical DONE, host finalization
+ * and actual supervisor callback acknowledgement. Retain registration on
+ * every denied attempt; clear it only with generation advancement. */
+int ores_native_vm_reclaim_supervised_leaf_v1(
+        OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeActorRef child) {
+    if (!vm || !valid_domain(domain)) return 0;
+    control_lock(vm);
+    int ok = !vm->control_retired && child.actor_slot < vm->actor_slots[domain];
+    OresVMSupervisorRegistration* entry = ok ? &vm->supervisors[domain][child.actor_slot] : NULL;
+    if (ok) ok = same_actor(entry->child, child) && entry->host_finalized
+        && entry->terminal_published;
+    if (ok) {
+        for (size_t i = 0; i < vm->actor_slots[domain]; ++i)
+            if (same_actor(vm->supervisors[domain][i].supervisor, child)) { ok = 0; break; }
+    }
+    if (ok) ok = ores_native_actor_scheduler_reclaim_supervised_leaf_v1(vm->schedulers[domain], child);
+    if (ok) *entry = (OresVMSupervisorRegistration){0};
+    control_unlock(vm);
+    return ok;
+}
+
 OresNativeSendStatus ores_native_vm_try_send(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeActorRef ref, uint64_t payload) {
@@ -401,6 +481,13 @@ OresNativeTaskAdmissionStatus ores_native_vm_try_schedule_task(
     return vm && valid_domain(domain)
         ? ores_native_actor_scheduler_try_schedule_task(
             vm->schedulers[domain], actor, task_handle)
+        : ORES_NATIVE_TASK_INVALID_ACTOR;
+}
+OresNativeTaskAdmissionStatus ores_native_vm_try_schedule_cooperation(
+        OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeActorRef actor, uint64_t task_handle) {
+    return vm && valid_domain(domain)
+        ? ores_native_actor_scheduler_try_schedule_cooperation(vm->schedulers[domain], actor, task_handle)
         : ORES_NATIVE_TASK_INVALID_ACTOR;
 }
 
@@ -466,6 +553,35 @@ int ores_native_vm_actor_resource_release(
             vm->schedulers[domain], ref);
 }
 
+int ores_native_vm_configure_retained_cleanup(
+        OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeActorRetainedCleanupFn cleanup) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_configure_retained_cleanup(
+            vm->schedulers[domain], cleanup);
+}
+
+int ores_native_vm_retain_current_data(
+        OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeRetainedDataTicket* out) {
+    if (out) *out = (OresNativeRetainedDataTicket){0};
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_retain_current_data(vm->schedulers[domain], out);
+}
+
+int ores_native_vm_complete_retained_data(
+        OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeRetainedDataTicket ticket) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_complete_retained_data(vm->schedulers[domain], ticket);
+}
+int ores_native_vm_is_current_retained_data(
+        OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeRetainedDataTicket ticket) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_is_current_retained_data(vm->schedulers[domain], ticket);
+}
+
 int ores_native_vm_actor_reserve_wake(
         OresNativeVM* vm, enum OresNativeVMDomain domain,
         OresNativeActorRef producer, OresNativeActorRef target,
@@ -519,6 +635,53 @@ int ores_native_vm_actor_is_current_wake(
     return vm && valid_domain(domain)
         && ores_native_actor_scheduler_is_current_wake(
             vm->schedulers[domain], ticket);
+}
+int ores_native_vm_actor_is_current_ready_wake(
+        OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeWakeTicket ticket) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_is_current_ready_wake(vm->schedulers[domain], ticket);
+}
+int ores_native_vm_configure_timers(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        uint32_t capacity) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_configure_timers(vm->schedulers[domain], capacity);
+}
+int ores_native_vm_actor_arm_wake_timer(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeWakeTicket ticket, uint64_t delay_ns) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_arm_wake_timer(vm->schedulers[domain], ticket, delay_ns);
+}
+int ores_native_vm_configure_channels(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        uint32_t count, uint32_t capacity) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_configure_channels(vm->schedulers[domain], count, capacity);
+}
+int ores_native_vm_actor_arm_channel_read(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        uint32_t id, OresNativeWakeTicket ticket) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_arm_channel_read(vm->schedulers[domain], id, ticket);
+}
+int ores_native_vm_actor_arm_channel_write(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        uint32_t id, OresNativeWakeTicket ticket, int64_t value) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_arm_channel_write(vm->schedulers[domain], id, ticket, value);
+}
+int ores_native_vm_actor_cancel_channel_wait(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeWakeTicket ticket) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_cancel_channel_wait(vm->schedulers[domain], ticket);
+}
+int ores_native_vm_close_channel(OresNativeVM* vm, enum OresNativeVMDomain domain,
+        uint32_t id) {
+    return vm && valid_domain(domain)
+        && ores_native_actor_scheduler_close_channel(vm->schedulers[domain], id);
+}
+OresNativeChannelWakeResult ores_native_vm_actor_current_channel_result(
+        OresNativeVM* vm, enum OresNativeVMDomain domain,
+        OresNativeWakeTicket ticket, int64_t* out_value) {
+    return vm && valid_domain(domain)
+        ? ores_native_actor_scheduler_current_channel_result(vm->schedulers[domain], ticket, out_value)
+        : ORES_NATIVE_CHANNEL_NONE;
 }
 size_t ores_native_vm_actor_outstanding_wake_loans(
         OresNativeVM* vm, enum OresNativeVMDomain domain,
@@ -746,8 +909,14 @@ void* ores_native_vm_nio_acquire(OresNativeVM* vm) {
     void* backend = NULL;
     if (!vm->control_retired && vm->nio_backend
             && vm->nio_borrows != (size_t)-1) {
-        ++vm->nio_borrows;
-        backend = vm->nio_backend;
+        OresNioLocalBorrow* local = nio_local_find(vm);
+        if (!local) local = nio_local_empty();
+        if (local && local->depth != (size_t)-1) {
+            local->vm = vm;
+            ++local->depth;
+            ++vm->nio_borrows;
+            backend = vm->nio_backend;
+        }
     }
     control_unlock(vm);
     return backend;
@@ -755,8 +924,11 @@ void* ores_native_vm_nio_acquire(OresNativeVM* vm) {
 
 void ores_native_vm_nio_release(OresNativeVM* vm, void* backend) {
     if (!vm || !backend) abort();
+    OresNioLocalBorrow* local = nio_local_find(vm);
+    if (!local || !local->depth) abort(); // lease is thread-affine
     control_lock(vm);
     if (!vm->nio_borrows || backend != vm->nio_backend) abort();
+    if (--local->depth == 0) local->vm = NULL;
     if (--vm->nio_borrows == 0 && vm->control_retired) {
         if (pthread_cond_broadcast(&vm->nio_idle) != 0) abort();
     }
@@ -786,6 +958,14 @@ int ores_native_vm_close(OresNativeVM* vm) {
     for (int i = 0; i < ORES_NATIVE_VM_DOMAIN_COUNT; ++i)
         if (ores_native_actor_scheduler_is_current_carrier(vm->schedulers[i]))
             return 0;
+    /* A self-owned bootstrap reservation or backend borrow cannot retire
+     * while this thread waits for itself. Return with the VM retired so
+     * the owner can release/cancel and an external host can retry close. */
+    control_lock(vm);
+    const int owns_bootstrap = vm->nio_bootstrap_in_progress
+        && pthread_equal(vm->nio_bootstrap_owner, pthread_self());
+    control_unlock(vm);
+    if (owns_bootstrap || nio_local_find(vm)) return 0;
     /* Retirement woke the blocking CONTROL loop; join it before destroying
      * the pool schedulers it can signal. Only a trusted external host closes. */
     if (vm->main_control_started) {
@@ -793,9 +973,9 @@ int ores_native_vm_close(OresNativeVM* vm) {
         if (pthread_join(vm->main_control_thread, NULL) != 0) abort();
         vm->main_control_started = 0;
     }
-    /* No callback can synchronously join or destroy its own scheduler. */
-    for (int i = 0; i < ORES_NATIVE_VM_DOMAIN_COUNT; ++i)
-        if (!ores_native_actor_scheduler_drain(vm->schedulers[i])) return 0;
+    /* Pending NIO awaits retain scheduler wake and resource loans.
+     * Retire and join NIO while scheduler objects still exist; draining
+     * before the backend can abandon its loans deadlocks physical DONE. */
 
     /* External-host close owns the final NIO join. Retirement has already
      * fenced new acquisitions; wait for previously accepted operations and

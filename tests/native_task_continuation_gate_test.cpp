@@ -1,3 +1,4 @@
+#define ORESLANG_TASK_CANCELLATION_TESTING 1
 #include "oreslang/runtime/TaskContinuationGate.hpp"
 #if defined(__linux__)
 #include "oreslang/runtime/NativeEpollReactorManager.hpp"
@@ -9,6 +10,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <limits>
 #include <cstdio>
 #include <stdexcept>
 #include <thread>
@@ -696,7 +698,70 @@ static void reactor_completion_cancel_before_enqueue_releases_safely() {
 }
 #endif
 
+namespace oreslang::runtime {
+struct TaskCancellationTestAccess {
+    static void seed_fresh(TaskCancellation& task, std::uint64_t last) {
+        std::lock_guard<std::mutex> lock(TaskCancellation::graph_mutex());
+        assert(task.last_registration_id_ == 0 && task.revokers_.empty() &&
+               task.observers_.empty() && !task.cancelled_ && !task.retired_);
+        task.last_registration_id_ = last;
+    }
+};
+}
+static void registration_exhaustion_preserves_wait_ownership() {
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    const OresNativeAllocationDomainRef allocation{
+        ORES_ALLOCATION_DOMAIN_ACTOR, 88, 3, 4};
+    Stores stores;
+    {
+        auto authority = TaskCancellation::root();
+        oreslang::runtime::TaskCancellationTestAccess::seed_fresh(*authority, max - 2);
+        auto link = stores.suspend(18000);
+        TaskContinuationGate owner(authority, stores.executions,
+                                   stores.continuations, link, 11, allocation);
+        bool rejected = false;
+        try {
+            TaskContinuationGate duplicate(authority, stores.executions,
+                                           stores.continuations, link, 11, allocation);
+        } catch (const std::overflow_error&) { rejected = true; }
+        assert(rejected);
+        assert(stores.state(link) == ORES_CONTINUATION_PENDING);
+        assert(owner.notify_ready());
+        OresNativeExecutionHandle resumed{};
+        assert(owner.try_resume(physical(18001), &resumed));
+        assert(owner.finish_resume());
+        assert(ores_native_execution_context_store_release(stores.executions, resumed));
+        owner.close();
+        stores.release(link);
+        authority->retire();
+    }
+    {
+        auto authority = TaskCancellation::root();
+        oreslang::runtime::TaskCancellationTestAccess::seed_fresh(*authority, max - 1);
+        auto link = stores.suspend(18002);
+        bool rejected = false;
+        try {
+            TaskContinuationGate missing(authority, stores.executions,
+                                         stores.continuations, link, 11, allocation);
+        } catch (const std::overflow_error&) { rejected = true; }
+        assert(rejected);
+        // Failed construction did not acquire or destroy the caller's link.
+        assert(stores.state(link) == ORES_CONTINUATION_PENDING);
+        assert(ores_native_continuation_store_cancel(stores.continuations, link.continuation));
+        stores.release(link);
+        authority->retire();
+        auto late = stores.suspend(18003);
+        TaskContinuationGate retired(authority, stores.executions,
+                                     stores.continuations, late, 11, allocation);
+        assert(stores.state(late) == ORES_CONTINUATION_CANCELLED);
+        assert(!retired.notify_ready());
+        retired.close();
+        stores.release(late);
+    }
+}
+
 int main() {
+    registration_exhaustion_preserves_wait_ownership();
     revokes_pending_and_drains_children();
     late_task_cancel_cannot_reenter_claimed_guest();
     already_cancelled_authority_closes_registration_race();
