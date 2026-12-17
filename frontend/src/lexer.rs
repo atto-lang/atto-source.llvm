@@ -106,7 +106,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         if c == '\0' {
             return Err(Diagnostic::new(pos, "E_NUL", "NUL characters are not allowed in source"));
         }
-        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+        if matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{b}' | '\u{c}') {
             bump!();
             continue;
         }
@@ -152,6 +152,17 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '〇') {
                 s.push(chars[i]);
                 bump!();
+            }
+            // Ordinary identifiers and exact comparisons remain independent.
+            if matches!(s.as_str(), "checkpoint" | "fork" | "migrate" | "hibernate"
+                | "restore" | "suspend" | "resume" | "terminate")
+                && chars.get(i) == Some(&'!') && chars.get(i + 1) != Some(&'=')
+                && !(chars.get(i + 1) == Some(&'e') && chars.get(i + 2) == Some(&'q')
+                    && chars.get(i + 3).map_or(true, |c| !c.is_alphanumeric() && *c != '_'))
+                && !chars.get(i + 1).is_some_and(|c| matches!(*c, ' ' | '\t' | '\r' | '\n' | '\u{b}' | '\u{c}'))
+            {
+                return Err(Diagnostic::new(pos, "E_BANG_KEYWORD_WHITESPACE",
+                    "whitespace required after lifecycle bang"));
             }
             // Match complete adjacent identifier tokens across lexical trivia.
             if s == "fail" {

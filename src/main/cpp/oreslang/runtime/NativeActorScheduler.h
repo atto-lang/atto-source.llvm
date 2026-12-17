@@ -472,6 +472,14 @@ int ores_native_actor_scheduler_configure_io(
     OresNativeActorScheduler* scheduler, uint32_t capacity);
 int ores_native_actor_scheduler_arm_wake_io(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd, uint32_t events);
+/* Atomically attach readiness and a relative monotonic timeout to a fresh
+ * transferred ticket. Both services must be configured. Failure installs
+ * neither and preserves existing registrations. On success either source
+ * can win immediately, even before the calling thread observes the return.
+ * The actor retains fd ownership and retries nonblocking I/O on readiness. */
+int ores_native_actor_scheduler_arm_wake_io_timeout(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd,
+    uint32_t events, uint64_t delay_ns);
 int ores_native_actor_scheduler_cancel_wake_io(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket);
 /* Authenticated current WAKE only. NONE outside that callback.

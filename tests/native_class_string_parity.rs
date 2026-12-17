@@ -405,6 +405,9 @@ fn main() {
                  return 0;
                }"#,
             "A\0é"),
+        ("variadic-console-mixed-closed-literals",
+            r#"pub fnc main():int{stdio.println("a", 2, true);return 0;}"#,
+            "a2true\n"),
         ("variadic-console-at-boundary-32",
             r#"pub fnc main():int{stdio.println("x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x");return 0;}"#,
             "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"),
@@ -1211,6 +1214,8 @@ fn main() {
             foo.to_owned(),
         ),
         (
+            "variadic-console-type-mismatch",
+            r#"pub fnc main():int{val int n=2;stdio.println("a", n);return 0;}"#.to_owned(),
             "variadic-console-tagged-operand",
             r#"pub routine main():int{val Option<int> item=Some(42);stdio.println("a", item);return 0;}"#.to_owned(),
             foo.to_owned(),

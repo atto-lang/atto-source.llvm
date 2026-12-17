@@ -6,6 +6,8 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+sys.dont_write_bytecode = True
+from terminal_phi_receipt_oracle import check_terminal_phi_receipt
 
 compiler, clang = map(str, sys.argv[1:])
 cases = {
@@ -162,3 +164,47 @@ with tempfile.TemporaryDirectory() as temp:
             pairs += 1
     assert pairs == 4
     print("LLVM_INDEX_NATIVE_INVARIANCE pairs=4 guest_calls=4 identity_pairs=12")
+
+# The independent receipt oracle must reject its own mutation controls.
+for mode in ([], ['-O']):
+    controls = run(sys.executable, '-B', *mode, str(pathlib.Path(__file__).with_name('terminal_phi_receipt_oracle.py')))
+    if controls.returncode != 0 or b'TERMINAL_PHI_ORACLE_CONTROLS positive=2 mutations=20' not in controls.stdout:
+        raise AssertionError(controls.stderr or controls.stdout)
+# Terminal value-if: checked Boolean ABI normalization, per-predecessor
+# selection of the verified LLVM PHI operand, native guest correspondence.
+with tempfile.TemporaryDirectory() as temp:
+    root=pathlib.Path(temp)
+    src,ll,exe=root/"branch.atto",root/"branch.ll",root/"branch"
+    for flag,want in (("true",42),("false",7)):
+        text=("fnc pick(bool enabled,int a,int b): int { return if enabled then a else b fi; }\n"
+              "fnc main(): int { return pick("+flag+",42,7); }\n")
+        src.write_bytes(text.encode())
+        ir=run(compiler,str(src))
+        assert ir.returncode==0 and ir.stdout,ir.stderr
+        cfg=run(compiler,"--index-cfg-v1",str(src),"src/branch.atto")
+        assert cfg.returncode==0 and cfg.stdout,(cfg.stderr,ir.stdout)
+        doc=json.loads(cfg.stdout)
+        check_terminal_phi_receipt(doc, flag == 'true')
+        fs={f["name"]:f for f in doc["functions"]}
+        pick=fs["pick"]
+        assert pick["params"]==["bool","int","int"],pick
+        entry=next(b for b in pick["blocks"] if b["id"]==pick["entry"])
+        assert entry["ops"][0]=={"id":0,"type":"bool","op":"Argument","integer":"0"},entry
+        assert entry["term"]["op"]=="branch",entry
+        assert cfg.stdout==run(compiler,"--index-cfg-v1",str(src),"src/branch.atto").stdout
+        assert ir.stdout==run(compiler,str(src)).stdout
+        ll.write_bytes(ir.stdout)
+        for opt in ("-O0","-O2"):
+            linked=run(clang,opt,str(ll),"-o",str(exe))
+            assert linked.returncode==0,linked.stderr
+            guest=run(str(exe))
+            assert guest.returncode==want and not guest.stdout and not guest.stderr,guest
+    for text in (
+        "fnc main():int{return if 1 then 42 else 7 fi;}",
+        "fnc main():int{return if true then 42 else false fi;}",
+        "fnc main():int{return if true then 42 else missing fi;}",
+    ):
+        src.write_text(text,encoding="utf-8")
+        denied=run(compiler,"--index-cfg-v1",str(src),"src/invalid.atto")
+        assert denied.returncode!=0 and not denied.stdout,denied
+    print("LLVM_TYPED_TERMINAL_PHI_PASS fixtures=2 native_calls=4 negatives=3")

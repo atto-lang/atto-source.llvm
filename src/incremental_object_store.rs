@@ -27,7 +27,7 @@ fn digest_output(output:std::process::Output)->Result<Vec<u8>,String>{
     }
     Ok(hex.to_vec())
 }
-fn file_digest(path:&Path)->Result<Vec<u8>,String>{
+pub(super) fn file_digest(path:&Path)->Result<Vec<u8>,String>{
     digest_output(Command::new("/usr/bin/sha256sum").arg("--").arg(path).output().map_err(|e|e.to_string())?)
 }
 fn push(out:&mut Vec<u8>,field:&[u8])->Result<(),String>{
@@ -187,7 +187,7 @@ mod tests{
     fn run(bytes:&[u8])->i32{
         let scratch=Scratch::new().unwrap();let path=scratch.0.join("guest");
         fs::write(&path,bytes).unwrap();fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap();
-        Command::new(path).status().unwrap().code().unwrap()
+        run_test_guest(&path)
     }
     fn build(root:&Path,source:&str,pin:&[u8;32],cold:bool)->Result<NativeBuild,String>{
         build_persistent(&clang(),root,"workspace:example",pin,source,cold)

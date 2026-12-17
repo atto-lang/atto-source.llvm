@@ -177,7 +177,7 @@ static void await_wake(Fixture* f, uint64_t id, long limit_ms) {
     CHECK(atomic_load(&f->wakes[id]) == 1);
 }
 
-static Fixture* open_fixture(size_t workers, int timers) {
+static Fixture* open_fixture_with_capacity(size_t workers, uint32_t timers) {
     Fixture* f = calloc(1, sizeof(*f));
     CHECK(f);
     OresNativeActorSchedulerOptions options = {
@@ -191,12 +191,15 @@ static Fixture* open_fixture(size_t workers, int timers) {
     CHECK(!ores_native_actor_scheduler_arm_wake_io(f->s, (OresNativeWakeTicket){0}, 0, ORES_NATIVE_IO_READABLE));
     CHECK(ores_native_actor_scheduler_configure_io(f->s, 1024));
     CHECK(!ores_native_actor_scheduler_configure_io(f->s, 1024)); /* once */
-    if (timers) CHECK(ores_native_actor_scheduler_configure_timers(f->s, 1024));
+    if (timers) CHECK(ores_native_actor_scheduler_configure_timers(f->s, timers));
     for (size_t a = 0; a < ACTORS; ++a) {
         f->actors[a] = ores_native_actor_scheduler_spawn(f->s, a);
         CHECK(f->actors[a].scheduler_domain);
     }
     return f;
+}
+static Fixture* open_fixture(size_t workers, int timers) {
+    return open_fixture_with_capacity(workers, timers ? 1024 : 0);
 }
 static void close_fixture(Fixture* f) {
     ores_native_actor_scheduler_retire(f->s);
@@ -564,7 +567,106 @@ static void test_data_release_publication_order(void) {
     close_fixture(f);
 }
 
+typedef struct {
+    OresNativeActorScheduler* s;
+    OresNativeActorRef actor;
+    pthread_t owner;
+    int fd;
+    unsigned phase;
+} IntegratedLoop;
+
+static void integrated_data(void* ctx, size_t actor, uint64_t payload) {
+    IntegratedLoop* loop = ctx;
+    CHECK(!actor && pthread_equal(loop->owner, pthread_self()));
+    CHECK(payload == loop->phase && !(payload & 1));
+    if (payload == 4) {
+        ores_native_actor_scheduler_retire(loop->s);
+        return;
+    }
+    OresNativeWakeTicket t;
+    CHECK(ores_native_actor_scheduler_reserve_wake(loop->s, loop->actor, loop->actor,
+        payload + 1, 1, 1, 1, &t));
+    CHECK(ores_native_actor_scheduler_transfer_wake(loop->s, t));
+    CHECK(ores_native_actor_scheduler_arm_wake_io_timeout(loop->s, t, loop->fd,
+        ORES_NATIVE_IO_READABLE, payload ? 5 * MS : 2000 * MS));
+    CHECK(ores_native_actor_scheduler_observe_data_suspend(loop->s, t));
+    ++loop->phase;
+}
+
+static void integrated_wake(void* ctx, size_t actor, OresNativeWakeTicket t,
+        OresNativeWakeOutcome result) {
+    IntegratedLoop* loop = ctx;
+    CHECK(!actor && pthread_equal(loop->owner, pthread_self()));
+    CHECK(t.continuation_slot == loop->phase && result == ORES_NATIVE_WAKE_READY);
+    CHECK(ores_native_actor_scheduler_is_current_ready_wake(loop->s, t));
+    CHECK(ores_native_actor_scheduler_current_wake_reason(loop->s, t) == ORES_NATIVE_REASON_IO_WAIT);
+    const uint32_t events = ores_native_actor_scheduler_current_wake_io_events(loop->s, t);
+    if (loop->phase == 1) {
+        char byte;
+        CHECK(events & ORES_NATIVE_IO_READABLE);
+        CHECK(read(loop->fd, &byte, 1) == 1 && byte == 'a');
+    } else {
+        CHECK(loop->phase == 3 && events == 0);
+    }
+    CHECK(!ores_native_actor_scheduler_pending_io_watches(loop->s));
+    CHECK(!ores_native_actor_scheduler_pending_timers(loop->s));
+    ++loop->phase;
+    CHECK(ores_native_actor_scheduler_try_send(loop->s, loop->actor, loop->phase)
+        == ORES_NATIVE_SEND_ACCEPTED);
+}
+
+static void test_integrated_caller_loop(void) {
+    int sv[2]; pair(sv);
+    IntegratedLoop loop = { .owner = pthread_self(), .fd = sv[0] };
+    OresNativeActorSchedulerOptions options = {
+        .actor_count = 1, .per_actor_capacity = 2, .workers = 1,
+        .on_message = integrated_data, .on_wake = integrated_wake, .ctx = &loop
+    };
+    loop.s = ores_native_actor_scheduler_open_on_caller(&options);
+    CHECK(loop.s && ores_native_actor_scheduler_configure_io(loop.s, 1));
+    CHECK(ores_native_actor_scheduler_configure_timers(loop.s, 1));
+    loop.actor = ores_native_actor_scheduler_spawn(loop.s, 0);
+    CHECK(write(sv[1], "a", 1) == 1);
+    CHECK(ores_native_actor_scheduler_send(loop.s, loop.actor, 0));
+    CHECK(ores_native_actor_scheduler_run_on_caller(loop.s, NULL, NULL));
+    CHECK(loop.phase == 4 && !ores_native_actor_scheduler_started_carriers(loop.s));
+    CHECK(ores_native_actor_scheduler_drain(loop.s));
+    CHECK(ores_native_actor_scheduler_try_destroy(loop.s));
+    close(sv[0]); close(sv[1]);
+}
+
+static void test_atomic_io_admission(void) {
+    Fixture* f = open_fixture(2, 0);
+    int sv[2]; pair(sv);
+    OresNativeWakeTicket t = ticket(f, 0, 60);
+    CHECK(!ores_native_actor_scheduler_arm_wake_io_timeout(f->s, t, sv[0], ORES_NATIVE_IO_READABLE, MS));
+    CHECK(ores_native_actor_scheduler_abort_transferred_wake(f->s, t));
+    close_fixture(f);
+    f = open_fixture_with_capacity(2, 1);
+    t = ticket(f, 0, 60);
+    CHECK(!ores_native_actor_scheduler_arm_wake_io_timeout(f->s, t, sv[0], ORES_NATIVE_IO_READABLE, UINT64_MAX));
+    OresNativeWakeTicket held = ticket(f, 1, 61);
+    CHECK(ores_native_actor_scheduler_arm_wake_timer(f->s, held, 60000 * MS));
+    CHECK(write(sv[1], "x", 1) == 1);
+    /* Force rollback after kernel registration on an already readable fd. */
+    CHECK(!ores_native_actor_scheduler_arm_wake_io_timeout(f->s, t, sv[0], ORES_NATIVE_IO_READABLE, MS));
+    CHECK(!ores_native_actor_scheduler_pending_io_watches(f->s));
+    CHECK(ores_native_actor_scheduler_pending_timers(f->s) == 1);
+    CHECK(ores_native_actor_scheduler_cancel_wake_timer(f->s, held));
+    await_wake(f, 61, 2000);
+    CHECK(!atomic_load(&f->wakes[60]));
+    CHECK(ores_native_actor_scheduler_arm_wake_io_timeout(f->s, t, sv[0], ORES_NATIVE_IO_READABLE, 2000 * MS));
+    await_wake(f, 60, 2000);
+    CHECK(atomic_load(&f->io_events[60]) & ORES_NATIVE_IO_READABLE);
+    CHECK(!ores_native_actor_scheduler_pending_timers(f->s));
+    CHECK(!ores_native_actor_scheduler_pending_io_watches(f->s));
+    close_fixture(f);
+    close(sv[0]); close(sv[1]);
+}
+
 int main(void) {
+    test_integrated_caller_loop();
+    test_atomic_io_admission();
     test_data_release_publication_order();
     test_caller_driver_owns_lifecycle();
     test_stale_wait_ticket_after_credit_reuse();
