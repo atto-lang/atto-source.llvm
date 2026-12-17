@@ -6584,6 +6584,32 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}" -E false)
     endif()
     set_tests_properties(native_structural_shape_failclosed PROPERTIES TIMEOUT 180)
+    # Keep namespace admission separate from structural ABI admission.
+    # Exercise the real parser through its CLI; missing rustc fails closed.
+    if(ORE_STRUCTURAL_RUSTC)
+        add_custom_command(
+            OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-interface-namespace"
+            COMMAND "${ORE_STRUCTURAL_RUSTC}" --edition=2021 -D warnings
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_interface_member_namespace.rs"
+                -o "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-interface-namespace"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_interface_member_namespace.rs"
+            VERBATIM)
+        add_custom_target(oreslang-native-interface-namespace-build ALL
+            DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-interface-namespace")
+        add_test(NAME native_interface_member_namespace
+            COMMAND "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-interface-namespace"
+                "$<TARGET_FILE:oreslang-llvmc>")
+    else()
+        add_test(NAME native_interface_member_namespace COMMAND "${CMAKE_COMMAND}" -E false)
+    endif()
+    set_tests_properties(native_interface_member_namespace PROPERTIES TIMEOUT 180)
+    # Independent bounded reference, not production compiler qualification.
+    add_executable(oreslang-structural-member-reference
+        verification/structural-member-namespace/member_namespace.cpp)
+    target_compile_features(oreslang-structural-member-reference PRIVATE cxx_std_17)
+    add_test(NAME structural_member_namespace_reference
+        COMMAND oreslang-structural-member-reference)
+    set_tests_properties(structural_member_namespace_reference PROPERTIES TIMEOUT 60)
     # Bounded exhaustive shared/exclusive loan and alias partitions. Keep both
     # registrations even without rustc/clang: unavailable tooling must fail.
     if(ORE_STRUCTURAL_RUSTC AND ORE_CLANG)

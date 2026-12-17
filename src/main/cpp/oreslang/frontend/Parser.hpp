@@ -611,6 +611,11 @@ struct TypeOnlyDecl {
     std::vector<Constraint> constraints; // canonical min then max, compiler-only
     std::vector<std::string> parents;
     std::vector<Method> methods;
+    struct Field {
+        std::string name;
+        std::string type_name;
+    };
+    std::vector<Field> fields;
 };
 
 // First AOT-only resumable source slice. No owned borrows, calls, FFI,
