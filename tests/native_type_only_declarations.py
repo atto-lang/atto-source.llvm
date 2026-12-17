@@ -90,6 +90,12 @@ def main():
         ("bool alias accepted in typed lexical local",
          "declare type Ready = bool;\n"
          "pub fnc main(): int { const ready: Ready = true; return 1; }\n"),
+        ("const name-first transitive int alias",
+         "declare type BaseCount = int;\ndeclare type Count = BaseCount;\n"
+         "pub fnc main(): int { const count: Count = 42; return count; }\n"),
+        ("const name-first transitive bool alias",
+         "declare type BaseFlag = bool;\ndeclare type Flag = BaseFlag;\n"
+         "pub fnc main(): int { const flag: Flag = true; return 42; }\n"),
         ("int alias accepted in generic call argument",
          "declare type Id = int;\n"
          "fnc identity<T>(T value): T { return value; }\n"
@@ -126,7 +132,7 @@ def main():
         ("reject concrete declare model",
          "declare model M as Pass() end\n" + main_fn, "TYPE_ONLY_INVALID_KIND"),
         ("reject concrete declare actor",
-         "declare actor A as end\n" + main_fn, "TYPE_ONLY_INVALID_KIND"),
+         "declare actor A as end\n" + main_fn, "NATIVE_ACTOR_FORWARD_BODY"),
         ("reject unsupported scalar alias target",
          "declare type Id = string;\n" + main_fn, "TYPE_ALIAS_UNKNOWN_TARGET"),
         ("reject generic trait without native contract proof",
@@ -167,6 +173,27 @@ def main():
          None),
     ]
 
+    # New nominal syntax must never be accepted as a class/actor alias or
+    # emit scalar LLVM IR before matching parser/type/ownership lowering exists.
+    negative.extend([
+        ("state container needs owner-scoped mutable-state lowering",
+         "define state container Ledger as end\n" + main_fn, None),
+        ("state container cannot fake an ordinary class inheritance",
+         "define state container Ledger extends Holder as end\n" + main_fn, None),
+        ("grain needs keyed virtual actor identity",
+         "define grain User as end\n" + main_fn, None),
+        ("grain cannot inherit plain actor and bypass activation",
+         "define grain User extends ActorBase as end\n" + main_fn, None),
+        ("supervisor requires CONTROL-plane lowering",
+         "define supervisor Root as end\n" + main_fn, None),
+        ("supervisor cannot borrow ordinary class inheritance",
+         "define supervisor Root extends Base as end\n" + main_fn, None),
+        ("protocol needs typed verified wire descriptor",
+         "define protocol Wire as end\n" + main_fn, None),
+        ("service is not an implicit network actor",
+         "define service Api as end\n" + main_fn, None),
+    ])
+
     negative.extend([
         ("missing scalar alias target fails even if unused",
          "declare type Broken = NotDefined;\n" + main_fn,
@@ -189,6 +216,14 @@ def main():
          "declare type Flag = bool;\n"
          "fnc invalid(borrow Flag value): Flag { return value; }\n" + main_fn,
          "native bool borrow ABI"),
+        ("const bool alias rejects integer initializer",
+         "declare type Flag = bool;\n"
+         "pub fnc main(): int { const flag: Flag = 7; return 0; }\n", None),
+        ("const int alias rejects boolean initializer",
+         "declare type Count = int;\n"
+         "pub fnc main(): int { const count: Count = true; return 0; }\n", None),
+        ("const unknown alias rejects",
+         "pub fnc main(): int { const value: Missing = 1; return 0; }\n", None),
         ("bool alias preserves return type checking",
          "declare type Flag = bool;\n"
          "fnc wrong(): Flag { return 1; }\n" + main_fn,
@@ -264,7 +299,7 @@ def main():
          "TYPE_ALIAS_UNKNOWN_TARGET"),
         ("bool alias cannot bypass borrow rule",
          "declare type Flag = bool;\n"
-         "fnc unsafe(borrow Flag value): int { return value; }\n" + main_fn,
+         "fnc unchecked_flag(borrow Flag value): int { return value; }\n" + main_fn,
          "native bool borrow ABI"),
     ])
     with tempfile.TemporaryDirectory(prefix="ores-native-typeonly-") as root:
