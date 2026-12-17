@@ -389,7 +389,7 @@ public:
                     && at_ < source_.size() && source_[at_] == '!'
                     && source_.substr(at_, 2) != "!="
                     && !(source_.substr(at_, 3) == "!eq"
-                         && (at_ + 3 == source_.size() || !identifier_part(source_[at_ + 3])))) {
+                         && (at_ + 3 == source_.size() || !identifier_part_at(source_, at_ + 3)))) {
                 const auto after = at_ + ((first == "copy" && source_.substr(at_, 2) == "!!") ? 2 : 1);
                 if (after >= source_.size() || std::string_view(" \t\r\n\v\f").find(source_[after]) == std::string_view::npos)
                     throw std::runtime_error("E_BANG_KEYWORD_WHITESPACE: whitespace required after bang keyword at byte " +
@@ -400,7 +400,7 @@ public:
                     && at_ < source_.size() && source_[at_] == '!'
                     && source_.substr(at_, 2) != "!="
                     && !(source_.substr(at_, 3) == "!eq"
-                         && (at_ + 3 == source_.size() || !identifier_part(source_[at_ + 3])))) {
+                         && (at_ + 3 == source_.size() || !identifier_part_at(source_, at_ + 3)))) {
                 ++at_;
             }
             // Treat contiguous trap! as the same checked Result operator as trap.
