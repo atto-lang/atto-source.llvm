@@ -1,0 +1,38 @@
+; Conditional reference model of the isolated LLVM IR candidate.
+; The native srem semantics and actual compiler lowering are not proved here.
+(set-logic QF_BV)
+(set-option :timeout 10000)
+(declare-const n (_ BitVec 64))
+(declare-const d (_ BitVec 64))
+(declare-const r (_ BitVec 64))
+(declare-const old (_ BitVec 64))
+(declare-const mod Bool)
+(define-fun zero () (_ BitVec 64) #x0000000000000000)
+(define-fun minusone () (_ BitVec 64) #xffffffffffffffff)
+(define-fun safe () Bool (and (distinct d zero) (distinct d minusone)))
+(define-fun dw () (_ BitVec 65) ((_ sign_extend 1) d))
+(define-fun rw () (_ BitVec 65) ((_ sign_extend 1) r))
+(define-fun mag () (_ BitVec 65) (ite (bvsgt d zero) dw (bvneg dw)))
+(define-fun adjusted () (_ BitVec 64) (ite (bvsgt d zero) (bvadd r d) (bvsub r d)))
+(define-fun norm () (_ BitVec 64) (ite (bvslt r zero) adjusted r))
+(define-fun value () (_ BitVec 64) (ite mod norm r))
+(define-fun status () (_ BitVec 32) (ite (= d zero) #x00000002 #x00000000))
+(define-fun output () (_ BitVec 64) (ite (= d zero) old (ite (= d minusone) zero value)))
+; Guards prevent both undefined srem operands.
+(push) (assert (and safe (= d zero))) (check-sat) (pop)
+(push) (assert (and safe (= n #x8000000000000000) (= d minusone))) (check-sat) (pop)
+; Failure atomicity and status, and minus-one special case.
+(push) (assert (and (= d zero) (or (distinct output old) (distinct status #x00000002)))) (check-sat) (pop)
+(push) (assert (and (= d minusone) (or (distinct output zero) (distinct status #x00000000)))) (check-sat) (pop)
+; Conditional on the safe instruction returning a valid signed remainder.
+(push)
+(assert safe)
+(assert (and (bvsgt rw (bvneg mag)) (bvslt rw mag)))
+(push) (assert (and mod (distinct ((_ sign_extend 1) output) (ite (bvslt r zero) (bvadd rw mag) rw)))) (check-sat) (pop)
+(push) (assert (and mod (or (bvslt output zero) (bvsge ((_ sign_extend 1) output) mag)))) (check-sat) (pop)
+(push) (assert (and (not mod) (distinct output r))) (check-sat) (pop)
+(pop)
+; Counterexamples for dropped divisor guard, bad normalization, bad failure write.
+(push) (assert (and (= d zero) (distinct d minusone))) (check-sat) (pop)
+(push) (assert (and safe (bvslt d zero) (bvslt r zero) (bvsgt rw (bvneg mag)) (distinct (bvadd r d) norm))) (check-sat) (pop)
+(push) (assert (and (= d zero) (distinct old zero))) (check-sat) (pop)
