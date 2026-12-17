@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Positive: all 16 pinned tracked source blobs.
+# Positive: all 81 pinned tracked source blobs.
 # Negative: any untracked or ignored parser/compiler shadow file.
 set -euo pipefail
 cd "$(dirname "$0")/.."
