@@ -39,14 +39,23 @@ private:
     const Counts cap_;
     Counts used_{};
     std::array<Entry, Slots> entries_{};
+    bool sealed_ = false;
+    std::size_t active_ = 0;
     mutable std::mutex gate_;
 public:
     explicit Ledger(Counts cap) noexcept : cap_(cap) {}
     Ledger(const Ledger&) = delete;
     Ledger& operator=(const Ledger&) = delete;
     [[nodiscard]] Counts used() const { std::lock_guard lock(gate_); return used_; }
+    // Close admission without discarding receipts or refunding backing.
+    void seal() { std::lock_guard lock(gate_); sealed_ = true; }
+    // Zero charges do not imply that every live receipt has settled.
+    [[nodiscard]] bool drained() const {
+        std::lock_guard lock(gate_); return sealed_ && active_ == 0;
+    }
     [[nodiscard]] std::optional<Receipt> reserve(const Request& request) {
         std::lock_guard lock(gate_);
+        if (sealed_) return std::nullopt;
         bool selected = false;
         for (std::size_t i = 0; i < Pools; ++i) {
             if (!request[i]) continue;
@@ -62,6 +71,7 @@ public:
                 used_[i] += e.charges[i];
             }
             e.active = true;
+            ++active_;
             return std::optional<Receipt>(Receipt(this, s, e.generation));
         }
         return std::nullopt;
@@ -76,6 +86,7 @@ public:
         for (std::size_t i = 0; i < Pools; ++i) used_[i] -= e.charges[i];
         e.charges = {};
         e.active = false;
+        --active_;
         ++e.generation;
         return true;
     }

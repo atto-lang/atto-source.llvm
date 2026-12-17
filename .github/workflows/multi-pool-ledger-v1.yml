@@ -26,7 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 88677b213ef1f0fde8b7924d93df7208a49593d5
+          test "$(git hash-object src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp)" = 8e7f1e5ee4861956be209873ec30148e33d7581a
           test "$(git hash-object verification/multi_pool_reservation_ledger_v1.cpp)" = d25502192a2a88a7e0075c2660ef07c79e6cc624
           "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie -I src/main/cpp/oreslang/runtime verification/multi_pool_reservation_ledger_v1.cpp -o "$RUNNER_TEMP/multi-pool"
           timeout 60s "$RUNNER_TEMP/multi-pool" | tee "$RUNNER_TEMP/receipt"

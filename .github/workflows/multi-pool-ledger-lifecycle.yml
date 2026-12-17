@@ -1,0 +1,42 @@
+name: Multi-pool ledger lifecycle
+on:
+  pull_request:
+    paths: ['tests/multi_pool_ledger_lifecycle_test.cpp','tests/run_multi_pool_ledger_lifecycle.rs','src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp','.github/workflows/multi-pool-ledger-lifecycle.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head lifecycle races
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          h=src/main/cpp/oreslang/runtime
+          t=tests/multi_pool_ledger_lifecycle_test.cpp
+          for p in "$h/MultiPoolReservationLedgerV1.hpp" "$t"; do
+            test "$(git hash-object --no-filters "$p")" = "$(git rev-parse "HEAD:$p")"
+          done
+          for opt in 0 2; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -I"$h" "$t" -o "$RUNNER_TEMP/lifecycle-$opt"
+            timeout 30 "$RUNNER_TEMP/lifecycle-$opt" | tee "$RUNNER_TEMP/lifecycle-$opt.log"
+            grep -Ex 'LEDGER_LIFECYCLE_PASS rounds=512 admitted_before_seal=[0-9]+' "$RUNNER_TEMP/lifecycle-$opt.log"
+          done
+          g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -I"$h" "$t" -o "$RUNNER_TEMP/lifecycle-san"
+          timeout 30 "$RUNNER_TEMP/lifecycle-san" | tee "$RUNNER_TEMP/lifecycle-san.log"
+          grep -Ex 'LEDGER_LIFECYCLE_PASS rounds=512 admitted_before_seal=[0-9]+' "$RUNNER_TEMP/lifecycle-san.log"
+          ulimit -c 0
+          test "$(git hash-object tests/run_multi_pool_ledger_lifecycle.rs)" = 1d0b38df7b552a77d8747538bb79d828d2d9cf9d
+          rustc --edition=2021 -D warnings tests/run_multi_pool_ledger_lifecycle.rs -o "$RUNNER_TEMP/lifecycle-mutants"
+          "$RUNNER_TEMP/lifecycle-mutants" "$h/MultiPoolReservationLedgerV1.hpp" "$t" | tee "$RUNNER_TEMP/mutants.log"
+          grep -Fx 'LEDGER_LIFECYCLE_MUTATION_PASS mutants=3' "$RUNNER_TEMP/mutants.log"
+          git diff --exit-code HEAD --
