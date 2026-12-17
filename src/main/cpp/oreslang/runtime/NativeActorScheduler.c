@@ -165,6 +165,9 @@ typedef struct {
     OresNativeActorTerminalFailure failure;
     unsigned control_is_failure;
     unsigned spawned, retired;
+#ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1
+    uint32_t coverage_token;
+#endif
     uint64_t generation;
     uint64_t resource_loans; /* exact-incarnation external physical resources */
     size_t done_waiters; /* observers pinned across cond_wait */
@@ -260,6 +263,10 @@ struct OresNativeActorScheduler {
     uint64_t accepted, rejected, completed, control_completed, wakes_completed;
     int retired;
     int priority_inheritance_enabled;
+#ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1
+    OresCoverageLifecycleV1 coverage;
+    unsigned coverage_ever_spawned;
+#endif
     int explicit_carrier_policy;
     int carrier_policy;
     int carrier_priority;
@@ -437,6 +444,16 @@ static void publish_terminal_locked(
         .abandoned_control_messages = 0,
     };
     lane->terminal_valid = 1;
+#ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1
+    if (s->coverage.entries) {
+        /* This is the existing lock-protected quiescent terminal boundary.
+         * Retain the incarnation receipt before lane reclamation can erase it. */
+        (void)ores_coverage_receipt_v1(&s->coverage, lane->coverage_token,
+            s->domain, (uint64_t)actor_index, lane->generation,
+            lane->accepted_user_messages, lane->processed_user_messages,
+            lane->abandoned_user_messages);
+    }
+#endif
     if (s->scalar_join.child.scheduler_domain && s->scalar_join.child.actor_slot == actor_index)
         publish_scalar_join_locked(s, lane);
 }
@@ -1657,6 +1674,12 @@ static OresNativeActorRef spawn_locked(OresNativeActorScheduler* s, size_t i) {
     if (s->retired || i >= s->actor_count || s->actors[i].spawned)
         return missing;
     ActorLane* a = &s->actors[i];
+#ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1
+    if (s->coverage.entries && !ores_coverage_admit_v1(&s->coverage,
+            (uint64_t)i, a->authority.generation, &a->coverage_token))
+        return missing;
+    s->coverage_ever_spawned = 1;
+#endif
     a->spawned = 1;
     /* A fresh incarnation must not inherit an older actor's cache hint. */
     a->last_carrier1 = 0;
@@ -3595,6 +3618,9 @@ int ores_native_actor_scheduler_reclaim_supervised_leaf_v1(
         a->accepted_user_messages = a->processed_user_messages = a->abandoned_user_messages = 0;
         a->requested_terminal_kind = 0;
         a->terminal_valid = 0;
+#ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1
+        a->coverage_token = 0; /* old receipt remains in lifetime ledger */
+#endif
         a->terminal = (OresNativeActorTerminalState){0};
         a->allocation_domain = (OresNativeAllocationDomainRef){0};
         a->last_carrier1 = 0; /* no prior-incarnation affinity hint */
@@ -3605,10 +3631,57 @@ int ores_native_actor_scheduler_reclaim_supervised_leaf_v1(
     unlock(s);
     return next != 0;
 }
+#ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1
+int ores_native_actor_scheduler_coverage_configure_v1(
+        OresNativeActorScheduler* s, size_t capacity,
+        const uint8_t map[32], const uint8_t session[32]) {
+    if (!s || executing || !capacity || capacity > ORES_NATIVE_SCHEDULER_MAX_ACTORS ||
+            !map || !session) return 0;
+    lock(s);
+    int ok = 0;
+    if (!s->retired && !s->coverage_ever_spawned && !s->coverage.entries &&
+            !s->started_workers && capacity <= SIZE_MAX / sizeof(OresCoverageEntryV1)) {
+        OresCoverageEntryV1* entries = calloc(capacity, sizeof(*entries));
+        if (entries) {
+            ok = ores_coverage_init_v1(&s->coverage, entries, capacity, s->domain, map, session);
+            if (!ok) free(entries);
+        }
+    }
+    unlock(s);
+    return ok;
+}
+int ores_native_actor_scheduler_coverage_freeze_v1(OresNativeActorScheduler* s) {
+    if (!s || executing) return 0;
+    lock(s);
+    int ok = s->coverage.entries != NULL;
+    if (ok) s->coverage.frozen = 1;
+    unlock(s);
+    return ok;
+}
+OresCoverageLifecycleStatusV1 ores_native_actor_scheduler_coverage_snapshot_v1(
+        OresNativeActorScheduler* s, OresCoverageLifecycleReportV1* out) {
+    if (!s || executing) return ORES_COVERAGE_PENDING_V1;
+    lock(s);
+    OresCoverageLifecycleStatusV1 status = ores_coverage_snapshot_v1(&s->coverage, out);
+    unlock(s);
+    return status;
+}
+OresCoverageLifecycleStatusV1 ores_native_actor_scheduler_coverage_publish_v1(
+        OresNativeActorScheduler* s, OresCoverageLifecycleReportV1* out) {
+    if (!s || executing) return ORES_COVERAGE_PENDING_V1;
+    lock(s);
+    OresCoverageLifecycleStatusV1 status = ores_coverage_publish_v1(&s->coverage, out);
+    unlock(s);
+    return status;
+}
+#endif
 void ores_native_actor_scheduler_retire(OresNativeActorScheduler* s) {
     if (!s) abort();
     lock(s);
     s->retired = 1;
+#ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1
+    if (s->coverage.entries) s->coverage.frozen = 1;
+#endif
     for (size_t i = 0; i < s->actor_count; ++i) {
         ActorLane* lane = &s->actors[i];
         if (lane->spawned && !lane->retired)
@@ -3954,6 +4027,9 @@ int ores_native_actor_scheduler_try_destroy(OresNativeActorScheduler* s) {
     free(s->wake_slots);
     free(s->retained_slots);
     free(s->actors);
+#ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1
+    free(s->coverage.entries);
+#endif
     free(s);
     return 1;
 }
