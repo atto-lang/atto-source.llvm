@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_NET_OFFLINE=true
 # Explicit pins are reviewed changes, never derived from the candidate at runtime.
-# Frontend pin follows merged #1156 (1020a7d3bfdb68314a7b38c941cb58ef00df8e17).
+# The frozen legacy frontend is verified byte-exact by its own guard script.
+bash ci/assert_legacy_frontend_frozen.sh
 require_blob() {
     local path="$1" expected="$2" actual
     if ! actual="$(git hash-object -- "$path")"; then
@@ -16,7 +17,6 @@ require_blob() {
         return 1
     fi
 }
-require_blob "frontend/src/check.rs" "31276d4b9c47e417d06511a74d01ea4d99a823a8"
 require_blob "tests/actors/pass/180-two-types-state.atto" "31a7248917db4fad90069af7d2c236d7a257dfa0"
 require_blob "tests/actors/pass/181-same-type-separate-state.atto" "08b2d59fb772886508eda38ff03de2c61e1dfd5a"
 require_blob "tests/actors/pass/182-method-and-fifo.atto" "fd6c08535705b52972427afc940476a8ebfb6e46"
