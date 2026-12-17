@@ -189,11 +189,31 @@ inline void scan_expression(const Expression* expr, DirectFacts& facts) {
                 facts.bounded_calls = false;
             facts.calls.push_back(function_key(expr->name, expr->arguments.size()));
             break;
-        case Expression::Kind::ArrayCall:
         case Expression::Kind::RecordConstruct:
-            // Current native Array<int> runtime may allocate/resize. It is not
-            // admitted until lowered onto the fixed-capacity RT arena.
+            // Constructing a region-backed record allocates a slot.
             add_effect(facts, FunctionEffect::Alloc);
+            break;
+        case Expression::Kind::ArrayCall:
+            // Native Array<int> operations are classified by whether they can
+            // admit element storage. Indexed read, indexed write and the
+            // capacity-preserving clear() never allocate; add() may grow and
+            // reserve() may admit a replacement buffer, so both stay Alloc.
+            // get_copy() constructs a region-backed Option record, and every
+            // other or future method name fails closed as allocating.
+            //
+            // This is a per-expression classification only. Creating an owner
+            // still adds Alloc via LocalBinding.int_array / ClassField.int_array
+            // (the region and owner table are not yet stack-promoted), so no
+            // program containing an array is admitted to the strict hard-RT
+            // profile by this split alone. Reserve-then-push remains
+            // allocation-visible until capacity state is proven (CS18/CS19).
+            if (expr->name == "get") {
+                add_effect(facts, FunctionEffect::StateRead);
+            } else if (expr->name == "set" || expr->name == "clear") {
+                add_effect(facts, FunctionEffect::StateWrite);
+            } else {
+                add_effect(facts, FunctionEffect::Alloc);
+            }
             break;
         case Expression::Kind::Field:
             add_effect(facts, FunctionEffect::StateRead);
