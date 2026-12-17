@@ -1,4 +1,5 @@
 #include "oreslang/types/OwnershipChecker.hpp"
+#include "oreslang/types/StructuralFormalResolution.hpp"
 #include "oreslang/types/ActorSendOrder.hpp"
 #include "oreslang/types/PointerIntOwnership.hpp"
 #include "oreslang/types/NativeClassLayout.hpp"
@@ -682,6 +683,15 @@ void check_caught_throw_scalar_read(const Expression& expr, Locals& locals,
 } // namespace
 
 void validate_i64_ownership(Program& program) {
+    // A re-validation attempt must revoke every stale lowering authorization
+    // before checking anything. Failed ownership admission therefore cannot
+    // leave executable Future-pipeline authority from an earlier pass.
+    for (auto& function : program.functions)
+        for (auto& pipeline : function.future_pipelines) {
+            pipeline.ownership_admitted = false;
+            pipeline.ownership_authority_fingerprint = 0;
+        }
+    reject_unlowered_structural_metadata(program);
     if (program.pointer_int_plan) {
         // Pointer<int> cannot be smuggled through an i64 scalar, class or
         // actor plan: only a dedicated nominal pointer HIR is admitted.
@@ -692,14 +702,6 @@ void validate_i64_ownership(Program& program) {
         pointer_int_aot::validate_ownership(*program.pointer_int_plan);
         return;
     }
-    // A re-validation attempt must revoke every stale lowering authorization
-    // before checking anything. Failed ownership admission therefore cannot
-    // leave executable Future-pipeline authority from an earlier pass.
-    for (auto& function : program.functions)
-        for (auto& pipeline : function.future_pipelines) {
-            pipeline.ownership_admitted = false;
-            pipeline.ownership_authority_fingerprint = 0;
-        }
     Functions functions;
     for (const auto& function : program.functions)
         functions.emplace(native_function_slot(function.name, function.parameters.size()), &function);
