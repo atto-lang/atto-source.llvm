@@ -23,15 +23,16 @@ inline std::string llvm_i64_constant(std::uint64_t bits) {
 
 inline std::string emit_inverted_scalar_roundtrip_ir_v1(
         const InvertedPhysicalLayoutPlanV1& layout,
-        const InvertedPhysicalAccessPermitV1& permit,
+        InvertedPhysicalAccessPermitV1&& permit,
         std::uint64_t payload_bits) {
     if (layout.physical_bytes() == 0 ||
         layout.physical_bytes() > 16u * 1024u * 1024u)
         throw std::invalid_argument("LLVM scalar storage extent outside ABI v1 budget");
-    if (!permit.valid_for(layout) || permit.kind() != InvertedAccessKindV1::Write)
+    const auto access = permit.consume_for(layout);
+    if (access.kind != InvertedAccessKindV1::Write)
         throw std::logic_error("LLVM store requires a live matching typed-owner write permit");
-    const auto invocation_row = static_cast<std::uint64_t>(permit.row());
-    const auto column = static_cast<std::uint32_t>(permit.column());
+    const auto invocation_row = static_cast<std::uint64_t>(access.row);
+    const auto column = static_cast<std::uint32_t>(access.column);
     const auto first_cell = layout.cell(0, column);
     const auto kind = layout.schema().column(column).type;
     const std::uint64_t width = kind == InvertedScalarKind::Bool ? 1u : 8u;
@@ -47,7 +48,7 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
     ir << "; exact typed cell from compiler-owned physical plan v1\n";
     ir << "declare void @llvm.trap()\n";
     ir << "define i64 @atto_layout_roundtrip(i64 %row, i64 %expected.offset) {\nentry:\n";
-    ir << "  %row.in.bounds = icmp ult i64 %row, " << permit.logical_length() << "\n";
+    ir << "  %row.in.bounds = icmp ult i64 %row, " << access.logical_length << "\n";
     ir << "  br i1 %row.in.bounds, label %row.valid, label %row.invalid\n";
     ir << "row.invalid:\n";
     ir << "  call void @llvm.trap()\n";
@@ -116,7 +117,7 @@ inline std::string emit_inverted_scalar_roundtrip_ir_v1(
     }
     ir << "}\n";
     ir << "define i32 @main() {\nentry:\n";
-    const auto expected_offset = invocation_row < permit.logical_length()
+    const auto expected_offset = invocation_row < access.logical_length
         ? layout.cell(invocation_row, column).absolute_offset : 0u;
     ir << "  %value = call i64 @atto_layout_roundtrip(i64 " << invocation_row
        << ", i64 " << expected_offset << ")\n";
