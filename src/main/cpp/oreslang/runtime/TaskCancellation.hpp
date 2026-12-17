@@ -540,8 +540,6 @@ private:
     std::uint64_t last_registration_id_ = 0;
     std::map<std::uint64_t, std::shared_ptr<Registration>> revokers_;
     std::map<std::uint64_t, std::shared_ptr<Registration>> observers_;
-    RegistrationMap revokers_;
-    RegistrationMap observers_;
     std::vector<std::shared_ptr<Registration>> upstream_links_;
     std::weak_ptr<TaskCancellation> owner_;
     std::weak_ptr<TaskCancellation> lifetime_parent_;
