@@ -216,6 +216,7 @@ pub struct Parser {
     /// Scope of an explicit generator function body.
     in_generator: bool,
     struct_target: bool,
+    browser_copy_contract: bool,
     struct_value_bindings: Option<Vec<Pos>>,
     pattern_constants: std::collections::BTreeMap<String, (bool, Pattern)>,
     named_pattern_enums: std::collections::BTreeMap<String, std::collections::BTreeMap<String, NamedPatternTemplate>>,
@@ -322,6 +323,7 @@ impl Parser {
             type_names: Vec::new(),
             in_generator: false,
             struct_target: false,
+            browser_copy_contract: false,
             struct_value_bindings: None,
             pattern_constants: Default::default(),
             named_pattern_enums: Default::default(),
@@ -331,6 +333,12 @@ impl Parser {
             pattern_type_aliases: Default::default(),
             pattern_alias_uses: Default::default(),
         }
+    }
+
+    /// Only the ordinary browser guest entry point enables this declaration grammar.
+    pub(crate) fn with_browser_copy_contract(mut self) -> Self {
+        self.browser_copy_contract = true;
+        self
     }
 
     fn peek(&self) -> &Tok {
@@ -429,7 +437,7 @@ impl Parser {
         let pos = self.pos();
         match self.peek().clone() {
             Tok::Ident(s) => {
-                if is_reserved(&s) {
+                if is_reserved(&s) || (self.browser_copy_contract && s == "DeepCopyable") {
                     return Err(Diagnostic::new(
                         pos,
                         "E_RESERVED",
@@ -923,10 +931,26 @@ impl Parser {
     /// After `define class`: `Name as { class_member } end`.
     fn parse_class(&mut self, public: bool) -> R<ClassDecl> {
         let (name, pos) = self.ident("a class name")?;
+        let deep_copy_consent = if self.browser_copy_contract && self.eat_word("implements") {
+            // Reserve the exact intrinsic name in this closed grammar. No
+            // user-defined interface or lookalike grants the capability.
+            if !self.eat_word("DeepCopyable") {
+                return Err(unsupported(self.pos(), "non-core class interfaces"));
+            }
+            self.expect(Tok::Lt, "'<'")?;
+            let (witness, wpos) = self.ident("the concrete class name")?;
+            if witness != name {
+                return Err(Diagnostic::new(wpos, "E_COPY_OPT_IN_REQUIRED",
+                    "DeepCopyable must name the exact concrete class"));
+            }
+            self.expect(Tok::Gt, "'>'")?;
+            true
+        } else { false };
         self.decl_head("class")?;
         self.expect_word("as")?;
         let m = self.parse_members(&name, false, "end")?;
         Ok(ClassDecl {
+            deep_copy_consent,
             name,
             pos,
             public,

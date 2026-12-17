@@ -323,6 +323,7 @@ struct ClassInfo {
     methods: Vec<MethodInfo>,
     new_idx: u32,
     flat_copy_idx: Option<u32>,
+    deep_copy_consent: bool,
     ctor_idx: Option<u32>,
     ctor_params: Vec<Type>,
 }
@@ -675,6 +676,12 @@ pub fn check_native_readonly_candidate(p: &Program) -> R<TProgram> {
 }
 
 fn check_impl(p: &Program, native_readonly_candidate: bool, browser_flat_copy: bool) -> R<TProgram> {
+    if !browser_flat_copy {
+        if let Some(c) = p.classes.iter().find(|c| c.deep_copy_consent) {
+            return Err(Diagnostic::new(c.pos, "E_UNSUPPORTED",
+                "nominal copy consent is not implemented in this target profile"));
+        }
+    }
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -932,6 +939,7 @@ fn check_impl(p: &Program, native_readonly_candidate: bool, browser_flat_copy: b
             methods,
             new_idx,
             flat_copy_idx,
+            deep_copy_consent: c.deep_copy_consent,
             ctor_idx,
             ctor_params,
         });
@@ -3606,9 +3614,10 @@ impl<'a> FnCx<'a> {
         let value = self.value(&args[0])?;
         if matches!(value.ty, Type::Int | Type::Bool) { return Ok(value); }
         if let Type::Class(ci) = value.ty {
-            // Merged spec #251 requires explicit nominal DeepCopyable<Self>.
-            // This frontend cannot yet authenticate that declaration witness.
-            if self.g.browser_flat_copy && op == "\0copy_deep_scalar" {
+            // Consent alone is not a proof: the checked closed scalar plan
+            // and all local authority gates below still apply.
+            if self.g.browser_flat_copy && op == "\0copy_deep_scalar"
+                && !self.g.classes[ci as usize].deep_copy_consent {
                 return Err(Diagnostic::new(pos, "E_COPY_OPT_IN_REQUIRED",
                     "nominal deep copy requires verified DeepCopyable<Self> consent"));
             }

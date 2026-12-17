@@ -132,6 +132,8 @@ pub struct Constructor {
 /// `[pub] define class Name as { member } end` (grammar.ebnf `class_decl`).
 #[derive(Clone, Debug)]
 pub struct ClassDecl {
+    /// Explicit exact-self core DeepCopyable consent, not a proven plan.
+    pub deep_copy_consent: bool,
     pub name: String,
     pub pos: Pos,
     pub public: bool,
