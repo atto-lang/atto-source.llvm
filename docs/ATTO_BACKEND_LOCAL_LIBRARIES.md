@@ -1,8 +1,9 @@
 # Backend-owned Atto library policy slice
 
-This repository (atto-source.llvm) owns its own native `.atto` source.
-No dependency on `atto-common-source` is required to build these modules,
-and no byte-for-byte source identity with other compilers is mandated.
+This repository owns the native library registry and runtime integration.
+The library lock pins the portable byte budget, arena lifecycle and
+stream watermark bodies. Their named modules are generated from those
+pins, and the compiler embeds the committed outputs without a network fetch.
 
 ## Layer boundaries
 
@@ -23,7 +24,7 @@ and `next_capacity` returns -1. Max budgets are inclusive. Growth uses a
 backend-local initial capacity floor of 4 items; this value may vary
 across compilers without changing safe ownership or streaming contracts.
 
-The LLVM-local `stdlib/policy/alloc/arena_lifecycle.atto` separately checks sealed
+The shared `stdlib/policy/alloc/arena_lifecycle.atto` separately checks sealed
 admission, completed drops, active turns, continuations, I/O and producer
 leases before physical reclamation. `arena_can_close` in `arena_plan.atto`
 is **not** an alias for that stronger `arena_can_free` gate. Existing
@@ -31,6 +32,11 @@ is **not** an alias for that stronger `arena_can_free` gate. Existing
 replace the runtime's aligned placement checks.
 
 ## Verification state
+
+The native library guest corpus imports those three built-ins and executes
+their boundary cases. It also checks that the hosted watermark unit is
+rejected by the freestanding profile. The arena lifecycle unit evaluates
+scalar policy and leaves the authority to retire memory with the runtime.
 
 `contracts/atto-library-policy-v1.json` records 23 proposed behavior cases.
 `contracts/atto-arena-policy-v1.json` pins 38 additional arena-policy vectors,

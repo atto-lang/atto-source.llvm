@@ -7,9 +7,12 @@ core   cmp     stdlib/core/cmp.atto           any
 core   option  stdlib/core/option.atto        any
 core   result  stdlib/core/result.atto        any
 core   mem     stdlib/core/mem.atto           any
+core   byte_budget stdlib/policy/core/byte_budget.atto any
 alloc  arena   stdlib/alloc/arena.atto        any
+alloc  arena_lifecycle stdlib/policy/alloc/arena_lifecycle.atto any none
 alloc  vec     stdlib/alloc/vec.atto          any
 std    io      stdlib/std/io.atto             any
+std    stream_watermarks stdlib/policy/std/stream_watermarks.atto any
 std    path    stdlib/std/path_posix.atto     posix
 std    path    stdlib/std/path_windows.atto   windows
 alloc  aligned stdlib/alloc/aligned.atto       any  none
