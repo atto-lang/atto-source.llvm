@@ -1,0 +1,70 @@
+name: Sparse auth invalidation native host reference
+on:
+  pull_request:
+    paths:
+      - 'contracts/v1/auth_u64_storage_v1.cpp'
+      - 'contracts/v1/sparse_auth_host.cpp'
+      - 'contracts/v1/receipt_reclaim_v1.cpp'
+      - 'contracts/v1/fresh_delivery_v1.cpp'
+      - 'contracts/v1/fenced_outbox_recipient.cpp'
+      - 'contracts/v1/authenticated_cache_v1.cpp'
+      - '.github/workflows/sparse-auth-host-v1.yml'
+  push:
+    branches: [feat/sparse-auth-invalidation-host-v1]
+permissions:
+  contents: read
+jobs:
+  native-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact source
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - name: Strict native and sanitizer execution
+        run: |
+          set -euo pipefail
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O2 contracts/v1/sparse_auth_host.cpp -o /tmp/auth-native
+          /tmp/auth-native
+          clang++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -g contracts/v1/sparse_auth_host.cpp -o /tmp/auth-san
+          /tmp/auth-san
+      - name: Execute canonical unsigned storage codec
+        run: |
+          set -euo pipefail
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O2 contracts/v1/auth_u64_storage_v1.cpp -o /tmp/auth-codec
+          /tmp/auth-codec
+          clang++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer contracts/v1/auth_u64_storage_v1.cpp -o /tmp/auth-codec-san
+          /tmp/auth-codec-san
+      - name: Execute authenticated cache adapter with OpenSSL
+        run: |
+          set -euo pipefail
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O2 contracts/v1/authenticated_cache_v1.cpp -lcrypto -o /tmp/auth-adapter
+          /tmp/auth-adapter
+          clang++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -g contracts/v1/authenticated_cache_v1.cpp -lcrypto -o /tmp/auth-adapter-san
+          /tmp/auth-adapter-san
+      - name: Execute native transactional outbox recipient
+        run: |
+          set -euo pipefail
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O2 contracts/v1/fenced_outbox_recipient.cpp -lsqlite3 -lcrypto -o /tmp/outbox-native
+          /tmp/outbox-native
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -g contracts/v1/fenced_outbox_recipient.cpp -lsqlite3 -lcrypto -o /tmp/outbox-san
+          /tmp/outbox-san
+      - name: Execute native freshness-sensitive delivery reference
+        run: |
+          set -euo pipefail
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O2 contracts/v1/fresh_delivery_v1.cpp -lcrypto -o /tmp/fresh-delivery
+          /tmp/fresh-delivery
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -g contracts/v1/fresh_delivery_v1.cpp -lcrypto -o /tmp/fresh-delivery-san
+          /tmp/fresh-delivery-san
+      - name: Execute native receipt reclamation reference
+        run: |
+          set -euo pipefail
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O2 contracts/v1/receipt_reclaim_v1.cpp -lsqlite3 -o /tmp/reclaim-native
+          /tmp/reclaim-native
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -g contracts/v1/receipt_reclaim_v1.cpp -lsqlite3 -o /tmp/reclaim-san
+          /tmp/reclaim-san
