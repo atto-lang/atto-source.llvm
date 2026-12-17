@@ -124,6 +124,8 @@ jobs:
           grep -q '"native_positive_executions": 20' build/atto-scalar-v1-execution.log
           grep -q '"native_optimizations": \["O0", "O2"\]' build/atto-scalar-v1-execution.log
           grep -q 'ATTO_LLVM_SCALAR_EDGES_GUEST_EXECUTED:20 NEGATIVES_REJECTED:14' build/atto-scalar-v1-execution.log
+          # Ten positive sources execute at O0 and O2; fourteen negative sources.
+          grep -Eq '^[0-9]+: ATTO_LLVM_SCALAR_EDGES_GUEST_EXECUTED:20 NEGATIVES_REJECTED:14$' build/atto-scalar-v1-execution.log
           echo 'ATTO_LLVM_SCALAR_NATIVE_STEPFUL_EXECUTION_OBSERVED'
       - name: Confirm exact source tree not modified by tests
         shell: bash
