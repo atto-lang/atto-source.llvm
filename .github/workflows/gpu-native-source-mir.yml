@@ -6,6 +6,8 @@ on:
       - 'src/main/cpp/oreslang/frontend/GpuLaunchSourceMir.hpp'
       - 'src/main/cpp/oreslang/frontend/GpuKernelSourceLink.hpp'
       - 'src/main/cpp/oreslang/frontend/GpuKernelBodyHir.hpp'
+      - 'src/main/cpp/oreslang/frontend/GpuKernelOpenClSource.hpp'
+      - 'tests/gpu_kernel_opencl_source_test.cpp'
       - 'tests/gpu_kernel_body_hir_test.cpp'
       - 'src/main/cpp/oreslang/runtime/GpuTypedLaunchIr.hpp'
       - 'tests/gpu_kernel_source_link_test.cpp'
@@ -74,9 +76,9 @@ jobs:
           cmake -S . -B "$RUNNER_TEMP/atto-gpu-native-compiler" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config-18 --cmakedir)"
           cmake --build "$RUNNER_TEMP/atto-gpu-native-compiler" \
-            --target oreslang-llvmc --parallel 2
+            --target oreslang-llvmc oreslang-native-gpu-kernel-opencl-source-test --parallel 2
           sha256sum "$RUNNER_TEMP/atto-gpu-native-compiler/oreslang-llvmc"
           ctest --test-dir "$RUNNER_TEMP/atto-gpu-native-compiler" \
             --output-on-failure \
-            -R '^native_atto_gpu_(explicit_launch_source_admission|kernel_source_link_compiler_negative)$'
+            -R '^native_atto_gpu_(explicit_launch_source_admission|kernel_source_link_compiler_negative|kernel_opencl_source_host_only)$'
           echo "GPU_NATIVE_COMPILER_NEGATIVE_PASS: no device code permitted"

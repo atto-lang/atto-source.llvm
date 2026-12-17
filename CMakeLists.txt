@@ -1141,6 +1141,19 @@ if(BUILD_TESTING)
     set_tests_properties(native_atto_gpu_kernel_body_hir_host_only
         PROPERTIES TIMEOUT 30)
 
+    # Offline checked OpenCL source preview, never a device execution receipt.
+    add_executable(oreslang-native-gpu-kernel-opencl-source-test
+        tests/gpu_kernel_opencl_source_test.cpp)
+    target_include_directories(oreslang-native-gpu-kernel-opencl-source-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-native-gpu-kernel-opencl-source-test PRIVATE cxx_std_20)
+    target_compile_options(oreslang-native-gpu-kernel-opencl-source-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    add_test(NAME native_atto_gpu_kernel_opencl_source_host_only
+        COMMAND oreslang-native-gpu-kernel-opencl-source-test)
+    set_tests_properties(native_atto_gpu_kernel_opencl_source_host_only
+        PROPERTIES TIMEOUT 30)
+
     # Source-declared GPU kernel types -> typed kernel signature *shape*.
     # Does not resolve host values or yield device execution permissions.
     add_executable(oreslang-native-gpu-kernel-source-link-test
