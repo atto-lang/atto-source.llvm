@@ -1,0 +1,29 @@
+name: Dual ledger full-width runtime oracle
+on:
+  pull_request:
+    paths: ['src/main/cpp/oreslang/runtime/PhysicalReservationLedgerV1.hpp', 'verification/physical_ledger_dual_u64_v1.cpp', '.github/workflows/physical-ledger-dual-u64-v1.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/cpp/oreslang/runtime/PhysicalReservationLedgerV1.hpp', 'verification/physical_ledger_dual_u64_v1.cpp', '.github/workflows/physical-ledger-dual-u64-v1.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          test "$(git hash-object src/main/cpp/oreslang/runtime/PhysicalReservationLedgerV1.hpp)" = 3686cf7beb76c6c0e64b76a48c0f5abccba27a40
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Isrc/main/cpp/oreslang/runtime verification/physical_ledger_dual_u64_v1.cpp -o "$RUNNER_TEMP/dual"
+          "$RUNNER_TEMP/dual" | tee "$RUNNER_TEMP/dual.log"
+          grep -Fx 'DUAL_U64_PASS cases=10368 admits=5442 denies=15294 physical_only=6910 charge_only=2710' "$RUNNER_TEMP/dual.log"
+          grep -Fx 'BACKING_CONTENTION_PASS rounds=64' "$RUNNER_TEMP/dual.log"
+          clang++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -pthread -Isrc/main/cpp/oreslang/runtime verification/physical_ledger_dual_u64_v1.cpp -o "$RUNNER_TEMP/dual-san"
+          "$RUNNER_TEMP/dual-san"
+          git diff --exit-code HEAD --

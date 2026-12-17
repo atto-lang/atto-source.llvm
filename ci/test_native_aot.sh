@@ -5,8 +5,8 @@ cd "$(dirname "$0")/.."
 export CARGO_NET_OFFLINE=true
 bash ci/test_legacy_frontend_frozen.sh
 
-cargo test --offline
-cargo build --offline --release --bin atto-llvm
+cargo test --locked --offline
+cargo build --locked --offline --release --bin atto-llvm
 clang --version | head -n 1
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -212,5 +212,9 @@ if find "$work" -type f -name '*.atto-stage-*.tmp' | grep -q .; then
   echo "FAIL: temporary compiler artifacts leaked" >&2; exit 1
 fi
 echo "PASS atomic output, failure preservation, and cleanup"
+
+bash ci/test_int_membership_native.sh
+bash ci/test_guard_dual_form_native.sh
+bash ci/test_safe_signed_division_native.sh
 
 echo "PASS LLVM_NATIVE_AOT_SCALAR_GUEST cases=$total toolchain=clang no_guest_vm=1 zero_gc_scalar=1"

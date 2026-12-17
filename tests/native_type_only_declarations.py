@@ -90,6 +90,12 @@ def main():
         ("bool alias accepted in typed lexical local",
          "declare type Ready = bool;\n"
          "pub fnc main(): int { const ready: Ready = true; return 1; }\n"),
+        ("const name-first transitive int alias",
+         "declare type BaseCount = int;\ndeclare type Count = BaseCount;\n"
+         "pub fnc main(): int { const count: Count = 42; return count; }\n"),
+        ("const name-first transitive bool alias",
+         "declare type BaseFlag = bool;\ndeclare type Flag = BaseFlag;\n"
+         "pub fnc main(): int { const flag: Flag = true; return 42; }\n"),
         ("int alias accepted in generic call argument",
          "declare type Id = int;\n"
          "fnc identity<T>(T value): T { return value; }\n"
@@ -210,6 +216,14 @@ def main():
          "declare type Flag = bool;\n"
          "fnc invalid(borrow Flag value): Flag { return value; }\n" + main_fn,
          "native bool borrow ABI"),
+        ("const bool alias rejects integer initializer",
+         "declare type Flag = bool;\n"
+         "pub fnc main(): int { const flag: Flag = 7; return 0; }\n", None),
+        ("const int alias rejects boolean initializer",
+         "declare type Count = int;\n"
+         "pub fnc main(): int { const count: Count = true; return 0; }\n", None),
+        ("const unknown alias rejects",
+         "pub fnc main(): int { const value: Missing = 1; return 0; }\n", None),
         ("bool alias preserves return type checking",
          "declare type Flag = bool;\n"
          "fnc wrong(): Flag { return 1; }\n" + main_fn,

@@ -1,0 +1,34 @@
+name: Explicit shared guarded i32 native execution
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/checked_i32_explicit_shared_native.mjs'
+      - 'tests/fixtures/checked-i32-guarded-guest-v1.json'
+      - '.github/workflows/checked-i32-explicit-shared.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build exact compiler and run explicit-profile native guests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/fixtures/checked-i32-guarded-guest-v1.json)" = feb5b7b3ddeb226af4a96005c87be33821390470
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-19-dev clang-19 ninja-build libssl-dev libzstd-dev binutils
+          ulimit -c 0
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm
+          cmake --build build --target oreslang-llvmc --parallel 2
+          node tests/checked_i32_explicit_shared_native.mjs build/oreslang-llvmc clang-19
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

@@ -3,11 +3,24 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_NET_OFFLINE=true
+# Explicit pins are reviewed changes, never derived from the candidate at runtime.
+# The frozen legacy frontend is verified byte-exact by its own guard script.
 bash ci/assert_legacy_frontend_frozen.sh
-test "$(git hash-object tests/actors/pass/180-two-types-state.atto)" = "31a7248917db4fad90069af7d2c236d7a257dfa0"
-test "$(git hash-object tests/actors/pass/181-same-type-separate-state.atto)" = "08b2d59fb772886508eda38ff03de2c61e1dfd5a"
-test "$(git hash-object tests/actors/pass/182-method-and-fifo.atto)" = "fd6c08535705b52972427afc940476a8ebfb6e46"
-test "$(git hash-object tests/actors/pass/183-bool-mail.atto)" = "bcbf4c0a4e72abca113a0cda21c9333cd467da2a"
+require_blob() {
+    local path="$1" expected="$2" actual
+    if ! actual="$(git hash-object -- "$path")"; then
+        printf 'FAIL actor preflight: cannot hash %s\n' "$path" >&2
+        return 1
+    fi
+    if [[ "$actual" != "$expected" ]]; then
+        printf 'FAIL actor preflight: %s expected=%s actual=%s\n' "$path" "$expected" "$actual" >&2
+        return 1
+    fi
+}
+require_blob "tests/actors/pass/180-two-types-state.atto" "31a7248917db4fad90069af7d2c236d7a257dfa0"
+require_blob "tests/actors/pass/181-same-type-separate-state.atto" "08b2d59fb772886508eda38ff03de2c61e1dfd5a"
+require_blob "tests/actors/pass/182-method-and-fifo.atto" "fd6c08535705b52972427afc940476a8ebfb6e46"
+require_blob "tests/actors/pass/183-bool-mail.atto" "bcbf4c0a4e72abca113a0cda21c9333cd467da2a"
 
 # The host runtime is built as C11, but the guest actor handlers are LLVM
 # machine code compiled from .atto, not interpreted or simulated C handlers.
@@ -94,6 +107,24 @@ for case in tests/actors/fail/*.atto; do
     fi
     echo "PASS fail-closed actor negative $name"
 done
+
+# Tagged local Result<Ack,SendError> host ABI: deterministic 128-full queue,
+# stale/forged generation, no-drop and exact physical drain. Not guest Result.
+for cc in gcc clang; do
+    "$cc" -std=c11 -O2 -pthread -Wall -Wextra -Werror -Wpedantic \
+        runtime/actor_runtime.c tests/native_actor_send_result_v1.c \
+        -o "$work/send_result_$cc.exe"
+    timeout 20s "$work/send_result_$cc.exe" > "$work/send_result_$cc.out"
+    grep -q 'PASS tagged native actor send: full/stale/no-loss/drain' "$work/send_result_$cc.out"
+done
+clang -std=c11 -O1 -g -pthread -Wall -Wextra -Werror -Wpedantic \
+    -fsanitize=address,undefined -fno-omit-frame-pointer \
+    runtime/actor_runtime.c tests/native_actor_send_result_v1.c \
+    -o "$work/send_result_sanitized.exe"
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
+    timeout 20s "$work/send_result_sanitized.exe" > "$work/send_result_sanitized.out"
+grep -q 'PASS tagged native actor send: full/stale/no-loss/drain' "$work/send_result_sanitized.out"
+echo 'PASS native actor tagged send ABI (GCC/Clang + ASan/UBSan)'
 
 # Independent C ABI contention gate: the same real runtime, with C mock
 # callbacks, is stressed by four producer threads and eight actor workers.
