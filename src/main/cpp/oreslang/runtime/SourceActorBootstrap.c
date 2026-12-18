@@ -48,6 +48,8 @@ typedef struct {
     /* Written only under group.mutex (spawn, or code adoption on the actor's
      * own lane); the actor lane is the only caller. */
     OresSourceActorMessage on_message;
+    /* Heap slot capacity (fields + handler-owned temporaries). Changes only
+     * through a schema-migrating route adopted on the actor's own lane. */
     uint64_t fields;
     /* Hot code route v1 (same incarnation, same actor-owned heap).
      * code_lease: lease on the image currently executing, NULL for the image
@@ -61,8 +63,20 @@ typedef struct {
     AttoActorTaskRouteV1 pending_task_route;
     AttoActorCodeLeaseV1* pending_lease;
     uint64_t pending_generation;
+    /* Schema-migrating route (NULL pending_migrate: code-only). The plan
+     * context and mutability table are owned by the image behind
+     * pending_lease, so they stay valid until that lease is released. */
+    AttoActorStateMigrateV1 pending_migrate;
+    void* pending_migrate_context;
+    const unsigned char* pending_new_mutable;
+    uint64_t pending_new_fields;
+    uint64_t pending_new_slots;
+    /* Slot capacity the latest PUBLISHED route expects (guarded by group.mutex). */
+    uint64_t published_slots;
     atomic_int route_pending;
     atomic_uint_fast64_t adopted_generation;
+    /* Heap status of the last failed migrating adoption (0 = none). */
+    atomic_int route_failure;
     OresSourceActorTaskBody task_body;
     OresSourceActorTaskResume task_resume;
     const OresSourceActorTaskStep* task_steps;
@@ -987,6 +1001,8 @@ static void adopt_pending_code(SourceActor* instance) {
     if (!atomic_load_explicit(&instance->route_pending, memory_order_acquire)) return;
     group_lock();
     AttoActorCodeLeaseV1* previous = instance->code_lease;
+    const OresSourceActorMessage handler = instance->pending_on_message;
+    AttoActorCodeLeaseV1* lease = instance->pending_lease;
     ensure(!instance->awaiting.data.execution_id);
     if (instance->task_body) {
         ensure(instance->pending_task_route.body && instance->pending_task_route.resume);
@@ -1000,13 +1016,61 @@ static void adopt_pending_code(SourceActor* instance) {
     instance->pending_task_route = (AttoActorTaskRouteV1){0};
     instance->code_lease = instance->pending_lease;
     const uint64_t generation = instance->pending_generation;
+    const AttoActorStateMigrateV1 migrate = instance->pending_migrate;
+    void* const migrate_context = instance->pending_migrate_context;
+    const unsigned char* const new_mutable = instance->pending_new_mutable;
+    const uint64_t new_fields = instance->pending_new_fields;
+    const uint64_t new_slots = instance->pending_new_slots;
     instance->pending_on_message = NULL;
     instance->pending_lease = NULL;
     instance->pending_generation = 0;
+    instance->pending_migrate = NULL;
+    instance->pending_migrate_context = NULL;
+    instance->pending_new_mutable = NULL;
     atomic_store_explicit(&instance->route_pending, 0, memory_order_release);
-    atomic_store_explicit(&instance->adopted_generation, generation, memory_order_release);
+    if (!migrate) {
+        instance->on_message = handler;
+        instance->code_lease = lease;
+        atomic_store_explicit(&instance->adopted_generation, generation, memory_order_release);
+        group_unlock();
+        if (previous) previous->release(previous);
+        return;
+    }
+    group_unlock();
+
+    /* Schema change: on this lane, between turns, with no heap entered on the
+     * carrier. Same incarnation (#662 §1); the fresh heap domain makes every
+     * token minted by the old heap stale. Bounded and I/O-free by contract. */
+    OresActorI64Heap* next = NULL;
+    const int status = atto_actor_heap_migrate_v1(instance->heap, instance->id, 1, 1,
+        new_slots, new_fields, new_mutable, migrate, migrate_context, &next);
+
+    group_lock();
+    AttoActorCodeLeaseV1* superseded = NULL;
+    if (status == ATTO_ACTOR_HEAP_UPGRADE_OK) {
+        instance->heap = next;            /* old heap already scrubbed + freed */
+        instance->fields = new_slots;
+        instance->on_message = handler;
+        instance->code_lease = lease;
+        atomic_store_explicit(&instance->adopted_generation, generation, memory_order_release);
+        atomic_store_explicit(&instance->route_failure, 0, memory_order_release);
+        lease = NULL;
+    } else {
+        /* Old heap and old route stay live and admissible. A route published
+         * after this one assumed the migrated layout, so it is dropped too. */
+        atomic_store_explicit(&instance->route_failure, status, memory_order_release);
+        superseded = instance->pending_lease;
+        instance->pending_on_message = NULL;
+        instance->pending_lease = NULL;
+        instance->pending_migrate = NULL;
+        atomic_store_explicit(&instance->route_pending, 0, memory_order_release);
+        instance->published_slots = instance->fields;
+        previous = NULL;
+    }
     group_unlock();
     if (previous) previous->release(previous);
+    if (lease) lease->release(lease);
+    if (superseded) superseded->release(superseded);
 }
 
 static void deliver(void* raw, size_t slot, uint64_t payload) {
@@ -1195,6 +1259,13 @@ static SourceActor* spawn_actor(
     instance->constructor = constructor;
     instance->on_message = on_message;
     instance->fields = fields;
+    instance->published_slots = fields;
+    instance->pending_migrate = NULL;
+    instance->pending_migrate_context = NULL;
+    instance->pending_new_mutable = NULL;
+    instance->pending_new_fields = 0;
+    instance->pending_new_slots = 0;
+    atomic_init(&instance->route_failure, 0);
     instance->code_lease = NULL;
     instance->published_generation = SOURCE_ACTOR_BOOTSTRAP_CODE_GENERATION;
     instance->pending_on_message = NULL;
@@ -1307,11 +1378,15 @@ OresSourceActorId atto_source_actor_spawn_leased_v1(OresSourceActorInit construc
     return identity;
 }
 
-int atto_source_actor_publish_code_v1(
-        OresSourceActorId identity, OresSourceActorMessage on_message, uint64_t fields,
-        AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
-        uint64_t* out_generation) {
-    if (!on_message || !out_generation || (lease && !lease->release))
+/* Shared publication. `slots` is the layout the route RUNS on: for a
+ * code-only route it must equal the latest published layout; for a
+ * migrating route `old_slots` must equal it and `slots` becomes the new one. */
+static int publish_route(
+        OresSourceActorId identity, OresSourceActorMessage on_message,
+        uint64_t old_slots, uint64_t slots, uint64_t new_fields,
+        const unsigned char* new_mutable, AttoActorStateMigrateV1 migrate, void* context,
+        AttoActorCodeLeaseV1* lease, uint64_t expected_generation, uint64_t* out_generation) {
+    if (!on_message || !out_generation || (lease && !lease->release) || !slots)
         return ATTO_ACTOR_CODE_SHAPE_MISMATCH;
     AttoActorCodeLeaseV1* superseded = NULL;
     int status = ATTO_ACTOR_CODE_OK;
@@ -1325,6 +1400,11 @@ int atto_source_actor_publish_code_v1(
         /* A suspended Task continuation belongs to the image that created
          * it; cross-image resume is not part of v1. */
         status = ATTO_ACTOR_CODE_UNSUPPORTED;
+    } else if (actor->pending_migrate) {
+        /* Never drop an unadopted schema migration: later routes were
+         * validated against its layout. Retry after the actor's next turn. */
+        status = ATTO_ACTOR_CODE_MIGRATION_PENDING;
+    } else if (old_slots != actor->published_slots) {
     } else if (fields != actor->fields ||
         (lease && (lease == actor->code_lease || lease == actor->pending_lease))) {
         /* Each admitted route owns a distinct one-shot lease. Reusing the
@@ -1340,6 +1420,12 @@ int atto_source_actor_publish_code_v1(
         actor->pending_on_message = on_message;
         actor->pending_lease = lease;
         actor->pending_generation = next;
+        actor->pending_migrate = migrate;
+        actor->pending_migrate_context = context;
+        actor->pending_new_mutable = new_mutable;
+        actor->pending_new_fields = new_fields;
+        actor->pending_new_slots = slots;
+        actor->published_slots = slots;
         actor->published_generation = next;
         atomic_store_explicit(&actor->route_pending, 1, memory_order_release);
         *out_generation = next;
@@ -1349,6 +1435,35 @@ int atto_source_actor_publish_code_v1(
     return status;
 }
 
+int atto_source_actor_publish_code_v1(
+        OresSourceActorId identity, OresSourceActorMessage on_message, uint64_t fields,
+        AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
+        uint64_t* out_generation) {
+    return publish_route(identity, on_message, fields, fields, 0, NULL, NULL, NULL,
+                         lease, expected_generation, out_generation);
+}
+
+int atto_source_actor_publish_migration_v1(
+        OresSourceActorId identity, OresSourceActorMessage on_message,
+        uint64_t old_slots, uint64_t new_slots, uint64_t new_fields,
+        const unsigned char* new_field_mutable,
+        AttoActorStateMigrateV1 migrate, void* context,
+        AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
+        uint64_t* out_generation) {
+    if (!migrate || !new_field_mutable || !new_fields || new_fields > new_slots)
+        return ATTO_ACTOR_CODE_SHAPE_MISMATCH;
+    return publish_route(identity, on_message, old_slots, new_slots, new_fields,
+                         new_field_mutable, migrate, context, lease,
+                         expected_generation, out_generation);
+}
+
+int atto_source_actor_route_failure_v1(OresSourceActorId identity) {
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    const int failure = actor
+        ? atomic_load_explicit(&actor->route_failure, memory_order_acquire) : -1;
+    group_unlock();
+    return failure;
 static int task_route_valid(AttoActorTaskRouteV1 route) {
     if (!route.body || !route.resume || route.step_count > ORES_SOURCE_ACTOR_TASK_MAX_STEPS
         || (!!route.steps != !!route.step_count)) return 0;

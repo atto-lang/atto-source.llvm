@@ -12,9 +12,16 @@
  * heaps are unchanged by every operation here.
  *
  * v1 scope (fail closed outside it):
- *   - code-only upgrades: the candidate's state schema and DATA protocol
- *     identities must equal the stable image's (same heap layout, no
- *     migration). Changed schemas return ATTO_DEPLOY_INCOMPATIBLE.
+ *   - DATA protocol and parent CONTROL contract identities must match.
+ *   - same state schema: code-only swap on the same heap.
+ *   - changed state schema: only a DERIVED migration (atto-spec #662 s3,
+ *     #684): fields with the same name and type are carried, newly added
+ *     fields take their compile-time constant initializer. Removed, renamed
+ *     or retyped fields, or a new field without a constant initializer,
+ *     need an explicit migrator and return ATTO_DEPLOY_INCOMPATIBLE. With no
+ *     reverse migrator, a migrating candidate is promote-all or abort-before-
+ *     routing: partial traffic and moving migrated members back return
+ *     ATTO_DEPLOY_ROLLBACK_UNAVAILABLE (#662 s5).
  *   - synchronous scalar receivers; the suspending Task<int> profile is
  *     refused.
  *   - one process; no durable receipts or distributed placement.
@@ -45,6 +52,7 @@ typedef struct AttoActorCodeAbiV1 {
     uint64_t protocol_id;
     uint64_t flags;
     uint64_t supervisor_protocol_id; /* CONTROL contract with the parent supervisor */
+    uint64_t slot_capacity;          /* heap slots: fields + handler-owned temporaries */
 } AttoActorCodeAbiV1;
 
 typedef enum AttoDeployStatusV1 {
@@ -56,7 +64,8 @@ typedef enum AttoDeployStatusV1 {
     ATTO_DEPLOY_NO_CANDIDATE = 5,
     ATTO_DEPLOY_BAD_MEMBER = 6,        /* actor unknown, stopping, or generation drift */
     ATTO_DEPLOY_INVALID_ARGUMENT = 7,
-    ATTO_DEPLOY_RESOURCE_LIMIT = 8
+    ATTO_DEPLOY_RESOURCE_LIMIT = 8,
+    ATTO_DEPLOY_ROLLBACK_UNAVAILABLE = 9 /* no reverse migrator for a schema change */
 } AttoDeployStatusV1;
 
 typedef struct AttoActorImageV1 AttoActorImageV1;
@@ -64,9 +73,11 @@ typedef struct AttoActorCohortV1 AttoActorCohortV1;
 
 /* --- images ------------------------------------------------------------ */
 
-/* The image statically linked into the host (no loader, never unloaded). */
+/* The image statically linked into the host (no loader, never unloaded).
+ * fields_table: the compiler-emitted `atto_actor_<type>_fields_v1` words, or
+ * NULL (the image then cannot take part in a schema migration). */
 AttoDeployStatusV1 atto_actor_image_static_v1(
-    const char* actor_type, const AttoActorCodeAbiV1* abi,
+    const char* actor_type, const AttoActorCodeAbiV1* abi, const uint64_t* fields_table,
     OresSourceActorInit init, OresSourceActorMessage on_message,
     AttoActorImageV1** out);
 

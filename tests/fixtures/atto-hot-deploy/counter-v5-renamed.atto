@@ -1,0 +1,9 @@
+// Atto hot deploy v1 fixture: `total` renamed to `sum`. A rename cannot be
+// inferred from spelling (atto-spec #684); staging must refuse it.
+define actor Counter as {
+    let sum: int = 0;
+    pub fnc on_message(int amount): int {
+        sum = sum + amount;
+        return sum;
+    }
+}
