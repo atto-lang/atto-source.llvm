@@ -25,7 +25,7 @@ fixtures with explicit negative/fail-closed cases and exact-head CI.
 
 Coordinate [Java #1771](https://github.com/atto-lang/atto-source.java/pull/1771),
 [.NET #208](https://github.com/atto-lang/atto-source.net/pull/208),
-[Wasm #269](https://github.com/atto-lang/atto-source.wasm/pull/269),
+[Wasm #269](https://github.com/atto-lang/atto-runtime.wasm/pull/269),
 [Forge #221](https://github.com/atto-lang/atto-source.forge/pull/221),
 [Rust #419](https://github.com/atto-lang/atto-source.rs/pull/419),
 [Atomic spec #175](https://github.com/atto-lang/atto-spec/pull/175),
