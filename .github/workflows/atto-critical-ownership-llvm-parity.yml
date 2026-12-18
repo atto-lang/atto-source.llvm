@@ -18,6 +18,7 @@ on:
       - 'audit/llvm-nll-closed-world-*'
       - 'audit/llvm-loan-write-ticket-domain-*'
       - 'audit/llvm-typed-mir-receipt-fence-*'
+      - 'audit/llvm-mir-12-ctest-ci-reconcile-*'
       - 'audit/llvm-mir-opaque-effects-hardening-*'
       - 'audit/llvm-ir-ssa-store-census-*'
       - 'audit/llvm-source-field-store-ledger-*'
@@ -51,6 +52,9 @@ on:
       - 'src/main/cpp/oreslang/backend/NativeIrOwnershipCensus.hpp'
       - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
       - 'src/main/cpp/oreslang/types/OwnershipMirEvidence.hpp'
+      - 'scripts/ownership-ci-workflow-shape.mjs'
+      - 'tests/ownership_ci_workflow_shape_18.test.mjs'
+      - 'bin/check-ownership-workflow-shape.mjs'
       - 'tests/contracts/atto_ownership_place_mir_50.json'
       - 'tests/ownership_compiler_fixture_matrix.py'
       - 'tests/test_ownership_compiler_fixture_matrix.py'
@@ -85,6 +89,15 @@ jobs:
           test -z "$(git status --porcelain)"
           echo "ATTO_LLVM_EXACT_HEAD=$(git rev-parse HEAD)"
           echo "ATTO_LLVM_EXACT_TREE=$(git rev-parse 'HEAD^{tree}')"
+          # STATIC_ONLY: refuse malformed workflow without granting runner or guest evidence.
+          node --check scripts/ownership-ci-workflow-shape.mjs
+          node --check tests/ownership_ci_workflow_shape_18.test.mjs
+          node --check bin/check-ownership-workflow-shape.mjs
+          node --test --test-reporter=tap tests/ownership_ci_workflow_shape_18.test.mjs | tee /tmp/atto-ownership-workflow-shape.tap
+          grep -Eq '^# tests 18$' /tmp/atto-ownership-workflow-shape.tap
+          grep -Eq '^# pass 18$' /tmp/atto-ownership-workflow-shape.tap
+          grep -Eq '^# fail 0$' /tmp/atto-ownership-workflow-shape.tap
+          node bin/check-ownership-workflow-shape.mjs
       - name: Install Clang/LLVM developer toolchain
         shell: bash
         run: |
@@ -194,6 +207,7 @@ jobs:
               raise SystemExit(f'ownership CTest receipt incomplete or invalid: {actual!r}')
           print('ATTO_LLVM_OWNERSHIP_FOCUSED=16/16_HOST_CTEST_EXECUTED')
           PY
+          echo "ATTO_LLVM_RESOLVED_PLACE_PROVENANCE=HOST_CPP17_EXECUTED"
 
       - name: Prove twenty scoped compiler CTest cases are registered
         shell: bash
