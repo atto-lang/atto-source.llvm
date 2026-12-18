@@ -509,8 +509,13 @@ private:
     static void dispatch_prepared(DispatchQueue& prepared) {
         static thread_local bool draining = false;
         static thread_local DispatchQueue queue;
+        // Committing prepared callbacks must not allocate. list::splice is
+        // unconditionally noexcept on libstdc++; libc++ leaves it unmarked
+        // although splice only relinks nodes, so the check is libstdc++-only.
+#if defined(__GLIBCXX__)
         static_assert(noexcept(queue.splice(queue.end(), prepared)),
                       "committing prepared callbacks must not allocate");
+#endif
         queue.splice(queue.end(), prepared);
         if (draining) return;
         draining = true;
