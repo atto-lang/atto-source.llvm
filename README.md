@@ -73,7 +73,7 @@ AttoLang is the canonical project identity. Use `.atto` source, `atto-*` package
 
 ## Compiler ownership correction (migration underway)
 
-**Authoritative Rust language frontend and Rust-to-Wasm code generation:** [`atto-source.rs`](https://github.com/atto-lang/atto-source.rs). **WebAssembly execution and Workers:** [`atto-source.wasm`](https://github.com/atto-lang/atto-source.wasm). **Native C++/LLVM backend:** this repository.
+**Authoritative Rust language frontend and Rust-to-Wasm code generation:** [`atto-source.rs`](https://github.com/atto-lang/atto-source.rs). **WebAssembly execution and Workers:** [`atto-runtime.wasm`](https://github.com/atto-lang/atto-runtime.wasm). **Native C++/LLVM backend:** this repository.
 
 The `frontend/` directory below is a **frozen legacy 16-blob copy** of a 2026-11-14 Rust compiler snapshot, not a second supported source-to-Wasm compiler. It is retained only while the original Rust LLVM AOT bootstrap is transferred to the canonical Rust repository in [draft #468](https://github.com/atto-lang/atto-source.rs/pull/468). The Rust LLVM AOT emitter, target linker and actor runtime have been copied there with their original Git blob SHAs; compilation against the newer canonical frontend is **NOT_EXECUTED**. The legacy copy must not receive new syntax/parser/type-check changes. Run `bash ci/assert_legacy_frontend_frozen.sh` to verify its exact blobs.
 
