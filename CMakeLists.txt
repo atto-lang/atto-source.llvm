@@ -12029,6 +12029,8 @@ if(BUILD_TESTING AND TARGET oreslang-llvmc)
     target_link_libraries(atto-cbc-llvm-pure-i8-v1-test PRIVATE ${ORE_LLVM_LIBS})
     add_test(NAME cbc_llvm_pure_i8_v1_host_only COMMAND atto-cbc-llvm-pure-i8-v1-test)
     set_tests_properties(cbc_scalar_translation_v1_host_only cbc_llvm_pure_i8_v1_host_only PROPERTIES TIMEOUT 30)
+endif()
+
 # Bounded Ready policy arithmetic substrate, not guest selection support.
 if(BUILD_TESTING)
     add_executable(atto-native-ready-policy-host-test tests/native_ready_policy_test.cpp)
