@@ -15,6 +15,7 @@ enum { FAULT_NULL_OFFSET, FAULT_SPIN, FAULT_SPIN_IN_HOST_CALLS, FAULT_STACK, FAU
 /* KIND_HOSTILE: drives the host API with whatever the input says. */
 enum { HOSTILE_SEND, HOSTILE_FLOOD_SEND, HOSTILE_SPAWN, HOSTILE_ALLOC, HOSTILE_FREE, HOSTILE_ALLOC_FREE_LOOP, HOSTILE_POISON_FREE_LIST,
        HOSTILE_SCRIPT, HOSTILE_STOP };
+       HOSTILE_SCRIPT };
 extern const OresVmGuestModule ores_vm_test_module;
 #ifdef __cplusplus
 }
