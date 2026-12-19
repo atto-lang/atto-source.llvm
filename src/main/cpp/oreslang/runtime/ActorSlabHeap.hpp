@@ -30,6 +30,7 @@
 // checks stop accidents and forged words, not hostile native code in-process.
 
 #include "oreslang/runtime/ManagedRef.hpp"
+#include "oreslang/runtime/SlabMemoryPressureV1.hpp"
 
 #include <array>
 #include <atomic>
@@ -474,6 +475,13 @@ public:
 
     bool ok() const noexcept { return !retired_; }
     const ActorSlabHeapStats& stats() const noexcept { return stats_; }
+    // Single-owner snapshot: caller must synchronize against heap mutation.
+    std::optional<SlabMemoryPressureV1> slab_memory_pressure_v1() const noexcept {
+        if (stats_.reserved_bytes != reserve_ || stats_.committed_bytes != committed_)
+            return std::nullopt;
+        return checked_slab_memory_pressure_v1(retired_, stats_.live_block_bytes,
+            committed_, budget_, reserve_, stats_.live_objects);
+    }
     // Sidecar payload, excluding host allocator overhead; not process RSS.
     std::size_t ownership_metadata_bytes() const noexcept {
         return handle_owned_ ? std::size_t{max_pages_} * kBitmapBytes : 0;
