@@ -217,7 +217,7 @@ inline void resolve_native_sums(Program& program) {
                     e = std::move(*preserved);
                     return inner;
                 }
-                if (!native_trap_pure_integer(operand))
+                if (!native_trap_recoverable_integer(operand))
                     throw std::runtime_error("invalid native trap AST: operand must be a pure i64 expression");
                 if (!expected.empty() && expected != "Result<int,Error>")
                     throw std::runtime_error("native trap yields exactly Result<int, Error>, no Option or erased result conversion");
