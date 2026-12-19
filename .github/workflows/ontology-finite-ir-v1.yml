@@ -4,7 +4,14 @@ on:
     paths:
       - 'src/main/cpp/oreslang/runtime/FiniteOntologyIr.hpp'
       - 'src/main/cpp/oreslang/runtime/FiniteOntologyInference.hpp'
+      - 'src/main/cpp/oreslang/runtime/FiniteOntologyCertificate.hpp'
+      - 'tests/ontology_finite_certificate_v1_test.cpp'
+      - 'tests/ontology_typed_domains_v1_test.cpp'
+      - 'tests/ontology_tuple_order_v1_test.cpp'
+      - 'tests/ontology_join_matrix_v1_test.cpp'
+      - 'tests/ontology_portable_trace_v1_test.cpp'
       - 'tests/ontology_finite_inference_v1_test.cpp'
+      - 'tests/ontology_finite_work_v1_test.cpp'
       - 'tests/ontology_finite_inference_typed_v1_test.cpp'
       - 'tests/ontology_finite_ir_v1_test.cpp'
       - 'verification/ontology/**'
@@ -49,3 +56,51 @@ jobs:
           "$RUNNER_TEMP/typed"
           clang++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp/oreslang/runtime tests/ontology_finite_inference_typed_v1_test.cpp -o "$RUNNER_TEMP/typed-san"
           "$RUNNER_TEMP/typed-san"
+      - name: Independent typed certificate verification
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O2 -I src/main/cpp/oreslang/runtime tests/ontology_finite_certificate_v1_test.cpp -o "$RUNNER_TEMP/cert"
+          "$RUNNER_TEMP/cert"
+          clang++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp/oreslang/runtime tests/ontology_finite_certificate_v1_test.cpp -o "$RUNNER_TEMP/cert-san"
+          "$RUNNER_TEMP/cert-san"
+      - name: Replay pinned JS-produced ontology certificates in native builds
+        run: |
+          set -euo pipefail
+          echo "96ecbdca4d81b5bafe7b4c71c324fc7b446a675b466220e6e265209d4a9ce9d0  verification/ontology/js-trace-corpus-v1.txt" | sha256sum -c -
+          g++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O2 -I src/main/cpp/oreslang/runtime tests/ontology_portable_trace_v1_test.cpp -o "$RUNNER_TEMP/portable"
+          "$RUNNER_TEMP/portable" verification/ontology/js-trace-corpus-v1.txt
+          clang++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp/oreslang/runtime tests/ontology_portable_trace_v1_test.cpp -o "$RUNNER_TEMP/portable-san"
+          "$RUNNER_TEMP/portable-san" verification/ontology/js-trace-corpus-v1.txt
+      - name: Replay common portable inference work oracle
+        run: |
+          set -euo pipefail
+          node verification/ontology/emit-finite-ir-work-v1.mjs > "$RUNNER_TEMP/work.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/work.tsv")" -eq 1541
+          echo "5162fc70476c4ff239c2a78f7b3e4b80de074d7de3e5ed4f17c997eaaaee7a5e  $RUNNER_TEMP/work.tsv" | sha256sum -c -
+          g++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O2 -I src/main/cpp/oreslang/runtime tests/ontology_finite_work_v1_test.cpp -o "$RUNNER_TEMP/work"
+          "$RUNNER_TEMP/work" < "$RUNNER_TEMP/work.tsv"
+          clang++ -std=c++17 -Wall -Wextra -Wconversion -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp/oreslang/runtime tests/ontology_finite_work_v1_test.cpp -o "$RUNNER_TEMP/work-san"
+          "$RUNNER_TEMP/work-san" < "$RUNNER_TEMP/work.tsv"
+      - name: Replay multivalued typed domains and proof mutations
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Wpedantic -Werror -I src/main/cpp/oreslang/runtime tests/ontology_typed_domains_v1_test.cpp -o "$RUNNER_TEMP/typed-domains"
+          "$RUNNER_TEMP/typed-domains"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I src/main/cpp/oreslang/runtime tests/ontology_typed_domains_v1_test.cpp -o "$RUNNER_TEMP/typed-domains-san"
+          "$RUNNER_TEMP/typed-domains-san"
+      - name: Execute portable tuple order regression in optimized and sanitized native builds
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/ontology_tuple_order_v1_test.cpp)" = 1af1312f89068f60d5df008a04f28183df7c8752
+          g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Wpedantic -Werror -Isrc/main/cpp/oreslang/runtime tests/ontology_tuple_order_v1_test.cpp -o "$RUNNER_TEMP/tuple-order"
+          "$RUNNER_TEMP/tuple-order"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime tests/ontology_tuple_order_v1_test.cpp -o "$RUNNER_TEMP/tuple-order-san"
+          "$RUNNER_TEMP/tuple-order-san"
+      - name: Execute exhaustive typed join matrix regression
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/ontology_join_matrix_v1_test.cpp)" = ef8c33ea5db73a3f06d0d0e2b64f4f6edce72f61
+          g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Wpedantic -Werror -Isrc/main/cpp/oreslang/runtime tests/ontology_join_matrix_v1_test.cpp -o "$RUNNER_TEMP/join-matrix"
+          "$RUNNER_TEMP/join-matrix"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime tests/ontology_join_matrix_v1_test.cpp -o "$RUNNER_TEMP/join-matrix-san"
+          "$RUNNER_TEMP/join-matrix-san"
