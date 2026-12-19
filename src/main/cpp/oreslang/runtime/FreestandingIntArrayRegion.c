@@ -28,6 +28,12 @@ typedef struct {
 struct OresNativeIntArrayRegion {
     uint64_t live_count;
     uint64_t reserved_elements;
+    /* Same storage diagnostics as the hosted substrate; see
+     * NativeIntArrayRegion.c. Provider allocation wipes the region, so the
+     * counters start at zero without a .data phase. */
+    uint64_t buffer_admissions;
+    uint64_t growth_events;
+    uint64_t peak_reserved_elements;
     IntArraySlot arrays[MAX_ARRAY_SLOTS];
 };
 
@@ -226,6 +232,10 @@ OresNativeIntArrayStatus oreslang_int_array_try_reserve(
     slot->values = grown;
     region->reserved_elements += additional;
     slot->capacity = capacity;
+    ++region->buffer_admissions;
+    if (additional != capacity) ++region->growth_events;
+    if (region->reserved_elements > region->peak_reserved_elements)
+        region->peak_reserved_elements = region->reserved_elements;
     validate_region_accounting(region);
     return ORES_NATIVE_ARRAY_OK;
 }
@@ -290,6 +300,48 @@ void oreslang_int_array_set(
     IntArraySlot* slot = require_slot(region, handle);
     if (index >= slot->length) fail_closed();
     slot->values[index] = value;
+}
+
+OresNativeIntArrayStatus oreslang_int_array_try_clear(
+        OresNativeIntArrayRegion* region,
+        OresNativeIntArrayHandle handle) {
+    IntArraySlot* slot = require_slot(region, handle);
+    validate_region_accounting(region);
+    if (slot->length == 0) return ORES_NATIVE_ARRAY_OK;
+    erase_bytes(slot->values, (size_t)slot->length * sizeof(int64_t));
+    slot->length = 0;
+    return ORES_NATIVE_ARRAY_OK;
+}
+
+void oreslang_int_array_clear(
+        OresNativeIntArrayRegion* region,
+        OresNativeIntArrayHandle handle) {
+    if (oreslang_int_array_try_clear(region, handle) != ORES_NATIVE_ARRAY_OK)
+        fail_closed();
+}
+
+uint64_t oreslang_int_array_capacity(
+        OresNativeIntArrayRegion* region,
+        OresNativeIntArrayHandle handle) {
+    return require_slot(region, handle)->capacity;
+}
+
+uint64_t oreslang_int_array_buffer_admissions(
+        OresNativeIntArrayRegion* region) {
+    if (!region) fail_closed();
+    return region->buffer_admissions;
+}
+
+uint64_t oreslang_int_array_growth_events(
+        OresNativeIntArrayRegion* region) {
+    if (!region) fail_closed();
+    return region->growth_events;
+}
+
+uint64_t oreslang_int_array_peak_reserved_elements(
+        OresNativeIntArrayRegion* region) {
+    if (!region) fail_closed();
+    return region->peak_reserved_elements;
 }
 
 void oreslang_int_array_drop(

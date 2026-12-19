@@ -2551,10 +2551,11 @@ int main(int argc, char** argv) {
                                     oreslang::Expression::Kind::Variable ||
                                 !arrays.count(call.left->name))
                             return false;
+                        const bool clear = call.name == "clear";
                         const std::size_t expected =
-                            call.name == "add" ? 1 :
+                            (call.name == "add" || call.name == "reserve") ? 1 :
                             (call.name == "set" ? 2 : 0);
-                        if (expected == 0 ||
+                        if ((!clear && expected == 0) ||
                                 call.arguments.size() != expected)
                             return false;
                         for (const auto& argument : call.arguments) {

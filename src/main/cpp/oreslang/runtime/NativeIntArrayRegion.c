@@ -16,6 +16,15 @@ typedef struct {
 struct OresNativeIntArrayRegion {
     uint64_t live_count;
     uint64_t reserved_elements;
+    /* Monotonic storage-admission diagnostics for the region. They are not
+     * guest-visible semantics and never participate in quota accounting:
+     * they exist so a fixture can distinguish "empty vector, no buffer" from
+     * "buffer admitted then discarded", which ordering or stdout matching
+     * cannot observe. Logical handle acquisition is not an admission.
+     */
+    uint64_t buffer_admissions;
+    uint64_t growth_events;
+    uint64_t peak_reserved_elements;
     IntArraySlot arrays[MAX_ARRAY_SLOTS];
 };
 
@@ -255,6 +264,7 @@ OresNativeIntArrayStatus oreslang_int_array_try_reserve(
      * live guest data in a discarded allocator block. calloc also keeps
      * unused slots zeroed, and failure leaves the old owner untouched.
      */
+    const uint64_t previous_capacity = slot->capacity;
     int64_t* grown = (int64_t*)calloc((size_t)capacity, sizeof(int64_t));
     if (!grown) return ORES_NATIVE_ARRAY_NO_MEMORY;
     for (uint64_t i = 0; i < slot->length; ++i)
@@ -266,6 +276,10 @@ OresNativeIntArrayStatus oreslang_int_array_try_reserve(
     region->reserved_elements += additional;
     slot->capacity = capacity;
     slot->values = grown;
+    ++region->buffer_admissions;
+    if (previous_capacity != 0) ++region->growth_events;
+    if (region->reserved_elements > region->peak_reserved_elements)
+        region->peak_reserved_elements = region->reserved_elements;
     return ORES_NATIVE_ARRAY_OK;
 }
 
@@ -336,6 +350,53 @@ void oreslang_int_array_set(OresNativeIntArrayRegion* region,
     IntArraySlot* slot = require_slot(region, handle);
     if (index >= slot->length) fail_closed();
     slot->values[index] = value;
+}
+
+/* Drop every live element but keep the backing buffer. Capacity, reserved
+ * element accounting and the storage-admission counters are unchanged, so a
+ * resize-after-clear never admits a new buffer. This is the operation the
+ * collection-storage contract requires of clear(); a clear that frees and
+ * reallocates is a contract violation, not an optimization.
+ */
+OresNativeIntArrayStatus oreslang_int_array_try_clear(
+        OresNativeIntArrayRegion* region, OresNativeIntArrayHandle handle) {
+    IntArraySlot* slot = require_slot(region, handle);
+    validate_region_accounting(region);
+    if (slot->length == 0) return ORES_NATIVE_ARRAY_OK;
+    erase_backing_storage(slot->values, slot->length);
+    slot->length = 0;
+    return ORES_NATIVE_ARRAY_OK;
+}
+
+void oreslang_int_array_clear(OresNativeIntArrayRegion* region,
+                             OresNativeIntArrayHandle handle) {
+    if (oreslang_int_array_try_clear(region, handle) != ORES_NATIVE_ARRAY_OK)
+        fail_closed();
+}
+
+uint64_t oreslang_int_array_capacity(OresNativeIntArrayRegion* region,
+                                    OresNativeIntArrayHandle handle) {
+    return require_slot(region, handle)->capacity;
+}
+
+/* Region-wide storage diagnostics. `buffer_admissions` counts successful
+ * element-buffer allocations (not logical handles); `growth_events` counts
+ * admissions that replaced an existing buffer. An empty vector is therefore
+ * (0, 0), and clear() never moves either counter.
+ */
+uint64_t oreslang_int_array_buffer_admissions(OresNativeIntArrayRegion* region) {
+    if (!region) fail_closed();
+    return region->buffer_admissions;
+}
+
+uint64_t oreslang_int_array_growth_events(OresNativeIntArrayRegion* region) {
+    if (!region) fail_closed();
+    return region->growth_events;
+}
+
+uint64_t oreslang_int_array_peak_reserved_elements(OresNativeIntArrayRegion* region) {
+    if (!region) fail_closed();
+    return region->peak_reserved_elements;
 }
 
 void oreslang_int_array_drop(OresNativeIntArrayRegion* region,

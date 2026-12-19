@@ -1289,10 +1289,19 @@ void validate_i64_ownership(Program& program) {
                     if (!call.left)
                         reject(call, "native Array<int> mutation requires a named owner");
                     array_owner(*call.left, state, true);
-                    const std::size_t arity = call.name == "add" ? 1 :
-                                              call.name == "set" ? 2 : 0;
-                    if (!arity || call.arguments.size() != arity)
-                        reject(call, "native Array<int> effect supports only add(value) or set(index,value)");
+                    // clear() mutates length only and performs no allocation;
+                    // it is still a mutation, so the mutable-owner check above
+                    // applies exactly as it does to add/set.
+                    if (call.name == "clear") {
+                        if (!call.arguments.empty())
+                            reject(call, "native Array<int>.clear() takes no arguments");
+                    } else {
+                        const std::size_t arity =
+                            (call.name == "add" || call.name == "reserve") ? 1 :
+                            call.name == "set" ? 2 : 0;
+                        if (!arity || call.arguments.size() != arity)
+                            reject(call, "native Array<int> effect supports only add(value), set(index,value), clear() or reserve(capacity)");
+                    }
                     for (const auto& arg : call.arguments) check_value(*arg, state, functions);
                 } else if (call.kind == Expression::Kind::Call) {
                     check_call(call, state, functions);
