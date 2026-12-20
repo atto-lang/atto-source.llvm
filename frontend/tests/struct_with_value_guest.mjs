@@ -310,6 +310,16 @@ negatives.push(['delegation-unused-unresolved',delegationOwner('constructor(){co
 positives.push(['constructor-equal-join-after-prefix', decl.replace('self.x = x; self.y = y;', 'self.x = x; if y > 0 { self.y = y; } else { self.y = 0 - y; }') + '\n' + main, '30\n200\nfalse\n']);
 negatives.push(['constructor-disjoint-branch-init-then-fill', decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.y = y; } self.x = x; self.y = y;') + '\n' + main, /E_STRUCT_INIT/]);
 negatives.push(['constructor-missing-else-then-repeat', decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } self.x = x; self.y = y;') + '\n' + main, /E_STRUCT_INIT/]);
+positives.push(['virtual-make', decl+'\n'+main.replace('Point(10, 20)','Point::make(10, 20)'), '30\n200\nfalse\n']);
+for (const [id, expression, diagnostic] of [
+    ['wrong-kind', 'Point::new(10,20)', /E_TYPE/],
+    ['unknown', 'Missing::make(10,20)', /E_TYPE/],
+    ['arity', 'Point::make()', /E_ARITY/],
+    ['type', 'Point::make(true,20)', /E_TYPE/],
+    ['bare', 'Point::make', /E_SYNTAX/],
+]) {
+    negatives.push(['virtual-make-'+id, decl+'\n'+main.replace('Point(10, 20)',expression),diagnostic]);
+}
 const fixtureIds = [...positives, ...negatives].map(([id]) => id);
 assert.equal(new Set(fixtureIds).size, fixtureIds.length, 'duplicate guest fixture ID');
 const attoc = process.env.ATTOC || './target/debug/attoc';
