@@ -88,6 +88,20 @@
       "source_sha256": "8814fd504c414006570ae06b4059b777c84ef02882f6175978bb472a2bf1e6f6",
       "module_wrap": true,
       "output_sha256": "e68572c4e9af518416894bcdae6cad20bed7f9d464793f84be795e8901f60eae"
+    },
+    {
+      "source": "stdlib/core/borrow_ranges.atto",
+      "output": "stdlib/policy/core/borrow_ranges.atto",
+      "source_sha256": "aa51804b7c02259a92a15476cbd585ae256a1ffffef90005ac3e41e5f8f40bfd",
+      "module_wrap": true,
+      "output_sha256": "b3d763362d91f304ab37bca7de2957741bb1c644fcc358129e3517afe15688f8"
+    },
+    {
+      "source": "stdlib/std/fs_text_policy.atto",
+      "output": "stdlib/std/fs_text_policy.atto",
+      "source_sha256": "bb30c6f46eafc256e7401ea1b2a5b40b41cb33381051ae8702a69d573ea56057",
+      "module_wrap": true,
+      "output_sha256": "39dbd1caaec38c72c0a6e32f163d4ae22d38b1372f072c962af512551aacfc8d"
     }
   ]
 }

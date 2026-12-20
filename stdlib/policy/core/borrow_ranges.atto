@@ -1,4 +1,5 @@
-// llvm-owned Atto core range/loan arithmetic policy.
+define module borrow_ranges as
+// Shared Atto core range and loan-slot arithmetic.
 // A bool from this file is NEVER an authenticated borrow or move permit.
 // The typed compiler checker must prove region provenance, owner identity,
 // liveness, loan duration, Copy/Send/Sync, relocation and suspend boundaries.
@@ -42,3 +43,4 @@ pub fnc owner_move_slot_admissible(bool owner_live, int active_readers,
                                    bool writer_held): bool {
   return owner_live && active_readers == 0 && !writer_held;
 }
+end

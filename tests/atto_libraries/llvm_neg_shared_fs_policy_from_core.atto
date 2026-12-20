@@ -1,0 +1,9 @@
+// flags: --target=wasm32-unknown-unknown --library-profile=core
+// expect-reject
+// expect-error: std/* requires a hosted target
+import module fs_text_policy from "atto.std/fs_text_policy";
+
+pub fnc main(): int {
+  if fs_text_policy.fs_text_size_admissible(1, 1, 1) then return 42; fi
+  return 0;
+}
