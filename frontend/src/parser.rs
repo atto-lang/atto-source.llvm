@@ -4231,6 +4231,28 @@ impl Parser {
                 return Ok(Expr { kind: inner.kind, pos });
             }
             Tok::Ident(s) => match s.as_str() {
+                // Virtual construction has no receiver or static method lookup.
+                // Keep explicit make's private marker until nominal resolution.
+                _ if *self.peek_at(1) == Tok::ColonColon
+                    && matches!(self.word_at(2), Some("new" | "make")) => {
+                    let (owner, _) = self.ident("a nominal construction owner")?;
+                    self.advance(); // ::
+                    let make = self.is_word("make");
+                    // This profile admits only attached struct declarations.
+                    // Never defer a wrong-kind call to scalar expression lowering.
+                    if make != self.struct_value_bindings.is_some() {
+                        return Err(Diagnostic::new(pos, "E_TYPE",
+                            if make { "::make requires an attached value struct" }
+                            else { "::new requires an identity class" }));
+                    }
+                    self.advance(); // new or make
+                    let args = self.parse_args()?;
+                    if make {
+                        ExprKind::Call(format!("{STRUCT_MAKE_PREFIX}{owner}"), args)
+                    } else {
+                        ExprKind::New(owner, args)
+                    }
+                }
                 "Array" if self.fixed_array_slots && *self.peek_at(1) == Tok::Dot
                     && self.word_at(2) == Some("of") => {
                     self.advance(); self.advance(); self.advance();
