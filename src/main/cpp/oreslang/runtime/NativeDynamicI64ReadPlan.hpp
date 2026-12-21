@@ -1,8 +1,11 @@
 #pragma once
 #include "NativeSelectArbiter.hpp"
+#include "NativeReadyPolicy.hpp"
+#include <chrono>
 #include "NativeSelectableI64Channel.hpp"
 #include <algorithm>
 #include <atomic>
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -22,15 +25,56 @@ class NativeDynamicI64ReadPlan final {
 public:
     using Channel = NativeSelectableI64Channel<Capacity, Waiters>;
     using Key = std::int64_t;
+    struct Part { std::size_t index; std::int64_t value; };
     struct Result {
         Key key;
         std::size_t index;
         std::uint64_t version;
-        typename Channel::ReadResult read;
+        typename Channel::ReadResult read{};
+        std::size_t count = 0;
+        std::array<Part,64> parts{};
     };
 private:
     using Arbiter = NativeSelectArbiter<MaxArms>;
-    struct Arm { Key key; std::shared_ptr<Channel> source; };
+    using Sources = std::vector<std::shared_ptr<Channel>>;
+    using Status = typename Channel::CombinationStatus;
+    struct Operation {
+        virtual ~Operation() = default;
+        virtual Status attempt(Result&) = 0;
+        virtual void dispatch() = 0;
+    };
+    // Allocate every notification batch during admission, before any commit.
+    template<std::size_t N> struct Group final : Operation {
+        std::array<Channel*,N> sources{};
+        std::array<typename Channel::NotificationBatch,N> batches{};
+        std::size_t quorum;
+        Group(const Sources& list, std::size_t q) : quorum(q) {
+            for (std::size_t j=0;j<N;++j) sources[j]=list[j].get();
+        }
+        Status attempt(Result& out) override {
+            const auto r=Channel::try_read_combination_deferred(sources,quorum,batches);
+            out.count=r.count;
+            for (std::size_t j=0;j<r.count;++j) out.parts[j]={r.indices[j],r.values[j]};
+            return r.status;
+        }
+        void dispatch() override {
+            for (std::size_t j=0;j<quorum;++j) batches[j].dispatch();
+        }
+    };
+    using Policy = oreslang::NativeReadyPolicy<256>;
+    static std::int64_t now_ms() noexcept {
+        using namespace std::chrono;
+        static const auto origin=steady_clock::now();
+        return duration_cast<milliseconds>(steady_clock::now()-origin).count();
+    }
+    struct Arm {
+        Key key;
+        Sources sources;
+        std::size_t quorum = 1;
+        std::unique_ptr<Operation> (*make)(const Sources&,std::size_t) = nullptr;
+        // One activation shared across unchanged descriptors and pinned waits.
+        std::shared_ptr<Policy> policy{};
+    };
     struct Generation {
         std::vector<Arm> arms;
         std::uint64_t version = 0;
@@ -44,7 +88,10 @@ private:
     };
     struct Frame {
         std::shared_ptr<Generation> generation;
-        std::array<std::shared_ptr<Binding>,MaxArms> bindings{};
+        struct Physical { Channel* source; std::shared_ptr<Binding> binding; };
+        std::vector<Physical> physical;
+        std::array<std::size_t,MaxArms> offsets{};
+        std::array<std::unique_ptr<Operation>,MaxArms> groups{};
         std::array<typename Arbiter::Registration,MaxArms> registrations{};
         // Destroy first so cancellation callbacks still have valid slots.
         Arbiter arbiter;
@@ -54,6 +101,8 @@ public:
     class Wait final {
         friend class NativeDynamicI64ReadPlan;
         const bool live_;
+        bool exhausted_ = false;
+        std::optional<std::int64_t> wake_at_;
         std::shared_ptr<std::atomic<bool>> signal_ = std::make_shared<std::atomic<bool>>(false);
         std::unique_ptr<Frame> frame_;
         std::optional<Result> result_;
@@ -61,30 +110,38 @@ public:
 
         std::unique_ptr<Frame> prepare(const std::shared_ptr<Generation>& generation) {
             auto next = std::make_unique<Frame>(generation);
-            std::array<bool,MaxArms> taken{};
+            std::array<bool,256> taken{};
             for (std::size_t i=0; i<generation->arms.size(); ++i) {
-                auto& binding = next->bindings[i];
-                const auto& source = generation->arms[i].source;
-                if (frame_) {
-                    const auto& old = frame_->generation->arms;
-                    for (std::size_t j=0; j<old.size(); ++j) {
-                        if (!taken[j] && old[j].source == source) {
-                            taken[j] = true;
-                            binding = frame_->bindings[j];
-                            break;
+                const auto& arm=generation->arms[i];
+                if (arm.make) next->groups[i]=arm.make(arm.sources,arm.quorum);
+                const auto first=next->physical.size();
+                next->offsets[i]=first;
+                for (const auto& source: arm.sources) {
+                    std::shared_ptr<Binding> binding;
+                    if (frame_) {
+                        const auto& old=frame_->physical;
+                        for (std::size_t j=0; j<old.size(); ++j) {
+                            if (!taken[j] && old[j].source==source.get()) {
+                                taken[j]=true;
+                                binding=old[j].binding;
+                                break;
+                            }
                         }
                     }
+                    if (!binding) {
+                        binding=std::make_shared<Binding>();
+                        binding->sub=source->subscribe_readable_advisory(
+                            [signal=signal_](const auto&) noexcept {
+                                signal->store(true,std::memory_order_release);
+                            });
+                    }
+                    next->physical.push_back({source.get(),std::move(binding)});
                 }
-                if (!binding) {
-                    binding = std::make_shared<Binding>();
-                    binding->sub = source->subscribe_readable_advisory(
-                        [signal=signal_](const auto&) noexcept {
-                            signal->store(true,std::memory_order_release);
-                        });
-                }
-                auto& reg = next->registrations[i];
-                reg = next->arbiter.register_case(i);
-                reg.arm([slot=&binding]() noexcept { slot->reset(); });
+                auto& reg=next->registrations[i];
+                reg=next->arbiter.register_case(i);
+                reg.arm([frame=next.get(),first,last=next->physical.size()]() noexcept {
+                    for (auto j=first;j<last;++j) frame->physical[j].binding.reset();
+                });
             }
             return next;
         }
@@ -92,8 +149,16 @@ public:
         Wait(const Wait&) = delete;
         Wait& operator=(const Wait&) = delete;
         bool pending() const noexcept { return bool(frame_); }
+        bool exhausted() const noexcept { return exhausted_; }
+        // The owner schedules the next pump at this advisory delay, or sooner
+        // on channel notification. Never pay policy credit at timer delivery.
+        std::optional<std::int64_t> delay_ms() const noexcept {
+            if (!pending() || !wake_at_) return std::nullopt;
+            return std::max<std::int64_t>(0,*wake_at_-now_ms());
+        }
         bool notified() const noexcept {
-            return pending() && signal_->load(std::memory_order_acquire);
+            return pending() && (signal_->load(std::memory_order_acquire) ||
+                (wake_at_ && now_ms()>=*wake_at_));
         }
         const std::optional<Result>& result() const noexcept { return result_; }
         bool cancel() {
@@ -109,19 +174,42 @@ public:
             auto& f = *frame_;
             auto& g = *f.generation;
             const auto n = g.arms.size();
+            wake_at_.reset();
+            std::size_t impossible=0;
             for (std::size_t k=0; k<n; ++k) {
-                const auto i = (g.cursor+k)%n;
-                const auto& a = g.arms[i];
-                typename Channel::ReadResult read;
+                const auto i=(g.cursor+k)%n;
+                const auto& a=g.arms[i];
+                Result out{a.key,i,g.version};
                 typename Channel::NotificationBatch batch;
                 if (!f.registrations[i].try_win_if([&]{
-                    return a.source->try_commit_read(f.bindings[i]->sub,read,batch);
+                    if (f.groups[i]) {
+                        const auto tick=now_ms();
+                        const auto gate=a.policy->next_eligible(tick);
+                        if (gate.kind==ReadyDeadlineKind::future) {
+                            if (!wake_at_ || gate.tick<*wake_at_) wake_at_=gate.tick;
+                            return false;
+                        }
+                        if (gate.kind!=ReadyDeadlineKind::ready) { ++impossible; return false; }
+                        const auto status=f.groups[i]->attempt(out);
+                        if (status==Status::Value && !a.policy->try_commit(tick,true))
+                            std::terminate(); // internal invariant: same owner and tick
+                        if (status==Status::Exhausted) ++impossible;
+                        return status==Status::Value;
+                    }
+                    const auto& sub=f.physical[f.offsets[i]].binding->sub;
+                    return a.sources.front()->try_commit_read(sub,out.read,batch);
                 })) continue;
-                result_ = Result{a.key,i,g.version,read};
-                g.cursor = (i+1)%n;
+                result_=out;
+                g.cursor=(i+1)%n;
+                auto group=std::move(f.groups[i]);
                 frame_.reset();
-                batch.dispatch();
+                if (group) group->dispatch();
+                else batch.dispatch();
                 return true;
+            }
+            if (n && impossible==n) {
+                exhausted_=true;
+                frame_.reset();
             }
             return false;
         }
@@ -180,15 +268,40 @@ public:
 
     void put(Key key, std::shared_ptr<Channel> source) {
         if (!source) throw std::invalid_argument("null select source");
-        auto arms = generation_->arms;
-        auto it = std::find_if(arms.begin(),arms.end(),[key](auto& arm){return arm.key==key;});
-        if (it != arms.end()) it->source = std::move(source);
-        else {
-            if (arms.size() == MaxArms) throw std::overflow_error("arm limit");
-            arms.push_back({key,std::move(source)});
+        replace({key,{std::move(source)}});
+    }
+    // ANY = 1, ALL = N. Intermediate quorums select exactly q inputs.
+    template<std::size_t N>
+    void put_combination(Key key, const std::array<std::shared_ptr<Channel>,N>& sources,
+                         std::size_t quorum, ReadyPolicyConfig config = {}) {
+        static_assert(N>=2 && N<=64);
+        if (!quorum || quorum>N) throw std::invalid_argument("invalid quorum");
+        for (std::size_t j=0;j<N;++j) {
+            if (!sources[j] || std::find(sources.begin(),sources.begin()+j,sources[j])!=sources.begin()+j)
+                throw std::invalid_argument("distinct select sources required");
         }
+        auto policy=std::make_shared<Policy>(config);
+        if (policy->probe(0)==ReadyDecision::invalid) throw std::invalid_argument("invalid read policy");
+        replace({key,Sources(sources.begin(),sources.end()),quorum,
+            [](const Sources& list, std::size_t q) -> std::unique_ptr<Operation> {
+                return std::make_unique<Group<N>>(list,q);
+            },std::move(policy)});
+    }
+private:
+    void replace(Arm next) {
+        auto arms=generation_->arms;
+        auto it=std::find_if(arms.begin(),arms.end(),[&](auto& arm){return arm.key==next.key;});
+        if (it!=arms.end()) *it=std::move(next);
+        else {
+            if (arms.size()==MaxArms) throw std::overflow_error("arm limit");
+            arms.push_back(std::move(next));
+        }
+        std::size_t total=0;
+        for (const auto& arm:arms) total+=arm.sources.size();
+        if (total>256) throw std::overflow_error("physical endpoint limit");
         publish(std::move(arms));
     }
+public:
     bool remove(Key key) {
         auto arms = generation_->arms;
         if (!std::erase_if(arms,[key](auto& arm){return arm.key==key;})) return false;

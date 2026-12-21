@@ -141,7 +141,112 @@ static void producer_race() {
         need(!b->pending_readers());
     }
 }
+template<std::size_t N> static void masks() {
+    for (std::size_t mask=0;mask<(1u<<N);++mask) for(std::size_t q=1;q<=N;++q) {
+        Plan p;
+        std::array<std::shared_ptr<Channel>,N> src;
+        std::vector<std::size_t> ready;
+        for(std::size_t j=0;j<N;++j) {
+            src[j]=channel();
+            if(mask&(1u<<j)){
+                need(src[j]->try_write(static_cast<int>(j)-2));
+                ready.push_back(j);
+            }
+        }
+        p.put_combination(7,src,q);
+        auto w=p.select_live();
+        if (ready.size()<q) need(w->pending() && w->cancel());
+        else {
+            const auto& r=w->result().value();
+            need(r.count==q && r.key==7 && r.version==1);
+            for(std::size_t j=0;j<q;++j) {
+                need(r.parts[j].index==ready[j]);
+                need(r.parts[j].value==static_cast<int>(ready[j])-2);
+            }
+            ready.erase(ready.begin(),ready.begin()+q);
+        }
+        for(std::size_t j=0;j<N;++j){
+            need(!src[j]->pending_readers());
+            need(src[j]->size()==std::size_t(std::find(ready.begin(),ready.end(),j)!=ready.end()));
+        }
+    }
+}
+static void group_edits() {
+    Plan p;
+    auto a=channel(),b=channel(),c=channel(),d=channel();
+    p.put_combination(1,std::array{a,b},2);
+    auto pinned=p.select(), live=p.select_live();
+    auto u=d->subscribe_readable_advisory([](const auto&){});
+    auto v=d->subscribe_readable_advisory([](const auto&){});
+    must_overflow([&]{p.put_combination(1,std::array{b,c,d},2);});
+    need(p.version()==1 && !c->pending_readers() && b->pending_readers()==2);
+    need(u.close() && v.close());
+    need(a->try_write(3) && !live->pump() && a->size()==1);
+    p.put_combination(1,std::array{b,c},2);
+    need(b->try_write(5) && c->try_write(6) && live->pump());
+    need(live->result()->parts[1].value==6 && live->result()->version==2);
+    need(!pinned->pump() && a->size()==1);
+    need(b->close() && !pinned->pump() && pinned->exhausted() && !pinned->pending());
+    need(a->size()==1 && !a->pending_readers() && !b->pending_readers());
+    try {p.put_combination(1,std::array{a,a},1);need(false);} catch(const std::invalid_argument&) {}
+    need(p.version()==2);
+    p.put(2,d);
+    auto w=p.select_live();
+    need(d->try_write(9) && w->pump() && w->result()->key==2);
+}
+static void competing_groups() {
+    for(int i=0;i<128;++i) {
+        auto a=channel(), b=channel();
+        need(a->try_write(12) && b->try_write(30));
+        std::barrier start(2);
+        std::array<int,2> won{};
+        auto compete=[&](int k) {
+            Plan p;
+            p.put_combination(1,k ? std::array{a,b} : std::array{b,a},2);
+            start.arrive_and_wait();
+            auto w=p.select_live();
+            if(w->result()){
+                const auto& r=*w->result();
+                need(r.count==2 && r.parts[0].value+r.parts[1].value==42);
+                won[k]=1;
+            } else need(w->cancel());
+        };
+        std::thread peer(compete,1);
+        compete(0);
+        peer.join();
+        need(won[0]+won[1]==1 && !a->size() && !b->size());
+        need(!a->pending_readers() && !b->pending_readers());
+    }
+}
+static void policies() {
+    Plan p;
+    auto a=channel(), b=channel(), c=channel();
+    p.put_combination(1,std::array{a,b},2,{0,0,0,0,1});
+    need(a->try_write(1) && a->try_write(2));
+    auto miss=p.select_live();
+    need(miss->cancel() && b->try_write(3) && b->try_write(4));
+    need(p.select()->result()->count==2);
+    p.put(2,c);
+    auto w=p.select_live();
+    need(w->pending() && a->size()==1 && b->size()==1);
+    need(p.remove(2) && w->exhausted());
+    p.put_combination(1,std::array{a,b},1,{1,20,0,0,0});
+    need(p.select()->result()->count==1);
+    p.put(2,c);
+    auto delayed=p.select_live();
+    if (delayed->pending()) {
+        need(delayed->delay_ms().has_value());
+        std::this_thread::sleep_for(std::chrono::milliseconds(*delayed->delay_ms()+2));
+        need(delayed->notified() && delayed->pump());
+    }
+    need(delayed->result()->parts[0].value==4);
+    need(!a->pending_readers() && !b->pending_readers() && !c->pending_readers());
+}
 int main() {
+    policies();
+    competing_groups();
+    std::cout<<"COMPOUND_SELECT_PASS reversed_order_races=128\n";
+    masks<2>(); masks<3>(); masks<4>(); masks<5>(); masks<6>(); group_edits();
     pinned_live(); rollback(); fair_and_close(); histories(); producer_race();
     std::cout<<"NATIVE_LIVE_PLAN_PASS histories=16807 races=256\n";
 }
