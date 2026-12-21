@@ -75,6 +75,15 @@ private:
         // One activation shared across unchanged descriptors and pinned waits.
         std::shared_ptr<Policy> policy{};
     };
+    static bool impossible(const Arm& arm) {
+        std::size_t possible=0;
+        for (const auto& ch:arm.sources) {
+            // After close the queue can only shrink. A positive result is
+            // advisory and will be rechecked under the ordered commit locks.
+            if ((!ch->closed() || ch->size()) && ++possible>=arm.quorum) return false;
+        }
+        return true;
+    }
     struct Generation {
         std::vector<Arm> arms;
         std::uint64_t version = 0;
@@ -83,6 +92,9 @@ private:
     // A physical subscription may be shared by old and proposed frames
     // of the same invocation while an edit is being prepared.
     struct Binding {
+        // A callback captured before rollback/removal may still run. It
+        // must only signal the physical registration that issued it.
+        std::shared_ptr<std::atomic<bool>> signal=std::make_shared<std::atomic<bool>>(false);
         typename Channel::Subscription sub;
         ~Binding() { sub.close(); }
     };
@@ -91,6 +103,14 @@ private:
         struct Physical { Channel* source; std::shared_ptr<Binding> binding; };
         std::vector<Physical> physical;
         std::array<std::size_t,MaxArms> offsets{};
+        std::array<bool,MaxArms> disabled{};
+        void disable(std::size_t i) noexcept {
+            if (disabled[i]) return;
+            disabled[i]=true;
+            groups[i].reset();
+            for (std::size_t j=0;j<generation->arms[i].sources.size();++j)
+                physical[offsets[i]+j].binding.reset();
+        }
         std::array<std::unique_ptr<Operation>,MaxArms> groups{};
         std::array<typename Arbiter::Registration,MaxArms> registrations{};
         // Destroy first so cancellation callbacks still have valid slots.
@@ -103,7 +123,7 @@ public:
         const bool live_;
         bool exhausted_ = false;
         std::optional<std::int64_t> wake_at_;
-        std::shared_ptr<std::atomic<bool>> signal_ = std::make_shared<std::atomic<bool>>(false);
+        std::optional<ReadyDeadlineKind> policy_error_;
         std::unique_ptr<Frame> frame_;
         std::optional<Result> result_;
         explicit Wait(bool live) : live_(live) {}
@@ -113,7 +133,16 @@ public:
             std::array<bool,256> taken{};
             for (std::size_t i=0; i<generation->arms.size(); ++i) {
                 const auto& arm=generation->arms[i];
-                if (arm.make) next->groups[i]=arm.make(arm.sources,arm.quorum);
+                if (arm.make) {
+                    const auto gate=arm.policy->next_eligible(now_ms());
+                    if (gate.kind==ReadyDeadlineKind::exhausted ||
+                        ((gate.kind==ReadyDeadlineKind::ready || gate.kind==ReadyDeadlineKind::future)
+                         && impossible(arm))) {
+                        next->disabled[i]=true;
+                        continue;
+                    }
+                    next->groups[i]=arm.make(arm.sources,arm.quorum);
+                }
                 const auto first=next->physical.size();
                 next->offsets[i]=first;
                 for (const auto& source: arm.sources) {
@@ -121,7 +150,7 @@ public:
                     if (frame_) {
                         const auto& old=frame_->physical;
                         for (std::size_t j=0; j<old.size(); ++j) {
-                            if (!taken[j] && old[j].source==source.get()) {
+                            if (!taken[j] && old[j].binding && old[j].source==source.get()) {
                                 taken[j]=true;
                                 binding=old[j].binding;
                                 break;
@@ -131,7 +160,7 @@ public:
                     if (!binding) {
                         binding=std::make_shared<Binding>();
                         binding->sub=source->subscribe_readable_advisory(
-                            [signal=signal_](const auto&) noexcept {
+                            [signal=binding->signal](const auto&) noexcept {
                                 signal->store(true,std::memory_order_release);
                             });
                     }
@@ -149,6 +178,7 @@ public:
         Wait(const Wait&) = delete;
         Wait& operator=(const Wait&) = delete;
         bool pending() const noexcept { return bool(frame_); }
+        auto policy_error() const noexcept { return policy_error_; }
         bool exhausted() const noexcept { return exhausted_; }
         // The owner schedules the next pump at this advisory delay, or sooner
         // on channel notification. Never pay policy credit at timer delivery.
@@ -157,8 +187,11 @@ public:
             return std::max<std::int64_t>(0,*wake_at_-now_ms());
         }
         bool notified() const noexcept {
-            return pending() && (signal_->load(std::memory_order_acquire) ||
-                (wake_at_ && now_ms()>=*wake_at_));
+            if (!frame_) return false;
+            if (wake_at_ && now_ms()>=*wake_at_) return true;
+            for (const auto& part:frame_->physical)
+                if (part.binding && part.binding->signal->load(std::memory_order_acquire)) return true;
+            return false;
         }
         const std::optional<Result>& result() const noexcept { return result_; }
         bool cancel() {
@@ -170,30 +203,48 @@ public:
             if (!frame_) return false;
             // Clear before scanning. A racing producer either becomes visible
             // to try_commit_read or leaves a wake for a later owner turn.
-            signal_->exchange(false,std::memory_order_acq_rel);
+            for (const auto& part:frame_->physical)
+                if (part.binding) part.binding->signal->exchange(false,std::memory_order_acq_rel);
             auto& f = *frame_;
             auto& g = *f.generation;
             const auto n = g.arms.size();
             wake_at_.reset();
             std::size_t impossible=0;
+            const auto tick=now_ms();
+            std::array<ReadyDeadline,MaxArms> gates{};
+            for (std::size_t i=0;i<n;++i) {
+                if (f.disabled[i]) { ++impossible; continue; }
+                if (!f.groups[i]) continue;
+                const auto& arm=g.arms[i];
+                const auto gate=arm.policy->next_eligible(tick);
+                if (gate.kind==ReadyDeadlineKind::invalid || gate.kind==ReadyDeadlineKind::out_of_range) {
+                    policy_error_=gate.kind;
+                    frame_.reset();
+                    return false;
+                }
+                gates[i]=gate;
+                if (gate.kind==ReadyDeadlineKind::exhausted || NativeDynamicI64ReadPlan::impossible(arm)) {
+                    f.disable(i);
+                    ++impossible;
+                }
+            }
             for (std::size_t k=0; k<n; ++k) {
                 const auto i=(g.cursor+k)%n;
+                if (f.disabled[i]) continue;
                 const auto& a=g.arms[i];
                 Result out{a.key,i,g.version};
                 typename Channel::NotificationBatch batch;
                 if (!f.registrations[i].try_win_if([&]{
                     if (f.groups[i]) {
-                        const auto tick=now_ms();
-                        const auto gate=a.policy->next_eligible(tick);
+                        const auto gate=gates[i];
                         if (gate.kind==ReadyDeadlineKind::future) {
                             if (!wake_at_ || gate.tick<*wake_at_) wake_at_=gate.tick;
                             return false;
                         }
-                        if (gate.kind!=ReadyDeadlineKind::ready) { ++impossible; return false; }
                         const auto status=f.groups[i]->attempt(out);
                         if (status==Status::Value && !a.policy->try_commit(tick,true))
                             std::terminate(); // internal invariant: same owner and tick
-                        if (status==Status::Exhausted) ++impossible;
+                        if (status==Status::Exhausted) { f.disable(i); ++impossible; }
                         return status==Status::Value;
                     }
                     const auto& sub=f.physical[f.offsets[i]].binding->sub;

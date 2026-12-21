@@ -242,7 +242,60 @@ static void policies() {
     need(delayed->result()->parts[0].value==4);
     need(!a->pending_readers() && !b->pending_readers() && !c->pending_readers());
 }
+static void arm_retirement() {
+    using Tight = oreslang::runtime::NativeDynamicI64ReadPlan<1,1,4,2>;
+    auto a=std::make_shared<Tight::Channel>();
+    auto b=std::make_shared<Tight::Channel>();
+    auto c=std::make_shared<Tight::Channel>();
+    Tight p;
+    p.put_combination(1,std::array{a,b},2,{0,0,0,0,1});
+    p.put(2,c);
+    need(a->try_write(1) && b->try_write(2));
+    need(p.select()->result()->key==1);
+    auto w=p.select_live();
+    need(!a->pending_readers() && !b->pending_readers());
+    p.put(3,a);
+    need(a->pending_readers()==1 && a->try_write(0));
+    need(w->notified() && w->pump() && w->result()->index==2);
+    need(p.remove(3));
+    p.put_combination(1,std::array{a,b},2);
+    auto y=p.select_live();
+    need(b->close() && !y->pump() && y->pending());
+    need(!a->pending_readers() && !b->pending_readers());
+    p.put(3,a);
+    need(a->try_write(-1) && y->notified() && y->pump());
+    need(y->result()->key==3);
+}
+static void rejected_edit_signal() {
+    Plan p;
+    auto a=channel(), b=channel(), c=channel();
+    p.put(1,a);
+    auto w=p.select_live();
+    auto h1=c->subscribe_readable_advisory([](const auto&){});
+    auto h2=c->subscribe_readable_advisory([](const auto&){});
+    need(b->try_write(5));
+    must_overflow([&]{ p.put_combination(2,std::array{b,c},1); });
+    need(!w->notified() && b->size()==1 && !b->pending_readers());
+    need(h1.close() && h2.close() && a->try_write(4));
+    need(w->notified() && w->pump() && w->result()->key==1);
+}
+static void overflow_before_sibling() {
+    Plan p;
+    auto a=channel(), b=channel(), c=channel();
+    p.put_combination(1,std::array{a,b},1,{0,0,0,std::numeric_limits<std::int64_t>::max(),0});
+    p.put(2,c);
+    need(p.select_live()->cancel()); // initialize the monotonic clock before the first commit
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    need(a->try_write(1) && p.select()->result()->key==1);
+    need(c->try_write(42));
+    auto w=p.select_live();
+    need(!w->pending() && !w->exhausted() && !w->result());
+    need(w->policy_error()==oreslang::ReadyDeadlineKind::out_of_range);
+    need(c->size()==1 && !a->pending_readers() && !b->pending_readers() && !c->pending_readers());
+}
 int main() {
+    overflow_before_sibling();
+    rejected_edit_signal(); arm_retirement();
     policies();
     competing_groups();
     std::cout<<"COMPOUND_SELECT_PASS reversed_order_races=128\n";
