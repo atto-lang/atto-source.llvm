@@ -2,6 +2,6 @@
 # tests/borrow_conformance_l1.sh verifies these blob SHAs; refresh all three
 # lines together when re-vendoring (never edit the corpus files here).
 source=atto-lang/atto-borrow-checker.rs
-commit=f8ecc9669d7442204ba43a04df2a35c9fbe126a0
+commit=fe62fd8824cc9f13c570b94a41f57a25460ec1e0
 graph-cases-v1.json=c451e7b94a393d114cbba830c951134a75f58661
-graph-cases-hybrid-v1.json=97ec3b8b5a8933961f34d1a828f5c19a3ebac742
+graph-cases-hybrid-v1.json=2948ff3b9671acff2cbdeb44d4dba2e6a76bcfee
