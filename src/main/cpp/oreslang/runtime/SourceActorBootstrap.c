@@ -71,6 +71,8 @@ typedef struct {
     const unsigned char* pending_new_mutable;
     uint64_t pending_new_fields;
     uint64_t pending_new_slots;
+    uint64_t pending_budget;           /* staged-byte budget, UINT64_MAX = unlimited */
+    uint64_t pending_old_fields;       /* old field count for evidence, 0 = unknown */
     /* Slot capacity the latest PUBLISHED route expects (guarded by group.mutex). */
     uint64_t published_slots;
     atomic_int route_pending;
@@ -1016,7 +1018,8 @@ typedef struct {
 static int evidence_migrate(void* raw, const int64_t* old_fields, uint64_t old_count,
                             int64_t* new_fields, uint64_t new_count) {
     EvidenceMigrate* w = (EvidenceMigrate*)raw;
-    w->before = (int64_t*)malloc((old_count ? old_count : 1) * sizeof(int64_t));
+    if (!w->before) w->before = (int64_t*)malloc((old_count ? old_count : 1) * sizeof(int64_t));
+    else if (w->count != old_count) return 1;     /* pre-read disagrees with migrator input */
     if (w->before) {
         memcpy(w->before, old_fields, old_count * sizeof(int64_t));
         w->count = old_count;
@@ -1070,6 +1073,8 @@ static void adopt_pending_code(SourceActor* instance) {
     const unsigned char* const new_mutable = instance->pending_new_mutable;
     const uint64_t new_fields = instance->pending_new_fields;
     const uint64_t new_slots = instance->pending_new_slots;
+    const uint64_t budget = instance->pending_budget;
+    const uint64_t old_fields = instance->pending_old_fields;
     instance->pending_on_message = NULL;
     instance->pending_lease = NULL;
     instance->pending_generation = 0;
@@ -1091,9 +1096,21 @@ static void adopt_pending_code(SourceActor* instance) {
      * carrier. Same incarnation (#662 §1); the fresh heap domain makes every
      * token minted by the old heap stale. Bounded and I/O-free by contract. */
     EvidenceMigrate wrapped = {migrate, migrate_context, NULL, 0};
+    if (old_fields) {
+        /* Read the old heap BEFORE the migration call, so a refusal that
+         * happens before the migrator runs (e.g. over budget) has evidence. */
+        wrapped.before = (int64_t*)malloc(old_fields * sizeof(int64_t));
+        if (wrapped.before) {
+            OresActorTurn t = ores_actor_i64_heap_enter(instance->heap, instance->id, 1);
+            for (uint64_t i = 0; i < old_fields; ++i)
+                wrapped.before[i] = ores_actor_i64_heap_field_read(instance->heap, t.domain, t.epoch, i);
+            ores_actor_i64_heap_leave(instance->heap, t);
+            wrapped.count = old_fields;
+        }
+    }
     OresActorI64Heap* next = NULL;
-    const int status = atto_actor_heap_migrate_v1(instance->heap, instance->id, 1, 1,
-        new_slots, new_fields, new_mutable, evidence_migrate, &wrapped, &next);
+    const int status = atto_actor_heap_migrate_budgeted_v1(instance->heap, instance->id, 1, 1,
+        new_slots, new_fields, new_mutable, evidence_migrate, &wrapped, budget, &next);
     capture_evidence(instance, &wrapped, status);
 
     group_lock();
@@ -1436,6 +1453,7 @@ static int publish_route(
         OresSourceActorId identity, OresSourceActorMessage on_message,
         uint64_t old_slots, uint64_t slots, uint64_t new_fields,
         const unsigned char* new_mutable, AttoActorStateMigrateV1 migrate, void* context,
+        uint64_t budget, uint64_t old_fields,
         AttoActorCodeLeaseV1* lease, uint64_t expected_generation, uint64_t* out_generation) {
     if (!on_message || !out_generation || (lease && !lease->release) || !slots)
         return ATTO_ACTOR_CODE_SHAPE_MISMATCH;
@@ -1475,6 +1493,8 @@ static int publish_route(
         actor->pending_new_mutable = new_mutable;
         actor->pending_new_fields = new_fields;
         actor->pending_new_slots = slots;
+        actor->pending_budget = budget;
+        actor->pending_old_fields = old_fields;
         actor->published_slots = slots;
         actor->published_generation = next;
         atomic_store_explicit(&actor->route_pending, 1, memory_order_release);
@@ -1490,7 +1510,7 @@ int atto_source_actor_publish_code_v1(
         AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
         uint64_t* out_generation) {
     return publish_route(identity, on_message, fields, fields, 0, NULL, NULL, NULL,
-                         lease, expected_generation, out_generation);
+                         UINT64_MAX, 0, lease, expected_generation, out_generation);
 }
 
 int atto_source_actor_publish_migration_v1(
@@ -1500,11 +1520,34 @@ int atto_source_actor_publish_migration_v1(
         AttoActorStateMigrateV1 migrate, void* context,
         AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
         uint64_t* out_generation) {
-    if (!migrate || !new_field_mutable || !new_fields || new_fields > new_slots)
+    return atto_source_actor_publish_migration_budgeted_v1(identity, on_message, old_slots,
+        0, new_slots, new_fields, new_field_mutable, migrate, context, UINT64_MAX,
+        lease, expected_generation, out_generation);
+}
+
+int atto_source_actor_publish_migration_budgeted_v1(
+        OresSourceActorId identity, OresSourceActorMessage on_message,
+        uint64_t old_slots, uint64_t old_fields, uint64_t new_slots, uint64_t new_fields,
+        const unsigned char* new_field_mutable,
+        AttoActorStateMigrateV1 migrate, void* context, uint64_t budget_bytes,
+        AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
+        uint64_t* out_generation) {
+    if (!migrate || !new_field_mutable || !new_fields || new_fields > new_slots
+        || old_fields > old_slots)
         return ATTO_ACTOR_CODE_SHAPE_MISMATCH;
     return publish_route(identity, on_message, old_slots, new_slots, new_fields,
-                         new_field_mutable, migrate, context, lease,
-                         expected_generation, out_generation);
+                         new_field_mutable, migrate, context, budget_bytes, old_fields,
+                         lease, expected_generation, out_generation);
+}
+
+uint64_t atto_source_actor_migration_staged_bytes_v1(
+        OresSourceActorId identity, uint64_t new_slots, uint64_t new_fields) {
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    const uint64_t bytes = actor
+        ? atto_actor_heap_migrate_staged_bytes_v1(actor->heap, new_slots, new_fields) : 0;
+    group_unlock();
+    return bytes;
 }
 
 int atto_source_actor_route_failure_v1(OresSourceActorId identity) {
