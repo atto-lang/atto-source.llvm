@@ -99,6 +99,12 @@ struct RegionMoveLowering {
     llvm::Value* result_destination = nullptr;
     llvm::Value* result_region = nullptr;
     const NativeClassLayouts* layouts = nullptr;
+    // clear() lowers to the capacity-preserving ABI entry, never to
+    // drop+new. Declared last so existing aggregate initialisers are stable.
+    llvm::FunctionCallee array_clear;
+    // reserve(capacity) is the only shape that can make later pushes
+    // allocation-free; it lowers to the failure-atomic checked reservation.
+    llvm::FunctionCallee array_reserve;
     const Program* sum_program = nullptr;
     llvm::FunctionCallee sum_check;
     const std::unordered_map<std::string, ActorRegionFieldLowering>* actor_region_fields = nullptr;
@@ -582,6 +588,33 @@ llvm::Value* lower(const Expression& expr,
                 builder.CreateCall(moves->array_set,
                     {selected_region, handle, args[0], args[1]});
                 return llvm::ConstantInt::get(i64, 0); // compiler-only discarded ANF effect status
+            }
+            if (expr.name == "clear" && args.empty()) {
+                // Capacity-preserving: never a drop+new pair, which would
+                // re-admit the backing buffer and break CS07.
+                builder.CreateCall(moves->array_clear, {selected_region, handle});
+                return llvm::ConstantInt::get(i64, 0);
+            }
+            if (expr.name == "reserve" && args.size() == 1) {
+                // Failure-atomic: a failed reservation leaves the handle,
+                // length, capacity and elements untouched, so the guest takes
+                // the same checked resource-failure path as a failed append.
+                llvm::Value* status = builder.CreateCall(moves->array_reserve,
+                    {selected_region, handle, args[0]}, "array.reserve.status");
+                llvm::BasicBlock* proceed = llvm::BasicBlock::Create(
+                    builder.getContext(), "array.reserve.ok",
+                    builder.GetInsertBlock()->getParent());
+                llvm::BasicBlock* failed = llvm::BasicBlock::Create(
+                    builder.getContext(), "array.reserve.error",
+                    builder.GetInsertBlock()->getParent());
+                builder.CreateCondBr(builder.CreateICmpEQ(status,
+                    llvm::ConstantInt::get(status->getType(), 0),
+                    "array.reserve.success"), proceed, failed);
+                builder.SetInsertPoint(failed);
+                builder.CreateStore(status, moves->array_failure_status);
+                builder.CreateBr(moves->resource_failure);
+                builder.SetInsertPoint(proceed);
+                return llvm::ConstantInt::get(i64, 0);
             }
             throw std::runtime_error("unsupported Array<int> native method");
         }
@@ -2132,7 +2165,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 });
         });
     llvm::FunctionCallee arrayOpen, arrayNew, arrayAdd, arrayGet, arraySet,
-                         arrayLength, arrayDrop, arrayClose, arrayAbort,
+                         arrayClear, arrayReserve, arrayLength, arrayDrop, arrayClose, arrayAbort,
                          arrayPrepareFilledMany, arrayCommitMany, arrayTransferMany, arrayUnhandled;
     if (has_array_bindings) {
         auto* voidTy = llvm::Type::getVoidTy(context);
@@ -2169,6 +2202,10 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             llvm::FunctionType::get(i64, {native_ptr, i64, i64}, false));
         arraySet = module.getOrInsertFunction("oreslang_int_array_set",
             llvm::FunctionType::get(voidTy, {native_ptr, i64, i64, i64}, false));
+        arrayClear = module.getOrInsertFunction("oreslang_int_array_clear",
+            llvm::FunctionType::get(voidTy, {native_ptr, i64}, false));
+        arrayReserve = module.getOrInsertFunction("oreslang_int_array_try_reserve",
+            llvm::FunctionType::get(i32, {native_ptr, i64, i64}, false));
         arrayLength = module.getOrInsertFunction("oreslang_int_array_length",
             llvm::FunctionType::get(i64, {native_ptr, i64}, false));
         arrayDrop = module.getOrInsertFunction("oreslang_int_array_drop",
@@ -2676,6 +2713,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             &array_field_keys, array_failure, array_failure_status, &owned_failure_handles,
             &record_classes, &record_schemas, record_new, record_get, record_check,
             &class_array_regions, &class_array_parameters, &owning_results};
+        region_moves.array_clear = arrayClear;
+        region_moves.array_reserve = arrayReserve;
         if (actor_region_v1) {
             region_moves.actor_region_fields = &actor_region_fields;
             region_moves.actor_region_read_i64 = actorRegionGuestRead;
