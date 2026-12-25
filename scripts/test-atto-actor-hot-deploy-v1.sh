@@ -68,12 +68,14 @@ for opt in 0 2; do
                 ATTO_ACTOR_HOT_DEPLOY_V1_PASS; do
     grep -q "^$marker " "$work/out-O$opt"
   done
-  # Independent SHA-256 of the printed old-heap digest preimage.
-  pre="$(grep -m1 "^ATTO_HEAP_DIGEST_PREIMAGE " "$work/out-O$opt")"
-  want="$(sed -E "s/.*digest=([0-9a-f]{64}).*/\1/" <<<"$pre")"
-  got="$(sed -E "s/.*hex=([0-9a-f]+).*/\1/" <<<"$pre" | xxd -r -p | shasum -a 256 | cut -d" " -f1)"
-  test "$want" = "$got"
-  echo "ATTO_HEAP_DIGEST_INDEPENDENT_PASS opt=$opt digest=$got"
+  # Independent SHA-256 of every printed old-heap digest preimage (HU07, HU14).
+  for hu in HU07 HU14; do
+    pre="$(grep -m1 "^ATTO_HEAP_DIGEST_PREIMAGE hu=$hu " "$work/out-O$opt")"
+    want="$(sed -E "s/.*digest=([0-9a-f]{64}).*/\1/" <<<"$pre")"
+    got="$(sed -E "s/.*hex=([0-9a-f]+).*/\1/" <<<"$pre" | xxd -r -p | shasum -a 256 | cut -d" " -f1)"
+    test -n "$want" && test "$want" = "$got"
+    echo "ATTO_HEAP_DIGEST_INDEPENDENT_PASS hu=$hu opt=$opt digest=$got"
+  done
 done
 
 # Shared stdlib: compile atto-common-source stdlib/core/deploy_route.atto with
