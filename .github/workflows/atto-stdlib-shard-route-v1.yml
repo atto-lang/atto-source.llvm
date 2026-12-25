@@ -1,0 +1,45 @@
+name: Atto shared stdlib shard route v1 (compiled guest, native LLVM)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
+      - 'tests/atto_stdlib_shard_route_guest.c'
+      - 'scripts/test-atto-stdlib-shard-route-v1.sh'
+      - '.github/workflows/atto-stdlib-shard-route-v1.yml'
+  workflow_dispatch:
+    inputs:
+      common_ref:
+        description: atto-common-source ref holding stdlib/core/shard_route.atto
+        default: main
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Shared stdlib (atto-common-source)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-common-source
+          ref: ${{ inputs.common_ref || 'main' }}
+          path: _common
+          persist-credentials: false
+      - name: Build compiler and run the shard route guest gate
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          # Fail closed: the gate never passes without the shared module.
+          test -f _common/stdlib/core/shard_route.atto
+          sudo apt-get update -qq
+          sudo apt-get install -y clang llvm-dev cmake ninja-build jq
+          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build build --target oreslang-llvmc --parallel 2
+          ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CLANG=clang CC=clang ATTO_COMMON_SOURCE="$PWD/_common" \
+            timeout 900 scripts/test-atto-stdlib-shard-route-v1.sh
