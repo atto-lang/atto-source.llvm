@@ -173,6 +173,25 @@ int atto_source_actor_publish_migration_v1(
     AttoActorStateMigrateV1 migrate, void* context,
     AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
     uint64_t* out_generation);
+/* Budgeted variant (#662 s3 "reserve ... migration, heap"; atto-cbc21 HU14):
+ * adoption calls atto_actor_heap_migrate_budgeted_v1 with budget_bytes
+ * (UINT64_MAX = unlimited); over budget fails with
+ * ATTO_ACTOR_HEAP_UPGRADE_NO_MEMORY before any allocation or old-heap access.
+ * old_fields (> 0) is the current field count: the old heap is read on the
+ * actor lane before the migration call, so migration evidence exists even
+ * when the migrator never runs. publish_migration_v1 = this with
+ * old_fields 0 and an unlimited budget. */
+int atto_source_actor_publish_migration_budgeted_v1(
+    OresSourceActorId actor, OresSourceActorMessage on_message,
+    uint64_t old_slots, uint64_t old_fields, uint64_t new_slots, uint64_t new_fields,
+    const unsigned char* new_field_mutable,
+    AttoActorStateMigrateV1 migrate, void* context, uint64_t budget_bytes,
+    AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
+    uint64_t* out_generation);
+/* Bytes a migration of this actor's current heap into the given layout
+ * would stage (atto_actor_heap_migrate_staged_bytes_v1); 0 if unknown. */
+uint64_t atto_source_actor_migration_staged_bytes_v1(
+    OresSourceActorId actor, uint64_t new_slots, uint64_t new_fields);
 /* 0 = last migrating adoption succeeded (or none), >0 = heap status of the
  * failed one, -1 = unknown/stale ID. */
 int atto_source_actor_route_failure_v1(OresSourceActorId actor);

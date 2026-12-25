@@ -282,6 +282,7 @@ struct AttoActorCohortV1 {
     uint64_t epoch;
     uint32_t candidate_bps;
     int candidate_migrates;           /* staged candidate changes the state schema */
+    uint64_t migration_budget;        /* per-actor staged-byte reservation, UINT64_MAX = none */
     size_t size, capacity;
     Member members[];
 };
@@ -301,6 +302,7 @@ AttoDeployStatusV1 atto_actor_cohort_open_v1(
     c->salt = salt;
     c->epoch = 1;
     c->capacity = capacity;
+    c->migration_budget = UINT64_MAX;
     *out = c;
     return ATTO_DEPLOY_OK;
 }
@@ -466,14 +468,16 @@ static AttoDeployStatusV1 publish_status(int rc) {
 /* Publish `image` to member m. Caller holds the cohort mutex. `from` is the
  * image the member's latest published route runs (its heap layout). */
 static AttoDeployStatusV1 route_member(Member* m, const AttoActorImageV1* from,
-                                       AttoActorImageV1* image, int to_candidate, int migrate) {
+                                       AttoActorImageV1* image, int to_candidate, int migrate,
+                                       uint64_t budget) {
     ImageLease* lease = image_lease_new(image);
     if (!lease) return ATTO_DEPLOY_RESOURCE_LIMIT;
     uint64_t next = 0;
     const int rc = migrate
-        ? atto_source_actor_publish_migration_v1(
-              m->actor, image->on_message, from->abi.slot_capacity, image->abi.slot_capacity,
-              image->abi.field_count, image->plan_mutable, derived_migrate, image,
+        ? atto_source_actor_publish_migration_budgeted_v1(
+              m->actor, image->on_message, from->abi.slot_capacity, from->abi.field_count,
+              image->abi.slot_capacity, image->abi.field_count, image->plan_mutable,
+              derived_migrate, image, budget,
               &lease->base, m->generation, &next)
         : atto_source_actor_publish_code_v1(
               m->actor, image->on_message, image->abi.slot_capacity, &lease->base,
@@ -509,7 +513,7 @@ AttoDeployStatusV1 atto_actor_cohort_set_traffic_v1(
         if (want == m->on_candidate) continue;
         const int migrate = want && c->candidate_migrates;
         st = route_member(m, want ? c->stable : c->candidate,
-                          want ? c->candidate : c->stable, want, migrate);
+                          want ? c->candidate : c->stable, want, migrate, c->migration_budget);
         if (st == ATTO_DEPLOY_OK) { ++applied; if (want) ++to_cand; else ++to_stable; }
     }
     if (st != ATTO_DEPLOY_OK && applied && !c->candidate_migrates) {
@@ -521,7 +525,7 @@ AttoDeployStatusV1 atto_actor_cohort_set_traffic_v1(
             const int had = m->bucket < c->candidate_bps;
             if (had != m->on_candidate)
                 (void)route_member(m, had ? c->stable : c->candidate,
-                                   had ? c->candidate : c->stable, had, 0);
+                                   had ? c->candidate : c->stable, had, 0, UINT64_MAX);
         }
     }
     if (st == ATTO_DEPLOY_OK) { c->candidate_bps = bps; c->epoch++; }
@@ -640,4 +644,12 @@ void atto_deploy_heap_digest_v1(uint64_t schema_fingerprint, const int64_t* fiel
         sha256_update(&s, w, 8);
     }
     sha256_final(&s, out);
+}
+
+AttoDeployStatusV1 atto_actor_cohort_set_migration_budget_v1(AttoActorCohortV1* c, uint64_t bytes) {
+    if (!c || bytes == 0) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    pthread_mutex_lock(&c->mutex);
+    c->migration_budget = bytes;
+    pthread_mutex_unlock(&c->mutex);
+    return ATTO_DEPLOY_OK;
 }

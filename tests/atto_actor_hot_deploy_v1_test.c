@@ -328,6 +328,12 @@ int main(int argc, char** argv) {
     /* Schema migration v2 -> v4 (derived: carry `total`, new `seen` = 0).
      * No reverse migrator, so no partial canary and no way back. */
     CHECK(atto_actor_cohort_stage_v1(cohort, v4) == ATTO_DEPLOY_OK);
+    /* Per-actor reservation exactly equal to what each migration stages. */
+    const uint64_t staged = atto_source_actor_migration_staged_bytes_v1(ids[0],
+        atto_actor_image_abi_v1(v4)->slot_capacity, atto_actor_image_abi_v1(v4)->field_count);
+    CHECK(staged > 0);
+    CHECK(atto_actor_cohort_set_migration_budget_v1(cohort, 0) == ATTO_DEPLOY_INVALID_ARGUMENT);
+    CHECK(atto_actor_cohort_set_migration_budget_v1(cohort, staged) == ATTO_DEPLOY_OK);
     CHECK(atto_actor_cohort_set_traffic_v1(cohort, 100, epoch, &rr) == ATTO_DEPLOY_ROLLBACK_UNAVAILABLE);
     CHECK(atto_actor_cohort_epoch_v1(cohort) == epoch);
     CHECK(atto_actor_cohort_set_traffic_v1(cohort, ATTO_DEPLOY_BPS_TOTAL, epoch, &rr) == ATTO_DEPLOY_OK);
@@ -413,6 +419,43 @@ int main(int argc, char** argv) {
         printf("ATTO_DEPLOY_MIGRATION_FAILURE_PASS hu=HU07 status=%d old_heap_kept=1 "
                "old_route_kept=1 supersede_refused=1 old_heap_digest_before=%s old_heap_digest_after=%s\n",
                ATTO_ACTOR_HEAP_UPGRADE_DECLINED, hb, ha);
+    }
+
+    /* HU14: a staged heap over the per-actor budget is refused before the
+     * migrator runs or the old heap is touched; old heap and route stay. */
+    {
+        const int k = 2;
+        uint64_t published = 0, adopted = 0, next = 0;
+        CHECK(atto_source_actor_code_generation_v1(ids[k], &published, &adopted));
+        static const unsigned char mut2[2] = {1, 1};
+        const uint64_t slots = atto_actor_image_abi_v1(v4)->slot_capacity;
+        const uint64_t need = atto_source_actor_migration_staged_bytes_v1(ids[k], slots, 2);
+        CHECK(need > 1);
+        CHECK(atto_source_actor_publish_migration_budgeted_v1(ids[k], atto_actor_image_handler_v1(v4),
+            slots, 2, slots, 2, mut2, declining_migrate, NULL, need - 1,
+            NULL, published, &next) == ATTO_ACTOR_CODE_OK);
+        const int64_t before = receipt(ids[k]).last_success_result;
+        ++sent[k];
+        CHECK(oreslang_source_actor_try_send_id(ids[k], 1));
+        wait_processed(ids[k], sent[k]);
+        CHECK(atto_source_actor_route_failure_v1(ids[k]) == ATTO_ACTOR_HEAP_UPGRADE_NO_MEMORY);
+        CHECK(atto_source_actor_code_generation_v1(ids[k], &published, &adopted) && adopted < next);
+        CHECK(receipt(ids[k]).last_success_result == before + 1000 + 1);
+        int64_t b[8], a[8];
+        uint64_t count = 0;
+        int after_valid = 0;
+        CHECK(atto_source_actor_migration_evidence_v1(ids[k], b, a, 8, &count, &after_valid));
+        CHECK(count == 2 && after_valid);
+        const uint64_t fp = atto_actor_image_abi_v1(v4)->state_schema_id;
+        uint8_t db[32], da[32];
+        atto_deploy_heap_digest_v1(fp, b, 2, db);
+        atto_deploy_heap_digest_v1(fp, a, 2, da);
+        CHECK(memcmp(db, da, 32) == 0);
+        char hb[65], ha[65];
+        for (int x = 0; x < 32; ++x) { sprintf(hb + 2 * x, "%02x", db[x]); sprintf(ha + 2 * x, "%02x", da[x]); }
+        printf("ATTO_DEPLOY_MIGRATION_BUDGET_PASS hu=HU14 status=%d budget=%" PRIu64 " staged=%" PRIu64
+               " migrator_called=0 old_heap_kept=1 old_heap_digest_before=%s old_heap_digest_after=%s\n",
+               ATTO_ACTOR_HEAP_UPGRADE_NO_MEMORY, need - 1, need, hb, ha);
     }
 
     for (int i = 0; i < N; ++i) CHECK(restarted[i] ? ids[i] != original[i] : ids[i] == original[i]);

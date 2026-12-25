@@ -211,6 +211,12 @@ typedef struct AttoDeployRestartV1 {
 AttoDeployStatusV1 atto_actor_cohort_restart_member_v1(
     AttoActorCohortV1* cohort, OresSourceActorId failed, AttoDeployRestartV1* out);
 
+/* Per-actor staged-byte reservation for schema migrations (#662 s3; atto-cbc21
+ * HU14). Each migrating adoption is refused with heap status NO_MEMORY before
+ * any allocation if it would stage more; the member keeps its old heap and
+ * route and reports unhealthy. Default: unlimited. 0 is invalid. */
+AttoDeployStatusV1 atto_actor_cohort_set_migration_budget_v1(AttoActorCohortV1* cohort, uint64_t bytes);
+
 /* atto-cbc21 old-heap digest v1:
  *   SHA-256("atto-cbc21-heap-digest:v1\0" || u64le(schema_fingerprint) ||
  *           u32le(field_count) || i64le(field[i]) for i in slot order)
