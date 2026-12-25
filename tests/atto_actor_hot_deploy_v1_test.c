@@ -101,6 +101,13 @@ static AttoDeployRestartV1 supervisor_restart(AttoActorCohortV1* cohort, int i) 
     return restart_retired_member(cohort, i);
 }
 
+/* A migrate function that always declines (HU07). */
+static int declining_migrate(void* ctx, const int64_t* old_fields, uint64_t old_count,
+                             int64_t* new_fields, uint64_t new_count) {
+    (void)ctx; (void)old_fields; (void)old_count; (void)new_fields; (void)new_count;
+    return 1;
+}
+
 static int nonnegative(OresSourceActorId actor, const OresSourceActorMessageReceipt* r, void* ctx) {
     (void)actor; (void)ctx;
     return r->last_success_result >= 0;
@@ -353,6 +360,35 @@ int main(int argc, char** argv) {
     CHECK(receipt(ids[0]).last_success_result == 5 * 1000 + 1);
     printf("ATTO_DEPLOY_SCHEMA_MIGRATION_PASS members=%d carried=total initialized=seen "
            "canary_refused=1 rollback_refused=1 restart_on_new_schema=1\n", N);
+
+    /* HU07: a migration that fails at adoption aborts before publication.
+     * The member keeps its old heap (state intact) and its old route, and
+     * the failure is observable. Done last because it bypasses the cohort. */
+    {
+        const int k = 1;
+        uint64_t published = 0, adopted = 0, next = 0;
+        CHECK(atto_source_actor_code_generation_v1(ids[k], &published, &adopted));
+        static const unsigned char mut2[2] = {1, 1};
+        CHECK(atto_source_actor_publish_migration_v1(ids[k], atto_actor_image_handler_v1(v4),
+            atto_actor_image_abi_v1(v4)->slot_capacity, 2, 2, mut2, declining_migrate, NULL,
+            NULL, published, &next) == ATTO_ACTOR_CODE_OK);
+        /* No publication may supersede the unadopted migration. */
+        uint64_t ignored = 0;
+        CHECK(atto_source_actor_publish_code_v1(ids[k], atto_actor_image_handler_v1(v4),
+            atto_actor_image_abi_v1(v4)->slot_capacity, NULL, next, &ignored)
+              == ATTO_ACTOR_CODE_MIGRATION_PENDING);
+        const int64_t before = receipt(ids[k]).last_success_result;
+        ++sent[k];
+        CHECK(oreslang_source_actor_try_send_id(ids[k], 1));
+        wait_processed(ids[k], sent[k]);
+        CHECK(atto_source_actor_route_failure_v1(ids[k]) == ATTO_ACTOR_HEAP_UPGRADE_DECLINED);
+        CHECK(atto_source_actor_code_generation_v1(ids[k], &published, &adopted));
+        CHECK(adopted < next);                       /* failed route never adopted */
+        /* Old heap: total carried +1, seen +1, under the old (v4) handler. */
+        CHECK(receipt(ids[k]).last_success_result == before + 1000 + 1);
+        printf("ATTO_DEPLOY_MIGRATION_FAILURE_PASS hu=HU07 status=%d old_heap_kept=1 "
+               "old_route_kept=1 supersede_refused=1\n", ATTO_ACTOR_HEAP_UPGRADE_DECLINED);
+    }
 
     for (int i = 0; i < N; ++i) CHECK(restarted[i] ? ids[i] != original[i] : ids[i] == original[i]);
     CHECK(getpid() == pid);
