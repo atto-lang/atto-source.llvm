@@ -143,7 +143,8 @@ enum {
     ATTO_ACTOR_CODE_STALE_GENERATION = 2,
     ATTO_ACTOR_CODE_UNSUPPORTED = 3,   /* e.g. suspending Task<int> receiver profile */
     ATTO_ACTOR_CODE_SHAPE_MISMATCH = 4,
-    ATTO_ACTOR_CODE_EXHAUSTED = 5
+    ATTO_ACTOR_CODE_EXHAUSTED = 5,
+    ATTO_ACTOR_CODE_MIGRATION_PENDING = 6 /* an unadopted schema migration is pending */
 };
 
 /* Non-null lease objects are exclusive one-shot transfers and must not be
@@ -156,6 +157,26 @@ int atto_source_actor_publish_code_v1(
     OresSourceActorId actor, OresSourceActorMessage on_message, uint64_t fields,
     AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
     uint64_t* out_generation);
+/* Schema-changing route: like publish_code_v1, but on adoption the actor's
+ * heap is migrated with atto_actor_heap_migrate_v1 (same incarnation) into
+ * new_slots slots whose first new_fields are fields with the given
+ * mutability; `migrate(context, old, n_old, new, n_new)` maps the values.
+ * old_slots must equal the latest published layout. `migrate`, `context`
+ * and `new_field_mutable` must stay valid while `lease` is held. If the
+ * migration fails at adoption, the old heap and route stay live, the lease
+ * is released, and atto_source_actor_route_failure_v1 reports the heap
+ * status (ATTO_ACTOR_HEAP_UPGRADE_*). */
+int atto_source_actor_publish_migration_v1(
+    OresSourceActorId actor, OresSourceActorMessage on_message,
+    uint64_t old_slots, uint64_t new_slots, uint64_t new_fields,
+    const unsigned char* new_field_mutable,
+    AttoActorStateMigrateV1 migrate, void* context,
+    AttoActorCodeLeaseV1* lease, uint64_t expected_generation,
+    uint64_t* out_generation);
+/* 0 = last migrating adoption succeeded (or none), >0 = heap status of the
+ * failed one, -1 = unknown/stale ID. */
+int atto_source_actor_route_failure_v1(OresSourceActorId actor);
+
 /* spawn_id variant whose incarnation holds `lease` (may be NULL) on the image
  * that provides `initializer`/`on_message` from birth, so a dynamically
  * loaded image cannot be retired while this incarnation can still run it.
