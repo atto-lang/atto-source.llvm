@@ -1005,16 +1005,15 @@ static void adopt_pending_code(SourceActor* instance) {
     AttoActorCodeLeaseV1* lease = instance->pending_lease;
     ensure(!instance->awaiting.data.execution_id);
     if (instance->task_body) {
+        /* Task routes are code-only (publish_route refuses task actors). */
+        ensure(!instance->pending_migrate);
         ensure(instance->pending_task_route.body && instance->pending_task_route.resume);
         instance->task_body = instance->pending_task_route.body;
         instance->task_resume = instance->pending_task_route.resume;
         instance->task_steps = instance->pending_task_route.steps;
         instance->task_step_count = (size_t)instance->pending_task_route.step_count;
-    } else {
-        instance->on_message = instance->pending_on_message;
     }
     instance->pending_task_route = (AttoActorTaskRouteV1){0};
-    instance->code_lease = instance->pending_lease;
     const uint64_t generation = instance->pending_generation;
     const AttoActorStateMigrateV1 migrate = instance->pending_migrate;
     void* const migrate_context = instance->pending_migrate_context;
@@ -1029,7 +1028,7 @@ static void adopt_pending_code(SourceActor* instance) {
     instance->pending_new_mutable = NULL;
     atomic_store_explicit(&instance->route_pending, 0, memory_order_release);
     if (!migrate) {
-        instance->on_message = handler;
+        if (!instance->task_body) instance->on_message = handler;
         instance->code_lease = lease;
         atomic_store_explicit(&instance->adopted_generation, generation, memory_order_release);
         group_unlock();
@@ -1404,8 +1403,7 @@ static int publish_route(
         /* Never drop an unadopted schema migration: later routes were
          * validated against its layout. Retry after the actor's next turn. */
         status = ATTO_ACTOR_CODE_MIGRATION_PENDING;
-    } else if (old_slots != actor->published_slots) {
-    } else if (fields != actor->fields ||
+    } else if (old_slots != actor->published_slots ||
         (lease && (lease == actor->code_lease || lease == actor->pending_lease))) {
         /* Each admitted route owns a distinct one-shot lease. Reusing the
          * same object would let supersession/adoption release a live route. */
@@ -1464,6 +1462,8 @@ int atto_source_actor_route_failure_v1(OresSourceActorId identity) {
         ? atomic_load_explicit(&actor->route_failure, memory_order_acquire) : -1;
     group_unlock();
     return failure;
+}
+
 static int task_route_valid(AttoActorTaskRouteV1 route) {
     if (!route.body || !route.resume || route.step_count > ORES_SOURCE_ACTOR_TASK_MAX_STEPS
         || (!!route.steps != !!route.step_count)) return 0;
