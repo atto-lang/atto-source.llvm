@@ -101,6 +101,20 @@ static AttoDeployRestartV1 supervisor_restart(AttoActorCohortV1* cohort, int i) 
     return restart_retired_member(cohort, i);
 }
 
+/* Preimage of an atto-cbc21 v1 old-heap digest, for independent recomputation
+ * by the gate script (one line per digest, keyed by hu=). */
+static void print_digest_preimage(const char* hu, const char* digest_hex, uint64_t fp,
+                                  const int64_t* fields, uint64_t count) {
+    printf("ATTO_HEAP_DIGEST_PREIMAGE hu=%s digest=%s hex=", hu, digest_hex);
+    for (const char* p = "atto-cbc21-heap-digest:v1"; *p; ++p) printf("%02x", (unsigned char)*p);
+    printf("00");
+    for (int b = 0; b < 8; ++b) printf("%02x", (unsigned)((fp >> (8 * b)) & 0xff));
+    for (int b = 0; b < 4; ++b) printf("%02x", (unsigned)((count >> (8 * b)) & 0xff));
+    for (uint64_t f = 0; f < count; ++f)
+        for (int b = 0; b < 8; ++b) printf("%02x", (unsigned)(((uint64_t)fields[f] >> (8 * b)) & 0xff));
+    printf("\n");
+}
+
 /* A migrate function that always declines (HU07). */
 static int declining_migrate(void* ctx, const int64_t* old_fields, uint64_t old_count,
                              int64_t* new_fields, uint64_t new_count) {
@@ -406,16 +420,7 @@ int main(int argc, char** argv) {
         CHECK(memcmp(d_before, d_after, 32) == 0);
         char hb[65], ha[65];
         for (int b = 0; b < 32; ++b) { sprintf(hb + 2 * b, "%02x", d_before[b]); sprintf(ha + 2 * b, "%02x", d_after[b]); }
-        /* Preimage for independent recomputation by the gate script. */
-        printf("ATTO_HEAP_DIGEST_PREIMAGE digest=%s hex=", hb);
-        const char* tag = "atto-cbc21-heap-digest:v1";
-        for (const char* p = tag; *p; ++p) printf("%02x", (unsigned char)*p);
-        printf("00");
-        for (int b = 0; b < 8; ++b) printf("%02x", (unsigned)((fp >> (8 * b)) & 0xff));
-        for (int b = 0; b < 4; ++b) printf("%02x", (unsigned)((count >> (8 * b)) & 0xff));
-        for (uint64_t f = 0; f < count; ++f)
-            for (int b = 0; b < 8; ++b) printf("%02x", (unsigned)(((uint64_t)before_f[f] >> (8 * b)) & 0xff));
-        printf("\n");
+        print_digest_preimage("HU07", hb, fp, before_f, count);
         printf("ATTO_DEPLOY_MIGRATION_FAILURE_PASS hu=HU07 status=%d old_heap_kept=1 "
                "old_route_kept=1 supersede_refused=1 old_heap_digest_before=%s old_heap_digest_after=%s\n",
                ATTO_ACTOR_HEAP_UPGRADE_DECLINED, hb, ha);
@@ -453,6 +458,7 @@ int main(int argc, char** argv) {
         CHECK(memcmp(db, da, 32) == 0);
         char hb[65], ha[65];
         for (int x = 0; x < 32; ++x) { sprintf(hb + 2 * x, "%02x", db[x]); sprintf(ha + 2 * x, "%02x", da[x]); }
+        print_digest_preimage("HU14", hb, fp, b, 2);
         printf("ATTO_DEPLOY_MIGRATION_BUDGET_PASS hu=HU14 status=%d budget=%" PRIu64 " staged=%" PRIu64
                " migrator_called=0 old_heap_kept=1 old_heap_digest_before=%s old_heap_digest_after=%s\n",
                ATTO_ACTOR_HEAP_UPGRADE_NO_MEMORY, need - 1, need, hb, ha);
