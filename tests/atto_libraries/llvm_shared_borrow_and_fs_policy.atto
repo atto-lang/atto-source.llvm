@@ -1,0 +1,21 @@
+// expect-exit: 42
+import module borrow_ranges from "atto.core/borrow_ranges";
+import module fs_text_policy from "atto.std/fs_text_policy";
+
+pub fnc main(): int {
+  val int maximum = 9223372036854775807;
+  if borrow_ranges.range_fits(maximum, maximum, 1) then return 1; fi
+  if !borrow_ranges.range_fits(maximum, maximum, 0) then return 2; fi
+  if borrow_ranges.ranges_overlap(16, 4, 0, 2, 8) then return 3; fi
+  if !borrow_ranges.ranges_overlap(16, 16, 1, 0, 0) then return 4; fi
+  if !borrow_ranges.mutable_split_admissible(16, 2, 4, 6, 4) then return 5; fi
+  if borrow_ranges.mutable_split_admissible(16, 2, 4, 5, 4) then return 6; fi
+  if borrow_ranges.read_loan_slot_admissible(0, 2, false, 1) then return 7; fi
+  if !borrow_ranges.write_loan_slot_admissible(0, false) then return 8; fi
+  if borrow_ranges.owner_move_slot_admissible(false, 0, false) then return 9; fi
+  if !fs_text_policy.fs_text_size_admissible(4, 5, 4) then return 10; fi
+  if fs_text_policy.fs_text_range_admissible(maximum, 1, maximum) then return 11; fi
+  if !fs_text_policy.fs_text_replacement_admissible(3, 4, 9, 10) then return 12; fi
+  if fs_text_policy.fs_text_replacement_admissible(3, 5, 9, 10) then return 13; fi
+  return 42;
+}

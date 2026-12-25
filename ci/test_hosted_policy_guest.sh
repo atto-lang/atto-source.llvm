@@ -6,7 +6,8 @@ cd "$(dirname "$0")/.."
 export CARGO_NET_OFFLINE=true
 
 test "$(git hash-object stdlib/std/http_response_policy.atto)" = 22757dafe89bc9601d04c8726a09ddf676206c7e
-test "$(git hash-object stdlib/std/fs_text_policy.atto)" = 0cd53216e91ef8de1a764ba5b80ce85c5796c1f2
+fs_policy=vendor/atto-stdlib/upstream/stdlib/std/fs_text_policy.atto
+test "$(git hash-object "$fs_policy")" = 0cd53216e91ef8de1a764ba5b80ce85c5796c1f2
 test "$(git hash-object fixtures/hosted-policy-main.atto)" = 0153665aac3e7cc51c8ac3412a11c0ab51cbb6be
 test "$(git hash-object fixtures/hosted-policy-vectors-main.atto)" = fab89196d07080d9ec2a9902220b82a5f13e7bff
 
@@ -17,7 +18,7 @@ trap 'rm -rf "$work"' EXIT
 # boundary tests and all 56 canonical vector records.
 for fixture in hosted-policy-main hosted-policy-vectors-main; do
   cat stdlib/std/http_response_policy.atto \
-      stdlib/std/fs_text_policy.atto \
+      "$fs_policy" \
       "fixtures/$fixture.atto" > "$work/$fixture.atto"
   target/release/atto-llvm "$work/$fixture.atto" -o "$work/$fixture.ll" --emit-llvm
   grep -q 'define i32 @main' "$work/$fixture.ll"
