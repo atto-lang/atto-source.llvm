@@ -77,6 +77,14 @@ typedef struct {
     atomic_uint_fast64_t adopted_generation;
     /* Heap status of the last failed migrating adoption (0 = none). */
     atomic_int route_failure;
+    /* Old-heap field values around the last migrating adoption (evidence for
+     * atto-cbc21 HU07/HU14): `before` is what the migrator was given,
+     * `after` is re-read from the old heap after a refusal. Owned here,
+     * written only on the actor lane, read under group.mutex. */
+    int64_t* evidence_before;
+    int64_t* evidence_after;
+    uint64_t evidence_count;
+    int evidence_after_valid;
     OresSourceActorTaskBody task_body;
     OresSourceActorTaskResume task_resume;
     const OresSourceActorTaskStep* task_steps;
@@ -997,6 +1005,48 @@ static int cleanup_child_wait(void* raw, size_t slot, OresNativeRetainedDataTick
  * guest frame: the previous image has no frame of this actor left on stack.
  * Mail admitted before publication is processed by the adopted image (same
  * state schema and DATA protocol are required at publication). */
+typedef struct {
+    AttoActorStateMigrateV1 inner;
+    void* inner_context;
+    int64_t* before;        /* malloc'd copy of the old fields, or NULL */
+    uint64_t count;
+} EvidenceMigrate;
+
+/* Records exactly what the migrator reads, then delegates. */
+static int evidence_migrate(void* raw, const int64_t* old_fields, uint64_t old_count,
+                            int64_t* new_fields, uint64_t new_count) {
+    EvidenceMigrate* w = (EvidenceMigrate*)raw;
+    w->before = (int64_t*)malloc((old_count ? old_count : 1) * sizeof(int64_t));
+    if (w->before) {
+        memcpy(w->before, old_fields, old_count * sizeof(int64_t));
+        w->count = old_count;
+    }
+    return w->inner(w->inner_context, old_fields, old_count, new_fields, new_count);
+}
+
+/* On the actor lane, no heap entered. After a refusal the old heap is still
+ * live, so re-read its first `count` fields through an ordinary turn. */
+static void capture_evidence(SourceActor* instance, EvidenceMigrate* w, int status) {
+    int64_t* after = NULL;
+    if (w->before && status != ATTO_ACTOR_HEAP_UPGRADE_OK) {
+        after = (int64_t*)malloc((w->count ? w->count : 1) * sizeof(int64_t));
+        if (after) {
+            OresActorTurn t = ores_actor_i64_heap_enter(instance->heap, instance->id, 1);
+            for (uint64_t i = 0; i < w->count; ++i)
+                after[i] = ores_actor_i64_heap_field_read(instance->heap, t.domain, t.epoch, i);
+            ores_actor_i64_heap_leave(instance->heap, t);
+        }
+    }
+    group_lock();
+    free(instance->evidence_before);
+    free(instance->evidence_after);
+    instance->evidence_before = w->before;
+    instance->evidence_after = after;
+    instance->evidence_count = w->before ? w->count : 0;
+    instance->evidence_after_valid = after != NULL;
+    group_unlock();
+}
+
 static void adopt_pending_code(SourceActor* instance) {
     if (!atomic_load_explicit(&instance->route_pending, memory_order_acquire)) return;
     group_lock();
@@ -1040,9 +1090,11 @@ static void adopt_pending_code(SourceActor* instance) {
     /* Schema change: on this lane, between turns, with no heap entered on the
      * carrier. Same incarnation (#662 §1); the fresh heap domain makes every
      * token minted by the old heap stale. Bounded and I/O-free by contract. */
+    EvidenceMigrate wrapped = {migrate, migrate_context, NULL, 0};
     OresActorI64Heap* next = NULL;
     const int status = atto_actor_heap_migrate_v1(instance->heap, instance->id, 1, 1,
-        new_slots, new_fields, new_mutable, migrate, migrate_context, &next);
+        new_slots, new_fields, new_mutable, evidence_migrate, &wrapped, &next);
+    capture_evidence(instance, &wrapped, status);
 
     group_lock();
     AttoActorCodeLeaseV1* superseded = NULL;
@@ -2091,6 +2143,9 @@ static void source_actor_join_claimed(
     if (instance->code_lease) instance->code_lease->release(instance->code_lease);
     instance->pending_lease = NULL;
     instance->code_lease = NULL;
+    free(instance->evidence_before);
+    free(instance->evidence_after);
+    instance->evidence_before = instance->evidence_after = NULL;
     group.actors[slot] = NULL;
     instance->magic = 0;
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
@@ -2193,4 +2248,22 @@ void oreslang_source_actor_stop(void* opaque) {
      */
     oreslang_source_actor_request_stop(opaque);
     oreslang_source_actor_join_done(opaque);
+}
+
+int atto_source_actor_migration_evidence_v1(
+        OresSourceActorId identity, int64_t* before, int64_t* after,
+        uint64_t capacity, uint64_t* out_count, int* out_after_valid) {
+    if (!out_count || !out_after_valid) return 0;
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    int ok = actor && actor->evidence_before && actor->evidence_count <= capacity;
+    if (ok) {
+        *out_count = actor->evidence_count;
+        *out_after_valid = actor->evidence_after_valid;
+        if (before) memcpy(before, actor->evidence_before, actor->evidence_count * sizeof(int64_t));
+        if (after && actor->evidence_after_valid)
+            memcpy(after, actor->evidence_after, actor->evidence_count * sizeof(int64_t));
+    }
+    group_unlock();
+    return ok;
 }

@@ -176,6 +176,13 @@ int atto_source_actor_publish_migration_v1(
 /* 0 = last migrating adoption succeeded (or none), >0 = heap status of the
  * failed one, -1 = unknown/stale ID. */
 int atto_source_actor_route_failure_v1(OresSourceActorId actor);
+/* Old-heap field values around the last migrating adoption that reached the
+ * migrator: `before` = the values the migrator was given; `after` = the old
+ * heap re-read after a refusal (valid only then). Returns 1 if recorded and
+ * capacity suffices. Evidence for atto-cbc21 HU07/HU14 old-heap digests. */
+int atto_source_actor_migration_evidence_v1(
+    OresSourceActorId actor, int64_t* before, int64_t* after,
+    uint64_t capacity, uint64_t* out_count, int* out_after_valid);
 
 /* spawn_id variant whose incarnation holds `lease` (may be NULL) on the image
  * that provides `initializer`/`on_message` from birth, so a dynamically

@@ -386,8 +386,33 @@ int main(int argc, char** argv) {
         CHECK(adopted < next);                       /* failed route never adopted */
         /* Old heap: total carried +1, seen +1, under the old (v4) handler. */
         CHECK(receipt(ids[k]).last_success_result == before + 1000 + 1);
+        /* Old-heap digests (atto-cbc21 v1): before the migrator ran and after
+         * the refusal; a pass requires them equal. */
+        int64_t before_f[8], after_f[8];
+        uint64_t count = 0;
+        int after_valid = 0;
+        CHECK(atto_source_actor_migration_evidence_v1(ids[k], before_f, after_f, 8, &count, &after_valid));
+        CHECK(count == 2 && after_valid);
+        const uint64_t fp = atto_actor_image_abi_v1(v4)->state_schema_id;
+        uint8_t d_before[32], d_after[32];
+        atto_deploy_heap_digest_v1(fp, before_f, (uint32_t)count, d_before);
+        atto_deploy_heap_digest_v1(fp, after_f, (uint32_t)count, d_after);
+        CHECK(memcmp(d_before, d_after, 32) == 0);
+        char hb[65], ha[65];
+        for (int b = 0; b < 32; ++b) { sprintf(hb + 2 * b, "%02x", d_before[b]); sprintf(ha + 2 * b, "%02x", d_after[b]); }
+        /* Preimage for independent recomputation by the gate script. */
+        printf("ATTO_HEAP_DIGEST_PREIMAGE digest=%s hex=", hb);
+        const char* tag = "atto-cbc21-heap-digest:v1";
+        for (const char* p = tag; *p; ++p) printf("%02x", (unsigned char)*p);
+        printf("00");
+        for (int b = 0; b < 8; ++b) printf("%02x", (unsigned)((fp >> (8 * b)) & 0xff));
+        for (int b = 0; b < 4; ++b) printf("%02x", (unsigned)((count >> (8 * b)) & 0xff));
+        for (uint64_t f = 0; f < count; ++f)
+            for (int b = 0; b < 8; ++b) printf("%02x", (unsigned)(((uint64_t)before_f[f] >> (8 * b)) & 0xff));
+        printf("\n");
         printf("ATTO_DEPLOY_MIGRATION_FAILURE_PASS hu=HU07 status=%d old_heap_kept=1 "
-               "old_route_kept=1 supersede_refused=1\n", ATTO_ACTOR_HEAP_UPGRADE_DECLINED);
+               "old_route_kept=1 supersede_refused=1 old_heap_digest_before=%s old_heap_digest_after=%s\n",
+               ATTO_ACTOR_HEAP_UPGRADE_DECLINED, hb, ha);
     }
 
     for (int i = 0; i < N; ++i) CHECK(restarted[i] ? ids[i] != original[i] : ids[i] == original[i]);

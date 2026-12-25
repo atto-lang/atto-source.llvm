@@ -211,6 +211,13 @@ typedef struct AttoDeployRestartV1 {
 AttoDeployStatusV1 atto_actor_cohort_restart_member_v1(
     AttoActorCohortV1* cohort, OresSourceActorId failed, AttoDeployRestartV1* out);
 
+/* atto-cbc21 old-heap digest v1:
+ *   SHA-256("atto-cbc21-heap-digest:v1\0" || u64le(schema_fingerprint) ||
+ *           u32le(field_count) || i64le(field[i]) for i in slot order)
+ * schema_fingerprint is the descriptor state_schema_id. */
+void atto_deploy_heap_digest_v1(uint64_t schema_fingerprint, const int64_t* fields,
+                                uint32_t field_count, uint8_t out[32]);
+
 /* Releases cohort references on its images (not the actors). */
 void atto_actor_cohort_close_v1(AttoActorCohortV1* cohort);
 
