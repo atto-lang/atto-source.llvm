@@ -623,3 +623,21 @@ void atto_actor_cohort_close_v1(AttoActorCohortV1* c) {
     pthread_mutex_destroy(&c->mutex);
     free(c);
 }
+
+void atto_deploy_heap_digest_v1(uint64_t schema_fingerprint, const int64_t* fields,
+                                uint32_t field_count, uint8_t out[32]) {
+    static const char prefix[] = "atto-cbc21-heap-digest:v1"; /* + the NUL below */
+    Sha256 s; sha256_init(&s);
+    sha256_update(&s, (const uint8_t*)prefix, sizeof prefix);   /* includes '\0' */
+    uint8_t w[8];
+    for (int i = 0; i < 8; ++i) w[i] = (uint8_t)(schema_fingerprint >> (8 * i));
+    sha256_update(&s, w, 8);
+    for (int i = 0; i < 4; ++i) w[i] = (uint8_t)(field_count >> (8 * i));
+    sha256_update(&s, w, 4);
+    for (uint32_t f = 0; f < field_count; ++f) {
+        const uint64_t v = (uint64_t)fields[f];
+        for (int i = 0; i < 8; ++i) w[i] = (uint8_t)(v >> (8 * i));
+        sha256_update(&s, w, 8);
+    }
+    sha256_final(&s, out);
+}
