@@ -2696,6 +2696,11 @@ if(BUILD_TESTING)
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_void_early_return.sh"
             "$<TARGET_FILE:oreslang-llvmc>" "${ORE_SOURCE_I64_CLANG}")
     set_tests_properties(native_void_early_return PROPERTIES TIMEOUT 120)
+    # A scalar trap must not discard output still queued for the writer thread.
+    add_test(NAME native_trap_drains_output
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_trap_drains_output.sh"
+            "$<TARGET_FILE:oreslang-llvmc>" "${ORE_SOURCE_I64_CLANG}")
+    set_tests_properties(native_trap_drains_output PROPERTIES TIMEOUT 180)
     # Explicit v1/v2 Atto callable-body grammar through the production native
     # source parser, LLVM IR generator, Clang guest and negative no-IR checks.
     add_test(NAME native_atto_callable_language_versions
