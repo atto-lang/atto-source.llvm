@@ -1,0 +1,28 @@
+name: Bounded reactive graph
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/StaticReactiveGraph.hpp'
+      - 'tests/static_reactive_graph_test.cpp'
+      - '.github/workflows/static-reactive-graph.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        compiler: [g++, clang++]
+        optimization: [1, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and execute bounded graph
+        env:
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
+        run: |
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -pedantic -O"$OPT" -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie -Isrc/main/cpp tests/static_reactive_graph_test.cpp -o graph
+          ./graph
