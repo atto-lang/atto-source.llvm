@@ -217,7 +217,7 @@ def main():
         ('init-hook', 'import module Lib from "./lib"; pub fnc main():int{return Lib.answer();}', 'define module Lib as fnc init():void{return;} pub fnc answer():int{return 42;} end', 'init hook'),
         ('missing-file', 'import module Lib from "./missing"; pub fnc main():int{return 0;}', library, 'cannot resolve native import'),
         ('std-not-faked', 'import module Lib from "std/net"; pub fnc main():int{return 0;}', library, 'native ores.std package resolution remains unsupported'),
-        ('project-root-missing-manifest', 'import module Lib from "+/lib"; pub fnc main():int{return 0;}', library, 'nearest .ores.pkg.toml'),
+        ('project-root-missing-manifest', 'import module Lib from "+/lib"; pub fnc main():int{return 0;}', library, 'nearest .atto.pkg.toml'),
         ('directory', 'import module Lib from "./nested"; pub fnc main():int{return 0;}', library, 'cannot resolve native import'),
         ('unterminated-path', 'import module Lib from "./lib; pub fnc main():int{return 0;}', library, 'unterminated native string'),
         ('unsupported-dependency', 'import module Lib from "./lib"; pub fnc main():int{return 0;}', 'define module Lib as pub async fnc answer():int{return 42;} end', 'native async Future<int> v1 callable must be private'),
@@ -241,6 +241,33 @@ def main():
     passed = compared = 0
     with tempfile.TemporaryDirectory(prefix='ores-native-imports-') as temporary:
         root = Path(temporary)
+        # Canonical manifest, both project-root spellings, and exact letter case.
+        # A case-insensitive disk finds the misspelled file and must refuse it;
+        # a case-sensitive disk does not find it. Both must reject.
+        directory = root/'atto-portable-paths'
+        for folder in ('src/deep', 'lib', 'dep'): (directory/folder).mkdir(parents=True)
+        (directory/'.atto.pkg.toml').write_text('[package]\nname = "app"\nversion = "1.0.0"\n')
+        (directory/'dep/.atto.pkg.toml').write_text('[package]\nname = "dep"\nversion = "1.0.0"\n')
+        for folder in ('src/deep', 'lib', 'dep'):
+            (directory/folder/'lib.atto').write_text('pub fnc twice(int x): int { return x + x; }\n')
+        if hasattr(os, 'symlink'): (directory/'src/link').symlink_to('../lib')
+        for specifier, accepted in (('+lib/lib.atto', True), ('+/lib/lib', True), ('./deep/lib.atto', True),
+                                    ('../lib/lib.atto', True), ('./link/../deep/lib.atto', True),
+                                    ('./absent/../deep/lib.atto', True), ('./Deep/lib.atto', False), ('./deep/Lib', False),
+                                    ('+Lib/lib.atto', False), ('+dep/lib.atto', False), ('../dep/lib.atto', False)):
+            (directory/'src/main.atto').write_text(
+                'import fnc twice from "' + specifier + '"; pub fnc main(): int { return twice(21); }')
+            result = run([a.compiler, str(directory/'src/main.atto')])
+            if (result.returncode == 0) != accepted or (not accepted and result.stdout):
+                raise AssertionError(('portable path', specifier, result.returncode, result.stderr))
+            if accepted:
+                (directory/'guest.ll').write_text(result.stdout)
+                built = run([a.clang, str(directory/'guest.ll'), '-o', str(directory/'guest')])
+                if built.returncode: raise AssertionError(('portable path link', specifier, built.stderr))
+                if run([str(directory/'guest')]).returncode != 42:
+                    raise AssertionError(('portable path result', specifier))
+            passed += 1
+
         for name, files, expected in positives:
             directory = root/name; directory.mkdir()
             for path, source in files.items():
@@ -291,7 +318,7 @@ def main():
             ('too-large', '${repo}/lib', {'repo': 'x' * 4097}, 'invalid import environment variable value'),
             ('root-traversal-variable', '+/${MODULE}', {'MODULE': '../outside'}, 'empty/dot/traversal'),
             ('env-outside-package-denied', '${repo}/lib', {'repo': str(root)}, 'escapes physical package root'),
-            ('env-missing-manifest-denied', '${repo}/lib', {'repo': str(root / 'env-negative-env-missing-manifest-denied')}, 'absolute import requires nearest .ores.pkg.toml'),
+            ('env-missing-manifest-denied', '${repo}/lib', {'repo': str(root / 'env-negative-env-missing-manifest-denied')}, 'absolute import requires nearest .atto.pkg.toml'),
             ('unbraced-dollar-not-alias', '$repo/lib', {'repo': str(root)}, 'native imports require'),
             ('remote-not-verified', 'https://example.test/lib.atto', {}, 'remote imports require locked'),
             ('file-uri-not-source', 'file:///tmp/lib.atto', {}, 'unsupported import URI scheme'),

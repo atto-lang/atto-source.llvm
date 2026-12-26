@@ -25,6 +25,59 @@ inline bool exists_marker(const fs::path& path) {
     return status.type() != fs::file_type::not_found;
 }
 
+/** Every manifest name that starts a package. All of them are boundaries. */
+inline constexpr const char* kPackageMarkers[] = {
+    ".atto.pkg.toml", ".ores.pkg.toml", ".oreslangc.cfg.toml"};
+
+inline bool has_package_marker(const fs::path& directory) {
+    for (const char* name : kPackageMarkers)
+        if (exists_marker(directory / name)) return true;
+    return false;
+}
+
+/** The directory's manifest, or an empty path. Two manifests are ambiguous. */
+inline fs::path package_manifest_in(const fs::path& directory) {
+    fs::path found;
+    for (const char* name : {".atto.pkg.toml", ".ores.pkg.toml"}) {
+        const fs::path manifest = directory / name;
+        if (!exists_marker(manifest)) continue;
+        if (!found.empty())
+            throw std::runtime_error(
+                "ambiguous package root: both .atto.pkg.toml and .ores.pkg.toml exist");
+        found = manifest;
+    }
+    return found;
+}
+
+/**
+ * Case-insensitive filesystems open "Lib.atto" for "lib.atto". The same source
+ * would then fail on Linux, so every spelled component must match its directory
+ * entry exactly. "." and ".." components are resolved, not compared.
+ */
+inline void require_exact_spelling(const fs::path& base, const fs::path& spelled) {
+    fs::path cursor = base;
+    for (const auto& component : spelled) {
+        if (component.empty() || component == ".") continue;
+        if (component == ".." || component == component.root_directory() ||
+                component == component.root_name()) {
+            cursor /= component;
+            continue;
+        }
+        if (exists_marker(cursor / component)) {
+            std::error_code error;
+            bool exact = false;
+            for (fs::directory_iterator it(cursor, error), end; !error && it != end;
+                    it.increment(error))
+                if (it->path().filename() == component) { exact = true; break; }
+            if (error) throw std::runtime_error("cannot verify native import spelling");
+            if (!exact)
+                throw std::runtime_error("native import spelling differs in case from '" +
+                    component.string() + "' on disk");
+        }
+        cursor /= component;
+    }
+}
+
 inline bool strict_descendant(const fs::path& root, const fs::path& path) {
     auto root_it = root.begin();
     auto path_it = path.begin();
@@ -40,7 +93,7 @@ inline void reject_nested_package(const fs::path& root, const fs::path& path) {
     for (fs::path parent = path.parent_path(); parent != root; parent = parent.parent_path()) {
         if (parent.empty() || parent == parent.root_path())
             throw std::runtime_error("native project-root import escapes physical package root");
-        if (exists_marker(parent / ".ores.pkg.toml"))
+        if (has_package_marker(parent))
             throw std::runtime_error("native project-root import crosses nested package boundary");
     }
 }
@@ -80,7 +133,7 @@ inline ManifestLayout validate_manifest(const std::string& manifest_bytes) {
     const std::regex name_assignment(
         R"ores(^[ \t]*(?:name|"name"|'name')[ \t]*=.*$)ores");
     const std::regex plain_name(
-        R"ores(^[ \t]*name[ \t]*=[ \t]*(['"])([a-z0-9][a-z0-9-]*)\1[ \t]*(?:#.*)?$)ores");
+        R"ores(^[ \t]*name[ \t]*=[ \t]*(['"])((?:@[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*/)?[a-z0-9][a-z0-9-]*)\1[ \t]*(?:#.*)?$)ores");
 
     std::size_t version_count = 0;
     std::size_t name_count = 0;
@@ -200,8 +253,8 @@ inline void enforce_relative_import_package_boundary(
     fs::path cursor = source.parent_path();
     fs::path package_root;
     for (;;) {
-        const fs::path manifest = cursor / ".ores.pkg.toml";
-        if (exists_marker(manifest)) {
+        const fs::path manifest = package_manifest_in(cursor);
+        if (!manifest.empty()) {
             std::error_code regular_error;
             if (!fs::is_regular_file(manifest, regular_error) || regular_error)
                 throw std::runtime_error("native package manifest must be a regular file");
@@ -224,7 +277,7 @@ inline void enforce_relative_import_package_boundary(
     // untrusted process variable cannot redirect the compiler anywhere.
     if (package_root.empty()) {
         if (require_package_manifest)
-            throw std::runtime_error("absolute import requires nearest .ores.pkg.toml");
+            throw std::runtime_error("absolute import requires nearest .atto.pkg.toml");
         return;
     }
 
@@ -270,8 +323,8 @@ inline std::filesystem::path resolve_project_root_import(
     namespace fs = std::filesystem;
     using namespace project_root_import_detail;
 
-    if (raw.rfind("+/", 0) != 0)
-        throw std::runtime_error("native project-root resolver requires +/ import");
+    if (raw.empty() || raw.front() != '+')
+        throw std::runtime_error("native project-root resolver requires a + import");
 
     std::error_code error;
     const auto source = fs::canonical(importing_source, error);
@@ -282,8 +335,8 @@ inline std::filesystem::path resolve_project_root_import(
     fs::path package_root;
     fs::path configured_root = ".";
     for (;;) {
-        const fs::path manifest = cursor / ".ores.pkg.toml";
-        if (exists_marker(manifest)) {
+        const fs::path manifest = package_manifest_in(cursor);
+        if (!manifest.empty()) {
             // Never canonicalize away a mutable manifest symlink, even if it
             // currently points to a regular file in the same directory.
             // The marker is a package authority, not a relocatable alias.
@@ -311,9 +364,10 @@ inline std::filesystem::path resolve_project_root_import(
         cursor = parent;
     }
     if (package_root.empty())
-        throw std::runtime_error("native +/ imports require nearest .ores.pkg.toml");
+        throw std::runtime_error("native project-root imports require nearest .atto.pkg.toml");
 
-    const auto suffix = raw.substr(2);
+    // "+src/x" is canonical; "+/src/x" is the older spelling of the same path.
+    const auto suffix = raw.substr(raw.rfind("+/", 0) == 0 ? 2 : 1);
     validate_suffix(suffix);
     // Never spell the default root as "pkg/.": the parent walk in
     // reject_nested_package would treat "pkg/." as a nested directory.
@@ -331,6 +385,8 @@ inline std::filesystem::path resolve_project_root_import(
 
     fs::path candidate = source_root_spelled / fs::path(std::string(suffix));
     candidate = resolve_native_source_suffix(candidate);
+    require_exact_spelling(source_root_spelled,
+                           candidate.lexically_relative(source_root_spelled));
     // Compare like with like: canonical configured root against the canonical
     // package root, and the spelled candidate against the spelled package root
     // (temp dirs and checkouts may sit behind symlinks such as /var -> /private/var).

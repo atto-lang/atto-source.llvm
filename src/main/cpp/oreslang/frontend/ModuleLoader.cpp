@@ -393,7 +393,7 @@ private:
                         fail(current, "unsupported import URI scheme");
                 }
                 fs::path dependency;
-                if (resolved_raw.rfind("+/", 0) == 0) {
+                if (!resolved_raw.empty() && resolved_raw.front() == '+') {
                     try {
                         dependency = resolve_project_root_import(
                             current.path, resolved_raw,
@@ -418,15 +418,26 @@ private:
                     if (!absolute_from_env &&
                             resolved_raw.rfind("./", 0) != 0 &&
                             resolved_raw.rfind("../", 0) != 0)
-                        fail(current, "native imports require relative ./ or ../, project-root +/, or an expanded absolute ${NAME} path");
+                        fail(current, "native imports require relative ./ or ../, project-root +, or an expanded absolute ${NAME} path");
                     if (absolute_from_env && raw.find("${") == std::string::npos)
                         fail(current, "native absolute imports require explicit ${NAME} interpolation");
                     dependency = project_root_import_detail::resolve_native_source_suffix(
-                        absolute_from_env ? source_path : current.path.parent_path() / source_path);
+                        // Fold ".." as text: through a symlinked folder the disk
+                        // would otherwise choose a different file.
+                        absolute_from_env ? source_path
+                            : (current.path.parent_path() / source_path).lexically_normal());
                     std::error_code error;
+                    const fs::path spelled = dependency;
                     dependency = fs::canonical(dependency, error);
                     if (error) fail(current, "cannot resolve native import '" + raw + "'");
                     try {
+                        if (absolute_from_env)
+                            project_root_import_detail::require_exact_spelling({}, spelled);
+                        else
+                            project_root_import_detail::require_exact_spelling(
+                                current.path.parent_path(),
+                                project_root_import_detail::resolve_native_source_suffix(spelled)
+                                    .lexically_relative(current.path.parent_path()));
                         project_root_import_detail::enforce_relative_import_package_boundary(
                             current.path, dependency, absolute_from_env);
                     } catch (const std::exception& boundary_error) {
