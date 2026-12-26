@@ -18,9 +18,6 @@ import tempfile
 BLOB = "bbc319c19ecd007109d33592e210091eb267e5a2"
 BYTES_SHA256 = "39bddbe558ad1c336271f91e6403c4555f2f16a7ed33a3355ee897721b6ab02a"
 CORPUS = Path(__file__).resolve().parents[1] / "contracts/v1/source-i64/portable-i64.v1.json"
-ADMITTED = ("precedence","grouping","signed-multiplication","subtraction")
-OTHERS = ("negative-result","max-minus-one","signed-minimum")
-NEGATIVES = ("3/2","9223372036854775808")
 # Shared parity expressions 34..41; native executable exit is the real oracle.
 WAVE_SCALARS = (
     ("34", "(2 + 3) * 8 + 2"),
@@ -62,9 +59,10 @@ WAVE_SOURCE_SHA256 = {
 }
 IDS = ("precedence","grouping","signed-multiplication","subtraction",
        "negative-result","max-minus-one","signed-minimum")
-# Main strict negatives (edeec90ad): unsupported division, out-of-range literal
-# and the reserved legacy '%' operator must fail before any IR is emitted.
-NEGATIVES = ("3/2","9223372036854775808","7%3","-7%-3","(8%3)*2","-9223372036854775808%-1")
+# Main strict negatives (edeec90ad): out-of-range literal and the reserved
+# legacy '%' operator must fail before any IR is emitted. Signed division is
+# admitted since 611c5e8591 and is covered by the checked-division tests.
+NEGATIVES = ("9223372036854775808","7%3","-7%-3","(8%3)*2","-9223372036854775808%-1")
 C_DRIVER = r"""#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -129,6 +127,7 @@ def main():
     clang=args.clang.resolve(strict=True)
     manifest=cases()
     observed=[]
+    wave_observed=[]
     with tempfile.TemporaryDirectory(prefix="oreslang-llvm-i64-native-") as td:
         root=Path(td)
         source=root/"case.ores"
@@ -150,51 +149,6 @@ def main():
             linked=invoke([str(clang),"-O1","-x","ir",str(ir),"-x","c",str(driver),
                            "-o",str(exe)])
             require(linked.returncode==0 and exe.is_file(),
-                    "Clang failed to link actual LLVM IR: "+repr(linked.stderr[:1024]))
-            observed=run([str(exe)])
-            require(observed.returncode==expected and observed.stdout==b"" and observed.stderr==b"",
-                    "native exit-code mismatch: "+case["id"]+" "+repr((observed.returncode,observed.stdout,observed.stderr)))
-            observations.append({"case":case["id"],"observed_exit":observed.returncode,
-                                 "source_sha256":hashlib.sha256(src.read_bytes()).hexdigest(),
-                                 "llvm_ir_sha256":hashlib.sha256(compiled.stdout).hexdigest(),
-                                 "native_executable_sha256":hashlib.sha256(exe.read_bytes()).hexdigest()})
-        # Candidate five-backend scalar subset. Each case must link and execute;
-        # a source-only parse, zero-step CI or host evaluation is not a pass.
-        for case_id, expr in WAVE_SCALARS:
-            # Identical UTF-8 bytes to the shared Oreslang programs/34..41;
-            # a backend-specific wrapper is not an acceptable parity fixture.
-            wave_source = ("// "+case_id+": candidate source-identical checked-i64 scalar program.\n"
-                           "// Expected integer result 42; guest execution on each backend is unverified.\n"
-                           "pub fnc main(): int { return "+expr+"; }\n")
-            src.write_bytes(wave_source.encode("utf-8"))
-            require(hashlib.sha256(src.read_bytes()).hexdigest()==WAVE_SOURCE_SHA256[case_id],
-                    "native LLVM wave source bytes differ from canonical parity fixture "+case_id)
-            compiled=run([str(compiler),str(src)])
-            require(compiled.returncode==0 and b"define i32 @main(" in compiled.stdout,
-                    "native LLVM compile rejected wave case "+case_id+" "+repr(compiled.stderr[:1024]))
-            ir.write_bytes(compiled.stdout)
-            linked=run([str(clang),"-O0","-x","ir",str(ir),"-o",str(exe)])
-            require(linked.returncode==0 and exe.is_file(),
-                    "Clang link failed wave case "+case_id+" "+repr(linked.stderr[:1024]))
-            observed=run([str(exe)])
-            require(observed.returncode==42 and observed.stdout==b"" and observed.stderr==b"",
-                    "native LLVM runtime wave mismatch "+case_id)
-            observations.append({"case":"wave/"+case_id,"observed_exit":observed.returncode,
-                                 "source_sha256":hashlib.sha256(src.read_bytes()).hexdigest(),
-                                 "llvm_ir_sha256":hashlib.sha256(compiled.stdout).hexdigest(),
-                                 "native_executable_sha256":hashlib.sha256(exe.read_bytes()).hexdigest()})
-        for expr in NEGATIVES:
-            src.write_text("pub fnc main():int{return "+expr+";}\n",encoding="utf-8")
-            rejected=run([str(compiler),str(src)])
-            require(rejected.returncode!=0 and rejected.stdout==b"" and rejected.stderr,
-                    "unsupported source generated native IR: "+expr)
-    print(json.dumps({"kind":"native-llvm-compiled-os-exit-subset",
-                      "source_corpus_blob":BLOB,"source_corpus_sha256":BYTES_SHA256,
-                      "compiler_sha256":compiler_sha256,"clang_sha256":clang_sha256,
-                      "executed_cases":len(observations), "wave_scalar_cases":len(WAVE_SCALARS),
-                      "total_corpus_cases":7,"unexecuted_due_to_lossy_exit":list(OTHERS),
-                      "skipped_tests":0,"observed":observations},
-                     sort_keys=True))
                     "Clang failed to link real compiler IR: "+repr(linked.stderr[:1024]))
             process=invoke([str(exe)],timeout=10)
             expect=(item["expected"]+"\n").encode("ascii")
@@ -206,6 +160,32 @@ def main():
                              "source_sha256":hashlib.sha256(program.encode("utf-8")).hexdigest(),
                              "ir_sha256":hashlib.sha256(compiled.stdout).hexdigest(),
                              "linked_sha256":hashlib.sha256(exe.read_bytes()).hexdigest()})
+        # Candidate five-backend scalar subset. Each case must link and execute;
+        # a source-only parse, zero-step CI or host evaluation is not a pass.
+        for case_id, expr in WAVE_SCALARS:
+            # Identical UTF-8 bytes to the shared Oreslang programs/34..41;
+            # a backend-specific wrapper is not an acceptable parity fixture.
+            wave_source = ("// "+case_id+": candidate source-identical checked-i64 scalar program.\n"
+                           "// Expected integer result 42; guest execution on each backend is unverified.\n"
+                           "pub fnc main(): int { return "+expr+"; }\n")
+            source.write_bytes(wave_source.encode("utf-8"))
+            source_sha256=hashlib.sha256(source.read_bytes()).hexdigest()
+            require(source_sha256==WAVE_SOURCE_SHA256[case_id],
+                    "native LLVM wave source bytes differ from canonical parity fixture "+case_id)
+            compiled=invoke([str(compiler),str(source)])
+            require(compiled.returncode==0 and b"define i32 @main(" in compiled.stdout,
+                    "native LLVM compile rejected wave case "+case_id+" "+repr(compiled.stderr[:1024]))
+            ir.write_bytes(compiled.stdout)
+            linked=invoke([str(clang),"-O0","-x","ir",str(ir),"-o",str(exe)])
+            require(linked.returncode==0 and exe.is_file(),
+                    "Clang link failed wave case "+case_id+" "+repr(linked.stderr[:1024]))
+            process=invoke([str(exe)],timeout=10)
+            require(process.returncode==42 and process.stdout==b"" and process.stderr==b"",
+                    "native LLVM runtime wave mismatch "+case_id)
+            wave_observed.append({"id":"wave/"+case_id,"observed_exit":process.returncode,
+                                  "source_sha256":source_sha256,
+                                  "ir_sha256":hashlib.sha256(compiled.stdout).hexdigest(),
+                                  "linked_sha256":hashlib.sha256(exe.read_bytes()).hexdigest()})
         for expression in NEGATIVES:
             source.write_text("pub fnc portable_i64_probe():int{return "+expression+";}\n")
             rejected=invoke([str(compiler),str(source)])
@@ -220,7 +200,8 @@ def main():
              "executed_cases":len(observed),"negative_cases":len(NEGATIVES),"skipped":0,
              "compiler_sha256":hashlib.sha256(compiler.read_bytes()).hexdigest(),
              "clang_sha256":hashlib.sha256(clang.read_bytes()).hexdigest(),
-             "observed":observed}
+             "wave_scalar_cases":len(wave_observed),
+             "observed":observed,"wave_observed":wave_observed}
     if args.report:
         args.report.write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n",encoding="utf-8")
     print(json.dumps(receipt,sort_keys=True))

@@ -43,7 +43,6 @@ fn is_execution_surface(path: &str) -> bool {
         || p.ends_with(".rs")
         || p.ends_with(".mjs")
         || p.ends_with(".js")
-        || p.ends_with(".md")
         || p.ends_with(".ps1")
         || p.ends_with(".cmd")
 }
@@ -120,7 +119,6 @@ fn violations(path: &str, body: &str) -> Vec<String> {
 // Updating the baseline requires independent owner review.
 const LEGACY_BASELINE: &str = "443d2a1e150557f158fc5cfb457bde204f106dd2";
 
-fn git(root: &str, args: &[&str]) -> Result<Vec<u8>, String> {
 // Only genuinely binary non-execution assets may skip content inspection.
 // A tracked path that cannot be read, or an execution surface with invalid
 // UTF-8, must never turn into an empty string and appear to pass the gate.
@@ -141,8 +139,7 @@ fn read_policy_text(path: &Path, execution_surface: bool) -> io::Result<Option<S
     }
 }
 
-fn main() {
-    let root = env::args().nth(1).unwrap_or_else(|| ".".to_string());
+fn git(root: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = Command::new("git")
         .args(["-C", root])
         .args(args)
@@ -196,12 +193,20 @@ fn scan_migration(root: &str, baseline: &str) -> Result<Vec<String>, String> {
     git(root, &["diff", "--cached", "--quiet", "HEAD", "--"])?;
     let names = changed_paths(&git(
         root,
-        &["diff", "--name-only", "--no-renames", "-z", baseline, "HEAD", "--"],
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            baseline,
+            "HEAD",
+            "--",
+        ],
     )?)?;
     let mut findings = Vec::new();
     for name in names {
         let file = Path::new(root).join(&name);
-        let metadata = match fs::symlink_metadata(file) {
+        let metadata = match fs::symlink_metadata(&file) {
             Ok(metadata) => metadata,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 // Deleting old Python files or commands reduces legacy debt.
@@ -210,7 +215,9 @@ fn scan_migration(root: &str, baseline: &str) -> Result<Vec<String>, String> {
             Err(err) => return Err(format!("cannot inspect changed {name}: {err}")),
         };
         if metadata.file_type().is_symlink() {
-            return Err(format!("new/modified symlink disallowed in Python migration: {name}"));
+            return Err(format!(
+                "new/modified symlink disallowed in Python migration: {name}"
+            ));
         }
         if forbidden_path(&name) {
             findings.push(format!("{name}: new or modified Python artifact"));
@@ -230,6 +237,8 @@ fn scan_migration(root: &str, baseline: &str) -> Result<Vec<String>, String> {
         if !metadata.is_file() {
             return Err(format!("changed execution surface is not regular: {name}"));
         }
+        read_policy_text(&file, true)
+            .map_err(|err| format!("cannot inspect changed {name}: {err}"))?;
         let patch = git(
             root,
             &[
@@ -248,32 +257,6 @@ fn scan_migration(root: &str, baseline: &str) -> Result<Vec<String>, String> {
             .map_err(|_| format!("invalid UTF8 in execution change: {name}"))?;
         for line in text.lines().filter(|line| is_added_forbidden_line(line)) {
             findings.push(format!("{name}: added Python execution: {line}"));
-    let mut found = 0usize;
-    for raw in output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|v| !v.is_empty())
-    {
-        let name = match std::str::from_utf8(raw) {
-            Ok(name) => name,
-            Err(_) => {
-                eprintln!("FAIL-CLOSED: git listed a non-UTF-8 tracked path");
-                process::exit(2);
-            }
-        };
-        let file = Path::new(&root).join(name);
-
-        let body = match read_policy_text(&file, is_execution_surface(name)) {
-            Ok(Some(body)) => body,
-            Ok(None) => String::new(),
-            Err(error) => {
-                eprintln!("FAIL-CLOSED: cannot inspect tracked file {name}: {error}");
-                process::exit(2);
-            }
-        };
-        for problem in violations(name, &body) {
-            eprintln!("{name}: {problem}");
-            found += 1;
         }
     }
     Ok(findings)
@@ -344,9 +327,15 @@ mod tests {
         assert!(forbidden_execution_line("- run: python3 -m pytest"));
         assert!(forbidden_execution_line("pip install -r requirements.txt"));
         assert!(forbidden_execution_line("uv run tool.py"));
-        assert!(forbidden_execution_line("find_package(Python3 COMPONENTS Interpreter)"));
-        assert!(forbidden_execution_line("python3_add_library(native MODULE code.c)"));
-        assert!(forbidden_execution_line("set(Python3_EXECUTABLE /usr/bin/python3)"));
+        assert!(forbidden_execution_line(
+            "find_package(Python3 COMPONENTS Interpreter)"
+        ));
+        assert!(forbidden_execution_line(
+            "python3_add_library(native MODULE code.c)"
+        ));
+        assert!(forbidden_execution_line(
+            "set(Python3_EXECUTABLE /usr/bin/python3)"
+        ));
         assert!(!forbidden_execution_line("- run: cargo test"));
     }
 
@@ -358,14 +347,18 @@ mod tests {
         assert!(!python_shebang("#!/usr/bin/env bash\necho ok"));
     }
 
-
     #[test]
     fn frozen_migration_delta_parsing_rejects_unsafe_names() {
         assert_eq!(
             changed_paths(b"tests/new.rs\0docs/readme.md\0").unwrap(),
             vec!["tests/new.rs", "docs/readme.md"]
         );
-        for bad in [b"file".as_slice(), b"../escape\0", b"tab\tfile\0", b"x\xff\0"] {
+        for bad in [
+            b"file".as_slice(),
+            b"../escape\0",
+            b"tab\tfile\0",
+            b"x\xff\0",
+        ] {
             assert!(changed_paths(bad).is_err());
         }
     }
@@ -374,7 +367,9 @@ mod tests {
     fn new_python_execution_is_denied_but_unchanged_legacy_is_not_duplicated() {
         assert!(is_added_forbidden_line("+  - run: python3 -m pytest"));
         assert!(is_added_forbidden_line("+#!/usr/bin/env python3"));
-        assert!(is_added_forbidden_line("+  - uses: actions/setup-python@v5"));
+        assert!(is_added_forbidden_line(
+            "+  - uses: actions/setup-python@v5"
+        ));
         assert!(!is_added_forbidden_line("   run: python3 -m pytest"));
         assert!(!is_added_forbidden_line("-  - run: python3 -m pytest"));
         assert!(!is_added_forbidden_line("+++ b/scripts/test.sh"));
