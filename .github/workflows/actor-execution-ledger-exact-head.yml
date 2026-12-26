@@ -191,6 +191,7 @@ jobs:
               src/main/cpp/oreslang/runtime/NativeLogicalTrace.c \
               -o "build/actor-ledger-gate/source-trace-$tool"
             "build/actor-ledger-gate/source-trace-$tool"
+          done
 
       - name: Real native scheduler DATA/WAKE bridge under GCC and Clang
         shell: bash

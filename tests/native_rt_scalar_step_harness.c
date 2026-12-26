@@ -222,18 +222,6 @@ static void require_batch_fuel_boundaries(void) {
         CHECK(f != NULL);
         oreslang_rt_scalar_frame_init(f);
         const uint64_t fuel = cases[i];
-/* Exact per-dispatch fuel boundaries 0/1/127/128/129/511/512 against the
- * real generated step. #1569's batch endpoint min(counter + fuel, bound)
- * must commit exactly `fuel` effects from a fresh frame, and when a batch
- * reaches the terminal bound it must commit only what remains and return
- * DONE (never COOPERATE, never an overrun or a replay). */
-static void require_exact_fuel_boundaries(void) {
-    static const uint64_t cases[] = {0, 1, 127, 128, 129, 511, 512};
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-        const uint64_t fuel = cases[i];
-        ScalarFrame *f = calloc(1, sizeof(*f));
-        CHECK(f != NULL);
-        oreslang_rt_scalar_frame_init(f);
         CHECK(oreslang_rt_scalar_frame_step(f, fuel) == 1);
         CHECK(f->state == 1 && f->counter == fuel);
         uint64_t before = fuel;
@@ -253,6 +241,25 @@ static void require_exact_fuel_boundaries(void) {
     }
 }
 
+/* Exact per-dispatch fuel boundaries 0/1/127/128/129/511/512 against the
+ * real generated step. #1569's batch endpoint min(counter + fuel, bound)
+ * must commit exactly `fuel` effects from a fresh frame, and when a batch
+ * reaches the terminal bound it must commit only what remains and return
+ * DONE (never COOPERATE, never an overrun or a replay). */
+static void require_exact_fuel_boundaries(void) {
+    static const uint64_t cases[] = {0, 1, 127, 128, 129, 511, 512};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const uint64_t fuel = cases[i];
+        ScalarFrame *f = calloc(1, sizeof(*f));
+        CHECK(f != NULL);
+        oreslang_rt_scalar_frame_init(f);
+        CHECK(oreslang_rt_scalar_frame_step(f, fuel) == 1);
+        CHECK(f->state == 1 && f->counter == fuel);
+        uint64_t before = fuel;
+        int dispatches = 0;
+        while (f->state != 2) {
+            const uint64_t need = 1000 - before;
+            const uint64_t advance = need < 512 ? need : 512;
             const int status = oreslang_rt_scalar_frame_step(f, 512);
             CHECK(f->counter == before + advance);
             CHECK(status == (f->counter == 1000 ? 0 : 1));
@@ -383,29 +390,19 @@ int main(void) {
     CHECK(oreslang_rt_scalar_frame_result(b) == 1000);
     CHECK(oreslang_rt_scalar_frame_step(a, 512) == 0);
     CHECK(a->counter == 1000);
-#ifdef __linux__
-    for (int scenario = 0; scenario != 16; ++scenario)
-        require_guest_trap(scenario);
-    puts("SCALAR_FRAME_AOT_INVALID_FRAME_TRAPS_16_PASS");
-#else
-    fprintf(stderr, "native trap proof requires Linux fork/waitpid/SIGILL\n");
-    return 1;
-#endif
 #ifdef ORESLANG_FRAME_TRAP_PROOF
     for (int scenario = 0; scenario != 20; ++scenario)
         require_guest_trap(scenario);
     puts("SCALAR_FRAME_AOT_INVALID_FRAME_TRAPS_20_PASS");
 #endif
     require_batch_fuel_boundary_matrix();
+    require_batch_fuel_boundaries();
     require_exact_fuel_boundaries();
     puts("SCALAR_FRAME_AOT_BATCH_FUEL_BOUNDARIES_PASS");
     require_terminal_retirement_is_stable();
     puts("SCALAR_FRAME_AOT_TERMINAL_RETIREMENT_PASS");
     require_bounded_peer_progress();
     require_cancelled_peer_is_isolated();
-    require_batch_fuel_boundaries();
-    require_batch_fuel_boundary_matrix();
-    puts("SCALAR_FRAME_AOT_BATCH_FUEL_BOUNDARIES_PASS");
     puts("SCALAR_FRAME_AOT_CANCELLED_PEER_ISOLATION_PASS");
     puts("SCALAR_FRAME_AOT_THREE_PEERS_BOUNDED_PROGRESS_PASS");
     puts("SCALAR_FRAME_AOT_TWO_TASKS_PASS");
