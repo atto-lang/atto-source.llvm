@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/native_class_string_parity.rs)" = 0a9099632c31ec937ec6246e56c16c272045c23c
+          test "$(git hash-object tests/native_class_string_parity.rs)" = 3bcf0f9c1359aead7ec34994664789411e356f46
           test "$(git hash-object tests/formal/mixed-stdio-length-v1.smt2)" = b731a06ba506b68bca3108747bf18eee089d551f
           sudo apt-get update
           sudo apt-get install -y z3
