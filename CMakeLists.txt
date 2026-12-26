@@ -2685,7 +2685,7 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:oreslang-llvmc>" "${ORE_SOURCE_I64_CLANG}")
     set_tests_properties(native_contextual_keyword_identifiers PROPERTIES TIMEOUT 120)
     # Compiler-backed .atto -> LLVM IR -> Clang -> native guest at O0/O2.
-    # Boolean punctuation contract: &&, ||, ^^ and compile-negative cases.
+    # Boolean punctuation contract: &&, ||, ^^, and/or/xor and compile-negative cases.
     add_test(NAME native_logical_punctuation_operators
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_logical_punctuation_operators.sh"
             "$<TARGET_FILE:oreslang-llvmc>" "${ORE_SOURCE_I64_CLANG}")

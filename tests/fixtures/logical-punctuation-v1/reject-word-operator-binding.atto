@@ -1,0 +1,1 @@
+pub fnc main(): int { val and = 42; return and; }

@@ -760,7 +760,8 @@ void validate_i64_ownership(Program& program) {
                     expr.kind == K::NotEqual || expr.kind == K::Less ||
                     expr.kind == K::LessEqual || expr.kind == K::Greater ||
                     expr.kind == K::GreaterEqual || expr.kind == K::LogicalAnd ||
-                    expr.kind == K::LogicalOr || expr.kind == K::LogicalXor) {
+                    expr.kind == K::LogicalOr || expr.kind == K::LogicalXor ||
+                    expr.kind == K::BitXor) {
                 if (!expr.left || !expr.right)
                     throw std::runtime_error("ownership violation: missing binary operand");
                 pure(*expr.left);
@@ -968,7 +969,8 @@ void validate_i64_ownership(Program& program) {
                             expr.kind == K::NotEqual || expr.kind == K::Less ||
                             expr.kind == K::LessEqual || expr.kind == K::Greater ||
                             expr.kind == K::GreaterEqual || expr.kind == K::LogicalAnd ||
-                            expr.kind == K::LogicalOr || expr.kind == K::LogicalXor) &&
+                            expr.kind == K::LogicalOr || expr.kind == K::LogicalXor ||
+                            expr.kind == K::BitXor) &&
                             expr.left && expr.right) {
                         validate_scalar(*expr.left);
                         validate_scalar(*expr.right);

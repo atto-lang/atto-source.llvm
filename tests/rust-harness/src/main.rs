@@ -1165,7 +1165,7 @@ fn native_remainder_parity(compiler: &Path, clang: &Path) -> Result<(), String> 
     let ir = temp.path.join("remainder.ll");
     let executable = temp.path.join("remainder-native");
 
-    // % and single ^ are reserved (^^ is bool XOR). Named Integer operations carry the semantics:
+    // % and single ^ are reserved (^^ is XOR on two ints or two bools). Named Integer operations carry the semantics:
     // rem truncates toward zero, mod is never negative, and a zero divisor traps.
     let min = "(-9223372036854775807 - 1)";
     let rem_fn = "fnc r(int a, int b): int { return Integer.rem(a, b); }\n";
@@ -1201,6 +1201,8 @@ fn native_remainder_parity(compiler: &Path, clang: &Path) -> Result<(), String> 
         ("mod-full-width", format!("{mod_fn}pub fnc main(): int {{ return (m(-1, {min}) == 9223372036854775807) ? 0 : 1; }}\n"), 0),
         ("bitxor", "pub fnc main(): int { return Integer.bitXor(5, 3); }\n".into(), 6),
         ("bitxor-full-width", format!("pub fnc main(): int {{ return (Integer.bitXor({min}, 9223372036854775807) == -1) ? 0 : 1; }}\n"), 0),
+        ("double-caret-int", "pub fnc main(): int { return 7 ^^ 3; }\n".into(), 4),
+        ("double-caret-bool", "pub fnc main(): int { return (true ^^ false) ? 0 : 1; }\n".into(), 0),
         ("bool-xor", "pub fnc main(): int { return (Xor(true, false) && !Xor(true, true)) ? 0 : 1; }\n".into(), 0),
     ];
     for (name, program, expected) in &positives {
@@ -1272,8 +1274,8 @@ fn native_remainder_parity(compiler: &Path, clang: &Path) -> Result<(), String> 
     let negatives = [
         ("percent", "pub fnc main(): int { return 17 % 5; }\n", "'%' is reserved"),
         ("caret", "pub fnc main(): int { return 5 ^ 3; }\n", "'^' is reserved"),
-        // `^^` is canonical bool XOR (spec ch.16); int operands are a type error.
-        ("double-caret-int", "pub fnc main(): int { return 7 ^^ 3; }\n", "logical operator requires bool"),
+        // `^^` takes two ints or two bools (spec ch.16); a mix is a type error.
+        ("double-caret-mixed", "pub fnc main(): int { return 7 ^^ true; }\n", "mixed operands are not allowed"),
         ("pow-unsupported", "pub fnc main(): int { return Integer.pow(2, 3); }\n", "Integer.pow is unsupported"),
         ("wrong-type", "pub fnc main(): int { return Integer.rem(true, 2); }\n", "arithmetic requires int"),
         ("xor-shadowing", "fnc Xor(bool a, bool b): bool { return a; }\npub fnc main(): int { return 0; }\n", "expected non-keyword identifier"),

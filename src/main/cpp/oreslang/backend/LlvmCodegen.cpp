@@ -163,6 +163,14 @@ llvm::AllocaInst* entry_alloca(llvm::IRBuilder<>& builder, llvm::Type* type, llv
     return slots.CreateAlloca(type, count, name);
 }
 
+// Both operands are already lowered, so exclusive or always evaluates both.
+llvm::Value* boolean_xor(llvm::IRBuilder<>& builder, llvm::Value* left,
+                         llvm::Value* right, llvm::Type* i64) {
+    llvm::Value* lb = builder.CreateICmpNE(left, llvm::ConstantInt::get(i64, 0), "xor.left.i1");
+    llvm::Value* rb = builder.CreateICmpNE(right, llvm::ConstantInt::get(i64, 0), "xor.right.i1");
+    return builder.CreateZExt(builder.CreateXor(lb, rb, "xor.i1"), i64, "xor.bool");
+}
+
 llvm::Value* checked_signed_arithmetic(llvm::IRBuilder<>& builder,
                                       llvm::Intrinsic::ID operation,
                                       llvm::Value* left, llvm::Value* right,
@@ -798,6 +806,8 @@ llvm::Value* lower(const Expression& expr,
         case Expression::Kind::BitXor: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
+            if (expr.resolved_type == ScalarType::Bool)
+                return boolean_xor(builder, left, right, i64);
             return builder.CreateXor(left, right, "bitxor");
         }
         case Expression::Kind::LogicalNot: {
@@ -844,9 +854,7 @@ llvm::Value* lower(const Expression& expr,
         case Expression::Kind::LogicalXor: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
-            llvm::Value* lb = builder.CreateICmpNE(left, llvm::ConstantInt::get(i64, 0), "xor.left.i1");
-            llvm::Value* rb = builder.CreateICmpNE(right, llvm::ConstantInt::get(i64, 0), "xor.right.i1");
-            return builder.CreateZExt(builder.CreateXor(lb, rb, "xor.i1"), i64, "xor.bool");
+            return boolean_xor(builder, left, right, i64);
         }
         case Expression::Kind::LogicalAnd:
         case Expression::Kind::LogicalOr: {
