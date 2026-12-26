@@ -101,7 +101,7 @@ note = "good"
     {
         const auto dir = temp / "missing";
         write_text(dir/"main.ores", "");
-        must_fail("missing manifest", "nearest .ores.pkg.toml",
+        must_fail("missing manifest", "nearest .atto.pkg.toml",
                   [&] { (void)resolve(dir/"main.ores", "+/lib"); });
     }
     {
@@ -400,6 +400,36 @@ note = "good"
         write_text(dir/"lib.txt", "");
         must_fail("extension", ".atto or legacy .ores extension",
                   [&] { (void)resolve(dir/"main.ores", "+/lib.txt"); });
+    }
+
+    {
+        // The canonical spelling and manifest, and the older "+/" spelling.
+        const auto dir = temp / "canonical";
+        write_text(dir/".atto.pkg.toml", "[package]\nname = \"@acme/bar/app\"\nversion = \"1.0.0\"\n");
+        write_text(dir/"src/main.atto", "");
+        write_text(dir/"lib/math.atto", "");
+        for (const char* raw : {"+lib/math.atto", "+lib/math", "+/lib/math"})
+            if (resolve(dir/"src/main.atto", raw) != fs::canonical(dir/"lib/math.atto"))
+                throw std::runtime_error("canonical project-root resolution mismatch");
+        for (const char* raw : {"+", "+/", "+../x", "+lib/../lib/math", "+lib//math"})
+            must_fail(raw, "native project-root import",
+                      [&] { (void)resolve(dir/"src/main.atto", raw); });
+        // Rejected on every filesystem: found but misspelled, or not found.
+        for (const char* raw : {"+Lib/math.atto", "+lib/Math.atto", "+lib/Math"})
+            must_fail(raw, "native ", [&] { (void)resolve(dir/"src/main.atto", raw); });
+
+        write_text(dir/"dep/.atto.pkg.toml", "[package]\nname = \"dep\"\nversion = \"1.0.0\"\n");
+        write_text(dir/"dep/lib.atto", "");
+        must_fail("nested canonical package", "nested package boundary",
+                  [&] { (void)resolve(dir/"src/main.atto", "+dep/lib.atto"); });
+        must_fail("relative into nested canonical package", "nested package boundary", [&] {
+            oreslang::project_root_import_detail::enforce_relative_import_package_boundary(
+                dir/"src/main.atto", dir/"dep/lib.atto");
+        });
+
+        write_text(dir/".ores.pkg.toml", "schema_version = \"1\"\n");
+        must_fail("two manifests", "ambiguous package root",
+                  [&] { (void)resolve(dir/"src/main.atto", "+lib/math"); });
     }
 
     std::cout << "PASS project-root import resolver security cases\n";
