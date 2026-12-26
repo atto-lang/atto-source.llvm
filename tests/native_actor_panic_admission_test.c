@@ -61,6 +61,19 @@ static void run(int retired_parent) {
     CHECK(f.notices == !retired_parent && f.child == accepted && f.peer == 1);
     CHECK(!ores_native_actor_scheduler_submit(f.s, 1, 6));
     CHECK(!ores_native_actor_scheduler_send(f.s, child, 6));
+    CHECK(ores_native_actor_scheduler_stop(f.s, child));
+    CHECK(ores_native_actor_scheduler_wait_done(f.s, child));
+    if (!retired_parent) {
+        CHECK(ores_native_actor_scheduler_reclaim_supervised_leaf_v1(f.s, child));
+        OresNativeActorRef next = ores_native_actor_scheduler_spawn(f.s, 1);
+        CHECK(next.generation != child.generation);
+        CHECK(ores_native_actor_scheduler_bind_supervisor(f.s, parent, next));
+        CHECK(!ores_native_actor_scheduler_publish_failure(f.s, parent, event));
+        CHECK(!ores_native_actor_scheduler_send(f.s, child, 7));
+        CHECK(ores_native_actor_scheduler_send(f.s, next, 8));
+        CHECK(ores_native_actor_scheduler_drain(f.s));
+        CHECK(f.child == accepted + 1 && f.notices == 1);
+    }
     ores_native_actor_scheduler_retire(f.s);
     CHECK(ores_native_actor_scheduler_try_destroy(f.s));
 }
