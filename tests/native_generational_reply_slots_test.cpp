@@ -72,7 +72,7 @@ int main() {
     auto rejectedAdmission = registry.reserve<int>(actor, child);
     assert(rejectedAdmission.ticket.fail_admission(actor,
         std::make_exception_ptr(std::runtime_error("mailbox full"))));
-    denied([&] { rejectedAdmission.future.get(); });
+    denied([&] { (void)rejectedAdmission.future.get(); });
     assert(!rejectedAdmission.ticket.reply(child, 99));
     assert(registry.pending_count() == 0);
 
@@ -127,12 +127,12 @@ int main() {
     registry.retire(child);
     denied([&] { registry.reserve<int>(actor, child); });
     assert(!abandoned.ticket.reply(child, 100));
-    denied([&] { abandoned.future.get(); });
+    denied([&] { (void)abandoned.future.get(); });
     auto reincarnated = registry.endpoint(NativeGenerationalReplySlots::Role::Actor);
     auto newCall = registry.reserve<std::string>(actor, reincarnated);
     denied([&] { newCall.ticket.reply(child, "old incarnation"); });
     assert(newCall.ticket.timeout(actor));
-    denied([&] { newCall.future.get(); });
+    denied([&] { (void)newCall.future.get(); });
     registry.close();
     assert(registry.pending_count() == 0);
     denied([&] { registry.reserve<int>(actor, reincarnated); });
