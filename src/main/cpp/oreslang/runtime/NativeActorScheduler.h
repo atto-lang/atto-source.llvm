@@ -126,7 +126,8 @@ typedef enum {
     ORES_NATIVE_SEND_TERMINATED = 2,
     ORES_NATIVE_SEND_MAILBOX_FULL = 3,
     ORES_NATIVE_SEND_RESOURCE_EXHAUSTED = 4,
-    ORES_NATIVE_SEND_TRANSPORT_UNAVAILABLE = 5
+    ORES_NATIVE_SEND_TRANSPORT_UNAVAILABLE = 5,
+    ORES_NATIVE_SEND_UNHEALTHY = 6
 } OresNativeSendStatus;
 OresNativeSendStatus ores_native_actor_scheduler_try_send(
     OresNativeActorScheduler* scheduler, OresNativeActorRef actor, uint64_t payload);
@@ -341,6 +342,8 @@ int ores_native_actor_scheduler_bind_supervisor(
  * delivery/ack even under a saturated USER mailbox. No manual retry is
  * required for an already-admitted terminal receipt. Duplicates, stale,
  * foreign, unbound and wrong-parent refs are rejected. Trusted host ABI.
+ * Valid bound PANIC closes new child DATA even if CONTROL delivery cannot
+ * be reserved. Previously accepted work retains its settlement obligations.
  */
 /* Reserve the exact future delivery credit BEFORE registering a bounded
  * pending mailbox producer. All worker pthreads are made serviceable during
