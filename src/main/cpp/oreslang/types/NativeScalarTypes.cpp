@@ -201,11 +201,14 @@ void validate_native_scalar_types(const Program& program) {
                 return left;
             }
             case E::BitXor: {
-                // atto-spec ch.16 (owner decision 2026-11-20): ^^ is integer
-                // XOR only; Boolean XOR is the explicit Xor(bool, bool) call.
+                // atto-spec ch.16 (owner decision 2026-12-26): infix ^^ is
+                // exclusive or on two bools and bitwise XOR on two ints.
                 const auto left = expression(*e.left, locals), right = expression(*e.right, locals);
-                if (left.kind == Kind::Bool || right.kind == Kind::Bool)
-                    fail(e.offset, "boolean '^^' operator is not allowed: '^^' is integer XOR; use Xor(bool, bool)");
+                if (left.kind == Kind::Bool || right.kind == Kind::Bool) {
+                    if (!e.infix_caret) fail(e.offset, kIntegerOnlyXor);
+                    if (left.kind != right.kind) fail(e.offset, kMixedCaret);
+                    return scalar(true);
+                }
                 require(left, scalar(false), e.offset, "arithmetic requires int");
                 require(right, scalar(false), e.offset, "arithmetic requires int");
                 return scalar(false);

@@ -2389,7 +2389,7 @@ int main(int argc, char** argv) {
                     case Kind::Less: case Kind::LessEqual:
                     case Kind::Greater: case Kind::GreaterEqual:
                     case Kind::LogicalAnd: case Kind::LogicalOr:
-                    case Kind::LogicalXor:
+                    case Kind::LogicalXor: case Kind::BitXor:
                         return expr.left && expr.right &&
                                scalar(*expr.left, depth + 1, calls) &&
                                scalar(*expr.right, depth + 1, calls);

@@ -43,6 +43,11 @@ struct GenericParameter {
     std::string default_type; // empty when required, int or earlier slot otherwise
 };
 
+inline constexpr const char* kMixedCaret =
+    "mixed operands are not allowed: operator '^^' takes two bools (exclusive or) or two ints (bitwise XOR)";
+inline constexpr const char* kIntegerOnlyXor =
+    "bool operands are not allowed: '^^=' and Integer.bitXor are integer XOR; use the '^^' or 'xor' operator";
+
 struct Expression {
     enum class Kind {
         Integer, Boolean, String, Console, Variable,
@@ -58,6 +63,9 @@ struct Expression {
     std::size_t offset = 0;
     std::int64_t integer = 0;
     bool boolean = false;
+    // BitXor written as infix `^^`: two bools or two ints. `^^=` and
+    // Integer.bitXor leave this false and stay integer-only.
+    bool infix_caret = false;
     // Minted ONLY by the parser for a compiler-owned Box<int>.get() call.
     // The raw Box owner is non-Copy and must never lower as an i64 value.
     bool native_box_read = false;
