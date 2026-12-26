@@ -169,7 +169,7 @@ typedef struct {
     uint64_t control_payload;
     OresNativeActorTerminalFailure failure;
     unsigned control_is_failure;
-    unsigned spawned, retired;
+    unsigned spawned, retired, panic_fenced;
     uint64_t generation;
     uint64_t resource_loans; /* exact-incarnation external physical resources */
     size_t done_waiters; /* observers pinned across cond_wait */
@@ -1606,6 +1606,7 @@ int ores_native_actor_scheduler_priority_inheritance_enabled(
 static int enqueue_locked(OresNativeActorScheduler* s, size_t i, uint64_t payload) {
     if (s->retired || i >= s->actor_count
         || !s->actors[i].spawned || s->actors[i].retired
+        || s->actors[i].panic_fenced
         || s->actors[i].accepted_user_messages == UINT64_MAX
         || actor_data_occupancy(&s->actors[i]) >= s->per_actor_capacity
         || !accepted_capacity_available(s)
@@ -1742,6 +1743,8 @@ static OresNativeSendStatus try_send_impl(
         ActorLane* lane = &s->actors[actor.actor_slot];
         if (s->retired || lane->retired) {
             status = ORES_NATIVE_SEND_TERMINATED;
+        } else if (lane->panic_fenced) {
+            status = ORES_NATIVE_SEND_UNHEALTHY;
         } else if (lane->accepted_user_messages == UINT64_MAX
                 || actor_data_occupancy(lane) >= s->per_actor_capacity) {
             status = ORES_NATIVE_SEND_MAILBOX_FULL;
@@ -3425,12 +3428,16 @@ int ores_native_actor_scheduler_publish_failure(
         && parent.actor_slot != failure.child.actor_slot
         && failure.kind >= ORES_NATIVE_CONTROL_PANIC
         && failure.kind <= ORES_NATIVE_CONTROL_STOPPED
-        && !s->actors[parent.actor_slot].retired
         && s->actors[failure.child.actor_slot].supervisor_bound
         && s->actors[failure.child.actor_slot].supervisor.scheduler_domain == parent.scheduler_domain
         && s->actors[failure.child.actor_slot].supervisor.actor_slot == parent.actor_slot
         && s->actors[failure.child.actor_slot].supervisor.generation == parent.generation
-        && s->actors[failure.child.actor_slot].failure_state == 0
+        && s->actors[failure.child.actor_slot].failure_state == 0;
+    /* An authenticated panic closes DATA before attempting CONTROL. A
+     * retired supervisor or resource denial cannot reopen the child. */
+    if (ok && failure.kind == ORES_NATIVE_CONTROL_PANIC)
+        s->actors[failure.child.actor_slot].panic_fenced = 1;
+    ok = ok && !s->actors[parent.actor_slot].retired
         && accepted_capacity_available(s)
         && execution_slot_available_locked(s);
     if (ok) {
@@ -3700,7 +3707,7 @@ int ores_native_actor_scheduler_reclaim_supervised_leaf_v1(
         a->has_control = a->control_is_failure = 0;
         a->control_payload = 0;
         a->supervisor = (OresNativeActorRef){0};
-        a->supervisor_bound = a->failure_state = 0;
+        a->supervisor_bound = a->failure_state = a->panic_fenced = 0;
         a->failure = (OresNativeActorTerminalFailure){0};
         a->accepted_user_messages = a->processed_user_messages = a->abandoned_user_messages = 0;
         a->requested_terminal_kind = 0;
