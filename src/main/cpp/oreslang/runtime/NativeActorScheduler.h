@@ -357,6 +357,12 @@ int ores_native_actor_scheduler_bind_supervisor(
  * handoff and cancellation. Only live SAME-SCHEDULER target incarnations
  * are admitted: a foreign-scheduler target requires a distinct verified
  * cross-scheduler bridge protocol and is currently rejected at RESERVE.
+ * A bound PANIC blocks new reservations and transfers in either role.
+ * Scheduler-owned waits are detached. External owners must still cancel
+ * reserved tickets or settle transferred tickets. A late publication
+ * reports PRODUCER_RETIRED or cancels delivery for a fenced target.
+ * A READY producer wake not yet claimed at panic settles without guest
+ * dispatch. Retained frames require trusted cleanup or remain quarantined.
  * TRANSFER revalidates the exact local target incarnation so STOP cannot
  * become a false admission; a stopped/stale target and retired ticket fail
  * closed. Wake mutation APIs fail closed for schedulers without wake support.
