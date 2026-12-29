@@ -81,6 +81,23 @@ static void hard_abort(void) {
     abort();
 }
 
+/* Caller holds actor->lock. A ticketed message must have an exact live
+ * receipt on both sides of the callback. Missing debt is an internal
+ * invariant failure, just like a receipt in the wrong phase. */
+static void advance_receipt_locked(Actor *actor, uint64_t id,
+                                   atto_host_ticket_state_v1 from,
+                                   atto_host_ticket_state_v1 to) {
+    for (size_t i = 0; i < ATTO_TICKET_SLOTS; ++i) {
+        TicketSlot *ticket = &actor->receipts[i];
+        if (ticket->used && ticket->id == id) {
+            if (ticket->state != from) hard_abort();
+            ticket->state = to;
+            return;
+        }
+    }
+    hard_abort();
+}
+
 static void *actor_worker(void *arg) {
     Actor *actor = (Actor *)arg;
     active_actor = actor;
@@ -99,28 +116,14 @@ static void *actor_worker(void *arg) {
         actor->queue_len--;
         uint64_t sequence = actor->next_seq++;
         if (mail.receipt != 0) {
-            for (size_t i = 0; i < ATTO_TICKET_SLOTS; ++i) {
-                TicketSlot *ticket = &actor->receipts[i];
-                if (ticket->used && ticket->id == mail.receipt) {
-                    if (ticket->state != ATTO_TICKET_ADMITTED) hard_abort();
-                    ticket->state = ATTO_TICKET_STARTED;
-                    break;
-                }
-            }
+            advance_receipt_locked(actor, mail.receipt, ATTO_TICKET_ADMITTED, ATTO_TICKET_STARTED);
         }
         pthread_mutex_unlock(&actor->lock);
         if (sequence > INT64_MAX) hard_abort();
         atto_actor_receive(actor->type_id, mail.value, (int64_t)sequence);
         if (mail.receipt != 0) {
             pthread_mutex_lock(&actor->lock);
-            for (size_t i = 0; i < ATTO_TICKET_SLOTS; ++i) {
-                TicketSlot *ticket = &actor->receipts[i];
-                if (ticket->used && ticket->id == mail.receipt) {
-                    if (ticket->state != ATTO_TICKET_STARTED) hard_abort();
-                    ticket->state = ATTO_TICKET_PROCESSED;
-                    break;
-                }
-            }
+            advance_receipt_locked(actor, mail.receipt, ATTO_TICKET_STARTED, ATTO_TICKET_PROCESSED);
             pthread_mutex_unlock(&actor->lock);
         }
     }
