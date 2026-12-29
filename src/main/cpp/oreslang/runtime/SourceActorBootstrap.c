@@ -192,7 +192,12 @@ static _Thread_local int frame_faulted;
 static _Thread_local uint64_t frame_failure_code;
 
 static void fail_compiled_turn(uint64_t code) {
-    if (!frame_faulted) frame_failure_code = code;
+    if (!frame_faulted) {
+        frame_failure_code = code;
+        if (frame_actor)
+            ensure(ores_native_vm_fence_current_panic(
+                group.vm, ORES_NATIVE_VM_MAIN, frame_actor->ref));
+    }
     frame_faulted = 1;
     if (frame_actor) {
         atomic_store_explicit(&frame_actor->logical_frame_failed, 1, memory_order_release);
@@ -828,6 +833,9 @@ static void initialize(void* raw, size_t slot, uint64_t payload) {
 
 static void finish_message(SourceActor* actor, int64_t result, uint64_t failure) {
     if (failure) {
+        /* Also covers missing-frame and asynchronous resume failures. */
+        ensure(ores_native_vm_fence_current_panic(
+            group.vm, ORES_NATIVE_VM_MAIN, actor->ref));
         atomic_store_explicit(&actor->failure_code, failure, memory_order_release);
         atomic_fetch_add_explicit(&actor->failed, 1, memory_order_release);
     } else {

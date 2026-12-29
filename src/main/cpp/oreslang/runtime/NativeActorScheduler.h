@@ -656,6 +656,9 @@ int ores_native_actor_scheduler_publish_control(
  * Returns 0 on reserved CONTROL saturation, stale refs or parent retirement.
  * Never invokes on_panic directly on the publishing child's carrier.
  */
+/* Idempotent, current DATA/WAKE only. Does not stop, finalize or notify. */
+int ores_native_actor_scheduler_fence_current_panic(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor);
 int ores_native_actor_scheduler_publish_failure(
     OresNativeActorScheduler* scheduler, OresNativeActorRef parent,
     OresNativeActorTerminalFailure failure);

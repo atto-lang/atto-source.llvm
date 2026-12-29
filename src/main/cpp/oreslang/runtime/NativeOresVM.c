@@ -414,6 +414,16 @@ int ores_native_vm_confirm_supervised_finalized(
     return accepted;
 }
 
+int ores_native_vm_fence_current_panic(
+    OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeActorRef actor) {
+    if (!vm || !valid_domain(domain)) return 0;
+    control_lock(vm);
+    const int ok = ores_native_actor_scheduler_fence_current_panic(
+        vm->schedulers[domain], actor);
+    control_unlock(vm);
+    return ok;
+}
+
 int ores_native_vm_publish_supervised_failure(
     OresNativeVM* vm, enum OresNativeVMDomain domain,
     OresNativeActorTerminalFailure failure) {
