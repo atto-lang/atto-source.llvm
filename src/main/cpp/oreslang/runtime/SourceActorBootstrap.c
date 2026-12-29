@@ -211,14 +211,46 @@ static int reject_compiled_frame(void) {
     return 0;
 }
 
-/* A checked guest failure (overflow, division by zero, ...) in a compiled
- * handler. The handler has already dropped its owned temporaries and returns
- * right after this call; deliver() then cancels the logical frame, seals this
- * actor and notifies its supervisor. Outside a turn there is no actor to fail,
- * so the process still stops. */
+/* Separate from frame_actor: these callbacks have no scalar frame API.
+ * A returning guest must unwind its own temporaries before reporting panic. */
+typedef struct {
+    SourceActor* owner;
+    int initializing;
+    int panicked;
+} SourceCallback;
+static _Thread_local SourceCallback* current_callback;
+
+static void enter_callback(SourceCallback* scope, SourceActor* owner, int initializing) {
+    ensure(!current_callback && !frame_actor);
+    *scope = (SourceCallback){owner, initializing, 0};
+    current_callback = scope;
+}
+
 void oreslang_source_actor_panic(void) {
-    if (!frame_actor) abort();
-    fail_compiled_turn(ORES_SOURCE_ACTOR_FAILURE_PANIC);
+    if (frame_actor) {
+        fail_compiled_turn(ORES_SOURCE_ACTOR_FAILURE_PANIC);
+        return;
+    }
+    SourceCallback* scope = current_callback;
+    if (!scope) abort(); /* no actor turn owns this failure */
+    if (scope->panicked) return;
+    scope->panicked = 1;
+    SourceActor* actor = scope->owner;
+    if (!scope->initializing) {
+        ensure(ores_native_vm_fence_current_panic(group.vm, ORES_NATIVE_VM_MAIN, actor->ref));
+        return;
+    }
+    /* Constructor CONTROL uses the startup/STOP lock. Never grant arbitrary
+     * CONTROL handlers the authority to impersonate a guest DATA turn. */
+    group_lock();
+    atomic_store_explicit(&actor->logical_frame_failed, 1, memory_order_release);
+    atomic_store_explicit(&actor->failure_code, ORES_SOURCE_ACTOR_FAILURE_PANIC,
+                          memory_order_release);
+    if (!atomic_load_explicit(&actor->stop_requested, memory_order_acquire)) {
+        ensure(ores_native_vm_stop_sealed(group.vm, ORES_NATIVE_VM_MAIN, actor->ref));
+        atomic_store_explicit(&actor->stop_requested, 1, memory_order_release);
+    }
+    group_unlock();
 }
 
 /* One compiled scalar receiver frame (64-byte preallocated slot) per turn.
@@ -788,7 +820,10 @@ static void initialize(void* raw, size_t slot, uint64_t payload) {
 
     OresActorTurn turn =
         ores_actor_i64_heap_enter(instance->heap, instance->id, 1);
+    SourceCallback scope;
+    enter_callback(&scope, instance, 1);
     instance->constructor(instance->heap, turn.domain, turn.epoch);
+    current_callback = NULL;
     ores_actor_i64_heap_leave(instance->heap, turn);
 
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
@@ -952,7 +987,25 @@ static void run_child_task(void* raw, size_t slot, uint64_t generation) {
     /* The scalar operation is capture-free and needs no heap lease. The
      * parent's return slot survives in its actor arena across TASK and WAKE. */
     int64_t value = 0;
+    SourceCallback scope;
+    enter_callback(&scope, actor, 0);
     const int ok = pending->route.body(&value);
+    current_callback = NULL;
+    if (scope.panicked) {
+        /* We own the transferred external ticket. No result WAKE will run.
+         * Retire it and unwind the parked frame under this physical claim.
+         * Completing the receipt consumes any prepaid STOP cleanup turn. */
+        ensure(ores_native_vm_actor_abort_transferred_wake(
+            group.vm, ORES_NATIVE_VM_MAIN, pending->wake));
+        claim_child_frame(actor, pending);
+        ensure(ores_logical_frames_v1_release(actor->logical_frames, pending->continuation_pin));
+        ensure(ores_logical_frames_v1_cancel(actor->logical_frames, pending->frame.turn));
+        OresNativeRetainedDataTicket data = pending->data;
+        *pending = (SourceActorAwait){0};
+        ensure(ores_native_vm_complete_retained_data(group.vm, ORES_NATIVE_VM_MAIN, data));
+        finish_message(actor, 0, ORES_SOURCE_ACTOR_FAILURE_PANIC);
+        return;
+    }
     if (ok) {
         claim_child_frame(actor, pending);
         ensure(ores_logical_frames_v1_write(
@@ -995,11 +1048,16 @@ static void resume_child_wait(void* raw, size_t slot,
             !ores_native_vm_actor_is_current_ready_wake(group.vm, ORES_NATIVE_VM_MAIN, pending.wake))
         return;
     claim_child_frame(actor, &pending);
+    uint64_t failure = ORES_SOURCE_ACTOR_FAILURE_TASK;
     int64_t value = 0;
     if (outcome == ORES_NATIVE_WAKE_READY) {
         ensure(ores_logical_frames_v1_read(
             actor->logical_frames, pending.frame, 0, &value, sizeof(value)));
+        SourceCallback scope;
+        enter_callback(&scope, actor, 0);
         value = pending.route.resume(value);
+        current_callback = NULL;
+        failure = scope.panicked ? ORES_SOURCE_ACTOR_FAILURE_PANIC : 0;
     }
     /* The scalar continuation has returned; no capture destructor is implied. */
     ensure(ores_logical_frames_v1_release(actor->logical_frames, pending.continuation_pin));
@@ -1007,8 +1065,7 @@ static void resume_child_wait(void* raw, size_t slot,
     ensure(ores_logical_frames_v1_end(actor->logical_frames, pending.frame.turn));
     actor->awaiting = (SourceActorAwait){0};
     ensure(ores_native_vm_complete_retained_data(group.vm, ORES_NATIVE_VM_MAIN, pending.data));
-    finish_message(actor, value,
-        outcome == ORES_NATIVE_WAKE_READY ? 0 : ORES_SOURCE_ACTOR_FAILURE_TASK);
+    finish_message(actor, value, failure);
 }
 
 static int cleanup_child_wait(void* raw, size_t slot, OresNativeRetainedDataTicket ticket) {
@@ -2040,7 +2097,7 @@ int oreslang_source_actor_snapshot_current_trace(
         out);
 }
 
-int oreslang_source_actor_try_request_stop_id(OresSourceActorId identity) {
+static int request_stop_id_common(OresSourceActorId identity, int allow_failed) {
     group_lock();
     SourceActor* actor = lookup_actor_id_locked(identity);
     int accepted = 0;
@@ -2053,13 +2110,23 @@ int oreslang_source_actor_try_request_stop_id(OresSourceActorId identity) {
         if (accepted)
             atomic_store_explicit(
                 &actor->stop_requested, 1, memory_order_release);
+    } else if (actor && allow_failed
+               && !atomic_load_explicit(&actor->join_started, memory_order_acquire)
+               && atomic_load_explicit(&actor->failure_code, memory_order_acquire)) {
+        /* The failing turn already sealed this exact live incarnation.
+         * Allow its host to finish the normal request-stop/join sequence. */
+        accepted = 1;
     }
     group_unlock();
     return accepted;
 }
 
+int oreslang_source_actor_try_request_stop_id(OresSourceActorId identity) {
+    return request_stop_id_common(identity, 0);
+}
+
 void oreslang_source_actor_request_stop_id(OresSourceActorId identity) {
-    const int accepted = oreslang_source_actor_try_request_stop_id(identity);
+    const int accepted = request_stop_id_common(identity, 1);
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
     if (!accepted)
         fputs("SOURCE_ACTOR_CHECKED_ID_REJECTED\n", stderr);
@@ -2090,7 +2157,8 @@ void oreslang_source_actor_request_stop(void* opaque) {
     /* A frame error may already have sealed the mailbox on the carrier.
      * An outer host may still issue its ordinary stop/get_done sequence. */
     ensure(first_request ||
-        atomic_load_explicit(&instance->logical_frame_failed, memory_order_acquire));
+        atomic_load_explicit(&instance->logical_frame_failed, memory_order_acquire) ||
+        atomic_load_explicit(&instance->failure_code, memory_order_acquire));
 
     const size_t slot = (size_t)instance->ref.actor_slot;
     ensure(group.vm && slot < group.next_slot
@@ -2156,7 +2224,12 @@ static void source_actor_join_claimed(
         &instance->failure_code, memory_order_acquire);
     ensure(successful <= terminal.processed_user_messages
         && failed == terminal.processed_user_messages - successful);
-    ensure(failure_code == 0 || failed > 0);
+    const int constructor_panic = startup_state == ORES_SOURCE_ACTOR_STARTUP_TERMINATED_BEFORE_READY
+        && atomic_load_explicit(&instance->constructor_started, memory_order_acquire)
+        && atomic_load_explicit(&instance->logical_frame_failed, memory_order_acquire)
+        && terminal.processed_user_messages == 0
+        && failure_code == ORES_SOURCE_ACTOR_FAILURE_PANIC;
+    ensure(failure_code == 0 || failed > 0 || constructor_panic);
     ensure(terminal.abandoned_control_messages == 0);
 
     /*

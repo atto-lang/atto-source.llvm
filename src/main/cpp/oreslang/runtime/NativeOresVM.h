@@ -142,7 +142,7 @@ OresNativeActorRef ores_native_vm_spawn_supervised_ready(
  * unsupervised or invalid child. Host metadata only. */
 OresNativeActorRef ores_native_vm_supervisor_of(
     OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeActorRef child);
-/* Close admission from the exact current DATA/WAKE turn. Trusted source
+/* Close admission from the exact current DATA/WAKE or active guest task turn. Trusted source
  * runtime only. Terminal notification still requires DONE and finalization. */
 int ores_native_vm_fence_current_panic(
     OresNativeVM* vm, enum OresNativeVMDomain domain, OresNativeActorRef actor);

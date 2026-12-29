@@ -333,6 +333,7 @@ static _Thread_local int running_caller_driver;
 static _Thread_local int executing_retained_valid;
 static _Thread_local OresNativeRetainedDataTicket executing_retained_ticket;
 static _Thread_local int executing_kind = -1;
+static _Thread_local int executing_guest_task;
 static _Thread_local OresNativeActorRef executing_actor;
 static _Thread_local OresExecutionClaim executing_claim;
 static _Thread_local uint64_t executing_data_mail_sequence;
@@ -1069,7 +1070,11 @@ static void run_carrier(CarrierSlot* slot,
              * when STOP or PANIC won before their physical turn. */
             if (task_cancelled)
                 s->task_cancel_callback(s->context, i, payload);
-            else s->task_callback(s->context, i, payload);
+            else {
+                executing_guest_task = 1;
+                s->task_callback(s->context, i, payload);
+                executing_guest_task = 0;
+            }
         } else s->callback(s->context, i, payload);
         const OresNativeWakeTicket suspend_ticket = executing_suspend_ticket;
         const int suspend_valid = executing_suspend_valid;
@@ -3484,7 +3489,7 @@ static void fence_panic_locked(OresNativeActorScheduler* s, OresNativeActorRef a
  * own retirement, but the active claim still pins this incarnation. */
 int ores_native_actor_scheduler_fence_current_panic(
         OresNativeActorScheduler* s, OresNativeActorRef actor) {
-    if ((executing_kind != TURN_DATA && executing_kind != TURN_WAKE)
+    if ((executing_kind != TURN_DATA && executing_kind != TURN_WAKE && !executing_guest_task)
             || !ores_native_actor_scheduler_is_current_actor(s, actor)) return 0;
     lock(s);
     const int ok = matching(s, actor) && s->actors[actor.actor_slot].active;

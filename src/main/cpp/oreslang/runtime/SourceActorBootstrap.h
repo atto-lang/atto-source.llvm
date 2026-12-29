@@ -43,13 +43,13 @@ enum {
 int oreslang_source_actor_ready_status(void* actor);
 
 /* Runtime-only observation. A synchronous DATA callback settles on return.
- * A suspended receiver settles only on WAKE; STOP instead abandons its
+ * A suspended receiver settles on WAKE or a panicking TASK; STOP instead abandons its
  * retained receipt after physical frame cleanup. Failed turns count as
  * processed but never as successful results.
  */
 #define ORES_SOURCE_ACTOR_FAILURE_FRAME UINT64_C(0xA7700001)
 #define ORES_SOURCE_ACTOR_FAILURE_TASK UINT64_C(0xA7700002)
-/* A checked guest failure, such as integer overflow, in a DATA handler. */
+/* A checked guest failure, such as integer overflow, in a receiver, initializer, task body or resume function. Constructor failure consumes no DATA receipt. */
 #define ORES_SOURCE_ACTOR_FAILURE_PANIC UINT64_C(0xA7700003)
 typedef struct {
     uint64_t processed_callbacks;
