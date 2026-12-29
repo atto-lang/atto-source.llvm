@@ -8,10 +8,10 @@
 
 typedef struct {
     OresNativeActorScheduler* scheduler;
-    OresNativeActorRef parent, child;
+    OresNativeActorRef parent, child, peer;
     atomic_int data_active, parent_peak, failures;
-    atomic_int parent_started, release_parent, panic_count, child_count;
-    atomic_int child_during_parent, panic_during_parent;
+    atomic_int parent_started, release_parent, panic_count, peer_count;
+    atomic_int peer_during_parent, panic_during_parent;
 } State;
 static void require(int cond) { if (!cond) abort(); }
 static void tick(void) {
@@ -44,11 +44,11 @@ static void on_data(void* opaque, size_t actor, uint64_t payload) {
         while (!atomic_load(&s->release_parent)) tick();
         require(atomic_fetch_sub(&s->data_active, 1) == 1);
     } else {
-        require(actor == 1 && payload == 21);
-        check_actor(s, s->child, s->parent);
+        require(actor == 2 && payload == 21);
+        check_actor(s, s->peer, s->parent);
         if (atomic_load(&s->data_active) == 1)
-            atomic_store(&s->child_during_parent, 1);
-        atomic_fetch_add(&s->child_count, 1);
+            atomic_store(&s->peer_during_parent, 1);
+        atomic_fetch_add(&s->peer_count, 1);
     }
 }
 static void on_future(void* opaque, size_t actor, uint64_t payload) {
@@ -71,10 +71,12 @@ static void on_panic(void* opaque, size_t actor, OresNativeActorTerminalFailure 
 int main(void) {
     State s = {0};
     s.scheduler = ores_native_actor_scheduler_open_typed_control(
-        2, 4, 2, on_data, on_future, on_panic, &s);
+        3, 4, 2, on_data, on_future, on_panic, &s);
     require(s.scheduler != NULL);
     s.parent = ores_native_actor_scheduler_spawn(s.scheduler, 0);
     s.child = ores_native_actor_scheduler_spawn(s.scheduler, 1);
+    s.peer = ores_native_actor_scheduler_spawn(s.scheduler, 2);
+    require(s.peer.scheduler_domain != 0);
     require(s.parent.scheduler_domain != 0 && s.child.scheduler_domain != 0);
     require(ores_native_actor_scheduler_bind_supervisor(
             s.scheduler, s.parent, s.child));
@@ -87,9 +89,13 @@ int main(void) {
         ORES_NATIVE_CONTROL_PANIC, s.child, 92, 104
     };
     require(ores_native_actor_scheduler_publish_failure(s.scheduler, s.parent, event));
-    require(ores_native_actor_scheduler_send(s.scheduler, s.child, 21));
-    until(&s.child_count);
-    require(atomic_load(&s.child_during_parent) == 1);
+    /* Panic closes the child immediately, even while the parent's
+     * active turn delays CONTROL. An independent actor still progresses. */
+    require(ores_native_actor_scheduler_try_send(s.scheduler, s.child, 21)
+            == ORES_NATIVE_SEND_UNHEALTHY);
+    require(ores_native_actor_scheduler_send(s.scheduler, s.peer, 21));
+    until(&s.peer_count);
+    require(atomic_load(&s.peer_during_parent) == 1);
     require(atomic_load(&s.panic_count) == 0);
     require(!ores_native_actor_scheduler_is_current_actor(s.scheduler, s.parent));
 
@@ -102,6 +108,7 @@ int main(void) {
     require(ores_native_actor_scheduler_control_completed(s.scheduler) == 1);
     require(ores_native_actor_scheduler_stop(s.scheduler, s.parent));
     require(ores_native_actor_scheduler_stop(s.scheduler, s.child));
+    require(ores_native_actor_scheduler_stop(s.scheduler, s.peer));
     ores_native_actor_scheduler_retire(s.scheduler);
     require(ores_native_actor_scheduler_try_destroy(s.scheduler));
     return 0;
