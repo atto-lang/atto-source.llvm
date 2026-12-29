@@ -1,4 +1,5 @@
 #pragma once
+#include "oreslang/runtime/NativeActorScheduler.h"
 #include "oreslang/runtime/ActorOwnedI64Heap.h"
 #include "oreslang/runtime/NativeLogicalTrace.h"
 #include <stddef.h>
@@ -259,6 +260,13 @@ int oreslang_source_actor_wait_ready_blocking_id(OresSourceActorId actor);
 unsigned oreslang_source_actor_test_blocking_ready_waiters(OresSourceActorId actor);
 int oreslang_source_actor_test_join_claimed(OresSourceActorId actor);
 #endif
+/* Single admission attempt. A missing or retired ID with no live binding
+ * returns INVALID_REF. For a live receiver the scheduler decides under its
+ * lock, including TERMINATED after STOP and UNHEALTHY during a panic fence.
+ * ACCEPTED is zero and promises admission only, never handler completion. */
+OresNativeSendStatus oreslang_source_actor_send_status_id(
+    OresSourceActorId identity, int64_t payload);
+
 /* Returns 1 on admitted message, 0 for invalid/revoked/closed/full.
  * The compiler can use the fail-stop variant until Result lowering exists. */
 int oreslang_source_actor_try_send_id(

@@ -1763,16 +1763,22 @@ uint64_t oreslang_source_actor_test_timer_arms(OresSourceActorId identity) {
 }
 #endif
 
-int oreslang_source_actor_try_send_id(
+OresNativeSendStatus oreslang_source_actor_send_status_id(
         OresSourceActorId identity, int64_t payload) {
     group_lock();
     SourceActor* actor = lookup_actor_id_locked(identity);
-    const int accepted = actor && (actor->on_message || actor->task_body) &&
+    const OresNativeSendStatus status = actor && (actor->on_message || actor->task_body) ?
         ores_native_vm_try_send(
             group.vm, ORES_NATIVE_VM_MAIN, actor->ref, (uint64_t)payload)
-            == ORES_NATIVE_SEND_ACCEPTED;
+        : ORES_NATIVE_SEND_INVALID_REF;
     group_unlock();
-    return accepted;
+    return status;
+}
+
+int oreslang_source_actor_try_send_id(
+        OresSourceActorId identity, int64_t payload) {
+    return oreslang_source_actor_send_status_id(identity, payload)
+        == ORES_NATIVE_SEND_ACCEPTED;
 }
 
 void oreslang_source_actor_send_id(

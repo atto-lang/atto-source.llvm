@@ -78,7 +78,7 @@ static void* run_producer(void* opaque) {
     /* This load follows publication after request_stop_id returned. Every
      * call in this loop starts strictly after the STOP admission point. */
     for (unsigned i = 0; i < POST_STOP_REJECTIONS; ++i) {
-        require(!oreslang_source_actor_try_send_id(race->id, i));
+        require(oreslang_source_actor_send_status_id(race->id, i) == ORES_NATIVE_SEND_TERMINATED);
         require(!oreslang_source_actor_try_request_stop_id(race->id));
         atomic_fetch_add_explicit(
             &race->post_stop_checked[index], 1, memory_order_relaxed);
