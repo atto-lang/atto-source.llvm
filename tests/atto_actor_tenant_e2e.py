@@ -24,7 +24,7 @@ RUNTIME_FILES = (
     "NativeExecutionContextStore.c",
     "NativeContinuationStore.c",
     "NativeAwaitTraceBridge.c",
-    "NativeLogicalTrace.c",
+    "NativeLogicalTrace.c", "NativeActorLogicalFramesV1.c",
 )
 
 POSITIVE = (
@@ -37,7 +37,7 @@ NEGATIVE = (
 )
 FIELDS = {
     "constructor_on_worker", "released", "ready", "accepted",
-    "processed", "abandoned", "last",
+    "processed", "abandoned", "last", "successful", "failed", "failure_code",
 }
 
 def execute(argv, timeout=90):
@@ -57,6 +57,8 @@ def actor_receipt(line):
         items[key] = int(number)
     assert set(items) == FIELDS, items
     assert items["released"] == 1, items
+    assert items["failed"] == items["failure_code"] == 0, items
+    assert items["successful"] == items["processed"], items
     assert items["constructor_on_worker"] in (0, 1), items
     assert items["ready"] in (0, 1), items
     if items["constructor_on_worker"] == 0:
@@ -139,7 +141,11 @@ def main():
                 assert "call " in ir and symbol in ir, (name, symbol)
             if name == POSITIVE[0][0]:
                 assert ir.count("call void @ores_actor_i64_heap_scoped_new(") == 2, name
-                assert ir.count("call void @ores_actor_i64_heap_scoped_drop(") == 2, name
+                # Panic exits return early and carry their own drops; the guest
+                # panic gate checks those.
+                normal = "\n\n".join(block for block in ir.split("\n\n")
+                    if "call void @oreslang_source_actor_panic()" not in block)
+                assert normal.count("call void @ores_actor_i64_heap_scoped_drop(") == 2, name
 
             ir_path = workspace / (name + ".ll")
             ir_path.write_text(ir, encoding="utf-8")

@@ -188,15 +188,32 @@ static _Thread_local OresLogicalTurnV1 frame_turn;
 static _Thread_local OresLogicalFrameV1 frame_handle;
 static _Thread_local int frame_active;
 static _Thread_local int frame_faulted;
+/* First failure of the current turn; later ones are consequences of it. */
+static _Thread_local uint64_t frame_failure_code;
 
-static int reject_compiled_frame(void) {
+static void fail_compiled_turn(uint64_t code) {
+    if (!frame_faulted) frame_failure_code = code;
     frame_faulted = 1;
     if (frame_actor) {
         atomic_store_explicit(&frame_actor->logical_frame_failed, 1, memory_order_release);
         atomic_store_explicit(&frame_actor->failure_code,
-                              ORES_SOURCE_ACTOR_FAILURE_FRAME, memory_order_release);
+                              frame_failure_code, memory_order_release);
     }
+}
+
+static int reject_compiled_frame(void) {
+    fail_compiled_turn(ORES_SOURCE_ACTOR_FAILURE_FRAME);
     return 0;
+}
+
+/* A checked guest failure (overflow, division by zero, ...) in a compiled
+ * handler. The handler has already dropped its owned temporaries and returns
+ * right after this call; deliver() then cancels the logical frame, seals this
+ * actor and notifies its supervisor. Outside a turn there is no actor to fail,
+ * so the process still stops. */
+void oreslang_source_actor_panic(void) {
+    if (!frame_actor) abort();
+    fail_compiled_turn(ORES_SOURCE_ACTOR_FAILURE_PANIC);
 }
 
 /* One compiled scalar receiver frame (64-byte preallocated slot) per turn.
@@ -1157,6 +1174,7 @@ static void deliver(void* raw, size_t slot, uint64_t payload) {
     OresLogicalTurnV1 logical = {0};
     int64_t result = 0;
     int succeeded = 0;
+    uint64_t failure = ORES_SOURCE_ACTOR_FAILURE_FRAME;
 
     /* This scalar ABI serializes source receiver turns on the scheduler lane.
      * A successful native callback can return zero; zero is never our
@@ -1176,6 +1194,7 @@ static void deliver(void* raw, size_t slot, uint64_t payload) {
             && ores_logical_frames_v1_end(instance->logical_frames, logical)) {
             succeeded = 1;
         } else {
+            if (frame_faulted) failure = frame_failure_code;
             /* Cancel owns scrubbing even when the generated receiver forgot
              * to pop or a frame read/write failed. No output from this
              * callback is treated as a successful guest result. */
@@ -1192,7 +1211,7 @@ static void deliver(void* raw, size_t slot, uint64_t payload) {
     }
     ores_actor_i64_heap_leave(instance->heap, turn);
 
-    finish_message(instance, result, succeeded ? 0 : ORES_SOURCE_ACTOR_FAILURE_FRAME);
+    finish_message(instance, result, succeeded ? 0 : failure);
 }
 
 /* Typed priority CONTROL belongs to the root supervisor's actor lane.

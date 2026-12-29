@@ -3447,6 +3447,13 @@ if(BUILD_TESTING)
         set_tests_properties(native_rt_scalar_frame_integrity_aot PROPERTIES TIMEOUT 600)
     endif()
     find_program(ORE_NODE NAMES node nodejs)
+    if(ORE_NODE)
+        add_test(NAME native_tool_hooks_capabilities_v1
+            COMMAND "${ORE_NODE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/tool-hooks-capabilities-v1.mjs"
+                "$<TARGET_FILE:oreslang-llvmc>")
+        set_tests_properties(native_tool_hooks_capabilities_v1 PROPERTIES TIMEOUT 60)
+    endif()
     if(ORE_CLANG AND ORE_NODE)
         add_test(NAME native_index_checked_branch_cfg
             COMMAND "${ORE_NODE}"

@@ -1,3 +1,5 @@
+// Shared AttoLang std source: stdlib/std/crypto_envelope.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
 use namespace crypto;
 
 // std.crypto authenticated payload envelope v1 (pure AttoLang policy).

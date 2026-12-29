@@ -1,5 +1,6 @@
-// LLVM-owned AttoLang child-process admission logic. Pure guest code only.
-// This source is independently maintained in the native compiler.
+// Shared AttoLang core source: stdlib/core/process_policy.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// .atto process admission logic.
 // Host must check actual RUN capability and canonical command grants. Success
 // here never authorizes spawning or grants OS handles.
 define module ProcessPolicy as

@@ -1,0 +1,13 @@
+// `boxed` owns heap storage, so it is not cloned: a panic inside it still
+// stops the process instead of leaking the owner.
+fnc boxed(int n): int {
+    const cell: owned int = n * n;
+    return cell * n;
+}
+define actor Fragile as {
+    let total: int = 0;
+    pub fnc on_message(int amount): int {
+        total = total + boxed(amount);
+        return total;
+    }
+}

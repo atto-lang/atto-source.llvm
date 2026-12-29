@@ -941,7 +941,8 @@ static void run_carrier(CarrierSlot* slot,
         OresNativeRetainedDataTicket cleanup_ticket = {0};
         int typed_failure = 0;
         size_t failure_child = SIZE_MAX;
-        const int task_cancelled = (kind == TURN_TASK || kind == TURN_COOPERATE) && lane->retired;
+        const int task_cancelled = (kind == TURN_TASK || kind == TURN_COOPERATE)
+                && (lane->retired || lane->panic_fenced);
         if (kind == TURN_CONTROL) {
             /* Terminal failure receipts preempt generic CONTROL and USER. */
             if (lane->failure_head != RQ_NIL) {
@@ -1056,7 +1057,7 @@ static void run_carrier(CarrierSlot* slot,
             s->wake_callback(s->context, i, wake_ticket, wake_outcome);
         else if (kind == TURN_TASK || kind == TURN_COOPERATE) {
             /* Already admitted tasks must receive cleanup, not guest code,
-             * when STOP won before their physical turn. */
+             * when STOP or PANIC won before their physical turn. */
             if (task_cancelled)
                 s->task_cancel_callback(s->context, i, payload);
             else s->task_callback(s->context, i, payload);
@@ -1798,7 +1799,7 @@ static OresNativeTaskAdmissionStatus schedule_actor_task(
         status = ORES_NATIVE_TASK_INVALID_ACTOR;
     } else {
         ActorLane* lane = &s->actors[actor.actor_slot];
-        if (s->retired || lane->retired) {
+        if (s->retired || lane->retired || lane->panic_fenced) {
             status = ORES_NATIVE_TASK_STOPPED;
         } else if (cooperation ? lane->cooperate_handle != 0
                               : lane->task_queued >= ORES_NATIVE_TASK_SLOTS_PER_ACTOR) {
@@ -3418,6 +3419,40 @@ int ores_native_actor_scheduler_bind_supervisor(
     unlock(s);
     return ok;
 }
+/* Called under the same lock as admission and dispatch. The active
+ * turn has already left the ring and owns its own settlement. */
+static void abandon_queued_data_locked(
+        OresNativeActorScheduler* s, OresNativeActorRef actor) {
+    ActorLane* lane = &s->actors[actor.actor_slot];
+    if (lane->queued) {
+        const size_t abandoned = lane->queued;
+        if (s->reserved_executions < abandoned || s->outstanding < abandoned)
+            abort();
+        if (lane->abandoned_user_messages > UINT64_MAX - abandoned)
+            abort();
+
+        /*
+         * A lane remains counted as runnable while an active turn or CONTROL
+         * envelope exists. Only an idle DATA-only lane disappears from the
+         * runnable-lane set when its queued user mail is sealed away.
+         */
+        if (!lane->active && !lane->has_control && !lane->wake_ready
+                && !lane->task_queued && !lane->cooperate_handle
+                && !lane->cleanup_ready && lane->failure_head == RQ_NIL) {
+            if (!s->runnable_lanes) abort();
+            --s->runnable_lanes;
+        }
+
+        lane->head = lane->tail;
+        lane->queued = 0;
+        lane->abandoned_user_messages += (uint64_t)abandoned;
+        s->reserved_executions -= abandoned;
+        s->outstanding -= abandoned;
+        rq_sync_locked(s, (size_t)actor.actor_slot); /* leaves the DATA queue */
+        RQ_VALIDATE(s);
+    }
+}
+
 int ores_native_actor_scheduler_publish_failure(
     OresNativeActorScheduler* s, OresNativeActorRef parent,
     OresNativeActorTerminalFailure failure) {
@@ -3435,8 +3470,11 @@ int ores_native_actor_scheduler_publish_failure(
         && s->actors[failure.child.actor_slot].failure_state == 0;
     /* An authenticated panic closes DATA before attempting CONTROL. A
      * retired supervisor or resource denial cannot reopen the child. */
-    if (ok && failure.kind == ORES_NATIVE_CONTROL_PANIC)
+    if (ok && failure.kind == ORES_NATIVE_CONTROL_PANIC) {
         s->actors[failure.child.actor_slot].panic_fenced = 1;
+        abandon_queued_data_locked(s, failure.child);
+        if (!s->outstanding) pthread_cond_broadcast(&s->drained);
+    }
     ok = ok && !s->actors[parent.actor_slot].retired
         && accepted_capacity_available(s)
         && execution_slot_available_locked(s);
@@ -3502,33 +3540,7 @@ static int stop_locked(
     lane->requested_terminal_kind = ORES_NATIVE_TERMINATION_STOPPED;
     lane->retired = 1;
 
-    if (abandon_queued_data && lane->queued) {
-        const size_t abandoned = lane->queued;
-        if (s->reserved_executions < abandoned || s->outstanding < abandoned)
-            abort();
-        if (lane->abandoned_user_messages > UINT64_MAX - abandoned)
-            abort();
-
-        /*
-         * A lane remains counted as runnable while an active turn or CONTROL
-         * envelope exists. Only an idle DATA-only lane disappears from the
-         * runnable-lane set when its queued user mail is sealed away.
-         */
-        if (!lane->active && !lane->has_control && !lane->wake_ready
-                && !lane->task_queued && !lane->cooperate_handle
-                && !lane->cleanup_ready && lane->failure_head == RQ_NIL) {
-            if (!s->runnable_lanes) abort();
-            --s->runnable_lanes;
-        }
-
-        lane->head = lane->tail;
-        lane->queued = 0;
-        lane->abandoned_user_messages += (uint64_t)abandoned;
-        s->reserved_executions -= abandoned;
-        s->outstanding -= abandoned;
-        rq_sync_locked(s, (size_t)actor.actor_slot); /* leaves the DATA queue */
-        RQ_VALIDATE(s);
-    }
+    if (abandon_queued_data) abandon_queued_data_locked(s, actor);
 
     if (!ores_execution_stop(&lane->authority, lane->generation)) abort();
     activate_retained_cleanup_locked(s, (size_t)actor.actor_slot);

@@ -1,0 +1,26 @@
+(set-logic QF_LIA)
+; Selected stream and arbitrary remaining logical debt. Serialized events;
+; close confirmation and callback return are trusted host predicates.
+(declare-const a Int)(declare-const c Int)(declare-const s Int)
+(declare-const r Int)(declare-const b Int)(declare-const w Int)
+(declare-const n Int)(declare-const x Int)
+(declare-const poisoned Bool)(declare-const closed Bool)
+(declare-const active Bool)(declare-const busy Bool)
+(define-fun M () Int 18446744073709551615)
+(define-fun inv ((a Int)(c Int)(s Int)(r Int)) Bool
+ (and (<= 0 a) (<= a c) (<= c s) (<= s M) (<= (- s a) w) (<= 0 r) (<= (+ r (- s a)) b)))
+(assert (and (<= 0 w) (<= w b) (<= b 9223372036854775807) (inv a c s r) (=> closed poisoned) (=> active busy)))
+(define-fun admit () Bool (and (not poisoned) (not busy) (> n 0) (<= n (- w (- s a))) (<= n (- b (+ r (- s a)))) (<= n (- M s))))
+(define-fun ack () Bool (and (not poisoned) (<= a x) (<= x c)))
+(define-fun retire () Bool (and closed (not active)))
+(push)(assert admit)(assert (not (inv a c (+ s n) r)))(check-sat)(pop)
+(push)(assert active)(assert (not (inv a s s r)))(check-sat)(pop)
+(push)(assert ack)(assert (not (inv x c s r)))(check-sat)(pop)
+(push)(assert retire)(assert (not (inv 0 0 0 r)))(check-sat)(pop)
+(push)(assert busy)(assert admit)(check-sat)(pop)
+(push)(assert poisoned)(assert (or ack admit))(check-sat)(pop)
+(push)(assert active)(assert retire)(check-sat)(pop)
+; Counterexamples with global budget, writer exclusion, or retirement guard removed.
+(push)(assert (not poisoned))(assert (not busy))(assert (> n 0))(assert (<= n (- w (- s a))))(assert (<= n (- M s)))(assert (> (+ r (- (+ s n) a)) b))(check-sat)(pop)
+(push)(assert active)(assert closed)(check-sat)(pop)
+(push)(assert busy)(assert (not poisoned))(assert (> n 0))(assert (<= n (- w (- s a))))(assert (<= n (- b (+ r (- s a)))))(assert (<= n (- M s)))(check-sat)(pop)

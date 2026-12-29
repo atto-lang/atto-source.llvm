@@ -1,4 +1,6 @@
-// std/io -- compiler-owned Atto byte I/O primitives (no foreign-language implementation).
+// Shared AttoLang std source: stdlib/std/policy/io.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// std/io -- Atto byte I/O primitives (no foreign-language implementation).
 // Import target: std/io (or atto.std/io for disambiguation).
 //
 // This milestone implements memory-backed I/O and a bounded single-owner byte pipe.
@@ -29,12 +31,12 @@ define module io as
 
     pub constructor(Array<int> source) {
       if source.size > 1048576; do
-        rt fail("io.Cursor: source exceeds 1MiB");
+        throw! new Error("io.Cursor: source exceeds 1MiB");
       fi
       for (let int i = 0; i < source.size; i = i + 1) {
         let int b = source.get(i);
         if b < 0 || b > 255; do
-          rt fail("io.Cursor: invalid byte");
+          throw! new Error("io.Cursor: invalid byte");
         fi
         self.data.add(b);
       }
@@ -98,7 +100,7 @@ define module io as
 
     pub constructor(int capacity_bytes) {
       if capacity_bytes < 1 || capacity_bytes > 1048576; do
-        rt fail("io.Sink: capacity must be 1..1048576");
+        throw! new Error("io.Sink: capacity must be 1..1048576");
       fi
       self.limit = capacity_bytes;
       // Reserve the logical capacity once; recoverable writes never grow it.
@@ -194,7 +196,7 @@ define module io as
 
     pub constructor(int capacity_bytes) {
       if capacity_bytes < 1 || capacity_bytes > 1048576; do
-        rt fail("io.BytePipe: capacity must be 1..1048576");
+        throw! new Error("io.BytePipe: capacity must be 1..1048576");
       fi
       self.limit = capacity_bytes;
       // Allocate the ring once to keep recoverable writes allocation-free.

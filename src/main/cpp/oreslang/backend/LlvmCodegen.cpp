@@ -35,6 +35,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "oreslang/backend/LlvmCompat.hpp"
 #include "oreslang/backend/AttoActorCodeImageV1.hpp"
+#include "oreslang/backend/NativeActorPanicContainmentV1.hpp"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
@@ -4455,6 +4456,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
 
     // Native source actors execute only on OresVM scheduler turns. The
     // portable guest below uses an independent, no-import single-actor ABI.
+    std::vector<std::pair<const ActorDecl*, actor_panic_v1::HandlerSites>> actorPanicSites;
     if (!wasm32_target) for (const auto& actor : source.actors) {
         // Code-image descriptor v1: lets a trusted hot-deploy loader check
         // that an independently compiled image targets the same actor-owned
@@ -4564,11 +4566,14 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         // The compiler owns these three-word stack tokens. Source locals
         // are immutable, synchronous and cannot be moved or borrowed here.
         std::vector<llvm::Value*> actor_owned_tokens;
+        // Checked failures below leave through the runtime instead of trapping.
+        actor_panic_v1::HandlerSites panic_sites;
         for (const auto& local : actor.on_message.locals) {
             if (!local.heap_owned || !local.initializer)
                 throw std::runtime_error("unexpected actor handler owned-local kind");
             llvm::Value* initial = lower(*local.initializer, builder, i64,
                 values, emptyFields, declarations);
+            panic_sites.note(*handler, actor_owned_tokens);
             llvm::Value* token = builder.CreateAlloca(
                 llvm::ArrayType::get(i64, 3), nullptr,
                 local.name + ".actor.owned.token");
@@ -4587,6 +4592,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             if (field == actor.fields.end() || !field->field_mutable)
                 throw std::runtime_error("invalid actor field write lowering");
             llvm::Value* value = lower(*write.expression, builder, i64, values, emptyFields, declarations);
+            panic_sites.note(*handler, actor_owned_tokens);
             const std::size_t index = std::distance(actor.fields.begin(), field);
             builder.CreateCall(fieldWrite, {actorHeap, currentDomain, currentEpoch,
                 llvm::ConstantInt::get(i64, index), value});
@@ -4594,6 +4600,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         }
         llvm::Value* result = lower(*actor.on_message.result, builder, i64, values,
             emptyFields, declarations);
+        panic_sites.note(*handler, actor_owned_tokens);
+        actorPanicSites.emplace_back(&actor, std::move(panic_sites));
         // The native actor scheduler admits no next message until the current
         // synchronous handler has dropped all temporary owners in LIFO order.
         for (auto it = actor_owned_tokens.rbegin();
@@ -5007,6 +5015,22 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         b.CreateRet(llvm::ConstantInt::get(i32, ORES_GUEST_STORE_DENIED));
         b.SetInsertPoint(bad_arithmetic);
         b.CreateRet(llvm::ConstantInt::get(i32, ORES_GUEST_OVERFLOW));
+    }
+    // Every function body exists now, so handlers can be bound to contained
+    // copies of the functions they call.
+    if (!actorPanicSites.empty()) {
+        std::vector<llvm::Function*> handlers;
+        for (const auto& site : actorPanicSites) handlers.push_back(actorHandlers.at(site.first->name));
+        const auto contained = actor_panic_v1::contain_callees(module, handlers);
+        auto panic = module.getOrInsertFunction("oreslang_source_actor_panic",
+            llvm::FunctionType::get(llvm::Type::getVoidTy(context), {}, false));
+        for (auto& [actor, sites] : actorPanicSites) {
+            auto* handler = actorHandlers.at(actor->name);
+            sites.finish(contained, panic, [&, handler](llvm::IRBuilder<>& b, llvm::Value* token) {
+                b.CreateCall(actorScopedDrop,
+                    {handler->getArg(0), handler->getArg(1), handler->getArg(2), token});
+            });
+        }
     }
     std::string diagnostics;
     llvm::raw_string_ostream errors(diagnostics);

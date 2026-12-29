@@ -1,0 +1,17 @@
+// Panics below a tail-recursive callee and in a division.
+fnc fact(int n, int acc): int {
+    if (n <= 1) { return acc; }
+    return fact(n - 1, acc * n);
+}
+fnc share(int n): int { return 100 / (n - 5); }
+fnc countdown(int n): int {
+    if (n <= 0) { return 0; }
+    return countdown(n - 1);
+}
+define actor Fragile as {
+    let total: int = 0;
+    pub fnc on_message(int amount): int {
+        total = total + fact(amount, 1);
+        return total + share(amount) + countdown(3000000);
+    }
+}

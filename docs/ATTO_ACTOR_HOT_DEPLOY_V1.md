@@ -67,6 +67,40 @@ abort-before-routing. A partial canary, or moving migrated members back,
 returns `ATTO_DEPLOY_ROLLBACK_UNAVAILABLE` (9) (#662 §5). The old heap is not
 retained across a canary.
 
+## Compile-time upgrade check
+
+Staging refuses a bad upgrade late, when the image is already built. The
+compiler applies the same rules earlier (atto-cbc21 HU02, HU03):
+
+```sh
+oreslang-llvmc --target=host --actor-state-manifest=v1.manifest counter-v1.atto > v1.ll
+oreslang-llvmc --target=host --upgrade-from=v1.manifest \
+  --actor-state-manifest=v2.manifest counter-v2.atto > v2.ll
+```
+
+The manifest is a small text file with each actor's fields, message protocol
+and supervisor contract. If any actor of the previous version cannot be
+upgraded in place, the second command exits non-zero, writes no IR and no
+manifest, and names the field:
+
+| Diagnostic | Cause |
+| --- | --- |
+| `E_UPGRADE_MIGRATE_MISSING` | field removed, renamed or retyped |
+| `E_UPGRADE_FIELD_UNSOURCED` | new field without a literal initializer |
+| `E_UPGRADE_SEAM_INCOMPATIBLE` | message protocol, supervisor contract or receiver profile changed |
+| `E_UPGRADE_ACTOR_REMOVED` | actor missing from the new version |
+| `E_UPGRADE_MANIFEST_INVALID` | manifest torn, edited or of another format |
+
+Limits: the check is opt-in, and it is only as good as the manifest it is
+given. Nothing proves that the manifest describes the image that is running,
+so staging keeps its own check. The options need a native target and reject
+every other compiler option, because other modes would skip the check.
+
+Gate: `scripts/test-atto-actor-upgrade-check-v1.sh`. It compares the
+compile-time verdict with the real `atto_actor_cohort_stage_v1` on every
+ordered pair of 312 generated schemas, including the retyped fields that have
+no `.atto` fixture.
+
 ## Scope limits (fail closed)
 
 Synchronous scalar receivers only (the suspending Task profile is refused).

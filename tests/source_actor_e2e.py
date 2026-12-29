@@ -114,13 +114,39 @@ def parse_native_control_receipt(line, marker, expected, dynamic=()):
     return fields
 
 
+PANIC_CALL = "  call void @oreslang_source_actor_panic()"
+
+
+def split_panic_exits(ir, name):
+    """Blank out panic-exit blocks (keeping line numbers) and return them as
+    (label line index, instruction lines)."""
+    lines = ir.splitlines()
+    label = re.compile(r"^[A-Za-z0-9_.$-]+:(?:\s*;.*)?$")
+    exits = []
+    for index, line in enumerate(lines):
+        if line != PANIC_CALL:
+            continue
+        start = next((i for i in range(index, -1, -1) if label.match(lines[i])), None)
+        end = next((i for i in range(index, len(lines))
+                    if not lines[i].strip() or lines[i] == "}" or label.match(lines[i])), None)
+        assert start is not None and end is not None, (name, "malformed panic exit", index)
+        exits.append((start, lines[start + 1:end]))
+        lines[start:end] = [""] * (end - start)
+    return "\n".join(lines), exits
+
+
 def verify_native_owned_ir(ir, name):
     """Prove two issued three-word native tokens and subsequent LIFO drops.
 
     A message constant "i64 3" is not ownership evidence. Every ownership
     event must appear in one defined LLVM function, in causal instruction
     order; mismatched tokens or extra/dropped operations fail closed.
+
+    A panic exit (a block calling oreslang_source_actor_panic) leaves the
+    handler early. It must drop exactly the tokens issued so far, in LIFO
+    order, before reporting the panic. The normal path is checked without them.
     """
+    ir, panic_exits = split_panic_exits(ir, name)
     alloca = re.compile(
         r"^\s*%([A-Za-z_.$][A-Za-z0-9_.$-]*\.actor\.owned\.token)"
         r"\s*=\s*alloca\s+\[3 x i64\](?:,\s*align\s+\d+)?\s*$"
@@ -168,6 +194,25 @@ def verify_native_owned_ir(ir, name):
     assert events == expected, (
         name, "native owned tokens must be issued then dropped exactly once in LIFO order",
         events, expected)
+    for start, body in panic_exits:
+        # Handlers are straight-line code printed in lowering order, so tokens
+        # issued above a panic exit are the ones live in it.
+        above = "\n".join(ir.splitlines()[:start])
+        live = [token for token in (first, second) if re.search(
+            r"^\s*call void @ores_actor_i64_heap_scoped_new\(.*ptr\s+%"
+            + re.escape(token) + r"\)\s*$", above, re.M)]
+        dropped = []
+        for line in body[:body.index(PANIC_CALL)]:
+            matched = call.fullmatch(line)
+            token = last_pointer.search(matched.group(2)) if matched else None
+            assert token is not None and matched.group(1).endswith("_drop"), (
+                name, "unexpected instruction in panic exit", line)
+            dropped.append(token.group(1))
+        assert dropped == live[::-1], (
+            name, "panic exit must drop exactly the live tokens in LIFO order",
+            dropped, live[::-1])
+        assert [line.strip() for line in body[body.index(PANIC_CALL) + 1:]] == ["ret i64 0"], (
+            name, "panic exit must return right after reporting", body)
 
 # Canonical source bytes are also pinned in oreslang-platform-conformance
 # fixtures/mailbox-linearizability-v1/manifest.json. This pins the actual

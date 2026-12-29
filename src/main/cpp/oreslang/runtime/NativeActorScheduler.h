@@ -299,7 +299,7 @@ typedef struct {
     void* ctx;
     OresNativeSchedulerLockProtocol lock_protocol;
     /* Optional paired callbacks. on_task runs only for an admitted live
-     * actor Task; on_task_cancel handles an admitted Task after STOP.
+     * actor Task; on_task_cancel handles admitted Tasks after STOP or PANIC.
      * Both run under the exact actor's single-writer physical carrier claim.
      * Pairing is mandatory: silently dropping cleanup after STOP is unsafe. */
     OresNativeActorTaskFn on_task;
@@ -343,7 +343,8 @@ int ores_native_actor_scheduler_bind_supervisor(
  * required for an already-admitted terminal receipt. Duplicates, stale,
  * foreign, unbound and wrong-parent refs are rejected. Trusted host ABI.
  * Valid bound PANIC closes new child DATA even if CONTROL delivery cannot
- * be reserved. Previously accepted work retains its settlement obligations.
+ * be reserved. Queued DATA is abandoned with terminal accounting.
+ * Already claimed turns retain their settlement obligations.
  */
 /* Reserve the exact future delivery credit BEFORE registering a bounded
  * pending mailbox producer. All worker pthreads are made serviceable during

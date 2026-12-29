@@ -1,3 +1,5 @@
+// Shared AttoLang std source: stdlib/std/json.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
 // std/json -- strict, bounded JSON document admission in Atto source.
 // No Java/JS/C host JSON parser, reflection, network I/O or hidden GC.
 // Parses Unicode scalar text with RFC 8259 lexical rules, rejects duplicate

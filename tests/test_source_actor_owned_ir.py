@@ -44,7 +44,38 @@ def good():
     ])
 
 
+PANIC = "  call void @oreslang_source_actor_panic()"
+
+
+def panic_exit(label, *drops):
+    return "\n".join([f"{label}:", *(call(DROP, t) for t in drops), PANIC, "  ret i64 0", ""])
+
+
+def with_panics(first=(PREVIOUS,), second=(DOUBLED, PREVIOUS)):
+    """One panic exit while `previous` is live and one while both are."""
+    return good().replace(
+        stack_token(DOUBLED), panic_exit("mul.trap", *first) + "\nmul.ok:\n" + stack_token(DOUBLED)
+    ).replace(
+        call(NEW, DOUBLED), call(NEW, DOUBLED) + "\n\n" + panic_exit("add.trap", *second) + "\nadd.ok:")
+
+
 class NativeOwnedIrVerifierTest(unittest.TestCase):
+    def test_panic_exits_drop_what_is_live(self):
+        verify(with_panics(), "panic-good")
+
+    def test_panic_exit_must_not_leak_reorder_or_repeat(self):
+        for forged in (with_panics(first=()), with_panics(second=(DOUBLED,)),
+                       with_panics(second=(PREVIOUS, DOUBLED)),
+                       with_panics(first=(PREVIOUS, PREVIOUS)),
+                       with_panics(first=(DOUBLED, PREVIOUS)),
+                       with_panics().replace(PANIC + "\n  ret i64 0", PANIC + "\n  br label %mul.ok")):
+            with self.assertRaises(AssertionError):
+                verify(forged, "panic-forge")
+
+    def test_panic_exits_do_not_replace_normal_drops(self):
+        with self.assertRaises(AssertionError):
+            verify(with_panics().replace(call(DROP, PREVIOUS) + "\n  ret i64 3", "  ret i64 3"), "forge")
+
     def test_exact_lifo_owned_ir(self):
         verify(good(), "native-owner-good")
 

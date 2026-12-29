@@ -7,10 +7,14 @@ on:
       - 'tests/atto_image_identity_v1_test.c'
       - 'src/main/cpp/oreslang/runtime/SourceActorBootstrap.*'
       - 'src/main/cpp/oreslang/backend/AttoActorCodeImageV1.hpp'
+      - 'src/main/cpp/oreslang/backend/AttoActorStateManifestV1.hpp'
+      - 'src/main/cpp/oreslang/main.cpp'
       - 'src/main/cpp/oreslang/backend/LlvmCodegen.cpp'
       - 'tests/atto_actor_hot_deploy_v1_test.c'
       - 'tests/atto_stdlib_deploy_route_guest.c'
       - 'tests/fixtures/atto-hot-deploy/**'
+      - 'scripts/test-atto-actor-upgrade-check-v1.sh'
+      - 'tests/atto_actor_state_manifest_v1_test.cpp'
       - 'scripts/test-atto-actor-hot-deploy-v1.sh'
       - '.github/workflows/atto-actor-hot-deploy-v1.yml'
   workflow_dispatch:
@@ -51,3 +55,8 @@ jobs:
           if [ -f _common/stdlib/core/deploy_route.atto ]; then common="$PWD/_common"; fi
           ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CLANG=clang CC=clang ATTO_COMMON_SOURCE="$common" \
             timeout 1200 scripts/test-atto-actor-hot-deploy-v1.sh
+      - name: Compile-time actor upgrade check
+        run: |
+          set -euo pipefail
+          ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CC=clang CXX=clang++ \
+            timeout 600 scripts/test-atto-actor-upgrade-check-v1.sh

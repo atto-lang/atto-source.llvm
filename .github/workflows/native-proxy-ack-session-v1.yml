@@ -1,0 +1,25 @@
+name: Native proxy aggregate ACK session gate
+on:
+  push:
+    paths: ['native/**/proxy_ack_*v1*', 'formal/proxy_ack_session_v1.smt2', '.github/workflows/native-proxy-ack-session-v1.yml']
+  pull_request:
+    paths: ['native/**/proxy_ack_*v1*', 'formal/proxy_ack_session_v1.smt2', '.github/workflows/native-proxy-ack-session-v1.yml']
+permissions:
+  contents: read
+jobs:
+  session:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update && sudo apt-get install -y libssl-dev z3
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Inative/include native/src/proxy_ack_envelope_v1.c native/src/proxy_ack_session_v1.c native/tests/proxy_ack_session_v1_test.c -lcrypto -o /tmp/session
+          /tmp/session
+          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -Inative/include native/src/proxy_ack_envelope_v1.c native/src/proxy_ack_session_v1.c native/tests/proxy_ack_session_v1_test.c -lcrypto -o /tmp/session-san
+          /tmp/session-san
+          result=$(z3 -smt2 formal/proxy_ack_session_v1.smt2)
+          printf '%s\n' "$result"
+          test "$result" = "$(printf 'unsat\n%.0s' 1 2 3 4 5 6 7; printf 'sat\n%.0s' 1 2 3)"

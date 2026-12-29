@@ -172,6 +172,12 @@ fn check(condition: bool, context: impl AsRef<str>) -> Result<(), String> {
     if condition { Ok(()) } else { Err(context.as_ref().to_owned()) }
 }
 fn count(haystack: &str, needle: &str) -> usize { haystack.matches(needle).count() }
+/// IR without panic exits: those return early and carry their own drops.
+/// `scripts/test-atto-actor-guest-panic-v1.sh` executes them.
+fn without_panic_exits(ir: &str) -> String {
+    ir.split("\n\n").filter(|block|!block.contains("call void @oreslang_source_actor_panic()"))
+        .collect::<Vec<_>>().join("\n\n")
+}
 fn exact_line<'a>(stderr: &'a str, marker: &str) -> Result<&'a str, String> {
     let mut matching = stderr.lines().filter(|s|s.contains(marker));
     let first = matching.next().ok_or_else(||format!("missing {marker}"))?;
@@ -205,16 +211,18 @@ fn receipt(line: &str) -> Result<Receipt,String> {
     let mut fields = BTreeMap::new();
     for item in parts {
         let (key,value) = item.split_once('=').ok_or_else(||format!("malformed field: {item}"))?;
-        check(["constructor_on_worker","released","ready","accepted","processed","abandoned","last"].contains(&key),format!("unknown field {key}"))?;
+        check(["constructor_on_worker","released","ready","accepted","processed","abandoned","last","successful","failed","failure_code"].contains(&key),format!("unknown field {key}"))?;
         check(key=="last" && value.starts_with('-') || value.bytes().all(|b|b.is_ascii_digit()),format!("invalid receipt number {key}={value}"))?;
         let number = value.parse::<i64>().map_err(|e|e.to_string())?;
         check(fields.insert(key,number).is_none(),format!("duplicate field {key}"))?;
     }
-    check(fields.len()==7,format!("incomplete actor receipt: {line}"))?;
+    check(fields.len()==10,format!("incomplete actor receipt: {line}"))?;
     let get=|key| -> i64 { *fields.get(key).expect("validated receipt fields") };
     let r=Receipt{constructor_on_worker:get("constructor_on_worker"),released:get("released"),
         ready:get("ready"),accepted:get("accepted"),processed:get("processed"),
         abandoned:get("abandoned"),last:get("last")};
+    check(get("failed")==0 && get("failure_code")==0 && get("successful")==r.processed,
+        format!("actor turn failed: {line}"))?;
     check(r.released==1 && (r.constructor_on_worker==0||r.constructor_on_worker==1) &&
         (r.ready==0||r.ready==1),format!("invalid lifecycle receipt: {r:?}"))?;
     if r.constructor_on_worker == 0 {
@@ -258,7 +266,7 @@ fn positives(options:&Options, scratch:&Scratch)->Result<(),String> {
         }
         if ["source-actor-scoped-owned-i64.ores","source-actor-two-owned-heaps.ores"].contains(&case.name) {
             check(count(ir,"call void @ores_actor_i64_heap_scoped_new(")==2 &&
-                 count(ir,"call void @ores_actor_i64_heap_scoped_drop(")==2 && ir.contains("i64 3"),
+                 count(&without_panic_exits(ir),"call void @ores_actor_i64_heap_scoped_drop(")==2 && ir.contains("i64 3"),
                  format!("{}: missing scoped heap create/drop/reserve",case.name))?;
         }
         if ["source-actor-await-ready.ores","source-actor-await-worker.ores","source-actor-future-void-ready.ores"].contains(&case.name) {
@@ -288,7 +296,7 @@ fn positives(options:&Options, scratch:&Scratch)->Result<(),String> {
         for name in [
             "ActorOwnedI64Heap.c","NativeActorScheduler.c","NativeOresVM.c",
             "NativeActorFuture.c","SourceActorBootstrap.c","NativeExecutionContextStore.c",
-            "NativeContinuationStore.c","NativeAwaitTraceBridge.c","NativeLogicalTrace.c"
+            "NativeContinuationStore.c","NativeAwaitTraceBridge.c","NativeLogicalTrace.c","NativeActorLogicalFramesV1.c"
         ] { clang.arg(runtime.join(name)); }
         clang.args(["-std=c11","-pthread","-I"])
             .arg(options.root.join("src/main/cpp"))
@@ -351,14 +359,18 @@ mod tests {
         assert_eq!(POSITIVES.iter().filter(|x|x.name.ends_with(".ores")).count(),16);
     }
     #[test] fn receipt_denies_duplicate_and_missing_fields() {
-        let s="SOURCE_ACTOR_SPAWN_STOP_VERIFIED constructor_on_worker=1 released=1 ready=1 accepted=2 processed=2 abandoned=0 last=3";
+        let s="SOURCE_ACTOR_SPAWN_STOP_VERIFIED constructor_on_worker=1 released=1 ready=1 accepted=2 processed=2 abandoned=0 last=3 successful=2 failed=0 failure_code=0";
         assert!(receipt(s).is_ok());
         assert!(receipt(&format!("{s} last=3")).is_err());
         assert!(receipt("SOURCE_ACTOR_SPAWN_STOP_VERIFIED released=1").is_err());
     }
+    #[test] fn receipt_denies_failed_turns() {
+        let s="SOURCE_ACTOR_SPAWN_STOP_VERIFIED constructor_on_worker=1 released=1 ready=1 accepted=2 processed=2 abandoned=0 last=3 successful=1 failed=1 failure_code=2809135107";
+        assert!(receipt(s).is_err());
+    }
     #[test] fn receipt_denies_invalid_unreleased_and_fake_cancellation() {
-        assert!(receipt("SOURCE_ACTOR_SPAWN_STOP_VERIFIED constructor_on_worker=0 released=1 ready=1 accepted=0 processed=0 abandoned=0 last=0").is_err());
-        assert!(receipt("SOURCE_ACTOR_SPAWN_STOP_VERIFIED constructor_on_worker=1 released=0 ready=1 accepted=0 processed=0 abandoned=0 last=0").is_err());
+        assert!(receipt("SOURCE_ACTOR_SPAWN_STOP_VERIFIED constructor_on_worker=0 released=1 ready=1 accepted=0 processed=0 abandoned=0 last=0 successful=0 failed=0 failure_code=0").is_err());
+        assert!(receipt("SOURCE_ACTOR_SPAWN_STOP_VERIFIED constructor_on_worker=1 released=0 ready=1 accepted=0 processed=0 abandoned=0 last=0 successful=0 failed=0 failure_code=0").is_err());
     }
     #[test] fn expected_owned_heap_prefix_values() {
         assert_eq!(prefix_last("source-actor-fifo-ten.ores",0,10),2_853_116_705);

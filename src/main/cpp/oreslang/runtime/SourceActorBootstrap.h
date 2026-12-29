@@ -49,6 +49,8 @@ int oreslang_source_actor_ready_status(void* actor);
  */
 #define ORES_SOURCE_ACTOR_FAILURE_FRAME UINT64_C(0xA7700001)
 #define ORES_SOURCE_ACTOR_FAILURE_TASK UINT64_C(0xA7700002)
+/* A checked guest failure, such as integer overflow, in a DATA handler. */
+#define ORES_SOURCE_ACTOR_FAILURE_PANIC UINT64_C(0xA7700003)
 typedef struct {
     uint64_t processed_callbacks;
     uint64_t successful_messages;

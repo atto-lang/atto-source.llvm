@@ -1,3 +1,5 @@
+// Shared AttoLang std source: stdlib/std/reflect.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
 // Atto std/reflect: closed-world, source-owned, full-AOT-safe metadata model.
 //
 // This code never looks up host classes, executes runtime source, uses a JIT,
@@ -18,7 +20,7 @@ define module reflect as
 
     pub constructor(String name, int type_id) {
       if name == "" || type_id <= 0; do
-        rt fail("std/reflect: invalid field descriptor");
+        throw! new Error("std/reflect: invalid field descriptor");
       fi
       self.name = name;
       self.type_id = type_id;
@@ -36,7 +38,7 @@ define module reflect as
 
     pub constructor(int type_id, String name, int kind) {
       if type_id <= 0 || name == "" || !valid_kind(kind); do
-        rt fail("std/reflect: invalid type descriptor");
+        throw! new Error("std/reflect: invalid type descriptor");
       fi
       self.type_id = type_id;
       self.name = name;

@@ -1,0 +1,22 @@
+name: Native proxy ACK C11 host reference
+on:
+  push:
+    paths: ['native/**/proxy_ack_envelope_v1*', '.github/workflows/native-proxy-ack-v1.yml']
+  pull_request:
+    paths: ['native/**/proxy_ack_envelope_v1*', '.github/workflows/native-proxy-ack-v1.yml']
+permissions:
+  contents: read
+jobs:
+  ack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update && sudo apt-get install -y libssl-dev
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Inative/include native/src/proxy_ack_envelope_v1.c native/tests/proxy_ack_envelope_v1_test.c -lcrypto -o /tmp/ack
+          /tmp/ack
+          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -Inative/include native/src/proxy_ack_envelope_v1.c native/tests/proxy_ack_envelope_v1_test.c -lcrypto -o /tmp/ack-san
+          /tmp/ack-san

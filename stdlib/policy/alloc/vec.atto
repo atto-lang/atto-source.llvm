@@ -1,5 +1,6 @@
-// Compiler-local source candidate for atto-source.llvm; no shared source dependency.
-// Backend-owned alloc/vec module. Array<T> provides the actual heap storage;
+// Shared AttoLang alloc source: stdlib/alloc/policy/vec.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// alloc/vec policy module. Array<T> provides the actual heap storage;
 // Vec<T> owns that backing array and never returns an unproven mutable alias.
 // A consuming generic formal is a TARGET; backends without typed ownership
 // contracts must reject, never silently move a borrowed argument.
@@ -67,6 +68,7 @@ define module alloc_vec as
     if needed <= current; do
       return Some(current);
     fi
+    // Growth is local mutable state; no borrow or alias of the backing array.
     let mut int capacity = current;
     if capacity < 4; do
       capacity = 4;

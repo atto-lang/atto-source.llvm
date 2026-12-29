@@ -1,4 +1,6 @@
-// Native Atto std.fs canonical-path policy — compiler-owned implementation.
+// Shared AttoLang std source: stdlib/std/fs_path_policy.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// Native Atto std.fs canonical-path policy.
 // This is lexical admission ONLY. It never opens an OS path or confers authority.
 // The trusted filesystem broker must independently validate UTF-8 BYTES,
 // cap allocation, resolve beneath its granted root without following escapes,

@@ -1,9 +1,9 @@
-// Freestanding helpers for the candidate std/error v1 numeric catalog.
+// Freestanding helpers for the candidate numeric error catalog.
 // These predicates do NOT establish nominal Error identity or catch authority.
 // The compiler/runtime owns Error, actor CONTROL, cancellation and serialization.
 define module error as
 
-  // Catalog defined by candidate atto-source.java PR #662; not a native ABI.
+  // Candidate code meanings follow atto-lang/atto-source.java PR #662.
   // Only stable built-in codes are recognized. Never use this as a type cast.
   pub fnc is_known_core_code(int code): bool {
     if code == 0; do return true; fi
