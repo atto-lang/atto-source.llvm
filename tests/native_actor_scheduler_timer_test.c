@@ -7,6 +7,7 @@
 #include "oreslang/runtime/NativeTimerWheel.h"
 #include <stdatomic.h>
 #include <stdint.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -46,6 +47,11 @@ typedef struct {
     _Atomic size_t woke_actor[IDS];
     uint64_t armed_at[IDS];
     uint64_t delay[IDS];
+    /* The burst uses distinct IDs. Only the arming thread writes arm_return,
+     * and diagnostics consume all samples after drain. */
+    int trace_burst;
+    uint64_t arm_return[IDS];
+    _Atomic uint64_t published[IDS], claimed[IDS], callback_entry[IDS];
     /* DATA-turn sleep (actor 0) */
     OresNativeWakeTicket sleep_ticket;
     _Atomic int sleep_armed;
@@ -81,6 +87,7 @@ static void on_data(void* raw, size_t actor, uint64_t payload) {
 
 static void on_wake(void* raw, size_t actor, OresNativeWakeTicket t, OresNativeWakeOutcome outcome) {
     Fixture* f = raw;
+    const uint64_t entry = f->trace_burst ? now_ns() : 0;
     const uint64_t id = t.continuation_slot - 1;
     CHECK(actor < ACTORS && id < IDS);
     CHECK(ores_native_actor_scheduler_is_current_wake(f->s, t));
@@ -96,6 +103,15 @@ static void on_wake(void* raw, size_t actor, OresNativeWakeTicket t, OresNativeW
     atomic_store(&f->periodic_skipped[id], skipped);
     atomic_store(&f->periodic_receipt[id], periodic);
     atomic_store(&f->fired_at[id], now_ns());
+    /* Query only after the original latency sample. The timing accessor
+     * takes the scheduler lock and must not inflate this ticket's sample. */
+    if (f->trace_burst) {
+        OresNativeWakeTiming timing;
+        CHECK(ores_native_actor_scheduler_current_wake_timing(f->s, t, &timing));
+        atomic_store(&f->published[id], timing.published_ns);
+        atomic_store(&f->claimed[id], timing.claimed_ns);
+        atomic_store(&f->callback_entry[id], entry);
+    }
     atomic_store(&f->outcome[id], (int)outcome);
     atomic_store(&f->woke_actor[id], actor);
     CHECK(atomic_fetch_add(&f->wakes[id], 1) == 0); /* exactly once */
@@ -110,6 +126,7 @@ static OresNativeWakeTicket arm(Fixture* f, size_t a, uint64_t id, uint64_t dela
     f->delay[id] = delay;
     CHECK(!ores_native_actor_scheduler_arm_wake_timer(f->s, t, UINT64_MAX));
     CHECK(ores_native_actor_scheduler_arm_wake_timer(f->s, t, delay));
+    if (f->trace_burst) f->arm_return[id] = now_ns();
     return t;
 }
 
@@ -227,6 +244,7 @@ static void test_busy_carrier_still_fires(void) {
 
 static void test_many_timers(void) {
     Fixture* f = open_fixture(4);
+    f->trace_burst = 1;
     uint64_t x = 0x7133;
     for (size_t a = 0; a < ACTORS; ++a)
         for (int k = 0; k < CREDITS; ++k) {
@@ -238,7 +256,7 @@ static void test_many_timers(void) {
         sleep_ms(1);
     CHECK(ores_native_actor_scheduler_timers_fired(f->s) == ACTORS * CREDITS);
     CHECK(ores_native_actor_scheduler_drain(f->s));
-    uint64_t worst = 0;
+    uint64_t worst = 0, worst_id = 0;
     for (size_t a = 0; a < ACTORS; ++a)
         for (int k = 0; k < CREDITS; ++k) {
             const uint64_t id = a * CREDITS + (uint64_t)k;
@@ -246,9 +264,32 @@ static void test_many_timers(void) {
             CHECK(atomic_load(&f->outcome[id]) == ORES_NATIVE_WAKE_READY);
             CHECK(atomic_load(&f->woke_actor[id]) == a);
             uint64_t l = latency(f, id);
-            if (l > worst) worst = l;
+            const uint64_t published = atomic_load(&f->published[id]);
+            const uint64_t claimed = atomic_load(&f->claimed[id]);
+            const uint64_t entry = atomic_load(&f->callback_entry[id]);
+            CHECK(f->armed_at[id] + f->delay[id] <= published);
+            CHECK(published <= claimed && claimed <= entry);
+            CHECK(entry <= atomic_load(&f->fired_at[id]));
+            if (l > worst) { worst = l; worst_id = id; }
         }
     printf("SCHEDULER_TIMERS_512 worst_late_ms=%.2f\n", (double)worst / 1e6);
+    /* Baseline starts before the invalid-delay probe and actual arm.
+     * Pre-publication includes both costs. Arm return can follow dispatch,
+     * so report its window separately instead of subtracting it. */
+    const uint64_t start = f->armed_at[worst_id];
+    const uint64_t due = start + f->delay[worst_id];
+    const uint64_t pub = atomic_load(&f->published[worst_id]);
+    const uint64_t claim = atomic_load(&f->claimed[worst_id]);
+    const uint64_t entry = atomic_load(&f->callback_entry[worst_id]);
+    const uint64_t sample = atomic_load(&f->fired_at[worst_id]);
+    fprintf(stderr, "TIMER_BURST_WORST mode=%s id=%" PRIu64 " actor=%zu"
+            " late_ns=%" PRIu64 " estimated_due_to_publish_ns=%" PRIu64
+            " publish_to_claim_ns=%" PRIu64 " claim_to_entry_ns=%" PRIu64
+            " entry_to_sample_ns=%" PRIu64 " arm_window_ns=%" PRIu64 "\n",
+            borrowed_mode ? "borrowed" : "owned", worst_id,
+            atomic_load(&f->woke_actor[worst_id]), worst, pub - due,
+            claim - pub, entry - claim, sample - entry, f->arm_return[worst_id] - start);
+    fflush(stderr);
     CHECK(worst < 500 * MS);
     close_fixture(f);
 }
