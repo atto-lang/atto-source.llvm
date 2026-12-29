@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 
 namespace oreslang::runtime::realtime {
 
@@ -12,14 +13,29 @@ namespace detail {
 // One process-global identity source for *all* template pool capacities.
 // A template-local static counter would permit duplicate domain identities
 // between HardRealtimeTimerQueue<2> and HardRealtimeTimerQueue<4>.
-inline std::uint64_t next_realtime_timer_domain() noexcept {
-    static std::atomic<std::uint64_t> next{1};
+// Domain allocation happens during bootstrap only. Lock freedom does not
+// bound the retry count. Do not call this from timed dispatch.
+// On a narrower target retire the counter early instead of wrapping or
+// silently linking a lock-based 64-bit atomic helper. Public handles stay u64.
+using DomainWord = std::conditional_t<std::atomic<std::uint64_t>::is_always_lock_free,
+                                      std::uint64_t, std::uint32_t>;
+static_assert(std::atomic<DomainWord>::is_always_lock_free,
+              "timer bootstrap requires lock-free 32-bit or 64-bit atomic CAS");
+
+template<class Word>
+inline std::uint64_t reserve_timer_domain(std::atomic<Word>& next) noexcept {
+    static_assert(std::is_unsigned_v<Word>);
     auto candidate = next.load(std::memory_order_relaxed);
-    while (candidate != 0 && candidate != UINT64_MAX) {
-        if (next.compare_exchange_weak(candidate, candidate + 1,
-                std::memory_order_relaxed)) return candidate;
+    while (candidate != 0 && candidate != std::numeric_limits<Word>::max()) {
+        if (next.compare_exchange_weak(candidate, static_cast<Word>(candidate + 1),
+                                       std::memory_order_relaxed)) return candidate;
     }
     return 0;
+}
+
+inline std::uint64_t next_realtime_timer_domain() noexcept {
+    static std::atomic<DomainWord> next{1};
+    return reserve_timer_domain(next);
 }
 }  // namespace detail
 
