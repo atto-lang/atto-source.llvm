@@ -3,7 +3,7 @@
 #include "oreslang/runtime/NativeStringRegionInternal.h"
 #include <stdlib.h>
 
-enum { MAX_CODEPOINTS = 65536, MAX_UTF8_BYTES = 4 * MAX_CODEPOINTS };
+enum { MAX_CODEPOINTS = 1048576, MAX_UTF8_BYTES = 4 * MAX_CODEPOINTS };
 
 static unsigned scalar_width(int64_t scalar) {
     if (scalar < 0 || scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff)) return 0;

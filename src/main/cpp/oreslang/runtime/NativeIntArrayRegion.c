@@ -4,7 +4,8 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 
-enum { MAX_ARRAY_SLOTS = 64, MAX_ARRAY_ELEMENTS = 65536, REGION_ELEMENT_BUDGET = 262144 };
+enum { MAX_ARRAY_SLOTS = 64, MAX_ARRAY_ELEMENTS = 65536, REGION_ELEMENT_BUDGET = 262144,
+       CLI_MAX_ARRAY_ELEMENTS = 1048576, CLI_REGION_ELEMENT_BUDGET = 2097152 };
 
 typedef struct {
     int64_t* values;
@@ -21,10 +22,20 @@ struct OresNativeIntArrayRegion {
     uint64_t live_count;
     uint64_t reserved_elements;
     IntArraySlot arrays[MAX_ARRAY_SLOTS];
+    uint64_t cli_profile;
 };
 
 static _Atomic uint64_t next_array_token = 1;
 static void fail_closed(void) { abort(); }
+static uint64_t array_limit(const OresNativeIntArrayRegion* region) {
+    if (!region || region->cli_profile > 1) fail_closed();
+    return region->cli_profile ? CLI_MAX_ARRAY_ELEMENTS : MAX_ARRAY_ELEMENTS;
+}
+static uint64_t element_budget(const OresNativeIntArrayRegion* region) {
+    if (!region || region->cli_profile > 1) fail_closed();
+    return region->cli_profile ? CLI_REGION_ELEMENT_BUDGET : REGION_ELEMENT_BUDGET;
+}
+
 
 /* The status is a value-only fixed-width failure payload: no allocation,
  * no exception object, no guest pointer, and no handler reentry. A trusted
@@ -129,7 +140,7 @@ static const IntArraySlot* find_slot(const OresNativeIntArrayRegion* region, uin
 
 static void validate_region_accounting(const OresNativeIntArrayRegion* region) {
     if (!region || region->live_count > MAX_ARRAY_SLOTS ||
-            region->reserved_elements > REGION_ELEMENT_BUDGET) fail_closed();
+            region->reserved_elements > element_budget(region)) fail_closed();
     uint64_t live = 0;
     uint64_t reserved = 0;
     for (size_t i = 0; i < MAX_ARRAY_SLOTS; ++i) {
@@ -140,7 +151,7 @@ static void validate_region_accounting(const OresNativeIntArrayRegion* region) {
                 fail_closed(); /* No abandoned allocation or ownership edge. */
             continue;
         }
-        if (slot->token == UINT64_MAX || slot->capacity > MAX_ARRAY_ELEMENTS ||
+        if (slot->token == UINT64_MAX || slot->capacity > array_limit(region) ||
                 slot->length > slot->capacity ||
                 (slot->values == NULL) != (slot->capacity == 0))
             fail_closed();
@@ -174,9 +185,9 @@ static void validate_region_accounting(const OresNativeIntArrayRegion* region) {
             if (slot->parent_ordinal >= siblings) fail_closed();
         }
         ++live;
-        /* capacity is at most 65536, so the bounded sum cannot overflow. */
+        /* Capacity is bounded to one Mi elements, so the sum cannot overflow. */
         reserved += slot->capacity;
-        if (reserved > REGION_ELEMENT_BUDGET) fail_closed();
+        if (reserved > element_budget(region)) fail_closed();
     }
     if (live != region->live_count || reserved != region->reserved_elements)
         fail_closed();
@@ -190,12 +201,12 @@ static IntArraySlot* require_slot(OresNativeIntArrayRegion* region,
                                   OresNativeIntArrayHandle handle) {
     if (!region || handle == 0 || handle == UINT64_MAX) fail_closed();
     if (region->live_count == 0 || region->live_count > MAX_ARRAY_SLOTS ||
-            region->reserved_elements > REGION_ELEMENT_BUDGET) fail_closed();
+            region->reserved_elements > element_budget(region)) fail_closed();
     for (size_t i = 0; i < MAX_ARRAY_SLOTS; ++i) {
         IntArraySlot* slot = &region->arrays[i];
         if (slot->token == handle) {
             if (slot->length > slot->capacity ||
-                    slot->capacity > MAX_ARRAY_ELEMENTS ||
+                    slot->capacity > array_limit(region) ||
                     slot->capacity > region->reserved_elements ||
                     (slot->values == NULL) != (slot->capacity == 0))
                 fail_closed();
@@ -236,6 +247,12 @@ OresNativeIntArrayStatus oreslang_int_array_try_region_open(
     return ORES_NATIVE_ARRAY_OK;
 }
 
+OresNativeIntArrayStatus oreslang_int_array_try_region_open_cli(
+        OresNativeIntArrayRegion** out_region) {
+    OresNativeIntArrayStatus status = oreslang_int_array_try_region_open(out_region);
+    if (status == ORES_NATIVE_ARRAY_OK) (*out_region)->cli_profile = 1;
+    return status;
+}
 OresNativeIntArrayRegion* oreslang_int_array_region_open(void) {
     OresNativeIntArrayRegion* region = NULL;
     if (oreslang_int_array_try_region_open(&region) != ORES_NATIVE_ARRAY_OK)
@@ -281,12 +298,12 @@ OresNativeIntArrayStatus oreslang_int_array_try_reserve(
         OresNativeIntArrayHandle handle, uint64_t capacity) {
     IntArraySlot* slot = require_slot(region, handle);
     validate_region_accounting(region);
-    if (capacity > MAX_ARRAY_ELEMENTS || capacity > SIZE_MAX / sizeof(int64_t))
+    if (capacity > array_limit(region) || capacity > SIZE_MAX / sizeof(int64_t))
         return ORES_NATIVE_ARRAY_LIMIT;
     if (capacity <= slot->capacity) return ORES_NATIVE_ARRAY_OK;
-    if (region->reserved_elements > REGION_ELEMENT_BUDGET) fail_closed();
+    if (region->reserved_elements > element_budget(region)) fail_closed();
     const uint64_t additional = capacity - slot->capacity;
-    if (additional > REGION_ELEMENT_BUDGET - region->reserved_elements)
+    if (additional > element_budget(region) - region->reserved_elements)
         return ORES_NATIVE_ARRAY_LIMIT;
     if (test_injected_allocation_failure()) return ORES_NATIVE_ARRAY_NO_MEMORY;
 
@@ -319,10 +336,10 @@ OresNativeIntArrayStatus oreslang_int_array_try_add(
         OresNativeIntArrayRegion* region,
         OresNativeIntArrayHandle handle, int64_t value) {
     IntArraySlot* slot = require_slot(region, handle);
-    if (slot->length >= MAX_ARRAY_ELEMENTS) return ORES_NATIVE_ARRAY_LIMIT;
+    if (slot->length >= array_limit(region)) return ORES_NATIVE_ARRAY_LIMIT;
     if (slot->length == slot->capacity) {
         uint64_t capacity = slot->capacity == 0 ? 4 : slot->capacity * 2;
-        if (capacity > MAX_ARRAY_ELEMENTS) capacity = MAX_ARRAY_ELEMENTS;
+        if (capacity > array_limit(region)) capacity = array_limit(region);
         OresNativeIntArrayStatus status =
             oreslang_int_array_try_reserve(region, handle, capacity);
         /* A geometric reservation can exceed the remaining regional quota
@@ -540,9 +557,9 @@ OresNativeIntArrayStatus oreslang_int_array_try_prepare_filled_many(
      * token or a byte. This also avoids arithmetic overflow in aggregate
      * length accounting, because remaining_budget is always bounded.
      */
-    uint64_t remaining_budget = REGION_ELEMENT_BUDGET - region->reserved_elements;
+    uint64_t remaining_budget = element_budget(region) - region->reserved_elements;
     for (uint64_t i = 0; i < n; ++i) {
-        if (lengths[i] > MAX_ARRAY_ELEMENTS ||
+        if (lengths[i] > array_limit(region) ||
                 lengths[i] > SIZE_MAX / sizeof(int64_t) ||
                 lengths[i] > remaining_budget)
             return ORES_NATIVE_ARRAY_LIMIT;
@@ -659,8 +676,10 @@ OresNativeIntArrayStatus oreslang_int_array_try_transfer_many(
             reserved += child->capacity;
         }
     }
+    for (uint64_t i = 0; i < total; ++i)
+        if (from[i]->capacity > array_limit(destination_region)) return ORES_NATIVE_ARRAY_LIMIT;
     if (total > MAX_ARRAY_SLOTS - destination_region->live_count ||
-            reserved > REGION_ELEMENT_BUDGET - destination_region->reserved_elements)
+            reserved > element_budget(destination_region) - destination_region->reserved_elements)
         return ORES_NATIVE_ARRAY_LIMIT;
     uint64_t empty = 0;
     for (size_t i = 0; i < MAX_ARRAY_SLOTS && empty < total; ++i)
