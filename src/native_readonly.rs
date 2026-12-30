@@ -4,7 +4,7 @@
 //! actors, escaping objects, or recursive calls. Constructors can only write
 //! their own integer fields from integer parameters and checked arithmetic.
 use std::fmt::Write;
-use atto_compiler::ast::{Program, Type, BinOp};
+use atto_compiler::ast::{Program, Type, BinOp, FieldMode};
 use atto_compiler::check::{TProgram, TFunc, TExpr, TStmt, TE};
 
 fn deny(why: &str) -> String { format!("E_NATIVE_READONLY: {why}") }
@@ -104,10 +104,10 @@ impl Emit<'_> {
     }
 }
 
-// Verify compiler-generated constructor shape and read its checked literal
+// Verify compiler-generated constructor shape and read its checked integer
 // initialization values. Never execute the Wasm bump-heap factory as a
 // native pointer producer.
-fn factory(f: &TFunc, class: usize, width: usize, ctor: Option<(usize, &TFunc)>) -> Result<Vec<i64>, String> {
+fn factory(f: &TFunc, class: usize, width: usize, ctor: Option<(usize, &TFunc)>) -> Result<Vec<Init>, String> {
     let ty = Type::Class(class as u32);
     let receiver = f.params.len() as u32;
     if (ctor.is_none() && receiver != 0) || f.params.iter().any(|t| *t != Type::Int) || f.ret != ty || f.locals != [ty]
@@ -123,8 +123,8 @@ fn factory(f: &TFunc, class: usize, width: usize, ctor: Option<(usize, &TFunc)>)
             || *offset as usize != index*8 || *field_ty != Type::Int || value.ty != Type::Int {
             return Err(deny("factory layout"));
         }
-        let TExpr::I64(n) = &value.e else { return Err(deny("literal integer initialization required")); };
-        values.push(*n);
+        // Declaration initializers have no access to constructor parameters or self.
+        values.push(Init::check(value, 0, 0)?);
     }
     if !matches!(f.body.last(), Some(TStmt::Return(Some(TE { e: TExpr::Local(slot), ty: t }))) if *slot == receiver && *t == ty) {
         return Err(deny("factory result"));
@@ -190,7 +190,7 @@ impl Init {
 struct Plan {
     factory: usize,
     arity: usize,
-    initial: Vec<i64>,
+    initial: Vec<Init>,
     writes: Vec<(u32, Init)>,
 }
 
@@ -210,6 +210,9 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
         let decl = &source.classes[class];
         let f = &p.funcs[cursor];
         let ctor = decl.ctor.as_ref().map(|_| (cursor+1, &p.funcs[cursor+1]));
+        if f.params.len() != decl.ctor.as_ref().map_or(0, |k| k.params.len()) {
+            return Err(deny("source constructor arity"));
+        }
         let initial = factory(f, class, width, ctor)?;
         let mut writes = Vec::new();
         if let Some((_, body)) = ctor {
@@ -219,6 +222,7 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
                     else { return Err(deny("constructor requires straight-line field assignments")); };
                 if obj.ty != Type::Class(class as u32) || !matches!(obj.e, TExpr::Local(0))
                     || offset % 8 != 0 || *offset as usize >= width * 8
+                    || decl.fields[*offset as usize / 8].mode != FieldMode::Constructor
                     || writes.iter().any(|(prior, _)| prior == offset) {
                     return Err(deny("invalid or repeated constructor field assignment"));
                 }
@@ -293,7 +297,8 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
             let payload = values.len().checked_mul(8).ok_or_else(|| deny("object payload overflow"))?;
             root_payload_bytes = root_payload_bytes.checked_add(payload).ok_or_else(|| deny("root payload overflow"))?;
             let ptr = e.temp(format!("alloca [{} x i64], align 8", values.len()));
-            for (offset, value) in values.iter().enumerate() {
+            for (offset, expr) in values.iter().enumerate() {
+                let value = expr.emit(&mut e, &[]);
                 let field = e.temp(format!("getelementptr i8, ptr {ptr}, i64 {}", offset*8));
                 writeln!(e.out, "  store i64 {value}, ptr {field}, align 8").unwrap();
             }
