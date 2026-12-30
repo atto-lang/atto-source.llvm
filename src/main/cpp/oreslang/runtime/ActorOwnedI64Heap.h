@@ -106,6 +106,13 @@ void ores_actor_i64_heap_release(OresActorI64Heap* heap, OresActorLoan loan);
 void ores_actor_i64_heap_field_init(OresActorI64Heap* heap,
                                     uint64_t domain, uint64_t epoch,
                                     uint64_t index, int64_t initial);
+/* For live runtime-owned heaps. Return zero on denied field access without
+ * changing output, payload or access evidence. The caller must unwind the
+ * failed turn. As in strict access, internal lock exhaustion is fatal. */
+int ores_actor_i64_heap_field_try_read(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, int64_t* out);
+int ores_actor_i64_heap_field_try_write(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, int64_t value);
 int64_t ores_actor_i64_heap_field_read(OresActorI64Heap* heap,
                                        uint64_t domain, uint64_t epoch,
                                        uint64_t index);

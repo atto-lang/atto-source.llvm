@@ -436,32 +436,51 @@ void ores_actor_i64_heap_field_init_mutable(OresActorI64Heap* heap,
     unlock_heap(heap);
 }
 
-void ores_actor_i64_heap_field_write(OresActorI64Heap* heap,
-                                     uint64_t domain, uint64_t epoch,
-                                     uint64_t index, int64_t value) {
-    lock_heap(heap);
+/* The heap pointer and output storage belong to the trusted runtime.
+ * The turn, field identity and write permissions are checked under one lock.
+ * Do not report a guest panic until the heap lock has been released. */
+static int field_access(OresActorI64Heap* heap, uint64_t domain, uint64_t epoch,
+                        uint64_t index, int64_t* out, int64_t value) {
+    if (!heap || carrier_heap != heap || carrier_epoch != epoch) return 0;
     OresActorTurn turn = {domain, epoch};
-    require_turn(heap, turn);
-    if (index >= heap->capacity) rejected();
-    ActorSlot* field = &heap->slots[index];
-    if (!field->live || !field->fixed_field || !field->field_mutable || field->loans != 0) rejected();
-    field->value = value;
-    record_access(heap, turn, index, field->generation, ORES_ACTOR_HEAP_ACCESS_FIELD_WRITE);
+    lock_heap(heap);
+    int ok = valid_turn(heap, turn) && index < heap->capacity;
+    if (ok) {
+        ActorSlot* field = &heap->slots[index];
+        ok = field->live && field->fixed_field
+            && (out || (field->field_mutable && !field->loans));
+        if (ok) {
+            if (out) *out = field->value;
+            else field->value = value;
+            record_access(heap, turn, index, field->generation,
+                out ? ORES_ACTOR_HEAP_ACCESS_FIELD_READ : ORES_ACTOR_HEAP_ACCESS_FIELD_WRITE);
+        }
+    }
     unlock_heap(heap);
+    return ok;
 }
 
-int64_t ores_actor_i64_heap_field_read(OresActorI64Heap* heap,
-                                       uint64_t domain, uint64_t epoch,
-                                       uint64_t index) {
-    lock_heap(heap);
-    OresActorTurn turn = {domain, epoch};
-    require_turn(heap, turn);
-    if (index >= heap->capacity || !heap->slots[index].live
-        || !heap->slots[index].fixed_field) rejected();
-    const int64_t value = heap->slots[index].value;
-    record_access(heap, turn, index, heap->slots[index].generation,
-                  ORES_ACTOR_HEAP_ACCESS_FIELD_READ);
-    unlock_heap(heap);
+int ores_actor_i64_heap_field_try_write(OresActorI64Heap* heap, uint64_t domain,
+        uint64_t epoch, uint64_t index, int64_t value) {
+    return field_access(heap, domain, epoch, index, NULL, value);
+}
+
+int ores_actor_i64_heap_field_try_read(OresActorI64Heap* heap, uint64_t domain,
+        uint64_t epoch, uint64_t index, int64_t* out) {
+    return out && field_access(heap, domain, epoch, index, out, 0);
+}
+
+void ores_actor_i64_heap_field_write(OresActorI64Heap* heap, uint64_t domain,
+        uint64_t epoch, uint64_t index, int64_t value) {
+    if (!ores_actor_i64_heap_field_try_write(heap, domain, epoch, index, value))
+        rejected();
+}
+
+int64_t ores_actor_i64_heap_field_read(OresActorI64Heap* heap, uint64_t domain,
+        uint64_t epoch, uint64_t index) {
+    int64_t value = 0;
+    if (!ores_actor_i64_heap_field_try_read(heap, domain, epoch, index, &value))
+        rejected();
     return value;
 }
 
