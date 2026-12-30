@@ -24,6 +24,7 @@
 #include "oreslang/frontend/GpuKernelOpenClSource.hpp"
 #include "oreslang/frontend/MethodResolver.hpp"
 #include "oreslang/types/NativeScalarTypes.hpp"
+#include "oreslang/types/StructuralFormalResolution.hpp"
 #include "oreslang/types/InvertedProductionSourceMir.hpp"
 #include "oreslang/types/NativeSumTypes.hpp"
 
@@ -3439,6 +3440,11 @@ public:
         compile_type_constraint_descriptors(program);
         lower_extension_calls(program);
         resolve_alias_uses(program);
+        for (auto& fn : program.functions)
+            for (auto& parameter : fn.parameters)
+                if (!parameter.structural_contract.empty())
+                    parameter.structural_fields = resolve_readonly_structural_formal(program, parameter);
+        validate_structural_metadata(program);
         // Even an otherwise empty unit containing only a GPU kernel must
         // never be silently admitted as a host-only or empty native program.
         if (!gpu_kernel_source_signatures_.empty())
@@ -3979,16 +3985,29 @@ private:
             std::unordered_set<std::string> member_names;
             while (token_.kind != Kind::End &&
                     token_.text != (braces ? "}" : "end")) {
-                // Structural interface field layouts are not yet admitted.
                 if (decl.kind == TypeOnlyDecl::Kind::Interface &&
                         token_.kind == Kind::Identifier && !reserved(token_.text) &&
-                        peek_next().text == ":")
-                    fail("native structural interface field requires verified shape metadata and ABI lowering");
+                        peek_next().text == ":") {
+                    if (decl.fields.size() >= 16)
+                        fail("STRUCTURAL_FIELD_BUDGET: maximum 16 interface shape fields");
+                    TypeOnlyDecl::Field field;
+                    field.name = identifier();
+                    if (member_names.count("method-name:" + field.name) ||
+                            !member_names.insert("field:" + field.name).second)
+                        fail("TYPE_ONLY_DUPLICATE_MEMBER: duplicate or conflicting interface field '" + field.name + "'");
+                    require(":");
+                    field.type_name = type_only_scalar(false);
+                    require(";");
+                    decl.fields.push_back(std::move(field));
+                    continue;
+                }
                 if (decl.methods.size() >= 128)
                     fail("TYPE_ONLY_MEMBER_BUDGET: maximum 128 method signatures");
                 require("fnc");
                 TypeOnlyDecl::Method method;
                 method.name = identifier();
+                if (member_names.count("field:" + method.name))
+                    fail("TYPE_ONLY_DUPLICATE_MEMBER: interface field/method name collision '" + method.name + "'");
                 require("(");
                 std::unordered_set<std::string> formal_names;
                 if (!accept(")")) {
@@ -4016,8 +4035,9 @@ private:
                 // Method overload identity is name + arity, not return type.
                 const std::string key = method.name + "/" +
                     std::to_string(method.parameter_types.size());
-                if (!member_names.insert(key).second)
+                if (!member_names.insert("method:" + key).second)
                     fail("TYPE_ONLY_DUPLICATE_MEMBER: duplicate method slot '" + key + "'");
+                member_names.insert("method-name:" + method.name);
                 if (!accept(":")) {
                     // '=' and '>' are separate lexer tokens: require adjacency.
                     if (token_.text != "=" || peek_next().text != ">" ||
@@ -6294,9 +6314,14 @@ private:
                 // The name-first spelling already consumed the name above.
                 // Structural is contextual: permit a name slot, reject an
                 // unsupported structural type after name and ownership parsing.
-                if (token_.kind == Kind::Identifier && token_.text == "structural")
-                    fail("native structural parameter requires verified structural shape and ABI lowering");
-                if (accept("int")) {
+                if (accept("structural")) {
+                    if (parameter.mode != Parameter::Mode::Value ||
+                            parameter.passing != Parameter::Passing::Automatic || parameter.rebindable)
+                        fail("STRUCTURAL_MUTABILITY_UNSUPPORTED: structural parameters are implicit readonly views");
+                    if (token_.kind != Kind::Identifier || reserved(token_.text))
+                        fail("native structural parameter requires named checked interface shape");
+                    parameter.structural_contract = identifier();
+                } else if (accept("int")) {
                     parameter.scalar_type = ScalarType::I64;
                 } else if (accept_boolean_type()) {
                     parameter.scalar_type = ScalarType::Bool;
@@ -6342,7 +6367,8 @@ private:
         }
         reject_unlowered_result_type();
         for (const auto& parameter : value.parameters)
-            if (!parameter.class_name.empty()) class_receivers_.insert(parameter.name);
+            if (!parameter.class_name.empty() || !parameter.structural_contract.empty())
+                class_receivers_.insert(parameter.name);
         const bool arrow_return_type = !prefix_result && !accept(":");
         if (prefix_result && (token_.text == ":" || token_.text == "->"))
             fail("E_RETURN_ANNOTATION: native duplicate callable return annotation");
@@ -14165,6 +14191,7 @@ private:
 
     static void validate(const Program& program) {
         validate_type_only_declarations(program);
+        validate_structural_metadata(program);
         const NativeClassLayouts layouts(program);
         std::unordered_set<std::string> classes;
         for (const auto& cls : program.classes) {
@@ -14367,7 +14394,8 @@ private:
                 signature.parameter_generic_types.push_back(param.generic_type);
                 signature.parameter_scalar_types.push_back(param.scalar_type);
                 signature.parameter_is_scalar.push_back(
-                    param.class_name.empty() && param.generic_type.empty() && param.sum_type.empty());
+                    param.class_name.empty() && param.generic_type.empty() && param.sum_type.empty() &&
+                    param.structural_contract.empty());
             }
             signature.return_type = fn.return_type;
             signature.returns_void = fn.returns_void;
@@ -15049,7 +15077,9 @@ private:
             for (const auto& parameter : fn.parameters) class_scalars(parameter.name, parameter.class_name);
             for (const auto& binding : fn.locals) class_scalars(binding.name, binding.class_name);
             for (const auto& param : fn.parameters) {
-                scalar_types.emplace(param.name, param.scalar_type);
+                if (param.structural_contract.empty()) scalar_types.emplace(param.name, param.scalar_type);
+                for (const auto& field : param.structural_fields)
+                    scalar_types.emplace(param.name + "." + field.name, field.scalar_type);
                 // Parameters are value bindings, not rebindable local slots.
                 scalar_assignable.emplace(param.name, false);
             }

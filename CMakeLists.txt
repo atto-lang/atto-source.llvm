@@ -7338,12 +7338,12 @@ if(BUILD_TESTING)
     add_test(NAME native_async_only_io_boundary_matrix
         COMMAND "${ORES_RUST_TEST_HARNESS_BIN}" native-async-io-boundary
             "$<TARGET_FILE:oreslang-llvmc>")
-    # General structural shapes are not a scalar-i64 ABI: prove negative
-    # admission with a functioning scalar-positive compiler control.
+    # Exercise named readonly scalar projections with actual execution and
+    # keep unsupported structural shapes fail-closed.
     # Rust-only test executable, built with ordinary CMake ALL builds.
     # If rustc is absent, the CTest deliberately fails rather than claiming coverage.
     find_program(ORE_STRUCTURAL_RUSTC rustc)
-    if(ORE_STRUCTURAL_RUSTC)
+    if(ORE_STRUCTURAL_RUSTC AND ORE_CLANG)
         add_custom_command(
             OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-structural-gate"
             COMMAND "${ORE_STRUCTURAL_RUSTC}" --edition=2021
@@ -7355,7 +7355,7 @@ if(BUILD_TESTING)
             DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-structural-gate")
         add_test(NAME native_structural_shape_failclosed
             COMMAND "${CMAKE_CURRENT_BINARY_DIR}/oreslang-native-structural-gate"
-                "$<TARGET_FILE:oreslang-llvmc>")
+                "$<TARGET_FILE:oreslang-llvmc>" "${ORE_CLANG}")
     else()
         add_test(NAME native_structural_shape_failclosed
             COMMAND "${CMAKE_COMMAND}" -E false)

@@ -37,6 +37,7 @@ struct LocalOwnership {
     std::unordered_set<std::string> class_array_fields;
     std::unordered_set<std::string> final_fields;
     std::unordered_set<std::string> public_fields;
+    std::unordered_map<std::string, ScalarType> structural_fields;
     // Primitive i64 class fields can be moved and later restored by a write.
     std::unordered_set<std::string> moved_fields;
 };
@@ -70,6 +71,7 @@ inline bool same_affine_state(const Locals& left, const Locals& right) {
             a.class_array_fields != b.class_array_fields ||
             a.final_fields != b.final_fields ||
             a.public_fields != b.public_fields ||
+            a.structural_fields != b.structural_fields ||
             a.moved_fields != b.moved_fields)
             return false;
     }

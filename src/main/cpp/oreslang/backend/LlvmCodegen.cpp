@@ -115,6 +115,7 @@ struct RegionMoveLowering {
     llvm::BasicBlock* checked_failure = nullptr;
     const std::unordered_map<std::string, llvm::Value*>* iterator_item_tags = nullptr;
     bool ordered_owner_status = false;
+    const std::unordered_map<std::string, const Function*>* source_functions = nullptr;
 };
 
 llvm::Value* receiver_array_region(const Expression& receiver, const RegionMoveLowering* moves) {
@@ -1111,14 +1112,18 @@ llvm::Value* lower(const Expression& expr,
                 ? require_native_entry(*moves->class_array_parameters, call_selector, "call region parameters") : no_hidden;
             const bool owning = moves && moves->owning_results &&
                 require_native_entry(*moves->owning_results, call_selector, "call owning-result metadata");
-            if (callee->arg_size() != expr.arguments.size() + hidden.size() + (owning ? 2 : 0)) {
-                throw std::runtime_error("native named call argument count mismatch");
+            const Function* source_callee = nullptr;
+            if (moves && moves->source_functions) {
+                const auto found = moves->source_functions->find(call_selector);
+                if (found != moves->source_functions->end()) source_callee = found->second;
             }
+            if (source_callee && source_callee->parameters.size() != expr.arguments.size())
+                throw std::runtime_error("native source formal count mismatch");
             if (!expr.argument_names.empty()
                     && expr.argument_names.size() != expr.arguments.size()) {
                 throw std::runtime_error("invalid native call label layout");
             }
-            std::vector<llvm::Value*> ordered(expr.arguments.size(), nullptr);
+            std::vector<std::vector<llvm::Value*>> expanded(expr.arguments.size());
             std::vector<const Expression*> ordered_source(expr.arguments.size(), nullptr);
             std::vector<bool> filled(expr.arguments.size(), false);
             std::size_t positional = 0;
@@ -1131,12 +1136,16 @@ llvm::Value* lower(const Expression& expr,
                     named_seen = true;
                     target = 0;
                     bool matched = false;
-                    for (const auto& formal : callee->args()) {
-                        if (formal.getName().str() == label) {
-                            matched = true;
-                            break;
+                    if (source_callee) {
+                        for (const auto& formal : source_callee->parameters) {
+                            if (formal.name == label) { matched = true; break; }
+                            ++target;
                         }
-                        ++target;
+                    } else {
+                        for (const auto& formal : callee->args()) {
+                            if (formal.getName().str() == label) { matched = true; break; }
+                            ++target;
+                        }
                     }
                     if (!matched) {
                         throw std::runtime_error("unknown native named argument '" + label + "'");
@@ -1147,15 +1156,30 @@ llvm::Value* lower(const Expression& expr,
                     }
                     target = positional++;
                 }
-                if (target >= ordered.size() || filled[target]) {
+                if (target >= expanded.size() || filled[target]) {
                     throw std::runtime_error("duplicate native named call binding");
                 }
                 filled[target] = true;
-                ordered_source[target] = expr.arguments[i].get();
+                const Expression& argument = *expr.arguments[i];
+                ordered_source[target] = &argument;
                 // Emit instructions in source order, not in formal-slot order.
-                ordered[target] = lower(*expr.arguments[i], builder, i64,
-                                        storage, field_storage, functions, moves);
+                const auto* formal = source_callee ? &source_callee->parameters[target] : nullptr;
+                if (formal && !formal->structural_contract.empty()) {
+                    if (argument.kind != Expression::Kind::Variable)
+                        throw std::runtime_error("verified structural argument lost named provenance");
+                    for (const auto& field : formal->structural_fields) {
+                        const auto key = field_key(argument.name, field.name);
+                        auto* address = require_native_entry(field_storage, key, "structural field storage");
+                        expanded[target].push_back(builder.CreateLoad(i64, address, key + ".structural.value"));
+                    }
+                } else {
+                    expanded[target].push_back(lower(argument, builder, i64,
+                        storage, field_storage, functions, moves));
+                }
             }
+            std::vector<llvm::Value*> ordered;
+            for (const auto& values : expanded)
+                ordered.insert(ordered.end(), values.begin(), values.end());
             for (std::size_t parameter : hidden) {
                 const auto& arg = *ordered_source.at(parameter);
                 if (!arg.left || (arg.left->kind != Expression::Kind::Variable && arg.left->kind != Expression::Kind::Field) ||
@@ -1169,6 +1193,8 @@ llvm::Value* lower(const Expression& expr,
                 ordered.push_back(moves->result_destination);
                 ordered.push_back(moves->result_region);
             }
+            if (callee->arg_size() != ordered.size())
+                throw std::runtime_error("native projected call argument count mismatch");
             auto* call = builder.CreateCall(callee, ordered,
                 callee->getReturnType()->isVoidTy() ? "" : "call");
             if (owning && moves->ordered_owner_status) {
@@ -2445,6 +2471,10 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     std::unordered_map<std::string, bool> class_has_arrays;
     std::unordered_map<std::string, std::vector<std::size_t>> class_array_parameters;
     std::unordered_map<std::string, bool> owning_results;
+    std::unordered_map<std::string, const Function*> source_functions;
+    std::unordered_map<std::string, std::size_t> value_abi_arity;
+    for (const auto& fn : source.functions)
+        source_functions.emplace(native_function_slot(fn.name, fn.parameters.size()), &fn);
     for (const auto& source_class : source.classes) {
         const auto& cls = flat_classes.at(source_class.name);
         record_classes.emplace(cls.name, &cls);
@@ -2490,10 +2520,25 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         if (module.getNamedValue(symbol))
             throw std::runtime_error("native AOT direct dispatch linker symbol collision");
         std::vector<llvm::Type*> argument_types;
-        for (const auto& param : fn.parameters)
-            argument_types.push_back(param.class_name.empty()
-                ? (param.mode == Parameter::Mode::Value ? i64 : loan_ptr)
-                : native_pointer_type(context, class_types.at(param.class_name)));
+        std::vector<std::string> value_labels;
+        bool projected = false;
+        for (const auto& param : fn.parameters) {
+            if (!param.structural_contract.empty()) {
+                if (specialization != nullptr || param.structural_fields.empty())
+                    throw std::runtime_error("STRUCTURAL_ABI: projected generic or unresolved source formal");
+                projected = true;
+                for (const auto& field : param.structural_fields) {
+                    argument_types.push_back(i64);
+                    value_labels.push_back(field_key(param.name, field.name));
+                }
+            } else {
+                argument_types.push_back(param.class_name.empty()
+                    ? (param.mode == Parameter::Mode::Value ? i64 : loan_ptr)
+                    : native_pointer_type(context, class_types.at(param.class_name)));
+                value_labels.push_back(param.name);
+            }
+        }
+        value_abi_arity.emplace(native_function_slot(fn.name, fn.parameters.size()), value_labels.size());
         std::vector<std::size_t> hidden;
         for (std::size_t i = 0; i < fn.parameters.size(); ++i)
             if (!fn.parameters[i].class_name.empty() && class_has_arrays.at(fn.parameters[i].class_name)) {
@@ -2540,7 +2585,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         }
         llvm::Function* declaration = llvm::Function::Create(
             signature,
-            (fn.native_internal || fn.async_source_i64 ||
+            (projected || fn.native_internal || fn.async_source_i64 ||
              !fn.c_export_u32_symbol.empty() ||
              specialization != nullptr)
                 ? llvm::Function::InternalLinkage
@@ -2573,10 +2618,10 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         // Forward references must already expose parameter labels.
         std::size_t label_index = 0;
         for (auto& formal : declaration->args()) {
-            if (label_index < fn.parameters.size()) formal.setName(fn.parameters[label_index].name);
-            else if (label_index < fn.parameters.size() + hidden.size())
-                formal.setName("$region." + fn.parameters[hidden.at(label_index - fn.parameters.size())].name);
-            else formal.setName(label_index == fn.parameters.size() + hidden.size() ? "$result" : "$result.region");
+            if (label_index < value_labels.size()) formal.setName(value_labels[label_index]);
+            else if (label_index < value_labels.size() + hidden.size())
+                formal.setName("$region." + fn.parameters[hidden.at(label_index - value_labels.size())].name);
+            else formal.setName(label_index == value_labels.size() + hidden.size() ? "$result" : "$result.region");
             ++label_index;
         }
         if (!declarations.emplace(native_function_slot(fn.name, fn.parameters.size()),
@@ -2612,14 +2657,28 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
 
         const auto& hidden = class_array_parameters.at(native_function_slot(fn.name, fn.parameters.size()));
         const bool owning_return = owning_results.at(native_function_slot(fn.name, fn.parameters.size()));
-        llvm::Value* result_destination = owning_return ? function->getArg(fn.parameters.size() + hidden.size()) : nullptr;
-        llvm::Value* result_region = owning_return ? function->getArg(fn.parameters.size() + hidden.size() + 1) : nullptr;
+        const auto physical_values = value_abi_arity.at(native_function_slot(fn.name, fn.parameters.size()));
+        llvm::Value* result_destination = owning_return ? function->getArg(physical_values + hidden.size()) : nullptr;
+        llvm::Value* result_region = owning_return ? function->getArg(physical_values + hidden.size() + 1) : nullptr;
         for (std::size_t i = 0; i < hidden.size(); ++i)
-            class_array_regions.emplace(fn.parameters[hidden[i]].name, function->getArg(fn.parameters.size() + i));
+            class_array_regions.emplace(fn.parameters[hidden[i]].name, function->getArg(physical_values + i));
         std::size_t index = 0;
-        for (auto& arg : function->args()) {
-            if (index == fn.parameters.size()) break;
-            const Parameter& param = fn.parameters[index++];
+        for (const Parameter& param : fn.parameters) {
+            if (!param.structural_contract.empty()) {
+                for (const auto& field : param.structural_fields) {
+                    const std::string key = field_key(param.name, field.name);
+                    auto* arg = function->getArg(index++);
+                    llvm::Value* incoming = arg;
+                    if (field.scalar_type == ScalarType::Bool)
+                        incoming = builder.CreateZExt(builder.CreateICmpNE(arg,
+                            llvm::ConstantInt::get(i64, 0)), i64, key + ".bool.abi");
+                    auto* slot = builder.CreateAlloca(i64, nullptr, key + ".slot");
+                    builder.CreateStore(incoming, slot);
+                    field_storage.emplace(key, slot);
+                }
+                continue;
+            }
+            auto& arg = *function->getArg(index++);
             arg.setName(param.name);
             if (!param.class_name.empty()) {
                 storage.emplace(param.name, &arg);
@@ -2648,6 +2707,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             }
         }
 
+        if (index != physical_values)
+            throw std::runtime_error("structural physical ABI arity mismatch");
         for (const auto& parameter : fn.parameters) if (!parameter.sum_type.empty()) {
             auto* handle = builder.CreateLoad(i64, storage.at(parameter.name));
             checked_sum_tag(builder, i64, handle, record_schemas.at(parameter.sum_type), native_sum(source, parameter.sum_type).kind == NativeSumType::Kind::Option ? 2 : 3, sum_check, record_get);
@@ -2849,6 +2910,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         region_moves.native_box_names = &native_box_names;
         region_moves.sum_program = &source;
         region_moves.sum_check = sum_check;
+        region_moves.source_functions = &source_functions;
         region_moves.hosted_trap_arithmetic = !wasm32_target && !cortex_m_target &&
             !bounded_allocator_provider && !tenant_vm_guest && !actor_region_v1 &&
             source.actors.empty();
