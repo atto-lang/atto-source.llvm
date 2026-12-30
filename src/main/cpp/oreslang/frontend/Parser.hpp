@@ -596,6 +596,10 @@ struct ActorDecl {
     Function on_message; // exactly one synchronous pub on_message(int): int
     std::size_t offset = 0;
     MaxActorThreads max_actor_threads = MaxActorThreads::LOW;
+    // Native synchronous logical receiver frames. Lifetime 0 means uncapped.
+    std::uint32_t frame_budget = 16;
+    std::uint32_t lifetime_frame_budget = 0;
+    bool explicit_frame_budget = false;
 };
 
 // Compiler-only structural contract evidence for the native i64 subset.

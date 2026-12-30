@@ -504,6 +504,36 @@ def main():
             linked = run(command)
             assert linked.returncode == 0, (name, linked.stderr)
             if sys.platform == "linux" and name == "source-actor-two-owned-heaps.ores":
+                budget = fixtures / "actor-frame-budget.atto"
+                source = budget.read_text()
+                for literal, reason in [
+                    ("@ActorFrameBudget(17)", "exceeds native actor frame limit"),
+                    ("@ActorLifetimeFrameBudget(0)", "requires 1..64"),
+                    ("@ActorLifetimeFrameBudget(65)", "requires 1..64"),
+                    ("@ActorFrameBudget(1) @ActorFrameBudget(2)", "duplicate actor frame budget"),
+                ]:
+                    bad = pathlib.Path(temp, "invalid-budget.atto")
+                    bad.write_text(source.replace("@ActorFrameBudget(0)", literal, 1))
+                    denied = run([args.compiler, str(bad)])
+                    assert denied.returncode == 1 and reason in denied.stderr and not denied.stdout.strip(), (
+                        literal, denied.returncode, denied.stderr)
+                compiled = run([args.compiler, str(budget)])
+                assert compiled.returncode == 0, compiled.stderr
+                assert compiled.stdout.count("call void @oreslang_source_actor_frame_configure(") == 2
+                quota_ir = pathlib.Path(temp, "budget.ll")
+                quota_ir.write_text(compiled.stdout)
+                quota_exe = pathlib.Path(temp, "budget")
+                quota = run([str(quota_ir) if part == str(ll) else part for part in command[:-2]] + [
+                    str(root / "tests" / "generated_actor_frame_budget.c"),
+                    "-Wl,--wrap=main", "-o", str(quota_exe)])
+                assert quota.returncode == 0, quota.stderr
+                result = run([str(quota_exe)])
+                marker = "GENERATED_FRAME_BUDGET_PASS panics=2 peer=42"
+                assert result.returncode == 0 and result.stdout.splitlines() == [marker], (
+                    result.returncode, result.stdout, result.stderr)
+                assert "runtime error:" not in result.stderr, result.stderr
+                print(marker, flush=True)
+
                 # Relink the exact same IR. Interpose only main and the drop observer.
                 probe = pathlib.Path(temp, "generated-actor-heap-denial")
                 injected = run(command[:-2] + [
