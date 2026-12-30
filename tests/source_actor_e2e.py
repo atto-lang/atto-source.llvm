@@ -6,6 +6,7 @@ import re
 import hashlib
 import subprocess
 import tempfile
+import sys
 
 # Every safety assertion below is part of the CI gate: never silently remove it.
 if not __debug__:
@@ -497,6 +498,20 @@ def main():
             ]
             linked = run(command)
             assert linked.returncode == 0, (name, linked.stderr)
+            if sys.platform == "linux" and name == "source-actor-two-owned-heaps.ores":
+                # Relink the exact same IR. Interpose only main and the drop observer.
+                probe = pathlib.Path(temp, "generated-actor-heap-denial")
+                injected = run(command[:-2] + [
+                    str(root / "tests" / "generated_actor_heap_denial.c"),
+                    "-Wl,--wrap=main", "-Wl,--wrap=ores_actor_i64_heap_scoped_drop",
+                    "-o", str(probe)])
+                assert injected.returncode == 0, injected.stderr
+                proof = run([str(probe)])
+                marker = "GENERATED_ACTOR_HEAP_DENIAL_PASS cases=5 sibling=42"
+                assert proof.returncode == 0 and proof.stdout.splitlines() == [marker], (
+                    name, proof.returncode, proof.stdout, proof.stderr)
+                assert "runtime error:" not in proof.stderr, proof.stderr
+                print(marker, flush=True)
             executed = run([str(exe)])
             expected_exit = 42 if name == "actor-logical-frame-aot-two-actors.atto" else 43
             assert executed.returncode == expected_exit, (name, executed.returncode, executed.stderr)
