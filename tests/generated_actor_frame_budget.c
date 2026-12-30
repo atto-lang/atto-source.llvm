@@ -53,11 +53,19 @@ int __wrap_main(void) {
     deliver(empty, 7, 1, 0, 0);
     deliver(limited, 9, 0, 1, 9);
     deliver(limited, 8, 1, 1, 9);
+    /* Joining the child settles its own turns. The root's CONTROL
+     * callback runs independently while the healthy peer is alive. */
+    for (int i = 0; i < 5000 && oreslang_source_actor_test_terminal_notices() < 2; ++i) {
+        struct timespec ts = {0, 1000000};
+        nanosleep(&ts, NULL);
+    }
+    CHECK(oreslang_source_actor_test_terminal_notices() == 2);
     CHECK(oreslang_source_actor_test_panic_notices() == 2);
     CHECK(oreslang_source_actor_test_last_panic_code() == ORES_SOURCE_ACTOR_FAILURE_FRAME);
     deliver(peer, 42, 0, 1, 42);
     oreslang_source_actor_stop_id(peer);
     CHECK(oreslang_source_actor_test_terminal_notices() == 3);
+    CHECK(oreslang_source_actor_test_panic_notices() == 2);
     CHECK(oreslang_source_actor_test_stopped_notices() == 1);
     puts("GENERATED_FRAME_BUDGET_PASS panics=2 peer=42");
     return 0;

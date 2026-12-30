@@ -527,12 +527,13 @@ def main():
                     str(root / "tests" / "generated_actor_frame_budget.c"),
                     "-Wl,--wrap=main", "-o", str(quota_exe)])
                 assert quota.returncode == 0, quota.stderr
-                result = run([str(quota_exe)])
                 marker = "GENERATED_FRAME_BUDGET_PASS panics=2 peer=42"
-                assert result.returncode == 0 and result.stdout.splitlines() == [marker], (
-                    result.returncode, result.stdout, result.stderr)
-                assert "runtime error:" not in result.stderr, result.stderr
-                print(marker, flush=True)
+                for trial in range(20):
+                    result = run([str(quota_exe)])
+                    assert result.returncode == 0 and result.stdout.splitlines() == [marker], (
+                        trial, result.returncode, result.stdout, result.stderr)
+                    assert "runtime error:" not in result.stderr, result.stderr
+                print(marker, "runs=20", flush=True)
 
                 # Relink the exact same IR. Interpose only main and the drop observer.
                 probe = pathlib.Path(temp, "generated-actor-heap-denial")
