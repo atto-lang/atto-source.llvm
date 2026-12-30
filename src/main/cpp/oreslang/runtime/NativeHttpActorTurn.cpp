@@ -7,7 +7,7 @@
 #include <array>
 #include <charconv>
 #include <cstring>
-#include <chrono>
+#include <ctime>
 #include <cstdio>
 #include <new>
 #include <type_traits>
@@ -269,8 +269,9 @@ static int claim_request(HttpActorTurn* turn, std::int64_t* method,
         return 0;
     turn->claimed = true;
     if (auto* metadata = turn->request.metadata; metadata && metadata->measure_timing) {
-        const auto claimed = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count());
+        timespec time{};
+        if (clock_gettime(CLOCK_MONOTONIC, &time) || time.tv_sec < 0) return 0;
+        const auto claimed = static_cast<std::uint64_t>(time.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(time.tv_nsec);
         metadata->move_to_claim_ns = claimed - metadata->mailbox_admitted_ns;
         const auto startup = static_cast<double>(claimed - metadata->accept_ready_ns) / 1000000.0;
         const auto transfer = static_cast<double>(metadata->move_to_claim_ns) / 1000000.0;

@@ -99,9 +99,12 @@ struct OresSourceHttpRootContextV1 {
 using namespace oreslang::runtime;
 namespace {
 [[maybe_unused]] thread_local OresSourceHttpRootContextV1* current_source_root = nullptr;
-using Clock = std::chrono::steady_clock;
-std::uint64_t now() { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count()); }
 void require(bool ok) { if (!ok) std::abort(); }
+std::uint64_t now() {
+    timespec time{};
+    require(clock_gettime(CLOCK_MONOTONIC, &time) == 0 && time.tv_sec >= 0);
+    return static_cast<std::uint64_t>(time.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(time.tv_nsec);
+}
 void system_check(bool ok, const char* operation) { if (!ok) throw std::system_error(errno, std::generic_category(), operation); }
 class Fd {
 public:
