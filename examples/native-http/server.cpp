@@ -93,6 +93,8 @@ struct OresSourceHttpRootContextV1 {
     std::size_t body_offset = 0;
     std::string output;
     int output_channel = 0;
+    bool exit_code_set = false;
+    int exit_code = 0;
     void* storage = nullptr;
     std::uint64_t storage_size = 0, storage_alignment = 0;
 };
@@ -757,7 +759,7 @@ public:
             require(ores_native_actor_scheduler_complete_retained_data(scheduler, ctx.retained));
             ctx.retained = {};
         }
-        source_exit = success ? 0 : 1;
+        source_exit = success ? ctx.exit_code : 1;
         root_done.store(true, std::memory_order_release);
         stop_requested.store(true, std::memory_order_release);
         notify_control();
@@ -2406,6 +2408,15 @@ extern "C" int32_t ores_source_http_root_storage(OresSourceHttpRootContextV1* ct
     }
     if (ctx->storage_size != bytes || ctx->storage_alignment != alignment) return ORES_HTTP_DENIED;
     *out = ctx->storage;
+    return ORES_HTTP_OK;
+}
+extern "C" int32_t ores_source_http_root_set_exit_code(int64_t code) {
+    if (!root_server()) return ORES_HTTP_DENIED;
+    auto& ctx = *current_source_root;
+    if (ctx.retiring || ctx.exit_code_set || ctx.staged != RootAwait::none) return ORES_HTTP_DENIED;
+    // Match the ordinary native process entry's observable POSIX exit status.
+    ctx.exit_code = static_cast<int>(static_cast<uint64_t>(code) & UINT64_C(255));
+    ctx.exit_code_set = true;
     return ORES_HTTP_OK;
 }
 extern "C" int32_t ores_source_http_root_request_begin(OresSourceHttpRootContextV1* ctx) {
