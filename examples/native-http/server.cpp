@@ -1106,9 +1106,11 @@ public:
             if (index == actors.size() && !allocate_worker(handler, index)) return ORES_HTTP_THROW;
         }
         auto& a = actors[index];
+        lifetime_trace(c, "dispatch_enter", index);
         if (a.failed_init.load(std::memory_order_acquire)) return ORES_HTTP_THROW;
         bool created = !a.ref.scheduler_domain;
         if (created) spawn_worker(a);
+        lifetime_trace(c, "spawn_ready", created);
         if (a.fresh) { a.reserved = true; a.wire_done.store(false, std::memory_order_release); }
         c.actor = index;
         c.metadata.mailbox_admitted_ns = now();
@@ -1122,6 +1124,7 @@ public:
             if (a.fresh) a.reserved = false;
             return status == ORES_NATIVE_SEND_MAILBOX_FULL ? ORES_HTTP_THROW : ORES_HTTP_DENIED;
         }
+        lifetime_trace(c, "mail_admitted", status);
         ctx.exchange_moved = true;
         if (created) ++handler.created; else ++handler.reused;
         return ORES_HTTP_OK;
@@ -1801,6 +1804,7 @@ public:
             break;
         }
         c.finished = now();
+        lifetime_trace(c, "source_wire_publish");
         if (c.wire_final) require(c.exchange.complete(token));
         else require(c.exchange.phase() == NativeHttpExchange::Phase::actor);
         require(completions.try_push(payload));
@@ -1944,6 +1948,7 @@ public:
         auto& c = s.connections[slot];
         NativeHttpExchange::Token token{payload >> 10, a.ref};
         c.started = now();
+        lifetime_trace(c, "actor_deliver");
         const auto heap_owner = a.ref.actor_slot + 1;
         if (!a.heap) {
             a.heap = ores_actor_i64_heap_open(heap_owner, a.ref.generation, static_cast<std::size_t>(std::max<std::uint64_t>(1, a.descriptor->heap_slots)));
@@ -2286,6 +2291,7 @@ public:
         for (std::size_t count = 0; count < 64 && completions.try_pop(payload); ++count) {
             auto i = payload & 1023u; auto& c = connections[i];
             require(c.busy);
+            lifetime_trace(c, "transport_wire_pop");
             if ((c.post_wire_pending || c.root_reply) && !c.wire_final) {
                 require(c.exchange.phase() == NativeHttpExchange::Phase::actor && c.exchange.token().generation == (payload >> 10));
             } else {
