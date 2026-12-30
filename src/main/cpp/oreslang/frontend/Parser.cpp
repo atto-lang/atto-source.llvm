@@ -3090,8 +3090,6 @@ public:
                     require("define");
                     require("actor");
                     auto actor = actor_declaration();
-                    if (!actor.on_message.actor_task_await_name.empty())
-                        fail("actor frame budgets require synchronous native handlers");
                     actor.frame_budget = depth;
                     actor.lifetime_frame_budget = lifetime;
                     actor.explicit_frame_budget = true;

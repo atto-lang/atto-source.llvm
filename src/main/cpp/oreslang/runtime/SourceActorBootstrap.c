@@ -276,16 +276,22 @@ void oreslang_source_actor_frame_configure(uint32_t depth, uint32_t lifetime) {
     actor->lifetime_frames_left = lifetime;
 }
 
+/* DATA owns the serial actor lane. Charge only a successful push, before
+ * publishing a pin or wake ticket. TASK and WAKE reuse the parked frame. */
+static int push_receiver_frame(SourceActor* actor, OresLogicalTurnV1 turn,
+                               OresLogicalFrameV1* out) {
+    if (!actor->frame_budget ||
+        (actor->lifetime_limited && !actor->lifetime_frames_left))
+        return 0;
+    if (!ores_logical_frames_v1_push(actor->logical_frames, turn, out)) return 0;
+    if (actor->lifetime_limited) --actor->lifetime_frames_left;
+    return 1;
+}
+
 int oreslang_source_actor_frame_push(void) {
     if (!frame_actor || frame_faulted || frame_active) return reject_compiled_frame();
-    // The scalar ABI admits exactly one root frame, never nested pushes.
-    if (!frame_actor->frame_budget ||
-        (frame_actor->lifetime_limited && !frame_actor->lifetime_frames_left))
+    if (!push_receiver_frame(frame_actor, frame_turn, &frame_handle))
         return reject_compiled_frame();
-    if (!ores_logical_frames_v1_push(frame_actor->logical_frames,
-                                    frame_turn, &frame_handle))
-        return reject_compiled_frame();
-    if (frame_actor->lifetime_limited) --frame_actor->lifetime_frames_left;
     frame_active = 1;
     return 1;
 }
@@ -924,7 +930,7 @@ static void suspend_for_child(SourceActor* actor) {
     pending.code_generation = atomic_load_explicit(&actor->adopted_generation, memory_order_acquire);
     ensure(pending.route.body && pending.route.resume && pending.code_generation);
     if (ores_logical_frames_v1_begin(actor->logical_frames, actor->id, 1, &logical)
-        && ores_logical_frames_v1_push(actor->logical_frames, logical, &pending.frame)
+        && push_receiver_frame(actor, logical, &pending.frame)
         && ores_logical_frames_v1_retain(actor->logical_frames, pending.frame,
             ORES_LOGICAL_FRAME_PIN_V1, &pending.continuation_pin)
         && ores_native_vm_actor_reserve_wake(group.vm, ORES_NATIVE_VM_MAIN,

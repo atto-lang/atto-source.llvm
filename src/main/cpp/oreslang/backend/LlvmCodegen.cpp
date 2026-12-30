@@ -2263,9 +2263,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     std::unordered_map<std::string, llvm::Function*> actorInits, actorHandlers, actorTaskResumes;
     std::unordered_map<std::string, llvm::GlobalVariable*> actorTaskPlans;
     for (const auto& actor : source.actors)
-        if (actor.explicit_frame_budget && (wasm32_target || cortex_m_target ||
-                !actor.on_message.actor_task_await_name.empty()))
-            throw std::runtime_error("actor frame budgets require synchronous native handlers");
+        if (actor.explicit_frame_budget && (wasm32_target || cortex_m_target || tenant_vm_guest))
+            throw std::runtime_error("actor frame budgets require hosted native handlers");
     if (!source.actors.empty() && wasm32_target && tenant_vm_guest) {
         // References are i64 here, and name actors only within the caller's own VM. Each import is
         // checked against exactly this signature when the guest is admitted.

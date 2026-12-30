@@ -79,6 +79,8 @@ def main():
             "-Wl,--wrap=ores_native_vm_retain_current_data", "-o", str(guest),
         ])
         output = run([str(guest)])
+        assert output.stdout.count("SUSPENDED_FRAME_BUDGET_PASS frames=2 timers=4 denied_pins=0 peer=42") == 1
+        assert "runtime error:" not in output.stderr, output.stderr
         assert "COMPILED_TASK_ROLLBACK_PASS stages=6" in output.stdout
         assert output.stdout.count("COMPILED_TASK_COHORT_REUSE_PASS actors=24 pins=48") == 1
         aggregate = re.findall(
