@@ -118,7 +118,12 @@ static void panic_here(void) {
 }
 
 static void bad_init(OresActorI64Heap* h, uint64_t d, uint64_t e) {
-    initialize(h, d, e);
+    CHECK(!ores_actor_i64_heap_field_try_init(h, d, e, 0, 9, 2));
+    CHECK(!ores_actor_i64_heap_field_try_init(h, d, e, UINT64_MAX, 9, 0));
+    CHECK(ores_actor_i64_heap_field_try_init(h, d, e, 0, 7, 0));
+    CHECK(!ores_actor_i64_heap_field_try_init(h, d, e, 0, 9, 1));
+    CHECK(ores_actor_i64_heap_field_read(h, d, e, 0) == 7);
+    CHECK(!ores_actor_i64_heap_field_try_write(h, d, e, 0, 9));
     panic_here();
 }
 
@@ -203,6 +208,14 @@ static int64_t field_handler(OresActorI64Heap* heap, uint64_t d, uint64_t e, int
     } else if (op == 2) {
         CHECK(!ores_actor_i64_heap_field_try_write(heap, d, e, 0, 999));
         CHECK(ores_actor_i64_heap_field_read(heap, d, e, 0) == 7);
+    } else if (op == 3) {
+        uint64_t live[3], denied[3] = {7, 8, 9};
+        CHECK(!ores_actor_i64_heap_scoped_try_new(heap, d, e - 1, 8, denied));
+        CHECK(ores_actor_i64_heap_scoped_try_new(heap, d, e, 17, live));
+        CHECK(!ores_actor_i64_heap_scoped_try_new(heap, d, e, 99, denied));
+        CHECK(denied[0] == 7 && denied[1] == 8 && denied[2] == 9);
+        ores_actor_i64_heap_scoped_drop(heap, d, e, live);
+        CHECK(!live[0] && !live[1] && !live[2]);
     } else {
         CHECK(!ores_actor_i64_heap_field_try_read(heap, d + 1, e, 1, &out));
         CHECK(!ores_actor_i64_heap_field_try_write(heap, d, e - 1, 1, 999));
@@ -217,7 +230,7 @@ static int64_t field_handler(OresActorI64Heap* heap, uint64_t d, uint64_t e, int
 }
 
 static void check_field_panic(int op) {
-    OresSourceActorId child = oreslang_source_actor_spawn_id(field_init, field_handler, 2);
+    OresSourceActorId child = oreslang_source_actor_spawn_id(field_init, field_handler, 3);
     OresSourceActorId peer = oreslang_source_actor_spawn_id(field_init, field_handler, 2);
     CHECK(oreslang_source_actor_try_send_id(child, op));
     for (int pass = 0; pass < 2; ++pass) {
@@ -246,6 +259,7 @@ static void check_field_panic(int op) {
 int main(void) {
     check_field_panic(1);
     check_field_panic(2);
+    check_field_panic(3);
     for (int where = 0; where < 4; ++where)
         for (int stop_first = 0; stop_first <= 1; ++stop_first)
             check_callback_panic(where, stop_first);

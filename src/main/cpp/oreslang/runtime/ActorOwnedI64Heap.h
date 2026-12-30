@@ -90,6 +90,10 @@ void ores_actor_i64_heap_drop(OresActorI64Heap* heap,
 /* Compiler-owned actor-handler temporary ABI: the compiler allocates a
  * three-word token on the native stack and drops it before handler exit.
  * Tokens may not escape across await, FFI, or an actor turn boundary. */
+/* On denial or exhaustion the output is unchanged. Only drop a token
+ * after successful issuance. The caller owns failed-turn cleanup. */
+int ores_actor_i64_heap_scoped_try_new(OresActorI64Heap* heap,
+    uint64_t domain, uint64_t epoch, int64_t value, uint64_t token[3]);
 void ores_actor_i64_heap_scoped_new(OresActorI64Heap* heap,
     uint64_t domain, uint64_t epoch, int64_t value, uint64_t token[3]);
 void ores_actor_i64_heap_scoped_drop(OresActorI64Heap* heap,
@@ -103,6 +107,10 @@ OresActorLoan ores_actor_i64_heap_borrow(OresActorI64Heap* heap,
 void ores_actor_i64_heap_release(OresActorI64Heap* heap, OresActorLoan loan);
 /* Compiler-emitted, serial actor field ABI. Only admitted turns may access
  * fixed-layout owned fields. Field initialization is single-use. */
+/* Trusted constructor ABI. writable must be 0 or 1. A denied operation
+ * leaves the field unchanged and returns zero before the caller panics. */
+int ores_actor_i64_heap_field_try_init(OresActorI64Heap* heap,
+    uint64_t domain, uint64_t epoch, uint64_t index, int64_t initial, int writable);
 void ores_actor_i64_heap_field_init(OresActorI64Heap* heap,
                                     uint64_t domain, uint64_t epoch,
                                     uint64_t index, int64_t initial);

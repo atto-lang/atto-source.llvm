@@ -256,10 +256,14 @@ void ores_actor_i64_heap_leave(OresActorI64Heap* heap, OresActorTurn turn) {
     carrier_epoch = 0;
     unlock_heap(heap);
 }
-OresActorSlot ores_actor_i64_heap_new(OresActorI64Heap* heap,
-                                        OresActorTurn turn, int64_t value) {
+static int try_new(OresActorI64Heap* heap, OresActorTurn turn,
+                   int64_t value, OresActorSlot* out) {
+    if (!heap || carrier_heap != heap) return 0;
     lock_heap(heap);
-    require_turn(heap, turn);
+    if (!valid_turn(heap, turn)) {
+        unlock_heap(heap);
+        return 0;
+    }
     for (uint64_t i = 0; i < heap->capacity; ++i) {
         ActorSlot* s = &heap->slots[i];
         if (!s->live && s->generation != UINT64_MAX) {
@@ -270,12 +274,19 @@ OresActorSlot ores_actor_i64_heap_new(OresActorI64Heap* heap,
             OresActorSlot id = {heap->domain, i, s->generation};
             record_access(heap, turn, i, s->generation, ORES_ACTOR_HEAP_ACCESS_ALLOC);
             unlock_heap(heap);
-            return id;
+            *out = id;
+            return 1;
         }
     }
-    rejected();
-    OresActorSlot unreachable = {0, 0, 0};
-    return unreachable;
+    unlock_heap(heap);
+    return 0;
+}
+
+OresActorSlot ores_actor_i64_heap_new(OresActorI64Heap* heap,
+                                      OresActorTurn turn, int64_t value) {
+    OresActorSlot slot = {0};
+    if (!try_new(heap, turn, value, &slot)) rejected();
+    return slot;
 }
 /* Caller holds the heap lock. Validate authority before looking up a slot.
  * A non-null output selects read. Denials do not record a successful access. */
@@ -339,14 +350,20 @@ void ores_actor_i64_heap_drop(OresActorI64Heap* heap,
     unlock_heap(heap);
 }
 
-void ores_actor_i64_heap_scoped_new(OresActorI64Heap* heap,
+int ores_actor_i64_heap_scoped_try_new(OresActorI64Heap* heap,
         uint64_t domain, uint64_t epoch, int64_t value, uint64_t token[3]) {
-    if (!token) rejected();
     OresActorTurn turn = {domain, epoch};
-    OresActorSlot slot = ores_actor_i64_heap_new(heap, turn, value);
+    OresActorSlot slot;
+    if (!token || !try_new(heap, turn, value, &slot)) return 0;
     token[0] = slot.domain;
     token[1] = slot.index;
     token[2] = slot.generation;
+    return 1;
+}
+void ores_actor_i64_heap_scoped_new(OresActorI64Heap* heap,
+        uint64_t domain, uint64_t epoch, int64_t value, uint64_t token[3]) {
+    if (!ores_actor_i64_heap_scoped_try_new(heap, domain, epoch, value, token))
+        rejected();
 }
 void ores_actor_i64_heap_scoped_drop(OresActorI64Heap* heap,
         uint64_t domain, uint64_t epoch, uint64_t token[3]) {
@@ -401,39 +418,37 @@ void ores_actor_i64_heap_release(OresActorI64Heap* heap, OresActorLoan loan) {
     }
     rejected();
 }
-void ores_actor_i64_heap_field_init(OresActorI64Heap* heap,
-                                    uint64_t domain, uint64_t epoch,
-                                    uint64_t index, int64_t initial) {
-    lock_heap(heap);
+int ores_actor_i64_heap_field_try_init(OresActorI64Heap* heap,
+        uint64_t domain, uint64_t epoch, uint64_t index, int64_t initial, int writable) {
+    if (!heap || carrier_heap != heap || (writable != 0 && writable != 1)) return 0;
     OresActorTurn turn = {domain, epoch};
-    require_turn(heap, turn);
-    if (index >= heap->capacity) rejected();
-    ActorSlot* field = &heap->slots[index];
-    // Unlike an ordinary slot, source-level actor fields are initialized
-    // exactly once during the actor's first admitted turn.
-    if (field->live || field->generation != 1) rejected();
-    field->value = initial;
-    field->fixed_field = 1;
-    field->live = 1;
-    record_access(heap, turn, index, field->generation, ORES_ACTOR_HEAP_ACCESS_FIELD_INIT);
+    lock_heap(heap);
+    int ok = valid_turn(heap, turn) && index < heap->capacity;
+    if (ok) {
+        ActorSlot* field = &heap->slots[index];
+        ok = !field->live && field->generation == 1;
+        if (ok) {
+            field->value = initial;
+            field->field_mutable = writable;
+            field->fixed_field = 1;
+            field->live = 1;
+            record_access(heap, turn, index, field->generation, ORES_ACTOR_HEAP_ACCESS_FIELD_INIT);
+        }
+    }
     unlock_heap(heap);
+    return ok;
+}
+
+void ores_actor_i64_heap_field_init(OresActorI64Heap* heap,
+        uint64_t domain, uint64_t epoch, uint64_t index, int64_t initial) {
+    if (!ores_actor_i64_heap_field_try_init(heap, domain, epoch, index, initial, 0))
+        rejected();
 }
 
 void ores_actor_i64_heap_field_init_mutable(OresActorI64Heap* heap,
-                                           uint64_t domain, uint64_t epoch,
-                                           uint64_t index, int64_t initial) {
-    lock_heap(heap);
-    OresActorTurn turn = {domain, epoch};
-    require_turn(heap, turn);
-    if (index >= heap->capacity) rejected();
-    ActorSlot* field = &heap->slots[index];
-    if (field->live || field->generation != 1) rejected();
-    field->value = initial;
-    field->field_mutable = 1;
-    field->fixed_field = 1;
-    field->live = 1;
-    record_access(heap, turn, index, field->generation, ORES_ACTOR_HEAP_ACCESS_FIELD_INIT);
-    unlock_heap(heap);
+        uint64_t domain, uint64_t epoch, uint64_t index, int64_t initial) {
+    if (!ores_actor_i64_heap_field_try_init(heap, domain, epoch, index, initial, 1))
+        rejected();
 }
 
 /* The heap pointer and output storage belong to the trusted runtime.
