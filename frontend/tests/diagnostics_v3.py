@@ -54,7 +54,7 @@ def test(isolated):
     moved, = check(transfer + 'return a.x + b.x;', ['E_MOVED'], cls)
     assert moved['rule'] == 'strict_ownership'
     assert moved['expected'] is moved['actual'] is None
-    check(transfer + 'return b.x;', [], cls)
+    check(transfer + 'return b.x;', ['E_ISOLATED_CORE_PROFILE'] if isolated else [], cls)
     many = ''.join(f'val mut int x{i} = 1;' for i in range(128))
     check(many + 'return 1;', [warn] * 128)
     overflow = 'fnc main() : int { ' + many + 'return missing; }'
