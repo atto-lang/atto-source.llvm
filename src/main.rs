@@ -1745,8 +1745,8 @@ define class Ticket as
     pub final int value;
     pub final int stamp = 2;
     pub constructor(int x) {
-        if x > 0 then self.value=x*10;
-        elif x eq 0 then self.value=41;
+        if x > 0 do self.value=x*10;
+        elif x eq 0 do self.value=41;
         else self.value=42; fi
     }
 end
@@ -1760,7 +1760,7 @@ pub fnc main(): int { let t=Ticket::new(4); return t.value+t.stamp; }";
         assert_eq!(ir.matches("store i64 ").count(), 4);
         assert!(!ir.contains("store i64 0,"));
         let nested = BRANCH.replace("self.value=41;",
-            "if x < 1 then self.value=41; else self.value=40; fi");
+            "if x < 1 do self.value=41; else self.value=40; fi");
         assert!(compile_ir(&nested).is_ok());
         let all = BRANCH.replace("stamp = 2", "stamp")
             .replace("42; fi", "42; fi self.stamp=2;");
@@ -1789,10 +1789,10 @@ pub fnc main(): int { let t=Ticket::new(4); return t.value+t.stamp; }";
         let start = BRANCH.find("if x").unwrap();
         let end = BRANCH.find("42; fi").unwrap() + "42; fi".len();
         for body in [
-            "", "if x > 0 then self.value=1; fi",
-            "if x > 0 then self.value=1; fi self.value=2;",
-            "self.value=1; if x > 0 then self.value=2; fi",
-            "if x > 0 then self.value=1; else if x < 0 then self.value=2; fi fi",
+            "", "if x > 0 do self.value=1; fi",
+            "if x > 0 do self.value=1; fi self.value=2;",
+            "self.value=1; if x > 0 do self.value=2; fi",
+            "if x > 0 do self.value=1; else if x < 0 do self.value=2; fi fi",
             "self.value=self.value+1;", "self.value=take_ticket(self);",
             "self.stamp=3; self.value=1;",
         ] {
@@ -1819,7 +1819,7 @@ pub fnc main(): int { let t=Ticket::new(4); return t.value+t.stamp; }";
             let valid = [yes, no].iter().all(|&arm| [1, 2].iter().all(|&field|
                 [before, arm, after].iter().filter(|&&mask| mask & field != 0).count() == 1));
             let mut source = template.clone();
-            source.replace_range(start..end, &format!("{} if x > 0 then {} else {} fi {}",
+            source.replace_range(start..end, &format!("{} if x > 0 do {} else {} fi {}",
                 writes[before], writes[yes], writes[no], writes[after]));
             let result = compile_ir(&source);
             assert_eq!(result.is_ok(), valid, "{source} {:?}", result.err());
