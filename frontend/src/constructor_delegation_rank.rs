@@ -88,6 +88,20 @@ pub fn certify(edges: &[Option<usize>]) -> Result<Vec<u8>, RankError> {
     Ok(ranks)
 }
 
+/// Validate the entire family before yielding any frame, including an unused cycle.
+/// The terminal appears exactly once. Inputs stay borrowed for the whole walk.
+pub fn checked_path<'a>(
+    edges: &'a [Option<usize>],
+    ranks: &[u8],
+    entry: usize,
+) -> Result<impl Iterator<Item = usize> + 'a, RankError> {
+    validate(edges, ranks)?;
+    if entry >= edges.len() {
+        return Err(RankError::Edge);
+    }
+    Ok(std::iter::successors(Some(entry), move |&i| edges[i]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

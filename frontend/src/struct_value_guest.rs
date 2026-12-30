@@ -625,13 +625,10 @@ impl MainLower<'_> {
         // Independent pre-emission graph check. All delegated arguments are
         // materialized into private typed locals before the next frame.
         if let Some((edges, ranks)) = delegation {
-            crate::constructor_delegation_rank::validate(&edges, &ranks)
+            let path = crate::constructor_delegation_rank::checked_path(&edges, &ranks, selected)
                 .map_err(|_| denied(pos, "invalid delegation rank certificate"))?;
             let mut index = selected;
-            while let Some(target) = edges[index] {
-                if usize::from(ranks[index]) != usize::from(ranks[target]) + 1 {
-                    return Err(denied(pos, "invalid delegation rank edge"));
-                }
+            for target in path.skip(1) {
                 let args = decl.delegations[index].as_ref()
                     .ok_or_else(|| denied(pos, "missing delegation arguments"))?;
                 let next = &decl.constructors[target].1;

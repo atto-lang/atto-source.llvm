@@ -28,6 +28,7 @@ mod contextual_ir;
 mod contextual_specialization;
 mod struct_value_guest;
 pub mod constructor_delegation_rank;
+pub mod constructor_resources;
 mod array_slot_guest;
 mod native_scalar_c;
 mod physical_layout;
