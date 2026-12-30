@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb",
-    "tree": "3cbd6c08cbda5941b99cfe6c63fec9f775b68378"
+    "commit": "6b05bb0d5c5917d82156e5626f4c472027406e89",
+    "tree": "f4f217cd0264d18db68e678117f10b6d86c4e153"
   },
   "units": [
     {
@@ -122,7 +122,8 @@
       "source": "stdlib/core/num.atto",
       "output": "stdlib/core/num.atto",
       "source_sha256": "7ba35ae26b60358530250eeee73a21b5be9613b169bfd1c9eaf35bc69ca51b8f",
-      "output_sha256": "7ba35ae26b60358530250eeee73a21b5be9613b169bfd1c9eaf35bc69ca51b8f"
+      "variant_reason": "LLVM migrated imperative num branches to do in e7d1aacc0. Preserve that spelling until upstream updates its conditional syntax.",
+      "output_sha256": "17dfd928bd2e346c854694988262855929f44c305d06fe9a83542d2ce6d4c08b"
     },
     {
       "source": "stdlib/core/option.atto",
@@ -354,6 +355,18 @@
       "source_sha256": "bb30c6f46eafc256e7401ea1b2a5b40b41cb33381051ae8702a69d573ea56057",
       "module_wrap": true,
       "output_sha256": "39dbd1caaec38c72c0a6e32f163d4ae22d38b1372f072c962af512551aacfc8d"
+    },
+    {
+      "source": "stdlib/core/counter_math.atto",
+      "output": "stdlib/core/counter_math.atto",
+      "source_sha256": "a2e765e87ccaf2d3bf91ee9de67b928c6f95b93c0a48c0307f7ed96619e4e8e7",
+      "output_sha256": "a2e765e87ccaf2d3bf91ee9de67b928c6f95b93c0a48c0307f7ed96619e4e8e7"
+    },
+    {
+      "source": "stdlib/std/sharded_counter.atto",
+      "output": "stdlib/std/sharded_counter.atto",
+      "source_sha256": "bdc66a4e768803b3ee3ec66923ab76fcc72e7de09bbeb195208cb5f704a00339",
+      "output_sha256": "bdc66a4e768803b3ee3ec66923ab76fcc72e7de09bbeb195208cb5f704a00339"
     }
   ]
 }

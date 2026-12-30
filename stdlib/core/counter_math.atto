@@ -1,0 +1,52 @@
+// Pure policy for hosted sharded counters.
+define module counter_math as
+  pub fnc valid_parallelism(int count): bool {
+    return count >= 1 && count <= 4096;
+  }
+
+  // Add modulo 2^64, even on targets that check every signed operation.
+  // On overflow, measure the excess past the boundary before wrapping it.
+  pub fnc wrapping_add(int total, int delta): int {
+    val maximum = 9223372036854775807;
+    val minimum = -9223372036854775807 - 1;
+    if delta > 0 then
+      if total > maximum - delta then
+        return minimum + (total - (maximum - delta) - 1);
+      fi
+    fi
+    if delta < 0 then
+      if total < minimum - delta then
+        return maximum + (total - (minimum - delta) + 1);
+      fi
+    fi
+    return total + delta;
+  }
+
+  // Two u32 limbs preserve the full range even on signed-only targets.
+  pub fnc valid_limb(int limb): bool {
+    return limb >= 0 && limb <= 4294967295;
+  }
+
+  // Both limbs must be valid. Rebase before multiplying to stay in i64.
+  pub fnc u64_bits(int high, int low): int {
+    if high >= 2147483648 then
+      return (high - 4294967296) * 4294967296 + low;
+    fi
+    return high * 4294967296 + low;
+  }
+
+  pub fnc u64_high(int bits): int {
+    if bits < 0 then
+      return 4294967295 - ((-1 - bits) / 4294967296);
+    fi
+    return bits / 4294967296;
+  }
+
+  pub fnc u64_low(int bits): int {
+    if bits < 0 then
+      val flipped = -1 - bits;
+      return 4294967295 - (flipped - (flipped / 4294967296) * 4294967296);
+    fi
+    return bits - (bits / 4294967296) * 4294967296;
+  }
+end
