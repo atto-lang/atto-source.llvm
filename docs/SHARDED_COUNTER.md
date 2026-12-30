@@ -127,3 +127,35 @@ repair on every increment, with one reader slot and no concurrent readers.
 The sharded counter instead allows independent updates and pays for a scan
 on read. This write-only workload measures the cost of those choices. It
 does not compare read latency or provide equivalent snapshot guarantees.
+
+### Mixed reads and increments
+
+Build the standalone native probe with an optimizing C++20 compiler.
+It uses the same padded storage as the runtime and the existing
+`LeftRightSnapshotV1` implementation. It does not call the compiler or
+include guest ABI costs.
+
+```sh
+clang++ -std=c++20 -O3 -Inative/include -Isrc/main/cpp \
+  benchmarks/counter_mix.cpp -pthread -o build/counter-mix
+build/counter-mix > build/counter-mix.csv
+```
+
+The probe reports median **millions of total operations per second** at
+each read percentage. Four or eight threads each perform 500,000 operations.
+Every thread repeats a shuffled schedule of 10,000 operations with exactly
+the chosen fraction of reads. The seed depends on the slot so each strategy
+sees the same workload. Thread creation and shuffle precede the timer.
+Each case has one warm-up followed by five runs with rotating order.
+
+* The plain counter uses relaxed atomic loads and increments.
+* The sharded counter uses one active shard per thread. Each read visits
+  every retained shard.
+* Left-Right uses a distinct reader ticket per thread. Writers serialize
+  full replacement and finish replica repair before the next increment.
+
+The probe checks monotone observations and bounds for this increment-only
+workload and verifies the exact sum after joining. Its reads cannot establish
+a consistent snapshot for the sharded version. A read percentage where two
+curves cross depends on cache topology, scheduling and workload. Repeat the
+probe on the deployment hardware before choosing a strategy.
