@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -135,6 +136,26 @@ void ores_actor_i64_heap_field_init_mutable(OresActorI64Heap* heap,
 void ores_actor_i64_heap_field_write(OresActorI64Heap* heap,
                                      uint64_t domain, uint64_t epoch,
                                      uint64_t index, int64_t value);
+/* Runtime-private byte field backing. A view belongs to the presently
+ * admitted carrier and must be copied before field mutation/turn exit.
+ * No source-visible pointer or String-region handle is stored. */
+int ores_actor_heap_bytes_field_try_init(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, const char* bytes, size_t size, int writable);
+int ores_actor_heap_bytes_field_try_write(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, const char* bytes, size_t size);
+int ores_actor_heap_bytes_field_try_view(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, const char** bytes, size_t* size);
+/* Compiler-owned String fields. High-level reads copy into the current
+ * invocation's String region; init and write copy into actor-owned storage. */
+int ores_actor_i64_heap_string_field_try_init(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, int64_t handle, int writable);
+int ores_actor_i64_heap_string_field_try_write(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, int64_t handle);
+int ores_actor_i64_heap_string_field_try_read(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, uint64_t index, int64_t* out);
+int ores_actor_i64_heap_is_current(OresActorI64Heap* heap, OresActorTurn turn);
+int ores_actor_i64_heap_unique_id(OresActorI64Heap* heap, uint64_t domain,
+    uint64_t epoch, int64_t* out);
 void ores_actor_i64_heap_retire(OresActorI64Heap* heap);
 /* Returns zero while a turn or loan is outstanding; returns one and frees
  * native memory after quiescence. Never call with an invalidated heap pointer.

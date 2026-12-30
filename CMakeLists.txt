@@ -1068,13 +1068,17 @@ if(BUILD_TESTING)
     add_executable(oreslang-native-http-actor-turn-test
         tests/native_http_actor_turn_test.cpp
         src/main/cpp/oreslang/runtime/NativeHttpActorTurn.cpp ${native_actor_string_ingress_sources})
+    add_executable(oreslang-native-actor-string-state-test
+        tests/native_actor_string_state_test.c
+        src/main/cpp/oreslang/runtime/NativeActorStringState.c
+        ${native_actor_string_ingress_sources})
     add_executable(oreslang-native-source-http-actor-operations-test
         tests/native_source_http_actor_operations_test.cpp
         src/main/cpp/oreslang/runtime/NativeHttpActorTurn.cpp
         src/main/cpp/oreslang/runtime/NativeSourceHttpActorOperationsV1.cpp
         ${native_actor_string_ingress_sources})
     foreach(target IN ITEMS oreslang-native-actor-string-ingress-test oreslang-native-http-actor-turn-test
-            oreslang-native-source-http-actor-operations-test)
+            oreslang-native-source-http-actor-operations-test oreslang-native-actor-string-state-test)
         target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
         set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
         target_compile_options(${target} PRIVATE
@@ -1083,6 +1087,8 @@ if(BUILD_TESTING)
     endforeach()
     target_compile_features(oreslang-native-http-actor-turn-test PRIVATE cxx_std_17)
     target_compile_features(oreslang-native-source-http-actor-operations-test PRIVATE cxx_std_17)
+    add_test(NAME native_actor_string_state COMMAND oreslang-native-actor-string-state-test)
+    set_tests_properties(native_actor_string_state PROPERTIES TIMEOUT 30)
     add_test(NAME native_source_http_actor_operations COMMAND oreslang-native-source-http-actor-operations-test)
     set_tests_properties(native_source_http_actor_operations PROPERTIES TIMEOUT 30)
     add_test(NAME native_actor_string_mail_checked_ingress

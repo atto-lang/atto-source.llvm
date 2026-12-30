@@ -9,6 +9,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Copies a runtime-owned byte span into the active String region. */
+int64_t ores_string_region_owned_copy(const char* data, size_t size);
+
 typedef enum {
     ORES_STRING_VIEWS_OK = 0,
     ORES_STRING_VIEWS_LIMIT = 1,

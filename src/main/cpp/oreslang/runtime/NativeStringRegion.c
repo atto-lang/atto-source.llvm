@@ -237,6 +237,17 @@ int64_t ores_string_literal(const char *data, int64_t size) {
     if (size < 0 || (size && !data)) { atomic_store(&region.failed, 1); return 0; }
     return publish((String){data, (size_t)size, NULL});
 }
+int64_t ores_string_region_owned_copy(const char* data, size_t size) {
+    Region* r = &region;
+    if (!r->active || (size && !data) || size > BYTE_LIMIT - r->bytes) {
+        atomic_store(&r->failed, 1);
+        return 0;
+    }
+    char* bytes = malloc(size ? size : 1);
+    if (!bytes) { atomic_store(&r->failed, 1); return 0; }
+    if (size) memcpy(bytes, data, size);
+    return publish((String){bytes, size, bytes});
+}
 int64_t ores_string_concat(int64_t left, int64_t right) {
     String a = lookup(left), b = lookup(right);
     if (atomic_load(&region.failed)) return 0;
