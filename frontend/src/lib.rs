@@ -202,7 +202,7 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
     // mtd() names may try the full executable grammar first.
     let fixed_array = array_slot_guest::selected(&toks);
     let ordinary = if target && !explicit_target && !attached_actor_state {
-        let mut parser = parser::Parser::new(toks.clone());
+        let mut parser = parser::Parser::with_deferred_finals(toks.clone());
         if fixed_array { parser.enable_fixed_array_slots(); }
         let result = parser.parse_program().ok();
         if result.is_some() { publish_binding_warnings(parser.warnings()); }
@@ -220,7 +220,7 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
         return Err(Diagnostic::new(toks[0].pos, "E_UNSUPPORTED",
             "namespace-scoped actor declarations and mtd methods are syntax-only, not browser-lowered"));
     } else {
-        let mut parser = parser::Parser::new(toks);
+        let mut parser = parser::Parser::with_deferred_finals(toks);
         if fixed_array { parser.enable_fixed_array_slots(); }
         let result = parser.parse_program();
         publish_binding_warnings(parser.warnings());

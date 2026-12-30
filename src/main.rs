@@ -1829,11 +1829,40 @@ pub fnc main(): int { let t=Ticket::new(4); return t.value+t.stamp; }";
     }
 
     #[test]
+    fn native_constructor_reads_only_definitely_initialized_fields() {
+        let source = "// atto-ownership: borrow-default-v1
+define class Rectangle as
+    pub final int width;
+    pub final int height;
+    pub final int area;
+    pub constructor(int x, int y) {
+        if x > 0 do self.width=x; else self.width=1; fi
+        if self.width > 1 do self.height=y; else self.height=2; fi
+        self.area=self.width*self.height;
+    }
+end
+pub fnc main(): int { let r=Rectangle::new(6,7); return r.area; }";
+        let ir = compile_ir(source).unwrap();
+        assert_eq!(ir, compile_ir(&source.replace("Rectangle::new", "new Rectangle")).unwrap());
+        assert!(ir.matches("load i64, ptr").count() >= 4);
+        for invalid in [
+            source.replace("else self.width=1;", ""),
+            source.replace("self.width=x;", "self.width=self.width;"),
+            source.replace("self.width > 1", "self.height > 1"),
+            source.replace("self.width*self.height", "self.width+self.area"),
+            source.replace("else self.width=1;", "elif self.width > 0 do self.width=1; else self.width=2;"),
+        ] {
+            assert!(compile_ir(&invalid).unwrap_err().contains("before definite initialization"), "{invalid}");
+        }
+        // A declaration initializer is visible before the first constructor write.
+        assert!(compile_ir(&INIT.replace("x*10+y", "self.value+x")).is_ok());
+    }
+
+    #[test]
     fn native_constructor_cannot_escape_or_repeat_writes() {
         for body in [
             "self.value=x; self.value=y;",
             "self.value=get(self);",
-            "self.value=self.value+x;",
             "stdio.println(y); self.value=x;",
             "self.value=x/y;",
         ] {

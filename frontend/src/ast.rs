@@ -92,7 +92,7 @@ pub struct ActorInterfaceMethod {
 /// Who may assign a field after its initializer ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldMode {
-    /// Native integer field with no default. Only the checked constructor may initialize it.
+    /// Integer field with no default. Only the checked constructor may initialize it.
     DeferredFinal,
     /// `name: T = e`, `final ...`, `val`/`const` fields: never reassigned.
     Final,

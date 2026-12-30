@@ -1298,13 +1298,28 @@ fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
     for (ci, c) in p.classes.iter().enumerate() {
         let info = &g.classes[ci];
         let me = Type::Class(ci as u32);
+        // The browser factory may omit default stores only after proving every path.
+        // Native candidates receive a separate typed proof in the closed emitter.
+        if !native_readonly_candidate && c.fields.iter().any(|f| f.mode == FieldMode::DeferredFinal) {
+            let ctor = c.ctor.as_ref().ok_or_else(|| Diagnostic::new(c.pos, "E_FIELD_INIT",
+                "deferred final fields require a constructor"))?;
+            if c.fields.len() > 32 || !c.methods.is_empty() || ctor.params.len() > 8
+                || c.fields.iter().any(|f| f.mode != FieldMode::DeferredFinal || f.ty != Type::Int)
+                || ctor.params.iter().any(|p| p.ty != Type::Int || p.mutable || p.omittable || p.exclusive) {
+                return Err(Diagnostic::new(c.pos, "E_FIELD_INIT",
+                    "deferred browser construction requires only final integer fields and integer parameters"));
+            }
+            let fields = c.fields.iter().map(|f| (f.name.clone(), f.ty)).collect::<Vec<_>>();
+            crate::parser::Parser::prove_struct_constructor(&fields, &ctor.params, &ctor.body, ctor.pos)
+                .map_err(|e| Diagnostic::new(e.pos, "E_FIELD_INIT", e.message.replace("struct field", "class field")))?;
+        }
         let mut field_inits = Vec::new();
         for (f, fi) in c.fields.iter().zip(&info.fields) {
             if f.mode == FieldMode::DeferredFinal {
-                if !native_readonly_candidate || fi.ty != Type::Int || c.ctor.is_none() {
-                    return Err(Diagnostic::new(f.pos, "E_FIELD_INIT", "final field requires a checked native constructor"));
+                if fi.ty != Type::Int || c.ctor.is_none() {
+                    return Err(Diagnostic::new(f.pos, "E_FIELD_INIT", "final field requires a checked constructor"));
                 }
-                continue; // No default store. The native emitter must prove every successful path.
+                continue; // Deferred fields have no default store.
             }
             let v = field_init(&g, f, fi.ty, &c.name, false, &mut imports, &mut data)?;
             field_inits.push((fi.slot, fi.ty, v));

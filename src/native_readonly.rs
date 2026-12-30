@@ -125,7 +125,7 @@ fn factory(f: &TFunc, class: usize, width: usize, required: u32, ctor: Option<(u
             return Err(deny("factory layout"));
         }
         // Declaration initializers have no access to constructor parameters or self.
-        values.push((index, Init::check(value, 0, 0)?));
+        values.push((index, Init::check(value, 0, None, 0)?));
     }
     if !matches!(f.body.last(), Some(TStmt::Return(Some(TE { e: TExpr::Local(slot), ty: t }))) if *slot == receiver && *t == ty) {
         return Err(deny("factory result"));
@@ -154,34 +154,50 @@ fn factory(f: &TFunc, class: usize, width: usize, required: u32, ctor: Option<(u
 enum Init {
     Literal(i64),
     Argument(usize),
+    Field(u32),
     Checked(&'static str, Box<Init>, Box<Init>),
 }
 
 impl Init {
-    fn check(value: &TE, arity: usize, depth: usize) -> Result<Self, String> {
+    fn check(value: &TE, arity: usize, receiver: Option<(Type, u32)>, depth: usize) -> Result<Self, String> {
         if depth > 32 || value.ty != Type::Int { return Err(deny("constructor expression")); }
         match &value.e {
             TExpr::I64(n) => Ok(Self::Literal(*n)),
             TExpr::Local(i) if *i > 0 && (*i as usize) <= arity => Ok(Self::Argument(*i as usize - 1)),
+            TExpr::FieldGet { obj, offset } => {
+                let (class, readable) = receiver.ok_or_else(|| deny("field read outside constructor"))?;
+                let bit = 1u32.checked_shl(offset / 8).ok_or_else(|| deny("constructor read offset"))?;
+                if obj.ty != class || !matches!(obj.e, TExpr::Local(0)) || offset % 8 != 0 {
+                    return Err(deny("invalid constructor field receiver or offset"));
+                }
+                if readable & bit == 0 {
+                    return Err(deny("field read before definite initialization"));
+                }
+                Ok(Self::Field(*offset))
+            }
             TExpr::Bin(op, a, b) => {
                 let helper = match op {
                     BinOp::Add => "add", BinOp::Sub => "sub", BinOp::Mul => "mul",
                     _ => return Err(deny("unsupported constructor arithmetic")),
                 };
-                Ok(Self::Checked(helper, Box::new(Self::check(a, arity, depth+1)?),
-                    Box::new(Self::check(b, arity, depth+1)?)))
+                Ok(Self::Checked(helper, Box::new(Self::check(a, arity, receiver, depth+1)?),
+                    Box::new(Self::check(b, arity, receiver, depth+1)?)))
             }
             _ => Err(deny("constructor requires integer literals or parameters")),
         }
     }
 
-    fn emit(&self, e: &mut Emit<'_>, args: &[String]) -> String {
+    fn emit(&self, e: &mut Emit<'_>, args: &[String], ptr: &str) -> String {
         match self {
             Self::Literal(n) => n.to_string(),
             Self::Argument(i) => args[*i].clone(),
+            Self::Field(offset) => {
+                let field = e.temp(format!("getelementptr i8, ptr {ptr}, i64 {offset}"));
+                e.temp(format!("load i64, ptr {field}, align 8"))
+            }
             Self::Checked(helper, a, b) => {
-                let left = a.emit(e, args);
-                let right = b.emit(e, args);
+                let left = a.emit(e, args, ptr);
+                let right = b.emit(e, args, ptr);
                 e.temp(format!("call i64 @atto_ro_{helper}(i64 {left}, i64 {right})"))
             }
         }
@@ -202,6 +218,7 @@ struct Arm { pred: &'static str, lhs: Init, rhs: Init, steps: Vec<Step> }
 struct Proof {
     class: Type,
     writable: u32,
+    defaults: u32,
     arity: usize,
     budget: usize,
 }
@@ -212,6 +229,8 @@ impl Proof {
         let mut steps = Vec::new();
         for stmt in stmts {
             self.budget = self.budget.checked_sub(1).ok_or_else(|| deny("constructor statement limit"))?;
+            // RHS and guards see only stores that precede this statement on every path.
+            let receiver = Some((self.class, self.defaults | state.must));
             match stmt {
                 TStmt::FieldSet { obj, offset, ty: Type::Int, value } => {
                     let bit = 1u32.checked_shl(offset / 8).ok_or_else(|| deny("constructor field offset"))?;
@@ -219,7 +238,7 @@ impl Proof {
                         || offset % 8 != 0 || self.writable & bit == 0 || state.may & bit != 0 {
                         return Err(deny("invalid or repeated constructor field assignment"));
                     }
-                    steps.push(Step::Write(*offset, Init::check(value, self.arity, 0)?));
+                    steps.push(Step::Write(*offset, Init::check(value, self.arity, receiver, 0)?));
                     state.must |= bit;
                     state.may |= bit;
                 }
@@ -237,8 +256,8 @@ impl Proof {
                             _ => return Err(deny("invalid constructor comparison")),
                         };
                         let mut path = *state;
-                        branches.push(Arm { pred, lhs: Init::check(lhs, self.arity, 0)?,
-                            rhs: Init::check(rhs, self.arity, 0)?, steps: self.block(body, &mut path, depth+1)? });
+                        branches.push(Arm { pred, lhs: Init::check(lhs, self.arity, receiver, 0)?,
+                            rhs: Init::check(rhs, self.arity, receiver, 0)?, steps: self.block(body, &mut path, depth+1)? });
                         joined.must &= path.must;
                         joined.may |= path.may;
                     }
@@ -256,7 +275,7 @@ fn emit_steps(e: &mut Emit<'_>, steps: &[Step], inputs: &[String], ptr: &str) {
     for step in steps {
         match step {
             Step::Write(offset, expr) => {
-                let value = expr.emit(e, inputs);
+                let value = expr.emit(e, inputs, ptr);
                 let field = e.temp(format!("getelementptr i8, ptr {ptr}, i64 {offset}"));
                 writeln!(e.out, "  store i64 {value}, ptr {field}, align 8").unwrap();
             }
@@ -264,8 +283,8 @@ fn emit_steps(e: &mut Emit<'_>, steps: &[Step], inputs: &[String], ptr: &str) {
                 let id = e.next;
                 e.next += 1;
                 for (i, arm) in arms.iter().enumerate() {
-                    let lhs = arm.lhs.emit(e, inputs);
-                    let rhs = arm.rhs.emit(e, inputs);
+                    let lhs = arm.lhs.emit(e, inputs, ptr);
+                    let rhs = arm.rhs.emit(e, inputs, ptr);
                     let test = e.temp(format!("icmp {} i64 {lhs}, {rhs}", arm.pred));
                     writeln!(e.out, "  br i1 {test}, label %yes{id}_{i}, label %no{id}_{i}\nyes{id}_{i}:").unwrap();
                     emit_steps(e, &arm.steps, inputs, ptr);
@@ -314,9 +333,10 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
             }
         }
         let initial = factory(f, class, width, required, ctor)?;
+        let defaults = initial.iter().fold(0u32, |bits, (i, _)| bits | (1u32 << i));
         let mut state = Assigned::default();
         let writes = if let Some((_, body)) = ctor {
-            Proof { class: Type::Class(class as u32), writable: writable | required,
+            Proof { class: Type::Class(class as u32), defaults, writable: writable | required,
                 arity: f.params.len(), budget: 256 }.block(&body.body, &mut state, 0)?
         } else { Vec::new() };
         if state.must & required != required {
@@ -391,7 +411,7 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
             root_payload_bytes = root_payload_bytes.checked_add(payload).ok_or_else(|| deny("root payload overflow"))?;
             let ptr = e.temp(format!("alloca [{} x i64], align 8", width));
             for (offset, expr) in &plan.initial {
-                let value = expr.emit(&mut e, &[]);
+                let value = expr.emit(&mut e, &[], &ptr);
                 let field = e.temp(format!("getelementptr i8, ptr {ptr}, i64 {}", offset*8));
                 writeln!(e.out, "  store i64 {value}, ptr {field}, align 8").unwrap();
             }

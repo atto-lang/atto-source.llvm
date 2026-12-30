@@ -215,7 +215,7 @@ enum NamedLiteralMode {
 }
 
 pub struct Parser {
-    native_deferred_final: bool,
+    allow_deferred_final: bool,
     named_literal_mode: Option<NamedLiteralMode>,
     named_literal_calls: usize,
     toks: Vec<Token>,
@@ -511,12 +511,16 @@ impl Parser {
     pub fn warnings(&self) -> &[Diagnostic] { &self.warnings }
 
     pub fn native_readonly(toks: Vec<Token>) -> Self {
-        Self { native_deferred_final: true, ..Self::new(toks) }
+        Self::with_deferred_finals(toks)
+    }
+
+    pub(crate) fn with_deferred_finals(toks: Vec<Token>) -> Self {
+        Self { allow_deferred_final: true, ..Self::new(toks) }
     }
 
     pub fn new(toks: Vec<Token>) -> Self {
         Parser {
-            native_deferred_final: false,
+            allow_deferred_final: false,
             named_literal_mode: None,
             named_literal_calls: 0,
             toks,
@@ -1512,7 +1516,7 @@ impl Parser {
                     } else {
                         let mutable = self.eat_word("mut");
                         let f = self.parse_type_first_field_inner(public, FieldMode::Final,
-                            self.native_deferred_final && !mutable)?;
+                            self.allow_deferred_final && !mutable)?;
                         m.fields.push(f.field);
                     }
                 }
