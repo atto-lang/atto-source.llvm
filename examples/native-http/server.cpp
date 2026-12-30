@@ -1109,7 +1109,7 @@ public:
         lifetime_trace(c, "dispatch_enter", index);
         if (a.failed_init.load(std::memory_order_acquire)) return ORES_HTTP_THROW;
         bool created = !a.ref.scheduler_domain;
-        if (created) spawn_worker(a);
+        if (created) spawn_worker(a, &c);
         lifetime_trace(c, "spawn_ready", created);
         if (a.fresh) { a.reserved = true; a.wire_done.store(false, std::memory_order_release); }
         c.actor = index;
@@ -1316,7 +1316,7 @@ public:
     OresNativeActorRef worker_supervisor(const Actor& a) const {
         return a.private_scheduler ? a.private_supervisor : source_root_mode ? source_root : transport;
     }
-    void spawn_worker(Actor& a) {
+    void spawn_worker(Actor& a, const Connection* trace = nullptr) {
         auto* pool = worker_scheduler(a);
         require(a.descriptor != nullptr);
         const std::size_t limit = a.fresh || a.descriptor->receive_mode == ORES_SOURCE_HTTP_SERIAL
@@ -1324,8 +1324,10 @@ public:
         a.ref = ores_native_actor_scheduler_spawn_with_receive_limit(
             pool, a.private_scheduler && !source_root_mode ? 0 : a.index, limit);
         require(a.ref.scheduler_domain != 0);
+        if (trace) lifetime_trace(*trace, "spawn_identity");
         if (source_root_mode || a.fresh || a.private_scheduler)
             require(ores_native_actor_scheduler_bind_supervisor(pool, worker_supervisor(a), a.ref));
+        if (trace) lifetime_trace(*trace, "supervisor_bound");
     }
     void reclaim_worker(Actor& a) {
         retire_heap(a);
