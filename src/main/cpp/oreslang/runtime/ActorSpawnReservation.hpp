@@ -72,21 +72,38 @@ public:
         if (!success || e.phase == Phase::retiring) { e.phase = Phase::retiring; return false; }
         e.phase = Phase::ready; return true;
     }
+    // Preserve the original polling API. Checked callers distinguish
+    // capacity pressure from an inactive incarnation under the same lock.
     std::optional<ReceiveTicket> try_enter_receive(const Permit& p) {
+        return enter_receive(p, false);
+    }
+    std::optional<ReceiveTicket> try_enter_receive_checked(const Permit& p) {
+        return enter_receive(p, true);
+    }
+private:
+    std::optional<ReceiveTicket> enter_receive(const Permit& p, bool checked) {
         std::lock_guard<std::mutex> lock(mutex_);
         auto& e = require(p);
-        if (e.phase != Phase::ready || e.receives.size() >= static_cast<std::uint64_t>(e.max_live_receives)) return std::nullopt;
+        if (e.phase != Phase::ready) return std::nullopt;
+        if (e.receives.size() >= static_cast<std::uint64_t>(e.max_live_receives)) {
+            if (checked) throw std::logic_error("E_SPAWN_FULL");
+            return std::nullopt;
+        }
         if (e.sequence == std::numeric_limits<std::uint64_t>::max()) throw std::logic_error("E_SPAWN_LEASE_LIMIT");
         const auto next = e.sequence + 1;
         e.receives.insert(next);
         e.sequence = next;
         return ReceiveTicket(p, next);
     }
+public:
     // Copy/replay of a receipt cannot decrement a different live receive.
     bool leave_receive(const ReceiveTicket& ticket) {
         std::lock_guard<std::mutex> lock(mutex_);
         auto& e = require(ticket.permit_);
         return e.receives.erase(ticket.sequence_) == 1;
+    }
+    void finish_receive(const ReceiveTicket& ticket) {
+        if (!leave_receive(ticket)) throw std::logic_error("E_SPAWN_STALE_PERMIT");
     }
     void retire(const Permit& p) {
         std::lock_guard<std::mutex> lock(mutex_);

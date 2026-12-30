@@ -637,6 +637,37 @@ llvm::Value* lower(const Expression& expr,
             }
             return storage.at(expr.left->name);
         }
+        case Expression::Kind::CheckedI32: {
+            auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
+            auto* narrowed = builder.CreateTrunc(value, builder.getInt32Ty(), "i32.narrowed");
+            auto* extended = builder.CreateSExt(narrowed, i64, "i32.extended");
+            auto* module = builder.GetInsertBlock()->getModule();
+            auto* parent = builder.GetInsertBlock()->getParent();
+            auto* invalid = llvm::BasicBlock::Create(builder.getContext(), "i32.range.invalid", parent);
+            auto* valid = llvm::BasicBlock::Create(builder.getContext(), "i32.range.valid", parent);
+            builder.CreateCondBr(builder.CreateICmpEQ(value, extended), valid, invalid);
+            builder.SetInsertPoint(invalid);
+            builder.CreateCall(native_trap(*module));
+            builder.CreateUnreachable();
+            builder.SetInsertPoint(valid);
+            return extended;
+        }
+        case Expression::Kind::CheckRefinement: {
+            auto* value = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
+            auto* minimum = llvm::ConstantInt::getSigned(i64, expr.arguments[0]->integer);
+            auto* maximum = llvm::ConstantInt::getSigned(i64, expr.arguments[1]->integer);
+            auto* below = builder.CreateICmpSLT(value, minimum, "refinement.below");
+            auto* above = builder.CreateICmpSGT(value, maximum, "refinement.above");
+            auto* parent = builder.GetInsertBlock()->getParent();
+            auto* invalid = llvm::BasicBlock::Create(builder.getContext(), "refinement.bounds.invalid", parent);
+            auto* valid = llvm::BasicBlock::Create(builder.getContext(), "refinement.bounds.valid", parent);
+            builder.CreateCondBr(builder.CreateOr(below, above), invalid, valid);
+            builder.SetInsertPoint(invalid);
+            builder.CreateCall(native_trap(*parent->getParent()));
+            builder.CreateUnreachable();
+            builder.SetInsertPoint(valid);
+            return value;
+        }
         case Expression::Kind::Negate: {
             // A nonnegative signed-i64 literal has no evaluation effects and
             // its mathematical negation is always representable. Keep this
@@ -718,6 +749,30 @@ llvm::Value* lower(const Expression& expr,
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
             return checked_signed_arithmetic(builder, llvm::Intrinsic::smul_with_overflow,
                 left, right, "mul", moves ? moves->checked_failure : nullptr);
+        }
+        case Expression::Kind::DivideQuantity: {
+            auto* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
+            auto* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
+            auto* module = builder.GetInsertBlock()->getModule();
+            auto* parent = builder.GetInsertBlock()->getParent();
+            auto* zero = llvm::BasicBlock::Create(builder.getContext(), "quantity.div.zero", parent);
+            auto* range = llvm::BasicBlock::Create(builder.getContext(), "quantity.div.range", parent);
+            auto* overflow = llvm::BasicBlock::Create(builder.getContext(), "quantity.div.overflow", parent);
+            auto* valid = llvm::BasicBlock::Create(builder.getContext(), "quantity.div.valid", parent);
+            builder.CreateCondBr(builder.CreateICmpEQ(right, llvm::ConstantInt::get(i64, 0)), zero, range);
+            builder.SetInsertPoint(zero);
+            builder.CreateCall(native_trap(*module));
+            builder.CreateUnreachable();
+            builder.SetInsertPoint(range);
+            auto* minimum = llvm::ConstantInt::get(i64, UINT64_C(1) << 63);
+            auto* minus_one = llvm::ConstantInt::getSigned(i64, -1);
+            auto* outside = builder.CreateAnd(builder.CreateICmpEQ(left, minimum), builder.CreateICmpEQ(right, minus_one));
+            builder.CreateCondBr(outside, overflow, valid);
+            builder.SetInsertPoint(overflow);
+            builder.CreateCall(native_trap(*module));
+            builder.CreateUnreachable();
+            builder.SetInsertPoint(valid);
+            return builder.CreateSDiv(left, right, "quantity.div");
         }
         case Expression::Kind::ShiftLeft:
         case Expression::Kind::ShiftRight:
@@ -1463,8 +1518,9 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                                   bool tenant_vm_guest,
                                   const std::unordered_set<std::string>& interface_declarations,
                                   const char* hosted_linux_triple = nullptr, std::string* cfg_functions = nullptr,
-                                  bool atto_scalar_actor_abi = false) {
-    if (source.counter_plan && (wasm32_target || cortex_m_target || bounded_allocator_provider ||
+                                  bool atto_scalar_actor_abi = false, bool print_strict_i64 = false) {
+    if (source.counter_plan && (print_strict_i64 || atto_scalar_actor_abi ||
+            wasm32_target || cortex_m_target || bounded_allocator_provider ||
             !isolate_entry.empty() || actor_region_v1 || hosted_linux_triple || tenant_vm_guest ||
             cfg_functions || !checked_routines.empty() || !checked_sites.empty() ||
             !interface_declarations.empty() || source.native_continuation || source.pointer_int_plan))
@@ -1838,6 +1894,10 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         [](const Function& fn) { return fn.name == "main"; });
     const bool native_main = !wasm32_target && !cortex_m_target &&
         main_it != source.functions.end();
+    if (print_strict_i64 && (!native_main || main_it->returns_void ||
+            !main_it->parameters.empty() || !isolate_entry.empty() || actor_region_v1 ||
+            tenant_vm_guest || bounded_allocator_provider))
+        throw std::runtime_error("E_VERIFY_UNSUPPORTED: full-width result requires hosted scalar main");
     bool string_runtime = false, record_runtime = !source.sum_types.empty(), iteration_runtime = false;
     unsigned console_mask = 0;
     const NativeClassLayouts layouts(source);
@@ -2269,9 +2329,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     std::unordered_map<std::string, llvm::Function*> actorInits, actorHandlers, actorTaskResumes;
     std::unordered_map<std::string, llvm::GlobalVariable*> actorTaskPlans;
     for (const auto& actor : source.actors)
-        if (actor.explicit_frame_budget && (wasm32_target || cortex_m_target ||
-                !actor.on_message.actor_task_await_name.empty()))
-            throw std::runtime_error("actor frame budgets require synchronous native handlers");
+        if (actor.explicit_frame_budget && (wasm32_target || cortex_m_target || tenant_vm_guest))
+            throw std::runtime_error("actor frame budgets require hosted native handlers");
     if (!source.actors.empty() && wasm32_target && tenant_vm_guest) {
         // References are i64 here, and name actors only within the caller's own VM. Each import is
         // checked against exactly this signature when the guest is admitted.
@@ -5074,7 +5133,23 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             : llvm::ConstantInt::getTrue(context);
         output_ok = builder.CreateAnd(output_ok, records_ok);
         output_ok = builder.CreateAnd(output_ok, tasks_ok);
-        if (main_it->returns_void) {
+        if (print_strict_i64) {
+            if (result->getType() != i64 || module.getNamedValue("printf"))
+                throw std::runtime_error("E_VERIFY_UNSUPPORTED: invalid strict result transport");
+            auto* publish = llvm::BasicBlock::Create(context, "strict.publish", host_main);
+            auto* failed = llvm::BasicBlock::Create(context, "strict.publish.error", host_main);
+            builder.CreateCondBr(output_ok, publish, failed);
+            builder.SetInsertPoint(failed);
+            builder.CreateRet(llvm::ConstantInt::get(i32, 1));
+            builder.SetInsertPoint(publish);
+            auto* fmt = builder.CreateGlobalStringPtr("%lld\n", "strict.i64.format");
+            auto print = module.getOrInsertFunction("printf",
+                llvm::FunctionType::get(i32, {fmt->getType()}, true));
+            auto* written = builder.CreateCall(print, {fmt, result});
+            builder.CreateRet(builder.CreateSelect(
+                builder.CreateICmpSGT(written, llvm::ConstantInt::get(i32, 0)),
+                llvm::ConstantInt::get(i32, 0), llvm::ConstantInt::get(i32, 1)));
+        } else if (main_it->returns_void) {
             builder.CreateRet(builder.CreateSelect(output_ok, llvm::ConstantInt::get(i32, 0), llvm::ConstantInt::get(i32, 1)));
         } else {
             llvm::Value* valid = builder.CreateICmpULE(
@@ -5263,10 +5338,10 @@ std::string emit_verified_llvm_ir(const Program& source, bool wasm32_target,
                                   const std::vector<CheckedSourceRoutineV1>& checked_routines,
                                   const std::vector<CheckedLogSiteV1>& checked_sites,
                                   bool tenant_vm_guest, const char* hosted_linux_triple,
-                                  bool atto_scalar_actor_abi) {
+                                  bool atto_scalar_actor_abi, bool print_strict_i64) {
     return emit_verified_llvm_ir_impl(source, wasm32_target, cortex_m_target,
         bounded_allocator_provider, isolate_entry, actor_region_v1,
-        checked_routines, checked_sites, tenant_vm_guest, {}, hosted_linux_triple, nullptr, atto_scalar_actor_abi);
+        checked_routines, checked_sites, tenant_vm_guest, {}, hosted_linux_triple, nullptr, atto_scalar_actor_abi, print_strict_i64);
 }
 
 std::string emit_verified_scalar_cfg_v1(const Program& source, std::string_view text, std::string_view unit) {

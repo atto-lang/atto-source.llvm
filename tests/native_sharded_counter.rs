@@ -176,6 +176,11 @@ fn main() {
     );
     h.reject(&tasks, &["--tree-shake"], "ordinary hosted AOT");
     h.reject(&tasks, &["--strict-aot"], "strict-aot profile requires");
+    h.reject(
+        &cases.join("worker_slots.atto"),
+        &["--verify=strict"],
+        "E_VERIFY_UNSUPPORTED",
+    );
     let task = "val Future<void> f = cpu task { c.add_int(count, 1); return; };";
     h.reject(&h.program(task), &[], "must be awaited");
     h.reject(

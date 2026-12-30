@@ -12,6 +12,15 @@ define actor Overflow as {
     return await child;
   }
 }
+@ActorFrameBudget(0)
+define actor NoFrame as {
+  let state: int = 0;
+  pub suspends fnc on_message(int n): int {
+    let Task<int> child = task { return 99; };
+    return await child;
+  }
+}
+@ActorFrameBudget(1) @ActorLifetimeFrameBudget(2)
 define actor Timed as {
   let state: int = 0;
   pub suspends fnc on_message(int n): int {

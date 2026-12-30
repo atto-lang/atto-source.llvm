@@ -367,6 +367,8 @@ void check_value(const Expression& expr, Locals& locals, const Functions& functi
         case Expression::Kind::Cast: // Cast is checked static identity, but operand may move.
         case Expression::Kind::Abs:
         case Expression::Kind::Negate:
+        case Expression::Kind::CheckedI32:
+        case Expression::Kind::CheckRefinement:
         case Expression::Kind::LogicalNot:
             check_value(*expr.left, locals, functions);
             return;
@@ -410,6 +412,7 @@ void check_value(const Expression& expr, Locals& locals, const Functions& functi
         case Expression::Kind::Subtract:
         case Expression::Kind::Multiply:
         case Expression::Kind::Divide:
+        case Expression::Kind::DivideQuantity:
         case Expression::Kind::Remainder:
         case Expression::Kind::ShiftLeft:
         case Expression::Kind::ShiftRight:
@@ -519,6 +522,7 @@ void check_pure_guard(const Expression& expr, Locals& locals, const Functions& f
         case Expression::Kind::Subtract:
         case Expression::Kind::Multiply:
         case Expression::Kind::Divide:
+        case Expression::Kind::DivideQuantity:
         case Expression::Kind::Remainder:
         case Expression::Kind::ShiftLeft:
         case Expression::Kind::ShiftRight:
@@ -568,6 +572,9 @@ void check_pure_guard(const Expression& expr, Locals& locals, const Functions& f
         case Expression::Kind::BorrowMut:
         case Expression::Kind::Console:
             reject(expr, "native guarded condition must be pure and cannot move, call or borrow");
+        case Expression::Kind::CheckedI32:
+        case Expression::Kind::CheckRefinement:
+            break;
     }
     reject(expr, "unsupported guarded condition");
 }

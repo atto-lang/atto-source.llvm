@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define SOURCE_ACTOR_MAGIC UINT64_C(0x4f52455353504157)
 #define SOURCE_GROUP_SLOTS 64u
@@ -36,6 +37,8 @@ typedef struct {
     AttoActorTaskRouteV1 route;
     uint64_t code_generation;
 } SourceActorAwait;
+
+#include "oreslang/runtime/SourceActorProtocol.h"
 
 typedef struct {
     uint64_t magic;
@@ -99,6 +102,7 @@ typedef struct {
 #endif
     /* Accessed only under this actor's authenticated physical lease. */
     SourceActorAwait awaiting;
+    SourceProtocol* protocol;
     atomic_int initialized;
     atomic_int startup_state;
     atomic_int constructor_started;
@@ -146,6 +150,7 @@ typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t observer_drained;
     pthread_cond_t startup_changed;
+    pthread_cond_t protocol_receipt_ready;
     OresNativeVM* vm;
     OresNativeActorRef root_ref;
     OresNativeExecutionContextStore* executions;
@@ -169,7 +174,8 @@ typedef struct {
 static SourceActorGroup group = {
     .mutex = PTHREAD_MUTEX_INITIALIZER,
     .observer_drained = PTHREAD_COND_INITIALIZER,
-    .startup_changed = PTHREAD_COND_INITIALIZER
+    .startup_changed = PTHREAD_COND_INITIALIZER,
+    .protocol_receipt_ready = PTHREAD_COND_INITIALIZER
 };
 /* Protected by group.mutex. Never wraps or resets across VM group reopen. */
 static uint64_t next_actor_id = UINT64_C(4100);
@@ -276,16 +282,22 @@ void oreslang_source_actor_frame_configure(uint32_t depth, uint32_t lifetime) {
     actor->lifetime_frames_left = lifetime;
 }
 
+/* DATA owns the serial actor lane. Charge only a successful push, before
+ * publishing a pin or wake ticket. TASK and WAKE reuse the parked frame. */
+static int push_receiver_frame(SourceActor* actor, OresLogicalTurnV1 turn,
+                               OresLogicalFrameV1* out) {
+    if (!actor->frame_budget ||
+        (actor->lifetime_limited && !actor->lifetime_frames_left))
+        return 0;
+    if (!ores_logical_frames_v1_push(actor->logical_frames, turn, out)) return 0;
+    if (actor->lifetime_limited) --actor->lifetime_frames_left;
+    return 1;
+}
+
 int oreslang_source_actor_frame_push(void) {
     if (!frame_actor || frame_faulted || frame_active) return reject_compiled_frame();
-    // The scalar ABI admits exactly one root frame, never nested pushes.
-    if (!frame_actor->frame_budget ||
-        (frame_actor->lifetime_limited && !frame_actor->lifetime_frames_left))
+    if (!push_receiver_frame(frame_actor, frame_turn, &frame_handle))
         return reject_compiled_frame();
-    if (!ores_logical_frames_v1_push(frame_actor->logical_frames,
-                                    frame_turn, &frame_handle))
-        return reject_compiled_frame();
-    if (frame_actor->lifetime_limited) --frame_actor->lifetime_frames_left;
     frame_active = 1;
     return 1;
 }
@@ -924,7 +936,7 @@ static void suspend_for_child(SourceActor* actor) {
     pending.code_generation = atomic_load_explicit(&actor->adopted_generation, memory_order_acquire);
     ensure(pending.route.body && pending.route.resume && pending.code_generation);
     if (ores_logical_frames_v1_begin(actor->logical_frames, actor->id, 1, &logical)
-        && ores_logical_frames_v1_push(actor->logical_frames, logical, &pending.frame)
+        && push_receiver_frame(actor, logical, &pending.frame)
         && ores_logical_frames_v1_retain(actor->logical_frames, pending.frame,
             ORES_LOGICAL_FRAME_PIN_V1, &pending.continuation_pin)
         && ores_native_vm_actor_reserve_wake(group.vm, ORES_NATIVE_VM_MAIN,
@@ -1247,11 +1259,56 @@ static void adopt_pending_code(SourceActor* instance) {
     if (superseded) superseded->release(superseded);
 }
 
+/* Called only from the VM's serial DATA delivery callback. Each occupied
+ * slot has exactly one admitted message. STOP shares the publication gate. */
+static void deliver_protocol(SourceActor* actor, uint64_t ticket) {
+    group_lock();
+    SourceProtocol* protocol = actor->protocol;
+    ensure(ticket && ticket <= SOURCE_GROUP_MAILBOX);
+    SourceProtocolFrame* frame = &protocol->pending[ticket - 1];
+    ensure(frame->occupied && protocol->pending_count);
+    ensure(protocol->receipt_count < SOURCE_GROUP_MAILBOX);
+    const uint16_t source = protocol->state;
+    uint16_t destination = source;
+    int64_t staged = protocol->value;
+    unsigned status = protocol_transition(protocol, frame, &destination, &staged);
+    if (status == PROTOCOL_COMMITTED) {
+        if (atomic_load_explicit(&actor->stop_requested, memory_order_acquire)) {
+            status = PROTOCOL_INTERRUPTED;
+            destination = source;
+        } else {
+            protocol->state = destination;
+            protocol->value = staged;
+        }
+    }
+    frame->occupied = 0;
+    --protocol->pending_count;
+
+    const size_t tail = (protocol->receipt_head + protocol->receipt_count) % SOURCE_GROUP_MAILBOX;
+    uint8_t* receipt = protocol->receipts[tail];
+    memcpy(receipt, "ATPR\1", 5);
+    protocol_write_u64(receipt + 5, actor->id);
+    protocol_write_u64(receipt + 13, 1);
+    protocol_write_u64(receipt + 21, ++protocol->turn);
+    receipt[29] = (uint8_t)status;
+    protocol_write_u16(receipt + 30, source);
+    protocol_write_u16(receipt + 32, destination);
+    ++protocol->receipt_count;
+    ensure(pthread_cond_broadcast(&group.protocol_receipt_ready) == 0);
+    atomic_fetch_add_explicit(&actor->successful, 1, memory_order_release);
+    atomic_fetch_add_explicit(&actor->processed, 1, memory_order_release);
+    group_unlock();
+}
+
 static void deliver(void* raw, size_t slot, uint64_t payload) {
     ensure(raw == &group && slot != SOURCE_GROUP_ROOT_SLOT);
     SourceActor* instance = lookup(slot);
     ensure(atomic_load_explicit(
         &instance->initialized, memory_order_acquire) == 1);
+    if (instance->protocol) {
+        deliver_protocol(instance, payload);
+        return;
+    }
     adopt_pending_code(instance);
     if (instance->task_body) {
         suspend_for_child(instance);
@@ -1401,11 +1458,11 @@ static void open_group_locked(void) {
 #endif
 }
 
-static SourceActor* spawn_actor(
+static SourceActor* spawn_with_protocol(
         OresSourceActorInit constructor,
         OresSourceActorMessage on_message,
         OresSourceActorTaskBody task_body, OresSourceActorTaskResume task_resume,
-        uint64_t fields, const OresSourceActorTaskStep* steps, size_t step_count) {
+        uint64_t fields, const OresSourceActorTaskStep* steps, size_t step_count, SourceProtocol* protocol) {
     ensure(constructor != NULL && fields >= 1 && fields <= 4096);
     group_lock();
     if (!group.vm) open_group_locked();
@@ -1460,6 +1517,7 @@ static SourceActor* spawn_actor(
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
     atomic_init(&instance->test_timer_arms, 0);
 #endif
+    instance->protocol = protocol;
 
     /*
      * SourceActor is dynamically allocated. Initialize every C11 atomic
@@ -1520,9 +1578,116 @@ static SourceActor* spawn_actor(
     return instance;
 }
 
+static SourceActor* spawn_actor(OresSourceActorInit constructor,
+        OresSourceActorMessage on_message,
+        OresSourceActorTaskBody task_body, OresSourceActorTaskResume task_resume,
+        uint64_t fields, const OresSourceActorTaskStep* steps, size_t step_count) {
+    return spawn_with_protocol(constructor,on_message,task_body,task_resume,fields,steps,step_count,NULL);
+}
+
 void* oreslang_source_actor_spawn(OresSourceActorInit constructor,
         OresSourceActorMessage on_message, uint64_t fields) {
     return spawn_actor(constructor, on_message, NULL, NULL, fields, NULL, 0);
+}
+
+static void init_protocol(OresActorI64Heap* heap, uint64_t domain, uint64_t epoch) {
+    (void)heap;
+    (void)domain;
+    (void)epoch;
+}
+
+OresSourceActorId oreslang_source_actor_spawn_protocol_id(
+        const uint8_t* plan, uint64_t length) {
+    if (length > SIZE_MAX) return 0;
+    SourceProtocol* protocol = protocol_open(plan, (size_t)length);
+    return protocol ? spawn_with_protocol(init_protocol, NULL, NULL, NULL, 1, NULL, 0, protocol)->id : 0;
+}
+
+uint64_t oreslang_source_actor_encode_protocol_data(const uint8_t* digest,
+        uint64_t tag, const int64_t* fields, uint64_t count,
+        uint8_t* out, uint64_t capacity) {
+    if (!digest || tag > UINT16_MAX || count > PROTOCOL_MAX_FIELDS ||
+        (count && !fields) || !out || capacity < PROTOCOL_HEADER_SIZE + 8 * count)
+        return 0;
+    memcpy(out, "ATPM\1", 5);
+    memcpy(out + 5, digest, PROTOCOL_DIGEST_SIZE);
+    protocol_write_u16(out + 37, (uint16_t)tag);
+    for (size_t i = 0; i < count; ++i)
+        protocol_write_u64(out + PROTOCOL_HEADER_SIZE + 8 * i, (uint64_t)fields[i]);
+    return PROTOCOL_HEADER_SIZE + 8 * count;
+}
+
+int oreslang_source_actor_try_send_protocol_id(OresSourceActorId id,
+        const uint8_t* bytes, uint64_t length) {
+    if (!bytes && length) return 0;
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(id);
+    SourceProtocol* protocol = actor ? actor->protocol : NULL;
+    int accepted = 0;
+    if (protocol && !atomic_load_explicit(&actor->stop_requested, memory_order_acquire) &&
+        protocol->pending_count + protocol->receipt_count < SOURCE_GROUP_MAILBOX &&
+        protocol->turn < UINT64_MAX - protocol->pending_count) {
+        size_t slot = 0;
+        while (slot < SOURCE_GROUP_MAILBOX && protocol->pending[slot].occupied) ++slot;
+        ensure(slot < SOURCE_GROUP_MAILBOX);
+        SourceProtocolFrame* frame = &protocol->pending[slot];
+        /* Copy only the maximum canonical frame. Preserve oversize as a
+         * length mismatch without allocating storage proportional to input. */
+        const size_t copy = length > sizeof(frame->bytes) ? sizeof(frame->bytes) : (size_t)length;
+        if (copy) memcpy(frame->bytes, bytes, copy);
+        frame->occupied = 1;
+        frame->length = length > copy ? copy + 1 : copy;
+        accepted = ores_native_vm_try_send(group.vm, ORES_NATIVE_VM_MAIN, actor->ref, slot + 1)
+            == ORES_NATIVE_SEND_ACCEPTED;
+        if (accepted) ++protocol->pending_count;
+        else frame->occupied = 0;
+    }
+    group_unlock();
+    return accepted;
+}
+
+int oreslang_source_actor_try_pop_protocol_receipt_id(
+        OresSourceActorId id, uint8_t* out, uint64_t capacity) {
+    if (!out || capacity < ORES_SOURCE_PROTOCOL_RECEIPT_SIZE) return 0;
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(id);
+    SourceProtocol* protocol = actor ? actor->protocol : NULL;
+    const int available = protocol && protocol->receipt_count;
+    if (available) {
+        memcpy(out, protocol->receipts[protocol->receipt_head], ORES_SOURCE_PROTOCOL_RECEIPT_SIZE);
+        protocol->receipt_head = (protocol->receipt_head + 1) % SOURCE_GROUP_MAILBOX;
+        --protocol->receipt_count;
+    }
+    group_unlock();
+    return available;
+}
+
+int oreslang_source_actor_complete_protocol_send_id(OresSourceActorId id, int admitted) {
+    /* Only the compiler-generated trusted main calls this blocking boundary. */
+    struct timespec deadline;
+    ensure(timespec_get(&deadline, TIME_UTC) == TIME_UTC);
+    deadline.tv_sec += 15;
+    int status = 0;
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(id);
+    while (admitted && actor && actor->protocol &&
+            !atomic_load_explicit(&actor->stop_requested, memory_order_acquire)) {
+        SourceProtocol* protocol = actor->protocol;
+        if (protocol->receipt_count) {
+            status = protocol->receipts[protocol->receipt_head][29];
+            protocol->receipt_head = (protocol->receipt_head + 1) % SOURCE_GROUP_MAILBOX;
+            --protocol->receipt_count;
+            break;
+        }
+        if (pthread_cond_timedwait(&group.protocol_receipt_ready, &group.mutex, &deadline) != 0) break;
+        actor = lookup_actor_id_locked(id);
+    }
+    group_unlock();
+    if (!status) {
+        if (oreslang_source_actor_try_request_stop_id(id)) oreslang_source_actor_join_done_id(id);
+        ensure(0);
+    }
+    return status;
 }
 
 /* Checked identity is a minted value, not an encoded host pointer. The
@@ -2323,6 +2488,7 @@ static void source_actor_join_claimed(
     free(instance->evidence_after);
     instance->evidence_before = instance->evidence_after = NULL;
     group.actors[slot] = NULL;
+    free(instance->protocol);
     instance->magic = 0;
 #ifdef ORESLANG_SOURCE_ACTOR_TESTING
     if (test_force_address_reuse) {

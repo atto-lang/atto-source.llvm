@@ -23,6 +23,7 @@ int main() {
     deny("E_SPAWN_QUOTA", [&]{ (void)gate.reserve(half,1); });
     deny("E_SPAWN_STALE_PERMIT", [&]{ (void)foreign.begin_init(p); });
     check(!gate.try_enter_receive(p));
+    check(!gate.try_enter_receive_checked(p));
     auto init=gate.begin_init(p);
     deny("E_SPAWN_INIT_AUTHORITY", [&]{ (void)gate.begin_init(p); });
     deny("E_SPAWN_NOT_RETIRED", [&]{ gate.release_after_quiescence(p); });
@@ -33,9 +34,16 @@ int main() {
     check(gate.leave_receive(*first));
     auto second=gate.try_enter_receive(p); check(second.has_value());
     check(!gate.leave_receive(*first)); check(!gate.try_enter_receive(p));
+    deny("E_SPAWN_FULL", [&]{ (void)gate.try_enter_receive_checked(p); });
+    deny("E_SPAWN_STALE_PERMIT", [&]{ gate.finish_receive(*first); });
+    deny("E_SPAWN_STALE_PERMIT", [&]{ foreign.finish_receive(*second); });
     gate.retire(p); check(!gate.try_enter_receive(p));
+    check(!gate.try_enter_receive_checked(p));
     deny("E_SPAWN_IN_FLIGHT", [&]{ gate.release_after_quiescence(p); });
-    check(gate.leave_receive(*second)); gate.release_after_quiescence(p);
+    gate.finish_receive(*second);
+    deny("E_SPAWN_STALE_PERMIT", [&]{ gate.finish_receive(*second); });
+    gate.release_after_quiescence(p);
+    deny("E_SPAWN_STALE_PERMIT", [&]{ (void)gate.try_enter_receive_checked(p); });
     deny("E_SPAWN_STALE_PERMIT", [&]{ (void)gate.begin_init(p); });
     auto qi=gate.begin_init(q); gate.retire(q);
     deny("E_SPAWN_IN_FLIGHT", [&]{ gate.release_after_quiescence(q); });

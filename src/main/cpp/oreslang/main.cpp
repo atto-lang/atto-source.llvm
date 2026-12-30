@@ -11,6 +11,7 @@
 #include "oreslang/backend/ScalarChannelGuest.hpp"
 #include "oreslang/backend/DurableCounterV1Guest.hpp"
 #include "oreslang/backend/DurableScalarV1Guest.hpp"
+#include "oreslang/backend/ProtocolActorCodegen.hpp"
 #include "oreslang/backend/NativeSourceLogPathsV1.hpp"
 #include "oreslang/backend/AttoActorStateManifestV1.hpp"
 #include "oreslang/backend/ActorRegionV1Guest.hpp"
@@ -1204,6 +1205,31 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    // Separate opt-in mode: exact single-source admission, no ordinary
+    // parser fallback, no partial IR on rejected proof.
+    if (argc >= 2 && std::string_view(argv[1]) == "--verify=strict") {
+        const bool print_i64 = argc == 4 && std::string_view(argv[2]) == "--print-i64";
+        if (argc != 3 && !print_i64) {
+            std::cerr << "E_VERIFY_UNSUPPORTED: strict mode needs [--print-i64] and one source path\n";
+            return 1;
+        }
+        try {
+            const char* strict_path = argv[argc - 1];
+            constexpr std::size_t cap = 8u * 1024u * 1024u;
+            const auto identity = capture_source_identity(strict_path,cap,"strict source exceeds limit");
+            SourceIdentity actual;
+            const auto text = read_regular_source(strict_path,cap,"strict source exceeds limit",&actual,&identity);
+            require_valid_source_utf8(text);
+            auto program=oreslang::parse_verified_strict_i64(text);
+            const auto ir=oreslang::emit_verified_llvm_ir(program, false, false, false, {}, false, {}, {}, false, nullptr, false, print_i64);
+            std::cout << ir;
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "oreslang-llvmc: " << error.what() << '\n';
+            return 1;
+        }
+    }
+
     if (argc == 2 && std::string_view(argv[1]) == "--selftest-native-log-info-ir") {
         try {
             auto program = oreslang::parse_program(
@@ -1411,6 +1437,7 @@ int main(int argc, char** argv) {
     bool rt_check_only = false;
     bool analyze_only = false;
     bool frontend_check_only = false;
+    bool emit_protocol_actors = false;
     bool gpu_g1_kernel_ir = false;
     bool gpu_g1_other_option = false;
     bool rt_entry_seen = false;
@@ -1538,6 +1565,9 @@ int main(int argc, char** argv) {
         } else if (arg == "--analyze") {
             if (analyze_only) { std::cerr << "duplicate analyze option\n"; return 2; }
             analyze_only = true;
+        } else if (arg == "--emit-protocol-actors") {
+            if (emit_protocol_actors) { std::cerr << "duplicate protocol artifact option\n"; return 2; }
+            emit_protocol_actors = true;
         } else if (arg == "--check") {
             if (frontend_check_only) { std::cerr << "duplicate check option\n"; return 2; }
             frontend_check_only = true;
@@ -1825,6 +1855,20 @@ int main(int argc, char** argv) {
         std::cerr << "TENANTVM_UNTRUSTED_SANDBOX_UNAVAILABLE: "
                      "no certified process/verified-memory sandbox for native "
                      "or wasm32 source tenant guests; no IR emitted\n";
+        return 2;
+    }
+    if (emit_protocol_actors &&
+            (frontend_check_only || wasm32_target || cortex_m_target ||
+             tenant_vm_guest || experimental_owned_int || experimental_static_ffi_i64 ||
+             static_ffi_i64_capability || experimental_pointer_int_aot ||
+             experimental_rt_scalar_loop || tree_shake || !tree_shake_roots.empty() ||
+             native_hard_rt_profile || rt_check_only || rt_entry_seen || rt_report_seen ||
+             allocator_provider_seen || library_profile_seen || constraint_descriptors_only ||
+             actor_region_v1_guest || actor_region_v2_guest || sealed_scalar_aot ||
+             sealed_class_fields_aot || actor_region_v1_aot || isolate_entry_seen ||
+             source_log_manifest_seen || verify_actor_source_set_only ||
+             verify_actor_headers_only || expected_source_set_seen || gpu_g1_kernel_ir)) {
+        std::cerr << "--emit-protocol-actors requires the standalone host protocol profile\n";
         return 2;
     }
     if (frontend_check_only &&
@@ -2128,6 +2172,11 @@ int main(int argc, char** argv) {
                  experimental_pointer_int_aot || bounded_allocator_provider))
             throw std::runtime_error(
                 "normal static FFI i64 requires host AOT with isolated approved linker grant");
+        if (emit_protocol_actors) {
+            const auto program = oreslang::parse_verified_protocol_actor_library(text, language_version);
+            std::cout << oreslang::protocol_actor_codegen::emit(program);
+            return 0;
+        }
         auto ast = oreslang::load_native_program(
             path, text, source_identity, experimental_owned_int,
             experimental_rt_scalar_loop, !wasm32_target && !cortex_m_target,
@@ -2153,6 +2202,18 @@ int main(int argc, char** argv) {
                 upgrade::parse(read_regular_source(upgrade_from_path.c_str(), upgrade::kMaxBytes,
                                                    "previous actor state manifest exceeds 1 MiB")),
                 actor_states);
+        if (ast.protocol_guest) {
+            if (wasm32_target || cortex_m_target || tenant_vm_guest || freestanding ||
+                experimental_owned_int || experimental_rt_scalar_loop || static_ffi_i64_capability ||
+                native_hard_rt_profile || rt_check_only || rt_report_seen || rt_entry_seen ||
+                tree_shake || !tree_shake_roots.empty() || constraint_descriptors_only ||
+                allocator_provider_seen || library_profile_seen || actor_region_v1_guest ||
+                actor_region_v2_guest || sealed_scalar_aot || sealed_class_fields_aot ||
+                actor_region_v1_aot || isolate_entry_seen || source_log_manifest_seen)
+                throw std::runtime_error("E_PROTOCOL_GUEST: verified protocol main requires the host profile");
+            if (!frontend_check_only) std::cout << oreslang::protocol_actor_codegen::emit(ast);
+            return 0;
+        }
         // A lexical scalar loop has valid native CFG continuation semantics,
         // but no static WCET / termination proof or actor scheduler yield.
         // Preserve strict target admission for hard-RT and freestanding ABIs.
