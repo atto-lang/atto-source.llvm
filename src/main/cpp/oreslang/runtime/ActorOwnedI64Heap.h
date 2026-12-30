@@ -72,6 +72,14 @@ int ores_actor_i64_heap_try_enter(OresActorI64Heap* heap,
 void ores_actor_i64_heap_leave(OresActorI64Heap* heap, OresActorTurn turn);
 OresActorSlot ores_actor_i64_heap_new(OresActorI64Heap* heap,
                                        OresActorTurn turn, int64_t value);
+/* Nonblocking host ABI for live, scheduler-owned heap pointers. Return 1
+ * on success or 0 on denial or contention, leaving output and payload intact
+ * on failure. The caller supplies private writable output storage. Neither
+ * heap destruction races nor arbitrary native pointers are supported. */
+int ores_actor_i64_heap_try_read(OresActorI64Heap* heap, OresActorTurn turn,
+                                 OresActorSlot slot, int64_t* out);
+int ores_actor_i64_heap_try_write(OresActorI64Heap* heap, OresActorTurn turn,
+                                  OresActorSlot slot, int64_t value);
 int64_t ores_actor_i64_heap_read(OresActorI64Heap* heap,
                                   OresActorTurn turn, OresActorSlot slot);
 void ores_actor_i64_heap_write(OresActorI64Heap* heap,

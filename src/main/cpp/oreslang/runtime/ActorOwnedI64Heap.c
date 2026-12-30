@@ -153,17 +153,22 @@ int ores_actor_i64_heap_trace_snapshot(
     return complete;
 }
 
+static int valid_turn(OresActorI64Heap* heap, OresActorTurn turn) {
+    return !heap->retiring && heap->turn_active
+        && heap->domain == turn.domain && heap->turn_epoch == turn.epoch
+        && carrier_heap == heap && carrier_epoch == turn.epoch;
+}
 static void require_turn(OresActorI64Heap* heap, OresActorTurn turn) {
-    if (heap->retiring || !heap->turn_active
-        || heap->domain != turn.domain || heap->turn_epoch != turn.epoch
-        || carrier_heap != heap || carrier_epoch != turn.epoch) {
-        rejected();
-    }
+    if (!valid_turn(heap, turn)) rejected();
+}
+static ActorSlot* lookup_slot(OresActorI64Heap* heap, OresActorSlot slot) {
+    if (slot.domain != heap->domain || slot.index >= heap->capacity) return NULL;
+    ActorSlot* target = &heap->slots[slot.index];
+    return target->live && target->generation == slot.generation ? target : NULL;
 }
 static ActorSlot* checked_slot(OresActorI64Heap* heap, OresActorSlot slot) {
-    if (slot.domain != heap->domain || slot.index >= heap->capacity) rejected();
-    ActorSlot* target = &heap->slots[slot.index];
-    if (!target->live || target->generation != slot.generation) rejected();
+    ActorSlot* target = lookup_slot(heap, slot);
+    if (!target) rejected();
     return target;
 }
 
@@ -272,27 +277,53 @@ OresActorSlot ores_actor_i64_heap_new(OresActorI64Heap* heap,
     OresActorSlot unreachable = {0, 0, 0};
     return unreachable;
 }
+/* Caller holds the heap lock. Validate authority before looking up a slot.
+ * A non-null output selects read. Denials do not record a successful access. */
+static int access_locked(OresActorI64Heap* heap, OresActorTurn turn,
+                         OresActorSlot slot, int64_t* out, int64_t value) {
+    if (!valid_turn(heap, turn)) return 0;
+    ActorSlot* target = lookup_slot(heap, slot);
+    if (!target) return 0;
+    if (out) {
+        *out = target->value;
+    } else {
+        /* A suspended read loan still freezes the slot across turns. */
+        if (target->fixed_field || target->loans) return 0;
+        target->value = value;
+    }
+    record_access(heap, turn, slot.index, slot.generation,
+                  out ? ORES_ACTOR_HEAP_ACCESS_READ : ORES_ACTOR_HEAP_ACCESS_WRITE);
+    return 1;
+}
+
+static int try_access(OresActorI64Heap* heap, OresActorTurn turn,
+                      OresActorSlot slot, int64_t* out, int64_t value) {
+    if (!heap || carrier_heap != heap || carrier_epoch != turn.epoch) return 0;
+    if (atomic_flag_test_and_set_explicit(&heap->mutex, memory_order_acquire)) return 0;
+    int ok = access_locked(heap, turn, slot, out, value);
+    unlock_heap(heap);
+    return ok;
+}
+int ores_actor_i64_heap_try_read(OresActorI64Heap* heap, OresActorTurn turn,
+                                 OresActorSlot slot, int64_t* out) {
+    return out && try_access(heap, turn, slot, out, 0);
+}
+int ores_actor_i64_heap_try_write(OresActorI64Heap* heap, OresActorTurn turn,
+                                  OresActorSlot slot, int64_t value) {
+    return try_access(heap, turn, slot, NULL, value);
+}
 int64_t ores_actor_i64_heap_read(OresActorI64Heap* heap,
-                                   OresActorTurn turn, OresActorSlot slot) {
+                                 OresActorTurn turn, OresActorSlot slot) {
+    int64_t value = 0;
     lock_heap(heap);
-    require_turn(heap, turn);
-    const int64_t value = checked_slot(heap, slot)->value;
-    record_access(heap, turn, slot.index, slot.generation, ORES_ACTOR_HEAP_ACCESS_READ);
+    if (!access_locked(heap, turn, slot, &value, 0)) rejected();
     unlock_heap(heap);
     return value;
 }
-void ores_actor_i64_heap_write(OresActorI64Heap* heap,
-                                  OresActorTurn turn,
-                                  OresActorSlot slot, int64_t value) {
+void ores_actor_i64_heap_write(OresActorI64Heap* heap, OresActorTurn turn,
+                                OresActorSlot slot, int64_t value) {
     lock_heap(heap);
-    require_turn(heap, turn);
-    ActorSlot* target = checked_slot(heap, slot);
-    /* A suspended shared read loan still freezes the referent: a new actor
-     * turn is not permission to mutate it. Mutable loans need a separate
-     * exclusive API and source-level alias proof. */
-    if (target->fixed_field || target->loans != 0) rejected();
-    target->value = value;
-    record_access(heap, turn, slot.index, slot.generation, ORES_ACTOR_HEAP_ACCESS_WRITE);
+    if (!access_locked(heap, turn, slot, NULL, value)) rejected();
     unlock_heap(heap);
 }
 void ores_actor_i64_heap_drop(OresActorI64Heap* heap,
