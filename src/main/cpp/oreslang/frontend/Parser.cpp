@@ -4320,7 +4320,17 @@ private:
             ~HandlerScope() { active = false; mail.clear(); http_exchange.clear(); }
         } handler_scope{actor_handler_active_, actor_mail_binding_, actor_http_exchange_binding_};
         if (!hosted_socket.empty()) {
-            require("return");
+            if (accept("val")) {
+                require("int");
+                actor.hosted_socket_result_binding = identifier();
+                if (actor.hosted_socket_result_binding == "self" ||
+                        actor.hosted_socket_result_binding == hosted_socket ||
+                        names.count(actor.hosted_socket_result_binding))
+                    fail("NATIVE_HOST_SOCKET_RESULT_BINDING: result shadows actor state or socket");
+                require("=");
+            } else {
+                require("return");
+            }
             require("await");
             require(hosted_socket);
             require(".");
@@ -4331,11 +4341,18 @@ private:
                 fail("E_DURATION_RANGE: hosted socket deadline must be finite");
             require(")");
             require(";");
+            if (actor.hosted_socket_result_binding.empty()) {
+                // Preserve the existing direct return-await ABI.
+                method.result = make_expression(Expression::Kind::Integer, method.offset);
+            } else {
+                require("return");
+                method.result = expression();
+                require(";");
+                if (closed_recur_operand(*method.result, {actor.hosted_socket_result_binding}) != ScalarType::I64)
+                    fail("NATIVE_HOST_SOCKET_RESULT_EXPRESSION: expected closed integer arithmetic over the read result");
+            }
             require("}");
             require(braced ? "}" : "end");
-            // The descriptor and the read result travel through the trusted
-            // bootstrap and WAKE ABI, not through the scalar expression tree.
-            method.result = make_expression(Expression::Kind::Integer, method.offset);
             actor.hosted_socket_deadline_ns = timeout;
             actor.on_message = std::move(method);
             return actor;
@@ -12718,6 +12735,12 @@ private:
             const std::string& parameter = method.parameters.at(0).name;
             if (!fields.insert(parameter).second)
                 throw std::runtime_error("actor parameter shadows field '" + parameter + "'");
+            if (!actor.hosted_socket_result_binding.empty()) {
+                if (!actor.hosted_socket_deadline_ns ||
+                        !fields.insert(actor.hosted_socket_result_binding).second ||
+                        closed_recur_operand(*method.result, {actor.hosted_socket_result_binding}) != ScalarType::I64)
+                    throw std::runtime_error("NATIVE_HOST_SOCKET_RESULT_EXPRESSION: invalid read continuation");
+            }
             if (actor.claims_http_exchange) {
                 fields.insert(native_http_method_slot);
                 fields.insert(native_http_target_slot);

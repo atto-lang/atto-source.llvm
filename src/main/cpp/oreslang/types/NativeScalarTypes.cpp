@@ -469,6 +469,11 @@ void validate_native_scalar_types(const Program& program) {
             require(expression(*response.body, fields), scalar(ScalarType::String),
                     response.body->offset, "HTTP response body requires String");
         }
+        if (!actor.hosted_socket_result_binding.empty()) {
+            if (!actor.hosted_socket_deadline_ns ||
+                    !fields.emplace(actor.hosted_socket_result_binding, scalar(false)).second)
+                fail(actor.offset, "invalid hosted socket read result binding");
+        }
         function(actor.on_message, std::move(fields));
     }
 }

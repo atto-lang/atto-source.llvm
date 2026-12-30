@@ -35,6 +35,16 @@ def check_socket_admission(compiler, fixture, scratch):
          [], "expected 'socket'"),
         (source.replace("read_byte_async(30s)", "read_byte_async(18446744073709551615ns)"),
          [], "E_DURATION_RANGE"),
+        (source.replace("val int received = await socket", "val int state = await socket"),
+         [], "NATIVE_HOST_SOCKET_RESULT_BINDING"),
+        (source.replace("return received + 1;", "return socket + 1;"),
+         [], "NATIVE_HOST_SOCKET_RESULT_EXPRESSION"),
+        (source.replace("return received + 1;", "return state + 1;"),
+         [], "NATIVE_HOST_SOCKET_RESULT_EXPRESSION"),
+        (source.replace("return received + 1;", "return received == 1;"),
+         [], "NATIVE_HOST_SOCKET_RESULT_EXPRESSION"),
+        (source.replace("return received + 1;", "return main();"),
+         [], "NATIVE_HOST_SOCKET_RESULT_EXPRESSION"),
     )
     for text, options, diagnostic in cases:
         candidate.write_text(text, encoding="utf-8")
@@ -138,6 +148,7 @@ def main():
         assert "compiled actor revoked WAKE cleanup verified" in output.stdout
         assert output.stdout.count("COMPILED_TASK_STOP_PEER_PASS") == 1
         assert output.stdout.count("COMPILED_ACTOR_TCP_DEADLINE_STOP_PASS") == 1
+        assert output.stdout.count("COMPILED_ACTOR_TCP_POST_AWAIT_SCALAR_PASS") == 1
         assert output.stdout.count("COMPILED_ACTOR_TCP_RETIRED_TICKET_REPLAY_PASS") == 1
         assert "accepted=2 processed=0 abandoned=2" in output.stderr
         assert "accepted=2 processed=2 abandoned=0 last=42 successful=2 failed=0" in output.stderr
