@@ -771,6 +771,12 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(atto_counter_pool_test tests/hosted_counter_pool.cpp)
+    target_compile_features(atto_counter_pool_test PRIVATE cxx_std_20)
+    target_include_directories(atto_counter_pool_test PRIVATE native/include src/main/cpp)
+    target_link_libraries(atto_counter_pool_test PRIVATE atto_hosted_counter)
+    add_test(NAME hosted_counter_pool COMMAND atto_counter_pool_test)
+    set_tests_properties(hosted_counter_pool PROPERTIES TIMEOUT 30)
     find_program(ATTO_COUNTER_CLANGXX NAMES clang++-${LLVM_VERSION_MAJOR} clang++
         HINTS "${LLVM_TOOLS_BINARY_DIR}")
     find_program(ATTO_COUNTER_RUSTC rustc)

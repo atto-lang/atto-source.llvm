@@ -44,6 +44,10 @@ impl Harness {
     }
 
     fn execute(&self, ir: &str, opt: &str) -> Output {
+        self.with_workers(ir, opt, 2)
+    }
+
+    fn with_workers(&self, ir: &str, opt: &str, workers: usize) -> Output {
         let file = self.work.join("guest.ll");
         let bin = self.work.join("guest");
         fs::write(&file, ir).unwrap();
@@ -57,7 +61,10 @@ impl Harness {
                 .output()
                 .unwrap(),
         );
-        Command::new(bin).output().unwrap()
+        Command::new(bin)
+            .env("ATTO_COUNTER_WORKERS", workers.to_string())
+            .output()
+            .unwrap()
     }
 
     fn guest(&self, source: &Path, expected: &str, hosted: bool) {
@@ -133,6 +140,23 @@ fn main() {
         ("worker_slots.atto", "3|7|11|21|4"),
     ] {
         h.guest(&cases.join(file), want, true);
+    }
+    // Two tasks on a single carrier share slot one, even with four shards.
+    let slots = h.compile(&cases.join("worker_slots.atto"));
+    assert_eq!(success(h.with_workers(&slots, "-O2", 1)), b"3|18|0|21|4");
+    let auto = h.compile(&h.program(
+        "val Future<void> f = cpu task { c.add_int(count, 4); return; };
+         await f; stdio.stdout.write(count.retained_shards());
+         stdio.stdout.write(count.load_shard(1));",
+    ));
+    for workers in [1, 2, 8, 32] {
+        let out = success(h.with_workers(&auto, "-O2", workers));
+        assert_eq!(out, format!("{}4", workers + 1).as_bytes());
+    }
+    for workers in [0, 33] {
+        let out = h.with_workers(&auto, "-O2", workers);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("invalid ATTO_COUNTER_WORKERS"));
     }
     h.reject(
         &cases.join("neg_counter_delta.atto"),

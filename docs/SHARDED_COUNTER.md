@@ -29,11 +29,11 @@ library and Rust for the test harness. With the compiler configured in
 `build` and testing enabled, run the following from the repository root.
 
 ```sh
-cmake --build build --target oreslang-llvmc atto_hosted_counter
+cmake --build build --target oreslang-llvmc atto_counter_pool_test
 build/oreslang-llvmc tests/sharded-counter/tasks.atto > build/tasks.ll
 clang++ -O2 build/tasks.ll build/libatto_hosted_counter.a -pthread -o build/tasks
 build/tasks
-ctest --test-dir build -R '^native_sharded_counter_guest$' --output-on-failure
+ctest --test-dir build -R '^(native_sharded_counter_guest|hosted_counter_pool)$' --output-on-failure
 ```
 
 The example fixture prints `0|8042|3.75`. The CTest compiles and runs the
@@ -41,6 +41,28 @@ shared positive cases at two optimization levels and checks rejection before
 IR, runtime bounds failures and worker routing. The slot test writes distinct
 amounts on the root and two workers. After shrinking to one active shard the
 three cell values are 3, 7 and 11, the total is 21 and the retained extent is 4.
+With one worker the same two tasks share slot one and produce 3, 18 and 0.
+The host test checks thread reuse, queued work on a retiring worker, explicit
+width overrides and exact totals after 2,000 changes to pool size.
+
+## Worker selection
+
+The hosted counter profile has one process-wide pool. Set
+`ATTO_COUNTER_WORKERS` to a decimal integer from 1 through 32 before launching
+the program. By default the pool uses hardware concurrency clamped to that
+range. Threads start on first use. CPU tasks are assigned round-robin by
+submission order. A thread keeps its slot across tasks. The root uses slot
+zero and workers use slots 1 through the configured count.
+
+Automatic counters follow the configured worker count plus one for the root.
+A trusted embedding host can change the count with
+`atto_counter_set_worker_count` in [HostedCounter.hpp](../src/main/cpp/oreslang/runtime/HostedCounter.hpp).
+An invalid count returns false. Shrinking redirects future submissions.
+Retired workers finish queued work and park until reused or the process exits.
+An add selects the worker slot modulo the current width. A successful explicit
+`resize_int` or `resize_float` fixes that counter's width independently of later
+pool changes. The pool mutex protects scheduling and automatic registration.
+Adds and reads take no pool lock.
 
 ## Limits and semantics
 
@@ -49,17 +71,14 @@ three cell values are 3, 7 and 11, the total is 21 and the retained extent is 4.
   zero-based counted loops, stdout writes and structured CPU tasks. It accepts
   up to 32 counters and 32 tasks per program. Unsupported declarations,
   captures, imports or target profiles fail before code generation.
-* Each CPU task runs on a dedicated host thread and captures one immutable
+* Each CPU task runs on a reusable worker and captures one immutable
   counter handle. The compiler requires exactly one top-level await per task.
   The main thread releases all owned counters on normal return after joining
-  the workers. Actors, tenant isolation, arbitrary object transfer, strict
+  the tasks. Actors, tenant isolation, arbitrary object transfer, strict
   AOT certification and freestanding targets are outside this profile.
-* The root uses slot zero. Worker slots start at one and are reduced modulo
-  the active width. The automatic width samples host hardware concurrency at
-  construction, clamped to 1 through 33. Use `resize_int` or `resize_float`
-  for later changes. This backend does not yet follow a live carrier pool.
-* Each counter reserves 4096 padded cells, about 512 KiB, up front. Tasks and
-  counters allocate at creation. An add or resize needs no new cells. A read
+* A counter starts with one inline cell and allocates padded segments on
+  growth up to 4096 cells. Existing cells stay in place through shrink and
+  regrowth. Allocation failure terminates the standalone program. A read
   sums the largest width ever exposed, including inactive cells. Concurrent
   reads may combine values from different instants. Join the writers for a
   final count. Floating-point rounding depends on update order.
@@ -78,9 +97,33 @@ rustc --edition 2021 -O benchmarks/sharded_counter.rs -o build/counter-bench
 build/counter-bench build/oreslang-llvmc clang++ build/libatto_hosted_counter.a
 ```
 
-The probe compiles Atto programs with one active shard and with one active
-shard per worker. Both use the same counter and checked loop. Each worker adds
-one two million times. The harness alternates ordering, warms up once, verifies
-every final total and reports the median of five full process runs per case.
+The probe compiles Atto programs with one active shard, a fixed shard per
+worker, and automatic routing. All three use the same checked loop and the
+same pool size. Each worker adds one two million times. The harness rotates
+ordering, warms up once, verifies every final total and reports the median
+of five full process runs per case.
 Timings include thread startup, the final reduction and process teardown.
 The one-shard control still pays the counter's routing cost.
+
+For direct host controls, use the Release runtime archive and run the
+separate C++20 probe from the repository root.
+
+```sh
+clang++ -std=c++20 -O3 -Inative/include -Isrc/main/cpp benchmarks/hosted_counter.cpp \
+  build/libatto_hosted_counter.a -pthread -o build/host-counter-bench
+build/host-counter-bench
+```
+
+The host probe starts each timer with all workers ready, releases them
+together and stops after joining the last task. It checks the total outside
+the timed region. Each worker makes 250,000 increments. It uses the same
+pool for a relaxed atomic, a mutex, a mutex plus Left-Right publication, and
+the automatic counter through the host ABI. Each case has one warm-up and
+five measured trials with rotating order. Compare columns within a probe.
+
+Left-Right favors frequent consistent reads. Its implementation publishes a
+replacement value, so this probe serializes writers and finishes replica
+repair on every increment, with one reader slot and no concurrent readers.
+The sharded counter instead allows independent updates and pays for a scan
+on read. This write-only workload measures the cost of those choices. It
+does not compare read latency or provide equivalent snapshot guarantees.

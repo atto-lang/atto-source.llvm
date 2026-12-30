@@ -15,11 +15,17 @@ fn compile(
     clang: &Path,
     runtime: &Path,
     workers: u64,
-    width: u64,
+    mode: &str,
 ) -> PathBuf {
+    let constructor = match mode {
+        "single" => "new_int(1)".to_owned(),
+        "fixed" => format!("new_int({workers})"),
+        "automatic" => "automatic_int()".to_owned(),
+        _ => unreachable!(),
+    };
     let mut source = format!(
         "import module sharded_counter as c from \"atto.std/sharded_counter\";\n\
-         pub async fnc main(): void {{\n  val count = c.new_int({width});\n"
+         pub async fnc main(): void {{\n  val count = c.{constructor};\n"
     );
     for i in 0..workers {
         writeln!(
@@ -39,7 +45,7 @@ fn compile(
     source.push_str("  stdio.stdout.write(c.value_int(count));\n  return;\n}\n");
     let file = work.join("guest.atto");
     let ir = work.join("guest.ll");
-    let exe = work.join(format!("workers-{workers}-width-{width}"));
+    let exe = work.join(format!("workers-{workers}-{mode}"));
     fs::write(&file, source).unwrap();
     let output = Command::new(compiler).arg(file).output().unwrap();
     assert!(
@@ -62,7 +68,10 @@ fn compile(
 
 fn run(exe: &Path, workers: u64) -> f64 {
     let start = Instant::now();
-    let result = Command::new(exe).output().unwrap();
+    let result = Command::new(exe)
+        .env("ATTO_COUNTER_WORKERS", workers.to_string())
+        .output()
+        .unwrap();
     let elapsed = start.elapsed().as_secs_f64();
     assert!(
         result.status.success(),
@@ -86,26 +95,29 @@ fn main() {
     let path = env::temp_dir().join(format!("atto-counter-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
     let work = Temp(path);
-    println!("workers width=1 width=workers (median million updates/s, including startup)");
-    for workers in [2, 4, 8] {
-        let bins = [1, workers]
-            .map(|width| compile(&work.0, &args[0], &args[1], &args[2], workers, width));
-        let mut times = [[0.0; TRIALS]; 2];
+    println!(
+        "workers single fixed automatic auto/single (median million updates/s, including startup)"
+    );
+    for workers in [1, 2, 4, 8] {
+        let bins = ["single", "fixed", "automatic"]
+            .map(|mode| compile(&work.0, &args[0], &args[1], &args[2], workers, mode));
+        let mut times = [[0.0; TRIALS]; 3];
         for bin in &bins {
             run(bin, workers);
         }
         for trial in 0..TRIALS {
-            for i in [trial % 2, 1 - trial % 2] {
+            for index in 0..bins.len() {
+                let i = (trial + index) % bins.len();
                 times[i][trial] = run(&bins[i], workers);
             }
         }
-        let [single, sharded] = times.map(|mut samples| {
+        let [single, fixed, automatic] = times.map(|mut samples| {
             samples.sort_by(f64::total_cmp);
             samples[TRIALS / 2]
         });
         println!(
-            "{workers} {single:.2} {sharded:.2} {:.2}x",
-            sharded / single
+            "{workers} {single:.2} {fixed:.2} {automatic:.2} {:.2}x",
+            automatic / single
         );
     }
 }

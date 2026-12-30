@@ -18,7 +18,34 @@ static std::uint64_t sum(const Counter<std::uint64_t, 8>& counter) {
     return total;
 }
 
+static void check_segments() {
+    Counter<std::uint64_t, 1> single;
+    single.add(17, 9);
+    require(single.load_shard(0) == 9 && !single.set_parallelism(2));
+
+    Counter<std::uint64_t, 5> clipped;
+    require(clipped.set_parallelism(5));
+    clipped.add(4, 7);
+    require(!clipped.set_parallelism(6) && clipped.load_shard(4) == 7);
+
+    Counter<std::uint64_t, 4096> large;
+    static_assert(sizeof(large) < 1024);
+    for (std::size_t i = 0; i < 4096; ++i) {
+        require(large.set_parallelism(i + 1));
+        require(large.retained_shards() == i + 1 && !large.load_shard(i + 1));
+        require(large.load_shard(i) == 0);
+        large.add(i, i + 1);
+    }
+    require(large.set_parallelism(1));
+    require(large.retained_shards() == 4096);
+    for (std::size_t i = 0; i < 4096; ++i) require(large.load_shard(i) == i + 1);
+    require(large.set_parallelism(4096));
+    large.add(4095, 1);
+    require(large.load_shard(4095) == 4097);
+}
+
 int main() {
+    check_segments();
     Counter<std::int64_t, 2> signed_value;
     signed_value.add(0, std::numeric_limits<std::int64_t>::max());
     signed_value.add(0, 1);
