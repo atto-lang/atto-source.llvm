@@ -61,12 +61,11 @@ In the [conditional example](../tests/direct_pair_conditional.atto),
   blocks use `if ... do ... fi`.
 - Functions can appear in any order. Direct and indirect recursion, even in
   unused exports, fail with `E_BYVAL_CALLEE` before IR emission.
-  Calls may forward the current loan to a function with one
-  or two aggregates. A second read argument may name that same loan or
-  the incoming replacement. Multiple read loans confer no mutable access.
+  Either live loan can supply any aggregate argument, including repeated
+  or reversed arguments. Rebinding the first leaves the second readable. Multiple read loans confer no mutable access.
   [The forwarding example](../tests/direct_pair_loans.atto) also calls
   ordinary scalar helpers with one to nine u64 inputs. Their arguments
-  may be u64 inputs, decimal literals or projections of the current loan.
+  may be u64 inputs, decimal literals or projections of either live loan.
   Helpers use the same export prefix and checked arithmetic.
   The profile excludes general expressions, field mutation, ownership
   transfer, escaping references, methods and separate Atto modules.

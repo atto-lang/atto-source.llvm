@@ -1194,8 +1194,6 @@ public:
         if (!experimental_pointer_int_aot_) reject_unlowered_with_update();
     }
 
-    // Opt-in closed profile. No imports, arbitrary expressions or escaping
-    // borrows. Bodies only read fields/scalars or forward to earlier checked functions.
     // Shared by the ordinary callable parser and the closed aggregate
     // lowerer. A two-token "byval p" or "rebind p" can name a nominal
     // type. Neither that spelling nor a name-first binding is a modifier.
@@ -1430,17 +1428,27 @@ public:
                 (two_pairs ? plan.two_pair_formals(switched) : plan.operands(true));
             ir+="define i64 @atto_pair_"+symbol+"("+signature+") {\n";
             if (conditional) ir+=guard+plan.select_pair();
-            // Both operands read the same immutable loan. Reuse an ABI
-            // conversion but evaluate each call exactly once, left to right.
+            // After an unconditional rebind both names denote the same loan.
+            // A guarded rebind selects the first slot without replacing the second.
+            auto secondary=[&](std::string_view id) {
+                return two_pairs && id==replacement && !switched;
+            };
+            auto live=[&](std::string_view id) {
+                return first_formal && (id==root || (two_pairs && id==replacement));
+            };
+            auto stacked=[&](bool other) { return other ? plan.second_stack() : active_stack; };
+            auto pointer=[&](bool other) -> std::string {
+                return other ? (conditional?"%right":"%unused") : "%p";
+            };
+            auto registers=[&](bool other) -> std::string {
+                return other ? (conditional?"%r":"%u") : "%";
+            };
+            // Share conversions per immutable source, independent of target position.
             bool converted[2]={false,false};
-            auto forward_loan=[&](bool second,bool to_stack) -> std::string {
-                // After unconditional rebinding both names designate the same
-                // value. Conditional selection preserves the original right
-                // input, independently of the selected left input.
-                const bool other=second && !switched;
-                const bool from_stack=other ? plan.second_stack() : active_stack;
-                const std::string ptr=other ? (conditional?"%right":"%unused") : "%p";
-                const std::string stem=other ? (conditional?"%r":"%u") : "%";
+            auto forward_loan=[&](bool other,bool to_stack) -> std::string {
+                const bool from_stack=stacked(other);
+                const auto ptr=pointer(other);
+                const auto stem=registers(other);
                 const std::string x=from_stack && other ? "%alt.x" : stem+"x";
                 const std::string y=from_stack && other ? "%alt.y" : stem+"y";
                 const std::string addr=other && !from_stack ? "%alt.p" : ptr;
@@ -1459,20 +1467,20 @@ public:
                 }
                 return to_stack ? "ptr byval(%Pair) align 8 "+addr : "i64 "+x+", i64 "+y;
             };
-            auto projection=[&](const std::string& suffix) -> std::string {
+            auto projection=[&](bool other,const std::string& suffix) -> std::string {
                 if (token_.text==";") fail("E_BYVAL_ESCAPE: expected field, cannot return incoming pair");
                 require(".");
                 auto field=name();
                 while (accept(".")) field+="."+name();
                 const auto member=std::find(paths.begin(),paths.end(),field);
                 if (member==paths.end()) fail("E_BYVAL_FIELD: unknown member");
-                if (active_stack) {
-                    ir+=" %addr"+suffix+" = getelementptr %Pair, ptr %p, i32 0, i32 ";
+                if (stacked(other)) {
+                    ir+=" %addr"+suffix+" = getelementptr %Pair, ptr "+pointer(other)+", i32 0, i32 ";
                     ir+=std::to_string(member-paths.begin());
                     ir+="\n %value"+suffix+" = load i64, ptr %addr"+suffix+", align 8\n";
                     return "%value"+suffix;
                 }
-                return member==paths.begin()?"%x":"%y";
+                return registers(other)+(member==paths.begin()?"x":"y");
             };
             auto operand=[&](const std::string& suffix) -> std::string {
                 const auto source=name();
@@ -1488,9 +1496,10 @@ public:
                         std::string args;
                         for (unsigned i=0; i<contract.prefix; ++i) {
                             if (i) { require(","); args+=", "; }
-                            if (first_formal && token_.text==root && peek_next().text==".") {
+                            if (live(token_.text) && peek_next().text==".") {
+                                const bool other=secondary(token_.text);
                                 advance();
-                                args+="i64 "+projection(suffix+".arg"+std::to_string(i));
+                                args+="i64 "+projection(other,suffix+".arg"+std::to_string(i));
                             } else args+="i64 "+scalar_operand();
                         }
                         require(")");
@@ -1507,18 +1516,19 @@ public:
                         require(",");
                     }
                     if (token_.text=="borrow" && peek_next().text=="!") read_marker();
-                    if (token_.text!=root || token_.kind!=Kind::Identifier)
+                    if (!live(token_.text) || token_.kind!=Kind::Identifier)
                         fail("E_BYVAL_ORIGIN: expected incoming read loan");
+                    const bool first_other=secondary(token_.text);
                     advance();
-                    args+=forward_loan(false,target.stack());
+                    args+=forward_loan(first_other,target.stack());
                     if (contract.second) {
                         require(",");
                         if (contract.second->mode!=Parameter::Mode::Borrow ||
                             contract.second->class_name!=first_formal->class_name)
                             fail("E_BYVAL_ORIGIN: incompatible second read loan");
                         if (token_.text=="borrow" && peek_next().text=="!") read_marker();
-                        const bool other=two_pairs && token_.text==replacement;
-                        if (token_.kind!=Kind::Identifier || (!other && token_.text!=root))
+                        const bool other=secondary(token_.text);
+                        if (token_.kind!=Kind::Identifier || !live(token_.text))
                             fail("E_BYVAL_ORIGIN: expected live read loan for second argument");
                         advance();
                         args+=", "+forward_loan(other,target.second_stack());
@@ -1526,8 +1536,8 @@ public:
                     require(")");
                     ir+=" %result"+suffix+" = call i64 @atto_pair_"+source+"("+args+")\n";
                     return "%result"+suffix;
-                } else if (source==root) {
-                    return projection(suffix);
+                } else if (live(source)) {
+                    return projection(secondary(source),suffix);
                 } else {
                     const auto scalar=scalars.find(source);
                     if (scalar==scalars.end() || (token_.text!=";" && token_.text!="+" && token_.text!="*"))

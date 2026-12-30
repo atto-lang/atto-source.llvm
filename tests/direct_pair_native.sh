@@ -186,7 +186,7 @@ negative 's/set p <- next/set p.x <- next/' E_BYVAL_ACCESS
 negative 's/byval Point next/byval Point p/' E_BYVAL_NAME
 negative 's/byval Point next/byval Other next/' E_BYVAL_LAYOUT
 negative 's/set p <- next/set p <- next; set p <- next/' E_BYVAL_ACCESS
-negative 's/return read_x(p)/return read_x(next)/' E_BYVAL_ORIGIN
+negative 's/return read_x(p)/return read_x(absent)/' E_BYVAL_ORIGIN
 cp "$src" "$tmp/rebind.atto"
 cat > "$tmp/rebind.c" <<'C'
 #include <stdint.h>
@@ -607,6 +607,13 @@ for n in 1 3 5; do
         echo "extern U atto_pair_$fn(${types}U,Point,Point);
           if (atto_pair_$fn(${values}1,p,q)!=q.y ||
               atto_pair_$fn(${values}4294967297ULL,p,q)!=p.y) return $n;" >> "$tmp/routes.c"
+        echo "fnc reverse_$fn(${prefix}u64 flag, rebind byval Point p, Point q): u64 {
+            if flag eq 1 do set p <- q; fi
+            return choose$dest(${args}flag,borrow! q,p) + q.x + p.x;
+        }" >> "$tmp/routes.atto"
+        echo "extern U atto_pair_reverse_$fn(${types}U,Point,Point);
+          if (atto_pair_reverse_$fn(${values}1,p,q)!=q.y+q.x+q.x ||
+              atto_pair_reverse_$fn(${values}4294967297ULL,p,q)!=q.y+q.x+p.x) return $dest;" >> "$tmp/routes.c"
     done
 done
 echo 'return 0; }' >> "$tmp/routes.c"
@@ -617,4 +624,4 @@ for opt in 0 2; do
     "${CC:-cc}" -O"$opt" -fno-lto "$tmp/routes.c" "$tmp/routes.o" -o "$tmp/routes"
     "$tmp/routes"
 done
-echo 'PASS two-loan calls: 42 native checks, 10 rejects, 4 complete IR comparisons'
+echo 'PASS two-loan calls: 78 native checks, 10 rejects, 4 complete IR comparisons'

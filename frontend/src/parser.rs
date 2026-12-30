@@ -1033,7 +1033,8 @@ impl Parser {
             name, pos, fields, ctor_defaults: Vec::new(), method_defaults: Vec::new(),
             constructors: Vec::new(), delegations: Vec::new(), methods: Vec::new(), mutable_methods: Vec::new(),
         };
-        if !self.is_word("with") && (!allow_nominal || out.fields.is_empty()) {
+        // A fieldless nominal owner still has a direct A::make{} shape.
+        if !self.is_word("with") && !allow_nominal {
             return Err(self.expected("with"));
         }
         while self.eat_word("with") {

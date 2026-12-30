@@ -1,4 +1,4 @@
-// node tests/virtual_named_corpus.mjs <named, option or generic overload JSON>
+// node tests/virtual_named_corpus.mjs <empty shape, named, option or generic overload JSON>
 // atto-lang/atto-platform-conformance@27fec7d868c5b43983606018a852c84f04c9c2b1
 // Optionally set ATTO_STRUCT_CC=gcc for native execution and call-order traces.
 import assert from 'node:assert/strict';
@@ -14,6 +14,7 @@ assert.ok(file && process.argv.length === 3 && lstatSync(file).isFile(), 'expect
 const raw = readFileSync(file);
 const hash = createHash('sha256').update(raw).digest('hex');
 const pins = new Map([
+    ['1b50aa41d42b6918147d11c55dd2ccb123725a8e02cd733dfaaa1ac581c81d35', ['struct-empty-shapes-v1',8,9]],
     ['c9f64440298c42154bc3e0ed5a88e01b589abfa898658b167f32b1c9b7e74ac9', ['struct-generic-overloads-v1',7,6]],
     ['6c4fb9f00e52b7322347efbadab8e489c51938b5957e0065bffa341a137def38', ['struct-named-overloads-v1',26,20]],
     ['90b92b44b17f5f00af1b1f35134c09004c5c25fb9ccf62ef2dac68cf90e0809e', ['struct-option-overloads-v1',17,7]],
@@ -27,6 +28,10 @@ assert.equal(new Set(cases.map(t => t.id)).size, cases.length);
 const attoc = process.env.ATTOC || './target/debug/attoc';
 const cc = process.env.ATTO_STRUCT_CC;
 const reasons = new Map([
+    ['field count', ['E_ARITY', /positional field count mismatch/]],
+    ['field owner', ['E_TYPE', /positional field requires exact nominal owner/]],
+    ['duplicate initialization', ['E_STRUCT_INIT', /duplicate whole-field initialization/]],
+    ['missing initialization', ['E_STRUCT_INIT', /missing whole-field initialization/]],
     ['named omission payload', ['E_ARGUMENT_LABEL', /named omission payload/]],
     ['overlapping generic signature', ['E_DUPLICATE', /duplicate attached method signature/]],
     ['duplicate constructor', ['E_DUPLICATE', /duplicate struct constructor signature/]],

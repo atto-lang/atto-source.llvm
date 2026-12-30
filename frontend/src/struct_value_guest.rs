@@ -188,7 +188,6 @@ fn layout_for(owner: usize, decls: &[StructWithTarget], names: &[(String, Pos)],
         } else {
             let child = nominal_owner(*ty, names, decls, d.pos)?;
             let leaves = layout_for(child, decls, names, visiting, cache)?;
-            if leaves.is_empty() { return Err(denied(d.pos, "empty nested nominal value is outside this profile")); }
             for (name, leaf) in leaves {
                 plan.push((format!("{field}.{name}"), leaf));
             }
@@ -253,19 +252,24 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
                 if matches!(p.ty, Type::Int | Type::Bool) { flat_params.push(p.clone()); }
                 else {
                     let child = nominal_owner(p.ty, names, source, p.pos)?;
-                    if plans[child].is_empty() { return Err(denied(p.pos, "empty nested parameter")); }
                     for (leaf, ty) in &plans[child] {
                         flat_params.push(Param { omittable: false, name: format!("{}.{leaf}", p.name), ty: *ty, mutable: false, exclusive: false, pos: p.pos });
                     }
                 }
                 if flat_params.len() > MAX_PARAMS { return Err(denied(p.pos, "nested constructor scalar parameter budget exceeded")); }
             }
+            // A fieldless product has no scalar leaves. Check whole-field
+            // assignment before flattening so its initialization cannot vanish.
+            let mut assigned = BTreeSet::new();
             let mut body = Vec::new();
             for stmt in &ctor.body {
                 let Stmt::FieldAssign { target, field, value, pos } = stmt else {
                     return Err(denied(ctor.pos, "nested constructor requires straight-line whole-field initialization"));
                 };
                 if !matches!(&target.kind, ExprKind::SelfRef) { return Err(denied(*pos, "nested constructor must initialize whole fields")); }
+                if !assigned.insert(field) {
+                    return Err(Diagnostic::new(*pos, "E_STRUCT_INIT", "duplicate whole-field initialization"));
+                }
                 let (_, ty) = original.fields.iter().find(|(n, _)| n == field)
                     .ok_or_else(|| Diagnostic::new(*pos, "E_STRUCT_INIT", "unknown struct field"))?;
                 if matches!(ty, Type::Int | Type::Bool) {
@@ -282,6 +286,9 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
                             value: variable(&format!("{param}.{leaf}"), value.pos), pos: *pos });
                     }
                 }
+            }
+            if assigned.len() != original.fields.len() {
+                return Err(Diagnostic::new(ctor.pos, "E_STRUCT_INIT", "missing whole-field initialization"));
             }
             // Keep logical Option indices stable across nominal expansion.
             // Tags are appended after every product leaf in both proof and emission.
