@@ -272,7 +272,7 @@ impl Emit<'_> {
 
     fn stmt(&mut self, s: &TStmt) {
         match s {
-            TStmt::Set(slot, v) => {
+            TStmt::InitializeField(slot, v, _) | TStmt::Set(slot, v) => {
                 self.expr(v);
                 self.op(0x21);
                 uleb(&mut self.code, *slot as u64);

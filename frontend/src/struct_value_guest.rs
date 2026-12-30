@@ -683,7 +683,7 @@ impl MainLower<'_> {
             let mut fields = Vec::new();
             for (i, (field, ty)) in decl.fields.iter().enumerate() {
                 let scratch = initialized.get(field).ok_or_else(|| denied(pos, "missing constructor field"))?;
-                let local = internal("field", id, i);
+                let local = internal("published", id, i);
                 out.push(field_binding(local.clone(), *ty, variable(scratch, pos), pos, writable));
                 fields.push(local);
             }
