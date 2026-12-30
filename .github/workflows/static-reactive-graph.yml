@@ -18,6 +18,9 @@ on:
       - "tests/fixtures/reactive-diamond.atto"
       - "tests/fixtures/reactive-branch.atto"
       - "tests/fixtures/reactive-text.atto"
+      - "tests/fixtures/reactive-scope.atto"
+      - "tests/reactive_signal_arena.cpp"
+      - "src/main/cpp/oreslang/runtime/SignalArena.hpp"
       - 'src/main/cpp/oreslang/runtime/StaticReactiveGraph.hpp'
       - 'tests/static_reactive_graph_test.cpp'
       - '.github/workflows/static-reactive-graph.yml'
@@ -42,6 +45,8 @@ jobs:
         run: |
           "$CXX" -std=c++17 -Wall -Wextra -Werror -pedantic -O"$OPT" -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie -Isrc/main/cpp tests/static_reactive_graph_test.cpp -o graph
           ./graph
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -pedantic -O"$OPT" -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie -Isrc/main/cpp tests/reactive_signal_arena.cpp -o arena
+          ./arena
       - name: Lower Atto to LLVM IR and execute the reactive guest
         env:
           CXX: ${{ matrix.compiler }}
@@ -168,6 +173,14 @@ jobs:
           pair "$branch" 42
           typed=tests/fixtures/reactive-text.atto
           pair "$typed" 42
+          scopes=tests/fixtures/reactive-scope.atto
+          pair "$scopes" 42
+          sed 's/return result/return other/' "$scopes" > sibling.atto
+          pair sibling.atto 12
+          sed 's/child.dispose()/parent.dispose()/' sibling.atto > ancestor.atto
+          pair ancestor.atto 4
+          sed 's/child.dispose()/sibling.dispose()/' "$scopes" > unrelated.atto
+          pair unrelated.atto 12
           sed '/writer.set/d' "$typed" > initial-text.atto
           pair initial-text.atto 7
           sed 's/writer.set("listo ✓");/writer.set("listo ✓"); result.set(9); writer.set("listo ✓");/' "$typed" > repeated-text.atto
@@ -221,6 +234,10 @@ jobs:
             test ! -e bad.wasm
             test ! -e bad.ll
           }
+          for change in 's/return result/const late = leaf.child(); return result/' 's/parent: ReactiveScope/parent: Effect/' 's/sync: Effect/sync: ReactiveScope/' 's/child.dispose()/child.dispose(1)/' 's/return result/return child/'; do
+            sed "$change" "$scopes" > bad.atto
+            reject_graph
+          done
           for change in 's/ReadSignal<string>/Signal<string>/' 's/WriteSignal<string>/ReadSignal<string>/' 's/ReadSignal<string>/ReadSignal<int>/' 's/sync: Effect/sync: Signal<int>/' 's/ready: Computed<bool>/ready: Signal<bool>/' 's/reader.get/writer.get/' 's/writer.set/reader.set/' 's/eq "listo ✓"/eq 0/' 's/return result.get/return reader.get/' 's/reader.get() eq "listo ✓"/status.set("listo ✓")/'; do
             sed "$change" "$typed" > bad.atto
             reject_graph

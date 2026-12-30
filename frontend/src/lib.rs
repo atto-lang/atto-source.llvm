@@ -28,6 +28,7 @@ mod contextual_ir;
 mod contextual_specialization;
 mod struct_value_guest;
 pub mod constructor_delegation_rank;
+pub mod constructor_resources;
 mod array_slot_guest;
 mod native_scalar_c;
 mod physical_layout;
@@ -90,6 +91,24 @@ pub fn compile_with_warnings(source: &str, isolated: bool, observe: impl FnMut(&
     compile_observed(source, false, isolated, observe)
 }
 
+fn compile_struct_tokens(toks: Vec<lexer::Token>, native_c: bool, isolated: bool) -> Result<Vec<u8>, Diagnostic> {
+    let pos = toks[0].pos;
+    let program = struct_value_guest::lower(toks)?;
+    let typed = check::check(&program)?;
+    if typed.heap || typed.strings || !typed.actors.is_empty()
+        || !typed.generators.is_empty() || !typed.globals.is_empty() {
+        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+            "scalar struct lowering must not allocate or use actor/generator/global state"));
+    }
+    if native_c { return native_scalar_c::emit(&typed).map(String::into_bytes); }
+    let bytes = if isolated { wasm::emit_isolated_core(&typed)? } else { wasm::emit(&typed) };
+    if bytes.len() > wasm::MAX_OUTPUT {
+        return Err(Diagnostic::new(pos, "E_OUTPUT_LIMIT",
+            "generated module exceeds 1 MiB"));
+    }
+    Ok(bytes)
+}
+
 fn compile_observed(source: &str, native_c: bool, isolated: bool, mut observe: impl FnMut(&[Diagnostic]))
     -> Result<Vec<u8>, Diagnostic>
 {
@@ -126,6 +145,17 @@ fn compile_observed(source: &str, native_c: bool, isolated: bool, mut observe: i
     // through identity-bearing class or structural shape lowering. Locate
     // top-level declaration headers using lexer tokens, not source text.
     let mut depth = 0usize;
+    // An attachment may precede its owner. An as/end owner may have no
+    // brace body at all, so do not wait for a closing brace to route it.
+    let word = |i: usize| match toks.get(i).map(|t| &t.tok) {
+        Some(lexer::Tok::Ident(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    let member = if word(1) == Some("pub") { 2 } else { 1 };
+    if word(0) == Some("define") && ((word(1) == Some("struct") && word(3) == Some("as"))
+        || (matches!(word(member), Some("constructor" | "mtd")) && word(member + 1) == Some("on"))) {
+        return compile_struct_tokens(toks, native_c, isolated);
+    }
     let mut pending_struct = None;
     for (i, token) in toks.iter().enumerate() {
         if depth == 0 && (matches!(toks.get(i..i.saturating_add(5)),
@@ -155,20 +185,7 @@ fn compile_observed(source: &str, native_c: bool, isolated: bool, mut observe: i
                                 return Err(Diagnostic::new(toks[start].pos, "E_UNSUPPORTED",
                                     "attached struct execution requires leading file-local declarations"));
                             }
-                            let program = struct_value_guest::lower(toks.clone())?;
-                            let typed = check::check(&program)?;
-                            if typed.heap || typed.strings || !typed.actors.is_empty()
-                                || !typed.generators.is_empty() || !typed.globals.is_empty() {
-                                return Err(Diagnostic::new(toks[start].pos, "E_UNSUPPORTED",
-                                    "scalar struct lowering must not allocate or use actor/generator/global state"));
-                            }
-                            if native_c { return native_scalar_c::emit(&typed).map(String::into_bytes); }
-                            let bytes = if isolated { wasm::emit_isolated_core(&typed)? } else { wasm::emit(&typed) };
-                            if bytes.len() > wasm::MAX_OUTPUT {
-                                return Err(Diagnostic::new(toks[start].pos, "E_OUTPUT_LIMIT",
-                                    "generated module exceeds 1 MiB"));
-                            }
-                            return Ok(bytes);
+                            return compile_struct_tokens(toks, native_c, isolated);
                         }
                     }
                 }

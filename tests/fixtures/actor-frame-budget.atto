@@ -1,0 +1,26 @@
+// The native test driver orders messages by physical receipts.
+@ActorFrameBudget(0)
+define actor EmptyBudget as {
+  let total: int = 0;
+  pub fnc on_message(int n): int {
+    total = total + n;
+    return total;
+  }
+}
+@ActorFrameBudget(16) @ActorLifetimeFrameBudget(1)
+define actor OneTurn as {
+  let total: int = 0;
+  pub fnc on_message(int n): int {
+    total = total + n;
+    return total;
+  }
+}
+pub fnc main(): int {
+  const a = spawn EmptyBudget();
+  const b = spawn OneTurn();
+  a.send(7);
+  b.send(42);
+  stop a;
+  stop b;
+  return 42;
+}

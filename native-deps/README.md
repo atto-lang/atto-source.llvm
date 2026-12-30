@@ -72,3 +72,39 @@ The final argument is the canonical decimal byte count (0 through 16777216).
 The helper checks for exact input and EOF. The archive accepts up to 1 MiB.
 The LLVM repository's native-deps/check-persistent.sh exercises fresh readers
 and writers, including Forge when ATTO_FORGE_DRIVER is set.
+
+## Native archive session preview
+
+The opt-in Linux command accepts the ASCII subset of Node's archive-session-v1.
+A scalar or raw byte grant cannot select this mode. Supply an independently
+approved digest and trusted host arguments. Never expose the compiler flag or
+the linked executable to a tenant. The tenant-only driver build refuses it.
+
+```atto
+import store from "native:archive_store";
+pub fnc main(Bytes payload): int {
+  const db = store.open_blocking();
+  defer db.close();
+  const stmt = db.prepare_verify_blocking();
+  defer stmt.close();
+  const int row = db.append_blocking(payload);
+  return stmt.verify_blocking(row, payload);
+}
+```
+
+Invoke the compiler with
+`--native-session-v1 regular archive_store session_blocking HASH SOURCE.atto`.
+Link the emitted object against the matching atto-source.llvm native-deps/launch.c
+and its adjacent session.h. Run the linked executable from a private 0700 working
+directory with arguments
+`regular archive_store session_blocking HASH MANAGER MANIFEST HELPER STORE LENGTH`.
+All four paths must be absolute. The installed archive_store image must support
+the requested operations. Supply exactly LENGTH raw bytes (0 through 1048576)
+on stdin followed by EOF. The executable prints one signed integer on success.
+
+The compiled operation sequence includes at most 64 calls and a scalar result.
+Only one statement can be live. Explicit closes and reverse-order scope cleanup
+never replay a write. A deadline or broken worker stream can leave commit status
+unknown. The Linux launcher uses one 15-second budget for input, calls and
+teardown. Use sh native-deps/check-session-driver.sh for isolated driver tests
+and atto-platform-conformance/native-session-v1 for the real SQLite worker.

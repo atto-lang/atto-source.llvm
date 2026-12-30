@@ -1,0 +1,19 @@
+pub fnc main(): int {
+    const count = Signal<int>(2);
+    const doubled = Computed<int>(|| -> count.get() * 2);
+    const result = Signal<int>(0);
+    const other = Signal<int>(0);
+    const parent: ReactiveScope = ReactiveScope();
+    const child = parent.child();
+    const leaf = child.child();
+    const sibling = parent.child();
+    const sync: Effect = leaf.effect(|| -> { result.set(doubled.get()); });
+    const mirror = sibling.effect(|| -> { other.set(doubled.get()); });
+    batch(|| -> {
+        count.set(5);
+        result.set(42);
+        child.dispose();
+    });
+    count.set(6);
+    return result.get();
+}

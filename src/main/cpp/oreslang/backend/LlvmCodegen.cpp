@@ -2268,6 +2268,10 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     llvm::FunctionCallee actorFramePush, actorFrameStore, actorFrameLoad, actorFramePop;
     std::unordered_map<std::string, llvm::Function*> actorInits, actorHandlers, actorTaskResumes;
     std::unordered_map<std::string, llvm::GlobalVariable*> actorTaskPlans;
+    for (const auto& actor : source.actors)
+        if (actor.explicit_frame_budget && (wasm32_target || cortex_m_target ||
+                !actor.on_message.actor_task_await_name.empty()))
+            throw std::runtime_error("actor frame budgets require synchronous native handlers");
     if (!source.actors.empty() && wasm32_target && tenant_vm_guest) {
         // References are i64 here, and name actors only within the caller's own VM. Each import is
         // checked against exactly this signature when the guest is admitted.
@@ -4644,6 +4648,12 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         auto* ctor = actorInits.at(actor.name);
         llvm::BasicBlock* initial = llvm::BasicBlock::Create(context, "entry", ctor);
         llvm::IRBuilder<> init(initial);
+        if (actor.explicit_frame_budget) {
+            auto configure = module.getOrInsertFunction("oreslang_source_actor_frame_configure",
+                llvm::FunctionType::get(llvm::Type::getVoidTy(context), {i32, i32}, false));
+            init.CreateCall(configure, {llvm::ConstantInt::get(i32, actor.frame_budget),
+                                        llvm::ConstantInt::get(i32, actor.lifetime_frame_budget)});
+        }
         auto a = ctor->arg_begin();
         llvm::Value* heap = &*a++;
         llvm::Value* domain = &*a++;

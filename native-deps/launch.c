@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -46,3 +47,5 @@ int atto_native_launch(int argc, char **argv, const char *pkg, const char *symbo
     execve(argv[5], args, env);
     return 126;
 }
+
+#include "session.h"

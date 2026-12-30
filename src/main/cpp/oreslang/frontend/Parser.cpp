@@ -3089,6 +3089,42 @@ public:
                     program.functions.push_back(std::move(fn));
                     continue;
                 }
+                if (token_.text == "ActorFrameBudget" || token_.text == "ActorLifetimeFrameBudget") {
+                    unsigned depth = 16, lifetime = 0;
+                    bool depth_seen = false, lifetime_seen = false;
+                    do {
+                        const bool cumulative = accept("ActorLifetimeFrameBudget");
+                        if (!cumulative) require("ActorFrameBudget");
+                        bool& seen = cumulative ? lifetime_seen : depth_seen;
+                        if (seen) fail("duplicate actor frame budget");
+                        seen = true;
+                        require("(");
+                        const std::string literal(token_.text);
+                        if (token_.kind != Kind::Integer || literal.empty() || literal.size() > 2 ||
+                            !std::all_of(literal.begin(), literal.end(),
+                                [](char c) { return c >= '0' && c <= '9'; }))
+                            fail("actor frame budget requires a bounded decimal literal");
+                        unsigned value = 0;
+                        for (char digit : literal) value = value * 10 + (digit - '0');
+                        if (cumulative && (!value || value > 64))
+                            fail("@ActorLifetimeFrameBudget requires 1..64");
+                        if (!cumulative && value > 16)
+                            fail("@ActorFrameBudget exceeds native actor frame limit (16)");
+                        (cumulative ? lifetime : depth) = value;
+                        advance();
+                        require(")");
+                    } while (accept("@"));
+                    require("define");
+                    require("actor");
+                    auto actor = actor_declaration();
+                    if (!actor.on_message.actor_task_await_name.empty())
+                        fail("actor frame budgets require synchronous native handlers");
+                    actor.frame_budget = depth;
+                    actor.lifetime_frame_budget = lifetime;
+                    actor.explicit_frame_budget = true;
+                    program.actors.push_back(std::move(actor));
+                    continue;
+                }
                 const MaxActorThreads cap = actor_max_threads_attribute();
                 require("define");
                 require("actor");

@@ -42,6 +42,9 @@ typedef struct {
     uint64_t id;
     OresActorI64Heap* heap;
     OresNativeActorLogicalFramesV1* logical_frames;
+    // Set before READY, accessed only by this incarnation's serial turns.
+    uint32_t frame_budget, lifetime_frames_left;
+    int frame_policy_set, lifetime_limited;
     atomic_int logical_frame_failed;
     OresNativeActorRef ref;
     OresSourceActorInit constructor;
@@ -257,11 +260,32 @@ void oreslang_source_actor_panic(void) {
  * These are not a guest FFI: they are emitted only by LLVM AOT actor handlers.
  * Ref32/ActorRef never carry the private frame store or physical turn token.
  */
+void oreslang_source_actor_frame_configure(uint32_t depth, uint32_t lifetime) {
+    // Only a generated constructor can install a stricter policy. A code
+    // replacement must never replenish an existing incarnation's credit.
+    SourceCallback* scope = current_callback;
+    if (!scope || !scope->initializing || scope->panicked ||
+        scope->owner->frame_policy_set || depth > 16 || lifetime > 64) {
+        oreslang_source_actor_panic();
+        return;
+    }
+    SourceActor* actor = scope->owner;
+    actor->frame_policy_set = 1;
+    actor->frame_budget = depth;
+    actor->lifetime_limited = lifetime != 0;
+    actor->lifetime_frames_left = lifetime;
+}
+
 int oreslang_source_actor_frame_push(void) {
     if (!frame_actor || frame_faulted || frame_active) return reject_compiled_frame();
+    // The scalar ABI admits exactly one root frame, never nested pushes.
+    if (!frame_actor->frame_budget ||
+        (frame_actor->lifetime_limited && !frame_actor->lifetime_frames_left))
+        return reject_compiled_frame();
     if (!ores_logical_frames_v1_push(frame_actor->logical_frames,
                                     frame_turn, &frame_handle))
         return reject_compiled_frame();
+    if (frame_actor->lifetime_limited) --frame_actor->lifetime_frames_left;
     frame_active = 1;
     return 1;
 }
@@ -1408,6 +1432,9 @@ static SourceActor* spawn_actor(
 #endif
     ensure(next_actor_id != 0 && next_actor_id < UINT64_MAX);
     instance->id = next_actor_id++;
+    instance->frame_budget = 16;
+    instance->frame_policy_set = instance->lifetime_limited = 0;
+    instance->lifetime_frames_left = 0;
     instance->constructor = constructor;
     instance->on_message = on_message;
     instance->fields = fields;

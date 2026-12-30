@@ -1,5 +1,6 @@
 #pragma once
 #include "oreslang/frontend/SourceInput.hpp"
+#include "../../../../../native-deps/handle_plan.hpp"
 #include <charconv>
 #include <iostream>
 #include <sstream>
@@ -89,11 +90,32 @@ public:
         if (input.size() > 262144) reject();
         for (unsigned char c : input) if (!c || c >= 127 || c == 27) reject();
     }
-    std::string emit(std::string_view pkg, std::string_view symbol, std::string_view digest) {
+    std::string emit(std::string_view pkg, std::string_view symbol, std::string_view digest, bool session = false) {
         if (pkg.empty() || !letter(pkg.front()) || pkg.size() > 63 ||
             pkg.find_first_not_of("abcdefghijklmnopqrstuvwxyz_0123456789") != pkg.npos ||
             digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != digest.npos)
             reject();
+        std::ostringstream ir;
+        auto constant = [&](const char *key, std::string_view value) {
+            ir << '@' << key << " = private constant [" << (value.size()+1)
+               << " x i8] c\"" << value << "\\00\"\n";
+        };
+        if (session) {
+            std::string plan;
+            if (pkg != "archive_store" || symbol != "session_blocking" ||
+                !atto_native::handle_plan(rest,plan) || plan.empty() || plan.size() > 1024 ||
+                plan.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != plan.npos)
+                reject();
+            constant("pkg",pkg);
+            constant("symbol",symbol);
+            constant("digest",digest);
+            constant("plan",plan);
+            ir << "declare i32 @atto_native_launch_session(i32, ptr, ptr, ptr, ptr, ptr)\n"
+                  "define i32 @main(i32 %argc, ptr %argv) {\n"
+                  "  %status = call i32 @atto_native_launch_session(i32 %argc, ptr %argv, ptr @pkg, ptr @symbol, ptr @digest, ptr @plan)\n"
+                  "  ret i32 %status\n}\n";
+            return ir.str();
+        }
         take("import");
         const auto alias = name();
         take("from");
@@ -124,11 +146,6 @@ public:
         skip();
         if (!rest.empty()) reject();
 
-        std::ostringstream ir;
-        auto constant = [&](const char *key, std::string_view value) {
-            ir << '@' << key << " = private constant [" << (value.size()+1)
-               << " x i8] c\"" << value << "\\00\"\n";
-        };
         constant("pkg",pkg);
         constant("symbol",symbol);
         constant("digest",digest);
@@ -149,7 +166,8 @@ public:
 
 inline int run(int argc, char **argv) {
 #if defined(__linux__) && !defined(ATTO_TENANT_ONLY)
-    if (argc != 7 || std::string_view(argv[1]) != "--native-dep-v1" ||
+    const bool session = argc == 7 && std::string_view(argv[1]) == "--native-session-v1";
+    if (argc != 7 || (!session && std::string_view(argv[1]) != "--native-dep-v1") ||
         std::string_view(argv[2]) != "regular") {
         std::cerr << "E_NATIVE_DENIED\n";
         return 1;
@@ -163,7 +181,7 @@ inline int run(int argc, char **argv) {
         const auto id = ores_source_identity(info);
         const auto source = read_regular_source(argv[6], limit, "limit", nullptr, &id);
         require_valid_source_utf8(source);
-        const auto ir = Parser(source).emit(argv[3],argv[4],argv[5]);
+        const auto ir = Parser(source).emit(argv[3],argv[4],argv[5],session);
         std::cout << ir << std::flush;
         return std::cout ? 0 : 1;
     } catch (const std::exception&) {

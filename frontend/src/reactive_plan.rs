@@ -357,6 +357,11 @@ pub fn parse(source: &str) -> R<Vec<Op>> {
     let mut sinks = BTreeSet::new();
     let mut schedule = Schedule::default();
     let mut handles = BTreeMap::new();
+    // One bit per declaration. Every scope owns itself and is linked to
+    // all its ancestors. Only terminal effects may belong to a scope.
+    let mut scopes = BTreeMap::<usize, u64>::new();
+    let mut owners = [0u64; 64];
+    let mut closed = 0u64;
     let mut depth = 0;
     p.take(&[
         id("pub"),
@@ -413,7 +418,7 @@ pub fn parse(source: &str) -> R<Vec<Op>> {
             let annotation = if p.tokens.as_slice().first() == Some(&Colon) {
                 p.take(&[Colon])?;
                 let kind = p.next()?;
-                let payload = if kind == id("Effect") {
+                let payload = if kind == id("Effect") || kind == id("ReactiveScope") {
                     None
                 } else {
                     Some(p.payload()?)
@@ -429,7 +434,27 @@ pub fn parse(source: &str) -> R<Vec<Op>> {
                 write: false,
                 payload: Payload::Int,
             };
-            match p.next()? {
+            let mut constructor = p.next()?;
+            let mut owner = 0;
+            if let Ident(ref name) = constructor {
+                if let Some(mask) = names.get(name).and_then(|b| scopes.get(&b.slot)) {
+                    if closed & mask != 0 {
+                        return Err("scope already disposed");
+                    }
+                    owner = *mask;
+                    p.take(&[Dot])?;
+                    constructor = match p.next()? {
+                        Ident(method) if method == "child" => id("ReactiveScope"),
+                        Ident(method) if method == "effect" => id("Effect"),
+                        _ => return Err("unsupported scope operation"),
+                    };
+                }
+            }
+            match constructor {
+                Ident(s) if s == "ReactiveScope" => {
+                    p.take(&[LParen])?;
+                    scopes.insert(slot, owner | (1u64 << slot));
+                }
                 Ident(s) if s == "Signal" => {
                     b.payload = p.payload()?;
                     p.take(&[LParen])?;
@@ -500,6 +525,7 @@ pub fn parse(source: &str) -> R<Vec<Op>> {
                         return Err("invalid effect or feedback");
                     }
                     p.take(&[Dot, id("get"), LParen, RParen, RParen, Semi, RBrace])?;
+                    owners[sink.slot] = owner;
                     handles.insert(slot, sink.slot);
                     schedule.refresh(BTreeSet::from([src.slot]));
                     schedule.ops.push(Op::Observe(src.slot, sink.slot));
@@ -523,7 +549,9 @@ pub fn parse(source: &str) -> R<Vec<Op>> {
             }
             p.take(&[RParen, Semi])?;
             if let Some((kind, payload)) = annotation {
-                let actual = if handles.contains_key(&slot) {
+                let actual = if scopes.contains_key(&slot) {
+                    (id("ReactiveScope"), None)
+                } else if handles.contains_key(&slot) {
                     (id("Effect"), None)
                 } else {
                     let name = match (b.read, b.write) {
@@ -545,6 +573,12 @@ pub fn parse(source: &str) -> R<Vec<Op>> {
                 return Err("write before computed observation");
             }
             let b = names.get(&key).ok_or("unknown target")?;
+            if scopes.contains_key(&b.slot) {
+                p.take(&[Dot, id("dispose"), LParen, RParen, Semi])?;
+                closed |= 1u64 << b.slot;
+                schedule.effects.retain(|&(_, d)| owners[d] & closed == 0);
+                continue;
+            }
             if let Some(&sink) = handles.get(&b.slot) {
                 p.take(&[Dot, id("dispose"), LParen, RParen, Semi])?;
                 schedule.effects.retain(|&(_, d)| d != sink);
