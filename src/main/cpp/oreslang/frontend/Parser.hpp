@@ -210,6 +210,7 @@ struct Parameter {
     enum class Passing { Automatic, Direct };
     Passing passing = Passing::Automatic;
     bool rebindable = false;
+    bool implicit_class_reader = false;
 };
 
 // Immutable, lexical i64 slot with initializer-before-publication semantics.

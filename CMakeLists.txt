@@ -765,6 +765,9 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME native-lifetime-context
+        COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=$<TARGET_FILE:oreslang-llvmc>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/lifetime_context.cmake")
     # Host-only Symbol tagged-key wire v1 foundation. This does not yet
     # establish LLVM guest lowering or Unicode NFC/full Java parity.
     add_executable(oreslang-symbol-key-codec-v1-test

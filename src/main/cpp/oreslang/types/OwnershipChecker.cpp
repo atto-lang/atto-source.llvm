@@ -142,7 +142,7 @@ Loan acquire(const Expression& expr, Mode expected, Locals& locals) {
     if (source.heap_owned && exclusive)
         reject(expr, "ownership violation: native owned int mutable borrow needs handle-aware writeback");
     if (source.mode == Mode::Borrow && exclusive)
-        reject(expr, "cannot mutably reborrow shared parameter '" + root->name + "'");
+        reject(expr, "E_BORROW: cannot mutably reborrow shared parameter '" + root->name + "'");
     if (exclusive && source.mode == Mode::Value && !source.mutable_owner)
         reject(expr, "cannot mutably borrow immutable owner '" + root->name + "'");
     if (source.moved)
@@ -256,15 +256,16 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
                 reject(argument, "ownership violation: by-value class parameters require move/drop lowering");
             check_value(argument, locals, functions);
         } else {
-            // Bounded implicit forwarding of an existing class formal.
-            // Normalize to the exact explicit loan operation before checking;
-            // never mint authority for owners, local views, scalar values,
-            // mutable destinations, hidden array regions or unproven places.
+            // Forward existing class loans or lend an owned local to a
+            // verified projection reader. Both enter acquire() in lexical
+            // order with the same conflict checks as an explicit borrow.
             if (parameter.mode == Mode::Borrow && !parameter.class_name.empty() &&
                     argument.kind == Expression::Kind::Variable) {
                 const auto source = locals.find(argument.name);
-                if (source != locals.end() && source->second.incoming_borrow &&
-                    source->second.mode != Mode::Value && !source->second.record_view &&
+                if (source != locals.end() &&
+                    ((source->second.incoming_borrow && source->second.mode != Mode::Value) ||
+                     (parameter.implicit_class_reader && source->second.mode == Mode::Value)) &&
+                    !source->second.record_view &&
                     !source->second.class_name.empty() &&
                     source->second.class_array_fields.empty() && !argument.native_box_read) {
                     auto original = std::make_unique<Expression>(std::move(argument));
@@ -278,6 +279,10 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
                     argument = std::move(normalized);
                 }
             }
+            if (parameter.implicit_class_reader && argument.kind == Expression::Kind::Take)
+                reject(argument, "E_BORROW: cannot consume an argument to a shared reader");
+            if (parameter.implicit_class_reader && argument.kind == Expression::Kind::Call)
+                reject(argument, "E_BORROW_AMBIGUOUS: bind the returned owner before lending it");
             // Identical lifetime, alias, type and moved-state checks for both
             // spellings. The normalized node also drives ordinary LLVM lowering.
             Loan loan = acquire(argument, parameter.mode, locals);

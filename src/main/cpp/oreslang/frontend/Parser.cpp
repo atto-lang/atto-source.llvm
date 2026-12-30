@@ -7023,7 +7023,13 @@ private:
                 } else require("int");
                 require(">"); require("("); require(")");
                 binding.int_array = binding.owner_mutable = true;
-            } else if (token_.text == "val" && [&] {
+            } else if ((token_.text == "let" && [&] {
+                    Lexer look = lexer_;
+                    const auto name = look.next();
+                    return name.kind == Kind::Identifier && name.text != "mut" &&
+                        look.next().text == "=" && look.next().text == "new" &&
+                        public_class_fields_.count(std::string(look.next().text));
+                }()) || (token_.text == "val" && [&] {
                     // An inferred owned Array<String> is admitted only
                     // for String.split_literal(String); the result has a
                     // compiler-owned cleanup shadow, never a raw pointer.
@@ -7032,14 +7038,15 @@ private:
                     return name.kind == Kind::Identifier &&
                            look.next().text == "=" &&
                            look.next().text != "spawn"; // authenticated ActorRef path below
-                }()) {
+                }())) {
+                const bool mutable_value = token_.text == "val";
                 advance();
                 binding.name = identifier();
                 require("=");
                 // Preserve the nominal owner for a direct constructor. This
-                // uses the same class slot, validation and cleanup as val C x.
+                // uses the same class slot, validation and cleanup as a typed owner.
                 if (accept("new")) {
-                    binding.owner_mutable = true;
+                    binding.owner_mutable = mutable_value;
                     binding.class_name = type_identifier();
                     require("(");
                     if (!accept(")")) {
@@ -12762,6 +12769,9 @@ private:
         else if (sum_variant(token_.text)) { expr->name = token_.text; advance(); }
         else expr->name = identifier();
         if (module_names_.count(expr->name) && accept(".")) expr->name += "." + identifier();
+        if ((expr->name == "lt" || expr->name == "lifetime") && token_.text == "!" &&
+                token_.offset == offset + expr->name.size() && peek_next().text == "(")
+            fail("E_LIFETIME_CONTEXT: declare lt! a in the signature and use lt=a on borrowed types");
         if (token_.text == "!") return macro_expression(expr->name, offset);
         if (generic_call_type_arguments_ahead()) {
             require("<");
@@ -15029,6 +15039,22 @@ private:
                             !matched->return_class.empty() || !matched->return_sum.empty())
                         throw std::runtime_error(
                             "native inferred scalar call lacks a proven scalar return");
+                    // Inference concerns the scalar result. Named class
+                    // operands of a projection are checked as loans by
+                    // validate_i64_ownership, never coerced into scalars.
+                    if (!expr.arguments.empty() &&
+                            std::all_of(expr.argument_names.begin(), expr.argument_names.end(),
+                                [](const std::string& label) { return label.empty(); }) &&
+                            std::all_of(matched->parameters.begin(), matched->parameters.end(),
+                                [](const Parameter& p) { return p.implicit_class_reader; })) {
+                        for (const auto& arg : expr.arguments) {
+                            const auto* place = arg.get();
+                            if (place && place->kind == K::Borrow) place = place->left.get();
+                            if (!place || place->kind != K::Variable)
+                                throw std::runtime_error("E_BORROW_AMBIGUOUS: reader requires a named class owner");
+                        }
+                        return;
+                    }
                 }
                 auto child = [&](const std::unique_ptr<Expression>& value) {
                     if (value) check_inferred_scalar_shape(*value, depth + 1);
@@ -16209,6 +16235,35 @@ void resolve_and_validate_program(Program& program) {
     resolve_native_methods(program);
     resolve_native_sums(program);
     resolve_future_pipeline_contracts(program);
+    // A closed, synchronous projection cannot store, return or consume a
+    // class reference. Give plain class parameters the existing shared ABI
+    // only for this shape. Other signatures still need explicit authority.
+    for (auto& fn : program.functions) {
+        if (!fn.result || fn.returns_void || !fn.return_class.empty() || !fn.return_sum.empty() ||
+                fn.return_type != ScalarType::I64 || (fn.exported && fn.method_owner.empty()) || fn.foreign_import ||
+                fn.async_source_i64 || fn.scalar_while || fn.bounded_actor_churn ||
+                !fn.locals.empty() || !fn.statements.empty() || !fn.early_returns.empty() ||
+                !fn.actor_actions.empty() || !fn.actor_field_writes.empty() || !fn.actor_spawns.empty() ||
+                !fn.actor_task_await_name.empty() || !fn.ready_await_actor.empty() || !fn.done_await_actor.empty() ||
+                !fn.source_tasks.empty() || !fn.future_pipelines.empty() || fn.caught_throw_value ||
+                !fn.caught_throw_defers.empty() || !fn.generic_parameters.empty() ||
+                !fn.c_export_u32_symbol.empty() || fn.has_declared_effects || (fn.native_internal && fn.method_owner.empty())) continue;
+        using K = Expression::Kind;
+        const auto field_read = [&](const Expression& e) {
+            if (e.kind != K::Field || !e.left || e.left->kind != K::Variable) return false;
+            return std::any_of(fn.parameters.begin(), fn.parameters.end(), [&](const Parameter& p) {
+                return p.name == e.left->name && !p.class_name.empty() && p.name != "self";
+            });
+        };
+        const auto& e = *fn.result;
+        if (!field_read(e) && !((e.kind == K::Add || e.kind == K::Subtract) &&
+                e.left && e.right && field_read(*e.left) && field_read(*e.right))) continue;
+        for (auto& p : fn.parameters) {
+            if (p.mode != Parameter::Mode::Value || p.class_name.empty() || p.name == "self") continue;
+            p.mode = Parameter::Mode::Borrow;
+            p.implicit_class_reader = true;
+        }
+    }
     Parser::validate_complete(program);
     validate_i64_ownership(program);
     try {
