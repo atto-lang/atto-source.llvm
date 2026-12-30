@@ -2178,7 +2178,14 @@ public:
         }
         if (!started) {
             if (source_root_mode && !listener_ready.load(std::memory_order_acquire)) {
-                if (!stop_requested.load(std::memory_order_acquire)) return;
+                if (!stop_requested.load(std::memory_order_acquire)) {
+                    // Source may print before it opens the HTTP listener.
+                    // The VM output readiness service is already live.
+                    process_io();
+                    flush_outputs();
+                    if (io_completions.has_ready()) notify_control();
+                    return;
+                }
             } else { started = true; arm_listener(); }
         }
         if (stop_requested.load(std::memory_order_acquire) && !closing) {
