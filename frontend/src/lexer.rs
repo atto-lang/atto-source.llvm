@@ -8,6 +8,11 @@
 
 use crate::diag::{Diagnostic, Pos};
 
+// Generated subset of atto-common-source diagnostics.rs
+const E_BANG_KEYWORD_WHITESPACE: &str = "E_BANG_KEYWORD_WHITESPACE";
+const E_REMOVED_RT_FAIL: &str = "E_REMOVED_RT_FAIL";
+
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tok {
     Ident(String),
@@ -154,21 +159,28 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 bump!();
             }
             // Ordinary identifiers and exact comparisons remain independent.
-            if matches!(s.as_str(), "checkpoint" | "fork" | "migrate" | "hibernate"
+            let suffix_len = match (s.as_str(), chars.get(i + 1)) {
+                ("copy", Some('!')) | ("trap", Some('?')) => 2,
+                _ => 1,
+            };
+            if matches!(s.as_str(), "trap" | "throw" | "raise" | "panic" | "copy"
+                | "take" | "move" | "borrow" | "share" | "pin" | "drop"
+                | "pipe" | "rpipe" | "stop" | "expand"
+                | "checkpoint" | "fork" | "migrate" | "hibernate"
                 | "restore" | "suspend" | "resume" | "terminate")
                 && chars.get(i) == Some(&'!') && chars.get(i + 1) != Some(&'=')
                 && !(chars.get(i + 1) == Some(&'e') && chars.get(i + 2) == Some(&'q')
                     && chars.get(i + 3).map_or(true, |c| !c.is_alphanumeric() && *c != '_'))
-                && !chars.get(i + 1).is_some_and(|c| matches!(*c, ' ' | '\t' | '\r' | '\n' | '\u{b}' | '\u{c}'))
+                && !chars.get(i + suffix_len).is_some_and(|c| matches!(*c, ' ' | '\t' | '\r' | '\n' | '\u{b}' | '\u{c}'))
             {
-                return Err(Diagnostic::new(pos, "E_BANG_KEYWORD_WHITESPACE",
-                    "whitespace required after lifecycle bang"));
+                return Err(Diagnostic::new(pos, E_BANG_KEYWORD_WHITESPACE,
+                    "whitespace required after bang keyword"));
             }
             // Match complete adjacent identifier tokens across lexical trivia.
             if s == "fail" {
                 if let Some(previous) = out.last() {
                     if matches!(&previous.tok, Tok::Ident(name) if name == "rt") {
-                        return Err(Diagnostic::new(previous.pos, "E_REMOVED_RT_FAIL",
+                        return Err(Diagnostic::new(previous.pos, E_REMOVED_RT_FAIL,
                             "use typed throw! or raise!"));
                     }
                 }
