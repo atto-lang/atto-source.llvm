@@ -30,7 +30,11 @@ enum {
  * fixed on first acquisition, zero-initialized once. Pointer is hidden
  * from all guest types and retired with the root. Request scratch opens
  * after an accept result and retires on every dispatch/response exit.
- * Persistent root storage remains valid across scratch and carrier resumes. */
+ * Persistent root storage remains valid across scratch and carrier resumes.
+ * Runtime attaches the invocation's NativeRecordRegion root holder and
+ * no-output String region before these callbacks; request scratch has its
+ * own record generation. The compiler retires native array scratch marks
+ * and may not store scratch values into persistent root storage. */
 int32_t ores_source_http_root_storage(OresSourceHttpRootContextV1* context,
     uint64_t bytes, uint64_t alignment, void** storage_out);
 int32_t ores_source_http_root_request_begin(OresSourceHttpRootContextV1* context);

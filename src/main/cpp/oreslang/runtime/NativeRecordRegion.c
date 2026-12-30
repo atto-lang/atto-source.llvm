@@ -36,7 +36,21 @@ typedef struct {
     int active, failed;
 } Region;
 static _Thread_local Region region;
+/* The source root holder owns two independent invocation generations.
+ * Attaching lends them to exactly one scheduler carrier. The holder is
+ * runtime-owned, never guest-addressable, and survives carrier migration. */
+struct OresRecordRegionRootHolder {
+    _Atomic int attached; /* 0 detached, 1 attached, 2 retiring */
+    Region root;
+    Region scratch;
+};
+static _Thread_local OresRecordRegionRootHolder* root_holder;
 static _Atomic uint32_t next_generation = 1;
+
+static Region* current_region(void) {
+    if (!root_holder) return &region;
+    return root_holder->scratch.active ? &root_holder->scratch : &root_holder->root;
+}
 #ifdef ORESLANG_RECORD_TEST_ALLOC_FAILURE
 static _Thread_local int64_t fail_after = -1;
 void ores_record_test_fail_after(int64_t attempts) { fail_after = attempts; }
@@ -51,8 +65,8 @@ static int allocation_allowed(void) {
 static int allocation_allowed(void) { return 1; }
 #endif
 
-int64_t ores_record_region_begin(void) {
-    if (region.active) { region.failed = 1; return 1; }
+static int64_t begin_region(Region* r) {
+    if (r->active) { r->failed = 1; return 1; }
     uint32_t generation = atomic_load_explicit(&next_generation, memory_order_relaxed);
     for (;;) {
         /* Signed guest handles stay positive. Exhaustion never recycles. */
@@ -60,10 +74,15 @@ int64_t ores_record_region_begin(void) {
         if (atomic_compare_exchange_weak_explicit(&next_generation, &generation,
                 generation + 1, memory_order_relaxed, memory_order_relaxed)) break;
     }
-    memset(&region, 0, sizeof region);
-    region.generation = generation;
-    region.active = 1;
+    memset(r, 0, sizeof *r);
+    r->generation = generation;
+    r->active = 1;
     return 0;
+}
+
+int64_t ores_record_region_begin(void) {
+    if (root_holder) { current_region()->failed = 1; return 1; }
+    return begin_region(&region);
 }
 
 /* One growth event (one allocation attempt) covers both arrays, so the
@@ -99,7 +118,7 @@ static int grow(Region* r, size_t need_bytes) {
 
 int64_t ores_record_new_mutable(int64_t schema, int64_t fields, const int64_t* values,
                               uint64_t writable_fields) {
-    Region* r = &region;
+    Region* r = current_region();
     if (!r->active || r->failed || schema <= 0 || fields < 0 || fields > FIELD_LIMIT ||
             (fields != 0 && !values) || r->count >= RECORD_LIMIT ||
             (fields >= 0 && fields <= FIELD_LIMIT && (writable_fields >> (unsigned)fields) != 0)) {
@@ -127,31 +146,41 @@ int64_t ores_record_new(int64_t schema, int64_t fields, const int64_t* values) {
 
 /* Validate a handle; on success copy out the header and return the byte offset
  * of field 0. Never returns or caches a pointer: growth may move the arena. */
-static int lookup(int64_t handle, int64_t schema, RecordHeader* header, size_t* fields_at) {
-    Region* r = &region;
+static int lookup(int64_t handle, int64_t schema, RecordHeader* header,
+                  size_t* fields_at, Region** owner) {
+    Region* current = current_region();
     const uint64_t token = (uint64_t)handle;
+    const uint32_t generation = (uint32_t)(token >> 32);
     const uint32_t slot = (uint32_t)token;
-    if (!r->active || r->failed || handle <= 0 || schema <= 0 ||
-            (uint32_t)(token >> 32) != r->generation || slot == 0 || slot > r->count) {
-        r->failed = 1;
+    Region* r = current;
+    /* Persistent records are readable from a request scratch turn. A
+     * scratch handle always names its own unique generation; closing or
+     * recreating scratch can never resurrect an old capability. */
+    if (root_holder && root_holder->scratch.active && generation == root_holder->root.generation)
+        r = &root_holder->root;
+    if (!current->active || current->failed || !r->active || r->failed ||
+            handle <= 0 || schema <= 0 || generation != r->generation || slot == 0 || slot > r->count) {
+        current->failed = 1;
         return 0;
     }
     const size_t at = r->index[slot - 1];
     memcpy(header, r->arena + at, sizeof *header);
     if (header->schema != schema) {
-        r->failed = 1;
+        current->failed = 1;
         return 0;
     }
     *fields_at = at + sizeof(RecordHeader);
+    *owner = r;
     return 1;
 }
 
 int64_t ores_record_check_shape(int64_t handle, int64_t schema, int64_t fields) {
-    if (fields < 0 || fields > FIELD_LIMIT) { region.failed = 1; return 1; }
+    if (fields < 0 || fields > FIELD_LIMIT) { current_region()->failed = 1; return 1; }
     RecordHeader header;
     size_t at;
-    if (!lookup(handle, schema, &header, &at) || header.count != (uint64_t)fields) {
-        region.failed = 1;
+    Region* owner;
+    if (!lookup(handle, schema, &header, &at, &owner) || header.count != (uint64_t)fields) {
+        current_region()->failed = 1;
         return 1;
     }
     return 0;
@@ -160,36 +189,44 @@ int64_t ores_record_check_shape(int64_t handle, int64_t schema, int64_t fields) 
 int64_t ores_record_check(int64_t handle, int64_t schema) {
     RecordHeader header;
     size_t at;
-    return lookup(handle, schema, &header, &at) ? 0 : 1;
+    Region* owner;
+    return lookup(handle, schema, &header, &at, &owner) ? 0 : 1;
 }
 
 int64_t ores_record_set(int64_t handle, int64_t schema, int64_t field, int64_t value) {
     RecordHeader header;
     size_t at;
-    if (!lookup(handle, schema, &header, &at) || field < 0 || (uint64_t)field >= header.count ||
+    Region* owner;
+    Region* current = current_region();
+    if (!lookup(handle, schema, &header, &at, &owner) || owner != current ||
+            field < 0 || (uint64_t)field >= header.count ||
             !(header.writable_fields & (UINT32_C(1) << (unsigned)field))) {
-        region.failed = 1;
+        /* The request scratch profile holds only a read view of persistent
+         * records. An untyped scalar slot cannot establish that an incoming
+         * value is independent of scratch lifetime, so even a root writable
+         * field is sealed for the duration of a scratch turn. */
+        current->failed = 1;
         return 1;
     }
-    memcpy(region.arena + at + (size_t)field * sizeof(int64_t), &value, sizeof value);
+    memcpy(owner->arena + at + (size_t)field * sizeof(int64_t), &value, sizeof value);
     return 0;
 }
 
 int64_t ores_record_get(int64_t handle, int64_t schema, int64_t field) {
     RecordHeader header;
     size_t at;
-    if (!lookup(handle, schema, &header, &at)) return 0;
+    Region* owner;
+    if (!lookup(handle, schema, &header, &at, &owner)) return 0;
     if (field < 0 || (uint64_t)field >= header.count) {
-        region.failed = 1;
+        current_region()->failed = 1;
         return 0;
     }
     int64_t value;
-    memcpy(&value, region.arena + at + (size_t)field * sizeof(int64_t), sizeof value);
+    memcpy(&value, owner->arena + at + (size_t)field * sizeof(int64_t), sizeof value);
     return value;
 }
 
-int64_t ores_record_region_end(void) {
-    Region* r = &region;
+static int64_t end_region(Region* r) {
     if (!r->active) return 1;
     const int64_t result = r->failed ? 1 : 0;
     volatile unsigned char* bytes = (volatile unsigned char*)r->arena;
@@ -200,4 +237,58 @@ int64_t ores_record_region_end(void) {
     free(r->index);
     memset(r, 0, sizeof *r);
     return result;
+}
+
+int64_t ores_record_region_end(void) {
+    if (root_holder) { current_region()->failed = 1; return 1; }
+    return end_region(&region);
+}
+
+int32_t ores_record_region_root_create(OresRecordRegionRootHolder** out) {
+    if (!out || *out) return 0;
+    OresRecordRegionRootHolder* holder = calloc(1, sizeof *holder);
+    if (!holder) return 0;
+    atomic_init(&holder->attached, 0);
+    if (begin_region(&holder->root)) { free(holder); return 0; }
+    *out = holder;
+    return 1;
+}
+
+int32_t ores_record_region_root_attach(OresRecordRegionRootHolder* holder) {
+    if (!holder || root_holder || region.active) return 0;
+    int detached = 0;
+    if (!atomic_compare_exchange_strong_explicit(&holder->attached, &detached, 1,
+            memory_order_acquire, memory_order_relaxed)) return 0;
+    root_holder = holder;
+    return 1;
+}
+
+int32_t ores_record_region_root_detach(OresRecordRegionRootHolder* holder) {
+    if (!holder || root_holder != holder) return 0;
+    root_holder = NULL;
+    atomic_store_explicit(&holder->attached, 0, memory_order_release);
+    return 1;
+}
+
+int32_t ores_record_region_root_drop(OresRecordRegionRootHolder* holder) {
+    if (!holder) return 0;
+    int detached = 0;
+    if (!atomic_compare_exchange_strong_explicit(&holder->attached, &detached, 2,
+            memory_order_acquire, memory_order_relaxed)) return 0;
+    /* An authenticated root cancellation may retire a parked scratch turn.
+     * Both regions are scrubbed even if either became poisoned. */
+    if (holder->scratch.active) (void)end_region(&holder->scratch);
+    (void)end_region(&holder->root);
+    free(holder);
+    return 1;
+}
+
+int32_t ores_record_region_scratch_begin(void) {
+    if (!root_holder || root_holder->root.failed || root_holder->scratch.active) return 0;
+    return begin_region(&root_holder->scratch) == 0;
+}
+
+int32_t ores_record_region_scratch_end(void) {
+    if (!root_holder || !root_holder->scratch.active) return 0;
+    return end_region(&root_holder->scratch) == 0;
 }

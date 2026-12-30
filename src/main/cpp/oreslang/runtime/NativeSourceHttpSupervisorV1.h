@@ -70,6 +70,10 @@ enum {
  * a callback reports SUSPENDED, and retires root storage on terminal exit. */
 int64_t oreslang_source_http_main_init(OresSourceHttpRootContextV1* context);
 int64_t oreslang_source_http_main_resume(OresSourceHttpRootContextV1* context, int64_t resume_pc);
+/* Exactly once on the authenticated terminal/cleanup carrier, including
+ * cancellation while parked. The compiler retires its persistent native
+ * array/context allocations; it cannot schedule another source wake. */
+void oreslang_source_http_main_retire(OresSourceHttpRootContextV1* context);
 
 #ifdef __cplusplus
 }

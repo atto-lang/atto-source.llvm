@@ -1,5 +1,7 @@
 #include "oreslang/runtime/NativeRecordRegion.h"
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #define require(c) do { if (!(c)) { fprintf(stderr, "record region: line %d: %s\n", __LINE__, #c); abort(); } } while (0)
@@ -26,6 +28,96 @@ static void* foreign_write_only(void* argument) {
     require(ores_record_region_end() == 1);
     return NULL;
 }
+typedef struct {
+    OresRecordRegionRootHolder* holder;
+    int64_t persistent;
+    int64_t scratch;
+    _Atomic int phase;
+} RootProbe;
+
+static void* migrate_root(void* argument) {
+    RootProbe* probe = argument;
+    const int64_t value = 17;
+    require(ores_record_region_root_attach(probe->holder) == 1);
+    require(ores_record_get(probe->persistent, 1, 0) == 42);
+    require(ores_record_region_scratch_begin() == 1);
+    probe->scratch = ores_record_new_mutable(1, 1, &value, 1);
+    require(probe->scratch != 0 && probe->scratch != probe->persistent);
+    require(ores_record_get(probe->persistent, 1, 0) == 42);
+    require(ores_record_set(probe->scratch, 1, 0, 29) == 0);
+    atomic_store_explicit(&probe->phase, 1, memory_order_release);
+    while (atomic_load_explicit(&probe->phase, memory_order_acquire) != 2) sched_yield();
+    /* A real suspended turn may migrate with a live scratch region. */
+    require(ores_record_region_root_detach(probe->holder) == 1);
+    return NULL;
+}
+
+static void root_holder_profile(void) {
+    OresRecordRegionRootHolder* holder = NULL;
+    const int64_t value = 42;
+    require(ores_record_region_root_create(NULL) == 0);
+    require(ores_record_region_root_create(&holder) == 1 && holder);
+    require(ores_record_region_root_create(&holder) == 0);
+    require(ores_record_region_begin() == 0);
+    require(ores_record_region_root_attach(holder) == 0);
+    require(ores_record_region_end() == 0);
+    require(ores_record_region_root_attach(holder) == 1);
+    int64_t persistent = ores_record_new_mutable(1, 1, &value, 1);
+    require(persistent != 0);
+    require(ores_record_region_root_attach(holder) == 0);
+    require(ores_record_region_root_drop(holder) == 0);
+    require(ores_record_region_root_detach(holder) == 1);
+    require(ores_record_region_root_detach(holder) == 0);
+
+    RootProbe probe = {.holder = holder, .persistent = persistent, .scratch = 0};
+    atomic_init(&probe.phase, 0);
+    pthread_t carrier;
+    require(pthread_create(&carrier, NULL, migrate_root, &probe) == 0);
+    while (atomic_load_explicit(&probe.phase, memory_order_acquire) != 1) sched_yield();
+    require(ores_record_region_root_attach(holder) == 0);
+    require(ores_record_region_root_drop(holder) == 0);
+    atomic_store_explicit(&probe.phase, 2, memory_order_release);
+    require(pthread_join(carrier, NULL) == 0);
+
+    require(ores_record_region_root_attach(holder) == 1);
+    require(ores_record_get(probe.scratch, 1, 0) == 29);
+    require(ores_record_get(persistent, 1, 0) == 42);
+    require(ores_record_region_scratch_begin() == 0);
+    require(ores_record_region_scratch_end() == 1);
+    require(ores_record_region_scratch_end() == 0);
+    /* A freshly allocated same-index scratch record has a new generation.
+     * Stale access poisons only scratch, preserving the persistent root. */
+    require(ores_record_region_scratch_begin() == 1);
+    int64_t replacement = ores_record_new_mutable(1, 1, &value, 1);
+    require(replacement != probe.scratch && replacement != persistent);
+    require(ores_record_get(probe.scratch, 1, 0) == 0);
+    require(ores_record_region_scratch_end() == 0);
+    require(ores_record_get(persistent, 1, 0) == 42);
+    /* Scratch must never store a transient or any untyped scalar into the
+     * persistent region. A rejected write leaves the root unchanged. */
+    require(ores_record_region_scratch_begin() == 1);
+    require(ores_record_set(persistent, 1, 0, 99) == 1);
+    require(ores_record_region_scratch_end() == 0);
+    require(ores_record_get(persistent, 1, 0) == 42);
+    require(ores_record_set(persistent, 1, 0, 43) == 0);
+    require(ores_record_region_root_detach(holder) == 1);
+
+    OresRecordRegionRootHolder* other = NULL;
+    require(ores_record_region_root_create(&other) == 1);
+    require(ores_record_region_root_attach(other) == 1);
+    require(ores_record_get(persistent, 1, 0) == 0);
+    require(ores_record_region_root_detach(other) == 1);
+    require(ores_record_region_root_drop(other) == 1);
+    require(ores_record_region_root_attach(holder) == 1);
+    require(ores_record_get(persistent, 1, 0) == 43);
+    /* A cancelled parked request may leave scratch active; terminal holder
+     * retirement still scrubs both regions exactly once. */
+    require(ores_record_region_scratch_begin() == 1);
+    require(ores_record_new(1, 1, &value) != 0);
+    require(ores_record_region_root_detach(holder) == 1);
+    require(ores_record_region_root_drop(holder) == 1);
+}
+
 int main(void) {
     const int64_t values[] = {13, 29};
     require(ores_record_region_begin() == 0);
@@ -144,9 +236,12 @@ int main(void) {
     for (int i = 0; i < 65536; ++i) require(ores_record_new(1, 2, values) != 0);
     require(ores_record_new(1, 2, values) == 0);
     require(ores_record_region_end() == 1);
+    root_holder_profile();
     ores_record_test_exhaust_generation();
+    OresRecordRegionRootHolder* exhausted = NULL;
+    require(ores_record_region_root_create(&exhausted) == 0 && !exhausted);
     require(ores_record_region_begin() == 1);
     require(ores_record_region_begin() == 1);
-    puts("PASS record generation, writable masks, stable mutation, schema, quota, thread confinement and failure cleanup");
+    puts("PASS record generation, writable masks, stable mutation, schema, quota, thread confinement, detachable root/scratch and failure cleanup");
     return 0;
 }
