@@ -238,6 +238,7 @@ int parse_headers(std::string_view bytes, std::size_t end, RequestFrame& frame, 
 struct Connection {
     Fd fd;
     std::uint32_t incarnation = 0;
+    std::uint16_t diagnostic_peer_port = 0;
     bool used = false, pending = false, busy = false, close = false;
     bool admitted = false, root_reply = false, post_wire_pending = false, wire_final = true, aborted = false;
     OresSourceHttpRootContextV1* root_reply_owner = nullptr;
@@ -584,6 +585,30 @@ class Server {
     std::size_t pending_dispatches = 0;
     std::uint64_t accepted = 0, completed = 0, bad_frames = 0, mailbox_retries = 0, fresh_restarts = 0;
     std::uint64_t queue_ns = 0, actor_ns = 0, completion_ns = 0, exchange_ns = 0, errors = 0;
+    // Diagnostic-only receipt. The transport's single logical control lane
+    // owns these bounded counters and events; the external host reads after
+    // all VM carriers have drained. No guest bytes or headers are recorded.
+    struct TransportEvent {
+        const char* reason = nullptr;
+        std::uint64_t stamp = 0;
+        std::size_t slot = 0;
+        std::uint32_t incarnation = 0;
+        std::uint16_t peer_port = 0;
+        int code = 0;
+        std::uint32_t io_flags = 0;
+        std::size_t input_size = 0, output_size = 0, sent = 0;
+        bool admitted = false, close = false;
+    };
+    std::array<TransportEvent, 128> diagnostic_events{};
+    std::uint64_t diagnostic_event_count = 0;
+    std::array<std::uint64_t, 600> diagnostic_status_counts{};
+    void record_transport_event(const char* reason, std::size_t i, int code = 0, std::uint32_t flags = 0) {
+        if (carrier_profile.receipt.empty()) return;
+        const auto& c = connections.at(i);
+        diagnostic_events[diagnostic_event_count++ % diagnostic_events.size()] = {
+            reason, now(), i, c.incarnation, c.diagnostic_peer_port, code, flags,
+            c.input.size(), c.output.size(), c.sent, c.admitted, c.close};
+    }
 public:
     Server(unsigned port, std::size_t count, CarrierProfile profile,
            const std::vector<http_client::Endpoint>& connect_grants, std::set<unsigned> listen_grants)
@@ -2187,7 +2212,9 @@ public:
     }
     void accept_ready() {
         for (unsigned n = 0; n < 256; ++n) {
-            Fd client(::accept(listener.get(), nullptr, nullptr));
+            sockaddr_in diagnostic_peer{};
+            socklen_t diagnostic_peer_size = sizeof(diagnostic_peer);
+            Fd client(::accept(listener.get(), reinterpret_cast<sockaddr*>(&diagnostic_peer), &diagnostic_peer_size));
             if (client.get() < 0) {
                 if (errno == EINTR) continue;
                 if (errno == EAGAIN || errno == EWOULDBLOCK) return;
@@ -2203,6 +2230,7 @@ public:
             // Fd has no copy; release only for this accept->reactor ownership move.
             it->fd.set(client.release());
             ++it->incarnation; it->used = true; it->busy = it->close = false;
+            it->diagnostic_peer_port = ntohs(diagnostic_peer.sin_port);
             it->sent = 0; it->first_byte = 0; it->progress = now();
             ++live; peak = std::max(peak, live);
             interest(i, true, false);
@@ -2267,6 +2295,7 @@ public:
         const auto n = ::recv(c.fd.get(), buffer.data(), buffer.size(), 0);
         if (n <= 0) {
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
+            record_transport_event(n == 0 ? "peer_eof" : "recv_error", i, n < 0 ? errno : 0);
             if (n == 0 && !c.input.empty()) reject_request(i, 400);
             else release(i);
             return;
@@ -2306,6 +2335,7 @@ public:
             if (root_admission_closed) { release(i); return; }
             if (in_flight >= listener_capacity) {
                 source_rejected_count.fetch_add(1, std::memory_order_release);
+                record_transport_event("admission_reject", i, 503);
                 c.close = true; c.status = 503;
                 c.output = response(503, true, "503\n");
                 interest(i, false, true);
@@ -2331,6 +2361,7 @@ public:
     void reject_request(std::size_t i, int status) {
         auto& c = connections[i];
         ++bad_frames;
+        record_transport_event("bad_frame", i, status);
         c.status = status;
         c.close = true;
         c.output = response(status, true, status == 413 ? "413\n" : "400\n");
@@ -2371,10 +2402,17 @@ public:
         auto n = ::send(c.fd.get(), c.output.data() + c.sent, c.output.size() - c.sent, flags);
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) { interest(i, false, true); return; }
+            record_transport_event("send_error", i, errno);
             ++errors; release(i); return;
         }
         c.sent += static_cast<std::size_t>(n); c.progress = now();
         if (c.sent != c.output.size()) { interest(i, false, true); return; }
+        if (!carrier_profile.receipt.empty() && c.wire_final) {
+            if (c.status >= 0 && static_cast<std::size_t>(c.status) < diagnostic_status_counts.size())
+                ++diagnostic_status_counts[static_cast<std::size_t>(c.status)];
+            if (c.status != 200) record_transport_event("non200_write", i, c.status);
+            if (c.close && !closing) record_transport_event("response_close", i, c.status);
+        }
         if (c.admitted && (!(c.post_wire_pending || c.root_reply) || c.wire_final)) {
             ++completed; exchange_ns += now() - c.first_byte;
             if (source_root_mode) source_completed_count.fetch_add(1, std::memory_order_release);
@@ -2447,6 +2485,7 @@ public:
             const auto direction = c.io_direction;
             c.io_direction = 0;
             if (event.outcome != ORES_NATIVE_WAKE_READY || !event.events || (event.events & ORES_NATIVE_IO_ERROR)) {
+                record_transport_event("io_release", i, static_cast<int>(event.outcome), event.events);
                 ++errors; release(i); continue;
             }
             if (direction == ORES_NATIVE_IO_READABLE) {
@@ -2631,7 +2670,29 @@ public:
             }
             out << "]}";
         }
-        out << "},\"drained\":" << (drained ? "true" : "false") << "}\n";
+        out << "},\"transport_diagnostic\":{\"accepted\":" << accepted
+            << ",\"completed\":" << completed << ",\"errors\":" << errors
+            << ",\"bad_frames\":" << bad_frames
+            << ",\"source_rejected\":" << source_rejected_count.load(std::memory_order_relaxed)
+            << ",\"event_count\":" << diagnostic_event_count << ",\"statuses\":{";
+        bool first_status = true;
+        for (std::size_t i = 0; i < diagnostic_status_counts.size(); ++i) if (diagnostic_status_counts[i]) {
+            out << (first_status ? "" : ",") << '"' << i << "\":" << diagnostic_status_counts[i];
+            first_status = false;
+        }
+        out << "},\"events\":[";
+        const auto stored = std::min<std::uint64_t>(diagnostic_event_count, diagnostic_events.size());
+        for (std::uint64_t i = 0; i < stored; ++i) {
+            const auto& event = diagnostic_events[(diagnostic_event_count - stored + i) % diagnostic_events.size()];
+            out << (i ? "," : "") << "{\"reason\":\"" << event.reason << "\",\"stamp\":" << event.stamp
+                << ",\"slot\":" << event.slot << ",\"incarnation\":" << event.incarnation
+                << ",\"peer_port\":" << event.peer_port << ",\"code\":" << event.code
+                << ",\"io_flags\":" << event.io_flags << ",\"input_size\":" << event.input_size
+                << ",\"output_size\":" << event.output_size << ",\"sent\":" << event.sent
+                << ",\"admitted\":" << (event.admitted ? "true" : "false")
+                << ",\"close\":" << (event.close ? "true" : "false") << '}';
+        }
+        out << "]},\"drained\":" << (drained ? "true" : "false") << "}\n";
         const auto json = out.str();
         std::size_t offset = 0;
         while (offset != json.size()) {
