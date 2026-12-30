@@ -456,6 +456,12 @@ def main():
             )
             assert not any(x in guest.stdout for x in forbidden), (
                 name, "legacy source actor pointer runtime callsite detected")
+            assert "call i64 @ores_actor_i64_heap_field_read(" not in guest.stdout, name
+            assert "call void @ores_actor_i64_heap_field_write(" not in guest.stdout, name
+            if name == "source-actor-counter-four-mailbox.ores":
+                for op in ("read", "write"):
+                    assert f"call i32 @ores_actor_i64_heap_field_try_{op}(" in guest.stdout, name
+                assert guest.stdout.count(PANIC_CALL) >= 2, name
             ll = pathlib.Path(temp, name + ".ll")
             ll.write_text(guest.stdout)
             exe = pathlib.Path(temp, name + ".guest")
