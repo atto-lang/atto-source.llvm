@@ -178,7 +178,7 @@ def main():
                 raise AssertionError(metrics)
             if metrics['fresh_restarts'] != (accepted - actor_count if args.terminal else 0):
                 raise AssertionError(metrics)
-            unused = metrics['unused_isolated_replacements']
+            unused = metrics['unused_isolated_reclaims']
             if not 0 <= unused <= (actor_count if args.isolated else 0):
                 raise AssertionError(metrics)
             expected_private_turns = metrics['fresh_restarts'] + unused if args.isolated else 0

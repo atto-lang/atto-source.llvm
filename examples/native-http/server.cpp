@@ -268,11 +268,10 @@ public:
         if (terminal_actor || isolated_actor)
             require(ores_native_actor_scheduler_bind_supervisor(pool, worker_supervisor(a), a.ref));
     }
-    void recycle_worker(Actor& a) {
+    void reclaim_worker(Actor& a) {
         retire_heap(a);
         require(ores_native_actor_scheduler_reclaim_stopped_leaf_v1(
             worker_scheduler(a), worker_supervisor(a), a.ref));
-        spawn_worker(a);
     }
     static void private_deliver(void* raw, std::size_t slot, std::uint64_t payload) {
         auto& a = *static_cast<Actor*>(raw);
@@ -283,7 +282,7 @@ public:
         auto& a = *static_cast<Actor*>(raw);
         require(slot == 1 && payload == 0);
         require(ores_native_actor_scheduler_is_current_actor(a.private_scheduler, a.private_supervisor));
-        a.owner->recycle_worker(a);
+        a.owner->reclaim_worker(a);
         a.owner->private_control_turns.fetch_add(1, std::memory_order_relaxed);
         a.reclaim_ready.store(true, std::memory_order_release);
         a.owner->notify_control();
@@ -561,8 +560,9 @@ public:
                         require(ores_native_actor_scheduler_publish_control(a.private_scheduler, a.private_supervisor, 0));
                         continue;
                     }
-                    recycle_worker(a);
+                    reclaim_worker(a);
                 }
+                spawn_worker(a);
                 a.reserved = false;
                 ++fresh_restarts;
             }
@@ -773,16 +773,16 @@ public:
         require(ores_native_actor_scheduler_pending_timers(scheduler) == 0);
         const auto shared_carriers = ores_native_actor_scheduler_started_carriers(scheduler);
         std::size_t isolated_carriers = 0;
-        std::size_t unused_isolated_replacements = 0;
+        std::size_t unused_isolated_reclaims = 0;
         std::uint64_t isolated_turns = 0;
         for (auto& a : actors) if (a.private_scheduler) {
             require(ores_native_actor_scheduler_drain(a.private_scheduler));
-            // A reservation may start recycling multiple available workers while
-            // only one is ultimately needed. The private CONTROL receipt must
-            // still settle even if shutdown arrives before the replacement is used.
+            // A reservation can request multiple private reclaims while only
+            // one slot is ultimately needed. Each CONTROL receipt must settle,
+            // even if shutdown arrives before a fresh incarnation is admitted.
             if (a.reclaim_pending) {
                 require(a.reclaim_ready.load(std::memory_order_acquire));
-                ++unused_isolated_replacements;
+                ++unused_isolated_reclaims;
             }
             isolated_carriers += ores_native_actor_scheduler_started_carriers(a.private_scheduler);
             ores_native_actor_scheduler_retire(a.private_scheduler);
@@ -812,7 +812,7 @@ public:
             << ",\"shared_carriers\":" << shared_carriers
             << ",\"isolated_carriers\":" << isolated_carriers
             << ",\"isolated_control_turns\":" << private_control_turns.load(std::memory_order_relaxed)
-            << ",\"unused_isolated_replacements\":" << unused_isolated_replacements
+            << ",\"unused_isolated_reclaims\":" << unused_isolated_reclaims
             << ",\"isolated_domains\":" << (isolated_actor ? actors.size() : 0)
             << ",\"pending_io_watches\":" << ores_native_actor_scheduler_pending_io_watches(scheduler)
             << ",\"pending_timers\":" << ores_native_actor_scheduler_pending_timers(scheduler)

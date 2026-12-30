@@ -138,11 +138,13 @@ void resolve_native_methods(Program& program) {
                 iterator.record_view = !iterator.class_name.empty();
                 expression(stmt.expression.get());
                 const auto saved = owners;
+                const auto saved_arrays = arrays;
                 const auto saved_names = lexical_names;
                 lexical_names.insert(iterator.name);
                 if (!iterator.class_name.empty()) owners.emplace(iterator.name, iterator.class_name);
                 for (auto& child : stmt.then_statements) statement(child);
                 owners = saved;
+                arrays = saved_arrays;
                 lexical_names = saved_names;
                 return;
             }
@@ -155,14 +157,18 @@ void resolve_native_methods(Program& program) {
                 infer_class_result(*stmt.branch_local);
                 lexical_names.insert(stmt.branch_local->name);
                 if (!stmt.branch_local->class_name.empty()) owners.emplace(stmt.branch_local->name, stmt.branch_local->class_name);
+                if (stmt.branch_local->int_array) arrays.emplace(stmt.branch_local->name, stmt.branch_local.get());
             }
             const auto saved = owners;
+            const auto saved_arrays = arrays;
             const auto saved_names = lexical_names;
             for (auto& arm : stmt.then_statements) statement(arm);
             owners = saved;
+            arrays = saved_arrays;
             lexical_names = saved_names;
             for (auto& arm : stmt.else_statements) statement(arm);
             owners = saved;
+            arrays = saved_arrays;
             lexical_names = saved_names;
         };
         for (auto& local : fn.locals) {

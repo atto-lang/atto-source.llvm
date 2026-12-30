@@ -7407,8 +7407,30 @@ private:
                 loop.branch_local->owner_mutable = true; loop.branch_local->assignable = true;
                 require("="); loop.branch_local->initializer = expression(); require(";");
                 loop.condition = expression(); require(";");
+                const bool explicit_update = accept("set");
+                // Prefix/postfix +/- are equivalent when the result is discarded.
+                auto update_operator = [&]() -> std::optional<Expression::Kind> {
+                    if (!explicit_update || (token_.text != "+" && token_.text != "-")) return std::nullopt;
+                    const auto second = peek_next();
+                    if (second.text != token_.text || second.offset != token_.offset + 1) return std::nullopt;
+                    const auto kind = token_.text == "+" ? Expression::Kind::Add : Expression::Kind::Subtract;
+                    advance(); advance(); return kind;
+                };
+                auto increment = update_operator();
                 if (identifier() != loop.branch_local->name) fail("native index loop must update its own counter");
-                require("="); loop.loop_step = expression(); require(")"); require("{");
+                if (!increment) increment = update_operator();
+                if (increment) {
+                    loop.loop_step = make_expression(*increment, loop.offset);
+                    loop.loop_step->left = make_expression(Expression::Kind::Variable, loop.offset);
+                    loop.loop_step->left->name = loop.branch_local->name;
+                    loop.loop_step->right = make_expression(Expression::Kind::Integer, loop.offset);
+                    loop.loop_step->right->integer = 1;
+                } else {
+                    if (explicit_update && binding_arrow_pair(token_, peek_next())) require_binding_arrow();
+                    else require("=");
+                    loop.loop_step = expression();
+                }
+                require(")"); require("{");
                 loop.then_statements = branch_arm(false, false); require("}"); return loop;
             }
             if (open.text != "(" || (mode.text != "const" && mode.text != "val") ||
@@ -7422,12 +7444,74 @@ private:
             loop.branch_local = std::make_unique<LocalBinding>();
             loop.branch_local->offset = token_.offset;
             loop.branch_local->name = identifier();
-            require("of"); loop.expression = expression(); require(")"); require("{");
+            require("of");
+            Statement temporary_scope;
+            const bool factory = token_.text == "Array" && [&] {
+                Lexer scanner = lexer_;
+                return scanner.next().text == "." && scanner.next().text == "of";
+            }();
+            if (factory) {
+                // A factory used as an iterable creates a lexical owner before
+                // opening the iteration loan. Reuse checked array construction,
+                // insertion, and drop paths for every source element.
+                require("Array"); require("."); require("of");
+                auto owner = std::make_unique<LocalBinding>();
+                owner->name = "$foreach.array." + std::to_string(loop.offset);
+                owner->offset = loop.offset;
+                owner->int_array = owner->owner_mutable = true;
+                const bool explicit_type = accept("<");
+                if (explicit_type) { array_element(*owner); require(">"); }
+                require("(");
+                std::vector<std::unique_ptr<Expression>> elements;
+                if (!accept(")")) {
+                    do {
+                        if (elements.size() == 1024) fail("native array factory element budget exceeded");
+                        elements.push_back(expression());
+                    } while (accept(","));
+                    require(")");
+                }
+                if (!explicit_type) {
+                    if (elements.empty()) fail("E_TYPE_INFERENCE: empty Array.of() requires an expected or explicit element type");
+                    if (elements.front()->kind == Expression::Kind::String)
+                        owner->array_element_type = ScalarType::String;
+                    else if (elements.front()->kind != Expression::Kind::Integer)
+                        fail("E_TYPE_INFERENCE: native iterable Array.of requires an explicit element type for nonliteral inference");
+                }
+                auto source = [&] {
+                    auto ref = make_expression(Expression::Kind::Variable, loop.offset);
+                    ref->name = owner->name;
+                    return ref;
+                };
+                temporary_scope.kind = Statement::Kind::Conditional;
+                temporary_scope.offset = loop.offset;
+                temporary_scope.condition = make_expression(Expression::Kind::Boolean, loop.offset);
+                temporary_scope.condition->boolean = true;
+                for (auto& element : elements) {
+                    Statement insert;
+                    insert.kind = Statement::Kind::Call;
+                    insert.offset = element->offset;
+                    insert.expression = make_expression(Expression::Kind::ArrayCall, element->offset);
+                    insert.expression->name = "add";
+                    insert.expression->left = source();
+                    insert.expression->arguments.push_back(std::move(element));
+                    temporary_scope.then_statements.push_back(std::move(insert));
+                }
+                loop.expression = source();
+                Statement init;
+                init.kind = Statement::Kind::ScopedLocal;
+                init.offset = loop.offset;
+                init.branch_local = std::move(owner);
+                temporary_scope.then_statements.insert(temporary_scope.then_statements.begin(), std::move(init));
+            } else loop.expression = expression();
+            require(")"); require("{");
             const auto receivers = class_receivers_;
             class_receivers_.insert(loop.branch_local->name);
             loop.then_statements = branch_arm(false, false);
             class_receivers_ = receivers;
-            require("}"); return loop;
+            require("}");
+            if (!factory) return loop;
+            temporary_scope.then_statements.push_back(std::move(loop));
+            return temporary_scope;
         };
         scalar_loop_statement = [&]() -> Statement {
             Statement stmt;
@@ -7669,8 +7753,8 @@ private:
                     actions.push_back(scoped_local());
                     continue;
                 }
-                if (at_literal_transfer_set()) {
-                    actions.push_back(literal_transfer_set());
+                if (at_scalar_transfer_set()) {
+                    actions.push_back(scalar_transfer_set());
                     continue;
                 }
                 // Contextual `set name = expr` shares the existing scalar-write checks.
@@ -8830,10 +8914,9 @@ private:
                                                value.actor_stops.size() - 1});
                 continue;
             }
-            // Contextual literal transfer is admitted only in the existing
-            // top-level scalar statement path. Plain assignment is unchanged.
-            if (at_literal_transfer_set()) {
-                value.statements.push_back(literal_transfer_set());
+            // Canonical scalar set-arrow uses the checked assignment path.
+            if (at_scalar_transfer_set()) {
+                value.statements.push_back(scalar_transfer_set());
                 continue;
             }
             // Contextual `set name = expr` shares the existing scalar-write checks.
@@ -11393,7 +11476,7 @@ private:
         const auto second = probe.next();
         return binding_arrow_pair(first, second);
     }
-    bool at_literal_transfer_set() const {
+    bool at_scalar_transfer_set() const {
         if (token_.text != "set") return false;
         Lexer probe = lexer_;
         if (probe.next().kind != Kind::Identifier) return false;
@@ -11437,14 +11520,14 @@ private:
         }
         return binding;
     }
-    Statement literal_transfer_set() {
+    Statement scalar_transfer_set() {
         Statement statement;
         statement.offset = token_.offset;
         statement.kind = Statement::Kind::ScalarWrite;
         require("set");
         statement.receiver = identifier();
         require_binding_arrow();
-        statement.expression = literal_transfer_rhs();
+        statement.expression = expression();
         require(";");
         return statement;
     }
