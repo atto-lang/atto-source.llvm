@@ -75,6 +75,20 @@ ORESLANG_HTTP_WORKER_SOURCE=examples/native-http/terminal_worker.atto \
 python3 tests/native_http_actor_e2e.py --server build/native-http-terminal/native-http-server --terminal --carriers 1
 ```
 
+The canonical `define isolated actor` HTTP worker is compiled with distinct
+execution-domain metadata. The hosted adapter creates a lazy private scheduler
+and one private carrier per isolated worker, with a local supervisor CONTROL
+lane. Network readiness and socket operations remain on shared transport
+carriers. A bounded host quota includes both sets of carriers. Reports expose
+shared/private carrier counts and the isolated domain count. The source below
+exercises two private domains and fresh response actor retirement.
+
+```sh
+ORESLANG_HTTP_WORKER_SOURCE=examples/native-http/isolated_worker.atto \
+  scripts/build-native-http.sh build/native-http-isolated
+python3 tests/native_http_actor_e2e.py --server build/native-http-isolated/native-http-server --terminal --isolated --carriers 1
+```
+
 Only one callback executes per actor. Different actors run in parallel on the
 carrier pool. Actor fields persist across requests. Both the reactor and actors
 are native; guest handler code is LLVM-generated machine code. Every valid

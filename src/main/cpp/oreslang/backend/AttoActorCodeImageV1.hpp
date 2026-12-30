@@ -32,6 +32,8 @@ using oreslang::ScalarType;
 inline constexpr std::uint64_t kMagic = 0x3154434F4F545441ull; // "ATTOACT1" (LE bytes)
 inline constexpr std::uint64_t kAbiVersion = 1;
 inline constexpr std::uint64_t kFlagTaskProfile = 1ull << 0;   // suspending Task<int> receiver
+// Hosted isolated HTTP images cannot be installed by the scalar shared-domain deploy ABI.
+inline constexpr std::uint64_t kFlagIsolatedHosted = 1ull << 1;
 inline constexpr std::size_t kWords = 8;
 
 inline std::uint64_t fnv1a64(std::string_view bytes) {
@@ -140,7 +142,8 @@ inline std::vector<std::uint64_t> field_table(const ActorDecl& actor) {
 }
 
 inline std::uint64_t flags(const ActorDecl& actor) {
-    return actor.on_message.actor_task_await_name.empty() ? 0 : kFlagTaskProfile;
+    return (actor.on_message.actor_task_await_name.empty() ? 0 : kFlagTaskProfile) |
+        (actor.execution_domain == oreslang::ActorExecutionDomain::Isolated ? kFlagIsolatedHosted : 0);
 }
 
 } // namespace atto::actor_image_v1

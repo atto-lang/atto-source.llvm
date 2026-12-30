@@ -2339,6 +2339,15 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                     llvm::Function::ExternalLinkage, prefix + "http_terminal", module);
                 llvm::IRBuilder<> metadata(llvm::BasicBlock::Create(context, "entry", terminal));
                 metadata.CreateRet(metadata.getInt32(actor.http_response->end_after_response ? 1 : 0));
+                auto* execution_domain = llvm::Function::Create(llvm::FunctionType::get(i32, {}, false),
+                    llvm::Function::ExternalLinkage, prefix + "http_execution_domain", module);
+                llvm::IRBuilder<> domain_metadata(llvm::BasicBlock::Create(context, "entry", execution_domain));
+                domain_metadata.CreateRet(domain_metadata.getInt32(
+                    actor.execution_domain == ActorExecutionDomain::Isolated ? 1 : 0));
+                auto* heap_slots = llvm::Function::Create(llvm::FunctionType::get(i64, {}, false),
+                    llvm::Function::ExternalLinkage, prefix + "http_heap_slots", module);
+                llvm::IRBuilder<> layout(llvm::BasicBlock::Create(context, "entry", heap_slots));
+                layout.CreateRet(layout.getInt64(actor.fields.size() + actor.on_message.locals.size()));
             }
             if (actor.hosted_socket_deadline_ns) {
                 auto* resume_type = llvm::FunctionType::get(i64, {i64}, false);

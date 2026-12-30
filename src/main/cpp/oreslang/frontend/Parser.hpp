@@ -613,8 +613,11 @@ struct HttpResponseForwarder {
     bool exported;
 };
 
+enum class ActorExecutionDomain { Shared, Isolated };
+
 struct ActorDecl {
     std::string name;
+    ActorExecutionDomain execution_domain = ActorExecutionDomain::Shared;
     // The scalar ActorRef API remains int-only. String ingress is a distinct
     // hosted DATA entry with an invocation-owned String region.
     ActorIngress ingress = ActorIngress::LegacyI64;

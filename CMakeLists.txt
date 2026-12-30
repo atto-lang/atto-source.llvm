@@ -3559,6 +3559,13 @@ if(BUILD_TESTING)
                     --compiler "$<TARGET_FILE:oreslang-llvmc>" --clang "${ORE_RT_AOT_CLANG}"
                     --cxx "${ORE_RT_AOT_CXX}" --root "${CMAKE_CURRENT_SOURCE_DIR}" ${native_http_extra})
             set_tests_properties(native_http_compiled_actor_${mode} PROPERTIES TIMEOUT 180)
+            foreach(profile IN ITEMS terminal isolated)
+                add_test(NAME native_http_compiled_actor_${profile}_${mode}
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_http_build_and_test.py"
+                        --compiler "$<TARGET_FILE:oreslang-llvmc>" --clang "${ORE_RT_AOT_CLANG}"
+                        --cxx "${ORE_RT_AOT_CXX}" --root "${CMAKE_CURRENT_SOURCE_DIR}" --profile ${profile} ${native_http_extra})
+                set_tests_properties(native_http_compiled_actor_${profile}_${mode} PROPERTIES TIMEOUT 180)
+            endforeach()
         endforeach()
     endif()
 

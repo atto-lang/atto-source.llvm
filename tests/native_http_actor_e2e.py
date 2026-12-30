@@ -145,9 +145,13 @@ def main():
     parser.add_argument('--server', type=Path, required=True)
     parser.add_argument('--carriers', type=int, choices=range(1, 65), default=4)
     parser.add_argument('--terminal', action='store_true', help='verify compiled terminal worker on repeatedly retired one-slot actor')
+    parser.add_argument('--isolated', action='store_true', help='verify two isolated terminal workers on distinct private carriers')
     args = parser.parse_args()
+    if args.isolated and not args.terminal:
+        parser.error('--isolated requires --terminal')
+    actor_count = 2 if args.isolated else 1 if args.terminal else 128
     with tempfile.TemporaryFile(mode='w+') as log:
-        process = subprocess.Popen([str(args.server.resolve()), '0', '1' if args.terminal else '128', str(args.carriers)], stdout=subprocess.PIPE, stderr=log, text=True)
+        process = subprocess.Popen([str(args.server.resolve()), '0', str(actor_count), str(args.carriers)], stdout=subprocess.PIPE, stderr=log, text=True)
         try:
             port = wait_for_listener(process)
             accepted, malformed = asyncio.run(exercise_terminal(port) if args.terminal else exercise(port))
@@ -162,14 +166,19 @@ def main():
             if (metrics['invalid_body_text'] != invalid or metrics['response_await_ready'] != accepted - invalid
                     or metrics['guest_scheduler_completed'] != 2 * accepted - invalid or metrics['response_await_failed']):
                 raise AssertionError(metrics)
-            if metrics['bad_frames'] != malformed or metrics['transport_errors'] != 0 or metrics['actors_used'] != (1 if args.terminal else 128):
+            if metrics['bad_frames'] != malformed or metrics['transport_errors'] != 0 or metrics['actors_used'] != actor_count:
                 raise AssertionError(metrics)
-            if (metrics['scheduler_carriers'] != args.carriers or metrics['pending_io_watches']
+            if (metrics['shared_carriers'] != args.carriers
+                    or metrics['scheduler_carriers'] != args.carriers + (actor_count if args.isolated else 0)
+                    or metrics['isolated_domains'] != (actor_count if args.isolated else 0)
+                    or metrics['isolated_carriers'] != metrics['isolated_domains'] or metrics['pending_io_watches']
                     or metrics['pending_timers'] or metrics['transport_io_turns'] <= 0 or metrics['transport_control_turns'] <= 0
                     or metrics['scheduler_completed'] != metrics['guest_scheduler_completed']
-                        + metrics['transport_io_turns'] + metrics['transport_control_turns'] + metrics['transport_timer_turns']):
+                        + metrics['transport_io_turns'] + metrics['transport_control_turns'] + metrics['transport_timer_turns'] + metrics['isolated_control_turns']):
                 raise AssertionError(metrics)
-            if metrics['fresh_restarts'] != (accepted - 1 if args.terminal else 0):
+            if metrics['fresh_restarts'] != (accepted - actor_count if args.terminal else 0):
+                raise AssertionError(metrics)
+            if metrics['isolated_control_turns'] != (metrics['fresh_restarts'] if args.isolated else 0):
                 raise AssertionError(metrics)
             print('PASS compiled native HTTP actor ownership:', json.dumps(metrics, sort_keys=True))
         finally:

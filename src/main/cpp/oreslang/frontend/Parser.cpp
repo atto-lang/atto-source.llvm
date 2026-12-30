@@ -2831,7 +2831,8 @@ public:
                 wrapped_module = true;
             } else {
                 if (accept("class")) { auto cls = class_declaration(); cls.exported = exported; remember_class_scalar_fields(cls); program.classes.push_back(std::move(cls)); }
-                else if (accept("actor")) program.actors.push_back(actor_declaration());
+                else if (token_.text == "actor" || token_.text == "shared" || token_.text == "isolated")
+                    program.actors.push_back(actor_with_domain());
                 else if (accept_transform_pipe_modifier()) {
                     require("actor");
                     fail("native transform-pipe actor requires typed pipeline role and transport lowering");
@@ -3038,7 +3039,8 @@ public:
                     built_in_actor_threads_enum();
                 }
                 else if (accept("class")) { auto cls = class_declaration(); cls.exported = public_class; remember_class_scalar_fields(cls); program.classes.push_back(std::move(cls)); }
-                else if (accept("actor")) program.actors.push_back(actor_declaration());
+                else if (token_.text == "actor" || token_.text == "shared" || token_.text == "isolated")
+                    program.actors.push_back(actor_with_domain());
                 else if (accept_transform_pipe_modifier()) {
                     require("actor");
                     fail("native transform-pipe actor requires typed pipeline role and transport lowering");
@@ -4204,6 +4206,17 @@ private:
         require(braced ? "}" : "end");
         if (result.methods.empty()) fail("empty native module contract is unsupported");
         return result;
+    }
+
+    ActorDecl actor_with_domain() {
+        const bool isolated = accept("isolated");
+        if (!isolated) accept("shared");
+        require("actor");
+        auto actor = actor_declaration();
+        actor.execution_domain = isolated ? ActorExecutionDomain::Isolated : ActorExecutionDomain::Shared;
+        if (isolated && !actor.http_response)
+            fail("NATIVE_ISOLATED_ACTOR_UNSUPPORTED: isolated execution currently requires the hosted HTTP actor ABI");
+        return actor;
     }
 
     ActorDecl actor_declaration() {

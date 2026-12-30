@@ -1,0 +1,10 @@
+// A fresh isolated worker with invocation-local request and body ownership.
+define isolated actor HttpWorker receives String as
+  susp receive(ActorMail<String> mail): void {
+    val request = http.claim(mail.value);
+    val body = await request.body_text();
+    await request.respond(200, "text/plain; charset=utf-8", body);
+    self.end();
+    return;
+  }
+end
