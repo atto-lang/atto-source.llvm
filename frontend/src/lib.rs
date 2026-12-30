@@ -78,6 +78,19 @@ fn publish_binding_warnings(warnings: &[Diagnostic]) {
 }
 
 fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8>, Diagnostic> {
+    compile_observed(source, native_c, isolated, publish_binding_warnings)
+}
+
+/// Compile the selected Wasm profile, delivering only committed parser warnings.
+pub fn compile_with_warnings(source: &str, isolated: bool, observe: impl FnMut(&[Diagnostic]))
+    -> Result<Vec<u8>, Diagnostic>
+{
+    compile_observed(source, false, isolated, observe)
+}
+
+fn compile_observed(source: &str, native_c: bool, isolated: bool, mut observe: impl FnMut(&[Diagnostic]))
+    -> Result<Vec<u8>, Diagnostic>
+{
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },
@@ -205,7 +218,7 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
         let mut parser = parser::Parser::with_deferred_finals(toks.clone());
         if fixed_array { parser.enable_fixed_array_slots(); }
         let result = parser.parse_program().ok();
-        if result.is_some() { publish_binding_warnings(parser.warnings()); }
+        if result.is_some() { observe(parser.warnings()); }
         result
     } else { None };
     let program = if let Some(program) = ordinary {
@@ -223,7 +236,7 @@ fn compile_target(source: &str, native_c: bool, isolated: bool) -> Result<Vec<u8
         let mut parser = parser::Parser::with_deferred_finals(toks);
         if fixed_array { parser.enable_fixed_array_slots(); }
         let result = parser.parse_program();
-        publish_binding_warnings(parser.warnings());
+        observe(parser.warnings());
         result?
     };
     let program = if fixed_array {

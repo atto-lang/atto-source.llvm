@@ -1,0 +1,721 @@
+{
+  "schema": "atto-diagnostic-catalog-v1",
+  "owner": "llvm",
+  "source_revision": "6f8ac3477b84b2513f744372933f6ccf9882f424",
+  "definitions": [
+    {
+      "code": "E_LLVM_ACTOR",
+      "title": "Actor",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ACTOR"
+    },
+    {
+      "code": "E_LLVM_ACTOR_CONTRACT",
+      "title": "Actor contract",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ACTOR_CONTRACT"
+    },
+    {
+      "code": "E_LLVM_ACTOR_RECEIVES",
+      "title": "Actor receives",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ACTOR_RECEIVES"
+    },
+    {
+      "code": "E_LLVM_ACTOR_SEND_CONTRACT",
+      "title": "Actor send contract",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ACTOR_SEND_CONTRACT"
+    },
+    {
+      "code": "E_LLVM_AMBIGUOUS",
+      "title": "Ambiguous",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_AMBIGUOUS"
+    },
+    {
+      "code": "E_LLVM_ARCH_METADATA",
+      "title": "Arch metadata",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ARCH_METADATA"
+    },
+    {
+      "code": "E_LLVM_ARGUMENT_LABEL",
+      "title": "Argument label",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ARGUMENT_LABEL"
+    },
+    {
+      "code": "E_LLVM_ARRAY_BOUNDS",
+      "title": "Array bounds",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ARRAY_BOUNDS"
+    },
+    {
+      "code": "E_LLVM_ASSIGN_CONDITION",
+      "title": "Assign condition",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ASSIGN_CONDITION"
+    },
+    {
+      "code": "E_LLVM_ASSIGN_TARGET",
+      "title": "Assign target",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ASSIGN_TARGET"
+    },
+    {
+      "code": "E_LLVM_BORROW_MUT_REQUIRED",
+      "title": "Borrow mut required",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_BORROW_MUT_REQUIRED"
+    },
+    {
+      "code": "E_LLVM_COMMENT",
+      "title": "Comment",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COMMENT"
+    },
+    {
+      "code": "E_LLVM_COMPILER",
+      "title": "Compiler",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COMPILER"
+    },
+    {
+      "code": "E_LLVM_CONTEXT_PROFILE",
+      "title": "Context profile",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_CONTEXT_PROFILE"
+    },
+    {
+      "code": "E_LLVM_COPY_AOT_WITNESS",
+      "title": "Copy aot witness",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COPY_AOT_WITNESS"
+    },
+    {
+      "code": "E_LLVM_COPY_GRAPH_BUDGET",
+      "title": "Copy graph budget",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COPY_GRAPH_BUDGET"
+    },
+    {
+      "code": "E_LLVM_COPY_OVERRIDE",
+      "title": "Copy override",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COPY_OVERRIDE"
+    },
+    {
+      "code": "E_LLVM_COPY_READONLY",
+      "title": "Copy readonly",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COPY_READONLY"
+    },
+    {
+      "code": "E_LLVM_COPY_READONLY_SLOT",
+      "title": "Copy readonly slot",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COPY_READONLY_SLOT"
+    },
+    {
+      "code": "E_LLVM_COPY_UNPROVEN",
+      "title": "Copy unproven",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COPY_UNPROVEN"
+    },
+    {
+      "code": "E_LLVM_DUPLICATE_EFFECT",
+      "title": "Duplicate effect",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_DUPLICATE_EFFECT"
+    },
+    {
+      "code": "E_LLVM_ENTRY",
+      "title": "Entry",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ENTRY"
+    },
+    {
+      "code": "E_LLVM_ENUM_ACTOR_PROFILE",
+      "title": "Enum actor profile",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ENUM_ACTOR_PROFILE"
+    },
+    {
+      "code": "E_LLVM_EOF",
+      "title": "Eof",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_EOF"
+    },
+    {
+      "code": "E_LLVM_ESCAPE",
+      "title": "Escape",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ESCAPE"
+    },
+    {
+      "code": "E_LLVM_FI",
+      "title": "Fi",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_FI"
+    },
+    {
+      "code": "E_LLVM_FIELD_INIT",
+      "title": "Field init",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_FIELD_INIT"
+    },
+    {
+      "code": "E_LLVM_FLOAT_LITERAL",
+      "title": "Float literal",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_FLOAT_LITERAL"
+    },
+    {
+      "code": "E_LLVM_GENERATOR_CYCLE",
+      "title": "Generator cycle",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_GENERATOR_CYCLE"
+    },
+    {
+      "code": "E_LLVM_GENERATOR_FRAME",
+      "title": "Generator frame",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_GENERATOR_FRAME"
+    },
+    {
+      "code": "E_LLVM_GENERATOR_LIVENESS",
+      "title": "Generator liveness",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_GENERATOR_LIVENESS"
+    },
+    {
+      "code": "E_LLVM_GENERATOR_OWNERSHIP",
+      "title": "Generator ownership",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_GENERATOR_OWNERSHIP"
+    },
+    {
+      "code": "E_LLVM_GENERATOR_STATE",
+      "title": "Generator state",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_GENERATOR_STATE"
+    },
+    {
+      "code": "E_LLVM_GUARD",
+      "title": "Guard",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_GUARD"
+    },
+    {
+      "code": "E_LLVM_IMMUTABLE",
+      "title": "Immutable",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_IMMUTABLE"
+    },
+    {
+      "code": "E_LLVM_INTEGER_LITERAL",
+      "title": "Integer literal",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_INTEGER_LITERAL"
+    },
+    {
+      "code": "E_LLVM_INTEGER_RANGE",
+      "title": "Integer range",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_INTEGER_RANGE"
+    },
+    {
+      "code": "E_LLVM_ISOLATED_CORE_PROFILE",
+      "title": "Isolated core profile",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ISOLATED_CORE_PROFILE"
+    },
+    {
+      "code": "E_LLVM_ISOLATION",
+      "title": "Isolation",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ISOLATION"
+    },
+    {
+      "code": "E_LLVM_LOOP",
+      "title": "Loop",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_LOOP"
+    },
+    {
+      "code": "E_LLVM_MATCH",
+      "title": "Match",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_MATCH"
+    },
+    {
+      "code": "E_LLVM_MATCH_VALUE",
+      "title": "Match value",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_MATCH_VALUE"
+    },
+    {
+      "code": "E_LLVM_NAMED_LITERAL",
+      "title": "Named literal",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_NAMED_LITERAL"
+    },
+    {
+      "code": "E_LLVM_NAMESPACE",
+      "title": "Namespace",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_NAMESPACE"
+    },
+    {
+      "code": "E_LLVM_NATIVE_STRUCT_UNSUPPORTED",
+      "title": "Native struct unsupported",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_NATIVE_STRUCT_UNSUPPORTED"
+    },
+    {
+      "code": "E_LLVM_NESTING",
+      "title": "Nesting",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_NESTING"
+    },
+    {
+      "code": "E_LLVM_NEW_REQUIRED",
+      "title": "New required",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_NEW_REQUIRED"
+    },
+    {
+      "code": "E_LLVM_NUL",
+      "title": "Nul",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_NUL"
+    },
+    {
+      "code": "E_LLVM_NULL",
+      "title": "Null",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_NULL"
+    },
+    {
+      "code": "E_LLVM_OMISSION_PROVENANCE",
+      "title": "Omission provenance",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_OMISSION_PROVENANCE"
+    },
+    {
+      "code": "E_LLVM_OMITTABLE_DEFAULT",
+      "title": "Omittable default",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_OMITTABLE_DEFAULT"
+    },
+    {
+      "code": "E_LLVM_OUTPUT_LIMIT",
+      "title": "Output limit",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_OUTPUT_LIMIT"
+    },
+    {
+      "code": "E_LLVM_OWNERSHIP",
+      "title": "Ownership",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_OWNERSHIP"
+    },
+    {
+      "code": "E_LLVM_PATTERN_ESCAPE",
+      "title": "Pattern escape",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PATTERN_ESCAPE"
+    },
+    {
+      "code": "E_LLVM_PATTERN_INDEX",
+      "title": "Pattern index",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PATTERN_INDEX"
+    },
+    {
+      "code": "E_LLVM_PATTERN_NAME",
+      "title": "Pattern name",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PATTERN_NAME"
+    },
+    {
+      "code": "E_LLVM_PATTERN_TYPE",
+      "title": "Pattern type",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PATTERN_TYPE"
+    },
+    {
+      "code": "E_LLVM_PIPE_CHANNEL_PORTS",
+      "title": "Pipe channel ports",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_CHANNEL_PORTS"
+    },
+    {
+      "code": "E_LLVM_PIPE_DUPLICATE_EDGE",
+      "title": "Pipe duplicate edge",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_DUPLICATE_EDGE"
+    },
+    {
+      "code": "E_LLVM_PIPE_DUPLICATE_STAGE",
+      "title": "Pipe duplicate stage",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_DUPLICATE_STAGE"
+    },
+    {
+      "code": "E_LLVM_PIPE_ID",
+      "title": "Pipe id",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_ID"
+    },
+    {
+      "code": "E_LLVM_PIPE_INPUT_OCCUPIED",
+      "title": "Pipe input occupied",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_INPUT_OCCUPIED"
+    },
+    {
+      "code": "E_LLVM_PIPE_MISSING_EMITS",
+      "title": "Pipe missing emits",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_MISSING_EMITS"
+    },
+    {
+      "code": "E_LLVM_PIPE_MISSING_RECEIVES",
+      "title": "Pipe missing receives",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_MISSING_RECEIVES"
+    },
+    {
+      "code": "E_LLVM_PIPE_OUTPUT_OCCUPIED",
+      "title": "Pipe output occupied",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_OUTPUT_OCCUPIED"
+    },
+    {
+      "code": "E_LLVM_PIPE_PLAN_LIMIT",
+      "title": "Pipe plan limit",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_PLAN_LIMIT"
+    },
+    {
+      "code": "E_LLVM_PIPE_PORTS",
+      "title": "Pipe ports",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_PORTS"
+    },
+    {
+      "code": "E_LLVM_PIPE_READONLY_PORT",
+      "title": "Pipe readonly port",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_READONLY_PORT"
+    },
+    {
+      "code": "E_LLVM_PIPE_STAGE_LIMIT",
+      "title": "Pipe stage limit",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_STAGE_LIMIT"
+    },
+    {
+      "code": "E_LLVM_PIPE_TENANT_BOUNDARY",
+      "title": "Pipe tenant boundary",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_TENANT_BOUNDARY"
+    },
+    {
+      "code": "E_LLVM_PIPE_TYPE_LABEL",
+      "title": "Pipe type label",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_TYPE_LABEL"
+    },
+    {
+      "code": "E_LLVM_PIPE_TYPE_MISMATCH",
+      "title": "Pipe type mismatch",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_TYPE_MISMATCH"
+    },
+    {
+      "code": "E_LLVM_PIPE_WRITEONLY_PORT",
+      "title": "Pipe writeonly port",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIPE_WRITEONLY_PORT"
+    },
+    {
+      "code": "E_LLVM_POINTER_PLACEMENT",
+      "title": "Pointer placement",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_POINTER_PLACEMENT"
+    },
+    {
+      "code": "E_LLVM_PRIVATE",
+      "title": "Private",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PRIVATE"
+    },
+    {
+      "code": "E_LLVM_READONLY",
+      "title": "Readonly",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_READONLY"
+    },
+    {
+      "code": "E_LLVM_RESERVED",
+      "title": "Reserved",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_RESERVED"
+    },
+    {
+      "code": "E_LLVM_RESERVED_TYPE",
+      "title": "Reserved type",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_RESERVED_TYPE"
+    },
+    {
+      "code": "E_LLVM_RETURN",
+      "title": "Return",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_RETURN"
+    },
+    {
+      "code": "E_LLVM_RETURN_ANNOTATION",
+      "title": "Return annotation",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_RETURN_ANNOTATION"
+    },
+    {
+      "code": "E_LLVM_SEALED",
+      "title": "Sealed",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_SEALED"
+    },
+    {
+      "code": "E_LLVM_SEMICOLON",
+      "title": "Semicolon",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_SEMICOLON"
+    },
+    {
+      "code": "E_LLVM_SIGNATURE",
+      "title": "Signature",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_SIGNATURE"
+    },
+    {
+      "code": "E_LLVM_SOURCE_BIDI",
+      "title": "Source bidi",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_SOURCE_BIDI"
+    },
+    {
+      "code": "E_LLVM_SOURCE_LIMIT",
+      "title": "Source limit",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_SOURCE_LIMIT"
+    },
+    {
+      "code": "E_LLVM_STATE",
+      "title": "State",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_STATE"
+    },
+    {
+      "code": "E_LLVM_STRING",
+      "title": "String",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_STRING"
+    },
+    {
+      "code": "E_LLVM_STRUCT_INIT",
+      "title": "Struct init",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_STRUCT_INIT"
+    },
+    {
+      "code": "E_LLVM_STRUCT_LAYOUT_CYCLE",
+      "title": "Struct layout cycle",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_STRUCT_LAYOUT_CYCLE"
+    },
+    {
+      "code": "E_LLVM_TASK_RETURN_TYPE",
+      "title": "Task return type",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_TASK_RETURN_TYPE"
+    },
+    {
+      "code": "E_LLVM_TOKEN",
+      "title": "Token",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_TOKEN"
+    },
+    {
+      "code": "E_LLVM_TOPLEVEL",
+      "title": "Toplevel",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_TOPLEVEL"
+    },
+    {
+      "code": "E_LLVM_TYPE_INDEX",
+      "title": "Type index",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_TYPE_INDEX"
+    },
+    {
+      "code": "E_LLVM_UNBOUND",
+      "title": "Unbound",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_UNBOUND"
+    },
+    {
+      "code": "E_LLVM_UNINITIALIZED",
+      "title": "Uninitialized",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_UNINITIALIZED"
+    },
+    {
+      "code": "E_LLVM_UNKNOWN_TYPE",
+      "title": "Unknown type",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_UNKNOWN_TYPE"
+    },
+    {
+      "code": "E_LLVM_UNLINKED",
+      "title": "Unlinked",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_UNLINKED"
+    },
+    {
+      "code": "E_LLVM_UNSUPPORTED_CONTINUOUS_PIPE",
+      "title": "Unsupported continuous pipe",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_UNSUPPORTED_CONTINUOUS_PIPE"
+    },
+    {
+      "code": "E_LLVM_UNSUPPORTED_TYPE",
+      "title": "Unsupported type",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_UNSUPPORTED_TYPE"
+    },
+    {
+      "code": "E_LLVM_UTF8",
+      "title": "Utf8",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_UTF8"
+    },
+    {
+      "code": "E_LLVM_VISIBILITY",
+      "title": "Visibility",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_VISIBILITY"
+    },
+    {
+      "code": "E_LLVM_YIELD",
+      "title": "Yield",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_YIELD"
+    }
+  ]
+}
