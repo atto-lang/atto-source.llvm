@@ -1,14 +1,16 @@
 #include "oreslang/types/NativeScalarTypes.hpp"
 #include "oreslang/types/NativeClassLayout.hpp"
 #include "oreslang/types/NativeSumTypes.hpp"
+#include "oreslang/types/StructuralFormalResolution.hpp"
 #include "oreslang/frontend/CallableSelector.hpp"
+#include <algorithm>
 #include <functional>
 #include <stdexcept>
 #include <unordered_map>
 
 namespace oreslang {
 namespace {
-enum class Kind { Int, Bool, String, Class, Array, Sum, Void, NativeBoxI64 };
+enum class Kind { Int, Bool, String, Class, Structural, Array, Sum, Void, NativeBoxI64 };
 struct Type {
     Kind kind = Kind::Int;
     std::string name;
@@ -30,6 +32,7 @@ Type constructor_parameter_type(const ClassDecl& cls, std::size_t index) {
         ? ScalarType::I64 : cls.constructor_parameter_types.at(index));
 }
 Type parameter_type(const Parameter& p) {
+    if (!p.structural_contract.empty()) return {Kind::Structural, p.structural_contract};
     if (!p.sum_type.empty()) return {Kind::Sum, p.sum_type};
     return p.class_name.empty() ? scalar(p.scalar_type) : Type{Kind::Class, p.class_name};
 }
@@ -74,10 +77,21 @@ void validate_native_scalar_types(const Program& program) {
             if (!leaf.field->final_field || leaf.field->int_array) fail(0, "record collections require immutable scalar/String fields");
         return *classes.at(name);
     };
-    for (const auto& fn : program.functions)
+    validate_structural_metadata(program);
+    std::unordered_map<std::string, const std::vector<StructuralField>*> structural;
+    for (const auto& fn : program.functions) {
         functions.emplace(native_function_slot(fn.name, fn.parameters.size()), &fn);
+        for (const auto& param : fn.parameters)
+            if (!param.structural_contract.empty())
+                structural.emplace(param.structural_contract, &param.structural_fields);
+    }
     auto field_type = [&](Type owner, const std::string& name, std::size_t offset) -> Type {
         if (owner.kind == Kind::Array && name == "size") return scalar(false);
+        if (owner.kind == Kind::Structural) {
+            for (const auto& field : *structural.at(owner.name))
+                if (field.name == name) return scalar(field.scalar_type);
+            fail(offset, "unknown structural field");
+        }
         if (owner.kind != Kind::Class) fail(offset, "field needs a nominal class");
         const auto cls = classes.find(owner.name);
         if (cls == classes.end()) fail(offset, "unknown class");
@@ -291,8 +305,24 @@ void validate_native_scalar_types(const Program& program) {
                         slot = 0;
                         while (slot < fn.parameters.size() && fn.parameters[slot].name != e.argument_names[i]) ++slot;
                     }
-                    require(expression(*e.arguments[i], locals), parameter_type(fn.parameters.at(slot)),
-                            e.arguments[i]->offset, "argument bool/int/nominal type differs from parameter");
+                    const auto& formal = fn.parameters.at(slot);
+                    const auto actual = expression(*e.arguments[i], locals);
+                    if (!formal.structural_contract.empty()) {
+                        if (actual.kind != Kind::Class && actual.kind != Kind::Structural)
+                            fail(e.arguments[i]->offset, "structural projection requires class or readonly source");
+                        for (const auto& required : formal.structural_fields) {
+                            if (actual.kind == Kind::Class) {
+                                const auto& fields = classes.at(actual.name)->fields;
+                                const auto field = std::find_if(fields.begin(), fields.end(),
+                                    [&](const ClassField& item) { return item.name == required.name; });
+                                if (field == fields.end() || !field->public_member)
+                                    fail(e.arguments[i]->offset, "STRUCTURAL_MISSING_PUBLIC_FIELD: " + required.name);
+                            }
+                            require(field_type(actual, required.name, e.arguments[i]->offset), scalar(required.scalar_type),
+                                e.arguments[i]->offset, "STRUCTURAL_FIELD_TYPE_MISMATCH: " + required.name);
+                        }
+                    } else require(actual, parameter_type(formal), e.arguments[i]->offset,
+                            "argument bool/int/nominal type differs from parameter");
                 }
                 return result_type(fn);
             }
