@@ -107,15 +107,16 @@ impl Emit<'_> {
 // Verify compiler-generated constructor shape and read its checked integer
 // initialization values. Never execute the Wasm bump-heap factory as a
 // native pointer producer.
-fn factory(f: &TFunc, class: usize, width: usize, ctor: Option<(usize, &TFunc)>) -> Result<Vec<Init>, String> {
+fn factory(f: &TFunc, class: usize, width: usize, required: u32, ctor: Option<(usize, &TFunc)>) -> Result<Vec<(usize, Init)>, String> {
     let ty = Type::Class(class as u32);
     let receiver = f.params.len() as u32;
+    let defaults = width - required.count_ones() as usize;
     if (ctor.is_none() && receiver != 0) || f.params.iter().any(|t| *t != Type::Int) || f.ret != ty || f.locals != [ty]
-        || f.body.len() != width+2+usize::from(ctor.is_some()) { return Err(deny("factory signature")); }
+        || f.body.len() != defaults+2+usize::from(ctor.is_some()) { return Err(deny("factory signature")); }
     if !matches!(&f.body[0], TStmt::Set(slot, TE { e: TExpr::Alloc(n), ty: t })
         if *slot == receiver && *t == ty && *n as usize == width*8) { return Err(deny("factory allocation")); }
     let mut values = Vec::new();
-    for (index, stmt) in f.body[1..=width].iter().enumerate() {
+    for (index, stmt) in (0..width).filter(|i| required & (1 << i) == 0).zip(&f.body[1..1+defaults]) {
         let TStmt::FieldSet { obj, offset, ty: field_ty, value } = stmt else {
             return Err(deny("factory initialization"));
         };
@@ -124,13 +125,13 @@ fn factory(f: &TFunc, class: usize, width: usize, ctor: Option<(usize, &TFunc)>)
             return Err(deny("factory layout"));
         }
         // Declaration initializers have no access to constructor parameters or self.
-        values.push(Init::check(value, 0, 0)?);
+        values.push((index, Init::check(value, 0, 0)?));
     }
     if !matches!(f.body.last(), Some(TStmt::Return(Some(TE { e: TExpr::Local(slot), ty: t }))) if *slot == receiver && *t == ty) {
         return Err(deny("factory result"));
     }
     if let Some((index, body)) = ctor {
-        let TStmt::Expr(TE { e: TExpr::Call(target, args), ty: Type::Void }) = &f.body[width+1]
+        let TStmt::Expr(TE { e: TExpr::Call(target, args), ty: Type::Void }) = &f.body[defaults+1]
             else { return Err(deny("missing constructor call")); };
         if *target as usize != index || body.ret != Type::Void || !body.locals.is_empty()
             || body.params.first() != Some(&ty) || body.params[1..] != f.params
@@ -187,11 +188,101 @@ impl Init {
     }
 }
 
+// Bits in must are written on every path. Bits in may block a second write
+// even when only one predecessor wrote the field.
+#[derive(Clone, Copy, Default)]
+struct Assigned { must: u32, may: u32 }
+
+enum Step {
+    Write(u32, Init),
+    Branch(Vec<Arm>, Vec<Step>),
+}
+struct Arm { pred: &'static str, lhs: Init, rhs: Init, steps: Vec<Step> }
+
+struct Proof {
+    class: Type,
+    writable: u32,
+    arity: usize,
+    budget: usize,
+}
+
+impl Proof {
+    fn block(&mut self, stmts: &[TStmt], state: &mut Assigned, depth: usize) -> Result<Vec<Step>, String> {
+        if depth > 16 { return Err(deny("constructor nesting limit")); }
+        let mut steps = Vec::new();
+        for stmt in stmts {
+            self.budget = self.budget.checked_sub(1).ok_or_else(|| deny("constructor statement limit"))?;
+            match stmt {
+                TStmt::FieldSet { obj, offset, ty: Type::Int, value } => {
+                    let bit = 1u32.checked_shl(offset / 8).ok_or_else(|| deny("constructor field offset"))?;
+                    if obj.ty != self.class || !matches!(obj.e, TExpr::Local(0))
+                        || offset % 8 != 0 || self.writable & bit == 0 || state.may & bit != 0 {
+                        return Err(deny("invalid or repeated constructor field assignment"));
+                    }
+                    steps.push(Step::Write(*offset, Init::check(value, self.arity, 0)?));
+                    state.must |= bit;
+                    state.may |= bit;
+                }
+                TStmt::If(arms, other) if !arms.is_empty() && arms.len() <= 16 => {
+                    let mut branches = Vec::new();
+                    let mut joined = *state;
+                    // An absent else preserves the incoming state.
+                    let fallback = self.block(other.as_deref().unwrap_or_default(), &mut joined, depth+1)?;
+                    for (cond, body) in arms {
+                        let TE { ty: Type::Bool, e: TExpr::Bin(op, lhs, rhs) } = cond
+                            else { return Err(deny("constructor requires integer comparison")); };
+                        let pred = match op {
+                            BinOp::Eq => "eq", BinOp::Ne => "ne", BinOp::Lt => "slt",
+                            BinOp::Le => "sle", BinOp::Gt => "sgt", BinOp::Ge => "sge",
+                            _ => return Err(deny("invalid constructor comparison")),
+                        };
+                        let mut path = *state;
+                        branches.push(Arm { pred, lhs: Init::check(lhs, self.arity, 0)?,
+                            rhs: Init::check(rhs, self.arity, 0)?, steps: self.block(body, &mut path, depth+1)? });
+                        joined.must &= path.must;
+                        joined.may |= path.may;
+                    }
+                    *state = joined;
+                    steps.push(Step::Branch(branches, fallback));
+                }
+                _ => return Err(deny("unsupported constructor statement")),
+            }
+        }
+        Ok(steps)
+    }
+}
+
+fn emit_steps(e: &mut Emit<'_>, steps: &[Step], inputs: &[String], ptr: &str) {
+    for step in steps {
+        match step {
+            Step::Write(offset, expr) => {
+                let value = expr.emit(e, inputs);
+                let field = e.temp(format!("getelementptr i8, ptr {ptr}, i64 {offset}"));
+                writeln!(e.out, "  store i64 {value}, ptr {field}, align 8").unwrap();
+            }
+            Step::Branch(arms, fallback) => {
+                let id = e.next;
+                e.next += 1;
+                for (i, arm) in arms.iter().enumerate() {
+                    let lhs = arm.lhs.emit(e, inputs);
+                    let rhs = arm.rhs.emit(e, inputs);
+                    let test = e.temp(format!("icmp {} i64 {lhs}, {rhs}", arm.pred));
+                    writeln!(e.out, "  br i1 {test}, label %yes{id}_{i}, label %no{id}_{i}\nyes{id}_{i}:").unwrap();
+                    emit_steps(e, &arm.steps, inputs, ptr);
+                    writeln!(e.out, "  br label %join{id}\nno{id}_{i}:").unwrap();
+                }
+                emit_steps(e, fallback, inputs, ptr);
+                writeln!(e.out, "  br label %join{id}\njoin{id}:").unwrap();
+            }
+        }
+    }
+}
+
 struct Plan {
     factory: usize,
     arity: usize,
-    initial: Vec<Init>,
-    writes: Vec<(u32, Init)>,
+    initial: Vec<(usize, Init)>,
+    writes: Vec<Step>,
 }
 
 pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
@@ -213,21 +304,23 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
         if f.params.len() != decl.ctor.as_ref().map_or(0, |k| k.params.len()) {
             return Err(deny("source constructor arity"));
         }
-        let initial = factory(f, class, width, ctor)?;
-        let mut writes = Vec::new();
-        if let Some((_, body)) = ctor {
-            if body.body.len() > width { return Err(deny("constructor write budget")); }
-            for stmt in &body.body {
-                let TStmt::FieldSet { obj, offset, ty: Type::Int, value } = stmt
-                    else { return Err(deny("constructor requires straight-line field assignments")); };
-                if obj.ty != Type::Class(class as u32) || !matches!(obj.e, TExpr::Local(0))
-                    || offset % 8 != 0 || *offset as usize >= width * 8
-                    || decl.fields[*offset as usize / 8].mode != FieldMode::Constructor
-                    || writes.iter().any(|(prior, _)| prior == offset) {
-                    return Err(deny("invalid or repeated constructor field assignment"));
-                }
-                writes.push((*offset, Init::check(value, f.params.len(), 0)?));
+        let mut required = 0u32;
+        let mut writable = 0u32;
+        for (i, field) in decl.fields.iter().enumerate() {
+            match field.mode {
+                FieldMode::DeferredFinal => required |= 1 << i,
+                FieldMode::Constructor => writable |= 1 << i,
+                _ => {}
             }
+        }
+        let initial = factory(f, class, width, required, ctor)?;
+        let mut state = Assigned::default();
+        let writes = if let Some((_, body)) = ctor {
+            Proof { class: Type::Class(class as u32), writable: writable | required,
+                arity: f.params.len(), budget: 256 }.block(&body.body, &mut state, 0)?
+        } else { Vec::new() };
+        if state.must & required != required {
+            return Err(deny("final field not initialized on every constructor path"));
         }
         initializers.push(Plan { factory: cursor, arity: f.params.len(), initial, writes });
         cursor += 1 + usize::from(ctor.is_some());
@@ -292,21 +385,17 @@ pub fn emit(source: &Program, p: &TProgram) -> Result<String, String> {
             }
             // Evaluate every input once in source order, even unused arguments.
             let inputs = args.iter().map(|arg| e.expr(arg, 0)).collect::<Result<Vec<_>, _>>()?;
-            let values = &plan.initial;
+            let width = widths[class];
             root_objects = root_objects.checked_add(1).ok_or_else(|| deny("object count overflow"))?;
-            let payload = values.len().checked_mul(8).ok_or_else(|| deny("object payload overflow"))?;
+            let payload = width.checked_mul(8).ok_or_else(|| deny("object payload overflow"))?;
             root_payload_bytes = root_payload_bytes.checked_add(payload).ok_or_else(|| deny("root payload overflow"))?;
-            let ptr = e.temp(format!("alloca [{} x i64], align 8", values.len()));
-            for (offset, expr) in values.iter().enumerate() {
+            let ptr = e.temp(format!("alloca [{} x i64], align 8", width));
+            for (offset, expr) in &plan.initial {
                 let value = expr.emit(&mut e, &[]);
                 let field = e.temp(format!("getelementptr i8, ptr {ptr}, i64 {}", offset*8));
                 writeln!(e.out, "  store i64 {value}, ptr {field}, align 8").unwrap();
             }
-            for (offset, expr) in &plan.writes {
-                let value = expr.emit(&mut e, &inputs);
-                let field = e.temp(format!("getelementptr i8, ptr {ptr}, i64 {offset}"));
-                writeln!(e.out, "  store i64 {value}, ptr {field}, align 8").unwrap();
-            }
+            emit_steps(&mut e, &plan.writes, &inputs, &ptr);
             // No caller can name the root until all checked writes succeed.
             e.values[slot] = Some(ptr);
         }

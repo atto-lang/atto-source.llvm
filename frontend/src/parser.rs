@@ -215,6 +215,7 @@ enum NamedLiteralMode {
 }
 
 pub struct Parser {
+    native_deferred_final: bool,
     named_literal_mode: Option<NamedLiteralMode>,
     named_literal_calls: usize,
     toks: Vec<Token>,
@@ -473,8 +474,13 @@ fn guard_failure_returns(stmts: &[Stmt]) -> bool {
 impl Parser {
     pub fn warnings(&self) -> &[Diagnostic] { &self.warnings }
 
+    pub fn native_readonly(toks: Vec<Token>) -> Self {
+        Self { native_deferred_final: true, ..Self::new(toks) }
+    }
+
     pub fn new(toks: Vec<Token>) -> Self {
         Parser {
+            native_deferred_final: false,
             named_literal_mode: None,
             named_literal_calls: 0,
             toks,
@@ -1468,8 +1474,9 @@ impl Parser {
                     } else if actor {
                         return Err(self.expected("'name: type' after 'final' in an actor"));
                     } else {
-                        self.eat_word("mut");
-                        let f = self.parse_type_first_field(public, FieldMode::Final)?;
+                        let mutable = self.eat_word("mut");
+                        let f = self.parse_type_first_field_inner(public, FieldMode::Final,
+                            self.native_deferred_final && !mutable)?;
                         m.fields.push(f.field);
                     }
                 }
@@ -1598,8 +1605,23 @@ impl Parser {
 
     /// `type name (":" | "=") expr`.
     fn parse_type_first_field(&mut self, public: bool, mode: FieldMode) -> R<TypeFirstField> {
+        self.parse_type_first_field_inner(public, mode, false)
+    }
+
+    fn parse_type_first_field_inner(&mut self, public: bool, mode: FieldMode, deferred: bool) -> R<TypeFirstField> {
         let ty = self.parse_type()?;
         let (name, pos) = self.ident("a field name")?;
+        if deferred && ty == Type::Int && self.eat(&Tok::Semi) {
+            return Ok(TypeFirstField {
+                field: Field {
+                    name, pos, ty, public, mode: FieldMode::DeferredFinal,
+                    referent_mutable: false, fixed_val: false,
+                    // Field requires an expression slot. This sentinel must never be lowered.
+                    init: Expr { kind: ExprKind::SelfRef, pos },
+                },
+                init_was_colon: false,
+            });
+        }
         let init_was_colon = if self.eat(&Tok::Colon) {
             true
         } else if self.eat(&Tok::Assign) {

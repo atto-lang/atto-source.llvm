@@ -982,7 +982,7 @@ fn compile_ir_impl_export(
         // erase declarations before the closed profile's admission proof.
         // Check original parsed declarations; target-link rewrites must not
         // remove unsupported declarations before whole-profile admission.
-        let program = atto_compiler::parser::Parser::new(toks).parse_program()
+        let program = atto_compiler::parser::Parser::native_readonly(toks).parse_program()
             .map_err(|e| e.to_string())?;
         native_readonly::admit_source(&program)?;
         let candidate = check::check_native_readonly_candidate(&program).map_err(|e| e.to_string())?;
@@ -1738,6 +1738,94 @@ pub fnc main(): int {
         source.classes[0].fields[0].mode = FieldMode::Constructor;
         source.classes[0].ctor.as_mut().unwrap().params.pop();
         assert!(native_readonly::emit(&source, &candidate).unwrap_err().contains("source constructor arity"));
+    }
+
+    const BRANCH: &str = "// atto-ownership: borrow-default-v1
+define class Ticket as
+    pub final int value;
+    pub final int stamp = 2;
+    pub constructor(int x) {
+        if x > 0 then self.value=x*10;
+        elif x eq 0 then self.value=41;
+        else self.value=42; fi
+    }
+end
+pub fnc main(): int { let t=Ticket::new(4); return t.value+t.stamp; }";
+
+    #[test]
+    fn native_final_initialized_by_every_arm_without_default_store() {
+        let ir = compile_ir(BRANCH).unwrap();
+        assert_eq!(ir, compile_ir(&BRANCH.replace("Ticket::new", "new Ticket")).unwrap());
+        assert!(ir.contains("root_objects=1 root_payload_bytes=16"));
+        assert_eq!(ir.matches("store i64 ").count(), 4);
+        assert!(!ir.contains("store i64 0,"));
+        let nested = BRANCH.replace("self.value=41;",
+            "if x < 1 then self.value=41; else self.value=40; fi");
+        assert!(compile_ir(&nested).is_ok());
+        let all = BRANCH.replace("stamp = 2", "stamp")
+            .replace("42; fi", "42; fi self.stamp=2;");
+        assert!(compile_ir(&all).is_ok());
+        assert!(compile_ir(&BRANCH.replace("stamp = 2", "stamp")).is_err());
+    }
+
+    #[test]
+    fn native_final_tracks_highest_field_and_checks_unused_classes() {
+        let fields = (0..31).map(|i| format!("pub final int f{i} = 1; ")).collect::<String>();
+        let source = BRANCH.replace("pub final int stamp = 2;", "")
+            .replace("pub final int value;", &format!("{fields}pub final int value;"))
+            .replace("+t.stamp", "+t.f30");
+        assert!(compile_ir(&source).unwrap().contains("root_payload_bytes=256"));
+        let unused = source.replace("let t=Ticket::new(4); return t.value+t.f30;", "return 0;");
+        assert!(compile_ir(&unused).is_ok());
+        let err = compile_ir(&unused.replace("else self.value=42;", "")).unwrap_err();
+        assert!(err.contains("not initialized on every constructor path"), "{err}");
+        assert!(compile_ir(&source.replace("value;", "value; pub final int extra=0;")).is_err());
+    }
+
+    #[test]
+    fn native_deferred_final_rejects_partial_paths_and_self_escape() {
+        let helper = "\nfnc take_ticket(Ticket t): int { return t.value; }";
+        assert!(compile_ir(&format!("{BRANCH}{helper}")).is_ok());
+        let start = BRANCH.find("if x").unwrap();
+        let end = BRANCH.find("42; fi").unwrap() + "42; fi".len();
+        for body in [
+            "", "if x > 0 then self.value=1; fi",
+            "if x > 0 then self.value=1; fi self.value=2;",
+            "self.value=1; if x > 0 then self.value=2; fi",
+            "if x > 0 then self.value=1; else if x < 0 then self.value=2; fi fi",
+            "self.value=self.value+1;", "self.value=take_ticket(self);",
+            "self.stamp=3; self.value=1;",
+        ] {
+            let mut s = BRANCH.to_string();
+            s.replace_range(start..end, body);
+            s.push_str(helper);
+            assert!(compile_ir(&s).is_err(), "{body}");
+        }
+        assert!(compile_ir(&BRANCH.replace("pub final int value;", "pub val int value;")).is_err());
+        assert!(compile_ir(&BRANCH.replace("pub final int value;", "pub final mut int value;")).is_err());
+    }
+
+    #[test]
+    fn native_two_final_fields_match_path_counts_for_all_256_placements() {
+        // Each of four source positions can write neither, either, or both fields.
+        let writes = ["", "self.value=40;", "self.stamp=2;", "self.value=40; self.stamp=2;"];
+        let template = BRANCH.replace("stamp = 2", "stamp");
+        let start = template.find("if x").unwrap();
+        let end = template.find("42; fi").unwrap() + "42; fi".len();
+        let mut accepted = 0;
+        for bits in 0..256usize {
+            let [before, yes, no, after] = [0, 2, 4, 6].map(|shift| (bits >> shift) & 3);
+            // Count writes independently along each concrete path.
+            let valid = [yes, no].iter().all(|&arm| [1, 2].iter().all(|&field|
+                [before, arm, after].iter().filter(|&&mask| mask & field != 0).count() == 1));
+            let mut source = template.clone();
+            source.replace_range(start..end, &format!("{} if x > 0 then {} else {} fi {}",
+                writes[before], writes[yes], writes[no], writes[after]));
+            let result = compile_ir(&source);
+            assert_eq!(result.is_ok(), valid, "{source} {:?}", result.err());
+            accepted += usize::from(valid);
+        }
+        assert_eq!(accepted, 9);
     }
 
     #[test]

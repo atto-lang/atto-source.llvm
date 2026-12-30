@@ -1300,6 +1300,12 @@ fn check_impl(p: &Program, native_readonly_candidate: bool) -> R<TProgram> {
         let me = Type::Class(ci as u32);
         let mut field_inits = Vec::new();
         for (f, fi) in c.fields.iter().zip(&info.fields) {
+            if f.mode == FieldMode::DeferredFinal {
+                if !native_readonly_candidate || fi.ty != Type::Int || c.ctor.is_none() {
+                    return Err(Diagnostic::new(f.pos, "E_FIELD_INIT", "final field requires a checked native constructor"));
+                }
+                continue; // No default store. The native emitter must prove every successful path.
+            }
             let v = field_init(&g, f, fi.ty, &c.name, false, &mut imports, &mut data)?;
             field_inits.push((fi.slot, fi.ty, v));
         }
@@ -2869,7 +2875,7 @@ impl<'a> FnCx<'a> {
                 if matches!(fty, Type::Class(_)) {
                     return Err(Diagnostic::new(pos, "E_COPY_UNPROVEN", "nested reference constructor reassignment is not admitted"));
                 }
-                if mode == FieldMode::Final {
+                if mode == FieldMode::Final || (mode == FieldMode::DeferredFinal && !ctor) {
                     return Err(Diagnostic::new(
                         pos,
                         "E_IMMUTABLE",
