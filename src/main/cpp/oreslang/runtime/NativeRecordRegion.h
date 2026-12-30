@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -58,6 +59,22 @@ int32_t ores_record_region_root_attach(OresRecordRegionRootHolder* holder);
 int32_t ores_record_region_root_detach(OresRecordRegionRootHolder* holder);
 int32_t ores_record_region_root_drop(OresRecordRegionRootHolder* holder);
 int32_t ores_record_region_scratch_begin(void);
+/* A serialized CLI root alone may admit persistent scalar mutations and
+ * transfer freshly owned, immutable flat records into a retained array.
+ * HTTP scratch turns remain sealed. Each promoted record has a unique
+ * token; retiring and reusing a physical slot never resurrects old handles.
+ * Text fields use owned immutable byte spans, copied before publication;
+ * field views are materialized by the compiler-private String adapter. */
+int32_t ores_record_region_scratch_begin_exclusive(void);
+int64_t ores_record_set_scalar(int64_t handle, int64_t schema, int64_t field, int64_t value);
+typedef int (*OresRecordTextView)(int64_t handle, const char** bytes, size_t* length);
+int32_t ores_record_region_retain_flat(int64_t handle, int64_t schema,
+    uint64_t fields, uint64_t text_mask, OresRecordTextView view, int64_t* out);
+int32_t ores_record_region_retire_flat(int64_t handle, int64_t schema);
+/* 1 retained view, 2 ordinary record (out unchanged), 0 invalid. */
+int32_t ores_record_region_retained_text(int64_t handle, int64_t schema,
+    int64_t field, const char** bytes, size_t* length);
+
 int32_t ores_record_region_scratch_end(void);
 /* A suspended source serve lane detaches only its scratch generation. The
  * persistent root remains exclusively attachable by the next serialized lane. */

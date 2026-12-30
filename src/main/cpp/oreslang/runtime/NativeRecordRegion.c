@@ -41,8 +41,16 @@ typedef struct {
     uint32_t* index;          /* slot - 1 -> byte offset in arena */
     size_t count, capacity;
     uint32_t generation;
-    int active, failed;
+    int active, failed, exclusive;
 } Region;
+typedef struct {
+    Region storage;
+    char* text[FIELD_LIMIT];
+    size_t lengths[FIELD_LIMIT];
+    uint64_t text_mask;
+    size_t text_bytes;
+} RetainedRecord;
+enum { RETAINED_BYTE_LIMIT = 32 * 1024 * 1024 };
 static _Thread_local Region region;
 /* The source root holder owns two independent invocation generations.
  * Attaching lends them to exactly one scheduler carrier. The holder is
@@ -51,6 +59,9 @@ struct OresRecordRegionRootHolder {
     _Atomic int attached; /* 0 detached, 1 attached, 2 retiring */
     Region root;
     Region scratch;
+    RetainedRecord** retained;
+    uint32_t next_free;
+    size_t retained_bytes;
 };
 static _Thread_local OresRecordRegionRootHolder* root_holder;
 static _Atomic uint32_t next_generation = 1;
@@ -73,15 +84,19 @@ static int allocation_allowed(void) {
 static int allocation_allowed(void) { return 1; }
 #endif
 
-static int64_t begin_region(Region* r) {
-    if (r->active) { r->failed = 1; return 1; }
+static uint32_t fresh_generation(void) {
     uint32_t generation = atomic_load_explicit(&next_generation, memory_order_relaxed);
     for (;;) {
-        /* Signed guest handles stay positive. Exhaustion never recycles. */
-        if (generation >= INT32_MAX) return 1;
+        if (generation >= INT32_MAX) return 0;
         if (atomic_compare_exchange_weak_explicit(&next_generation, &generation,
-                generation + 1, memory_order_relaxed, memory_order_relaxed)) break;
+                generation + 1, memory_order_relaxed, memory_order_relaxed)) return generation;
     }
+}
+
+static int64_t begin_region(Region* r) {
+    if (r->active) { r->failed = 1; return 1; }
+    uint32_t generation = fresh_generation();
+    if (!generation) return 1;
     memset(r, 0, sizeof *r);
     r->generation = generation;
     r->active = 1;
@@ -152,6 +167,14 @@ int64_t ores_record_new(int64_t schema, int64_t fields, const int64_t* values) {
     return ores_record_new_mutable(schema, fields, values, 0);
 }
 
+static RetainedRecord* retained_lookup(int64_t handle) {
+    const uint32_t slot = (uint32_t)(uint64_t)handle;
+    const uint32_t generation = (uint32_t)((uint64_t)handle >> 32);
+    if (!root_holder || !root_holder->retained || handle <= 0 || !slot || slot > RECORD_LIMIT) return NULL;
+    RetainedRecord* record = root_holder->retained[slot - 1];
+    return record && record->storage.generation == generation ? record : NULL;
+}
+
 /* Validate a handle; on success copy out the header and return the byte offset
  * of field 0. Never returns or caches a pointer: growth may move the arena. */
 static int lookup(int64_t handle, int64_t schema, RecordHeader* header,
@@ -166,6 +189,14 @@ static int lookup(int64_t handle, int64_t schema, RecordHeader* header,
      * recreating scratch can never resurrect an old capability. */
     if (root_holder && root_holder->scratch.active && generation == root_holder->root.generation)
         r = &root_holder->root;
+    RetainedRecord* retained = retained_lookup(handle);
+    if (retained && current->active && !current->failed) {
+        memcpy(header, retained->storage.arena, sizeof *header);
+        if (header->schema != schema) { current->failed = 1; return 0; }
+        *fields_at = sizeof(RecordHeader);
+        *owner = &retained->storage;
+        return 1;
+    }
     if (!current->active || current->failed || !r->active || r->failed ||
             handle <= 0 || schema <= 0 || generation != r->generation || slot == 0 || slot > r->count) {
         current->failed = 1;
@@ -220,6 +251,22 @@ int64_t ores_record_set(int64_t handle, int64_t schema, int64_t field, int64_t v
     return 0;
 }
 
+int64_t ores_record_set_scalar(int64_t handle, int64_t schema, int64_t field, int64_t value) {
+    if (!root_holder || !root_holder->scratch.active || !root_holder->scratch.exclusive)
+        return ores_record_set(handle, schema, field, value);
+    Region* owner;
+    RecordHeader header;
+    size_t at;
+    if (!lookup(handle, schema, &header, &at, &owner) ||
+            (owner != &root_holder->root && owner != &root_holder->scratch) || field < 0 ||
+            (uint64_t)field >= header.count || !(header.writable_fields & (UINT32_C(1) << (unsigned)field))) {
+        current_region()->failed = 1;
+        return 1;
+    }
+    memcpy(owner->arena + at + (size_t)field * sizeof(int64_t), &value, sizeof value);
+    return 0;
+}
+
 int64_t ores_record_get(int64_t handle, int64_t schema, int64_t field) {
     RecordHeader header;
     size_t at;
@@ -229,9 +276,118 @@ int64_t ores_record_get(int64_t handle, int64_t schema, int64_t field) {
         current_region()->failed = 1;
         return 0;
     }
+    RetainedRecord* retained = retained_lookup(handle);
+    if (retained && (retained->text_mask & (UINT64_C(1) << (unsigned)field))) {
+        current_region()->failed = 1; /* typed String projection required */
+        return 0;
+    }
     int64_t value;
     memcpy(&value, owner->arena + at + (size_t)field * sizeof(int64_t), sizeof value);
     return value;
+}
+
+static void retained_destroy(RetainedRecord* record) {
+    if (!record) return;
+    for (size_t i = 0; i < FIELD_LIMIT; ++i) {
+        volatile char* bytes = record->text[i];
+        for (size_t j = 0; j < record->lengths[i]; ++j) bytes[j] = 0;
+        free(record->text[i]);
+    }
+    volatile unsigned char* data = record->storage.arena;
+    for (size_t i = 0; i < record->storage.used; ++i) data[i] = 0;
+    free(record->storage.arena);
+    free(record);
+}
+
+int32_t ores_record_region_retain_flat(int64_t handle, int64_t schema,
+    uint64_t fields, uint64_t text_mask, OresRecordTextView view, int64_t* out) {
+    Region* owner;
+    RecordHeader header;
+    size_t at;
+    if (!root_holder || !root_holder->scratch.active || !root_holder->scratch.exclusive ||
+            !out || *out || fields > FIELD_LIMIT || (text_mask >> fields) || (text_mask && !view) ||
+            !lookup(handle, schema, &header, &at, &owner) || owner != &root_holder->scratch ||
+            header.count != fields || header.writable_fields) return 0;
+    if (!root_holder->retained) {
+        root_holder->retained = calloc(RECORD_LIMIT, sizeof *root_holder->retained);
+        if (!root_holder->retained) return 0;
+    }
+    uint32_t slot = root_holder->next_free;
+    size_t searched = 0;
+    while (root_holder->retained[slot] && searched++ < RECORD_LIMIT) slot = (slot + 1) % RECORD_LIMIT;
+    if (root_holder->retained[slot]) return 0;
+    RetainedRecord* retained = calloc(1, sizeof *retained);
+    if (!retained) return 0;
+    const size_t bytes = sizeof header + (size_t)fields * sizeof(int64_t);
+    retained->storage.arena = malloc(bytes);
+    if (!retained->storage.arena) { retained_destroy(retained); return 0; }
+    retained->storage.used = bytes;
+    memcpy(retained->storage.arena, &header, sizeof header);
+    memcpy(retained->storage.arena + sizeof header, owner->arena + at, bytes - sizeof header);
+    retained->text_mask = text_mask;
+    for (uint64_t field = 0; field < fields; ++field) {
+        if (!(text_mask & (UINT64_C(1) << field))) continue;
+        int64_t text;
+        memcpy(&text, owner->arena + at + field * sizeof text, sizeof text);
+        const char* source;
+        size_t length;
+        if (!view(text, &source, &length) || (!source && length) ||
+                length > RETAINED_BYTE_LIMIT - root_holder->retained_bytes - retained->text_bytes) {
+            retained_destroy(retained);
+            return 0;
+        }
+        retained->text[field] = malloc(length ? length : 1);
+        if (!retained->text[field]) { retained_destroy(retained); return 0; }
+        if (length) memcpy(retained->text[field], source, length);
+        retained->lengths[field] = length;
+        retained->text_bytes += length;
+        memset(retained->storage.arena + sizeof header + field * sizeof text, 0, sizeof text);
+    }
+    const uint32_t generation = fresh_generation();
+    if (!generation) { retained_destroy(retained); return 0; }
+    retained->storage.generation = generation;
+    root_holder->retained_bytes += retained->text_bytes;
+    root_holder->retained[slot] = retained;
+    root_holder->next_free = (slot + 1) % RECORD_LIMIT;
+    *out = (int64_t)(((uint64_t)generation << 32) | (slot + 1));
+    return 1;
+}
+
+int32_t ores_record_region_retire_flat(int64_t handle, int64_t schema) {
+    if (!root_holder || !root_holder->scratch.active || !root_holder->scratch.exclusive) return 0;
+    RetainedRecord* retained = retained_lookup(handle);
+    if (!retained) {
+        /* Startup data in the persistent root still has root lifetime. A
+         * scratch-local record must never enter a persistent owner slot. */
+        Region* owner;
+        RecordHeader header;
+        size_t at;
+        return lookup(handle, schema, &header, &at, &owner) && owner == &root_holder->root && !header.writable_fields;
+    }
+    RecordHeader header;
+    memcpy(&header, retained->storage.arena, sizeof header);
+    if (header.schema != schema) return 0;
+    const uint32_t slot = (uint32_t)(uint64_t)handle - 1;
+    root_holder->retained[slot] = NULL;
+    root_holder->next_free = slot;
+    root_holder->retained_bytes -= retained->text_bytes;
+    retained_destroy(retained);
+    return 1;
+}
+
+int32_t ores_record_region_retained_text(int64_t handle, int64_t schema,
+    int64_t field, const char** bytes, size_t* length) {
+    Region* owner;
+    RecordHeader header;
+    size_t at;
+    if (!bytes || !length || !lookup(handle, schema, &header, &at, &owner) || field < 0 ||
+            (uint64_t)field >= header.count) return 0;
+    RetainedRecord* retained = retained_lookup(handle);
+    if (!retained) return 2;
+    if (!(retained->text_mask & (UINT64_C(1) << (unsigned)field))) return 0;
+    *bytes = retained->text[field];
+    *length = retained->lengths[field];
+    return 1;
 }
 
 static RecordResource* find_resource(Region* owner, uint32_t slot) {
@@ -351,6 +507,10 @@ int32_t ores_record_region_root_drop(OresRecordRegionRootHolder* holder) {
      * Both regions are scrubbed even if either became poisoned. */
     if (holder->scratch.active) (void)end_region(&holder->scratch);
     (void)end_region(&holder->root);
+    if (holder->retained) {
+        for (size_t i = 0; i < RECORD_LIMIT; ++i) retained_destroy(holder->retained[i]);
+        free(holder->retained);
+    }
     free(holder);
     return 1;
 }
@@ -358,6 +518,12 @@ int32_t ores_record_region_root_drop(OresRecordRegionRootHolder* holder) {
 int32_t ores_record_region_scratch_begin(void) {
     if (!root_holder || root_holder->root.failed || root_holder->scratch.active) return 0;
     return begin_region(&root_holder->scratch) == 0;
+}
+
+int32_t ores_record_region_scratch_begin_exclusive(void) {
+    if (!ores_record_region_scratch_begin()) return 0;
+    root_holder->scratch.exclusive = 1;
+    return 1;
 }
 
 int32_t ores_record_region_scratch_end(void) {

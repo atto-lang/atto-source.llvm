@@ -10529,6 +10529,19 @@ if(BUILD_TESTING)
     add_test(NAME native_record_region_generation_quota_cleanup COMMAND oreslang-native-record-region-test)
     set_tests_properties(native_record_region_generation_quota_cleanup PROPERTIES TIMEOUT 30)
 
+    add_executable(oreslang-native-record-text-retention-test
+        tests/native_record_text_retention_test.c
+        src/main/cpp/oreslang/runtime/NativeRecordRegion.c
+        src/main/cpp/oreslang/runtime/NativeRecordTextRetention.c
+        src/main/cpp/oreslang/runtime/NativeStringRegion.c)
+    target_include_directories(oreslang-native-record-text-retention-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(oreslang-native-record-text-retention-test PRIVATE c_std_11)
+    target_compile_options(oreslang-native-record-text-retention-test PRIVATE
+        $<$<C_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>)
+    target_link_libraries(oreslang-native-record-text-retention-test PRIVATE Threads::Threads)
+    add_test(NAME native_record_text_retention COMMAND oreslang-native-record-text-retention-test)
+    set_tests_properties(native_record_text_retention PROPERTIES TIMEOUT 30)
+
     # Execute the source-level negative mutations as a separate native HOST
     # evidence class. Never treat this as guest compiler/actor parity.
     if(UNIX AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
