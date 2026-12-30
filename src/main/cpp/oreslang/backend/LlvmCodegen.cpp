@@ -2180,7 +2180,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
 
     // Only generated source actors resolve this native scheduler/heap ABI.
     // No actor imports appear in ordinary scalar/class compilation.
-    llvm::FunctionCallee fieldInit, fieldInitMutable, fieldRead, fieldWrite;
+    llvm::FunctionCallee fieldInit, fieldRead, fieldWrite;
     // All compiler-generated source actor references are non-address
     // 64-bit incarnation IDs, including root CONTROL await callbacks.
     llvm::FunctionCallee sourceSpawn, sourceSpawnTask, sourceSpawnPlannedTask, sourceSend, sourceStop, sourceRequestStop,
@@ -2199,16 +2199,14 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     }
     if (!source.actors.empty() && !wasm32_target) {
         auto* voidTy = llvm::Type::getVoidTy(context);
-        fieldInit = module.getOrInsertFunction("ores_actor_i64_heap_field_init",
-            llvm::FunctionType::get(voidTy, {native_ptr, i64, i64, i64, i64}, false));
-        fieldInitMutable = module.getOrInsertFunction("ores_actor_i64_heap_field_init_mutable",
-            llvm::FunctionType::get(voidTy, {native_ptr, i64, i64, i64, i64}, false));
-        fieldRead = module.getOrInsertFunction("ores_actor_i64_heap_field_read",
-            llvm::FunctionType::get(i64, {native_ptr, i64, i64, i64}, false));
-        fieldWrite = module.getOrInsertFunction("ores_actor_i64_heap_field_write",
-            llvm::FunctionType::get(voidTy, {native_ptr, i64, i64, i64, i64}, false));
-        actorScopedNew = module.getOrInsertFunction("ores_actor_i64_heap_scoped_new",
-            llvm::FunctionType::get(voidTy,
+        fieldInit = module.getOrInsertFunction("ores_actor_i64_heap_field_try_init",
+            llvm::FunctionType::get(i32, {native_ptr, i64, i64, i64, i64, i32}, false));
+        fieldRead = module.getOrInsertFunction("ores_actor_i64_heap_field_try_read",
+            llvm::FunctionType::get(i32, {native_ptr, i64, i64, i64, native_ptr}, false));
+        fieldWrite = module.getOrInsertFunction("ores_actor_i64_heap_field_try_write",
+            llvm::FunctionType::get(i32, {native_ptr, i64, i64, i64, i64}, false));
+        actorScopedNew = module.getOrInsertFunction("ores_actor_i64_heap_scoped_try_new",
+            llvm::FunctionType::get(i32,
                 {native_ptr, i64, i64, i64, native_ptr}, false));
         actorScopedDrop = module.getOrInsertFunction("ores_actor_i64_heap_scoped_drop",
             llvm::FunctionType::get(voidTy,
@@ -4501,8 +4499,18 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             const auto& field=actor.fields[i];
             llvm::Value* initialValue = lower(*field.initializer, init, i64,
                 noStorage, noStorage, noFunctions);
-            init.CreateCall(field.field_mutable ? fieldInitMutable : fieldInit,
-                {heap, domain, epoch, llvm::ConstantInt::get(i64, i), initialValue});
+            auto* admitted = init.CreateCall(fieldInit,
+                {heap, domain, epoch, llvm::ConstantInt::get(i64, i), initialValue,
+                 llvm::ConstantInt::get(i32, field.field_mutable ? 1 : 0)});
+            auto* denied = llvm::BasicBlock::Create(context, "init.denied", ctor);
+            auto* ok = llvm::BasicBlock::Create(context, "init.ok", ctor);
+            init.CreateCondBr(init.CreateICmpNE(admitted, llvm::ConstantInt::get(i32, 0)),
+                              ok, denied);
+            init.SetInsertPoint(denied);
+            init.CreateCall(module.getOrInsertFunction("oreslang_source_actor_panic",
+                llvm::FunctionType::get(llvm::Type::getVoidTy(context), {}, false)));
+            init.CreateRetVoid();
+            init.SetInsertPoint(ok);
         }
         init.CreateRetVoid();
 
@@ -4554,18 +4562,32 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         guard_frame(builder.CreateCall(actorFrameLoad,
             {builder.CreatePointerCast(pslot, native_ptr)}), "actor.frame.load");
         values.emplace(param, pslot);
+        std::vector<llvm::Value*> actor_owned_tokens;
+        // Unlike frame failures, a denied heap operation has not yet
+        // signalled the actor runtime. Release only already-live temporaries.
+        auto guard_heap = [&](llvm::Value* admitted, bool allocating = false) {
+            auto* denied = llvm::BasicBlock::Create(context,
+                allocating ? "alloc.denied" : "field.denied", handler);
+            auto* ok = llvm::BasicBlock::Create(context, "heap.ok", handler);
+            builder.CreateCondBr(builder.CreateICmpNE(admitted, llvm::ConstantInt::get(i32, 0)),
+                                 ok, denied);
+            builder.SetInsertPoint(denied);
+            for (auto it = actor_owned_tokens.rbegin(); it != actor_owned_tokens.rend(); ++it)
+                builder.CreateCall(actorScopedDrop, {actorHeap, currentDomain, currentEpoch, *it});
+            auto panic = module.getOrInsertFunction("oreslang_source_actor_panic",
+                llvm::FunctionType::get(llvm::Type::getVoidTy(context), {}, false));
+            builder.CreateCall(panic);
+            builder.CreateRet(llvm::ConstantInt::get(i64, 0));
+            builder.SetInsertPoint(ok);
+        };
         for (std::size_t i=0; i<actor.fields.size(); ++i) {
             const auto& field = actor.fields[i];
-            llvm::Value* value = builder.CreateCall(fieldRead, {
-                actorHeap, currentDomain, currentEpoch, llvm::ConstantInt::get(i64,i)},
-                field.name + ".read");
             llvm::Value* slot = builder.CreateAlloca(i64, nullptr, field.name + ".slot");
-            builder.CreateStore(value, slot);
+            guard_heap(builder.CreateCall(fieldRead, {
+                actorHeap, currentDomain, currentEpoch, llvm::ConstantInt::get(i64, i),
+                builder.CreatePointerCast(slot, native_ptr)}, field.name + ".read.ok"));
             values.emplace(field.name, slot);
         }
-        // The compiler owns these three-word stack tokens. Source locals
-        // are immutable, synchronous and cannot be moved or borrowed here.
-        std::vector<llvm::Value*> actor_owned_tokens;
         // Checked failures below leave through the runtime instead of trapping.
         actor_panic_v1::HandlerSites panic_sites;
         for (const auto& local : actor.on_message.locals) {
@@ -4577,8 +4599,9 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             llvm::Value* token = builder.CreateAlloca(
                 llvm::ArrayType::get(i64, 3), nullptr,
                 local.name + ".actor.owned.token");
-            builder.CreateCall(actorScopedNew,
-                {actorHeap, currentDomain, currentEpoch, initial, token});
+            // The output token becomes live only on the success edge.
+            guard_heap(builder.CreateCall(actorScopedNew,
+                {actorHeap, currentDomain, currentEpoch, initial, token}), true);
             // Pure reads of an immutable scalar agree with the native payload.
             llvm::Value* slot = builder.CreateAlloca(i64, nullptr,
                 local.name + ".actor.owned.cached");
@@ -4594,8 +4617,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             llvm::Value* value = lower(*write.expression, builder, i64, values, emptyFields, declarations);
             panic_sites.note(*handler, actor_owned_tokens);
             const std::size_t index = std::distance(actor.fields.begin(), field);
-            builder.CreateCall(fieldWrite, {actorHeap, currentDomain, currentEpoch,
-                llvm::ConstantInt::get(i64, index), value});
+            guard_heap(builder.CreateCall(fieldWrite, {actorHeap, currentDomain, currentEpoch,
+                llvm::ConstantInt::get(i64, index), value}));
             builder.CreateStore(value, values.at(write.field));
         }
         llvm::Value* result = lower(*actor.on_message.result, builder, i64, values,
