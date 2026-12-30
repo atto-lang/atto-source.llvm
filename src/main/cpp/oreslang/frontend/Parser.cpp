@@ -211,6 +211,14 @@ bool reserved(std::string_view name) {
 
 enum class ChannelLexing { Reject, Probe, ClosedTask };
 
+struct LexicalDiagnostic final : std::runtime_error {
+    const char* code;
+    std::size_t start_byte, end_byte;
+    LexicalDiagnostic(const char* id, std::size_t begin, std::size_t end, const char* detail)
+        : std::runtime_error(std::string(id) + ": " + detail + " at byte " + std::to_string(begin)),
+          code(id), start_byte(begin), end_byte(end) {}
+};
+
 class Lexer {
 public:
     explicit Lexer(std::string_view source, std::size_t unsafe_base_offset = 0,
@@ -303,9 +311,8 @@ public:
                 const auto next = lookahead.at_;
                 if (source_.substr(next, 4) == "fail" &&
                         !identifier_part_at(source_, next + 4))
-                    throw std::runtime_error(
-                        "E_REMOVED_RT_FAIL: use typed throw! or raise! at byte " +
-                        std::to_string(start));
+                    throw LexicalDiagnostic("E_REMOVED_RT_FAIL", start, next + 4,
+                                            "use typed throw! or raise!");
             }
             if (first == "return" && at_ < source_.size() && source_[at_] == '?') {
                 ++at_;
@@ -314,7 +321,8 @@ public:
             }
             // Transfer aliases require the same complete-bang ASCII separator
             // as the Rust frontend. Comparisons and bare identifiers are inert.
-            if ((first == "take" || first == "move" || first == "mut") &&
+            const bool effect_bang = first == "throw" || first == "raise" || first == "panic";
+            if ((effect_bang || first == "take" || first == "move" || first == "mut") &&
                     at_ < source_.size() && source_[at_] == '!' &&
                     source_.substr(at_, 2) != "!=" &&
                     !(source_.substr(at_, 3) == "!eq" &&
@@ -322,9 +330,9 @@ public:
                 const auto after = at_ + 1;
                 if (after == source_.size() ||
                         std::string_view(" \t\r\n\v\f").find(source_[after]) == std::string_view::npos)
-                    throw std::runtime_error(
-                        "E_BANG_KEYWORD_WHITESPACE: whitespace required after complete ownership bang at byte " +
-                        std::to_string(start));
+                    throw LexicalDiagnostic("E_BANG_KEYWORD_WHITESPACE", start, after,
+                        effect_bang ? "whitespace required after bang keyword" :
+                                      "whitespace required after complete ownership bang");
             }
             // Normalize only the attached, validated single-bang qualifier.
             // Keep its source offset and consume the bang, but return the
