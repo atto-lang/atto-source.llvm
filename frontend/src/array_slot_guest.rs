@@ -99,7 +99,7 @@ fn stmts(body: &mut [Stmt], len: usize, names: &[(String, Pos)]) -> R<()> {
                 }
                 expr(init, len)?;
             }
-            Stmt::Assign { name, value, pos } => { ordinary_name(name, *pos)?; expr(value, len)?; }
+            Stmt::Assign { name, value, pos, .. } => { ordinary_name(name, *pos)?; expr(value, len)?; }
             Stmt::FieldAssign { target, field, value, pos } => {
                 if field.starts_with(CELL) && !named_field(target) {
                     return Err(deny(*pos, "fixed Array write requires a named class field"));

@@ -2085,7 +2085,7 @@ impl<'a> FnCx<'a> {
                     TStmt::InitializeField(slot, v, field)
                 } else { TStmt::Set(slot, v) }
             }
-            Stmt::Assign { name, value, pos } => {
+            Stmt::Assign { name, value, arrow, pos } => {
                 let (slot, ty, mutable, mail) = match self.lookup(name) {
                     Some(l) => (l.slot, l.ty, l.mutable, l.mail.is_some()),
                     None => return Err(Diagnostic::new(*pos, "E_UNBOUND", format!("unknown name '{name}'"))),
@@ -2099,6 +2099,10 @@ impl<'a> FnCx<'a> {
                 }
                 if self.has_mutable_nested(ty) {
                     return Err(Diagnostic::new(*pos, "E_COPY_UNPROVEN", "mutable nested root rebinding is unproved"));
+                }
+                if *arrow && transfers_place(value, ty) {
+                    return Err(Diagnostic::new(value.pos, "E_OWNERSHIP",
+                        format!("transferring a named {} with '<-' is not supported by the browser compiler yet; use a fresh value", self.tn(ty))));
                 }
                 let v = self.consume_expected(value, ty)?;
                 if v.ty != ty {
@@ -4475,4 +4479,20 @@ pub fn check_target_actor_interface(program: &Program) -> R<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `value` names an existing place whose type is neither copied as a
+/// scalar nor tracked by the class move checker. `<-` retires such a source,
+/// which this compiler cannot prove, so the caller must reject it.
+fn transfers_place(value: &Expr, ty: Type) -> bool {
+    if matches!(ty, Type::Int | Type::Bool | Type::Float | Type::Enum(_) | Type::ActorRef(_) | Type::Class(_)) {
+        return false;
+    }
+    match &value.kind {
+        // `None` is a constructor, not a binding.
+        ExprKind::Var(name) => name != "None",
+        ExprKind::Member(..) => true,
+        ExprKind::Ternary(_, yes, no) => transfers_place(yes, ty) || transfers_place(no, ty),
+        _ => false,
+    }
 }

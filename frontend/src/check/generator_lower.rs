@@ -182,7 +182,7 @@ pub(super) fn lower(f: &Func) -> R<Option<TGenerator>> {
                 });
                 TGenStep::Set { local, value: assigned }
             }
-            Instruction::Evaluate(Stmt::Assign { name, value: rhs, pos }) => {
+            Instruction::Evaluate(Stmt::Assign { name, value: rhs, pos, .. }) => {
                 let binding = bindings.get(&name).ok_or_else(||
                     Diagnostic::new(pos, "E_UNBOUND",
                         format!("assignment to unknown generator local '{name}'")))?;
