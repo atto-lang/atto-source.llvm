@@ -212,6 +212,14 @@ bool reserved(std::string_view name) {
 
 enum class ChannelLexing { Reject, Probe, ClosedTask };
 
+struct LexicalDiagnostic final : std::runtime_error {
+    const char* code;
+    std::size_t start_byte, end_byte;
+    LexicalDiagnostic(const char* id, std::size_t begin, std::size_t end, const char* detail)
+        : std::runtime_error(std::string(id) + ": " + detail + " at byte " + std::to_string(begin)),
+          code(id), start_byte(begin), end_byte(end) {}
+};
+
 class Lexer {
 public:
     explicit Lexer(std::string_view source, std::size_t unsafe_base_offset = 0,
@@ -304,9 +312,8 @@ public:
                 const auto next = lookahead.at_;
                 if (source_.substr(next, 4) == "fail" &&
                         !identifier_part_at(source_, next + 4))
-                    throw std::runtime_error(
-                        "E_REMOVED_RT_FAIL: use typed throw! or raise! at byte " +
-                        std::to_string(start));
+                    throw LexicalDiagnostic("E_REMOVED_RT_FAIL", start, next + 4,
+                                            "use typed throw! or raise!");
             }
             if (first == "return" && at_ < source_.size() && source_[at_] == '?') {
                 ++at_;
@@ -315,7 +322,8 @@ public:
             }
             // Transfer aliases require the same complete-bang ASCII separator
             // as the Rust frontend. Comparisons and bare identifiers are inert.
-            if ((first == "take" || first == "move" || first == "mut") &&
+            const bool effect_bang = first == "throw" || first == "raise" || first == "panic";
+            if ((effect_bang || first == "take" || first == "move" || first == "mut") &&
                     at_ < source_.size() && source_[at_] == '!' &&
                     source_.substr(at_, 2) != "!=" &&
                     !(source_.substr(at_, 3) == "!eq" &&
@@ -323,9 +331,9 @@ public:
                 const auto after = at_ + 1;
                 if (after == source_.size() ||
                         std::string_view(" \t\r\n\v\f").find(source_[after]) == std::string_view::npos)
-                    throw std::runtime_error(
-                        "E_BANG_KEYWORD_WHITESPACE: whitespace required after complete ownership bang at byte " +
-                        std::to_string(start));
+                    throw LexicalDiagnostic("E_BANG_KEYWORD_WHITESPACE", start, after,
+                        effect_bang ? "whitespace required after bang keyword" :
+                                      "whitespace required after complete ownership bang");
             }
             // Normalize only the attached, validated single-bang qualifier.
             // Keep its source offset and consume the bang, but return the
@@ -7471,6 +7479,37 @@ private:
             return event;
         };
 
+        // All keyword statement paths (including a leading return) share a
+        // single fi. Nest the else edges to keep later predicates lazy.
+        auto keyword_tail = [&](Statement& root, bool do_header) {
+            auto* tail = &root.else_statements;
+            for (std::size_t count = 0; token_.text == "elif"; ++count) {
+                if (count == 16) fail("native elif chain exceeds 16 arms");
+                Statement next;
+                next.kind = Statement::Kind::Conditional;
+                next.offset = token_.offset;
+                require("elif");
+                next.condition = expression();
+                if (token_.text == ";") require(";");
+                require(do_header ? "do" : "then");
+                next.then_statements = branch_arm(false, true);
+                tail->push_back(std::move(next));
+                tail = &tail->back().else_statements;
+            }
+            const auto else_offset = token_.offset;
+            if (!accept("else")) return;
+            const auto same_line = [&](std::size_t from, std::size_t to) {
+                return source_.substr(from, to - from).find_first_of("\r\n") == std::string_view::npos;
+            };
+            if (do_header && token_.text == "do" && same_line(else_offset, token_.offset)) {
+                const auto next = peek_next();
+                const bool nested = (next.text == "if" || next.text == "ifnot" || next.text == "unless")
+                    && same_line(token_.offset, next.offset);
+                if (!nested) require("do");
+            }
+            *tail = branch_arm(false, true);
+        };
+
         branch_arm = [&](bool finally_scope, bool then_scope) {
             if (++statement_depth > 16) fail("native structured statement depth exceeds 16");
             struct Depth { std::size_t& n; ~Depth() { --n; } } depth{statement_depth};
@@ -7573,30 +7612,13 @@ private:
                         inverted->left = std::move(statement.condition);
                         statement.condition = std::move(inverted);
                     }
+                    const bool do_header = token_.text == "do" || (token_.text == ";" && peek_next().text == "do");
                     const bool then_form = accept_keyword_if_header();
-                    if (explicit_do_if && !then_form)
+                    if (explicit_do_if && (!then_form || do_header))
                         fail("do if/ifnot/unless requires 'then' and a final 'fi'");
                     if (then_form) {
                         statement.then_statements = branch_arm(false, true);
-                        // Canonical Atto `elif` shares one final fi.
-                        // Lower it to the ordinary path-sensitive nested
-                        // conditional AST; no duplicate condition evaluation.
-                        auto* tail = &statement.else_statements;
-                        for (std::size_t count = 0; token_.text == "elif"; ++count) {
-                            if (count == 16)
-                                fail("native elif chain exceeds 16 arms");
-                            Statement next;
-                            next.kind = Statement::Kind::Conditional;
-                            next.offset = token_.offset;
-                            require("elif");
-                            next.condition = expression();
-                            if (!accept_keyword_if_header())
-                                fail("native elif requires a 'do' header");
-                            next.then_statements = branch_arm(false, true);
-                            tail->push_back(std::move(next));
-                            tail = &tail->back().else_statements;
-                        }
-                        if (accept("else")) *tail = branch_arm(false, true);
+                        keyword_tail(statement, do_header);
                     } else {
                         require("{"); statement.then_statements = branch_arm(false, false); close_brace_arm();
                         if (accept("else")) { require("{"); statement.else_statements = branch_arm(false, false); close_brace_arm(); }
@@ -8453,8 +8475,9 @@ private:
                 }
                 if (terminal_try_finally && !native_pure_scalar_tree(*condition))
                     fail("native protected try guard requires a pure nonthrowing bool expression");
+                const bool do_header = token_.text == "do" || (token_.text == ";" && peek_next().text == "do");
                 const bool then_form = accept_keyword_if_header();
-                if (explicit_do_if && !then_form)
+                if (explicit_do_if && (!then_form || do_header))
                     fail("do if/ifnot/unless requires 'then' and a final 'fi'");
                 if (!then_form) require("{");
                 // In a void function `if c do return; fi` is an ordinary conditional
@@ -8489,10 +8512,11 @@ private:
                         conditional.condition = std::move(guard.condition);
                         Statement terminal; terminal.kind = Statement::Kind::Return; terminal.offset = offset;
                         terminal.expression = std::move(guard.result); conditional.then_statements.push_back(std::move(terminal));
-                        if (accept("else")) {
-                            if (!then_form) require("{");
-                            conditional.else_statements = branch_arm(false, then_form);
-                            if (!then_form) close_brace_arm();
+                        if (then_form) keyword_tail(conditional, do_header);
+                        else if (accept("else")) {
+                            require("{");
+                            conditional.else_statements = branch_arm(false, false);
+                            close_brace_arm();
                         }
                         close_conditional(then_form, active_keyword_if);
                         value.statements.push_back(std::move(conditional));
@@ -8515,10 +8539,11 @@ private:
                     conditional.condition = std::move(condition);
                     conditional.then_statements = branch_arm(false, then_form);
                     if (!then_form) close_brace_arm();
-                    if (accept("else")) {
-                        if (!then_form) require("{");
-                        conditional.else_statements = branch_arm(false, then_form);
-                        if (!then_form) close_brace_arm();
+                    if (then_form) keyword_tail(conditional, do_header);
+                    else if (accept("else")) {
+                        require("{");
+                        conditional.else_statements = branch_arm(false, false);
+                        close_brace_arm();
                     }
                     close_conditional(then_form, active_keyword_if);
                     value.statements.push_back(std::move(conditional));

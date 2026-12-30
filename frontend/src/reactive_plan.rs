@@ -194,7 +194,7 @@ impl Schedule {
                 }
             }
         }
-        // Equality predicates only read raw integer cells. Their inputs
+        // Equality predicates only read raw source cells. Their inputs
         // cannot throw, and their results must precede demand propagation.
         for &op in &self.formulas {
             if let Op::Equal(d, ..) = op {
@@ -279,7 +279,18 @@ fn dependencies(op: Op) -> (usize, usize, usize, usize) {
     }
 }
 
+pub struct Plan {
+    pub ops: Vec<Op>,
+    pub strings: BTreeMap<String, i64>,
+    pub text_slots: BTreeSet<usize>,
+}
+
 pub fn parse(source: &str) -> R<Vec<Op>> {
+    Ok(parse_plan(source)?.ops)
+}
+
+pub fn parse_plan(source: &str) -> R<Plan> {
+    let mut text_slots = BTreeSet::new();
     if source.contains('\0') {
         return Err("NUL in source");
     }
@@ -407,7 +418,11 @@ pub fn parse(source: &str) -> R<Vec<Op>> {
             p.take(&[Dot, id("get"), LParen, RParen, Semi, RBrace, Eof])?;
             schedule.refresh(BTreeSet::from([b.slot]));
             schedule.ops.push(Op::Return(b.slot));
-            return Ok(schedule.ops);
+            return Ok(Plan {
+                ops: schedule.ops,
+                strings: p.strings,
+                text_slots,
+            });
         }
         if first == id("const") {
             let key = p.name()?;
@@ -458,6 +473,9 @@ pub fn parse(source: &str) -> R<Vec<Op>> {
                 Ident(s) if s == "Signal" => {
                     b.payload = p.payload()?;
                     p.take(&[LParen])?;
+                    if b.payload == Payload::Text {
+                        text_slots.insert(slot);
+                    }
                     schedule.ops.push(Op::Cell(slot, p.literal(b.payload)?));
                     b.read = true;
                     b.write = true;
@@ -474,8 +492,20 @@ pub fn parse(source: &str) -> R<Vec<Op>> {
                         if !input.read || derived.contains(&source) {
                             return Err("predicate requires readable signal");
                         }
-                        p.take(&[Dot, id("get"), LParen, RParen, id("eq")])?;
+                        p.take(&[Dot])?;
+                        // A closed projection leaves no guest reference or callback in the plan.
+                        let borrowed = p.tokens.as_slice().first() == Some(&id("with_read"));
+                        if borrowed {
+                            p.take(&[id("with_read"), LParen, Pipe])?;
+                            let parameter = p.name()?;
+                            p.take(&[Pipe, Arrow, id(&parameter), id("eq")])?;
+                        } else {
+                            p.take(&[id("get"), LParen, RParen, id("eq")])?;
+                        }
                         let literal = p.literal(input.payload)?;
+                        if borrowed {
+                            p.take(&[RParen])?;
+                        }
                         inputs.insert(source);
                         schedule.define(slot, Op::Equal(slot, source, literal));
                     } else if p.tokens.as_slice().first() == Some(&LBrace) {

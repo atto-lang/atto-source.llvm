@@ -5,6 +5,15 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    if args.first().is_some_and(|a| a == "--machine-v1") {
+        use atto_compiler::machine_v1::{compile, Target};
+        if let Err(error) = compile(&args, Target::Wasm) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return ExitCode::SUCCESS;
+    }
     let native_c = args.first().is_some_and(|s| s == "--emit=struct-native-c");
     let isolated = args.first().is_some_and(|s| s == "--isolated-core");
     let placement_c = args.first().is_some_and(|s| s == "--emit=physical-placement-c");

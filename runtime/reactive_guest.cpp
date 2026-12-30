@@ -1,5 +1,7 @@
 // Private ABI for tools/reactive_llvm.rs. One stack-owned graph per invocation.
 #include "oreslang/runtime/StaticReactiveGraph.hpp"
+#include "oreslang/runtime/SignalArena.hpp"
+#include <string_view>
 #include <cstdio>
 #include <cstdlib>
 
@@ -9,7 +11,17 @@ using V = Graph::Value;
 using Slot = std::uint32_t;
 // The compiler schedules all dependencies and lifetimes. The frame
 // stores versioned values and one last observed version per unique sink.
+// Only IR constants back these views. Their lifetime exceeds every frame.
+struct Text {
+    std::string_view bytes;
+    explicit Text(std::string_view value) noexcept : bytes(value) {}
+    Text(Text&&) noexcept = default;
+    Text(const Text&) = delete;
+};
+using TextArena = atto::reactive::SignalArena<Text, 64>;
 struct Frame {
+    TextArena texts;
+    TextArena::Owner owners[64]{};
     Graph graph;
     bool demand[64]{};
     Graph::Read reads[64];
@@ -22,6 +34,13 @@ struct Frame {
 }
 void check(Graph::Status status) {
     if (status != Graph::Status::ok) fail();
+}
+void check(TextArena::Status status) {
+    if (status != TextArena::Status::ok) fail();
+}
+std::string_view literal(Slot slot, const char* data, Slot size) {
+    if (slot >= 64 || !data || size > 4096) fail();
+    return {data, size};
 }
 V read_slot(Frame* f, Slot slot) {
     if (slot >= 128) fail();
@@ -49,6 +68,22 @@ void assign(Frame* f, Slot dst, V next) {
         return;
     }
     check(f->graph.commit(std::array{Graph::Change{f->writes[dst], next}}));
+}
+void rx_text_cell(Frame* f, Slot dst, const char* data, Slot size) {
+    Text initial(literal(dst, data, size));
+    check(f->texts.create(std::move(initial), f->owners[dst]));
+}
+void rx_text_set(Frame* f, Slot dst, const char* data, Slot size) {
+    Text next(literal(dst, data, size));
+    check(f->texts.set(f->texts.write_only(f->owners[dst]), std::move(next)));
+}
+void rx_text_equal(Frame* f, Slot dst, Slot src, const char* data, Slot size) {
+    if (dst >= 64) fail();
+    const auto expected = literal(src, data, size);
+    bool equal = false;
+    check(f->texts.with_read(f->texts.read_only(f->owners[src]),
+        [&](const Text& current) { equal = current.bytes == expected; }));
+    assign(f, dst, equal);
 }
 void choose_cell(Frame* f, Slot dst, Slot flag, Slot yes, Slot no) {
     assign(f, dst, read_slot(f, read_slot(f, flag) ? yes : no));

@@ -1462,6 +1462,15 @@ fn cli() -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    if args.first().is_some_and(|a| a == "--machine-v1") {
+        use atto_compiler::machine_v1::{compile, Target};
+        if let Err(error) = compile(&args, Target::Llvm) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.first().is_some_and(|a| a == "--diagnostic-format=jsonl") {
         std::process::exit(portable_diagnostics_v1::run(&args));
     }

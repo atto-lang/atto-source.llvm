@@ -19,6 +19,7 @@ on:
       - "tests/fixtures/reactive-branch.atto"
       - "tests/fixtures/reactive-text.atto"
       - "tests/fixtures/reactive-scope.atto"
+      - "tests/fixtures/reactive-loan.atto"
       - "tests/reactive_signal_arena.cpp"
       - "src/main/cpp/oreslang/runtime/SignalArena.hpp"
       - 'src/main/cpp/oreslang/runtime/StaticReactiveGraph.hpp'
@@ -175,6 +176,14 @@ jobs:
           pair "$typed" 42
           scopes=tests/fixtures/reactive-scope.atto
           pair "$scopes" 42
+          loan=tests/fixtures/reactive-loan.atto
+          pair "$loan" 42
+          target/debug/atto-llvm "$loan" -o loan.ll --emit-llvm
+          for op in cell set equal; do
+            grep -F "call void @rx_text_$op(" loan.ll
+          done
+          sed '/writer.set/d' "$loan" > before.atto
+          pair before.atto 7
           sed 's/return result/return other/' "$scopes" > sibling.atto
           pair sibling.atto 12
           sed 's/child.dispose()/parent.dispose()/' sibling.atto > ancestor.atto
