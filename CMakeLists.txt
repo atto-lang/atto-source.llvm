@@ -1071,6 +1071,7 @@ if(BUILD_TESTING)
     add_executable(oreslang-native-actor-string-state-test
         tests/native_actor_string_state_test.c
         src/main/cpp/oreslang/runtime/NativeActorStringState.c
+        src/main/cpp/oreslang/runtime/NativeProcessValues.c
         ${native_actor_string_ingress_sources})
     add_executable(oreslang-native-source-http-actor-operations-test
         tests/native_source_http_actor_operations_test.cpp

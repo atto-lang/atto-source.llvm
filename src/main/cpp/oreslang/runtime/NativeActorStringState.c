@@ -2,9 +2,7 @@
 #include "oreslang/runtime/NativeStringRegionInternal.h"
 #include "oreslang/runtime/NativeStringRegion.h"
 #include "oreslang/runtime/SourceActorStringIngress.h"
-#include <stdatomic.h>
-
-static _Atomic(uint64_t) next_unique_id = 1;
+#include "oreslang/runtime/NativeProcessValues.h"
 
 int ores_actor_i64_heap_string_field_try_init(OresActorI64Heap* heap, uint64_t domain,
         uint64_t epoch, uint64_t index, int64_t handle, int writable) {
@@ -39,13 +37,5 @@ int ores_actor_i64_heap_unique_id(OresActorI64Heap* heap, uint64_t domain,
         uint64_t epoch, int64_t* out) {
     const OresActorTurn turn = {domain, epoch};
     if (!out || !ores_actor_i64_heap_is_current(heap, turn)) return 0;
-    uint64_t id = atomic_load_explicit(&next_unique_id, memory_order_relaxed);
-    do {
-        if (!id || id > INT64_MAX) return 0;
-    } while (!atomic_compare_exchange_weak_explicit(&next_unique_id, &id, id + 1,
-                 memory_order_relaxed, memory_order_relaxed));
-    const int64_t value = ores_string_from_i64((int64_t)id);
-    if (!value) return 0;
-    *out = value;
-    return 1;
+    return ores_source_process_unique_id(out);
 }

@@ -1,5 +1,6 @@
 #include "oreslang/runtime/ActorOwnedI64Heap.h"
 #include "oreslang/runtime/NativeStringRegion.h"
+#include "oreslang/runtime/NativeProcessValues.h"
 #include <assert.h>
 #include <pthread.h>
 
@@ -31,6 +32,12 @@ static void* next_turn(void* raw) {
     assert(ores_actor_i64_heap_unique_id(f->heap, turn.domain, turn.epoch, &first));
     assert(ores_actor_i64_heap_unique_id(f->heap, turn.domain, turn.epoch, &second));
     assert(!ores_string_equal(first, second));
+    int64_t process_id = 0, a = 0, b = 0, realtime = 0;
+    assert(ores_source_process_unique_id(&process_id));
+    assert(!ores_string_equal(process_id, first) && !ores_string_equal(process_id, second));
+    assert(ores_source_process_monotonic_ns(&a));
+    assert(ores_source_process_monotonic_ns(&b) && b >= a);
+    assert(ores_source_process_unix_ms(&realtime) && realtime > 0);
     assert(!ores_string_region_end());
     ores_actor_i64_heap_leave(f->heap, turn);
     return NULL;
