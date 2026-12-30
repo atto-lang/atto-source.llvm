@@ -468,6 +468,10 @@ public:
                         "LLVM f32/f64 and exact decimal lowering (at byte " +
                         std::to_string(start) + ")");
             }
+            if (counter_body && source_.substr(at_, 3) == "u64" &&
+                    (at_ + 3 == source_.size() || !identifier_part_at(source_, at_ + 3))) {
+                at_ += 3;
+            }
             return {Kind::Integer, source_.substr(start, at_ - start), start};
         }
         // Canonical return-type arrows are a single token. A spaced "- >"

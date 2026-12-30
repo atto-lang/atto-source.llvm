@@ -17,9 +17,9 @@ struct Token {
 // Only ModuleLoader may bind this syntax to the embedded std unit.
 bool parse_unit(std::string_view source, bool library, Program& program, std::vector<Token>& body);
 
-enum class Type { Void, Int, Float, Bool, Text, IntHandle, FloatHandle };
+enum class Type { Void, Int, U64, Float, Bool, Text, IntHandle, U64Handle, FloatHandle };
 inline bool handle(Type t) {
-    return t == Type::IntHandle || t == Type::FloatHandle;
+    return t == Type::IntHandle || t == Type::U64Handle || t == Type::FloatHandle;
 }
 
 struct Expr {
@@ -35,6 +35,7 @@ struct Expr {
         Intrinsic,
         Not,
         Add,
+        WrappingAdd,
         Less,
         Greater,
         Or,
@@ -44,7 +45,7 @@ struct Expr {
     Type type = Type::Void;
     std::string name{};
     std::vector<Expr> args{};
-    std::int64_t integer = 0;
+    std::uint64_t integer = 0;
     double real = 0;
 };
 

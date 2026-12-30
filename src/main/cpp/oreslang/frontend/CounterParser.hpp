@@ -57,13 +57,15 @@ class Checker {
         if (eat("void")) return Type::Void;
         if (eat("bool")) return Type::Bool;
         if (eat("int")) return Type::Int;
+        if (eat("u64")) return Type::U64;
         if (eat("float")) return Type::Float;
         need("ShardedCounter");
         need("<");
         const bool floating = eat("float");
-        if (!floating) need("int");
+        const bool word = !floating && eat("u64");
+        if (!floating && !word) need("int");
         need(">");
-        return floating ? Type::FloatHandle : Type::IntHandle;
+        return floating ? Type::FloatHandle : word ? Type::U64Handle : Type::IntHandle;
     }
     void check(bool ok, const std::string& message = "argument type mismatch") const {
         if (!ok) fail(message);
@@ -124,9 +126,13 @@ class Checker {
             fail("unknown core function or arity " + member);
         }
         auto object = local(receiver);
+        if (object.type == Type::U64 && member == "wrapping_add") {
+            accepts({Type::U64});
+            return {Expr::WrappingAdd, Type::U64, {}, {std::move(object), std::move(args[0])}};
+        }
         check(handle(object.type), "expected counter receiver");
         const bool floating = object.type == Type::FloatHandle;
-        Type number = floating ? Type::Float : Type::Int;
+        Type number = floating ? Type::Float : object.type == Type::U64Handle ? Type::U64 : Type::Int;
         Type output = Type::Void;
         if (member == "add")
             accepts({number});
@@ -172,10 +178,17 @@ class Checker {
             const std::string digits = (negative ? "-" : "") + token.text;
             const char* end = digits.data() + digits.size();
             Expr value;
-            if (token.kind == Token::Integer) {
+            if (token.kind == Token::Integer && digits.size() > 3 &&
+                digits.compare(digits.size() - 3, 3, "u64") == 0) {
+                value = {Expr::Int, Type::U64};
+                auto r = std::from_chars(digits.data(), end - 3, value.integer);
+                check(!negative && r.ec == std::errc{} && r.ptr == end - 3, "invalid u64 literal");
+            } else if (token.kind == Token::Integer) {
                 value = {Expr::Int, Type::Int};
-                auto r = std::from_chars(digits.data(), end, value.integer);
+                std::int64_t number;
+                auto r = std::from_chars(digits.data(), end, number);
                 check(r.ec == std::errc{} && r.ptr == end, "invalid integer");
+                value.integer = static_cast<std::uint64_t>(number);
             } else {
                 value = {Expr::Float, Type::Float};
                 auto r = std::from_chars(digits.data(), end, value.real);
@@ -201,7 +214,7 @@ class Checker {
             if (op == "||")
                 check(t == Type::Bool);
             else
-                check(t == Type::Float || t == Type::Int);
+                check(t == Type::Float || t == Type::Int || (t == Type::U64 && op != "+"));
             Expr::Op kind = op == "+"    ? Expr::Add
                             : op == "<"  ? Expr::Less
                             : op == ">"  ? Expr::Greater
@@ -356,9 +369,11 @@ class Checker {
                     arg = expression();
                 need(")");
                 need(";");
-                check(arg.type == Type::Int || arg.type == Type::Float || arg.type == Type::Text);
+                check(arg.type == Type::Int || arg.type == Type::U64 ||
+                      arg.type == Type::Float || arg.type == Type::Text);
                 std::string output = arg.type == Type::Text  ? "write_text"
                                      : arg.type == Type::Int ? "write_i64"
+                                     : arg.type == Type::U64 ? "write_u64"
                                                              : "write_f64";
                 body.push_back({Statement::Call, {}, {Expr::Intrinsic, Type::Void, output, {arg}}});
                 continue;

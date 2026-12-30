@@ -82,7 +82,9 @@ Adds and reads take no pool lock.
   sums the largest width ever exposed, including inactive cells. Concurrent
   reads may combine values from different instants. Join the writers for a
   final count. Floating-point rounding depends on update order.
-* Integer additions wrap modulo 2⁶⁴. Use `add_u64` for unsigned high and low
+* Integer additions wrap modulo 2⁶⁴. Use `new_u64(width)` or `automatic_u64()`
+  for a `ShardedCounter<u64>`. Add with `counter.add(1u64)` and read with
+  `value_u64(counter)`. Signed handles retain `add_u64` for high and low
   32-bit halves. Decode both halves from one `value_int` sample using
   `counter_math.u64_high` and `counter_math.u64_low`.
 * The standalone process reports invalid dynamic constructor widths and

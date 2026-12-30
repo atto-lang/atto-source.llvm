@@ -136,6 +136,10 @@ fn main() {
     for (file, want) in [
         ("tasks.atto", "0|8042|3.75"),
         ("resize.atto", "24000|8|1.5"),
+        (
+            "u64.atto",
+            "18446744073709551615|0|9223372036854775808|0|12000|8",
+        ),
         ("unsigned.atto", "4294967295|4294967295|0|2147483648|0"),
         ("worker_slots.atto", "3|7|11|21|4"),
     ] {
@@ -168,6 +172,16 @@ fn main() {
         &[],
         "invalid counter parallelism",
     );
+    h.reject(
+        &cases.join("neg_u64_delta.atto"),
+        &[],
+        "argument type mismatch",
+    );
+    h.reject(
+        &cases.join("neg_u64_overflow.atto"),
+        &[],
+        "invalid u64 literal",
+    );
     let tasks = cases.join("tasks.atto");
     h.reject(
         &tasks,
@@ -191,6 +205,8 @@ fn main() {
     for (body,reason) in [
         ("val delta = 3; val Future<void> f = cpu task { c.add_int(count, delta); return; }; await f;", "capture one immutable counter"),
         ("val other = c.automatic_int(); val Future<void> f = cpu task { c.add_int(count, 1); c.add_int(other, 2); return; }; await f;", "capture one immutable counter"),
+        ("count.add(1u64);","argument type mismatch"),
+        ("val n = c.automatic_u64(); n.add(-1u64);","invalid u64 literal"),
         ("c.add_float(count, 1.0);","argument type mismatch"),
         ("val wrong: ShardedCounter<float> = c.new_int(1);","argument type mismatch"),
         ("let a = c.new_int(1);","top-level val"),

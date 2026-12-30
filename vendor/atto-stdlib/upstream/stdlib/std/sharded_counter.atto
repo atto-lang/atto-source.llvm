@@ -7,11 +7,16 @@ define module sharded_counter as
     return new ShardedCounter<int>();
   }
 
+  pub fnc automatic_u64(): ShardedCounter<u64> {
+    return new ShardedCounter<u64>();
+  }
+
   pub fnc automatic_float(): ShardedCounter<float> {
     return new ShardedCounter<float>();
   }
 
-  // One update even if the low limb carries. Read once with value_int,
+  // Compatibility for signed handles. For ShardedCounter<u64> use
+  // counter.add(delta) directly. Read signed handles once with value_int,
   // then decode both limbs from that same sample using counter_math.
   pub fnc add_u64(ShardedCounter<int> counter, int high, int low): bool {
     if !counter_math.valid_limb(high) then return false; fi
@@ -32,6 +37,13 @@ define module sharded_counter as
       throw! new Error("invalid counter parallelism");
     fi
     return new ShardedCounter<float>(parallelism);
+  }
+
+  pub fnc new_u64(int parallelism): ShardedCounter<u64> {
+    if !counter_math.valid_parallelism(parallelism) then
+      throw! new Error("invalid counter parallelism");
+    fi
+    return new ShardedCounter<u64>(parallelism);
   }
 
   pub fnc add_int(ShardedCounter<int> counter, int delta): void {
@@ -55,6 +67,16 @@ define module sharded_counter as
     return total;
   }
 
+  // Wrap across shards as well as within each atomic cell.
+  pub fnc value_u64(ShardedCounter<u64> counter): u64 {
+    val count = counter.retained_shards();
+    let total = 0u64;
+    for (let i = 0; i < count; i = i + 1) {
+      total = total.wrapping_add(counter.load_shard(i));
+    }
+    return total;
+  }
+
   pub fnc value_float(ShardedCounter<float> counter): float {
     val count = counter.retained_shards();
     let total = 0.0;
@@ -71,6 +93,12 @@ define module sharded_counter as
   }
 
   pub fnc resize_float(ShardedCounter<float> counter, int parallelism): bool {
+    if !counter_math.valid_parallelism(parallelism) then return false; fi
+    counter.set_parallelism(parallelism);
+    return true;
+  }
+
+  pub fnc resize_u64(ShardedCounter<u64> counter, int parallelism): bool {
     if !counter_math.valid_parallelism(parallelism) then return false; fi
     counter.set_parallelism(parallelism);
     return true;

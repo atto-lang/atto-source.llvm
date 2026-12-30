@@ -252,6 +252,9 @@ void atto_counter_join(CounterTask* task) {
     }
 }
 
+void atto_counter_write_u64(std::uint64_t value) {
+    if (std::printf("%" PRIu64, value) < 0) fail("stdout failure");
+}
 void atto_counter_write_i64(std::int64_t value) {
     if (std::printf("%" PRId64, value) < 0) fail("stdout failure");
 }

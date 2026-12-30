@@ -26,6 +26,7 @@ class Emitter {
 
     llvm::Type* type(Type t) {
         switch (t) {
+        case Type::U64:
         case Type::Int:
             return b.getInt64Ty();
         case Type::Float:
@@ -111,6 +112,8 @@ class Emitter {
             return runtime(e.name, type(e.type), args);
         case Expr::Not:
             return b.CreateNot(args[0]);
+        case Expr::WrappingAdd:
+            return b.CreateAdd(args[0], args[1]);
         case Expr::Add: {
             if (e.type == Type::Float) return b.CreateFAdd(args[0], args[1]);
             auto* pair = b.CreateCall(
@@ -130,8 +133,10 @@ class Emitter {
         const bool fp = e.args[0].type == Type::Float;
         switch (e.op) {
         case Expr::Less:
+            if (e.args[0].type == Type::U64) return b.CreateICmpULT(args[0], args[1]);
             return fp ? b.CreateFCmpOLT(args[0], args[1]) : b.CreateICmpSLT(args[0], args[1]);
         case Expr::Greater:
+            if (e.args[0].type == Type::U64) return b.CreateICmpUGT(args[0], args[1]);
             return fp ? b.CreateFCmpOGT(args[0], args[1]) : b.CreateICmpSGT(args[0], args[1]);
         case Expr::Equal:
             return fp ? b.CreateFCmpOEQ(args[0], args[1]) : b.CreateICmpEQ(args[0], args[1]);
@@ -161,7 +166,7 @@ class Emitter {
             case Statement::Return:
                 if (main) {
                     for (const auto& item : owned)
-                        runtime(item.first == Type::IntHandle ? "drop_i64" : "drop_f64", b.getVoidTy(),
+                        runtime(item.first == Type::FloatHandle ? "drop_f64" : "drop_i64", b.getVoidTy(),
                                 {item.second});
                     b.CreateRet(b.getInt32(0));
                 } else if (s.expr.op == Expr::Empty)
