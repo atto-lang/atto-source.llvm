@@ -2299,6 +2299,17 @@ if(BUILD_TESTING)
     target_link_libraries(oreslang-native-string-region-test PRIVATE Threads::Threads)
     add_test(NAME native_string_region_lifetime_and_budgets COMMAND oreslang-native-string-region-test)
     set_tests_properties(native_string_region_lifetime_and_budgets PROPERTIES TIMEOUT 20)
+    add_executable(oreslang-native-string-array-codec-test
+        tests/native_string_array_codec_test.c
+        src/main/cpp/oreslang/runtime/NativeStringArrayCodec.c
+        src/main/cpp/oreslang/runtime/NativeStringRegion.c
+        src/main/cpp/oreslang/runtime/NativeIntArrayRegion.c)
+    target_include_directories(oreslang-native-string-array-codec-test PRIVATE src/main/cpp)
+    set_target_properties(oreslang-native-string-array-codec-test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES)
+    target_compile_options(oreslang-native-string-array-codec-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(oreslang-native-string-array-codec-test PRIVATE Threads::Threads)
+    add_test(NAME native_string_array_codec COMMAND oreslang-native-string-array-codec-test)
+    set_tests_properties(native_string_array_codec PROPERTIES TIMEOUT 20)
     find_program(ORES_CARGO_EXECUTABLE NAMES cargo REQUIRED)
     set(ORES_RUST_TEST_HARNESS_MANIFEST
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/rust-harness/Cargo.toml")
