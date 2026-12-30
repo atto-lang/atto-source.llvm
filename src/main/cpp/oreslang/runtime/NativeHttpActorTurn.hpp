@@ -50,6 +50,7 @@ struct NativeHttpSourceCapabilities {
 
 struct NativeHttpSuspension {
     NativeHttpExchange::Token token{};
+    std::uint64_t execution_id = 0;
     NativeHttpRequestView request{};
     NativeHttpResponseHeaders headers;
     std::size_t header_bytes = 0;

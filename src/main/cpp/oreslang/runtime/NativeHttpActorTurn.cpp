@@ -39,6 +39,7 @@ struct HttpActorTurn {
     std::uint32_t initialized = 0;
     std::uint64_t delay_ns = 0;
     std::int64_t resume_pc = 0;
+    std::uint64_t execution_id = 0;
 };
 
 thread_local HttpActorTurn* current_turn;
@@ -97,6 +98,7 @@ static oreslang::runtime::NativeHttpActorResult finish_active(
             suspended->strings = ores_string_region_detach(65536, 128);
             if (suspended->strings) {
                 suspended->token = active.token;
+                suspended->execution_id = active.execution_id;
                 suspended->request = active.request;
                 if (active.awaiting_response) {
                     headers = std::move(active.headers);
@@ -144,6 +146,9 @@ oreslang::runtime::NativeHttpActorResult oreslang::runtime::invoke_native_http_a
             !ores_native_actor_scheduler_current_data_mail_sequence(scheduler, token.actor, &sequence))
         return NativeHttpActorResult::rejected;
 
+    OresNativeExecutionContext context{};
+    if (!ores_native_actor_scheduler_current_execution_context(scheduler, &context))
+        return NativeHttpActorResult::rejected;
     const std::array<std::uint64_t, 4> identity{
         token.actor.scheduler_domain, token.actor.actor_slot, token.actor.generation, sequence};
     std::array<char, 4 * 16 + 3> ticket{};
@@ -173,6 +178,7 @@ oreslang::runtime::NativeHttpActorResult oreslang::runtime::invoke_native_http_a
     active.accepts_response = response != nullptr;
     active.unary = unary;
     active.can_suspend = pending != nullptr;
+    active.execution_id = context.id.execution;
     const HttpActorTurnScope scope(active);
     std::int64_t result = 0;
     if (!pending) {
@@ -195,7 +201,13 @@ oreslang::runtime::NativeHttpActorResult oreslang::runtime::resume_native_http_a
         std::unique_ptr<NativeHttpSuspension>& pending,
         NativeHttpResponseHeaders& headers, std::int64_t* out,
         NativeHttpTextResponse* response) {
+    const auto current_token = exchange.token();
     if (!pending || !resume || !out || !response || current_turn
+            || pending->execution_id != retained.execution_id
+            || pending->token.generation != current_token.generation
+            || pending->token.actor.scheduler_domain != current_token.actor.scheduler_domain
+            || pending->token.actor.actor_slot != current_token.actor.actor_slot
+            || pending->token.actor.generation != current_token.actor.generation
             || pending->token.actor.scheduler_domain != retained.actor.scheduler_domain
             || pending->token.actor.actor_slot != retained.actor.actor_slot
             || pending->token.actor.generation != retained.actor.generation
@@ -206,6 +218,7 @@ oreslang::runtime::NativeHttpActorResult oreslang::runtime::resume_native_http_a
     const auto pc = pending->resume_pc;
     HttpActorTurn active{scheduler, exchange, pending->token, 0, {}, pending->request};
     active.resuming = active.can_suspend = active.accepts_response = active.claimed = true;
+    active.execution_id = pending->execution_id;
     active.wake = wake;
     active.retained = retained;
     active.body_consumed = pending->body_consumed;
