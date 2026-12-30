@@ -26,6 +26,7 @@
 #include <mutex>
 #include <pthread.h>
 #include <cstring>
+#include <cstdio>
 #include <new>
 #include <cstdlib>
 #include <limits>
@@ -253,6 +254,48 @@ struct Connection {
     NativeHttpResponseHeaders response_headers;
     NativeHttpRequestMetadata metadata;
 };
+// Diagnostic-only bounded event storage. No logging or allocation on the
+// actor path; the next /shared admission dumps the already committed events.
+struct LifetimeEvent {
+    std::atomic<bool> ready{false};
+    const char* name = nullptr;
+    std::uint64_t actor = 0, incarnation = 0, parsed = 0, elapsed = 0, detail = 0;
+};
+std::array<LifetimeEvent, 4096> lifetime_events;
+std::atomic<std::size_t> lifetime_count{0};
+bool lifetime_trace_enabled() {
+    static const bool enabled = std::getenv("ATTO_HTTP_TRACE_ADMISSION") != nullptr;
+    return enabled;
+}
+void lifetime_trace(const Connection& c, const char* name, std::uint64_t detail = 0) {
+    if (!lifetime_trace_enabled() || c.metadata.operation_id != "linger") return;
+    const auto index = lifetime_count.fetch_add(1, std::memory_order_relaxed);
+    if (index >= lifetime_events.size()) return;
+    auto& event = lifetime_events[index];
+    event.name = name;
+    event.actor = c.actor;
+    event.incarnation = c.incarnation;
+    event.parsed = c.parsed;
+    event.elapsed = now() - c.parsed;
+    event.detail = detail;
+    event.ready.store(true, std::memory_order_release);
+}
+void lifetime_dump(const Connection& c, std::size_t active, std::size_t cap) {
+    if (!lifetime_trace_enabled() || c.metadata.path.size() != 1 || c.metadata.path[0] != "shared") return;
+    const auto count = std::min(lifetime_count.load(std::memory_order_acquire), lifetime_events.size());
+    if (!count) return;
+    std::fprintf(stderr, "LT_SHARED active=%zu cap=%zu events=%zu", active, cap, count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& e = lifetime_events[i];
+        if (!e.ready.load(std::memory_order_acquire)) continue;
+        std::fprintf(stderr, " %s:a%llu:c%llu:p%llu:t%llu:d%llu", e.name,
+            static_cast<unsigned long long>(e.actor), static_cast<unsigned long long>(e.incarnation),
+            static_cast<unsigned long long>(e.parsed), static_cast<unsigned long long>(e.elapsed),
+            static_cast<unsigned long long>(e.detail));
+    }
+    std::fprintf(stderr, "\n");
+    std::fflush(stderr);
+}
 // 0: need more socket bytes, 1: complete decoded body, otherwise HTTP error.
 int decode_chunked(Connection& c, std::size_t limit) {
     if (!c.chunk_cursor) c.chunk_cursor = c.request.body_offset;
@@ -1436,6 +1479,7 @@ public:
                     auto& c = s.connections[waiting.payload & 1023u];
                     c.close = true;
                     if (waiting.deadline == ReceiveDeadline::linger) {
+                        lifetime_trace(c, "cancel_linger");
                         require(s.post_response_completions.try_push(waiting.payload));
                         s.notify_control();
                     } else s.publish_guest_result(a, c, waiting.payload, false, false, {}, {}, 504);
@@ -1638,13 +1682,16 @@ public:
         waiting.deadline = kind;
         const auto elapsed = now() - c.parsed;
         const auto remaining = elapsed < request_timeout_ns ? request_timeout_ns - elapsed : 1;
-        if (!ores_native_actor_scheduler_arm_wake_timer(pool, waiting.wake, remaining))
+        const bool armed = ores_native_actor_scheduler_arm_wake_timer(pool, waiting.wake, remaining);
+        lifetime_trace(c, armed ? "timer_arm" : "timer_arm_failed", remaining);
+        if (!armed)
             require(ores_native_actor_scheduler_publish_wake(pool, waiting.wake, ORES_NATIVE_WAKE_FAILED) == ORES_NATIVE_WAKE_PUBLISHED);
     }
-    void finish_receive_deadline(Actor& a, PendingResponse& waiting, OresNativeWakeOutcome) {
+    void finish_receive_deadline(Actor& a, PendingResponse& waiting, OresNativeWakeOutcome outcome) {
         const auto payload = waiting.payload;
         auto& c = connections[payload & 1023u];
         const auto kind = waiting.deadline;
+        lifetime_trace(c, "timer_fire", static_cast<std::uint64_t>(outcome));
         require(c.busy && c.actor == a.index && c.exchange.token().generation == (payload >> 10));
         require(ores_native_actor_scheduler_complete_retained_data(worker_scheduler(a), waiting.retained));
         waiting = {};
@@ -1808,9 +1855,12 @@ public:
         }
         const bool aborted = result == NativeHttpActorResult::completed && reply.action == NativeHttpWireAction::abort;
         const bool served = result == NativeHttpActorResult::completed && completion == 0 && (!reply.status || aborted);
+        lifetime_trace(c, "resume", (static_cast<std::uint64_t>(result) << 16) | (static_cast<std::uint64_t>(outcome) << 8) | (served ? 1u : 0u) | (reply.end_actor_after_response ? 2u : 0u) | (c.wire_final ? 4u : 0u));
         if (source_root_mode && served && a.fresh && !a.descriptor->unary && !reply.end_actor_after_response && c.wire_final && !aborted) {
             OresNativeWakeTicket deadline_wake{};
-            if (reserve_receive_wake(a, c, slot, payload >> 10, deadline_wake)) {
+            const bool reserved = reserve_receive_wake(a, c, slot, payload >> 10, deadline_wake);
+            lifetime_trace(c, reserved ? "linger_reserved" : "linger_reserve_failed");
+            if (reserved) {
                 waiting.invocation.reset(); waiting.wake = deadline_wake;
                 arm_deadline(a, c, waiting, ReceiveDeadline::linger);
                 return;
@@ -2043,6 +2093,7 @@ public:
     void finish_response(Connection& c, OresNativeWakeOutcome outcome) {
         if (!c.admitted) return;
         if (c.post_wire_pending) {
+            lifetime_trace(c, "wire_wake", static_cast<std::uint64_t>(outcome));
             require(c.response_wake.slot_generation && !c.busy);
             c.busy = true;
             const auto wake = c.response_wake;
@@ -2197,6 +2248,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(root_admission_mutex);
             if (root_admission_closed) { release(i); return; }
+            lifetime_dump(c, in_flight, listener_capacity);
             if (in_flight >= listener_capacity) {
                 source_rejected_count.fetch_add(1, std::memory_order_release);
                 c.close = true; c.status = 503;
@@ -2288,6 +2340,7 @@ public:
             if (c.exchange.phase() == NativeHttpExchange::Phase::completed)
                 require(c.exchange.reclaim({payload >> 10, actors[c.actor].ref}));
             else require(c.exchange.phase() == NativeHttpExchange::Phase::reactor);
+            lifetime_trace(c, "post_release", in_flight);
             c.post_wire_pending = false;
             c.wire_final = true;
             c.busy = false;
