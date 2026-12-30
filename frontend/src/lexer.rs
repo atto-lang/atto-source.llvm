@@ -85,6 +85,14 @@ fn advance_source_position(c: char, previous_cr: &mut bool, line: &mut u32, col:
 }
 
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    lex_profile(source, false)
+}
+
+pub(crate) fn lex_regex_guest(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    lex_profile(source, true)
+}
+
+fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic> {
     // Scan raw source before comments or quoted literals can hide controls.
     let (mut raw_line, mut raw_col) = (1u32, 1u32);
     let mut raw_previous_cr = false;
@@ -96,7 +104,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         advance_source_position(c, &mut raw_previous_cr, &mut raw_line, &mut raw_col);
     }
     let chars: Vec<char> = source.chars().collect();
-    let mut out = Vec::new();
+    let mut out: Vec<Token> = Vec::new();
     let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
     let mut previous_cr = false;
     macro_rules! bump {
@@ -144,8 +152,25 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             }
             continue;
         }
+        let regex_guest = regex_guest && matches!(out.get(0..2),
+            Some([Token {tok: Tok::Ident(a), ..}, Token {tok: Tok::Ident(b), ..}])
+            if a == "const" && (b == "Regex" || b == "Pattern"));
         if out.len() >= MAX_TOKENS {
             return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many tokens"));
+        }
+        // Only this closed profile admits one decimal identifier hole.
+        // The internal marker cannot be produced by the identifier scanner.
+        if regex_guest && chars[i..].starts_with(&['@', '|', '$', '{']) {
+            let mut end = i + 4;
+            while chars.get(end).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_') {
+                end += 1;
+            }
+            if end > i + 4 && chars[end..].starts_with(&['}', '|']) {
+                let id: String = chars[i+4..end].iter().collect();
+                while i < end + 2 { bump!(); }
+                out.push(Token { tok: Tok::Ident(format!("@decimal:{id}")), pos });
+                continue;
+            }
         }
         if matches!(c, '⧖' | '∂') {
             bump!();
@@ -156,6 +181,18 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             let mut s = String::new();
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '〇') {
                 s.push(chars[i]);
+                bump!();
+            }
+            if regex_guest && s == "regex" && chars.get(i) == Some(&'!')
+                && chars.get(i+1) != Some(&'=')
+                && !(chars[i..].starts_with(&['!', 'e', 'q'])
+                     && chars.get(i+3).is_none_or(|c| !c.is_alphanumeric() && *c != '_'))
+            {
+                if !chars.get(i+1).is_some_and(|c| matches!(*c, ' ' | '\t' | '\r' | '\n' | '\x0b' | '\x0c')) {
+                    return Err(Diagnostic::new(pos, E_BANG_KEYWORD_WHITESPACE,
+                        "whitespace required after regex!"));
+                }
+                s.push('!');
                 bump!();
             }
             // Ordinary identifiers and exact comparisons remain independent.
@@ -321,6 +358,12 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                                 Some(cp) => s.push(cp),
                                 None => return Err(Diagnostic::new(pos, "E_STRING", "invalid Unicode scalar in \\u{...} escape")),
                             }
+                        }
+                        _ if regex_guest && matches!(out.as_slice(),
+                            [.., Token {tok: Tok::Ident(name), ..}, Token {tok: Tok::LParen, ..}]
+                            if name == "Regex") => {
+                            return Err(Diagnostic::new(pos, "E_REGEX_ESCAPE",
+                                "double the backslash in a quoted regex"));
                         }
                         other => s.push(other), // spec 16: unknown escape keeps the character
                     }

@@ -17,6 +17,7 @@ mod native_readonly;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod incremental_objects;
 mod sequence_index_guest;
+mod regex_guest;
 mod reactive_int;
 use atto_compiler::reactive_plan;
 // Explicit host-side experimental API; no default CLI activation.
@@ -914,6 +915,25 @@ fn compile_ir_with_effect_profile(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
 ) -> Result<String, String> {
+    compile_hosted_ir(source, profile, effect_profile, false)
+}
+
+fn compile_hosted_ir(
+    source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>, executable: bool,
+) -> Result<String, String> {
+    if profile == LibraryProfile::Hosted && effect_profile.is_none()
+        && source.len() <= atto_compiler::SOURCE_CAP
+    {
+        if let Some(plan) = atto_compiler::regex_pattern_v1::try_plan(source)
+            .map_err(|e| e.to_string())?
+        {
+            if executable && plan.export() != "main" {
+                return Err("E_ENTRY: regex library export requires --emit-llvm or a zero-argument main".into());
+            }
+            return Ok(regex_guest::emit(&plan));
+        }
+    }
     compile_ir_impl(source, profile, effect_profile, None)
 }
 
@@ -1387,7 +1407,7 @@ fn cli() -> Result<(), String> {
         return Err("E_SOURCE: input must have the .atto extension".into());
     }
     let content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
-    let ir = compile_ir_with_effect_profile(&content, profile, effect_profile)?;
+    let ir = compile_hosted_ir(&content, profile, effect_profile, !emit_only)?;
     let (staged, mut stage_file) = OutputStage::create(
         std::path::Path::new(src), std::path::Path::new(out)
     )?;
