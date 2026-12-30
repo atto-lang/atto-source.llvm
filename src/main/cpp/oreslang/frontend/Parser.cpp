@@ -6,6 +6,7 @@
 #include "oreslang/runtime/SourceContinuation.h"
 #include "oreslang/runtime/SourceActorBootstrap.h"
 #include "oreslang/frontend/Parser.hpp"
+#include "oreslang/frontend/CounterPlan.hpp"
 #include "pipe_template_segments_v1.hpp"
 #include "oreslang/frontend/NamedRecursiveScalarSource.hpp"
 #include "oreslang/frontend/SourceInput.hpp"
@@ -44,7 +45,7 @@
 namespace oreslang {
 namespace {
 
-enum class Kind { Identifier, Integer, String, Template, PipeString, Symbol, End };
+enum class Kind { Identifier, Integer, Real, String, Template, PipeString, Symbol, End };
 struct Token {
     Kind kind;
     std::string_view text;
@@ -255,7 +256,7 @@ private:
         }
     }
 public:
-    Token next() {
+    Token next(bool counter_body = false) {
         skip_trivia();
         if (at_ == source_.size()) return {Kind::End, {}, at_};
         const std::size_t start = at_;
@@ -450,6 +451,7 @@ public:
                 real = true;
             }
             if (real) {
+                if (counter_body) return {Kind::Real, source_.substr(start, at_ - start), start};
                 throw std::runtime_error(
                         "native floating-point/decimal literal unsupported until typed "
                         "LLVM f32/f64 and exact decimal lowering (at byte " +
@@ -2467,7 +2469,7 @@ public:
         return rows;
     }
 
-    Program parse() {
+    Program parse(std::vector<counter::Token>* counter_body = nullptr, bool counter_library = false) {
         Program program;
         if (token_.kind == Kind::Identifier && token_.text == "define") {
             auto lookahead = lexer_;
@@ -2779,6 +2781,31 @@ public:
             if (!program.namespace_name.empty())
                 fail("NAMESPACE_DUPLICATE: only one file-level namespace header is permitted");
             fail("NAMESPACE_HEADER_ORDER: namespace header must precede imports and declarations");
+        }
+        if (counter_body) {
+            if (!program.namespace_name.empty() || !program.namespace_imports.empty() ||
+                !program.exports.empty() || program.imports.empty() || program.imports.size() > 2)
+                fail("counter source requires only compiler-owned module imports");
+            if (counter_library) {
+                require("define"); require("module"); program.module = identifier(); require("as");
+            }
+            using T = counter::Token;
+            while (token_.kind != Kind::End) {
+                if (counter_body->size() >= 16384) fail("counter source token budget exceeded");
+                T::Kind kind;
+                switch (token_.kind) {
+                    case Kind::Integer: kind = T::Integer; break;
+                    case Kind::Real: kind = T::Real; break;
+                    case Kind::String: kind = T::String; break;
+                    case Kind::Identifier: kind = reserved(token_.text) ? T::Reserved : T::Word; break;
+                    case Kind::Symbol: kind = T::Symbol; break;
+                    default: fail("unsupported token in counter source");
+                }
+                counter_body->push_back({kind, std::string(token_.text), token_.offset});
+                token_ = lexer_.next(true);
+            }
+            counter_body->push_back({T::End, {}, token_.offset});
+            return program;
         }
         bool wrapped_module = false;
         if (token_.text == "import")
@@ -14535,6 +14562,45 @@ void reject_unlowered_ensemble_publication(std::string_view source,
 }
 
 } // namespace
+
+bool counter::parse_unit(std::string_view source, bool library, Program& program,
+                         std::vector<counter::Token>& body) {
+    if (!library) {
+        // Look only at leading module declarations. The regular import parser
+        // and loader below still validate the complete path, alias and identity.
+        Lexer scan(source);
+        bool found = false;
+        for (int i = 0; i < 2; ++i) {
+            const auto keyword = scan.next();
+            if (keyword.kind != Kind::Identifier || keyword.text != "import") return false;
+            const auto selector = scan.next();
+            if (selector.kind != Kind::Identifier || selector.text != "module") return false;
+            auto name = scan.next();
+            if (name.kind != Kind::Identifier) return false;
+            if (name.text != "sharded_counter" && name.text != "counter_math") return false;
+            auto from = scan.next();
+            if (from.kind == Kind::Identifier && from.text == "as") {
+                if (scan.next().kind != Kind::Identifier) return false;
+                from = scan.next();
+            }
+            if (from.kind != Kind::Identifier || from.text != "from") return false;
+            const auto path = scan.next();
+            if (path.kind != Kind::String) return false;
+            const auto semi = scan.next();
+            if (semi.kind != Kind::Symbol || semi.text != ";") return false;
+            if (name.text == "sharded_counter") {
+                // A user module with the same name keeps the normal parser.
+                found = path.text.substr(0, 9) == "atto.std/" || path.text.substr(0, 4) == "std/";
+                break;
+            }
+            if (path.text.substr(0, 10) != "atto.core/" && path.text.substr(0, 5) != "core/")
+                return false;
+        }
+        if (!found) return false;
+    }
+    program = Parser(source, false, false).parse(&body, library);
+    return true;
+}
 
 NamedRecursiveScalarPlan parse_named_recursive_scalar(std::string_view source) {
     if(source.size()>16384 || source.find("// ores:")!=std::string_view::npos)

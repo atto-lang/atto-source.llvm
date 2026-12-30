@@ -1,0 +1,29 @@
+// expect-exit: 0
+// expect-stdout-json: "3|7|11|21|4"
+import module counter_math from "atto.core/counter_math";
+import module sharded_counter as counters from "std/sharded_counter.atto";
+pub async fnc main(): void {
+  val count = counters.new_int(4);
+  val Future<void> first = cpu task {
+    counters.add_int(count, 7);
+    return;
+  };
+  val Future<void> second = cpu task {
+    counters.add_int(count, 11);
+    return;
+  };
+  await second;
+  await first;
+  counters.resize_int(count, 1);
+  counters.add_int(count, 3);
+  stdio.stdout.write(count.load_shard(0));
+  stdio.stdout.write("|");
+  stdio.stdout.write(count.load_shard(1));
+  stdio.stdout.write("|");
+  stdio.stdout.write(count.load_shard(2));
+  stdio.stdout.write("|");
+  stdio.stdout.write(counter_math.u64_low(counters.value_int(count)));
+  stdio.stdout.write("|");
+  stdio.stdout.write(count.retained_shards());
+  return;
+}

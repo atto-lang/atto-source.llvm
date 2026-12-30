@@ -758,6 +758,12 @@ target_include_directories(oreslang-llvmc PRIVATE
 add_definitions(${LLVM_DEFINITIONS})
 llvm_map_components_to_libnames(ORE_LLVM_LIBS core support transformutils)
 target_link_libraries(oreslang-llvmc PRIVATE ${ORE_LLVM_LIBS})
+find_package(Threads REQUIRED)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CounterSnapshot.cmake")
+add_library(atto_hosted_counter STATIC src/main/cpp/oreslang/runtime/HostedCounter.cpp)
+target_compile_features(atto_hosted_counter PRIVATE cxx_std_20)
+target_include_directories(atto_hosted_counter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/native/include")
+target_link_libraries(atto_hosted_counter PUBLIC Threads::Threads)
 option(ATTO_TEST_INTERFACE_CONSUMER "Enable fixed interface consumer test CLI" OFF)
 if(ATTO_TEST_INTERFACE_CONSUMER)
   target_compile_definitions(oreslang-llvmc PRIVATE ATTO_TEST_INTERFACE_CONSUMER=1)
@@ -765,6 +771,20 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    find_program(ATTO_COUNTER_CLANGXX NAMES clang++-${LLVM_VERSION_MAJOR} clang++
+        HINTS "${LLVM_TOOLS_BINARY_DIR}")
+    find_program(ATTO_COUNTER_RUSTC rustc)
+    if(UNIX AND ATTO_COUNTER_CLANGXX AND ATTO_COUNTER_RUSTC)
+        set(counter_test "${CMAKE_CURRENT_BINARY_DIR}/native_sharded_counter_test")
+        add_test(NAME build_sharded_counter_test
+            COMMAND "${ATTO_COUNTER_RUSTC}" --edition 2021 -Dwarnings
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_sharded_counter.rs" -o "${counter_test}")
+        set_tests_properties(build_sharded_counter_test PROPERTIES FIXTURES_SETUP counter_test)
+        add_test(NAME native_sharded_counter_guest
+            COMMAND "${counter_test}" "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_COUNTER_CLANGXX}"
+                "$<TARGET_FILE:atto_hosted_counter>" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        set_tests_properties(native_sharded_counter_guest PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED counter_test)
+    endif()
     # Host-only Symbol tagged-key wire v1 foundation. This does not yet
     # establish LLVM guest lowering or Unicode NFC/full Java parity.
     add_executable(oreslang-symbol-key-codec-v1-test

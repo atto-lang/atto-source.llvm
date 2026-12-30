@@ -15,6 +15,7 @@
 #include "oreslang/types/NativeHasFutureContract.hpp"
 
 namespace oreslang {
+namespace counter { struct Plan; }
 bool has_direct_pair_formal(std::string_view source);
 std::string emit_direct_pair_module(std::string_view source);
 
@@ -785,6 +786,7 @@ struct NativeContinuationProgram {
 };
 
 struct Program {
+    std::shared_ptr<const counter::Plan> counter_plan;
     std::optional<NativeContinuationProgram> native_continuation;
     // Host compilation authority, injected by the trusted CLI/loader only.
     // Source code cannot forge this bit; parsed programs default denied.

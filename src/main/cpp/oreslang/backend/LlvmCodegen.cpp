@@ -1,6 +1,7 @@
 #include "oreslang/types/NativeNumericErrorAbi.hpp"
 #include "oreslang/types/ActorSendOrder.hpp"
 #include "oreslang/backend/LlvmCodegen.hpp"
+#include "oreslang/backend/CounterCodegen.hpp"
 #include "oreslang/backend/VerifiedScalarPromotionV1.hpp"
 #include "oreslang/backend/IndexVerifiedLlvmCfgV1.hpp"
 #include "oreslang/backend/IndexCfgReceiptBudgetV1.hpp"
@@ -1463,6 +1464,11 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                                   const std::unordered_set<std::string>& interface_declarations,
                                   const char* hosted_linux_triple = nullptr, std::string* cfg_functions = nullptr,
                                   bool atto_scalar_actor_abi = false) {
+    if (source.counter_plan && (wasm32_target || cortex_m_target || bounded_allocator_provider ||
+            !isolate_entry.empty() || actor_region_v1 || hosted_linux_triple || tenant_vm_guest ||
+            cfg_functions || !checked_routines.empty() || !checked_sites.empty() ||
+            !interface_declarations.empty() || source.native_continuation || source.pointer_int_plan))
+        throw std::runtime_error("counter program requires ordinary hosted AOT");
     if (atto_scalar_actor_abi && (!wasm32_target || tenant_vm_guest || source.actors.size() != 1 ||
             cortex_m_target || bounded_allocator_provider || !isolate_entry.empty() || actor_region_v1 ||
             hosted_linux_triple || cfg_functions || !checked_routines.empty() || !checked_sites.empty() ||
@@ -5210,6 +5216,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             });
         }
     }
+    if (source.counter_plan)
+        counter::Emitter(module, *source.counter_plan, declarations).emit();
     // A zero mask starts no writer, so such programs gain no runtime import.
     if (native_main && console_mask) drain_console_before_traps(module);
     std::string diagnostics;

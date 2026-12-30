@@ -14,6 +14,7 @@ alloc  arena   stdlib/alloc/arena.atto        any
 alloc  arena_lifecycle stdlib/policy/alloc/arena_lifecycle.atto any none
 alloc  vec     stdlib/alloc/vec.atto          any
 std    io      stdlib/std/io.atto             any
+std    sharded_counter stdlib/std/sharded_counter.atto any
 std    stream_watermarks stdlib/policy/std/stream_watermarks.atto any
 std    fs_text_policy stdlib/std/fs_text_policy.atto any
 std    path    stdlib/std/path_posix.atto     posix

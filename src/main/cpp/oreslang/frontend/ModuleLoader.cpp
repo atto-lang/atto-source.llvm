@@ -1,5 +1,6 @@
 #include "oreslang/frontend/ModuleLoader.hpp"
 #include "oreslang/frontend/CoreLibrarySources.hpp"
+#include "oreslang/frontend/CounterParser.hpp"
 #include "oreslang/frontend/ImportPathVariables.hpp"
 #include "oreslang/frontend/ProjectRootImport.hpp"
 #include <cstdlib>
@@ -21,6 +22,7 @@ struct Unit {
     fs::path path;
     SourceIdentity identity;
     Program program;
+    std::vector<counter::Token> counter_body;
     std::string prefix;
     bool compiler_owned_library = false;
     frontend::CompilerLibraryTier compiler_library_tier =
@@ -124,6 +126,27 @@ public:
                 if (fn.foreign_import)
                     throw std::runtime_error("foreign FFI imports require one standalone source unit");
         Program linked;
+        if (!units.front()->counter_body.empty()) {
+            if (units.size() != 3 || !host || owned || scalar_loop || foreign_i64_granted ||
+                    language_version || stable_local_scalar_modules)
+                fail(*units.front(), "counter program requires ordinary hosted AOT");
+            const Unit* library = nullptr;
+            const Unit* core = nullptr;
+            for (const auto& unit : units) {
+                if (!unit->compiler_owned_library) continue;
+                if (unit->path == "@atto.std/sharded_counter.atto") library = unit.get();
+                if (unit->path == "@atto.core/counter_math.atto") core = unit.get();
+            }
+            if (!library || !core || library->counter_body.empty())
+                fail(*units.front(), "counter modules must be compiler-owned");
+            auto plan = std::make_shared<counter::Plan>();
+            plan->core_prefix = core->prefix;
+            counter::Checker(library->counter_body, true, library->program,
+                             plan->library, core->program).read_library(plan->library);
+            plan->main = counter::Checker(units.front()->counter_body, false, units.front()->program,
+                                          plan->library, core->program).read_main();
+            linked.counter_plan = std::move(plan);
+        }
         linked.module = units.front()->program.module;
         linked.namespace_name = units.front()->program.namespace_name;
         for (std::size_t index = 0; index < units.size(); ++index) {
@@ -226,11 +249,28 @@ private:
         // Compiler-owned core sources are not guest-authored and retain
         // their existing syntactic contract; project sources share the
         // selected version across the resolved import graph.
-        try { unit->program = parse_unresolved_program(
-            text, owned, scalar_loop, false,
-            unit->compiler_owned_library ? 0 : language_version,
-            /*relative_import_unit=*/index != 0,
-            /*legacy_source=*/unit->path.extension() == ".ores"); }
+        const bool counter_library = compiler_owned_library &&
+            unit->path == "@atto.std/sharded_counter.atto";
+        if (counter_library && (depth != 1 || units.front()->counter_body.empty()))
+            fail(*unit, "counter module requires a direct hosted main import");
+        try {
+            if ((index == 0 || counter_library) &&
+                counter::parse_unit(text, counter_library, unit->program, unit->counter_body)) {
+                for (const auto& imp : unit->program.imports) {
+                    const auto* dependency = frontend::find_compiler_library_source(imp.path);
+                    if (!dependency || imp.selected_class || imp.selected_function ||
+                        (dependency->unit_id != "@atto.core/counter_math.atto" &&
+                         (counter_library || dependency->unit_id != "@atto.std/sharded_counter.atto")))
+                        fail(*unit, "counter profile requires compiler-owned counter modules");
+                }
+            } else {
+                unit->program = parse_unresolved_program(
+                    text, owned, scalar_loop, false,
+                    unit->compiler_owned_library ? 0 : language_version,
+                    /*relative_import_unit=*/index != 0,
+                    /*legacy_source=*/unit->path.extension() == ".ores");
+            }
+        }
         catch (const std::exception& error) {
             // Preserve historical diagnostics for a standalone entry unit.
             if (!index) throw;
