@@ -602,6 +602,25 @@ class Server {
     std::array<TransportEvent, 128> diagnostic_events{};
     std::uint64_t diagnostic_event_count = 0;
     std::array<std::uint64_t, 600> diagnostic_status_counts{};
+    enum class DiagnosticStop { none, root_completed, root_failed, serve_failed, source_shutdown, external_signal };
+    std::atomic<DiagnosticStop> diagnostic_stop_cause{DiagnosticStop::none};
+    std::atomic<std::uint64_t> diagnostic_stop_stamp{0};
+    std::uint64_t diagnostic_transport_closing = 0, diagnostic_root_retired = 0;
+    std::uint64_t diagnostic_root_turns = 0, diagnostic_empty_accepts = 0, diagnostic_empty_accept_stamp = 0;
+    std::uint64_t diagnostic_empty_accept_generation = 0;
+    std::atomic<std::uint64_t> diagnostic_accept_pushed{0}, diagnostic_accept_popped{0};
+    std::uint64_t diagnostic_ready_accept_without_item = 0;
+    std::uint64_t diagnostic_ready_accept_without_item_generation = 0;
+    bool diagnostic_ready_accept_without_item_transport = false;
+    std::int64_t diagnostic_root_last_pc = 0, diagnostic_root_last_status = 0;
+    int diagnostic_root_last_wake = 0, diagnostic_root_last_staged = 0;
+    bool diagnostic_root_last_scratch = false, diagnostic_root_last_moved = false;
+    void record_stop(DiagnosticStop cause) {
+        if (carrier_profile.receipt.empty()) return;
+        auto expected = DiagnosticStop::none;
+        if (diagnostic_stop_cause.compare_exchange_strong(expected, cause, std::memory_order_acq_rel))
+            diagnostic_stop_stamp.store(now(), std::memory_order_release);
+    }
     void record_transport_event(const char* reason, std::size_t i, int code = 0, std::uint32_t flags = 0) {
         if (carrier_profile.receipt.empty()) return;
         const auto& c = connections.at(i);
@@ -748,6 +767,12 @@ public:
         std::lock_guard<std::mutex> lock(root_wait_mutex);
         if (ctx.wait_kind != kind) return;
         const auto ticket = ctx.wait_ticket;
+        if (kind == RootAwait::accept && outcome == ORES_NATIVE_WAKE_READY &&
+                diagnostic_accept_pushed.load(std::memory_order_acquire) == diagnostic_accept_popped.load(std::memory_order_acquire)) {
+            ++diagnostic_ready_accept_without_item;
+            diagnostic_ready_accept_without_item_generation = ticket.continuation_generation;
+            diagnostic_ready_accept_without_item_transport = ores_native_actor_scheduler_is_current_actor(scheduler, transport);
+        }
         ctx.wait_ticket = {};
         ctx.wait_kind = RootAwait::none;
         require(ores_native_actor_scheduler_publish_wake(scheduler, ticket, outcome)
@@ -837,6 +862,8 @@ public:
     }
     void retire_root(bool success) {
         auto& ctx = *current_source_root;
+        diagnostic_root_retired = now();
+        record_stop(success ? DiagnosticStop::root_completed : DiagnosticStop::root_failed);
         ctx.retiring = true;
         discard_root_exchange();
         close_root_admission();
@@ -878,11 +905,22 @@ public:
             require(ores_record_region_root_create(&ctx.records));
             require(ores_record_region_root_attach(ctx.records));
         }
+        ++diagnostic_root_turns;
+        diagnostic_root_last_pc = ctx.resume_pc;
+        diagnostic_root_last_wake = static_cast<int>(wake_outcome);
         if (resume && wake_outcome != ORES_NATIVE_WAKE_READY && ctx.resumed != RootAwait::response) {
+            diagnostic_root_last_status = -1;
+            diagnostic_root_last_staged = static_cast<int>(ctx.staged);
+            diagnostic_root_last_scratch = ctx.scratch;
+            diagnostic_root_last_moved = ctx.exchange_moved;
             retire_root(external_stop.load(std::memory_order_acquire));
         } else {
             const auto status = resume ? oreslang_source_http_main_resume(&ctx, ctx.resume_pc)
                 : oreslang_source_http_main_init(&ctx);
+            diagnostic_root_last_status = status;
+            diagnostic_root_last_staged = static_cast<int>(ctx.staged);
+            diagnostic_root_last_scratch = ctx.scratch;
+            diagnostic_root_last_moved = ctx.exchange_moved;
             if (status == ORES_SOURCE_HTTP_ROOT_SUSPENDED && ctx.staged != RootAwait::none) park_source_root();
             else retire_root(status == ORES_SOURCE_HTTP_ROOT_COMPLETED && ctx.staged == RootAwait::none);
         }
@@ -993,6 +1031,7 @@ public:
             ctx.lane_finished = true;
             if (!success) {
                 serve_failed = true;
+                record_stop(DiagnosticStop::serve_failed);
                 stop_requested.store(true, std::memory_order_release);
                 notify_control();
             }
@@ -1198,7 +1237,13 @@ public:
     int source_accept_result(OresSourceHttpHandleV1 server, OresSourceHttpHandleV1* out) {
         if (!root_server_matches(server) || current_source_root != &root_context || !out || root_context.exchange_handle || serve_running) return ORES_HTTP_DENIED;
         std::uint64_t slot;
-        if (!root_accept_queue.try_pop(slot)) return ORES_HTTP_THROW;
+        if (!root_accept_queue.try_pop(slot)) {
+            ++diagnostic_empty_accepts;
+            diagnostic_empty_accept_stamp = now();
+            diagnostic_empty_accept_generation = root_context.park_generation;
+            return ORES_HTTP_THROW;
+        }
+        diagnostic_accept_popped.fetch_add(1, std::memory_order_release);
         root_context.exchange_slot = static_cast<std::size_t>(slot);
         root_context.exchange_handle = new_handle();
         root_context.exchange_moved = false;
@@ -1276,6 +1321,7 @@ public:
     bool source_shutdown_start(OresSourceHttpHandleV1 server, std::int64_t timeout) {
         if (!root_server_matches(server) || timeout < 0 || (current_source_root->exchange_handle && !current_source_root->exchange_moved)) return false;
         close_root_admission();
+        record_stop(DiagnosticStop::source_shutdown);
         stop_requested.store(true, std::memory_order_release);
         notify_control();
         return true;
@@ -2156,13 +2202,14 @@ public:
         c.io_watch = arm_io(watch_shards[i / watches_per_shard], i + 1, c.incarnation,
                 c.fd.get(), c.io_direction, true);
     }
-    void release(std::size_t i) {
+    void release(std::size_t i, const char* reason) {
         auto& c = connections[i]; require(!c.busy);
         cancel_io(c.io_watch); c.io_direction = 0;
         if (c.post_wire_pending || (c.root_reply && !c.wire_final)) c.close = true;
         finish_response(c, ORES_NATIVE_WAKE_FAILED);
         if (c.post_wire_pending || (c.root_reply && !c.wire_final)) return;
         clear_pending_dispatch(c);
+        record_transport_event(reason, i, c.fd.get());
         c.fd.close(); reset_request(c); c.used = false;
         --live;
     }
@@ -2297,7 +2344,7 @@ public:
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
             record_transport_event(n == 0 ? "peer_eof" : "recv_error", i, n < 0 ? errno : 0);
             if (n == 0 && !c.input.empty()) reject_request(i, 400);
-            else release(i);
+            else release(i, "close_after_recv");
             return;
         }
         c.progress = now(); if (!c.first_byte) c.first_byte = c.progress;
@@ -2332,7 +2379,7 @@ public:
 #if defined(ORES_NATIVE_HTTP_SOURCE_ROOT)
         {
             std::lock_guard<std::mutex> lock(root_admission_mutex);
-            if (root_admission_closed) { release(i); return; }
+            if (root_admission_closed) { release(i, "close_admission_closed"); return; }
             if (in_flight >= listener_capacity) {
                 source_rejected_count.fetch_add(1, std::memory_order_release);
                 record_transport_event("admission_reject", i, 503);
@@ -2351,6 +2398,7 @@ public:
             c.metadata.http_queued_ns = now();
             c.metadata.accept_ready_ns = now();
             require(root_accept_queue.try_push(i));
+            diagnostic_accept_pushed.fetch_add(1, std::memory_order_release);
         }
         publish_root_wait(root_context, RootAwait::accept, ORES_NATIVE_WAKE_READY);
 #else
@@ -2380,11 +2428,11 @@ public:
                 completion_ns += now() - c.finished;
             }
             c.busy = false; c.progress = now();
-            if (c.aborted) { c.aborted = false; release(i); }
+            if (c.aborted) { c.aborted = false; release(i, "close_abort"); }
             else if (c.output.empty() && (c.post_wire_pending || c.root_reply)) {
                 finish_response(c, ORES_NATIVE_WAKE_READY);
                 if (!c.busy) {
-                    if (c.close || closing) release(i);
+                    if (c.close || closing) release(i, "close_complete_ready");
                     else { reset_request(c); interest(i, true, false); }
                 }
             }
@@ -2403,7 +2451,7 @@ public:
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) { interest(i, false, true); return; }
             record_transport_event("send_error", i, errno);
-            ++errors; release(i); return;
+            ++errors; release(i, "close_send_error"); return;
         }
         c.sent += static_cast<std::size_t>(n); c.progress = now();
         if (c.sent != c.output.size()) { interest(i, false, true); return; }
@@ -2419,7 +2467,7 @@ public:
         }
         finish_response(c, ORES_NATIVE_WAKE_READY);
         if (c.post_wire_pending || (c.root_reply && !c.wire_final)) return;
-        if (c.close || closing) { release(i); return; }
+        if (c.close || closing) { release(i, "close_write_ready"); return; }
         reset_request(c);
         interest(i, true, false);
     }
@@ -2440,7 +2488,7 @@ public:
             --in_flight;
             if (source_root_mode) source_active_count.fetch_sub(1, std::memory_order_release);
             if (actors[c.actor].fresh) actors[c.actor].wire_done.store(true, std::memory_order_release);
-            if (c.close || closing) { release(i); continue; }
+            if (c.close || closing) { release(i, "close_post_response"); continue; }
             reset_request(c);
             interest(i, true, false);
         }
@@ -2486,10 +2534,10 @@ public:
             c.io_direction = 0;
             if (event.outcome != ORES_NATIVE_WAKE_READY || !event.events || (event.events & ORES_NATIVE_IO_ERROR)) {
                 record_transport_event("io_release", i, static_cast<int>(event.outcome), event.events);
-                ++errors; release(i); continue;
+                ++errors; release(i, "close_io_error"); continue;
             }
             if (direction == ORES_NATIVE_IO_READABLE) {
-                if (closing) { release(i); continue; }
+                if (closing) { release(i, "close_io_during_shutdown"); continue; }
                 read_ready(i);
                 if (c.used && !c.busy && !c.pending && c.output.empty() && !c.io_watch.slot_generation)
                     interest(i, true, false);
@@ -2529,6 +2577,7 @@ public:
             } else { started = true; arm_listener(); }
         }
         if (stop_requested.load(std::memory_order_acquire) && !closing) {
+            diagnostic_transport_closing = now();
             closing = true;
             cancel_io(listener_watch);
             if (retry_watch.slot_generation) {
@@ -2543,7 +2592,7 @@ public:
             listener.close();
             for (std::size_t i = 0; i < connections.size(); ++i) {
                 auto& c = connections[i];
-                if (c.used && !c.busy && !c.admitted) release(i);
+                if (c.used && !c.busy && !c.admitted) release(i, "close_transport_shutdown");
             }
         }
         process_io();
@@ -2674,6 +2723,26 @@ public:
             << ",\"completed\":" << completed << ",\"errors\":" << errors
             << ",\"bad_frames\":" << bad_frames
             << ",\"source_rejected\":" << source_rejected_count.load(std::memory_order_relaxed)
+            << ",\"stop_cause\":" << static_cast<int>(diagnostic_stop_cause.load(std::memory_order_acquire))
+            << ",\"stop_stamp\":" << diagnostic_stop_stamp.load(std::memory_order_acquire)
+            << ",\"transport_closing\":" << diagnostic_transport_closing
+            << ",\"root_retired\":" << diagnostic_root_retired
+            << ",\"root_turns\":" << diagnostic_root_turns
+            << ",\"empty_accepts\":" << diagnostic_empty_accepts
+            << ",\"empty_accept_stamp\":" << diagnostic_empty_accept_stamp
+            << ",\"empty_accept_generation\":" << diagnostic_empty_accept_generation
+            << ",\"accept_pushed\":" << diagnostic_accept_pushed.load(std::memory_order_acquire)
+            << ",\"accept_popped\":" << diagnostic_accept_popped.load(std::memory_order_acquire)
+            << ",\"ready_accept_without_item\":" << diagnostic_ready_accept_without_item
+            << ",\"ready_accept_without_item_generation\":" << diagnostic_ready_accept_without_item_generation
+            << ",\"ready_accept_without_item_transport\":" << (diagnostic_ready_accept_without_item_transport ? "true" : "false")
+            << ",\"root_last_pc\":" << diagnostic_root_last_pc
+            << ",\"root_last_status\":" << diagnostic_root_last_status
+            << ",\"root_last_wake\":" << diagnostic_root_last_wake
+            << ",\"root_last_staged\":" << diagnostic_root_last_staged
+            << ",\"root_last_scratch\":" << (diagnostic_root_last_scratch ? "true" : "false")
+            << ",\"root_last_moved\":" << (diagnostic_root_last_moved ? "true" : "false")
+            << ",\"source_exit\":" << source_exit
             << ",\"event_count\":" << diagnostic_event_count << ",\"statuses\":{";
         bool first_status = true;
         for (std::size_t i = 0; i < diagnostic_status_counts.size(); ++i) if (diagnostic_status_counts[i]) {
@@ -2719,6 +2788,7 @@ public:
                     (sigismember(&pending, SIGINT) || sigismember(&pending, SIGTERM))) {
                 int received;
                 require(::sigwait(&shutdown_signals, &received) == 0);
+                record_stop(DiagnosticStop::external_signal);
                 external_stop.store(true, std::memory_order_release);
                 stop_requested.store(true, std::memory_order_release);
                 publish_root_wait(root_context, RootAwait::accept, ORES_NATIVE_WAKE_CANCELLED);
