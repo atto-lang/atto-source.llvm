@@ -158,7 +158,7 @@ oreslang::runtime::NativeHttpActorResult oreslang::runtime::invoke_native_http_a
     if (!out || (unary && !response) || (pending && *pending) || current_turn || request.method.empty() || request.target.empty() ||
             request.method.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
             request.target.size() > ORES_SOURCE_ACTOR_STRING_MAX_BYTES ||
-            request.body.size() > (request.metadata ? 1024u * 1024 : ORES_SOURCE_ACTOR_STRING_MAX_BYTES) ||
+            request.body.size() > (request.metadata ? 1024u * 1024 : static_cast<unsigned>(ORES_SOURCE_ACTOR_STRING_MAX_BYTES)) ||
             !ores_native_actor_scheduler_current_data_mail_sequence(scheduler, token.actor, &sequence))
         return NativeHttpActorResult::rejected;
 
@@ -374,7 +374,7 @@ static int stage_response(HttpActorTurn* turn, std::int64_t status,
     std::size_t body_size = 0;
     if (!ores_string_region_view(content_type, &type_data, &type_size) ||
             !ores_string_region_view(body, &body_data, &body_size) ||
-            !type_size || type_size > 4096 || body_size > (turn->request.metadata ? 1024u * 1024 : ORES_SOURCE_ACTOR_STRING_MAX_BYTES))
+            !type_size || type_size > 4096 || body_size > (turn->request.metadata ? 1024u * 1024 : static_cast<unsigned>(ORES_SOURCE_ACTOR_STRING_MAX_BYTES)))
         return 0;
     const std::string_view type(type_data, type_size);
     if (!valid_header_value(type)) return 0;
