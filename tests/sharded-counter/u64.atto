@@ -6,7 +6,7 @@ pub async fnc main(): void {
   val maximum: u64 = 18446744073709551615u64;
   count.add(maximum);
   val sample: u64 = c.value_u64(count);
-  if sample < 9223372036854775808u64 then stdio.stdout.write("signed"); fi
+  if sample < 9223372036854775808u64 do stdio.stdout.write("signed"); fi
   stdio.stdout.write(sample);
   stdio.stdout.write("|");
   count.add(1u64);
@@ -25,17 +25,17 @@ pub async fnc main(): void {
   stdio.stdout.write(c.value_u64(count));
   stdio.stdout.write("|");
   val Future<void> a = cpu task {
-    for (let i = 0; i < 4000; i = i + 1) { count.add(1u64); }
+    for (let i = 0; i < 4000; set i <- i + 1) { count.add(1u64); }
     return;
   };
   val Future<void> b = cpu task {
-    for (let i = 0; i < 4000; i = i + 1) { count.add(2u64); }
+    for (let i = 0; i < 4000; set i <- i + 1) { count.add(2u64); }
     return;
   };
   c.resize_u64(count, 1);
   await b;
   await a;
-  if c.resize_u64(count, 4097) then stdio.stdout.write("bad width"); fi
+  if c.resize_u64(count, 4097) do stdio.stdout.write("bad width"); fi
   val copy = c.automatic_u64();
   copy.add(c.value_u64(count));
   stdio.stdout.write(c.value_u64(copy));

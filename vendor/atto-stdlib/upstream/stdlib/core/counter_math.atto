@@ -9,13 +9,13 @@ define module counter_math as
   pub fnc wrapping_add(int total, int delta): int {
     val maximum = 9223372036854775807;
     val minimum = -9223372036854775807 - 1;
-    if delta > 0 then
-      if total > maximum - delta then
+    if delta > 0 do
+      if total > maximum - delta do
         return minimum + (total - (maximum - delta) - 1);
       fi
     fi
-    if delta < 0 then
-      if total < minimum - delta then
+    if delta < 0 do
+      if total < minimum - delta do
         return maximum + (total - (minimum - delta) + 1);
       fi
     fi
@@ -29,21 +29,21 @@ define module counter_math as
 
   // Both limbs must be valid. Rebase before multiplying to stay in i64.
   pub fnc u64_bits(int high, int low): int {
-    if high >= 2147483648 then
+    if high >= 2147483648 do
       return (high - 4294967296) * 4294967296 + low;
     fi
     return high * 4294967296 + low;
   }
 
   pub fnc u64_high(int bits): int {
-    if bits < 0 then
+    if bits < 0 do
       return 4294967295 - ((-1 - bits) / 4294967296);
     fi
     return bits / 4294967296;
   }
 
   pub fnc u64_low(int bits): int {
-    if bits < 0 then
+    if bits < 0 do
       val flipped = -1 - bits;
       return 4294967295 - (flipped - (flipped / 4294967296) * 4294967296);
     fi

@@ -1,4 +1,4 @@
-# Trusted host reference from atto-common-source 2c1b75c370f30aadc93e80fc9df2eb0db6e3bde8.
+# Trusted host reference from atto-common-source 0bd29045bf9d2c2991a7c3ce70371750358e11af.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_LIST_DIR}/../native/include/atto/sharded_counter_v1.hpp"
     "${CMAKE_CURRENT_LIST_DIR}/../native/tests/sharded_counter_v1.cpp")

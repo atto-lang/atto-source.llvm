@@ -44,6 +44,10 @@ class Checker {
     void need(std::string_view word) {
         if (!eat(word)) fail("expected '" + std::string(word) + "'");
     }
+    bool explicit_update() {
+        return pos + 2 < tokens.size() && tokens[pos + 2].kind == Token::Symbol &&
+               tokens[pos + 2].text == "<-" && eat("set");
+    }
     std::string name() {
         if (current().kind != Token::Word || current().text.size() > 128) fail("expected an identifier");
         return tokens[pos++].text;
@@ -307,8 +311,9 @@ class Checker {
                 s.expr = expression();
                 check(s.expr.type == Type::Int);
                 need(";");
+                const bool explicit_step = explicit_update();
                 need(s.name);
-                need("=");
+                need(explicit_step ? "<-" : "=");
                 need(s.name);
                 need("+");
                 need("1");
@@ -378,8 +383,10 @@ class Checker {
                 body.push_back({Statement::Call, {}, {Expr::Intrinsic, Type::Void, output, {arg}}});
                 continue;
             }
+            const bool update = explicit_update();
             auto id = name();
-            if (eat("=")) {
+            if (update || eat("=")) {
+                if (update) need("<-");
                 const auto it = locals.find(id);
                 check(it != locals.end() && it->second.writable && !it->second.captured, "immutable binding");
                 auto value = expression();

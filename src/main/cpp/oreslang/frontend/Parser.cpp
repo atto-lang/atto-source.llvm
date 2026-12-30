@@ -476,7 +476,7 @@ public:
         }
         // Canonical return-type arrows are a single token. A spaced "- >"
         // must not accidentally become a valid declaration separator.
-        if (source_.substr(at_, 2) == "->") {
+        if (source_.substr(at_, 2) == "->" || (counter_body && source_.substr(at_, 2) == "<-")) {
             at_ += 2;
             return {Kind::Symbol, source_.substr(start, 2), start};
         }
