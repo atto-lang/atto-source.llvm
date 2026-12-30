@@ -2162,7 +2162,7 @@ impl<'a> FnCx<'a> {
                         return Err(type_err(
                             e.pos,
                             format!("return value has type {} but expected {}", self.tn(v.ty), self.tn(t)),
-                        ));
+                        ).type_mismatch(self.tn(t), self.tn(v.ty)));
                     }
                     TStmt::Return(Some(v))
                 }
@@ -3441,7 +3441,7 @@ impl<'a> FnCx<'a> {
                 }
                 Some(l) => {
                     if self.moved.contains(&l.slot) {
-                        return Err(Diagnostic::new(pos, "E_MOVED", format!("use of moved value '{name}'")));
+                        return Err(Diagnostic::new(pos, "E_MOVED", format!("use of moved value '{name}'")).moved_value_access());
                     }
                     TE {
                         e: TExpr::Local(l.slot),
