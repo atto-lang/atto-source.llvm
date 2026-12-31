@@ -5,6 +5,8 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cat > "$work/guest.c" <<'C'
 #include "oreslang/runtime/NativeSourceHttpOperationsV1.h"
+#include "oreslang/runtime/NativeStringRegion.h"
+#include "oreslang/runtime/NativeStringSplit.h"
 #include <stdlib.h>
 static void init(OresActorI64Heap* h, uint64_t d, uint64_t e) { (void)h; (void)d; (void)e; abort(); }
 static int64_t receive(OresActorI64Heap* h, uint64_t d, uint64_t e, int64_t m) { (void)h; (void)d; (void)e; (void)m; abort(); }
@@ -17,8 +19,20 @@ int32_t oreslang_source_http_actor_descriptor(uint64_t i, uint64_t n, OresSource
 __attribute__((constructor)) static void outside_root(void) {
     if (ores_source_http_root_set_exit_code(99) != ORES_HTTP_DENIED) abort();
 }
+/* The builder must link the split runtime that compiled guests call. */
+static void split_pieces(void) {
+    OresNativeIntArrayRegion* arrays = oreslang_int_array_region_open();
+    if (!arrays) abort();
+    const uint64_t pieces = oreslang_int_array_new(arrays);
+    if (ores_string_split_literal(arrays, pieces, ores_string_literal("a.b..c", 6),
+                                  ores_string_literal(".", 1)) != ORES_NATIVE_ARRAY_OK) abort();
+    if (oreslang_int_array_length(arrays, pieces) != 4) abort();
+    oreslang_int_array_drop(arrays, pieces);
+    oreslang_int_array_region_close(arrays);
+}
 int64_t oreslang_source_http_main_init(OresSourceHttpRootContextV1* ctx) {
     (void)ctx;
+    split_pieces();
     if (ores_source_http_root_set_exit_code(298) != ORES_HTTP_OK) abort();
     if (ores_source_http_root_set_exit_code(3) != ORES_HTTP_DENIED) abort();
     return ORES_SOURCE_HTTP_ROOT_COMPLETED;

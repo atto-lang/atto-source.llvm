@@ -2788,7 +2788,7 @@ if(BUILD_TESTING)
                 SourceActorBootstrap NativeExecutionContextStore NativeContinuationStore
                 NativeAwaitTraceBridge NativeLogicalTrace NativeActorLogicalFramesV1
                 NativeStringRegion SourceActorStringIngress NativeRecordRegion NativeIntArrayRegion
-                NativeActorStringState NativeProcessValues NativeStringArrayCodec)
+                NativeActorStringState NativeProcessValues NativeStringArrayCodec NativeStringSplit)
             list(APPEND native_source_http_runtime src/main/cpp/oreslang/runtime/${name}.c)
         endforeach()
         add_executable(oreslang-native-http-carrier-topology-server

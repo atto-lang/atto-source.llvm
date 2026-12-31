@@ -21,7 +21,7 @@ runtime=()
 for name in NativeActorScheduler ActorOwnedI64Heap NativeOresVM NativeActorFuture \
     SourceActorBootstrap NativeExecutionContextStore NativeContinuationStore \
     NativeAwaitTraceBridge NativeLogicalTrace NativeActorLogicalFramesV1 \
-    NativeStringRegion SourceActorStringIngress NativeRecordRegion NativeIntArrayRegion NativeActorStringState NativeProcessValues NativeStringArrayCodec; do
+    NativeStringRegion SourceActorStringIngress NativeRecordRegion NativeIntArrayRegion NativeActorStringState NativeProcessValues NativeStringArrayCodec NativeStringSplit; do
   "$clang" "${flags[@]}" -std=c11 -pthread -I "$root/src/main/cpp" \
     -c "$root/src/main/cpp/oreslang/runtime/$name.c" -o "$output/$name.o"
   runtime+=("$output/$name.o")

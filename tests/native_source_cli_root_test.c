@@ -3,6 +3,7 @@
 #include "oreslang/runtime/NativeSourceRootV1.h"
 #include "oreslang/runtime/NativeStringRegion.h"
 #include "oreslang/runtime/NativeStringRegionInternal.h"
+#include "oreslang/runtime/NativeStringSplit.h"
 #include <stdlib.h>
 #include <string.h>
 #define require(value)                                                                                       \
@@ -66,7 +67,20 @@ static int64_t next(OresSourceRootContextV1 *root) {
     require(outcome == ORES_SOURCE_AWAIT_READY);
     return consumed(root);
 }
+/* The builder must link the split runtime that compiled guests call. */
+static void split_pieces(void) {
+    OresNativeIntArrayRegion *arrays = oreslang_int_array_region_open();
+    require(arrays);
+    const uint64_t pieces = oreslang_int_array_new(arrays);
+    require(ores_string_split_literal(arrays, pieces, text("a.b..c"), text(".")) == ORES_NATIVE_ARRAY_OK);
+    require(oreslang_int_array_length(arrays, pieces) == 4);
+    equal(oreslang_int_array_get(arrays, pieces, 1), "b");
+    equal(oreslang_int_array_get(arrays, pieces, 2), "");
+    oreslang_int_array_drop(arrays, pieces);
+    oreslang_int_array_region_close(arrays);
+}
 int64_t oreslang_source_main_init(OresSourceRootContextV1 *root) {
+    split_pieces();
     struct State *state = storage(root);
     int64_t argc = 0, path = 0, tail = 0, stdin_handle = 0, count = 0, statement = 0, row = 0, value = 0;
     OresSourceErrorV1 error = {0};
