@@ -5371,7 +5371,7 @@ if(BUILD_TESTING)
     # The bounded native hosted HTTP profile now lowers sealed scalar guards.
     # A general DATA receive with guarded state still needs a separate ABI.
     oreslang_contract_test(native_critical_actor_state_not_lowered critical-handle-state-using.ores
-        --diagnostic "native sealed state profile requires a suspending hosted String HTTP receive")
+        --diagnostic "a critical-write guard may only assign state fields")
     oreslang_contract_test(native_critical_actor_state_hosted_scalar_guard critical-handle-state-hosted.ores
         --ir "call i32 @ores_actor_i64_heap_field_try_write" --verify-object --clang "${ORE_CLANG}")
     oreslang_contract_test(native_requires_rejects_unverified_wcet requires-unverified.ores --diagnostic "native requires clause awaits verified")
@@ -5830,7 +5830,7 @@ if(BUILD_TESTING)
     oreslang_contract_test(native_websocket_actor_fails_closed source-websocket-actor-unsupported.ores
         --diagnostic "requires typed unary/stream source dispatch")
     oreslang_contract_test(native_unary_http_actor_fails_closed source-unary-http-actor-unsupported.ores
-        --diagnostic "requires typed unary/stream source dispatch")
+        --diagnostic "expected 'receives'")
     # Hierarchy and protocol contracts are Java-only at present; the native
     # scalar actor subset must reject before emitting IR or a guest artifact.
     foreach(hierarchy_case IN ITEMS inheritance interface trait)

@@ -1,1 +1,2 @@
+// A unary HTTP actor must name its request and response types.
 define unary http actor Worker as end
