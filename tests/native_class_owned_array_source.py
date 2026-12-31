@@ -445,11 +445,12 @@ pub fnc main(): int {
   return 42;
 }
 """, "Array<int> cannot be accessed through a borrowed class"),
-    "forbid-owning-parameter": (CLASS + """fnc change(Shelf shelf): int {
+    "forbid-plain-parameter-mutation": (CLASS + """fnc change(Shelf shelf): int {
+  shelf.first.add(1);
   return shelf.number;
 }
 pub fnc main(): int { return 42; }
-""", "by-value class parameter"),
+""", "Array<int> cannot be accessed through a borrowed class"),
     "forbid-field-value-escape": (CLASS + """pub fnc main(): int {
   let mut Shelf shelf = new Shelf();
   const leaked: int = shelf.first;

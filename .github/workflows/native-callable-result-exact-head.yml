@@ -21,6 +21,11 @@ on:
       - '.github/workflows/native-callable-result-exact-head.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-callable-result-exact-head-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   native-callable:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository

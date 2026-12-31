@@ -8184,7 +8184,14 @@ private:
                             fail("native Shared<T> does not permit mutable borrowing");
                         parameter.shared_class = shared_payload(type);
                     }
-                    else parameter.class_name = type;
+                    else {
+                        parameter.class_name = type;
+                        // A class parameter without a word is a read loan, like an
+                        // Array one. The callee never owns it (atto-spec
+                        // language/checked-handle-call-loans-v1.md).
+                        if (parameter.mode == Parameter::Mode::Value && !parameter.takes_owner)
+                            parameter.mode = Parameter::Mode::Borrow;
+                    }
                 }
                 if (explicit_mutable_formal && parameter.class_name.empty() && !parameter.int_array)
                     fail("native mut formal requires a nominal class referent");

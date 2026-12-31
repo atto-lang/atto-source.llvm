@@ -24,7 +24,7 @@
 //! randomness, so identical input yields byte-identical modules on every host.
 
 use crate::ast::{BinOp, Type};
-use crate::check::{Builtin, Import, PrintPiece, StrOp, TExpr, TGenArg, TGenStep, TProgram, TStmt, TE};
+use crate::check::{Import, PrintPiece, StrOp, TExpr, TGenArg, TGenStep, TProgram, TStmt, TE};
 
 mod generator_runtime;
 
@@ -493,14 +493,10 @@ impl Emit<'_> {
                 self.call(self.l.func(*f));
                 self.calls.push((start, self.code.len(), *f));
             }
-            TExpr::Builtin(b, x, y) => {
+            TExpr::Xor(x, y) => {
                 self.expr(x);
                 self.expr(y);
-                self.op(match b {
-                    Builtin::And => 0x71,
-                    Builtin::Or => 0x72,
-                    Builtin::Xor => 0x73,
-                });
+                self.op(0x73); // i32.xor
             }
             TExpr::Print { value, newline } => {
                 self.expr(value);

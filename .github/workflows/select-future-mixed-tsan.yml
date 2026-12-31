@@ -7,6 +7,11 @@ on:
     paths: ['src/main/cpp/oreslang/runtime/NativeSelect*.hpp','verification/select-future-callback-mixed.cpp','verification/select-future-mixed-tsan.sh','tests/actor_heap_tsan_control.c','.github/workflows/select-future-mixed-tsan.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: select-future-mixed-tsan-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   tsan:
     runs-on: ubuntu-22.04

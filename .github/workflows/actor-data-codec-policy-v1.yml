@@ -11,6 +11,11 @@ on:
       - '.github/workflows/actor-data-codec-policy-v1.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: actor-data-codec-policy-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   host-policy:
     runs-on: ubuntu-24.04

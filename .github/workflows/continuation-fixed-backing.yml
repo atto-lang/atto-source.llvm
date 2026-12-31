@@ -7,6 +7,11 @@ on:
     paths: ['tests/native_continuation_fixed_backing_test.cpp','src/main/cpp/oreslang/runtime/NativeSelectContinuationFence.hpp','.github/workflows/continuation-fixed-backing.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: continuation-fixed-backing-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   native:
     runs-on: ubuntu-24.04

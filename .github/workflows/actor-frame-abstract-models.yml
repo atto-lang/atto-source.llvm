@@ -7,6 +7,11 @@ on:
     paths: ['formal/actor-*.smt2', 'verification/historical-actor-settlement/**', '.github/workflows/actor-frame-abstract-models.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: actor-frame-abstract-models-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   abstract-models:
     runs-on: ubuntu-24.04

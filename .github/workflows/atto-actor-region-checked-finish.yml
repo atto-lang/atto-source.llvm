@@ -22,6 +22,11 @@ on:
       - '.github/workflows/atto-actor-region-checked-finish.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-actor-region-checked-finish-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   checked-native-cleanup:
     runs-on: ubuntu-latest

@@ -18,7 +18,9 @@ const cases=[
  'return Scale::(5,7).apply(7);',
  'return Scale::(offset=7,factor=5).apply(7);',
  'let n = 5; const x = Scale::(offset=7,factor=n); const y = x; set n = 9; return y.apply(7);',
- 'const x = Scale::(2,1); const y = Scale::(3,6); return x.apply(7)+y.apply(7);'
+ 'const x = Scale::(2,1); const y = Scale::(3,6); return x.apply(7)+y.apply(7);',
+ // And/Or skip an operand whose checked addition would abort the guest.
+ 'let n = 9223372036854775807; const x = Scale::(5,7); return And(n < 0, n + 1 > 0) ? 0 : Or(n > 0, n + 1 > 0) ? x.apply(7) : 0;'
 ];
 try {
  const host=join(dir,'host.c');

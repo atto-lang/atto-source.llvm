@@ -13,6 +13,11 @@ on:
       - 'tests/std_io_contract.test.mjs'
       - '.github/workflows/std-io-source-contract.yml'
   workflow_dispatch:
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: std-io-source-contract-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   source-contract-only:
     runs-on: ubuntu-latest

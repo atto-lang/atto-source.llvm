@@ -2,7 +2,7 @@
 //! No host interpretation of source; Clang compiles generated code. Native
 //! C++ frontend, ABI layout and resource ownership are deliberately separate.
 use crate::ast::{BinOp, Type};
-use crate::check::{Builtin, Import, TExpr, TProgram, TStmt, TE};
+use crate::check::{Import, TExpr, TProgram, TStmt, TE};
 use crate::{Diagnostic, Pos};
 use std::fmt::Write;
 type R<T> = Result<T, Diagnostic>;
@@ -45,11 +45,10 @@ fn expr(e: &TE, next: &mut usize) -> R<String> {
             };
             format!("({{ {} a{i}={l}; {} b{i}={r}; {op}; }})",ty(a.ty)?,ty(b.ty)?)
         }
-        TExpr::Builtin(op,a,b) => {
+        TExpr::Xor(a,b) => {
             let i=*next; *next+=1;
             let l=expr(a,next)?; let r=expr(b,next)?;
-            let op=match op {Builtin::And=>"&",Builtin::Or=>"|",Builtin::Xor=>"^"};
-            format!("({{ int32_t a{i}={l}; int32_t b{i}={r}; a{i}{op}b{i}; }})")
+            format!("({{ int32_t a{i}={l}; int32_t b{i}={r}; a{i}^b{i}; }})")
         }
         TExpr::Call(i,args) => {
             // Snapshot each argument in source order, independent of C's

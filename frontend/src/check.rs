@@ -29,13 +29,6 @@ pub const MAX_LOCALS: usize = 1024;
 pub const GENERATOR_MAX_LIVE_I64_LOCALS: usize = 16;
 pub const MAX_STRING_DATA: usize = 32 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Builtin {
-    And,
-    Or,
-    Xor,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Import {
     PrintI64,
@@ -123,7 +116,9 @@ pub enum TExpr {
     /// Explicit typed IR boundary for caller-inline task execution. Never spawn.
     InlineTask { body: Vec<TStmt>, value: Option<Box<TE>> },
     Call(u32, Vec<TE>),
-    Builtin(Builtin, Box<TE>, Box<TE>),
+    /// Eager Boolean exclusive or: both operands, left first. `And`/`Or` have
+    /// no node of their own; they short-circuit, so they lower to `Ternary`.
+    Xor(Box<TE>, Box<TE>),
     /// `stdio.print` / `stdio.println` of an int or bool value
     Print {
         value: Box<TE>,
@@ -1792,7 +1787,7 @@ fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
     match &e.e {
         TExpr::Trap { value, .. } => any_in(value, f),
         TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) => any_in(a, f),
-        TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => any_in(a, f) || any_in(b, f),
+        TExpr::Bin(_, a, b) | TExpr::Xor(a, b) => any_in(a, f) || any_in(b, f),
         TExpr::Ternary(c, a, b) => any_in(c, f) || any_in(a, f) || any_in(b, f),
         TExpr::InlineTask { body, value } => any_in_stmts(body, f)
             || value.as_ref().is_some_and(|v| any_in(v, f)),
@@ -4196,12 +4191,7 @@ impl<'a> FnCx<'a> {
         if matches!(self.owner, Owner::FieldInit { .. }) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
         }
-        if let Some(b) = match name {
-            "And" => Some(Builtin::And),
-            "Or" => Some(Builtin::Or),
-            "Xor" => Some(Builtin::Xor),
-            _ => None,
-        } {
+        if matches!(name, "And" | "Or" | "Xor") {
             if self.lookup(name).is_none() {
                 if args.len() != 2 {
                     return Err(Diagnostic::new(
@@ -4211,12 +4201,25 @@ impl<'a> FnCx<'a> {
                     ));
                 }
                 let a = self.value(&args[0])?;
-                let c = self.value(&args[1])?;
+                // `And(a, b)` is `a ? b : false` and `Or(a, b)` is
+                // `a ? true : b`, exactly like `&&` and `||`. The second
+                // operand is still fully checked when it can never run.
+                let c = self.ternary_arm(&args[1], match name {
+                    "And" => matches!(&a.e, TExpr::Bool(false)),
+                    "Or" => matches!(&a.e, TExpr::Bool(true)),
+                    _ => false,
+                })?;
                 if a.ty != Type::Bool || c.ty != Type::Bool {
                     return Err(type_err(pos, format!("{name} needs bool arguments")));
                 }
+                let (a, c) = (Box::new(a), Box::new(c));
+                let constant = |b| Box::new(TE { e: TExpr::Bool(b), ty: Type::Bool });
                 return Ok(TE {
-                    e: TExpr::Builtin(b, Box::new(a), Box::new(c)),
+                    e: match name {
+                        "And" => TExpr::Ternary(a, c, constant(false)),
+                        "Or" => TExpr::Ternary(a, constant(true), c),
+                        _ => TExpr::Xor(a, c),
+                    },
                     ty: Type::Bool,
                 });
             }

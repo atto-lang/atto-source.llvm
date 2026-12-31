@@ -83,11 +83,11 @@ const cases=[
  ['private-slot',flat.replace('pub let','let')+main('let Box a = new Box(); let Box b = copy! a; b.n = 5; return 42;'),'E_PRIVATE'],
  ['rebound-root',flat+main('let Box a = new Box(); let Box b = copy! a; b = new Box(); b.n = 5; return 42;'),'E_OWNERSHIP'],
  ['rhs-moves-root',flat+'\nfnc take_value(Box x): int { return x.n; }\n'+main('let Box a = new Box(); let Box b = copy! a; b.n = take_value(b); return 42;'),'E_OWNERSHIP'],
- ['bad-bang',main('return copy!!! 42;'),'E_TYPE'],
+ ['bad-bang',main('return copy!!! 42;'),'E_BANG_KEYWORD_WHITESPACE'],
  ['spaced-copy-keyword',main('return copy !42;'),'E_SYNTAX'],
  ['newline-copy-keyword',main('return copy\n!42;'),'E_SYNTAX'],
  ['comment-copy-keyword',main('return copy/* gap */!42;'),'E_SYNTAX'],
- ['triple-bool-bang',main('return copy!!! false ? 42 : 0;'),'E_TYPE'],
+ ['triple-bool-bang',main('return copy!!! false ? 42 : 0;'),'E_BANG_KEYWORD_WHITESPACE'],
  ['separate-shallow-negation',main('return copy! !false ? 42 : 0;'),42],
  ['separate-deep-negation',main('return copy!! !false ? 42 : 0;'),42],
 ];

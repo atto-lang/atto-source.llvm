@@ -756,6 +756,8 @@ fn main() {
     );
     // The pinned Java parser still requires an initializer for final class fields.
     let native_only = [
+        // A plain class parameter only reads, so the caller still owns the arrays.
+        ("owning-result-plain-parameter-read", "define class ArrayOwnerFixture as pub val Array<int> values;end fnc make():ArrayOwnerFixture{val Array<int> a=new Array<int>();return new ArrayOwnerFixture(a);}fnc observe_owner(ArrayOwnerFixture value):int{return value.values.size;}pub fnc main():int{val ArrayOwnerFixture b=make();return observe_owner(b)+observe_owner(b)+b.values.size;}", ""),
         ("canonical-code-image-lease-v1", include_str!("fixtures/native-class-string/code-lease-v1.atto"), "ATTO_CODE_LEASE_V1=42\n"),
         ("constructor-mutable-literal-default-overwrite", "define class Counter as pub let mut int value=0; pub let mut int untouched=7; constructor(int n){self.value=n;} end pub fnc main():int{let Counter c=new Counter(42);return c.value==42&&c.untouched==7?0:1;}", ""),
         // The static scalar literal profile already accepts heterogeneous literals.
@@ -1194,7 +1196,7 @@ fn main() {
         ("owning-return-borrowed-field", "define class ArrayOwnerFixture as pub val Array<int> values;end fnc bad(borrow ArrayOwnerFixture value):ArrayOwnerFixture{return new ArrayOwnerFixture(value.values);}pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
         ("owning-return-deferred-source-reuse", "define class ArrayOwnerFixture as pub val Array<int> values;end fnc observe_owner(borrow ArrayOwnerFixture value):void{return;}fnc bad():ArrayOwnerFixture{val Array<int> a=new Array<int>();val ArrayOwnerFixture value=new ArrayOwnerFixture(a);defer observe_owner(rt borrow value);return value;}pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
         ("owning-result-use-after-class-move", "define class ArrayOwnerFixture as pub val Array<int> values;end fnc make():ArrayOwnerFixture{val Array<int> a=new Array<int>();return new ArrayOwnerFixture(a);}pub fnc main():int{val ArrayOwnerFixture a=make();let mut ArrayOwnerFixture b=rt take a;return a.values.size;}".to_owned(), foo.to_owned()),
-        ("owning-result-by-value-call", "define class ArrayOwnerFixture as pub val Array<int> values;end fnc make():ArrayOwnerFixture{val Array<int> a=new Array<int>();return new ArrayOwnerFixture(a);}fnc observe_owner(ArrayOwnerFixture value):int{return value.values.size;}pub fnc main():int{val ArrayOwnerFixture b=make();return observe_owner(b);}".to_owned(), foo.to_owned()),
+        ("owning-result-plain-parameter-transfer", "define class ArrayOwnerFixture as pub val Array<int> values;end fnc make():ArrayOwnerFixture{val Array<int> a=new Array<int>();return new ArrayOwnerFixture(a);}fnc steal(ArrayOwnerFixture value):ArrayOwnerFixture{return take! value;}pub fnc main():int{val ArrayOwnerFixture b=make();val ArrayOwnerFixture c=steal(b);return c.values.size;}".to_owned(), foo.to_owned()),
         ("record-return-deferred-owner-reuse", "define class Item as pub val int code;end fnc observe(borrow Item value):void{return;}fnc bad(bool first):Item{val Item value=new Item(42);defer observe(rt borrow value);return first?value:value;}pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
         ("record-return-integer-forgery", "define class Item as pub val int code;end fnc bad():Item{return 42;}pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
         ("record-return-wrong-nominal", "define class A as pub val int code;end define class B as pub val int code;end fnc bad():A{return new B(1);}pub fnc main():int{return 0;}".to_owned(), foo.to_owned()),
@@ -1433,7 +1435,7 @@ fn main() {
             "owning-return-borrowed-field" => Some("named lexical array"),
             "owning-return-deferred-source-reuse" => Some("borrow of moved class"),
             "owning-result-use-after-class-move" => Some("use-after-move"),
-            "owning-result-by-value-call" => Some("by-value class parameter"),
+            "owning-result-plain-parameter-transfer" => Some("class is non-Copy; use an explicit borrow"),
             "record-return-integer-forgery" | "record-return-wrong-nominal" |
             "record-return-handle-as-int" => Some("return type"),
             "record-return-mutable-identity" => Some("record return requires"),

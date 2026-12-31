@@ -364,7 +364,7 @@ fn contextual_expr(e: &crate::check::TE, caller: usize) -> bool {
                 BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge |
                 BinOp::And | BinOp::Or)
                 && contextual_expr(a, caller) && contextual_expr(b, caller),
-        TExpr::Builtin(_, a, b) =>
+        TExpr::Xor(a, b) =>
             contextual_expr(a, caller) && contextual_expr(b, caller),
         TExpr::Ternary(c, a, b) => contextual_expr(c, caller)
             && contextual_expr(a, caller) && contextual_expr(b, caller),

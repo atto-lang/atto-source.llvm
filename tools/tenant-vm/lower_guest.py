@@ -370,6 +370,21 @@ def writable_symbols(args, obj):
     return names
 
 
+def harden_speculation(generated):
+    """Put guest_speculation.h after wasm2c's access macros and before their first use. A wasm2c whose
+    output does not have that one place is refused: the clamps would silently not apply."""
+    text = generated.read_text()
+    first_use = "\nDEFINE_LOAD(i32_load, "
+    before = " ".join(text.split(first_use)[0].split())
+    # How each wasm2c forms an address, newest first. The header replaces exactly these.
+    forms = (("(&result, MEM_ADDR", "(MEM_ADDR"), ("(&result, &mem->data[addr],", "(&mem->data[addr], &wrapped,"))
+    known = any("wasm_rt_memcpy" + load in before and "wasm_rt_memcpy" + store in before for load, store in forms)
+    if text.count(first_use) != 1 or not known or not all(f"#define {name}(" in before for name in ("RANGE_CHECK", "CALL_INDIRECT")):
+        raise Refused("this wasm2c's output has no known place for the speculative clamps")
+    header = Path(__file__).resolve().parent / "guest_speculation.h"
+    generated.write_text(text.replace(first_use, "\n" + header.read_text() + first_use))
+
+
 def lower(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -392,6 +407,8 @@ def lower(args):
 
         # Validation happens here too, with every feature the admission does not expect turned off.
         run([args.wasm2c, *locked_features(args.wasm2c), str(wasm), "-o", str(work / "guest.c"), "--module-name=guest"], args, "wasm2c")
+        if args.mode == "bounds":  # `guard` tests the cage with nothing in front of it
+            harden_speculation(work / "guest.c")
 
         defines = [f"-DORES_VM_MEMORY_BYTES={memory_bytes}u", f"-DORES_VM_SCRATCH_BYTES={args.scratch_bytes}u",
                    f"-DORES_VM_TABLE_SLOTS={report['table_slots']}", "-DWASM_RT_USE_MMAP=1",
@@ -420,7 +437,10 @@ def lower(args):
         # NDEBUG: an assert in generated code would abort the process, with every tenant in it.
         flags = ["-std=c11", "-O2", "-DNDEBUG", "-fPIC", "-w", "-fvisibility=hidden", "-fwrapv", "-fno-strict-aliasing",
                  "-fno-delete-null-pointer-checks", "-fno-finite-loops", "-fno-stack-protector", "-fno-sanitize=all",
-                 "-fno-builtin-malloc", f"-Wframe-larger-than={MAX_FRAME_BYTES}", "-Werror=frame-larger-than",
+                 "-fno-builtin-malloc",
+                 # br_table must not become a table load behind a branch: a mispredicted index would
+                 # read past the table and jump to what it found.
+                 "-fno-jump-tables", f"-Wframe-larger-than={MAX_FRAME_BYTES}", "-Werror=frame-larger-than",
                  f"-I{args.include}", f"-I{work}", f"-I{args.wasm_rt_include}"]
         if platform.system() != "Darwin":  # Apple's linker and ABI probe large frames already
             flags.append("-fstack-clash-protection")

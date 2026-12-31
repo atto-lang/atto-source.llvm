@@ -3,6 +3,7 @@
 #include "oreslang/runtime/TenantVmRestartBackoff.hpp"
 #include "oreslang/runtime/ActorSlabHeap32.hpp"
 #include "oreslang/runtime/TenantVmFsTurnAuth.hpp"
+#include "oreslang/runtime/TenantVmSpeculation.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -847,12 +848,14 @@ struct TenantVmHost::Core {
             result.guest_code = value;
             return result;
         }
-        if (static_cast<std::uint64_t>(value) > capacity) {
+        if (!ORES_VM_HOST_CHECK(static_cast<std::uint64_t>(value) <= capacity)) {
             result.status = Status::ReplyTooLarge;
             return result;
         }
         result.status = Status::Ok;
-        result.payload.assign(vm.cage + output, vm.cage + output + value);
+        // memcpy loads the end of its source early, so a wild length reaches past the cage and its guard.
+        const std::uint64_t length = internal::clamp_index(static_cast<std::uint64_t>(value), std::uint64_t{capacity} + 1);
+        result.payload.assign(vm.cage + output, vm.cage + output + length);
         return result;
     }
 
@@ -914,8 +917,8 @@ struct TenantVmHost::Core {
 
     Status spawn_locked(const std::shared_ptr<Vm>& vm, std::uint32_t kind_index, std::uint64_t& out_ref) {
         Vm& v = *vm;
-        if (kind_index >= v.spec.module->kind_count) return Status::BadKind;
-        const OresVmGuestKind* kind = &v.spec.module->kinds[kind_index];
+        if (!ORES_VM_HOST_CHECK(kind_index < v.spec.module->kind_count)) return Status::BadKind;
+        const OresVmGuestKind* kind = &v.spec.module->kinds[internal::clamp_index(kind_index, v.spec.module->kind_count)];
         if (v.live_actors >= v.spec.limits.max_actors) return Status::ActorQuota;
         const std::uint32_t lanes = kind->flags & ORES_VM_KIND_CONCURRENT
             ? std::min({v.spec.limits.max_parallel_turns, limits.carriers, kMaxLanes}) : 1;
@@ -986,9 +989,13 @@ struct TenantVmHost::Core {
         --vm.live_actors;
     }
 
-    Actor* resolve_actor_locked(Vm& vm, std::uint64_t ref) {
-        const auto slot = static_cast<std::uint32_t>(ref);
-        if (slot >= vm.actors.size()) return nullptr;
+    // Guests choose `ref`. Use the slot this returns, never the bits of `ref`, to index anything after.
+    Actor* resolve_actor_locked(Vm& vm, std::uint64_t ref, std::uint32_t* resolved_slot = nullptr) {
+        const auto chosen = static_cast<std::uint32_t>(ref);
+        const std::uint64_t slots = vm.actors.size();
+        if (!ORES_VM_HOST_CHECK(chosen < slots)) return nullptr;
+        const auto slot = static_cast<std::uint32_t>(internal::clamp_index(chosen, slots));
+        if (resolved_slot) *resolved_slot = slot;
         Actor* actor = vm.actors[slot].get();
         const auto generation = static_cast<std::uint32_t>((ref & ~(std::uint64_t{1} << 63)) >> 32);
         if (!actor->live || actor->generation != generation) return nullptr;
@@ -1108,7 +1115,8 @@ struct TenantVmHost::Core {
         // The host is about to read these bytes with faults fatal, so the range must be mapped:
         // above the unmapped first page, and within what is committed, which never shrinks here.
         if (length != 0 && (offset < page_size() || std::uint64_t{offset} + length > vm.committed)) return 0;
-        Actor* actor = resolve_actor_locked(vm, target);
+        std::uint32_t slot = 0;
+        Actor* actor = resolve_actor_locked(vm, target, &slot);
         if (!actor || actor->stopping || actor->mailbox.size() >= vm.spec.limits.mailbox_capacity ||
             vm.inflight >= vm.spec.limits.max_inflight ||
             length > mail_capacity(*actor->kind, vm.spec.limits))
@@ -1118,7 +1126,7 @@ struct TenantVmHost::Core {
         if (!charge_mail_locked(vm, length)) return 0;
         actor->mailbox.push_back(std::move(mail));
         ++vm.inflight;
-        make_ready_locked(shared, static_cast<std::uint32_t>(target));
+        make_ready_locked(shared, slot);
         return 1;
     }
 
@@ -1157,12 +1165,13 @@ struct TenantVmHost::Core {
     int stop_impl(const std::shared_ptr<Vm>& shared, std::uint64_t target) {
         std::lock_guard<std::mutex> lock(shared->mutex);
         if (shared->current_phase() != Phase::Running) return 0;
-        Actor* actor = resolve_actor_locked(*shared, target);
+        std::uint32_t slot = 0;
+        Actor* actor = resolve_actor_locked(*shared, target, &slot);
         if (!actor || actor->stopping) return 0;
         actor->stopping = true;
         revoke_actor_fs_locked(*actor);
         if (!actor->running && actor->mailbox.empty())
-            release_actor_locked(*shared, *actor, static_cast<std::uint32_t>(target));
+            release_actor_locked(*shared, *actor, slot);
         return 1;
     }
 

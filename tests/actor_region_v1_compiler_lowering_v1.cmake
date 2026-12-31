@@ -67,8 +67,8 @@ if(NOT branch_diagnostic MATCHES "branch-scoped class owners|class is non-Copy; 
   message(FATAL_ERROR "actor-region-v1 branch-owner negative returned unexpected diagnostic: ${branch_diagnostic}")
 endif()
 
-# Class-typed parameters and returns would transfer an owner across the
-# root frame. The initial profile has no ABI for that transfer and must reject.
+# Class-typed parameters pass a loan or an owner across the root frame. The
+# initial profile has no ABI for either and must reject.
 set(parameter_negative "${CMAKE_CURRENT_BINARY_DIR}/actor-region-v1-class-parameter.atto")
 file(WRITE "${parameter_negative}"
 "define class Point as\n  pub final int x: 20;\nend\nfnc read(Point value): int { return value.x; }\npub fnc main(): int {\n  let Point point = new Point();\n  return read(point);\n}\n")
@@ -79,9 +79,9 @@ execute_process(
 if(parameter_status STREQUAL "0" OR NOT parameter_ir STREQUAL "")
   message(FATAL_ERROR "actor-region-v1 accepted a class-valued helper parameter or emitted partial IR")
 endif()
-# Ownership checking precedes the profile gate: a non-Copy class parameter
-# requires explicit transfer and a proven fixed-field layout.
-if(NOT parameter_diagnostic MATCHES "ownership violation: by-value class parameter 'value' requires take! and a proven flat fixed-field ownership layout")
+# A class parameter without a word is a read loan, so ownership checking accepts
+# it and the profile gate rejects the borrowed parameter.
+if(NOT parameter_diagnostic MATCHES "sealed scalar AOT rejects non-scalar or borrowed parameter ABI")
   message(FATAL_ERROR "actor-region-v1 class-parameter negative returned unexpected diagnostic: ${parameter_diagnostic}")
 endif()
 

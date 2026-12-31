@@ -14,6 +14,11 @@ on:
       - 'tests/run_native_arc_control_v1.sh'
       - 'CMakeLists.txt'
       - '.github/workflows/atto-atomic-arc-host-v1.yml'
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-atomic-arc-host-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   native-c11-sanitizers:
     runs-on: ubuntu-latest

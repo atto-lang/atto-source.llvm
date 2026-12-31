@@ -27,6 +27,13 @@ def main():
     p.add_argument('--java-command',nargs='+')
     a=p.parse_args()
     positives=[
+        # A class parameter without a word is a read loan; the caller keeps the owner.
+        ('plain-class-parameter', {'main.atto': '''define class ValueCell as pub let int value=7;
+          pub sum(ValueCell other):int{return self.value+other.value;}end
+          fnc read(ValueCell other):int{return other.value;}
+          fnc twice(other: ValueCell):int{return read(other)+read(borrow! other);}
+          fnc both(ValueCell left, ValueCell right):int{return left.value+right.value;}
+          pub fnc main():int{let ValueCell c=new ValueCell();return twice(c)+both(c,c)+c.sum(c);}'''}),
         ('canonical-field-set-arrow', {'main.atto': 'define class Flag as pub let int count=2; end pub fnc main():int{val Flag f=new Flag();set f.count <- f.count+40;return f.count;}'}),
         ('canonical-mut-parameter-reloan', {'main.atto': """
           define class Budget as pub let int remaining=40;end
@@ -255,8 +262,20 @@ pub fnc main():int{let ValueCell v=new ValueCell(42);return v.read();}
           pub fnc main():int{let B.ValueCell b=new B.ValueCell();return read(rt borrow b);}''',
           {'a.ores':'define module A as pub define class ValueCell as let int value=42;pub read():int{return self.value;}end end',
            'b.ores':'define module B as pub define class ValueCell as let int value=42;pub read():int{return self.value;}end end'},'borrowed argument type mismatch'),
-        ('byvalue-class-method-argument', '''define class ValueCell as let int value=42;
-          pub read(ValueCell other):int{return 1;}end pub fnc main():int{return 0;}''',{},'by-value class parameter'),
+        ('plain-class-parameter-write', '''define class ValueCell as pub let int value=42;end
+          fnc change(ValueCell other):int{set other.value <- 1;return other.value;}
+          pub fnc main():int{let mut ValueCell c=new ValueCell();return change(c);}''',{},'cannot mutate through shared class borrow'),
+        ('plain-class-parameter-escalation', '''define class ValueCell as pub let int value=42;end
+          fnc change(mut ValueCell other):void{set other.value <- 1;}
+          fnc pass(ValueCell other):int{change(borrow! other);return other.value;}
+          pub fnc main():int{let mut ValueCell c=new ValueCell();return pass(c);}''',{},'borrow mode does not match borrowed parameter'),
+        ('plain-class-parameter-transfer', '''define class ValueCell as pub let int value=42;end
+          fnc read(ValueCell other):int{return other.value;}
+          pub fnc main():int{let ValueCell c=new ValueCell();return read(take! c);}''',{},'borrowed argument requires explicit'),
+        ('plain-class-parameter-after-move', '''define class ValueCell as pub final int value=42;end
+          fnc consume(take! ValueCell other):int{return other.value;}
+          fnc read(ValueCell other):int{return other.value;}
+          pub fnc main():int{let ValueCell c=new ValueCell();let int first=consume(take! c);return first+read(c);}''',{},'borrow of moved class'),
         ('static-no-instance-receiver', '''define class ValueCell as let int value=42;
           pub static fnc read():int{return 1;}end
           pub fnc main():int{let ValueCell cell=new ValueCell();return cell.read();}''',{},'unknown method'),

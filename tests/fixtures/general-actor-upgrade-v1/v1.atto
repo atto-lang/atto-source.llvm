@@ -6,9 +6,16 @@ define enum Step {
   Fail,
   Label { text: String },
 }
+define class Money as
+  pub val int amount;
+  pub val int scale;
+end
+define enum Unit { Cents { scale: int }, Whole }
+define enum Price { Free, Is { amount: int, unit: Unit } }
 define class Entry as
   pub val int total;
   pub val String text;
+  pub val Money cost;
 end
 define actor Log as
   receive(ActorMail<Entry> mail): void {
@@ -19,6 +26,7 @@ define actor Counter as
   val ActorRef<Log> log;
   let int total = 0;
   let String label = "none";
+  let Price price = Price.Free;
   init(ActorRef<Log> log): void using state.write {
     self.handle_state(critical-write |s| -> { set s.log <- log; });
   }
@@ -37,7 +45,7 @@ define actor Counter as
     val log = self.handle_state(critical-read |s| -> s.log);
     val total = self.handle_state(critical-read |s| -> s.total);
     val label = self.handle_state(critical-read |s| -> s.label);
-    log.send(new Entry(total, "v1 " + label));
+    log.send(new Entry(total, "v1 " + label, new Money(total, 2)));
   }
   tear_down(): void { stdio.println("tear_down v1"); }
 end

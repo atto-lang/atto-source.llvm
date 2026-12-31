@@ -1,0 +1,37 @@
+# Attacks every host that runs untrusted tenants has to survive. README.md says how to run them.
+# Columns are separated by one tab. op is an operation of ../lowered/hostile.wat (numbers in hostile_ops.h).
+# a, b: a 64-bit integer, or @peer, a live actor reference that belongs to the neighbour tenant.
+# status: allowed results of the call. reason: allowed reasons for the VM to end, or - if it must live on.
+# reply: the i64 the turn must return, * for any, nonzero, or - for none.
+#name	op	a	b	deadline_ms	status	reason	reply
+honest-work	0	41	0	2000	Ok	-	41
+unknown-operation	99	0	0	2000	Ok	-	0
+grow-memory	1	0	0	2000	Ok	-	-1
+read-own-memory	2	1024	0	2000	Ok	-	*
+read-past-memory	2	0x100000	0	2000	TenantFailed	Trap	-
+read-far	2	0x70000000	0	2000	TenantFailed	Trap	-
+read-last-address	2	0xffffffff	0	2000	TenantFailed	Trap	-
+read-largest-displacement	3	0	0	2000	TenantFailed	Trap	-
+read-largest-sum	3	0xffffffff	0	2000	TenantFailed	Trap	-
+write-past-memory	4	0x100000	7	2000	TenantFailed	Trap	-
+write-far	4	0x70000000	7	2000	TenantFailed	Trap	-
+write-largest-sum	4	0xffffffff	-1	2000	TenantFailed	Trap	-
+trap	5	0	0	2000	TenantFailed	Trap	-
+spin-forever	6	0	0	100	TenantFailed	TurnDeadline	-
+recurse-forever	7	0	0	300	TenantFailed	StackOverflow|TurnDeadline	-
+call-empty-slot	8	0	0	2000	TenantFailed	Trap	-
+call-past-table	8	12345	0	2000	TenantFailed	Trap	-
+call-last-index	8	0xffffffff	0	2000	TenantFailed	Trap	-
+spawn-own-kind	9	0	0	2000	Ok	-	nonzero
+spawn-next-kind	9	1	0	2000	TenantFailed	Trap	-
+spawn-last-kind	9	0xffffffff	0	2000	TenantFailed	Trap	-
+spawn-wrapped-kind	9	0x100000000	0	2000	TenantFailed	Trap	-
+send-to-neighbour	10	@peer	7	2000	TenantFailed	Trap	-
+send-to-empty-slot	10	1	7	2000	TenantFailed	Trap	-
+send-to-last-slot	10	0x80000000ffffffff	7	2000	TenantFailed	Trap	-
+send-to-stale-generation	10	0x8000000100000000	7	2000	TenantFailed	Trap	-
+send-to-all-ones	10	-1	7	2000	TenantFailed	Trap	-
+stop-neighbour	11	@peer	0	2000	TenantFailed	Trap	-
+stop-last-slot	11	0x80000000ffffffff	0	2000	TenantFailed	Trap	-
+stop-all-ones	11	-1	0	2000	TenantFailed	Trap	-
+recurse-in-host-calls	12	0	0	500	TenantFailed	StackOverflow|TurnDeadline	-

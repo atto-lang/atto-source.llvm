@@ -27,6 +27,10 @@ and in order, into `atto_source_mail_contract_table_v1`. An upgrade needs:
 - the same message types, down to field and enum variant names;
 - the same choice of `serial`.
 
+A type is the same only if its definition is, however deeply it is nested. If
+`Money` gains or renames a field, every message or state type that contains it
+has changed too, although no type or field name of the actor did.
+
 An image that gives an actor name other message types than a loaded image has
 cannot be loaded at all, since references to that actor may pass between them.
 A changed state layout needs a migration, which this version does not have.

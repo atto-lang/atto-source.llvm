@@ -175,7 +175,7 @@ void attack_matrix(const char* library, bool bounded) {
         // And it still works where it belongs.
         const auto live = host.snapshot(one.handle).live_actors;
         CHECK(live == 2);
-        host.call(a1.actor, msg(OP_VM_STOP, reference)).get();
+        (void)host.call(a1.actor, msg(OP_VM_STOP, reference)).get();
         CHECK(host.snapshot(one.handle).live_actors == 1);
         host.kill(one.handle);
         host.wait_closed(one.handle);
