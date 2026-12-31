@@ -5385,8 +5385,8 @@ if(BUILD_TESTING)
 
     # The bounded native hosted HTTP profile now lowers sealed scalar guards.
     # A general DATA receive with guarded state still needs a separate ABI.
-    oreslang_contract_test(native_critical_actor_state_not_lowered critical-handle-state-using.ores
-        --diagnostic "a critical-write guard may only assign state fields")
+    oreslang_contract_test(native_critical_actor_state_int_guard critical-handle-state-using.ores
+        --ir "define i64 @oreslang_actor_Counter_on_message")
     oreslang_contract_test(native_critical_actor_state_hosted_scalar_guard critical-handle-state-hosted.ores
         --ir "call i32 @ores_actor_i64_heap_field_try_write" --verify-object --clang "${ORE_CLANG}")
     oreslang_contract_test(native_requires_rejects_unverified_wcet requires-unverified.ores --diagnostic "native requires clause awaits verified")

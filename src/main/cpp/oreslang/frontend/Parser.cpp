@@ -5073,13 +5073,52 @@ private:
         return direct_state_ && receive_fields_->count(std::string(token_.text)) && peek_next().text != "(";
     }
 
-    /** `f = <expr>` or `f += <expr>` (also -= and *=), after `s .`. */
-    void receive_field_write(Function& method) {
+    /** `++` or `--`, written without a space; null when neither is next. */
+    std::optional<Expression::Kind> step_operator() {
+        if (token_.text != "+" && token_.text != "-") return std::nullopt;
+        const auto second = peek_next();
+        if (second.text != token_.text || second.offset != token_.offset + 1) return std::nullopt;
+        const auto kind = token_.text == "+" ? Expression::Kind::Add : Expression::Kind::Subtract;
+        advance();
+        advance();
+        return kind;
+    }
+
+    /** One field update. `owner` is the guard name, or self in a serial actor:
+     *    set s.f <- <expr>    set s.f += <expr>    set s.f++    set ++s.f
+     *    s.f = <expr>         s.f += <expr>        (also -= and *=) */
+    void state_field_update(Function& method, const std::string& owner) {
+        const bool explicit_update = accept("set");
+        const auto step = explicit_update ? step_operator() : std::nullopt;
+        if (token_.text != owner) receive_unsupported("a critical-write guard may only assign state fields");
+        require(owner.c_str());
+        require(".");
+        if (owner == "self" && !at_direct_field()) require_handle_state();
+        receive_field_write(method, explicit_update, step);
+    }
+
+    /** The part of an update after `s .`; see state_field_update. */
+    void receive_field_write(Function& method, bool explicit_update = false,
+                             std::optional<Expression::Kind> step = std::nullopt) {
         ActorFieldWrite write;
         write.offset = token_.offset;
         write.field = identifier();
         if (!receive_fields_->count(write.field)) fail("unknown actor field '" + write.field + "'");
         using Op = Expression::Kind;
+        if (explicit_update && !step) step = step_operator();
+        if (step) {
+            require_state_assigned(write.field);
+            auto update = make_expression(*step, write.offset);
+            update->left = make_expression(Op::Variable, write.offset);
+            update->left->name = write.field;
+            update->right = make_expression(Op::Integer, write.offset);
+            update->right->integer = 1;
+            write.expression = std::move(update);
+            method.actor_field_writes.push_back(std::move(write));
+            return;
+        }
+        if (explicit_update && token_.text == "=")
+            fail("E_SET_ARROW: write 'set " + write.field + " <- value'; '=' does not follow set");
         const Op op = token_.text == "+" ? Op::Add : token_.text == "-" ? Op::Subtract
                     : token_.text == "*" ? Op::Multiply : Op::Integer;
         if (op != Op::Integer) {
@@ -5094,7 +5133,8 @@ private:
             update->right = expression();
             write.expression = std::move(update);
         } else {
-            require("=");
+            if (explicit_update) require_binding_arrow();
+            else require("=");
             write.expression = expression();
         }
         unassigned_state_.erase(write.field);
@@ -5106,16 +5146,13 @@ private:
             fail("E_STATE_UNINITIALIZED: field '" + name + "' is read before on_start assigns it");
     }
 
-    /** `handle_state(critical-write |s| -> { s.f = <expr>; ... })` */
+    /** `handle_state(critical-write |s| -> { set s.f <- <expr>; ... })` */
     void critical_write(Function& method) {
         open_handle_state("write");
         open_state_guard();
         require("{");
         do {
-            if (token_.text != receive_guard_) receive_unsupported("a critical-write guard may only assign state fields");
-            require(receive_guard_.c_str());
-            require(".");
-            receive_field_write(method);
+            state_field_update(method, receive_guard_);
             if (token_.text != "}") require(";");
         } while (token_.text != "}");
         require("}");
@@ -5140,8 +5177,8 @@ private:
     }
 
     /** The statements of receive or on_start, up to and including the close:
-     *    self.handle_state(critical-write |s| -> { s.f = <expr>; });
-     *    self.f = <expr>;               // plain field of a serial actor
+     *    self.handle_state(critical-write |s| -> { set s.f <- <expr>; });
+     *    set self.f <- <expr>;          // plain field of a serial actor
      *    val x = <expr>;
      *    self.send(<expr>);             // receive only: optional, last
      *    return;                        // optional
@@ -5168,6 +5205,11 @@ private:
             }
             if (token_.text == "stdio")
                 receive_unsupported("printing from an actor needs a non-blocking output queue");
+            if (token_.text == "set") {
+                state_field_update(method, "self");
+                end_statement();
+                continue;
+            }
             if (token_.text != "self")
                 receive_unsupported("a receive body may only use handle_state and send one reply");
             require("self");

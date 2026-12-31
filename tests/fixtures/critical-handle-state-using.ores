@@ -1,5 +1,5 @@
-// The bounded C++ actor profile lowers sealed scalar guards for hosted HTTP
-// receives. General typed DATA receives with those guards still need admission.
+// An int actor updates sealed state through handle_state guards, using the
+// canonical `set place <- value` form.
 define actor Counter receives int as
   state { let int count = 0; }
   receive(ActorMail<int> mail): void using state.read, state.write {

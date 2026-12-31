@@ -21,6 +21,26 @@ ok "$P $R { $G s.total = m.value; s.total = s.total + 1; }); self.send(self.hand
 ok "$P receive(ActorMail<int> total2) -> void :: $G s.total = total2.value }) end"
 ok "$Z $R { $G s.total = s.total + s.step + m.value; }); self.send(self.handle_state(critical-read |r| -> r.total)); return; }"
 INGRESS=NATIVE_ACTOR_INGRESS_UNSUPPORTED
+# `set place <- value` is the canonical update (atto-spec 27); each spelling
+# must compile to the same code as the plain assignment
+same() { ok "$1"; cp "$work/out" "$work/plain"; shift; local u
+  for u; do ok "$u"; cmp "$work/plain" "$work/out" || { echo "FAIL different code: $u"; exit 1; }; done; }
+same "$P $R { $G s.total = m.value; }); return; }" "$P $R { $G set s.total <- m.value; }); return; }" "$P $R { $G set s.total<-m.value }); return; }"
+same "$P $R { $G s.total = s.total + 1; }); return; }" "$P $R { $G set s.total++; }); return; }" "$P $R { $G set ++s.total; }); return; }" \
+  "$P $R { $G set s.total += 1; }); return; }" "$P $R { $G set s.total <- s.total + 1; }); return; }"
+same "$P $R { $G s.total = s.total - 1; }); return; }" "$P $R { $G set s.total--; }); return; }" "$P $R { $G set --s.total; }); return; }" "$P $R { $G set s.total -= 1; }); return; }"
+ok "$P $R { $G set s.total <- -m.value; set s.total *= 2; s.total += 1; }); return; }"
+no "'=' does not follow set" "$P $R { $G set s.total = 1; }); return; }"
+no "expected" "$P $R { $G s.total <- 1; }); return; }"
+no "may only assign state fields" "$P $R { $G set s.total + + ; }); return; }"
+no "may only assign state fields" "$P $R { $G s.total++; }); return; }"
+no "expected" "$P $R { $G set ++s.total <- 1; }); return; }"
+no "unknown actor field" "$P $R { $G set s.nope <- 1; }); return; }"
+no "immutable or unknown actor field" "$Z $R { $G set s.step <- 1; }); return; }"
+no "immutable or unknown actor field" "$Z $R { $G set s.step++; }); return; }"
+no "may only assign state fields" "$P $R { $G set m.value <- 1; }); return; }"
+no E_SEALED "$P $R { set self.total <- 1; return; }"
+no E_SEALED "$Z $R { set self.total++; return; }"
 # the message
 no "$INGRESS" "$P receive(int m): void { return; }"
 no "$INGRESS" "$P receive(ActorMail<bool> m): void { return; }"
@@ -66,7 +86,9 @@ ok "$P $S { } $R { return; }"
 no "does not assign field 'step'" "$U $S $W { $G s.total = 1; }); } $R { return; }"
 no "'total' has no value" "$U $R { return; }"
 no "read before on_start assigns it" "$U $S $W { $G s.total = s.step; s.step = 1; }); } $R { return; }"
+ok "$U $S $W { $G set s.total <- 1; set s.step <- 2; }); } $R { return; }"
 no "read before on_start assigns it" "$U $S $W { $G s.total += 1; s.step = 1; }); } $R { return; }"
+no "read before on_start assigns it" "$U $S $W { $G set s.total++; s.step = 1; }); } $R { return; }"
 no "read before on_start assigns it" "$U $S $RW { val x = self.handle_state(critical-read |s| -> s.step); $G s.total = x; s.step = 1; }); } $R { return; }"
 no "needs an initializer" "state { val int total; } $S { } $R { return; }"
 no "takes no parameters" "$P on_start(int x): void { } $R { return; }"
@@ -111,6 +133,11 @@ KIND=actor
 ok "$P $R { $G s.total += m.value; }); val t = self.handle_state(critical-read |s| -> s.total); self.send(t * 2); }"
 cmp "$work/out" "$work/guarded"         # nor does the word serial change the code
 KIND='serial actor'
+same "$P $R { self.total = self.total + 1; return; }" "$P $R { set self.total++; return; }" "$P $R { set self.total <- self.total + 1; return; }"
+no E_SEALED "$Z $R { set self.total <- 1; return; }"
+no "unknown actor field" "$P $R { set self.nope <- 1; return; }"
+no "'=' does not follow set" "$P $R { set self.total = 1; return; }"
+no "may only assign state fields" "$P $R { set x <- 1; return; }"
 ok "$P $S { self.total = 7; } $R { self.send(self.total); return; }"
 ok "$P receive(ActorMail<int> m) -> void :: self.total = m.value end"
 ok "$Z $R { $G s.total = s.total + s.step + m.value; }); return; }"
