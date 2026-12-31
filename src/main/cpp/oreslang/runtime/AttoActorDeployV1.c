@@ -3,18 +3,30 @@
  * Control plane only: allocations here happen on the controller thread or in
  * a lease release (outside guest turns), never inside a compiled receiver.
  */
+#if defined(__linux__)
+#define _GNU_SOURCE   /* memfd_create, file seals */
+#else
 #define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE   /* mkdtemp */
+#endif
 #include "oreslang/runtime/AttoActorDeployV1.h"
 #include "oreslang/runtime/AttoImageIdentityV1.h"
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/random.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-/* ---- SHA-256 (provenance digest only) --------------------------------- */
+/* ---- SHA-256 (image identity) --------------------------------- */
 
 typedef struct { uint32_t h[8]; uint64_t bytes; uint8_t buf[64]; size_t used; } Sha256;
 
@@ -77,16 +89,71 @@ static void sha256_final(Sha256* s, uint8_t out[32]) {
     }
 }
 
-static int sha256_file(const char* path, uint8_t out[32]) {
-    FILE* f = fopen(path, "rb");
-    if (!f) return 0;
-    Sha256 s; sha256_init(&s);
-    uint8_t chunk[8192]; size_t n;
-    while ((n = fread(chunk, 1, sizeof chunk, f)) > 0) sha256_update(&s, chunk, n);
-    const int ok = !ferror(f);
-    fclose(f);
-    if (ok) sha256_final(&s, out);
-    return ok;
+/* ---- loading exactly the bytes that were hashed ------------------------- */
+
+#define IMAGE_MAX_BYTES ((off_t)256 << 20)
+
+/* Read a regular file whole. *bytes is malloc'd. */
+static int read_file(const char* path, uint8_t** bytes, size_t* size) {
+    struct stat st;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);   /* never block on a FIFO */
+    if (fd < 0) return 0;
+    uint8_t* data = NULL;
+    size_t used = 0;
+    int ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= IMAGE_MAX_BYTES
+        && (data = (uint8_t*)malloc((size_t)st.st_size)) != NULL;
+    while (ok && used < (size_t)st.st_size) {
+        const ssize_t n = read(fd, data + used, (size_t)st.st_size - used);
+        if (n > 0) used += (size_t)n;
+        else if (n == 0 || errno != EINTR) ok = 0;
+    }
+    close(fd);
+    if (!ok) { free(data); return 0; }
+    *bytes = data;
+    *size = used;
+    return 1;
+}
+
+static int write_all(int fd, const uint8_t* bytes, size_t size) {
+    for (size_t done = 0; done < size;) {
+        const ssize_t n = write(fd, bytes + done, size - done);
+        if (n > 0) done += (size_t)n;
+        else if (n == 0 || errno != EINTR) return 0;
+    }
+    return 1;
+}
+
+/* dlopen a private copy: a sealed memory file on Linux, elsewhere a file in a
+ * directory only this user can enter, removed once mapped. The loader returns
+ * an already loaded library when names match, so every name is unique. */
+static void* open_copy(const uint8_t* bytes, size_t size) {
+    static atomic_uint_fast64_t copies = 0;
+    const char* tmp = getenv("TMPDIR");
+    char directory[PATH_MAX], name[PATH_MAX];
+    int n = snprintf(directory, sizeof directory, "%s/atto-image-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    if (n < 0 || (size_t)n >= sizeof directory || !mkdtemp(directory)) return NULL;
+    n = snprintf(name, sizeof name, "%s/%llu.image", directory,
+                 (unsigned long long)atomic_fetch_add_explicit(&copies, 1, memory_order_relaxed));
+    void* dl = NULL;
+    int fd = -1;
+    if (n > 0 && (size_t)n < sizeof name) {
+#if defined(__linux__)
+        char target[64];
+        fd = memfd_create("atto-actor-image", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        snprintf(target, sizeof target, "/proc/self/fd/%d", fd);
+        if (fd >= 0 && write_all(fd, bytes, size)
+            && fcntl(fd, F_ADD_SEALS, F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE) == 0
+            && symlink(target, name) == 0)
+            dl = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+#else
+        fd = open(name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0500);
+        if (fd >= 0 && write_all(fd, bytes, size)) dl = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+#endif
+        if (fd >= 0) close(fd);
+        unlink(name);
+    }
+    rmdir(directory);
+    return dl;
 }
 
 /* ---- images ------------------------------------------------------------ */
@@ -206,12 +273,19 @@ AttoDeployStatusV1 atto_actor_image_static_v1(
     return ATTO_DEPLOY_OK;
 }
 
-AttoDeployStatusV1 atto_actor_image_load_v1(
-        const char* path, const char* actor_type, AttoActorImageV1** out) {
+static AttoDeployStatusV1 image_load(
+        const char* path, const uint8_t* expected, const char* actor_type, AttoActorImageV1** out) {
     if (!out || !path || !type_name_ok(actor_type)) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    uint8_t* bytes;
+    size_t size;
+    if (!read_file(path, &bytes, &size)) return ATTO_DEPLOY_INVALID_ARTIFACT;
     uint8_t digest[32];
-    if (!sha256_file(path, digest)) return ATTO_DEPLOY_INVALID_ARTIFACT;
-    void* dl = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    Sha256 sha;
+    sha256_init(&sha);
+    sha256_update(&sha, bytes, size);
+    sha256_final(&sha, digest);
+    void* dl = expected && memcmp(digest, expected, sizeof digest) != 0 ? NULL : open_copy(bytes, size);
+    free(bytes);
     if (!dl) return ATTO_DEPLOY_INVALID_ARTIFACT;
     char name[256];
     snprintf(name, sizeof name, "atto_actor_%s_abi_v1", actor_type);
@@ -234,6 +308,17 @@ AttoDeployStatusV1 atto_actor_image_load_v1(
     if (!copy_fields(image, fields_table)) { image_free(image); dlclose(dl); return ATTO_DEPLOY_INVALID_ARTIFACT; }
     *out = image;
     return ATTO_DEPLOY_OK;
+}
+
+AttoDeployStatusV1 atto_actor_image_load_v1(
+        const char* path, const char* actor_type, AttoActorImageV1** out) {
+    return image_load(path, NULL, actor_type, out);
+}
+
+AttoDeployStatusV1 atto_actor_image_load_verified_v1(
+        const char* path, const uint8_t expected_sha256[32], const char* actor_type,
+        AttoActorImageV1** out) {
+    return expected_sha256 ? image_load(path, expected_sha256, actor_type, out) : ATTO_DEPLOY_INVALID_ARGUMENT;
 }
 
 const AttoActorCodeAbiV1* atto_actor_image_abi_v1(const AttoActorImageV1* i) { return i ? &i->abi : NULL; }
@@ -276,6 +361,7 @@ typedef struct {
     uint64_t seen_ok;
     uint64_t seen_failed;
     int fault_counted;
+    int only_reassigned;   /* this incarnation was dead when routed: it never got the image */
 } Member;
 
 struct AttoActorCohortV1 {
@@ -295,6 +381,14 @@ struct AttoActorCohortV1 {
         uint64_t samples, failures;
         int fenced;
     } canary;
+    struct {
+        uint64_t namespace_id;
+        int64_t issued, high;         /* last sequence issued; highest ever run */
+        struct {
+            AttoDeployRequestV1 request;
+            AttoDeployOperationReceiptV1 receipt; /* sequence 0 = empty slot */
+        } kept[ATTO_DEPLOY_RECEIPT_CAPACITY];
+    } operations;
     size_t size, capacity;
     Member members[];
 };
@@ -308,6 +402,11 @@ AttoDeployStatusV1 atto_actor_cohort_open_v1(
     if (stable->abi.flags & ATTO_ACTOR_CODE_FLAG_TASK_PROFILE) return ATTO_DEPLOY_INCOMPATIBLE;
     AttoActorCohortV1* c = (AttoActorCohortV1*)calloc(1, sizeof *c + capacity * sizeof(Member));
     if (!c) return ATTO_DEPLOY_RESOURCE_LIMIT;
+    if (getentropy(&c->operations.namespace_id, sizeof c->operations.namespace_id) != 0
+        || c->operations.namespace_id == 0) {
+        free(c);
+        return ATTO_DEPLOY_RESOURCE_LIMIT;
+    }
     pthread_mutex_init(&c->mutex, NULL);
     c->stable = stable;
     image_ref(stable);
@@ -345,6 +444,11 @@ AttoDeployStatusV1 atto_actor_cohort_add_v1(
     return st;
 }
 
+static void reset_evidence(Member* m) {
+    m->seen_ok = m->seen_failed = 0;
+    m->fault_counted = 0;
+}
+
 AttoDeployStatusV1 atto_actor_cohort_restart_member_v1(
         AttoActorCohortV1* c, OresSourceActorId failed, AttoDeployRestartV1* out) {
     if (!c || !out) return ATTO_DEPLOY_INVALID_ARGUMENT;
@@ -369,8 +473,8 @@ AttoDeployStatusV1 atto_actor_cohort_restart_member_v1(
          * fault was already counted; no healthy explanation is assumed. */
         if (m->on_candidate && c->canary.phase == ATTO_CANARY_RUNNING && !m->fault_counted)
             c->canary.failures++;
-        m->seen_ok = m->seen_failed = 0;
-        m->fault_counted = 0;
+        reset_evidence(m);
+        m->only_reassigned = 0;
         m->actor = fresh;
         m->generation = 1;
         m->failed_baseline = 0;
@@ -458,9 +562,7 @@ static int derived_migrate(void* context, const int64_t* old_fields, uint64_t ol
     return 0;
 }
 
-AttoDeployStatusV1 atto_actor_cohort_stage_v1(AttoActorCohortV1* c, AttoActorImageV1* candidate) {
-    if (!c || !candidate) return ATTO_DEPLOY_INVALID_ARGUMENT;
-    pthread_mutex_lock(&c->mutex);
+static AttoDeployStatusV1 stage_locked(AttoActorCohortV1* c, AttoActorImageV1* candidate) {
     AttoDeployStatusV1 st = ATTO_DEPLOY_OK;
     int migrates = 0;
     if (c->candidate) st = ATTO_DEPLOY_BUSY;
@@ -472,13 +574,15 @@ AttoDeployStatusV1 atto_actor_cohort_stage_v1(AttoActorCohortV1* c, AttoActorIma
         memset(&c->canary, 0, sizeof c->canary);   /* new candidate, no fence or history */
         image_ref(candidate);
     }
-    pthread_mutex_unlock(&c->mutex);
     return st;
 }
 
-static void reset_evidence(Member* m) {
-    m->seen_ok = m->seen_failed = 0;
-    m->fault_counted = 0;
+AttoDeployStatusV1 atto_actor_cohort_stage_v1(AttoActorCohortV1* c, AttoActorImageV1* candidate) {
+    if (!c || !candidate) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    pthread_mutex_lock(&c->mutex);
+    const AttoDeployStatusV1 st = stage_locked(c, candidate);
+    pthread_mutex_unlock(&c->mutex);
+    return st;
 }
 
 static AttoDeployStatusV1 publish_status(int rc) {
@@ -516,10 +620,12 @@ static AttoDeployStatusV1 route_member(Member* m, const AttoActorImageV1* from,
         m->on_candidate = to_candidate;
         reset_evidence(m);
         m->fault_counted = 1;        /* the new image never ran here */
+        m->only_reassigned = 1;
         return ATTO_DEPLOY_OK;
     }
     if (rc != ATTO_ACTOR_CODE_OK) return publish_status(rc);
     reset_evidence(m);
+    m->only_reassigned = 0;
     m->generation = next;
     m->on_candidate = to_candidate;
     m->failed_baseline = failed_count(m->actor);
@@ -746,6 +852,7 @@ static size_t collect_evidence(AttoActorCohortV1* c, size_t* members) {
         Member* m = &c->members[i];
         if (!m->on_candidate) continue;
         ++*members;
+        if (m->only_reassigned) continue;   /* its counters belong to the old image */
         AttoActorCodeEvidenceV1 e;
         if (!atto_source_actor_code_evidence_v1(m->actor, &e)) {
             if (!m->fault_counted) { c->canary.failures++; m->fault_counted = 1; }
@@ -777,15 +884,13 @@ static void canary_report(const AttoActorCohortV1* c, AttoCanaryReportV1* out) {
         c->canary.samples, c->canary.failures, c->canary.fenced, c->epoch};
 }
 
-AttoDeployStatusV1 atto_actor_cohort_canary_start_v1(
-        AttoActorCohortV1* c, const AttoCanaryPolicyV1* p, uint64_t now,
-        uint64_t expected_epoch, AttoCanaryReportV1* out) {
-    if (!c || !p || p->step_count < 1 || p->step_count > ATTO_CANARY_MAX_STEPS
+static AttoDeployStatusV1 canary_start_locked(
+        AttoActorCohortV1* c, const AttoCanaryPolicyV1* p, uint64_t now, uint64_t expected_epoch) {
+    if (p->step_count < 1 || p->step_count > ATTO_CANARY_MAX_STEPS
         || p->min_samples < 1 || p->max_ticks < 1 || p->steps_bps[p->step_count - 1] != ATTO_DEPLOY_BPS_TOTAL)
         return ATTO_DEPLOY_INVALID_ARGUMENT;
     for (uint32_t i = 0; i < p->step_count; ++i)
         if (p->steps_bps[i] <= (i ? p->steps_bps[i - 1] : 0)) return ATTO_DEPLOY_INVALID_ARGUMENT;
-    pthread_mutex_lock(&c->mutex);
     AttoDeployStatusV1 st = ATTO_DEPLOY_OK;
     if (canary_owns_routing(c)) st = ATTO_DEPLOY_BUSY;
     else if (expected_epoch != c->epoch) st = ATTO_DEPLOY_STALE_EPOCH;
@@ -798,7 +903,16 @@ AttoDeployStatusV1 atto_actor_cohort_canary_start_v1(
         c->canary.policy = *p;
         c->canary.step_start = c->canary.last_tick = now;
     }
-    canary_report(c, out);
+    return st;
+}
+
+AttoDeployStatusV1 atto_actor_cohort_canary_start_v1(
+        AttoActorCohortV1* c, const AttoCanaryPolicyV1* p, uint64_t now,
+        uint64_t expected_epoch, AttoCanaryReportV1* out) {
+    if (!c || !p) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    pthread_mutex_lock(&c->mutex);
+    const AttoDeployStatusV1 st = canary_start_locked(c, p, now, expected_epoch);
+    if (st != ATTO_DEPLOY_INVALID_ARGUMENT) canary_report(c, out);
     pthread_mutex_unlock(&c->mutex);
     return st;
 }
@@ -857,10 +971,14 @@ AttoDeployStatusV1 atto_actor_cohort_canary_tick_v1(
     return st;
 }
 
+static AttoDeployStatusV1 canary_cancel_locked(AttoActorCohortV1* c) {
+    return canary_owns_routing(c) ? canary_roll_back(c) : ATTO_DEPLOY_NO_CANDIDATE;
+}
+
 AttoDeployStatusV1 atto_actor_cohort_canary_cancel_v1(AttoActorCohortV1* c, AttoCanaryReportV1* out) {
     if (!c) return ATTO_DEPLOY_INVALID_ARGUMENT;
     pthread_mutex_lock(&c->mutex);
-    const AttoDeployStatusV1 st = canary_owns_routing(c) ? canary_roll_back(c) : ATTO_DEPLOY_NO_CANDIDATE;
+    const AttoDeployStatusV1 st = canary_cancel_locked(c);
     canary_report(c, out);
     pthread_mutex_unlock(&c->mutex);
     return st;
@@ -884,6 +1002,152 @@ AttoDeployStatusV1 atto_actor_cohort_try_send_v1(
         if (!live || (m->on_candidate && (c->canary.fenced || faulty))) st = ATTO_DEPLOY_NO_ELIGIBLE_ROUTE;
         else st = oreslang_source_actor_try_send_id(m->actor, payload) ? ATTO_DEPLOY_OK : ATTO_DEPLOY_BUSY;
         if (out) *out = (AttoDeployMemberV1){m->actor, m->key, m->bucket, m->on_candidate, m->generation};
+    }
+    pthread_mutex_unlock(&c->mutex);
+    return st;
+}
+
+/* ---- operation receipts ------------------------------------------------- */
+
+/* Same rules as atto-common-source stdlib/core/deploy_receipt.atto. */
+AttoReceiptAdmitV1 atto_receipt_admit_v1(int same_namespace, int64_t sequence, int64_t issued,
+                                         int64_t high, int retained, int same_request) {
+    if (!same_namespace) return ATTO_RECEIPT_UNKNOWN;
+    if (sequence < 1 || sequence > issued) return ATTO_RECEIPT_INVALID;
+    if (retained) return same_request ? ATTO_RECEIPT_REPLAY : ATTO_RECEIPT_CONFLICT;
+    return sequence <= high ? ATTO_RECEIPT_EXPIRED : ATTO_RECEIPT_RUN;
+}
+int64_t atto_receipt_issue_v1(int64_t issued) { return issued < 0 || issued == INT64_MAX ? 0 : issued + 1; }
+int64_t atto_receipt_slot_v1(int64_t sequence, int64_t capacity) {
+    return sequence < 1 || capacity < 1 ? -1 : sequence % capacity;
+}
+
+/* Keep only what the kind uses, so ignored fields never cause a conflict. */
+static int canonical_request(const AttoDeployRequestV1* in, AttoDeployRequestV1* out) {
+    *out = (AttoDeployRequestV1){.kind = in->kind, .expected_epoch = in->expected_epoch};
+    switch (in->kind) {
+        case ATTO_DEPLOY_OP_STAGE:
+            out->candidate = in->candidate;
+            out->candidate_id = in->candidate_id;
+            return 1;
+        case ATTO_DEPLOY_OP_SET_TRAFFIC: out->candidate_bps = in->candidate_bps; return 1;
+        case ATTO_DEPLOY_OP_PROMOTE:
+        case ATTO_DEPLOY_OP_ABORT: return 1;
+        case ATTO_DEPLOY_OP_CANARY_START:
+            out->policy = in->policy;
+            for (uint32_t i = in->policy.step_count; i < ATTO_CANARY_MAX_STEPS; ++i) out->policy.steps_bps[i] = 0;
+            out->now = in->now;
+            return 1;
+        case ATTO_DEPLOY_OP_CANARY_CANCEL: out->expected_epoch = 0; return 1;
+    }
+    return 0;
+}
+
+/* Field by field: the structs have padding. */
+static int same_request(const AttoDeployRequestV1* a, const AttoDeployRequestV1* b) {
+    const AttoCanaryPolicyV1 *p = &a->policy, *q = &b->policy;
+    return a->kind == b->kind && a->expected_epoch == b->expected_epoch
+        && a->candidate == b->candidate && a->candidate_id == b->candidate_id
+        && a->candidate_bps == b->candidate_bps && a->now == b->now
+        && memcmp(p->steps_bps, q->steps_bps, sizeof p->steps_bps) == 0
+        && p->step_count == q->step_count && p->min_samples == q->min_samples
+        && p->max_ticks == q->max_ticks && p->max_failures == q->max_failures
+        && p->healthy == q->healthy && p->context == q->context;
+}
+
+static AttoDeployStatusV1 run_request(AttoActorCohortV1* c, const AttoDeployRequestV1* q,
+                                      AttoDeployRoutingReceiptV1* routing) {
+    /* Start and cancel check who owns routing themselves. */
+    if (q->kind == ATTO_DEPLOY_OP_CANARY_CANCEL) return canary_cancel_locked(c);
+    if (q->kind == ATTO_DEPLOY_OP_CANARY_START)
+        return canary_start_locked(c, &q->policy, q->now, q->expected_epoch);
+    if (canary_owns_routing(c)) return ATTO_DEPLOY_BUSY;
+    switch (q->kind) {
+        case ATTO_DEPLOY_OP_STAGE:
+            if (!q->candidate || q->candidate->id != q->candidate_id) return ATTO_DEPLOY_INVALID_ARGUMENT;
+            return q->expected_epoch != c->epoch ? ATTO_DEPLOY_STALE_EPOCH : stage_locked(c, q->candidate);
+        case ATTO_DEPLOY_OP_SET_TRAFFIC:
+            return q->candidate_bps > ATTO_DEPLOY_BPS_TOTAL ? ATTO_DEPLOY_INVALID_ARGUMENT
+                : set_traffic_locked(c, q->candidate_bps, q->expected_epoch, routing);
+        case ATTO_DEPLOY_OP_PROMOTE: return promote_locked(c, q->expected_epoch, NULL);
+        default: return abort_locked(c, q->expected_epoch, NULL);
+    }
+}
+
+static AttoReceiptAdmitV1 look_up(const AttoActorCohortV1* c, AttoDeployOperationIdV1 id,
+                                  const AttoDeployRequestV1* request, int64_t* slot) {
+    const int64_t sequence = clamp_i64(id.sequence);
+    *slot = atto_receipt_slot_v1(sequence, ATTO_DEPLOY_RECEIPT_CAPACITY);
+    const int retained = *slot >= 0 && c->operations.kept[*slot].receipt.operation.sequence == id.sequence;
+    return atto_receipt_admit_v1(id.namespace_id == c->operations.namespace_id, sequence,
+        c->operations.issued, c->operations.high, retained,
+        retained && (!request || same_request(request, &c->operations.kept[*slot].request)));
+}
+
+static AttoDeployStatusV1 refused(AttoReceiptAdmitV1 a) {
+    return a == ATTO_RECEIPT_CONFLICT ? ATTO_DEPLOY_OPERATION_CONFLICT
+         : a == ATTO_RECEIPT_EXPIRED ? ATTO_DEPLOY_RECEIPT_EXPIRED
+         : a == ATTO_RECEIPT_UNKNOWN ? ATTO_DEPLOY_OUTCOME_UNKNOWN : ATTO_DEPLOY_INVALID_ARGUMENT;
+}
+
+AttoDeployStatusV1 atto_actor_cohort_operation_issue_v1(AttoActorCohortV1* c, AttoDeployOperationIdV1* out) {
+    if (!c || !out) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    pthread_mutex_lock(&c->mutex);
+    const int64_t next = atto_receipt_issue_v1(c->operations.issued);
+    if (next) c->operations.issued = next;
+    *out = (AttoDeployOperationIdV1){c->operations.namespace_id, (uint64_t)next};
+    pthread_mutex_unlock(&c->mutex);
+    return next ? ATTO_DEPLOY_OK : ATTO_DEPLOY_RESOURCE_LIMIT;
+}
+
+AttoDeployStatusV1 atto_actor_cohort_operation_submit_v1(
+        AttoActorCohortV1* c, AttoDeployOperationIdV1 id, const AttoDeployRequestV1* request,
+        AttoDeployOperationReceiptV1* out) {
+    AttoDeployOperationReceiptV1 receipt = {0};
+    AttoDeployRequestV1 wanted;
+    if (out) *out = receipt;
+    if (!c || !request || !canonical_request(request, &wanted)) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    pthread_mutex_lock(&c->mutex);
+    int64_t slot;
+    const AttoReceiptAdmitV1 admit = look_up(c, id, &wanted, &slot);
+    AttoDeployStatusV1 st;
+    if (admit == ATTO_RECEIPT_RUN) {
+        receipt.operation = id;
+        receipt.kind = wanted.kind;
+        st = receipt.status = run_request(c, &wanted, &receipt.routing);
+        receipt.routing.routing_epoch = c->epoch;
+        receipt.routing.candidate_bps = c->candidate_bps;
+        receipt.routing.members = c->size;
+        receipt.routing.on_candidate = 0;
+        for (size_t i = 0; i < c->size; ++i) receipt.routing.on_candidate += c->members[i].on_candidate != 0;
+        c->operations.high = (int64_t)id.sequence;
+        c->operations.kept[slot].request = wanted;
+        c->operations.kept[slot].receipt = receipt;
+    } else if (admit == ATTO_RECEIPT_REPLAY) {
+        receipt = c->operations.kept[slot].receipt;
+        receipt.replayed = 1;
+        st = receipt.status;
+    } else {
+        st = refused(admit);
+    }
+    pthread_mutex_unlock(&c->mutex);
+    if (out) *out = receipt;
+    return st;
+}
+
+AttoDeployStatusV1 atto_actor_cohort_operation_status_v1(
+        AttoActorCohortV1* c, AttoDeployOperationIdV1 id, AttoDeployOperationReceiptV1* out) {
+    if (!c || !out) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    memset(out, 0, sizeof *out);
+    pthread_mutex_lock(&c->mutex);
+    int64_t slot;
+    const AttoReceiptAdmitV1 admit = look_up(c, id, NULL, &slot);
+    AttoDeployStatusV1 st = ATTO_DEPLOY_OK;
+    if (admit == ATTO_RECEIPT_REPLAY) {
+        *out = c->operations.kept[slot].receipt;
+        out->replayed = 1;
+    } else {
+        st = admit == ATTO_RECEIPT_RUN ? ATTO_DEPLOY_OUTCOME_UNKNOWN : refused(admit);
     }
     pthread_mutex_unlock(&c->mutex);
     return st;

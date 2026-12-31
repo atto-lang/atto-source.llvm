@@ -12,7 +12,7 @@ define actor M as
     on_start() { }
 
     @Implements
-    receive(Message m) { }
+    receive(ActorMail<Message> mail) { }
 
     @Implements
     on_throw(error: ThrowError) {

@@ -94,6 +94,39 @@ stops replying is not detected at staging.
 deploy fixture yet. Refused with a reason: other message types, `on_start`, actor methods, other
 effects in `receive`, and Wasm or embedded targets.
 
+## Loading an image
+
+`atto_actor_image_load_verified_v1` takes the SHA-256 the caller expects. The
+file is read once, checked, and a private copy of those bytes is loaded, so:
+
+- a file with any other digest is refused before any of its code runs;
+- replacing the file during or after loading changes nothing.
+
+Take the expected digest from an authenticated source such as the release
+record. Computing it from the file being loaded proves nothing. Signatures and
+the libraries an image links to are not checked here.
+`atto_actor_image_load_v1` skips the comparison and is for local development.
+
+## Operation receipts
+
+A controller that loses the reply to a request can send it again safely. Get
+an ID with `atto_actor_cohort_operation_issue_v1`, then pass it to
+`atto_actor_cohort_operation_submit_v1` with a stage, traffic, promote, abort,
+canary start or canary cancel request.
+
+- Same ID, same request: it runs once, and later calls return the first
+  receipt. This includes refusals, so a retry after fixing the cause needs a
+  new ID.
+- Same ID, different request: `11 OPERATION_CONFLICT`.
+- The last 32 receipts are kept. An older ID is `12 RECEIPT_EXPIRED` and never
+  runs again. So is an ID that a later one overtook.
+- An ID from another cohort, or from before a process restart, is
+  `13 OUTCOME_UNKNOWN`. Inspect the cohort instead of resending.
+
+Receipts are in memory only. The direct calls (`set_traffic` and so on) still
+work and leave no receipt. The rules are shared with every backend:
+atto-common-source `stdlib/core/deploy_receipt.atto`.
+
 ## Automatic canary control
 
 `atto_actor_cohort_canary_start_v1` takes the traffic steps, the successes

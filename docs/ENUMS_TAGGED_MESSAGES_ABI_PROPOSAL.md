@@ -47,8 +47,8 @@ end
 // Invalid: enum case payload of type AcceptedMessages.
 
 define actor Worker<messages=WorkerMessage> as
-  receive(WorkerMessage m): void {
-    do match m over
+  receive(ActorMail<WorkerMessage> m): void {
+    do match m.value over
       on WorkerMessage.Start(job_id) -> { /* ... */ }
       on WorkerMessage.Progress(done, total) -> { /* ... */ }
       on WorkerMessage.Stop -> { /* ... */ }

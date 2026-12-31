@@ -68,13 +68,16 @@ static void crash(int i) {
     for (int k = 0; k < 50000 && !receipt(i).stop_requested; ++k) nap();
     CHECK(receipt(i).stop_requested && receipt(i).failed_messages == 1);
 }
-static AttoDeployRestartV1 restart(int i) {
+static AttoDeployRestartV1 respawn(int i) {   /* already joined */
     AttoDeployRestartV1 r;
-    oreslang_source_actor_join_done_id(ids[i]);
     CHECK(atto_actor_cohort_restart_member_v1(cohort, ids[i], &r) == ATTO_DEPLOY_OK);
     ids[i] = r.replacement;
     CHECK(oreslang_source_actor_wait_ready_blocking_id(ids[i]) == ORES_SOURCE_ACTOR_STARTUP_READY);
     return r;
+}
+static AttoDeployRestartV1 restart(int i) {
+    oreslang_source_actor_join_done_id(ids[i]);
+    return respawn(i);
 }
 /* Every actor has already run one turn on v1 when a scenario starts. */
 static void open_cohort(const char* path) {
@@ -242,6 +245,32 @@ static void tolerance_and_restart(const char* v2) {
     printf("ATTO_CANARY_TOLERANCE_PASS tolerated=1 restart_not_double_counted=1 unexplained_loss_counted=1\n");
 }
 
+/* An actor that crashed on v1 before the rollout says nothing about v2: not
+ * its crash, and not the turns it completed on v1. */
+static void dead_before_rollout(const char* v2, int joined) {
+    open_cohort(v2);
+    const AttoCanaryPolicyV1 p = policy(0);
+    int a = -1;                                                /* lowest bucket: in the first step */
+    for (int i = 0; i < N; ++i) if (a < 0 || member(i).bucket < member(a).bucket) a = i;
+    for (int k = 0; k < 5; ++k) turn(a);
+    crash(a);
+    if (joined) oreslang_source_actor_join_done_id(ids[a]);
+    start(&p, 0);
+    CHECK(member(a).on_candidate);
+    CHECK(tick(1) == ATTO_CANARY_RUNNING && rep.step == 0 && rep.failures == 0 && rep.samples == 0);
+    const int b = first(1, -1) == a ? first(1, a) : first(1, -1);
+    CHECK(turn(b) == 3);
+    CHECK(tick(2) == ATTO_CANARY_RUNNING && rep.samples == 1 && rep.failures == 0);
+    CHECK((joined ? respawn(a) : restart(a)).on_candidate && turn(a) == 2); /* fresh, on v2 */
+    CHECK(tick(3) == ATTO_CANARY_RUNNING && rep.step == 0 && rep.samples == 2 && rep.failures == 0);
+    crash(a);                                                  /* now it is v2's crash */
+    CHECK(tick(4) == ATTO_CANARY_ROLLED_BACK && rep.failures == 1);
+    (void)restart(a);
+    for (int i = 0; i < N; ++i) turn(i);
+    close_cohort();
+    printf("ATTO_CANARY_DEAD_BEFORE_ROLLOUT_PASS joined=%d blamed=0 old_turns_counted=0\n", joined);
+}
+
 static void silence_rolls_back(const char* v2) {
     open_cohort(v2);
     const AttoCanaryPolicyV1 p = policy(0);
@@ -330,10 +359,12 @@ int main(int argc, char** argv) {
     bad_reply_rolls_back(argv[2]);
     crash_rolls_back(argv[1]);
     tolerance_and_restart(argv[1]);
+    dead_before_rollout(argv[1], 0);
+    dead_before_rollout(argv[1], 1);
     silence_rolls_back(argv[1]);
     schema_change(argv[3], 1);
     schema_change(argv[3], 0);
     concurrent_rollback(argv[2]);
-    puts("ATTO_CANARY_CONTROLLER_V1_PASS scenarios=8");
+    puts("ATTO_CANARY_CONTROLLER_V1_PASS scenarios=10");
     return 0;
 }

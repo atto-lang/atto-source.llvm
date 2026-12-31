@@ -32,7 +32,7 @@ This is **not** a compiled LLVM guest pipeline. `NativeActorStreamRoute`
 does not execute guest code, own actors, dispatch real MessagePack frames, or
 authenticate scheduler sender identity. It accepts trusted host-supplied
 identities and domains. The current main frontend does not parse `define enum`
-/ `define pattern` and typed `receive(Message)` like the old #230 branch;
+/ `define pattern` and typed `receive(ActorMail<T>)` like the old #230 branch;
 the current bootstrap has only scalar send support.
 
 No certification may treat this C++ state-machine test as compiled guest

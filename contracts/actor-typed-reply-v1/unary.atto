@@ -5,9 +5,9 @@ define class GetUser implements UnaryRequest<Result<int, UserNotFound>> as
 end
 
 define actor Directory receives GetUser sends Result<int, UserNotFound> as
-    receive(GetUser request) {
+    receive(ActorMail<GetUser> mail) {
         // reply_to is contextual, not an ordinary serializable ActorRef.
-        reply_to(request).send(Ok(42));
+        reply_to(mail.value).send(Ok(42));
     }
 end
 

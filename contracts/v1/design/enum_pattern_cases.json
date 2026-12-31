@@ -51,7 +51,7 @@
     {
       "id": "actor-message-pattern-domain",
       "expected": "accept",
-      "source": "define enum Event as\n  Ping\n  Stop\nend\ndefine pattern Input as\n  Event | string\nend\ndefine actor Worker<messages=Input> as\n  receive(Input m): void {\n    do match m over\n      on Event.Ping -> { }\n      on Event.Stop -> { }\n      on is string value -> { }\n    end\n  }\nend",
+      "source": "define enum Event as\n  Ping\n  Stop\nend\ndefine pattern Input as\n  Event | string\nend\ndefine actor Worker<messages=Input> as\n  receive(ActorMail<Input> m): void {\n    do match m.value over\n      on Event.Ping -> { }\n      on Event.Stop -> { }\n      on is string value -> { }\n    end\n  }\nend",
       "rationale": "Single send entrypoint admits messages based on pattern type",
       "compiler_status": "not yet implemented in Java/Graal or LLVM"
     },
@@ -137,7 +137,7 @@
     {
       "id": "serializable-enum-values-and-payloads",
       "expected": "accept",
-      "source": "define enum Event as\n  Started(id: string) = \"started\"\n  Stopped = \"stopped\"\nend\ndefine actor Worker<messages=Event> as\n  receive(Event msg): void { return; }\nend\npub routine main(): void {\n  const a = await spawn Worker();\n  a.send(Event.Started(\"id\"));\n  return;\n}",
+      "source": "define enum Event as\n  Started(id: string) = \"started\"\n  Stopped = \"stopped\"\nend\ndefine actor Worker<messages=Event> as\n  receive(ActorMail<Event> msg): void { return; }\nend\npub routine main(): void {\n  const a = await spawn Worker();\n  a.send(Event.Started(\"id\"));\n  return;\n}",
       "rationale": "Stable enum tags plus typed recursively serializable payloads can be sent",
       "test_layer": "future-full-source-and-runtime",
       "compiler_status": "design-pending: executable enum/pattern/codec parity not implemented"
@@ -145,7 +145,7 @@
     {
       "id": "serializable-pattern-union-domain",
       "expected": "accept",
-      "source": "define enum Status as Ready end\ndefine pattern Mail as string | Status | Tuple[bool, string] end\ndefine actor Worker<messages=Mail> as\n  receive(Mail m): void { return; }\nend",
+      "source": "define enum Status as Ready end\ndefine pattern Mail as string | Status | Tuple[bool, string] end\ndefine actor Worker<messages=Mail> as\n  receive(ActorMail<Mail> m): void { return; }\nend",
       "rationale": "Every alternative of a named message pattern must have a codec, including included enum types",
       "test_layer": "future-typecheck",
       "compiler_status": "design-pending: executable enum/pattern/codec parity not implemented"
@@ -185,7 +185,7 @@
     {
       "id": "reject-nonserializable-pattern-alternative",
       "expected": "reject",
-      "source": "define pattern Mail as string | Channel<int> end\ndefine actor Worker<messages=Mail> as\n  receive(Mail msg): void { return; }\nend",
+      "source": "define pattern Mail as string | Channel<int> end\ndefine actor Worker<messages=Mail> as\n  receive(ActorMail<Mail> msg): void { return; }\nend",
       "rationale": "Pattern domains require all alternatives to have codecs, even if one call passes a valid string",
       "test_layer": "future-typecheck",
       "compiler_status": "design-pending: executable enum/pattern/codec parity not implemented"
@@ -201,7 +201,7 @@
     {
       "id": "serializable-annotated-struct",
       "expected": "accept",
-      "source": "@Serializable\ndefine struct Job as\n  id: string\n  retry: int\nend\ndefine actor Worker<messages=Job> as\n  receive(Job message): void { return; }\nend",
+      "source": "@Serializable\ndefine struct Job as\n  id: string\n  retry: int\nend\ndefine actor Worker<messages=Job> as\n  receive(ActorMail<Job> message): void { return; }\nend",
       "rationale": "Only after @Serializable generates checked schema and codec; annotation presence alone is not proof",
       "test_layer": "future-codec-derivation",
       "compiler_status": "design-pending: executable enum/pattern/codec parity not implemented"

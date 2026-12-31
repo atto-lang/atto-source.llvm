@@ -70,7 +70,7 @@ define actor M<messages=Messages> as
         await ctx.connections.close_gracefully();
     }
     @Implements
-    receive(Message m): void { }
+    receive(ActorMail<Message> mail): void { }
 end
 ```
 
