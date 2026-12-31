@@ -4739,7 +4739,8 @@ private:
             accept(";");
             actor.fields.push_back(std::move(field));
         }
-        if (actor.fields.empty() || token_.text != "receive") fail(unsupported);
+        if (actor.fields.empty()) fail(unsupported);
+        if (token_.text != "receive") fail("sealed state requires canonical receive: " + std::string(unsupported));
     }
 
     /** `|s| ->` after a guard kind; returns with the guard name in scope. */
