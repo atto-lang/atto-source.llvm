@@ -6536,6 +6536,14 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             values.emplace(actor.fields[i].name, slot);
         }
         for (const auto& write : actor.on_message.actor_field_writes) {
+            if (write.binds_local) {
+                auto* bound = lower(*write.expression, b, i64, values, emptyFields, declarations);
+                auto* slot = b.CreateAlloca(i64, nullptr, write.field + ".slot");
+                b.CreateStore(bound, slot);
+                if (!values.emplace(write.field, slot).second)
+                    throw std::runtime_error("invalid wasm32 actor local lowering");
+                continue;
+            }
             auto field = std::find_if(actor.fields.begin(), actor.fields.end(),
                 [&](const LocalBinding& f) { return f.name == write.field; });
             if (field == actor.fields.end() || !field->field_mutable)

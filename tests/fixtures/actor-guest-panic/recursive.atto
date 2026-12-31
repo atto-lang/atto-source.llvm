@@ -11,7 +11,8 @@ fnc countdown(int n): int {
 define serial actor Fragile as {
     let total: int = 0;
     pub fnc on_message(int amount): int {
-        total = total + fact(amount, 1);
-        return total + share(amount) + countdown(3000000);
+        val next_total = self.handle_state(critical-read |s| -> s.total) + fact(amount, 1);
+        self.handle_state(critical-write |s| -> { s.total = next_total; });
+        return self.handle_state(critical-read |s| -> s.total) + share(amount) + countdown(3000000);
     }
 }

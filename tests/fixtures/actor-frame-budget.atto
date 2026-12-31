@@ -3,16 +3,16 @@
 define serial actor EmptyBudget as {
   let total: int = 0;
   pub fnc on_message(int n): int {
-    total = total + n;
-    return total;
+    self.handle_state(critical-write |s| -> { s.total = s.total + n; });
+    return self.handle_state(critical-read |s| -> s.total);
   }
 }
 @ActorFrameBudget(16) @ActorLifetimeFrameBudget(1)
 define serial actor OneTurn as {
   let total: int = 0;
   pub fnc on_message(int n): int {
-    total = total + n;
-    return total;
+    self.handle_state(critical-write |s| -> { s.total = s.total + n; });
+    return self.handle_state(critical-read |s| -> s.total);
   }
 }
 pub fnc main(): int {

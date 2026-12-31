@@ -9,7 +9,7 @@ fi
 git diff --quiet HEAD -- || { echo 'M4_LLVM_NOT_EXECUTED: dirty checkout' >&2; exit 2; }
 fixture=fixtures/m4/shared_actor_counter.atto
 source_blob="$(git hash-object "$fixture")"
-if [[ "$source_blob" != "7cd7440192f8393e451a287743e2cbcd4602170f" ]]; then
+if [[ "$source_blob" != "f2b7e703fc992090bdba480e1d867efe943d2f3d" ]]; then
   echo 'M4_LLVM_NOT_EXECUTED: cross-backend source Git blob differs' >&2; exit 2
 fi
 echo "ATTO_M4_IDENTICAL_SOURCE_GIT_BLOB=$source_blob"

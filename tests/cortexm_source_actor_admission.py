@@ -24,7 +24,7 @@ def main():
         source=pathlib.Path(d)/"actors.ores"
         actor=lambda name: (f"define serial actor {name} as {{\n"
           "let total: int = 0;\n"
-          "pub fnc on_message(int n): int { total = total + n; return total; }\n"
+          "pub fnc on_message(int n): int { self.handle_state(critical-write |s| -> { s.total = s.total + n; }); return self.handle_state(critical-read |s| -> s.total); }\n"
           "}\n")
         bootstrap=("pub fnc main(): int {\n"
           "const a = spawn Producer();\nconst b = spawn Consumer();\n"

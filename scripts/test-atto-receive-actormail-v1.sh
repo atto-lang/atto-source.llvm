@@ -146,22 +146,39 @@ done
 no E_SEALED "$P $S { self.total = 7; } $R { return; }"
 no "must be the last action" "$P $R { self.send(1); self.total = 2; return; }"
 no "may only use handle_state" "$P $R { set x <- 1; return; }"
-# the older on_message handler has no handle_state, so using a field needs serial
-M='pub fnc on_message(int n): int'
-for how in total self.total; do
-  KIND='serial actor'
-  ok "$P $M { $how = $how + n; return $how; }"
-  KIND=actor
-  no E_SEALED "$P $M { $how = n; return n; }"
-  no E_SEALED "$P $M { return $how; }"
-  no E_SEALED "$P $M { return n + ($how * 2); }"
+# handle_state(...) means self.handle_state(...)
+same "$P $R { $G s.total = 1; }); self.send(self.handle_state(critical-read |s| -> s.total)); }" "$P $R { ${G#self.} s.total = 1; }); self.send(handle_state(critical-read |s| -> s.total)); }"
+no "may not nest" "$P $R { self.send(self.handle_state(critical-read |s| -> handle_state(critical-read |t| -> t.total))); }"
+# the older on_message handler follows the same rule, serial or not
+M='pub fnc on_message(int n): int' READ='self.handle_state(critical-read |s| ->'
+for KIND in actor 'serial actor'; do
+  same "$P $M { $G s.total = s.total + n; }); return $READ s.total * 2); }" "$P $M { ${G#self.} set s.total += n; }); return handle_state(critical-read |s| -> s.total) * 2; }"
+  ok "$P $M { val was = $READ s.total); val next = was + n; $G s.total = next; }); return was; }"
+  ok "$P $M { return n + 1; }"
+  for how in total self.total; do
+    no E_SEALED "$P $M { $how = n; return n; }"
+    no E_SEALED "$P $M { return $how; }"
+    no E_SEALED "$P $M { return n + ($how * 2); }"
+    no E_SEALED "$P $M { val a = $how; return a; }"
+  done
+  no E_SEALED "$P $M { set self.total <- n; return n; }"
+  no E_SEALED "$P $M { $G s.total = total + n; }); return n; }"
+  no "may not use self" "$P $M { return $READ self.total); }"
+  no "may not nest" "$P $M { return $READ handle_state(critical-read |t| -> t.total)); }"
+  no "expected critical-write" "$P $M { self.handle_state(critical-read |s| -> { s.total = n; }); return n; }"
+  no "expected critical-read" "$P $M { return self.handle_state(critical-write |s| -> s.total); }"
+  no "shadows a field, a local or the message" "$P $M { return self.handle_state(critical-read |n| -> n.total); }"
+  no "unknown actor field" "$P $M { $G s.nope = n; }); return n; }"
+  no "unknown" "$P $M { return s.total; }"
+  no "shadows a field or the message" "$P $M { val n = 1; return n; }"
+  no "duplicate actor local" "$P $M { val a = 1; val a = 2; return a; }"
+  no "shadows field" "$P pub fnc on_message(int total): int { return total; }"
 done
-ok "$P $M { return n + 1; }"
-no "shadows field" "$P pub fnc on_message(int total): int { return total; }"
+KIND=actor
 # and serial may follow the attributes an actor can carry
 for how in '@ActorFrameBudget(2)' '@ActorMaxThreads(MaxActorThreads.LOW)'; do
   n=$((n + 1))
-  printf '%s define serial actor Counter as\n%s\nend\n' "$how" "$P $M { total = total + n; return total; }" >"$work/a.atto"
+  printf '%s define serial actor Counter as\n%s\nend\n' "$how" "$P $M { $G s.total += n; }); return $READ s.total); }" >"$work/a.atto"
   "$llvmc" --target=host "$work/a.atto" >"$work/out" 2>"$work/err" || { echo "FAIL refused: $how"; cat "$work/err"; exit 1; }
 done
 # a receive that answers HTTP requests follows the same rule, serial or not

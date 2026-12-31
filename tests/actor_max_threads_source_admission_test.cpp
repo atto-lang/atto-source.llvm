@@ -14,8 +14,8 @@ static constexpr std::string_view valid_actor = R"(
 define serial actor Worker as {
   let total: int = 0;
   pub fnc on_message(int n): int {
-    total = total + n;
-    return total;
+    self.handle_state(critical-write |s| -> { s.total = s.total + n; });
+    return self.handle_state(critical-read |s| -> s.total);
   }
 }
 )";

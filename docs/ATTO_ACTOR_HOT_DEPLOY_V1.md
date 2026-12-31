@@ -123,9 +123,9 @@ each (`ATTO_GATE_FORM`):
   `mail.value`; a bare `mail` is an error. `self.send(x)` is optional and must
   come last. Its value is recorded as the turn's result (0 without one). There
   is no output subscriber on this runtime.
-- `pub fnc on_message(int amount): int`: the older form. It names fields
-  directly and has no `handle_state`, so an actor that uses any field this way
-  must be a `define serial actor`; otherwise the compiler reports `E_SEALED`.
+- `pub fnc on_message(int amount): int`: the older form. It names its message
+  directly and returns its result. It reaches fields through the same guards, in
+  every actor, `serial` ones included.
 
 A receive actor has the DATA protocol `on_message(int)->void`, the same string
 and id as Java and Cranelift. The two forms are different protocols, so a

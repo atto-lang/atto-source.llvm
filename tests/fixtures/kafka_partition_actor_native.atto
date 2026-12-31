@@ -4,8 +4,8 @@
 define serial actor KafkaPartition as {
   let order_hash: int = 0;
   pub fnc on_message(int ordinal): int {
-    order_hash = order_hash * 11 + ordinal;
-    return order_hash;
+    self.handle_state(critical-write |s| -> { s.order_hash = s.order_hash * 11 + ordinal; });
+    return self.handle_state(critical-read |s| -> s.order_hash);
   }
 }
 

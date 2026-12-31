@@ -3,9 +3,9 @@
 define serial actor Fragile as {
     let total: int = 0;
     pub fnc on_message(int n): int {
-        const first: owned int = total + n;
+        const first: owned int = self.handle_state(critical-read |s| -> s.total + n);
         const second: owned int = first * first;
-        total = second;
+        self.handle_state(critical-write |s| -> { s.total = second; });
         return second * second;
     }
 }

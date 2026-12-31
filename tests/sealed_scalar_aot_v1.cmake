@@ -107,7 +107,7 @@ negative(class_root
   "define class Public as\n  pub final int token: 42;\nend\npub fnc main(): int {\n  let Public value = new Public();\n  return value.token;\n}\n"
   "sealed scalar AOT rejects non-scalar declarations")
 negative(unmodeled_actor
-  "define serial actor Worker as {\n  let total: int = 0;\n  pub on_message(int n): int { total = total + n; return total; }\n}\npub fnc main(): int {\n  const worker = spawn Worker();\n  worker.send(1);\n  stop worker;\n  return 43;\n}\n"
+  "define serial actor Worker as {\n  let total: int = 0;\n  pub on_message(int n): int { self.handle_state(critical-write |s| -> { s.total = s.total + n; }); return self.handle_state(critical-read |s| -> s.total); }\n}\npub fnc main(): int {\n  const worker = spawn Worker();\n  worker.send(1);\n  stop worker;\n  return 43;\n}\n"
   "sealed scalar AOT rejects non-scalar declarations")
 negative(unknown_callable
   "fnc main(): int { return missing(1); }\n"

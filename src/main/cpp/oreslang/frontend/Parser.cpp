@@ -5038,7 +5038,7 @@ private:
         require("|");
         receive_guard_ = identifier();
         if (receive_guard_ == receive_mail_ || receive_fields_->count(receive_guard_) ||
-                hook_locals_.count(receive_guard_))
+                hook_locals_.count(receive_guard_) || on_message_parameter_ == receive_guard_)
             fail("actor state guard name shadows a field, a local or the message");
         require("|");
         require("->");
@@ -5068,10 +5068,7 @@ private:
     /** `name` was written in a handler body, bare or after `self .`. */
     void require_sealed_handler_field(const std::string& name) const {
         if (!sealed_handler_fields_ || !sealed_handler_fields_->count(name)) return;
-        if (handler_has_guards_)
-            fail("E_SEALED: actor field '" + name + "' is reachable only through self.handle_state");
-        fail("E_SEALED: on_message reads and writes actor field '" + name +
-                 "' directly, so the actor must be declared 'define serial actor'");
+        fail("E_SEALED: actor field '" + name + "' is reachable only through self.handle_state");
     }
 
     /** `++` or `--`, written without a space; null when neither is next. */
@@ -5160,6 +5157,32 @@ private:
         require(")");
     }
 
+    /** `handle_state(`, which means the same as `self.handle_state(`. */
+    bool at_bare_handle_state() { return token_.text == "handle_state" && peek_next().text == "("; }
+
+    /** `handle_state(critical-read |s| -> <expr>)`, with `self .` already consumed. */
+    std::unique_ptr<Expression> critical_read() {
+        open_handle_state("read");
+        open_state_guard();
+        auto result = expression();
+        receive_guard_.clear();
+        require(")");
+        return result;
+    }
+
+    /** on_message names its message directly, so only a guard or a local in it
+     *  follows the sealed naming rules. Restores the open names on the way out. */
+    template <typename Parse>
+    auto in_on_message_guard(Parse parse) {
+        struct Scope {
+            Parser& p;
+            const std::unordered_set<std::string>* fields;
+            ~Scope() { p.receive_fields_ = fields; p.receive_guard_.clear(); }
+        } scope{*this, receive_fields_};
+        receive_fields_ = on_message_fields_;
+        return parse();
+    }
+
     /** `val name = <expr>`: an int visible to the rest of the hook. */
     void hook_local(Function& method) {
         require("val");
@@ -5168,7 +5191,7 @@ private:
         local.offset = token_.offset;
         local.binds_local = true;
         local.field = identifier();
-        if (receive_fields_->count(local.field) || local.field == receive_mail_)
+        if (receive_fields_->count(local.field) || local.field == receive_mail_ || local.field == on_message_parameter_)
             fail("actor local '" + local.field + "' shadows a field or the message");
         require("=");
         local.expression = expression();
@@ -5209,6 +5232,11 @@ private:
                 step_operator();
                 if (token_.text == "self")
                     fail("E_SEALED: actor state is reachable only through self.handle_state");
+            }
+            if (at_bare_handle_state()) {
+                critical_write(method);
+                end_statement();
+                continue;
             }
             if (token_.text != "self")
                 receive_unsupported("a receive body may only use handle_state and send one reply");
@@ -5494,12 +5522,11 @@ private:
             advance();
             require(".");
             require_handle_state();
-            open_handle_state("read");
-            open_state_guard();
-            auto result = expression();
-            receive_guard_.clear();
-            require(")");
-            return result;
+            return critical_read();
+        }
+        if (at_bare_handle_state()) {
+            if (!receive_guard_.empty()) fail("actor state guards may not nest");
+            return critical_read();
         }
         if (receive_fields_->count(std::string(token_.text)) && peek_next().text != "(")
             fail("E_SEALED: actor field '" + std::string(token_.text) + "' is reachable only through self.handle_state");
@@ -6099,18 +6126,24 @@ private:
     ActorDecl parse_actor_handler_body(ActorDecl actor, Function method,
                                       std::unordered_set<std::string>& names,
                                       bool suspends_actor, bool suspends_receive, bool braced) {
-        // A receive reaches its fields through handle_state, in every actor.
-        // on_message has no handle_state yet, so there a serial actor may still
-        // name them. A parameter that shadows a field gets its own error later.
+        // Every actor reaches its fields through handle_state, serial ones too.
+        // A parameter that shadows a field gets its own error later.
         std::unordered_set<std::string> handler_fields; // not names: that has locals too
         for (const auto& field : actor.fields) handler_fields.insert(field.name);
         if (!method.parameters.empty()) handler_fields.erase(method.parameters.front().name);
-        if (!actor.serial || actor.canonical_receive()) sealed_handler_fields_ = &handler_fields;
-        handler_has_guards_ = actor.canonical_receive();
+        sealed_handler_fields_ = &handler_fields;
         struct SealedFieldsScope {
             const std::unordered_set<std::string>*& fields;
             ~SealedFieldsScope() { fields = nullptr; }
         } sealed_fields_scope{sealed_handler_fields_};
+        struct OnMessageScope {
+            Parser& p;
+            ~OnMessageScope() { p.on_message_fields_ = nullptr; p.on_message_parameter_.clear(); p.hook_locals_.clear(); }
+        } on_message_scope{*this};
+        if (!actor.canonical_receive() && !suspends_actor) {
+            on_message_fields_ = &handler_fields;
+            on_message_parameter_ = method.parameters.front().name;
+        }
         if (suspends_actor) {
             // One capture-free child and an explicit await.
             // No actor 'self'/field, mutable borrow, method argument or guest
@@ -6236,12 +6269,29 @@ private:
                 method.locals.push_back(std::move(local));
                 continue;
             }
+            if (on_message_fields_ && token_.text == "val") {
+                in_on_message_guard([&] { hook_local(method); });
+                require(";");
+                continue;
+            }
             ActorFieldWrite write;
             write.offset = token_.offset;
             const bool explicit_update = accept("set");
+            if (!explicit_update && on_message_fields_ && at_bare_handle_state()) {
+                in_on_message_guard([&] { critical_write(method); });
+                require(";");
+                continue;
+            }
             if (explicit_update) {
                 require("self"); require(".");
-            } else if (accept("self")) require(".");
+            } else if (accept("self")) {
+                require(".");
+                if (on_message_fields_ && at_bare_handle_state()) {
+                    in_on_message_guard([&] { critical_write(method); });
+                    require(";");
+                    continue;
+                }
+            }
             require_sealed_handler_field(std::string(token_.text));
             write.field = identifier();
             if (explicit_update) require_binding_arrow();
@@ -15283,9 +15333,13 @@ private:
         }
         if (actor_handler_active_ && token_.text == "self" && actor_sealed_state_active_)
             fail("E_STATE_ACCESS: sealed actor state requires a scoped handle_state guard");
+        if (on_message_fields_ && at_bare_handle_state())
+            return in_on_message_guard([&] { return critical_read(); });
         if (actor_handler_active_ && token_.text == "self") {
             advance();
             require(".");
+            if (on_message_fields_ && at_bare_handle_state())
+                return in_on_message_guard([&] { return critical_read(); });
             require_sealed_handler_field(std::string(token_.text));
             auto field = make_expression(Expression::Kind::Variable, offset);
             field->name = identifier();
@@ -18877,7 +18931,8 @@ private:
     bool actor_handler_active_ = false;
     // Fields such a body may not name directly.
     const std::unordered_set<std::string>* sealed_handler_fields_ = nullptr;
-    bool handler_has_guards_ = false; // it is a receive, so handle_state exists
+    const std::unordered_set<std::string>* on_message_fields_ = nullptr; // while parsing on_message
+    std::string on_message_parameter_;
     bool actor_unary_http_active_ = false;
     bool actor_sealed_state_active_ = false;
     std::string actor_state_guard_binding_;

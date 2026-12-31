@@ -8,15 +8,16 @@ fnc next_in_order(int seen, int n): int {
 define serial actor Ordered as {
   let seen: int = 0;
   pub fnc on_message(int n): int {
-    seen = next_in_order(seen, n);
-    return seen;
+    val next_seen = next_in_order(self.handle_state(critical-read |s| -> s.seen), n);
+    self.handle_state(critical-write |s| -> { s.seen = next_seen; });
+    return self.handle_state(critical-read |s| -> s.seen);
   }
 }
 define serial actor Summer as {
   let total: int = 0;
   pub fnc on_message(int n): int {
-    total = total + n;
-    return total;
+    self.handle_state(critical-write |s| -> { s.total = s.total + n; });
+    return self.handle_state(critical-read |s| -> s.total);
   }
 }
 pub fnc main(): int {

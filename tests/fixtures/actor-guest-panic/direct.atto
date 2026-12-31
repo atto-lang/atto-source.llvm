@@ -2,7 +2,7 @@
 define serial actor Fragile as {
     let total: int = 0;
     pub fnc on_message(int amount): int {
-        total = total + amount;
-        return total * amount;
+        self.handle_state(critical-write |s| -> { s.total = s.total + amount; });
+        return self.handle_state(critical-read |s| -> s.total * amount);
     }
 }

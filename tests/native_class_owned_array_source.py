@@ -398,7 +398,7 @@ pub fnc main(): int {
 end
 define serial actor Worker as {
   let total: int = 0;
-  pub on_message(int n): int { return total + n; }
+  pub on_message(int n): int { return self.handle_state(critical-read |s| -> s.total + n); }
 }
 pub fnc main(): int {
   const items = spawn Worker();
@@ -584,7 +584,7 @@ def check(compiler, clang, source_root, sanitizers):
         actor_source = work / "direct-actor-send.ores"
         actor_source.write_text("""define serial actor Worker as {
   let total: int = 0;
-  pub on_message(int n): int { return total + n; }
+  pub on_message(int n): int { return self.handle_state(critical-read |s| -> s.total + n); }
 }
 pub fnc main(): int {
   const worker = spawn Worker();

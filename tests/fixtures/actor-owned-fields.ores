@@ -4,7 +4,7 @@ define serial actor Counter as {
   val delta: int = 2;
   let total: int = 0;
   pub fnc on_message(int n): int {
-    total = total + base + delta + n;
-    return total;
+    self.handle_state(critical-write |s| -> { s.total = s.total + s.base + s.delta + n; });
+    return self.handle_state(critical-read |s| -> s.total);
   }
 }

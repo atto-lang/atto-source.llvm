@@ -4,10 +4,10 @@
 define serial actor Worker as {
   let total: int = 0;
   pub fnc on_message(int n): int {
-    const previous: owned int = total + n;
+    const previous: owned int = self.handle_state(critical-read |s| -> s.total + n);
     const doubled: owned int = previous + previous;
-    total = doubled;
-    return total;
+    self.handle_state(critical-write |s| -> { s.total = doubled; });
+    return self.handle_state(critical-read |s| -> s.total);
   }
 }
 pub fnc main(): int {

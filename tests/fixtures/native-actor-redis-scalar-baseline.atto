@@ -13,17 +13,17 @@ define serial actor NativeScalarRedis as {
 
   pub fnc on_message(int command): int {
     // Preserve the pre-DEL presence bit before the state transition.
-    previously_present = present;
+    self.handle_state(critical-write |s| -> { s.previously_present = s.present; });
     // Production native actor frontend supports typed pure ternary scalar
     // expressions. No host-owned KV store or dynamic interpreter fallback.
-    stored = (command eq 107) ? 7 : ((command eq 109) ? 9 : stored);
-    present = (command eq 107) ? 1 :
-      ((command eq 109) ? 1 : ((command eq 301) ? 0 : present));
-    return (command eq 107) ? 107 :
+    self.handle_state(critical-write |s| -> { s.stored = (command eq 107) ? 7 : ((command eq 109) ? 9 : s.stored); });
+    self.handle_state(critical-write |s| -> { s.present = (command eq 107) ? 1 :
+      ((command eq 109) ? 1 : ((command eq 301) ? 0 : s.present)); });
+    return self.handle_state(critical-read |s| -> (command eq 107) ? 107 :
       ((command eq 109) ? 109 :
-      ((command eq 201) ? ((present eq 1) ? 200 + stored : 200) :
-      ((command eq 301) ? 300 + previously_present :
-      ((command eq 401) ? 401 : -1))));
+      ((command eq 201) ? ((s.present eq 1) ? 200 + s.stored : 200) :
+      ((command eq 301) ? 300 + s.previously_present :
+      ((command eq 401) ? 401 : -1)))));
   }
 }
 
