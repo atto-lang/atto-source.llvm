@@ -1,0 +1,15 @@
+// New field `bonus` with a declared value that on_start replaces. An upgraded
+// incarnation never runs on_start, so 5 would be wrong: the upgrade is refused.
+define actor Counter as
+  state {
+    let int total;
+    let int bonus: 5
+  }
+  on_start(): void using state.write {
+    self.handle_state(critical-write |s| -> { s.total = 100; s.bonus = 7; });
+  }
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { s.total += mail.value + s.bonus; });
+    self.send(self.handle_state(critical-read |s| -> s.total));
+  }
+end

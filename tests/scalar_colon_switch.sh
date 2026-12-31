@@ -94,13 +94,15 @@ if [[ ${3:-} == --binding-arrow-only ]]; then
     positive arrow-loop 42 'pub fnc main(): int { let int i = 0; loop { if i >= 7 do break; fi set i <- i + 1; } return i * 6; }'
     positive arrow-for-update 42 'pub fnc main(): int { let int n = 0; for (let int i = 0; i < 7; set i <- i + 1) { set n <- n + 6; } return n; }'
     negative arrow-scoped-compound 'E_OWNERSHIP: native arrow pilot requires intrinsic int or bool literal' 'pub fnc main(): int { if true { let int a <- 21 + 21; return a; } else { return 0; } return 0; }'
-    negative arrow-call 'E_OWNERSHIP: native update arrow requires a pure scalar expression' 'fnc value(): int { return 42; } pub fnc main(): int { let int a = 0; set a <- value(); return a; }'
+    positive arrow-call 42 'fnc value(): int { return 42; } pub fnc main(): int { let int a = 0; set a <- value(); return a; }'
+    negative arrow-call-type 'native scalar assignment' 'fnc value(): bool { return true; } pub fnc main(): int { let int a = 0; set a <- value(); return a; }'
+    negative arrow-call-nominal 'scalar assignment type' 'fnc value(): Option<int> { return Some(1); } pub fnc main(): int { let int a = 0; set a <- value(); return a; }'
     negative arrow-string 'E_OWNERSHIP: native update arrow requires intrinsic int/bool binding' 'pub fnc main(): int { let String a = "text"; set a <- a; return 42; }'
     negative arrow-nominal-source 'E_OWNERSHIP: native update arrow requires intrinsic int/bool binding' 'pub fnc main(): int { let Option<int> a = Some(1); let int b = 0; set b <- a; return b; }'
     negative arrow-nominal-target 'E_OWNERSHIP: native update arrow requires intrinsic int/bool binding' 'pub fnc main(): int { let Option<int> a = Some(1); set a <- 42; return 42; }'
     negative arrow-for-wrong-counter 'native index loop must update its own counter' 'pub fnc main(): int { let int n = 0; for (let int i = 0; i < 7; set n <- n + 1) { } return n; }'
-    test "$ok" -eq 32
-    test "$reject" -eq 14
+    test "$ok" -eq 34
+    test "$reject" -eq 15
     echo "NATIVE_LITERAL_BINDING_ARROW positive_guest_runs=$ok diagnostic_rejections=$reject"
     exit 0
 fi

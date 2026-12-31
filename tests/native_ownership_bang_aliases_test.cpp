@@ -470,8 +470,11 @@ int main(int argc, char** argv) {
                     "native scalar assignment requires int, got bool");
     semantic_reject("pub fnc main(): int { let a=20; const b=take! a; set a <- a+22; return b; }",
                     "E_MOVED: use of explicitly moved int");
-    semantic_reject("fnc value(): int { return 42; } pub fnc main(): int { let int a = 0; set a <- value(); return a; }",
-                    "E_OWNERSHIP: native update arrow requires a pure scalar expression");
+    // The source of an update may call; its result must still have the binding's type.
+    (void)oreslang::parse_program(
+        "fnc value(): int { return 42; } pub fnc main(): int { let int a = 0; set a <- value(); return a; }");
+    semantic_reject("fnc value(): bool { return true; } pub fnc main(): int { let int a = 0; set a <- value(); return a; }",
+                    "native scalar assignment");
     semantic_reject("pub fnc main(): int { let String a = \"text\"; set a <- a; return 42; }",
                     "E_OWNERSHIP: native update arrow requires intrinsic int/bool binding");
     return 0;

@@ -1,0 +1,83 @@
+// Every loop body spelling of atto-spec 27, with values that differ if a body runs
+// once too often, once too rarely, or skips its condition after `continue`.
+fnc triangle(int n): int {
+  let int sum = 0;
+  for (let int i = 1; i <= n; set i <- i + 1) do
+    set sum <- sum + i;
+  done
+  return sum;
+}
+
+fnc braces_after_do(int n): int {
+  let int sum = 0;
+  for (let int i = 1; i <= n; set i <- i + 1) do {
+    set sum <- sum + i;
+  }
+  return sum;
+}
+
+fnc first_square_over(int limit): int {
+  for (let int i = 0; i < 100; set i <- i + 1) do
+    if triangle(i) > limit do return i; fi
+    for (let int j = 0; j < 2; set j <- j + 1) do
+      if i * i + j > limit do return i * 100 + j; fi
+    end
+  end
+  return -1;
+}
+
+fnc countdown(int start): int {
+  let int left = start;
+  let int runs = 0;
+  while left > 0 do
+    set left <- left - 1;
+    set runs <- runs + 1;
+  done
+  return runs;
+}
+
+fnc odd_sum(int limit): int {
+  let int n = 0;
+  let int sum = 0;
+  while n < limit; do
+    set n <- n + 1;
+    if Integer.rem(n, 2) == 0 do continue; fi
+    if n > 7 do break; fi
+    set sum <- sum + n;
+  end
+  return sum;
+}
+
+fnc grid(int rows): int {
+  let int row = 0;
+  let int cells = 0;
+  let int col = 0;
+  while row < rows {
+    set col <- 0;
+    loop do
+      if col == row do break; fi
+      set col <- col + 1;
+      set cells <- cells + 1;
+    done
+    set row <- row + 1;
+  }
+  return cells;
+}
+
+fnc two_loops(): int {
+  let int a = 0;
+  loop { set a <- a + 1; if a == 3 do break; fi };
+  while (a < 10) { set a <- a + 2; }
+  return a;
+}
+
+pub fnc main(): int {
+  if triangle(0) != 0 || triangle(1) != 1 || triangle(10) != 55 do return 1; fi
+  if braces_after_do(10) != 55 do return 2; fi
+  if first_square_over(8) != 300 do return 3; fi
+  if countdown(0) != 0 || countdown(5) != 5 do return 4; fi
+  if odd_sum(0) != 0 || odd_sum(5) != 9 || odd_sum(50) != 16 do return 5; fi
+  if grid(0) != 0 || grid(5) != 10 do return 6; fi
+  if two_loops() != 11 do return 7; fi
+  return 42;
+}

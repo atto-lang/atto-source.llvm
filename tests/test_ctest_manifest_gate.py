@@ -44,7 +44,7 @@ def fixture():
                        "--compiler", "/work/build/oreslang-llvmc",
                        "--fixture", "/work/src/tests/fixtures/" + source,
                        evidence, ("ret i64 42" if evidence == "--ir" else
-                                  "native realtime source loop requires verified LLVM continuation lowering"
+                                  "native rt cooperate requires verified heap-owned continuation lowering"
                                   if name == "native_rt_while_loop_failclosed" else
                                   "native exceptional-control boundary unsupported")]
         elif name in SOURCE_ACTOR_TESTS:

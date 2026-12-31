@@ -83,6 +83,7 @@ public:
                 expression(field.initializer, scope);
                 scope[field.name] = binding_type(field, scope);
             }
+            if (actor.on_start) function(*actor.on_start, scope);
             function(actor.on_message, std::move(scope));
         }
         if (!pending_.empty())
@@ -316,9 +317,12 @@ private:
         for (auto& guard : fn.early_returns)
             for (auto* child : {&guard.condition, &guard.lhs, &guard.rhs, &guard.result})
                 expression(*child, scope);
+        for (auto& write : fn.actor_field_writes) {
+            expression(write.expression, scope);
+            if (write.binds_local) scope[write.field] = scalar(ScalarType::I64);
+        }
         expression(fn.result, scope);
         for (auto& send : fn.actor_sends) expression(send.payload, scope);
-        for (auto& write : fn.actor_field_writes) expression(write.expression, scope);
     }
 
     Program& program_;

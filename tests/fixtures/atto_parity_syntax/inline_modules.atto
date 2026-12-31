@@ -1,0 +1,26 @@
+// Modules at the top of a file, then functions that call them (atto-spec
+// namespaced-exports-v1). `twice` exists in three scopes and must not mix.
+define module Arithmetic as
+  pub fnc double(int value): int { return twice(value); }
+  pub fnc clamp(int value, int top): int {
+    if value > top do return top; fi
+    return value;
+  }
+  fnc twice(int value): int { return value * 2; }
+end
+
+define module Pricing as
+  // A module can use the ones above it.
+  pub fnc total(int price, int count): int { return Arithmetic.double(price) * count + twice(1); }
+  fnc twice(int value): int { return value * 200; }
+end
+
+fnc twice(int value): int { return value - 1; }
+
+pub fnc main(): int {
+  if Arithmetic.double(21) != 42 do return 1; fi
+  if Arithmetic.clamp(9, 5) != 5 || Arithmetic.clamp(3, 5) != 3 do return 2; fi
+  if Pricing.total(10, 3) != 260 do return 3; fi
+  if twice(8) != 7 do return 4; fi
+  return 42;
+}

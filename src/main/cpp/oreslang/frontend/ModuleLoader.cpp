@@ -42,7 +42,10 @@ struct Unit {
     std::unordered_set<std::string> classes;
     std::unordered_map<std::string, bool> class_exports;
     std::unordered_map<std::string, bool> constructor_exports;
+    // Declared inside another unit's file, so nothing outside that file sees it.
+    bool inline_module = false;
 };
+struct InlineUnit { std::string name; Program program; };
 class Loader {
     frontend::ImportEdges import_edges;
     std::vector<std::unique_ptr<Unit>> units;
@@ -119,7 +122,7 @@ public:
                 unit.prefix=p.module+".";
             }
         }
-        if (units.front()->program.imports.empty()) {
+        if (units.size() == 1) {
             auto root = std::move(units.front()->program);
             root.foreign_i64_granted = foreign_i64_granted;
             resolve_and_validate_program(root);
@@ -193,7 +196,7 @@ public:
                 fn.name = unit.prefix + fn.name;
                 // Keep public source members inside the linked unit. The
                 // separately selected stable scalar profile retains its ABI.
-                fn.native_internal = index && (!fn.exported ||
+                fn.native_internal = index && (!fn.exported || unit.inline_module ||
                     (unit.program.module_exported && !stable_local_scalar_modules));
                 linked.functions.push_back(std::move(fn));
             }
@@ -239,6 +242,7 @@ public:
                     expression(unit, actor.http_response->body.get());
                 }
                 qualify_function(unit, actor.on_message);
+                if (actor.on_start) qualify_function(unit, *actor.on_start);
                 if (actor.http_response && !unit.program.module.empty())
                     actor.qualified_http_name = unit.program.module + "." + actor.name;
                 if (index) actor.name = unit.prefix + actor.name;
@@ -268,34 +272,58 @@ private:
         require_valid_source_utf8(text);
         if (text.find("// ores:") != std::string::npos)
             throw std::runtime_error(path.string() + ": native target admission unsupported: ores environment headers require compiler verification");
-        const auto index = units.size();
         auto unit = std::make_unique<Unit>();
         unit->path = std::move(path); unit->identity = identity;
-        unit->prefix = index ? "__ores_module_" + std::to_string(index) + "." : "";
         unit->compiler_owned_library = compiler_owned_library;
         if (package_graph && !compiler_owned_library) {
             package_graph->require_source(unit->path);
-            if (index) unit->package_namespace = package_graph->namespace_for(unit->path);
+            if (!units.empty()) unit->package_namespace = package_graph->namespace_for(unit->path);
         }
         unit->compiler_library_tier = compiler_library_tier;
         unit->admitted_core_provider_bits = admitted_core_provider_bits;
         // Compiler-owned core sources are not guest-authored and retain
         // their existing syntactic contract; project sources share the
         // selected version across the resolved import graph.
-        try { unit->program = parse_unresolved_program(
-            text, owned, scalar_loop, false,
-            unit->compiler_owned_library ? 0 : language_version,
-            /*relative_import_unit=*/index != 0,
-            /*legacy_source=*/unit->path.extension() == ".ores",
-            /*package_export_unit=*/unit->package_namespace.has_value()); }
-        catch (const std::exception& error) {
-            // Preserve historical diagnostics for a standalone entry unit.
-            if (!index) throw;
-            fail(*unit, error.what());
+        InlineModules inline_modules;
+        std::vector<InlineUnit> inline_units;
+        const bool admits_inline = !compiler_owned_library && !owned && !scalar_loop &&
+            !stable_local_scalar_modules && !unit->package_namespace;
+        for (;;) {
+            try { unit->program = parse_unresolved_program(
+                text, owned, scalar_loop, false,
+                unit->compiler_owned_library ? 0 : language_version,
+                /*relative_import_unit=*/!units.empty(),
+                /*legacy_source=*/unit->path.extension() == ".ores",
+                /*package_export_unit=*/unit->package_namespace.has_value(),
+                admits_inline ? &inline_modules : nullptr); }
+            catch (const std::exception& error) {
+                // Preserve historical diagnostics for a standalone entry unit.
+                if (units.empty()) throw;
+                fail(*unit, error.what());
+            }
+            if (!inline_modules.leading) break;
+            const auto name = unit->program.module;
+            if (std::find(inline_modules.bound.begin(), inline_modules.bound.end(), name) !=
+                    inline_modules.bound.end())
+                fail(*unit, "duplicate module '" + name + "'");
+            if (units.size() + inline_units.size() + 1 >= max_units)
+                throw std::runtime_error("native import graph exceeds 128 source files");
+            inline_units.push_back({name, std::move(unit->program)});
+            inline_modules.bound.push_back(name);
+            // Blank the module but keep its line breaks, so later errors still
+            // point at the right byte and line of the file.
+            for (auto at = inline_modules.leading->begin; at < inline_modules.leading->end; ++at)
+                if (text[at] != '\n' && text[at] != '\r') text[at] = ' ';
         }
         if (unit->package_namespace &&
                 (unit->program.namespace_name != *unit->package_namespace || !unit->program.module_exported))
             fail(*unit, "E_PACKAGE_NAMESPACE: exported module requires its declared namespace and public module");
+        return admit(std::move(unit), depth, std::move(inline_units));
+    }
+    std::size_t admit(std::unique_ptr<Unit> unit, std::size_t depth,
+                      std::vector<InlineUnit> inline_units) {
+        const auto index = units.size();
+        unit->prefix = index ? "__ores_module_" + std::to_string(index) + "." : "";
         if (unit->compiler_owned_library) {
             unit->core_closure =
                 frontend::infer_core_closure_requirements(unit->program);
@@ -325,9 +353,20 @@ private:
             unit->classes.insert(cls.name); unit->class_exports.emplace(cls.name, cls.exported);
             unit->constructor_exports.emplace(cls.name, !cls.explicit_constructor || cls.constructor_exported);
         }
-        paths.emplace(unit->path.string(), index);
+        if (!unit->inline_module) paths.emplace(unit->path.string(), index);
         units.push_back(std::move(unit));
         auto& current = *units[index];
+        for (std::size_t at = 0; at < inline_units.size(); ++at) {
+            auto part = std::make_unique<Unit>();
+            part->path = current.path;
+            part->inline_module = true;
+            part->program = std::move(inline_units[at].program);
+            // A module can use the modules above it in the file.
+            for (std::size_t above = 0; above < at; ++above)
+                part->dependencies.emplace(inline_units[above].name,
+                                           current.dependencies.at(inline_units[above].name));
+            current.dependencies.emplace(inline_units[at].name, admit(std::move(part), depth, {}));
+        }
         if (!current.program.imports.empty() && scalar_loop)
             fail(current, "experimental scalar-loop compilation does not admit module imports");
         for (const auto& imported : current.program.imports) {

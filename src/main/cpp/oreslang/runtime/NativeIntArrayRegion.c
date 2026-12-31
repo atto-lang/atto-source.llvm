@@ -23,6 +23,9 @@ struct OresNativeIntArrayRegion {
     uint64_t slot_limit;
     uint64_t span; // high-water initialized slot range, independent of the configured limit
     uint64_t cli_profile;
+    /* Index of the slot found last. Only a starting guess: every use compares
+     * the slot token, so a stale value costs a scan and never a wrong slot. */
+    _Atomic uint64_t recent_slot;
     IntArraySlot arrays[];
 };
 
@@ -290,19 +293,20 @@ static IntArraySlot* require_slot(OresNativeIntArrayRegion* region,
     if (!region->slot_limit || region->slot_limit > MAX_ARRAY_SLOTS ||
             region->span > region->slot_limit || region->live_count == 0 || region->live_count > region->span ||
             region->reserved_elements > element_budget(region)) fail_closed();
-    for (size_t i = 0; i < region->span; ++i) {
-        IntArraySlot* slot = &region->arrays[i];
-        if (slot->token == handle) {
-            if (slot->length > slot->capacity ||
-                    slot->capacity > array_limit(region) ||
-                    slot->capacity > region->reserved_elements ||
-                    (slot->values == NULL) != (slot->capacity == 0))
-                fail_closed();
-            return slot;
-        }
+    size_t found = (size_t)atomic_load_explicit(&region->recent_slot, memory_order_relaxed);
+    if (found >= region->span || region->arrays[found].token != handle) {
+        for (found = 0; found < region->span; ++found)
+            if (region->arrays[found].token == handle) break;
+        if (found == region->span) fail_closed();
+        atomic_store_explicit(&region->recent_slot, found, memory_order_relaxed);
     }
-    fail_closed();
-    return NULL;
+    IntArraySlot* slot = &region->arrays[found];
+    if (slot->length > slot->capacity ||
+            slot->capacity > array_limit(region) ||
+            slot->capacity > region->reserved_elements ||
+            (slot->values == NULL) != (slot->capacity == 0))
+        fail_closed();
+    return slot;
 }
 
 #ifdef ORESLANG_NATIVE_TEST_ALLOC_FAILURE

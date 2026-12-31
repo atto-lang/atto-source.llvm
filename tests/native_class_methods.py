@@ -316,7 +316,7 @@ pub fnc main():int{let ValueCell v=new ValueCell(42);return v.read();}
          'unqualified method call is shadowed'),
         ('implicit-sealed-actor-missing-canonical-receive',
          (implicit_self / 'sealed-actor-not-ready.atto').read_text(), {},
-         'sealed state requires canonical receive'),
+         'an actor needs one receive(ActorMail<int>) handler'),
     ])
     # This must be a real compiler/linker/guest suite, not source-only matching.
     # Normalize and deduplicate optimization levels before invoking any tools.

@@ -1,0 +1,17 @@
+// Handles messages like v1, but on_start overflows: no new incarnation starts.
+define fnc bump(int n): int { return n + 1; }
+define state on actor Counter as {
+  let int total;
+}
+define actor Counter as
+  on_start(): void using state.write {
+    self.handle_state(critical-write |s| -> {
+      s.total = 9223372036854775807;
+      s.total = bump(s.total);
+    });
+  }
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { s.total += mail.value; });
+    self.send(self.handle_state(critical-read |s| -> s.total));
+  }
+end

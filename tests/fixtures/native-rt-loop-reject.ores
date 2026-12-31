@@ -1,6 +1,6 @@
 pub routine main(): int {
   loop do
-    return 1;
+    rt cooperate;
   done
   return 0;
 }

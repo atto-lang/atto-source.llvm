@@ -16,13 +16,13 @@ export ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1
 fail() { echo "ATTO_ACTOR_GUEST_PANIC_FAIL $*" >&2; exit 1; }
 body() { sed -n "/^define .*@$2(/,/^}/p" "$work/$1.ll"; }
 
-for f in direct callee owned recursive owning-callee; do
+for f in direct callee deferred owned recursive owning-callee; do
   flags=(--target=host)
   case "$f" in own*) flags+=(--experimental-owned-int) ;; esac
   "$llvmc" "${flags[@]}" "$fx/$f.atto" >"$work/$f.ll"
   ! body "$f" oreslang_actor_Fragile_on_message | grep -q 'llvm.trap' || fail "$f handler still traps"
 done
-for g in callee:square callee:twice_square recursive:fact recursive:share; do
+for g in callee:square callee:twice_square deferred:square recursive:fact recursive:share; do
   ! body "${g%%:*}" "${g##*:}.actor.contained" | grep -q 'llvm.trap' || fail "$g clone traps"
   body "${g%%:*}" "${g##*:}.actor.contained" | grep -q '^define internal' || fail "$g has no clone"
   # Callers outside a handler keep the trapping original.
@@ -36,6 +36,7 @@ san=(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=
 cases=(
   "direct 0 3 9 4000000000 9223372036854775807"
   "callee 0 3 18 4000000000 3000000000"
+  "deferred 0 3 9 4000000000 9223372036854775807"
   "owned 2 1 1 4000000000 100000 9223372036854775807"
   "recursive 0 3 -44 21 5"
 )

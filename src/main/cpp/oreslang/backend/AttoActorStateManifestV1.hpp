@@ -91,7 +91,7 @@ inline Manifest describe(const std::vector<ActorDecl>& actors) {
             f.name = field.name;
             f.type = field.scalar_type;
             f.is_mutable = field.field_mutable;
-            f.has_constant = image::constant_initializer(field.initializer.get(), f.constant);
+            f.has_constant = image::upgrade_initializer(actor, field, f.constant);
             a.fields.push_back(std::move(f));
         }
         out.push_back(std::move(a));

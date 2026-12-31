@@ -25,6 +25,10 @@ path = "../src/attoc_llvm.rs"
 test = false
 bench = false
 
+[[test]]
+name = "nominal_shared_syntax"
+path = "../tests/nominal_shared_syntax.rs"
+
 [profile.release]
 opt-level = 2
 lto = true
