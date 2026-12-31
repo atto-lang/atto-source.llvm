@@ -117,7 +117,7 @@ def main():
 
     cli = read("src/main.rs")
     source_open = excerpt(cli, "// Resolve source paths through openat directory descriptors",
-                           "\n// Only trusted native scalar programs")
+                           "\nfn has_pure_lane_syntax(")
     lib = """//! Source-only nominal graph frontend, pinned from the Atto Cranelift compiler.
 //! Native backends independently lower the checked source graph.
 mod frontend;
