@@ -40,11 +40,21 @@ case "$mail_symbols" in
     2) mail_flag=-DORES_SOURCE_HAS_MAIL_ACTORS=1 ;;
     *) printf 'incomplete general actor descriptor inventory\n' >&2; exit 2 ;;
 esac
+# A program that takes new actor code while it runs has an operator socket, and
+# exports the runtime to the images it loads. Any other program has neither.
+upgrade_flag=-DATTO_SOURCE_ACTOR_UPGRADE=0
+link=()
+if [[ "${ATTO_ACTOR_UPGRADE:-0}" == 1 ]]; then
+    nm -g "$object" | awk '$2 != "U" && $3 ~ /^_?atto_source_mail_contract_table_v1$/ {found=1} END {exit !found}' ||
+        { printf 'ATTO_ACTOR_UPGRADE needs a program with general actors\n' >&2; exit 2; }
+    upgrade_flag=-DATTO_SOURCE_ACTOR_UPGRADE=1
+    if [[ "$(uname -s)" != Darwin ]]; then link=(-rdynamic -ldl); fi
+fi
 # A caller that links many guests against one unchanged checkout can name a
 # directory for the runtime objects, so they compile once per set of flags.
 units="$output"
 if [[ -n "${ATTO_RUNTIME_OBJECTS:-}" ]]; then
-    units="$ATTO_RUNTIME_OBJECTS/$(printf '%s ' "${flags[@]}" "$actor_flag" "$pipe_flag" "$network_flag" "$mail_flag" | shasum -a 256 | cut -c1-16)"
+    units="$ATTO_RUNTIME_OBJECTS/$(printf '%s ' "${flags[@]}" "$actor_flag" "$pipe_flag" "$network_flag" "$mail_flag" "$upgrade_flag" | shasum -a 256 | cut -c1-16)"
     mkdir -p "$units"
 fi
 unit() { # unit NAME COMMAND...: compile NAME.o unless this run already has it
@@ -62,9 +72,12 @@ for name in NativeActorScheduler ActorOwnedI64Heap NativeOresVM NativeActorFutur
     unit "$name" "$clang" "${flags[@]}" -std=c11 -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/$name.c"
 done
 for name in NativeSourceRootV1 NativeSourceTransferV2 NativeSourceBytesV1 NativeSourceTcpV1; do
-    unit "$name" "$cxx" "${flags[@]}" "$actor_flag" "$pipe_flag" "$network_flag" "$mail_flag" -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/$name.cpp"
+    unit "$name" "$cxx" "${flags[@]}" "$actor_flag" "$pipe_flag" "$network_flag" "$mail_flag" "$upgrade_flag" -std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/$name.cpp"
 done
-"$cxx" "${flags[@]}" -pthread "$object" "${runtime[@]}" -lsqlite3 -o "$output/native-cli"
+if [[ "$upgrade_flag" == *=1 ]]; then
+    unit AttoImageFileV1 "$clang" "${flags[@]}" -std=c11 -pthread -I "$root/src/main/cpp" -c "$root/src/main/cpp/oreslang/runtime/AttoImageFileV1.c"
+fi
+"$cxx" "${flags[@]}" -pthread "$object" "${runtime[@]}" ${link[@]+"${link[@]}"} -lsqlite3 -o "$output/native-cli"
 python3 - "$root" "$output" "$object" "$clang" "$cxx" "${SANITIZE:-0}" <<'PY_RECEIPT'
 import hashlib
 import json

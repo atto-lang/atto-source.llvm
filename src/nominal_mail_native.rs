@@ -6,6 +6,8 @@ use crate::nominal_frontend::{CliOp, SEND_ERROR_SCHEMA, SupervisorSelection};
 use cranelift_module::DataId;
 
 const DESCRIPTOR: usize = 176;
+/// AttoSourceMailContractV1: version and size, then three texts.
+const CONTRACT: usize = 56;
 
 #[derive(Clone, Copy)]
 pub(super) struct MailImports<T> {
@@ -177,6 +179,40 @@ fn export(module: &mut IrModule, name: &str, desc: &mut DataDescription) -> Resu
     module.define_data(id, desc).map_err(|e| e.to_string())
 }
 
+/// One contract for each descriptor, in the same order. Only a program that
+/// accepts new actor code while it runs reads this table.
+fn emit_contracts(module: &mut IrModule, program: &Program) -> Result<(), String> {
+    let actors = &program.mail_actors;
+    let mut bytes = vec![0; actors.len() * CONTRACT];
+    let mut texts = Vec::new();
+    for (index, actor) in actors.iter().enumerate() {
+        let base = index * CONTRACT;
+        put32(&mut bytes, base, 1);
+        put32(&mut bytes, base + 4, CONTRACT as u32);
+        let contract = &actor.contract;
+        let parts = [&contract.messages, &contract.init, &contract.state];
+        for (part, text) in parts.into_iter().enumerate() {
+            let offset = base + 8 + part * 16;
+            put64(&mut bytes, offset + 8, text.len() as u64);
+            let mut content = text.as_bytes().to_vec();
+            content.resize(content.len().max(1), 0);
+            let id = data(
+                module,
+                &format!("atto_mail_contract_{index}_{part}"),
+                content,
+            )?;
+            texts.push((offset, id));
+        }
+    }
+    let mut table = DataDescription::new();
+    table.define(bytes.into_boxed_slice());
+    for (offset, id) in texts {
+        let value = module.declare_data_in_data(id, &mut table);
+        table.write_data_addr(offset as u32, value, 0);
+    }
+    export(module, "atto_source_mail_contract_table_v1", &mut table)
+}
+
 pub(super) fn emit_descriptors(
     module: &mut IrModule,
     graph: &FunctionGraph<'_>,
@@ -249,6 +285,7 @@ pub(super) fn emit_descriptors(
         table.write_function_addr(offset as u32, value);
     }
     export(module, "oreslang_source_mail_actor_table_v1", &mut table)?;
+    emit_contracts(module, program)?;
     let mut count = DataDescription::new();
     count.define(
         (actors.len() as u64)

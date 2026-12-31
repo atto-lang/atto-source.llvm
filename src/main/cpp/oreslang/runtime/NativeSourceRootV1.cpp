@@ -1,4 +1,10 @@
 #include "NativeSourceRootV1.h"
+#if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
+#include "AttoImageFileV1.h"
+#include <dlfcn.h>
+#include <sys/socket.h>
+#endif
+#include "AttoSourceActorUpgradeV1.h"
 #include "NativeOresVM.h"
 #include "NativeRecordRegion.h"
 #include "NativeSourceActorReplyV1.h"
@@ -316,6 +322,7 @@ struct ProcessOptions {
     std::vector<std::string> arguments;
     std::set<std::string> allowed_paths;
     std::vector<std::string> network_listen_grants;
+    int actor_control = -1; // the operator's end of actor hot upgrade
 };
 ProcessOptions options(int argc, char **argv) {
     ProcessOptions result;
@@ -368,6 +375,13 @@ ProcessOptions options(int argc, char **argv) {
             if (end != raw.size() || !n || n > 64)
                 throw std::runtime_error("invalid carrier count");
             result.carriers = n;
+#if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
+        } else if (arg == "--actor-control-fd" && i + 1 < argc) {
+            const std::string_view raw(argv[++i]);
+            const auto [end, code] = std::from_chars(raw.data(), raw.data() + raw.size(), result.actor_control);
+            if (code != std::errc{} || end != raw.data() + raw.size() || result.actor_control < 3)
+                throw std::runtime_error("invalid --actor-control-fd");
+#endif
         } else
             throw std::runtime_error(
                 "source launcher expects --allow-read=PATH, --carriers N, then -- guest arguments");
@@ -401,6 +415,8 @@ struct Request {
     OresNativeWakeTicket waiter{};
 };
 struct MailActor;
+struct MailImage;
+struct MailRollout;
 struct LocalActor;
 struct MailMessage {
     uint64_t sequence = 0, ordinal = 0;
@@ -487,6 +503,7 @@ struct OresSourceTaskContextV1 {
     ores::source_bytes::Region bytes;
     OresSourceRootContextV1 *owner = nullptr;
     LocalActor *home = nullptr; // the general actor whose lane and heap own this frame
+    const MailImage *image = nullptr; // the code a general actor's frame runs; its MailFrame holds the lease
     int64_t id = 0, owner_task = 0, scope_id = 0;
     std::vector<int64_t> scope_stack;
     OresSourceTaskInitV1 init = nullptr;
@@ -546,8 +563,14 @@ struct OresSourceRootContextV1 {
     std::vector<OresSourceGenericActorDescriptorV1> descriptors;
     std::vector<OresSourceGenericActorDescriptorV2> descriptors_v2;
     std::vector<OresSourcePipeActorDescriptorV1> pipe_descriptors;
+    // The compiled program and the actor images loaded later. Declared before
+    // the actors that hold leases on them. Only the host thread uses the list.
+    std::vector<std::shared_ptr<MailImage>> mail_images;
+    const MailImage *mail_program = nullptr;
+    std::map<std::string, size_t> mail_types;
+    uint64_t mail_image_ids = 1;
+    std::map<size_t, std::shared_ptr<MailRollout>> mail_rollouts; // by actor type; guarded by mailbox_mutex
     std::map<int64_t, LocalActor> actors;
-    std::vector<const OresSourceMailActorDescriptorV1 *> mail_descriptors;
     size_t mail_unspawned = 0; // reserved slots without a start
     std::vector<LocalActor *> mail_slots;
     size_t mail_outstanding = 0; // accepted messages and start hooks not settled
@@ -2656,6 +2679,9 @@ void detach(OresSourceRootContextV1 &context) {
     require(context.strings != nullptr);
 }
 #include "NativeSourceMailActorsV1.inc"
+#if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
+#include "AttoSourceActorUpgradeV1.inc"
+#endif
 void retire(OresSourceRootContextV1 &context, bool success) {
     bool mail_failed = false;
     {
@@ -2907,6 +2933,9 @@ class Nonblocking {
 };
 int run(OresSourceRootContextV1 &context) {
     Nonblocking endpoints(context.stdio);
+#if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
+    ActorControl control(context.config.actor_control);
+#endif
     require(::signal(SIGPIPE, SIG_IGN) != SIG_ERR);
     sigset_t signals;
     require(sigemptyset(&signals) == 0 && sigaddset(&signals, SIGINT) == 0 &&
@@ -2926,7 +2955,7 @@ int run(OresSourceRootContextV1 &context) {
     auto &main = config.domains[ORES_NATIVE_VM_MAIN];
     main.carrier_workers = context.config.carriers;
     if (!context.descriptors.empty() || !context.descriptors_v2.empty() || !context.pipe_descriptors.empty() ||
-        !context.mail_descriptors.empty()) {
+        context.mail_program) {
         main.actor_slots = max_actor_slots + 2;
         main.mailbox_capacity = max_handles;
         main.on_failure = child_failure;
@@ -2964,6 +2993,9 @@ int run(OresSourceRootContextV1 &context) {
         context.finished.wait_for(lock, std::chrono::milliseconds(10));
         lock.unlock();
         publish_worker_notices(context);
+#if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
+        control.poll(context);
+#endif
         lock.lock();
         sigset_t pending;
         require(sigpending(&pending) == 0);
@@ -5087,11 +5119,18 @@ extern "C" int32_t ores_source_cli_pipe_emit_result(void) {
 }
 
 // General actor operations called by compiled guests.
+// Ordinals and layouts in a call belong to the image that made the call.
+static const MailImage *mail_caller(OresSourceRootContextV1 &context) {
+    return active_task && active_task->image ? active_task->image : context.mail_program;
+}
 static int32_t mail_reserve(OresSourceRootContextV1 &context, int64_t caller, uint64_t index, bool workers, LocalActor *&out) {
-    const auto &descriptor = *context.mail_descriptors[index];
+    const auto &image = *mail_caller(context);
+    const auto &descriptor = *image.descriptors[index];
     LocalActor entry;
     entry.mail = std::make_shared<MailActor>();
-    entry.mail->descriptor = &descriptor;
+    entry.mail->type = image.types[index];
+    entry.mail->route = {MailLease(image), &descriptor};
+    entry.mail->code = entry.mail->route;
     entry.mail->name.assign(descriptor.name_utf8, descriptor.name_bytes);
     entry.mail->live.resize(descriptor.state_count);
     entry.mail->committed.resize(descriptor.state_count);
@@ -5114,6 +5153,9 @@ static int32_t mail_reserve(OresSourceRootContextV1 &context, int64_t caller, ui
     if (!entry.ref.scheduler_domain)
         return ORES_SOURCE_OP_DENIED;
     const auto id = entry.id;
+#if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
+    mail_start_code_locked(context, id, *entry.mail);
+#endif
     out = &context.actors.emplace(id, std::move(entry)).first->second;
     context.mail_slots[out->ref.actor_slot] = out;
     ++context.mail_unspawned;
@@ -5146,8 +5188,9 @@ extern "C" int32_t ores_source_mail_spawn(uint64_t index, const int64_t *args, u
     Pending *pending = nullptr;
     auto *context = request_caller(caller, pending, true);
     std::vector<ores::source_transfer::FrozenValue> values;
-    if (!context || !out || pending->kind != PendingKind::none || index >= context->mail_descriptors.size() ||
-        !mail_init_values(*context->mail_descriptors[index], args, count, access, values))
+    const auto *image = context ? mail_caller(*context) : nullptr;
+    if (!image || !out || pending->kind != PendingKind::none || index >= image->descriptors.size() ||
+        !mail_init_values(*image->descriptors[index], args, count, access, values))
         return ORES_SOURCE_OP_DENIED;
     LocalActor *actor = nullptr;
     if (const auto status = mail_reserve(*context, caller, index, workers, actor); status != ORES_SOURCE_OP_OK)
@@ -5166,7 +5209,8 @@ extern "C" int32_t ores_source_mail_reserve(uint64_t index, int64_t *out) {
     int64_t caller = 0;
     Pending *pending = nullptr;
     auto *context = request_caller(caller, pending, true);
-    if (!context || !out || pending->kind != PendingKind::none || index >= context->mail_descriptors.size())
+    const auto *image = context ? mail_caller(*context) : nullptr;
+    if (!image || !out || pending->kind != PendingKind::none || index >= image->descriptors.size())
         return ORES_SOURCE_OP_DENIED;
     LocalActor *actor = nullptr;
     if (const auto status = mail_reserve(*context, caller, index, false, actor); status != ORES_SOURCE_OP_OK)
@@ -5179,9 +5223,10 @@ extern "C" int32_t ores_source_mail_start(int64_t id, const int64_t *args, uint6
     Pending *pending = nullptr;
     auto *context = request_caller(caller, pending, true);
     auto *actor = context && pending->kind == PendingKind::none ? mail_target(*context, id) : nullptr;
+    const auto *descriptor = actor ? mail_caller(*context)->find(actor->mail->type) : nullptr;
     std::vector<ores::source_transfer::FrozenValue> values;
-    if (!actor || actor->mail->spawned || actor->mail->dropped ||
-        !mail_init_values(*actor->mail->descriptor, args, count, access, values))
+    if (!descriptor || actor->mail->spawned || actor->mail->dropped ||
+        !mail_init_values(*descriptor, args, count, access, values))
         return ORES_SOURCE_OP_DENIED;
     mail_start(*context, *actor, std::move(values));
     return ORES_SOURCE_OP_OK;
@@ -5204,8 +5249,9 @@ static bool mail_admit(OresSourceRootContextV1 &context, LocalActor &actor, uint
     auto &mail = *actor.mail;
     MailMessage message;
     message.ordinal = ordinal;
-    if (ordinal >= mail.descriptor->message_count ||
-        !ores::source_transfer::freeze_owned(mail.descriptor->messages[ordinal], access, payload, message.payload))
+    const auto *descriptor = mail_caller(context)->find(mail.type);
+    if (!descriptor || ordinal >= descriptor->message_count ||
+        !ores::source_transfer::freeze_owned(descriptor->messages[ordinal], access, payload, message.payload))
         return false;
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
@@ -5345,7 +5391,7 @@ extern "C" int32_t ores_source_mail_state_get(uint64_t field, int64_t *out) {
     if (!mail || !out || field >= mail->live.size())
         return ORES_SOURCE_OP_DENIED;
     const auto &slot = mail->live[field];
-    if (mail->descriptor->state_kinds[field] != ORES_SOURCE_MAIL_STATE_TEXT) {
+    if (mail->code.descriptor->state_kinds[field] != ORES_SOURCE_MAIL_STATE_TEXT) {
         *out = slot.value;
         return ORES_SOURCE_OP_OK;
     }
@@ -5357,7 +5403,7 @@ extern "C" int32_t ores_source_mail_state_set(uint64_t field, int64_t value) {
     if (!mail || field >= mail->live.size())
         return ORES_SOURCE_OP_DENIED;
     auto &slot = mail->live[field];
-    const auto kind = mail->descriptor->state_kinds[field];
+    const auto kind = mail->code.descriptor->state_kinds[field];
     if (kind != ORES_SOURCE_MAIL_STATE_TEXT) {
         if (kind == ORES_SOURCE_MAIL_STATE_BOOL && value != 0 && value != 1)
             return ORES_SOURCE_OP_DENIED;

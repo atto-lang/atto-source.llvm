@@ -22,6 +22,14 @@ pub struct MailActorSignature {
     /// Methods are ordinary functions, checked even when nothing calls them.
     methods: HashMap<usize, (bool, bool)>,
 }
+/// The actor's types written out by name. Class and enum numbers are private to
+/// one compiled module, so this text is what tells a separately compiled
+/// version of the actor that it has the same messages, arguments and state.
+pub struct MailActorContract {
+    pub messages: String,
+    pub init: String,
+    pub state: String,
+}
 /// One descriptor of the compiled general actor table. Hooks index `tasks`.
 pub struct MailActorProgram {
     pub name: String,
@@ -29,6 +37,7 @@ pub struct MailActorProgram {
     pub messages: Vec<ActorValueLayout>,
     pub init: Vec<ActorValueLayout>,
     pub state_kinds: Vec<u64>,
+    pub contract: MailActorContract,
     pub start: usize,
     pub receive: usize,
     pub tear_down: Option<usize>,
@@ -927,6 +936,92 @@ impl Declarations {
             .init_types
             .clone())
     }
+    fn mail_contract(
+        &self,
+        actor: &ActorSignature,
+        mail: &MailActorSignature,
+    ) -> MailActorContract {
+        let list = |types: &[Ty]| {
+            let types: Vec<_> = types.iter().map(|ty| self.contract_type(*ty)).collect();
+            types.join(",")
+        };
+        let fields = actor.fields.iter().map(|field| {
+            let binding = if field.mutable { "let" } else { "val" };
+            format!("{binding} {}:{};", field.name, self.contract_type(field.ty))
+        });
+        MailActorContract {
+            messages: list(&mail.messages),
+            init: list(&mail.init_types),
+            state: fields.collect(),
+        }
+    }
+    /// A type by its full name and shape. Types here already have a transfer
+    /// layout or are state fields, so they are finite.
+    pub(super) fn contract_type(&self, ty: Ty) -> String {
+        let named = |names: &HashMap<(usize, String), usize>, id: usize| {
+            let found = names.iter().filter(|(_, value)| **value == id).min();
+            found.map_or_else(String::new, |((unit, name), _)| {
+                self.unit_name(*unit) + name
+            })
+        };
+        match ty {
+            Ty::Int => "int".into(),
+            Ty::Bool => "bool".into(),
+            Ty::Text => "String".into(),
+            Ty::Bytes => "bytes".into(),
+            Ty::Void => "void".into(),
+            Ty::Array(id) => format!("[{}]", self.contract_type(self.array_element(id))),
+            Ty::Option(id) => {
+                let value = self.option_types.borrow()[id];
+                format!("Option<{}>", self.contract_type(value))
+            }
+            Ty::Result(id) => {
+                let (ok, err) = self.result_types.borrow()[id];
+                format!(
+                    "Result<{},{}>",
+                    self.contract_type(ok),
+                    self.contract_type(err)
+                )
+            }
+            Ty::Channel(id) => {
+                let value = self.channel_types.borrow()[id];
+                format!("Channel<{}>", self.contract_type(value))
+            }
+            Ty::ActorRef(id) => format!("ActorRef<{}>", self.actors[id].name),
+            Ty::Class(id) => {
+                let fields = self.classes[id].fields.iter().map(|field| {
+                    let binding = if field.mutable { "let" } else { "val" };
+                    format!("{binding} {}:{};", field.name, self.contract_type(field.ty))
+                });
+                let fields: String = fields.collect();
+                format!("class {}{{{fields}}}", named(&self.class_names, id))
+            }
+            Ty::Enum(id) | Ty::Data(id) => {
+                let name = match self.target_message(ty) {
+                    Some(message) => format!("ActorTargets<{}>", self.contract_type(message)),
+                    None => named(&self.enum_names, id),
+                };
+                format!("enum {name}{{{}}}", self.enum_contract(id))
+            }
+            // Not a message, argument or state type. The text says so, and the
+            // runtime refuses to upgrade an actor whose contract holds it.
+            _ => "?".into(),
+        }
+    }
+    fn unit_name(&self, unit: usize) -> String {
+        let unit = &self.units[unit];
+        let mut name = String::new();
+        for part in [
+            &unit.namespace,
+            &unit.module.as_ref().map(|(module, _)| module.clone()),
+        ] {
+            if let Some(part) = part {
+                name += part;
+                name.push('.');
+            }
+        }
+        name
+    }
     pub(super) fn mail_programs(&self, tasks: &HashMap<usize, usize>) -> Vec<MailActorProgram> {
         self.actors
             .iter()
@@ -938,6 +1033,7 @@ impl Declarations {
                     messages: mail.message_layouts.clone(),
                     init: mail.init_layouts.clone(),
                     state_kinds: mail.state_kinds.clone(),
+                    contract: self.mail_contract(actor, mail),
                     start: tasks[&actor.init.expect("start hook")],
                     receive: tasks[&actor.function],
                     tear_down: actor.retire.map(|hook| tasks[&hook]),

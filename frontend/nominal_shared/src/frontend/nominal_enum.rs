@@ -395,6 +395,18 @@ impl Declarations {
             Ty::Data(id)
         }
     }
+    /// Every variant in order, because a value stores its position.
+    pub(super) fn enum_contract(&self, id: usize) -> String {
+        let variants = self.enums[id].variants.iter().map(|variant| {
+            let fields = variant.fields.iter().map(|(name, ty, _)| {
+                let name = name.as_deref().unwrap_or_default();
+                format!("{name}:{};", self.contract_type(*ty))
+            });
+            let fields: String = fields.collect();
+            format!("{}{{{fields}}}", variant.name)
+        });
+        variants.collect::<Vec<_>>().join(",")
+    }
     pub(super) fn enum_schema(id: usize) -> i64 {
         ENUM_SCHEMA + id as i64
     }

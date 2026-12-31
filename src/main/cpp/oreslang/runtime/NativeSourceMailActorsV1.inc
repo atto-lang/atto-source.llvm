@@ -52,6 +52,56 @@ class MailHeap {
         std::free(data);
     }
 };
+// One compiled guest: the program itself, or an actor image loaded later.
+// Everything but the lease count is fixed before other threads see it.
+struct MailImage {
+    uint64_t id = 0;
+    void *library = nullptr; // the program itself has none
+    std::string sha256;
+    std::vector<const OresSourceMailActorDescriptorV1 *> descriptors;
+    const AttoSourceMailContractV1 *contracts = nullptr; // only in a program that takes upgrades
+    std::vector<size_t> types; // the process-wide number of each descriptor's actor name
+    std::vector<const OresSourceMailActorDescriptorV1 *> by_type;
+    mutable std::atomic<size_t> leases{0};
+    const OresSourceMailActorDescriptorV1 *find(size_t type) const {
+        return type < by_type.size() ? by_type[type] : nullptr;
+    }
+};
+// Keeps an image loaded. An actor holds one for the code it is on, one for
+// the code it was told to use, and one for each frame. Text literals point
+// into the image, so a frame gives up its lease after its regions.
+class MailLease {
+    const MailImage *image_ = nullptr;
+
+  public:
+    MailLease() = default;
+    explicit MailLease(const MailImage &image) : image_(&image) { image.leases.fetch_add(1, std::memory_order_relaxed); }
+    MailLease(const MailLease &other) : image_(other.image_) {
+        if (image_)
+            image_->leases.fetch_add(1, std::memory_order_relaxed);
+    }
+    MailLease(MailLease &&other) noexcept : image_(std::exchange(other.image_, nullptr)) {}
+    MailLease &operator=(MailLease other) noexcept {
+        std::swap(image_, other.image_);
+        return *this;
+    }
+    ~MailLease() {
+        if (image_)
+            image_->leases.fetch_sub(1, std::memory_order_release);
+    }
+    const MailImage *get() const { return image_; }
+};
+struct MailCode {
+    MailLease image;
+    const OresSourceMailActorDescriptorV1 *descriptor = nullptr;
+};
+// Which code the actors of one type run while an operator rolls it out.
+struct MailRollout {
+    std::shared_ptr<MailImage> stable, candidate;
+    MailLease keep_stable, keep_candidate;
+    uint64_t salt = 0, generation = 0;
+    uint32_t share = 0; // of 10000
+};
 struct MailSlot {
     int64_t value = 0;
     char *text = nullptr;
@@ -59,15 +109,19 @@ struct MailSlot {
 };
 enum class MailRole { start, receive, tear_down };
 struct MailFrame {
+    MailLease image; // first, so that it is released last
     std::unique_ptr<OresSourceTaskContextV1> task;
     MailRole role = MailRole::receive;
 };
 constexpr size_t mail_capacity = 512, mail_live_receives = 64, mail_restarts = 3;
 constexpr uint64_t mail_restart_window_ns = 10000000000ull;
 struct MailActor {
-    const OresSourceMailActorDescriptorV1 *descriptor = nullptr;
     std::string name;
+    size_t type = 0;
     // Guarded by mailbox_mutex.
+    MailCode route; // the code its next turn starts with
+    uint64_t generation = 1, adopted = 1; // changes of route, and the last one the lane took up
+    uint64_t previous = 0;                // the image a rollback returns to
     std::deque<MailMessage> inbox;
     std::vector<OresNativeWakeTicket> waiters;
     uint64_t next_sequence = 0;
@@ -76,6 +130,7 @@ struct MailActor {
     bool spawned = false, dropped = false; // a reserved slot until spawned
     bool start_counted = false, stopping = false, forced = false, ended = false, kicked = false;
     // Lane state.
+    MailCode code; // what new frames run; follows route between turns
     std::unique_ptr<MailHeap> heap = std::make_unique<MailHeap>();
     std::vector<MailSlot> live, committed;
     std::optional<std::vector<MailSlot>> stored; // replaces what a restarted initializer writes
@@ -211,7 +266,7 @@ void mail_rollback(MailActor &mail) {
 }
 bool mail_captures(MailActor &mail, OresSourceTaskContextV1 &task, MailRole role, MailMessage &message,
                    const std::vector<ores::source_transfer::FrozenValue> &init) {
-    const auto &descriptor = *mail.descriptor;
+    const auto &descriptor = *mail.code.descriptor;
     const auto add = [&](const OresSourceValueLayoutV2 &layout, const ores::source_transfer::FrozenValue &value) {
         TaskCapture capture;
         if (!ores::source_transfer::thaw(layout, &task.access, value, capture.value))
@@ -307,6 +362,7 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     mail.heap.reset();
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
     mail.ended = mail.stopping = true;
+    mail.route = mail.code = {};
     for (auto &message : mail.inbox)
         wipe(message.payload);
     mail.inbox.clear();
@@ -468,19 +524,20 @@ void mail_run(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id, b
 }
 void mail_begin(OresSourceRootContextV1 &context, LocalActor &actor, MailRole role, MailMessage message = {}) {
     auto &mail = *actor.mail;
-    const auto &descriptor = *mail.descriptor;
+    const auto &descriptor = *mail.code.descriptor;
     const auto &callbacks = role == MailRole::start ? descriptor.start
         : role == MailRole::receive ? descriptor.receive : descriptor.tear_down;
     auto task = std::make_unique<OresSourceTaskContextV1>();
     task->owner = &context;
     task->home = &actor;
+    task->image = mail.code.image.get();
     task->id = context.new_handle();
     task->prepare_v2 = callbacks.prepare;
     task->init = callbacks.init;
     task->resume = callbacks.resume;
     task->retire = callbacks.retire;
     const auto id = task->id;
-    mail.frames.emplace(id, MailFrame{std::move(task), role});
+    mail.frames.emplace(id, MailFrame{mail.code.image, std::move(task), role});
     if (role == MailRole::receive)
         ++mail.receives;
     else
@@ -507,6 +564,14 @@ void mail_resume(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
     else
         mail_arm(context, actor, task);
 }
+// Between turns the state is committed and no hook is running, so new frames
+// may start on other code. Frames that are suspended keep theirs.
+void mail_adopt_locked(MailActor &mail) {
+    if (mail.adopted == mail.generation || mail.exclusive || mail.holder)
+        return;
+    mail.code = mail.route;
+    mail.adopted = mail.generation;
+}
 // Ends every lane callback: keep going while there is runnable work, and
 // retire the physical actor once no wake can still name it.
 void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
@@ -525,7 +590,8 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
     }
     if (!mail.spawned && !mail.forced)
         return;
-    const auto maximum = mail.descriptor->serial ? 1 : mail_live_receives;
+    mail_adopt_locked(mail);
+    const auto maximum = mail.code.descriptor->serial ? 1 : mail_live_receives;
     const bool idle = !mail.exclusive && !mail.holder;
     if (mail.forced || (!mail.holder && !mail.held.empty()) || (idle && !mail.started) ||
         (idle && !mail.inbox.empty() && mail.receives < maximum) || (idle && mail.stopping && !mail.outstanding))
@@ -541,8 +607,10 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
         if (mail.ended || (!mail.spawned && !mail.forced))
             return;
         forced = mail.forced;
+        if (!forced)
+            mail_adopt_locked(mail);
         const bool idle = !forced && mail.started && !mail.exclusive && !mail.holder && mail.held.empty();
-        if (idle && !mail.inbox.empty() && mail.receives < (mail.descriptor->serial ? 1 : mail_live_receives)) {
+        if (idle && !mail.inbox.empty() && mail.receives < (mail.code.descriptor->serial ? 1 : mail_live_receives)) {
             message = std::move(mail.inbox.front());
             mail.inbox.pop_front();
             receive = true;
@@ -553,7 +621,7 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
         mail_end(context, actor, false);
     else if (receive)
         mail_begin(context, actor, MailRole::receive, std::move(message));
-    else if (finish && mail.descriptor->tear_down.init)
+    else if (finish && mail.code.descriptor->tear_down.init)
         mail_begin(context, actor, MailRole::tear_down);
     else if (finish)
         mail_end(context, actor, false);
@@ -587,16 +655,18 @@ void mail_wake(OresSourceRootContextV1 &context, LocalActor &actor, OresNativeWa
     }
     mail_next(context, actor);
 }
-bool load_mail_descriptors(OresSourceRootContextV1 &context) {
 #if defined(ORES_SOURCE_HAS_MAIL_ACTORS) && ORES_SOURCE_HAS_MAIL_ACTORS
-    const auto count = oreslang_source_mail_actor_count_v1;
-    if (!count || count > 4096)
+// Checks a guest's descriptor table and numbers its actor names.
+bool mail_admit_table(OresSourceRootContextV1 &context, MailImage &image, const OresSourceMailActorDescriptorV1 *table,
+                      uint64_t count) {
+    if (!table || !count || count > 4096)
         return false;
     const auto valid = [](const OresSourceMailCallbacksV1 &callbacks) {
         return callbacks.prepare && callbacks.init && callbacks.resume && callbacks.retire;
     };
+    std::map<std::string, size_t> seen;
     for (uint64_t i = 0; i < count; ++i) {
-        const auto &descriptor = oreslang_source_mail_actor_table_v1[i];
+        const auto &descriptor = table[i];
         if (descriptor.abi_version != ORES_SOURCE_MAIL_ACTOR_ABI_V1 || descriptor.struct_size != sizeof descriptor ||
             !descriptor.name_utf8 || !descriptor.name_bytes || descriptor.name_bytes > 1024 ||
             !valid_text({descriptor.name_utf8, descriptor.name_bytes}) || !descriptor.messages ||
@@ -613,8 +683,31 @@ bool load_mail_descriptors(OresSourceRootContextV1 &context) {
         for (uint64_t j = 0; j < descriptor.state_count; ++j)
             if (descriptor.state_kinds[j] < ORES_SOURCE_MAIL_STATE_INT || descriptor.state_kinds[j] > ORES_SOURCE_MAIL_STATE_TEXT)
                 return false;
-        context.mail_descriptors.push_back(&descriptor);
+        // Two modules may each have an actor of this name; they stay apart.
+        std::string name(descriptor.name_utf8, descriptor.name_bytes);
+        if (const auto copy = seen[name]++)
+            name += "\n" + std::to_string(copy);
+        image.descriptors.push_back(&descriptor);
+        const auto type = context.mail_types.emplace(std::move(name), context.mail_types.size()).first->second;
+        image.types.push_back(type);
+        if (image.by_type.size() <= type)
+            image.by_type.resize(type + 1);
+        image.by_type[type] = &descriptor;
     }
+    return true;
+}
+#endif
+bool load_mail_descriptors(OresSourceRootContextV1 &context) {
+#if defined(ORES_SOURCE_HAS_MAIL_ACTORS) && ORES_SOURCE_HAS_MAIL_ACTORS
+    auto program = std::make_shared<MailImage>();
+    program->id = 1;
+#if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
+    program->contracts = atto_source_mail_contract_table_v1;
+#endif
+    if (!mail_admit_table(context, *program, oreslang_source_mail_actor_table_v1, oreslang_source_mail_actor_count_v1))
+        return false;
+    context.mail_program = program.get();
+    context.mail_images.push_back(std::move(program));
     context.mail_slots.assign(max_actor_slots + 1, nullptr);
 #else
     (void)context;
