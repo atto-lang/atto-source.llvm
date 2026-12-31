@@ -4,6 +4,8 @@ on:
     paths:
       - 'scripts/cgl-*'
       - 'scripts/compile-aot.sh'
+      - 'src/main/cpp/oreslang/**'
+      - 'tests/fixtures/**'
       - 'tests/test_cgl_preflight.py'
       - 'tests/native_cgl_host_admission_test.cpp'
       - 'tests/fixtures/forward-call-main.ores'
@@ -21,7 +23,19 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          # Pull request defaults to a synthetic merge SHA; validate the actual PR head instead.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Bind test execution to exact immutable source commit
+        shell: bash
+        env:
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$EXPECTED_HEAD_SHA"
+          echo "CGL_EXACT_HEAD_SHA=$actual"
+          echo "CGL_EXACT_TREE_SHA=$(git rev-parse HEAD^{tree})"
       - name: Install LLVM compiler dependencies
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake clang llvm-dev python3
       - name: Preflight negative matrix
@@ -34,5 +48,9 @@ jobs:
         run: bash scripts/cgl-native-smoke.sh
       - name: Existing native scalar source regression
         run: |
-          ctest --test-dir build --output-on-failure \
-            -R '^(native_cgl_linux_host_admission|native_source_i64_os_exit_subset)$'
+          set -euo pipefail
+          # Run each required test separately; --no-tests=error refuses missing tests.
+          ctest --test-dir build --output-on-failure --no-tests=error \
+            -R '^native_cgl_linux_host_admission$'
+          ctest --test-dir build --output-on-failure --no-tests=error \
+            -R '^native_source_i64_os_exit_subset$'

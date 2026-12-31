@@ -1,0 +1,24 @@
+define actor Lingers as
+  susp receive(ActorMail<String> mail): void {
+    val request = http.claim(mail.value);
+    if request.target == "/silent" { return; }
+    await request.respond(200, "text/plain", "ok");
+    return;
+  }
+end
+pub susp fnc main(): void {
+  val server = http.listen("127.0.0.1", 0, 16, 1024, 60000);
+  stdio.println(server.port);
+  val lingers = http.handler("Lingers");
+  while true do
+    val request = await server.accept();
+    if request.target == "/stop" {
+      await request.respond(200, "text/plain", "ok");
+      break;
+    }
+    lingers.dispatch(take! request);
+  done
+  await server.shutdown(300);
+  stdio.println(server.active);
+  return;
+}

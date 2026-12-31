@@ -194,8 +194,15 @@ impl Audit {
         let loan = self.borrow(owner, mutable);
         self.call_loans.push((owner, loan, true));
     }
-    pub(super) fn call_end(&mut self, mark: usize, projection: Option<&[bool]>) {
+    pub(super) fn call_end(&mut self, mark: usize, projection: Option<&[bool]>, synchronous: bool) {
         let loans = self.call_loans.split_off(mark);
+        if !synchronous && !loans.is_empty() {
+            // The callee keeps these loans while it is suspended. Ending them
+            // here would hide a live loan from the independent verifier.
+            self.unsupported(
+                "loan retained by a suspending callee outside ownership graph profile",
+            );
+        }
         if let Some(projected) = projection {
             if projected.len() != loans.len() {
                 self.unsupported("named result loan inventory does not match typed input origins");
@@ -349,6 +356,35 @@ impl Audit {
             entry: scope.clone(),
         });
     }
+    /// Record that the operation just observed may throw. A checked call or
+    /// await inside `try` can enter the handler without an explicit `throw!`,
+    /// so its ownership effects must reach the handler on their own edge. An
+    /// escaping failure outside `try` ends the frame and has no later use.
+    pub(super) fn may_throw(&mut self, scope: &Scope) {
+        if self.current.is_none() {
+            return;
+        }
+        let Some(handler) = self.handlers.last() else {
+            return;
+        };
+        let (block, entry) = (handler.block, handler.entry.clone());
+        let (raised, resumed) = self.split();
+        self.enter(raised);
+        // These temporaries stay pending on the normal path. Unwinding ends
+        // enclosing call loans and drops them on this edge only.
+        for (owner, loan, temporary) in self.call_loans.clone().into_iter().rev() {
+            self.push(Op::EndBorrow(loan));
+            if temporary {
+                self.push(Op::Drop(owner));
+            }
+        }
+        for (_, owner) in self.pending_moves.clone() {
+            self.push(Op::Drop(owner));
+        }
+        self.cleanup(scope, &entry, true);
+        self.jump(block);
+        self.enter(resumed);
+    }
     pub(super) fn throw_edge(&mut self, scope: &Scope) {
         if let Some(handler) = self.handlers.last() {
             let block = handler.block;
@@ -368,7 +404,7 @@ impl Audit {
             .iter()
             .any(|block| block.successors.contains(&handler.block))
         {
-            self.unsupported("implicit exceptional edges outside explicit throw observation");
+            self.unsupported("handler has no observed exceptional edge");
         }
         self.enter(handler.block);
         normal

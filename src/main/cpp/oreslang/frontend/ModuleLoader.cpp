@@ -3,6 +3,8 @@
 #include "oreslang/frontend/ImportPathVariables.hpp"
 #include "oreslang/frontend/ProjectRootImport.hpp"
 #include "oreslang/frontend/PathPackageGraph.hpp"
+#include "ImportCycleWarnings.hpp"
+#include <iostream>
 #include <cstdlib>
 #include "oreslang/types/NativeSumTypes.hpp"
 #include <filesystem>
@@ -42,6 +44,7 @@ struct Unit {
     std::unordered_map<std::string, bool> constructor_exports;
 };
 class Loader {
+    frontend::ImportEdges import_edges;
     std::vector<std::unique_ptr<Unit>> units;
     std::size_t bytes = 0, read_bytes = 0, edges = 0;
     std::unordered_map<std::string, std::size_t> paths;
@@ -243,6 +246,8 @@ public:
             }
         }
         resolve_and_validate_program(linked);
+        for (const auto& warning : frontend::import_cycle_warnings(import_edges))
+            std::cerr << warning << '\n';
         return linked;
     }
 private:
@@ -566,6 +571,8 @@ private:
                 fail(current, "E_PACKAGE_NAMESPACE: selected module's physical source does not own the exported namespace");
             if (target.program.module_exported && (imported.selected_function || imported.selected_class))
                 fail(current, "public module members require a qualified module import");
+            if (!current.compiler_owned_library && !target.compiler_owned_library)
+                import_edges[current.path.generic_string()].insert(target.path.generic_string());
             if (imported.selected_function) {
                 const auto found = target.functions.find(imported.selected_module);
                 bool exported = false;

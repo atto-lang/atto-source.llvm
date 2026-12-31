@@ -8,6 +8,8 @@
 #include <string.h>
 #include <unistd.h>
 
+void ores_string_test_set_scratch_generation(uint64_t next);
+
 typedef struct {
     OresDetachedStringRegion* detached;
     int64_t original, view;
@@ -103,7 +105,49 @@ static void check_interleaved_scratch(void) {
     assert(ores_string_region_end() == 0);
 }
 
+/* Requests keep opening after 2^31 and 2^32 generations. A handle from exactly
+ * 2^32 generations ago must not match, so the check compares every bit. */
+static void check_wide_generations(void) {
+    const uint64_t starts[] = {INT32_MAX - UINT64_C(2), UINT32_MAX - UINT64_C(2)};
+    assert(ores_string_region_begin(0) == 0);
+    for (unsigned i = 0; i < 2; ++i) {
+        ores_string_test_set_scratch_generation(starts[i]);
+        int64_t previous = 0;
+        for (unsigned request = 0; request < 6; ++request) {
+            assert(ores_string_region_scratch_begin());
+            int64_t text = ores_string_literal("request", 7);
+            assert(text > previous);
+            assert(ores_string_equal(text, ores_string_literal("request", 7)));
+            previous = text;
+            assert(ores_string_region_scratch_end());
+        }
+    }
+    ores_string_test_set_scratch_generation(5);
+    assert(ores_string_region_scratch_begin());
+    int64_t stale = ores_string_literal("old", 3);
+    assert(ores_string_region_scratch_end());
+    ores_string_test_set_scratch_generation(5 + (UINT64_C(1) << 32));
+    assert(ores_string_region_scratch_begin());
+    int64_t current = ores_string_literal("new", 3);
+    assert(current != stale && ores_string_region_is_healthy());
+    assert(!ores_string_equal(stale, current));
+    assert(!ores_string_region_is_healthy());
+    assert(!ores_string_region_scratch_end());
+    assert(ores_string_region_end() == 1);
+    /* The last generation is refused, never wrapped to a used one. */
+    assert(ores_string_region_begin(0) == 0);
+    ores_string_test_set_scratch_generation((UINT64_C(1) << 46) - 2);
+    assert(ores_string_region_scratch_begin());
+    assert(ores_string_literal("last", 4) > 0);
+    assert(ores_string_region_scratch_end());
+    assert(!ores_string_region_scratch_begin());
+    assert(!ores_string_region_scratch_begin());
+    assert(ores_string_region_end() == 0);
+    ores_string_test_set_scratch_generation(1);
+}
+
 int main(void) {
+    check_wide_generations();
     check_detached_region();
     check_root_scratch();
     check_interleaved_scratch();

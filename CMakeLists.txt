@@ -84,6 +84,25 @@ function(atto_add_coverage_host_v1_tests)
     add_test(NAME coverage_${name}_v1_host_only COMMAND ${target})
     set_tests_properties(coverage_${name}_v1_host_only PROPERTIES TIMEOUT 20)
   endforeach()
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    add_executable(atto_coverage_lifecycle_v1_host_test tests/coverage_lifecycle_v1_test.c)
+    target_include_directories(atto_coverage_lifecycle_v1_host_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime")
+    set_target_properties(atto_coverage_lifecycle_v1_host_test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    target_compile_options(atto_coverage_lifecycle_v1_host_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+    add_test(NAME coverage_lifecycle_v1_host_only COMMAND atto_coverage_lifecycle_v1_host_test)
+    set_tests_properties(coverage_lifecycle_v1_host_only PROPERTIES TIMEOUT 20)
+  endif()
+  if(UNIX)
+    find_package(Threads REQUIRED)
+    add_executable(atto_coverage_scheduler_lifecycle_v1_host_test tests/coverage_native_scheduler_lifecycle_v1_test.c
+        src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
+    target_include_directories(atto_coverage_scheduler_lifecycle_v1_host_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_definitions(atto_coverage_scheduler_lifecycle_v1_host_test PRIVATE ORES_NATIVE_COVERAGE_LIFECYCLE_V1)
+    set_target_properties(atto_coverage_scheduler_lifecycle_v1_host_test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    target_link_libraries(atto_coverage_scheduler_lifecycle_v1_host_test PRIVATE Threads::Threads)
+    add_test(NAME coverage_native_scheduler_lifecycle_v1_host_only COMMAND atto_coverage_scheduler_lifecycle_v1_host_test)
+    set_tests_properties(coverage_native_scheduler_lifecycle_v1_host_only PROPERTIES TIMEOUT 30)
+  endif()
 endfunction()
 
 # Source identity cold-path admission can be tested without an LLVM SDK.
@@ -405,6 +424,71 @@ if(ATTO_FAILURE_OBSERVER_HOST_ONLY)
   set_tests_properties(native_supervisor_control_host_only PROPERTIES TIMEOUT 20)
   return()
 endif()
+# Fast source-local retirement integration without LLVM SDK, Rust or guest
+# frontend. Uses the SAME production native heap and retirement test as the
+# full CTest suite. Does not authorize any cross-organization source mirroring
+# and does not prove compiled guest .atto/AOT behavior.
+option(ATTO_ACTOR_RETIREMENT_HOST_ONLY
+  "Build only the real native actor retirement / receive-fence host test" OFF)
+if(ATTO_ACTOR_RETIREMENT_HOST_ONLY)
+  include(CTest)
+  if(NOT BUILD_TESTING)
+    message(FATAL_ERROR "Native actor retirement gate requires BUILD_TESTING=ON")
+  endif()
+  find_package(Threads REQUIRED)
+  add_executable(atto_actor_retirement_host_test
+    tests/native_actor_retirement_barrier_test.cpp
+    src/main/cpp/oreslang/runtime/ActorOwnedI64Heap.c)
+  target_include_directories(atto_actor_retirement_host_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+  target_compile_features(atto_actor_retirement_host_test PRIVATE
+    c_std_11 cxx_std_17)
+  target_compile_options(atto_actor_retirement_host_test PRIVATE
+    -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  target_compile_definitions(atto_actor_retirement_host_test PRIVATE
+    ORESLANG_NATIVE_SOURCE_CLEANUP_TEST_PEER=1)
+  target_link_libraries(atto_actor_retirement_host_test PRIVATE Threads::Threads)
+  add_test(NAME native_actor_done_resource_quiescence
+    COMMAND atto_actor_retirement_host_test)
+  set_tests_properties(native_actor_done_resource_quiescence PROPERTIES TIMEOUT 30)
+
+  # The same full-suite production registry test also checks one-shot runtime
+  # binding, token exhaustion, quarantine, and concurrent lease retirement.
+  # Keep both targets in the host-only SDK-free sanitizer workflow.
+  add_executable(atto_actor_resource_registry_host_test
+    tests/actor_resource_registry_test.cpp)
+  target_include_directories(atto_actor_resource_registry_host_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+  target_compile_features(atto_actor_resource_registry_host_test PRIVATE
+    cxx_std_17)
+  target_compile_options(atto_actor_resource_registry_host_test PRIVATE
+    -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  target_link_libraries(atto_actor_resource_registry_host_test PRIVATE
+    Threads::Threads)
+  add_test(NAME native_actor_resource_registry_quiescence
+    COMMAND atto_actor_resource_registry_host_test)
+  set_tests_properties(native_actor_resource_registry_quiescence
+    PROPERTIES TIMEOUT 30)
+
+  # Exercise the same production ActorGroup STOP/close and physical DONE
+  # regression as the full suite. This detects lost stop dispatch receipts
+  # and protects against callback/notification races without an LLVM SDK.
+  add_executable(atto_actor_group_lifecycle_host_test
+    tests/actor_group_lifecycle_test.cpp)
+  target_include_directories(atto_actor_group_lifecycle_host_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+  target_compile_features(atto_actor_group_lifecycle_host_test PRIVATE
+    cxx_std_17)
+  target_compile_options(atto_actor_group_lifecycle_host_test PRIVATE
+    -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  target_link_libraries(atto_actor_group_lifecycle_host_test PRIVATE
+    Threads::Threads)
+  add_test(NAME native_actor_group_managed_worker_readiness
+    COMMAND atto_actor_group_lifecycle_host_test)
+  set_tests_properties(native_actor_group_managed_worker_readiness
+    PROPERTIES TIMEOUT 30)
+  return()
+endif()
 
 # Standalone host access-grant regression (no LLVM toolchain or guest proof).
 option(ATTO_ACTOR_ACCESS_HOST_ONLY
@@ -456,6 +540,48 @@ if(ORESLANG_AOT_BINARY_PATTERN_HOST_ONLY)
         COMMAND oreslang-atto-byte-bit-pattern-plan-host-test)
     set_tests_properties(native_atto_byte_bit_plan_host_only PROPERTIES TIMEOUT 15)
     return()
+endif()
+
+# Standalone trusted native pointer host tests; no LLVM toolchain or
+# guest pointer support is claimed by this bootstrap profile.
+option(ATTO_NATIVE_POINTER_HOST_ONLY
+  "Build native pointer host broker/scheduler tests without LLVM" OFF)
+if(ATTO_NATIVE_POINTER_HOST_ONLY)
+  include(CTest)
+  find_package(Threads REQUIRED)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME atto_native_pointer_verifier_source_free_selftest
+    COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_pointer_verifier_selftest.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/scripts/native-pointer-exact-head-verify.sh")
+  set_tests_properties(atto_native_pointer_verifier_source_free_selftest
+    PROPERTIES TIMEOUT 90)
+  foreach(name IN ITEMS trusted_pointer_window native_region_registry native_region_runtime_authority)
+    add_executable(atto_${name}_host_test tests/${name}_test.cpp)
+    target_include_directories(atto_${name}_host_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_link_libraries(atto_${name}_host_test PRIVATE Threads::Threads)
+    target_compile_options(atto_${name}_host_test PRIVATE
+      $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME atto_${name}_host_only COMMAND atto_${name}_host_test)
+  endforeach()
+  add_executable(atto_native_actor_supervisor_pointer_host_test
+    tests/native_actor_supervisor_pointer_integration_test.cpp
+    src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
+  target_include_directories(atto_native_actor_supervisor_pointer_host_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+  target_link_libraries(atto_native_actor_supervisor_pointer_host_test PRIVATE Threads::Threads)
+  target_compile_options(atto_native_actor_supervisor_pointer_host_test PRIVATE
+    $<$<COMPILE_LANG_AND_ID:C,GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>
+    $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>)
+  add_test(NAME atto_native_actor_supervisor_pointer_host_only
+    COMMAND atto_native_actor_supervisor_pointer_host_test)
+  set_tests_properties(atto_native_actor_supervisor_pointer_host_only PROPERTIES TIMEOUT 20)
+  if(UNIX)
+    add_test(NAME atto_native_pointer_negative_compile
+      COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_native_pointer_negative_compile.sh")
+    set_tests_properties(atto_native_pointer_negative_compile PROPERTIES TIMEOUT 30)
+  endif()
+  return()
 endif()
 
 # Host-only C++17 .oresi v1 preflight with no LLVM SDK dependency.
@@ -765,6 +891,72 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    # Trusted owner-lane policy retention, not compiled guest middleware.
+    add_executable(oreslang-native-supervisor-policy-slot-test
+        tests/native_supervisor_policy_slot_test.cpp)
+    target_include_directories(oreslang-native-supervisor-policy-slot-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime")
+    target_compile_options(oreslang-native-supervisor-policy-slot-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME native_supervisor_policy_slot_host_only
+        COMMAND oreslang-native-supervisor-policy-slot-test)
+    set_tests_properties(native_supervisor_policy_slot_host_only PROPERTIES TIMEOUT 60)
+
+    # CPU-only MoE planning parity proof. NOT an Oreslang guest or GPU kernel.
+    add_executable(oreslang-native-neural-moe-plan-test
+        tests/neural_moe_routing_plan_test.cpp)
+    target_include_directories(oreslang-native-neural-moe-plan-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-neural-moe-plan-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME native_neural_moe_host_plan_parity
+        COMMAND oreslang-native-neural-moe-plan-test)
+    set_tests_properties(native_neural_moe_host_plan_parity PROPERTIES TIMEOUT 20)
+
+    # This checks a real source parser/typed nullary-enum lowering contract.
+    # It is host-only: generated LLVM IR/native guest tests are separate.
+    add_executable(oreslang-native-nominal-enum-v1-source-test
+        tests/native_nominal_enum_v1_source_test.cpp)
+    target_include_directories(oreslang-native-nominal-enum-v1-source-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-nominal-enum-v1-source-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME native_nominal_enum_v1_source_admission
+        COMMAND oreslang-native-nominal-enum-v1-source-test)
+    set_tests_properties(native_nominal_enum_v1_source_admission PROPERTIES TIMEOUT 20)
+    add_executable(oreslang-native-nominal-function-v2-source-test
+        tests/native_nominal_enum_function_v2_test.cpp)
+    target_include_directories(oreslang-native-nominal-function-v2-source-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-nominal-function-v2-source-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME native_nominal_function_v2_source_admission
+        COMMAND oreslang-native-nominal-function-v2-source-test)
+    set_tests_properties(native_nominal_function_v2_source_admission PROPERTIES TIMEOUT 20)
+    # V3 opt-in frontend slice for canonical closed nullary enum variants,
+    # scoped case aliases, and compile-time-only return of Copy enum values.
+    # This host test is NOT LLVM native guest execution or actor payload parity.
+    add_executable(oreslang-native-nominal-alias-v3-source-test
+        tests/native_nominal_enum_alias_v3_test.cpp)
+    target_include_directories(oreslang-native-nominal-alias-v3-source-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-nominal-alias-v3-source-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME native_nominal_alias_v3_source_admission
+        COMMAND oreslang-native-nominal-alias-v3-source-test)
+    set_tests_properties(native_nominal_alias_v3_source_admission PROPERTIES TIMEOUT 20)
+
+    # V4: actual local nominal Copy-int payload case typing and scalar
+    # lowering, not a general Bytes/actor payload ABI or a guest AOT receipt.
+    add_executable(oreslang-native-nominal-payload-v4-source-test
+        tests/native_nominal_enum_payload_v4_test.cpp)
+    target_include_directories(oreslang-native-nominal-payload-v4-source-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-nominal-payload-v4-source-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME native_nominal_payload_v4_source_admission
+        COMMAND oreslang-native-nominal-payload-v4-source-test)
+    set_tests_properties(native_nominal_payload_v4_source_admission PROPERTIES TIMEOUT 20)
     # Host-only Symbol tagged-key wire v1 foundation. This does not yet
     # establish LLVM guest lowering or Unicode NFC/full Java parity.
     add_executable(oreslang-symbol-key-codec-v1-test
@@ -815,6 +1007,14 @@ if(BUILD_TESTING)
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_closed_typed_callable.sh"
                 "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_CLOSED_NULLARY_CLANG}")
         set_tests_properties(native_closed_typed_callable_guest PROPERTIES TIMEOUT 120)
+        add_test(NAME native_immutable_scalar_capture_guest
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_immutable_scalar_capture.sh"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_CLOSED_NULLARY_CLANG}")
+        set_tests_properties(native_immutable_scalar_capture_guest PROPERTIES TIMEOUT 120)
+        add_test(NAME native_stored_immutable_callable_guest
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_stored_immutable_callable.sh"
+                "$<TARGET_FILE:oreslang-llvmc>" "${ATTO_CLOSED_NULLARY_CLANG}")
+        set_tests_properties(native_stored_immutable_callable_guest PROPERTIES TIMEOUT 120)
     else()
         message(STATUS "native_closed_nullary_callable_guest NOT_EXECUTED: clang unavailable")
     endif()
@@ -2113,6 +2313,20 @@ if(BUILD_TESTING)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/trap_int_native_aot_execution.cmake")
     set_tests_properties(native_trap_int_aot_guest_O0_O2 PROPERTIES TIMEOUT 300)
 
+    # Closed hosted rem/mod: actual audited AOT and real exit 42 at O0/O2.
+    foreach(case IN ITEMS rem_zero rem_signed rem_min mod_zero mod_signed mod_min overflow_first zero_first)
+        add_test(NAME native_trap_named_arithmetic_${case}_O0_O2
+            COMMAND "${CMAKE_COMMAND}"
+                "-DORES_TRAP_LLVM_CLI=$<TARGET_FILE:oreslang-llvmc>"
+                "-DORES_TRAP_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trap-arithmetic-${case}.atto"
+                "-DORES_TRAP_AOT_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/scripts/compile-aot.sh"
+                "-DORES_TRAP_AUDITOR=${CMAKE_CURRENT_BINARY_DIR}/oreslang-no-gc-ir-audit"
+                "-DORES_TRAP_CLANG=clang"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/trap_int_native_aot_execution.cmake")
+        set_tests_properties(native_trap_named_arithmetic_${case}_O0_O2 PROPERTIES TIMEOUT 300)
+    endforeach()
+
+
 
     # Trusted-host capability admission only; NOT source-level/hostile-native parity.
     find_package(Threads REQUIRED)
@@ -2311,6 +2525,7 @@ if(BUILD_TESTING)
     add_executable(oreslang-native-string-region-test
         tests/native_string_region_test.c src/main/cpp/oreslang/runtime/NativeStringRegion.c)
     target_include_directories(oreslang-native-string-region-test PRIVATE src/main/cpp)
+    target_compile_definitions(oreslang-native-string-region-test PRIVATE ORESLANG_STRING_TEST_GENERATION=1)
     set_target_properties(oreslang-native-string-region-test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES)
     target_compile_options(oreslang-native-string-region-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
     target_link_libraries(oreslang-native-string-region-test PRIVATE Threads::Threads)
@@ -2534,6 +2749,36 @@ if(BUILD_TESTING)
     target_compile_options(oreslang-native-http-exchange-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     add_test(NAME native_http_exchange_generation_ownership COMMAND oreslang-native-http-exchange-test)
     set_tests_properties(native_http_exchange_generation_ownership PROPERTIES TIMEOUT 20)
+    # Three-pool source HTTP profile: real server, scheduler and sockets, with a
+    # small handwritten guest. Same inputs as scripts/build-native-source-http.sh;
+    # this is NOT compiled .atto guest proof.
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND AND (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+        set(native_source_http_runtime)
+        foreach(name IN ITEMS NativeActorScheduler ActorOwnedI64Heap NativeOresVM NativeActorFuture
+                SourceActorBootstrap NativeExecutionContextStore NativeContinuationStore
+                NativeAwaitTraceBridge NativeLogicalTrace NativeActorLogicalFramesV1
+                NativeStringRegion SourceActorStringIngress NativeRecordRegion NativeIntArrayRegion
+                NativeActorStringState NativeProcessValues NativeStringArrayCodec)
+            list(APPEND native_source_http_runtime src/main/cpp/oreslang/runtime/${name}.c)
+        endforeach()
+        add_executable(oreslang-native-http-carrier-topology-server
+            examples/native-http/server.cpp
+            src/main/cpp/oreslang/runtime/NativeHttpActorTurn.cpp
+            src/main/cpp/oreslang/runtime/NativeHttpClientV1.cpp
+            src/main/cpp/oreslang/runtime/NativeSourceHttpActorOperationsV1.cpp
+            tests/native_http_carrier_topology_guest.c ${native_source_http_runtime})
+        target_compile_definitions(oreslang-native-http-carrier-topology-server PRIVATE ORES_NATIVE_HTTP_SOURCE_ROOT=1)
+        target_compile_features(oreslang-native-http-carrier-topology-server PRIVATE cxx_std_17)
+        set_target_properties(oreslang-native-http-carrier-topology-server PROPERTIES
+            C_STANDARD 11 C_STANDARD_REQUIRED ON)
+        target_include_directories(oreslang-native-http-carrier-topology-server PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+        target_link_libraries(oreslang-native-http-carrier-topology-server PRIVATE Threads::Threads)
+        add_test(NAME native_http_carrier_topology COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_http_carrier_topology.py" --fixture
+            --server $<TARGET_FILE:oreslang-native-http-carrier-topology-server>)
+        set_tests_properties(native_http_carrier_topology PROPERTIES TIMEOUT 120)
+    endif()
 
     # Host-only trusted pointer substrate. This is NOT a source-level unsafe
     # pointer permission, compiler lowering, or LLVM guest execution proof.
@@ -2553,6 +2798,29 @@ if(BUILD_TESTING)
     target_compile_options(oreslang-native-region-registry-test PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>)
     add_test(NAME native_region_registry_host_only COMMAND oreslang-native-region-registry-test)
+    add_executable(oreslang-native-region-runtime-authority-test
+        tests/native_region_runtime_authority_test.cpp)
+    target_include_directories(oreslang-native-region-runtime-authority-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_link_libraries(oreslang-native-region-runtime-authority-test PRIVATE Threads::Threads)
+    target_compile_options(oreslang-native-region-runtime-authority-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME native_region_runtime_authority_host_only
+        COMMAND oreslang-native-region-runtime-authority-test)
+    set_tests_properties(native_region_runtime_authority_host_only PROPERTIES TIMEOUT 20)
+    add_executable(oreslang-native-actor-supervisor-pointer-test
+        tests/native_actor_supervisor_pointer_integration_test.cpp
+        src/main/cpp/oreslang/runtime/NativeActorScheduler.c)
+    target_include_directories(oreslang-native-actor-supervisor-pointer-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_link_libraries(oreslang-native-actor-supervisor-pointer-test PRIVATE Threads::Threads)
+    target_compile_options(oreslang-native-actor-supervisor-pointer-test PRIVATE
+        $<$<COMPILE_LANG_AND_ID:C,GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>
+        $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_test(NAME native_actor_supervisor_pointer_scheduler_integration_host_only
+        COMMAND oreslang-native-actor-supervisor-pointer-test)
+    set_tests_properties(native_actor_supervisor_pointer_scheduler_integration_host_only
+        PROPERTIES TIMEOUT 20)
     set_tests_properties(native_region_registry_host_only PROPERTIES TIMEOUT 20)
     set_tests_properties(trusted_native_pointer_window_host_only PROPERTIES TIMEOUT 20)
     # Native host-only CoreLog diagnostics. This test does not require guest
@@ -2748,6 +3016,16 @@ if(BUILD_TESTING)
     set_tests_properties(native_int_array_model_differential PROPERTIES TIMEOUT 90)
 
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    # Files copied from atto-source.cranelift may differ only as recorded.
+    add_test(NAME native_nominal_upstream_delta
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/frontend/nominal_shared/tools/check_upstream_delta.py")
+    add_test(NAME native_nominal_upstream_delta_rejections
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_nominal_upstream_delta.py")
+    set_tests_properties(native_nominal_upstream_delta native_nominal_upstream_delta_rejections
+        PROPERTIES TIMEOUT 60)
+
     add_test(NAME native_tuple_v2_compiler_owned_gate
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_tuple_v2_gate.py"
@@ -2797,6 +3075,15 @@ if(BUILD_TESTING)
             --compiler "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_value_pipe_tuple_v1_unsupported_admission
         PROPERTIES TIMEOUT 180 LABELS "compiler;tuple;unsupported")
+
+    # Native compiler admission only. Does not certify a critical mutex,
+    # suspended continuation or five-backend guest runtime parity.
+    add_test(NAME native_critical_suspends_modifier_admission
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_critical_suspends_modifiers.py"
+            --compiler "$<TARGET_FILE:oreslang-llvmc>")
+    set_tests_properties(native_critical_suspends_modifier_admission PROPERTIES TIMEOUT 120)
+
     add_test(NAME native_realtime_profile_cli
         COMMAND "${ORES_RUST_TEST_HARNESS_BIN}"
             realtime-profile "$<TARGET_FILE:oreslang-llvmc>")
@@ -2993,7 +3280,7 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:oreslang-llvmc>" "${ORE_SOURCE_I64_CLANG}")
     set_tests_properties(native_contextual_keyword_identifiers PROPERTIES TIMEOUT 120)
     # Compiler-backed .atto -> LLVM IR -> Clang -> native guest at O0/O2.
-    # Boolean punctuation contract: &&, ||, ^^ and compile-negative cases.
+    # Boolean punctuation contract: &&, ||, ^^, and/or/xor and compile-negative cases.
     add_test(NAME native_logical_punctuation_operators
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_logical_punctuation_operators.sh"
             "$<TARGET_FILE:oreslang-llvmc>" "${ORE_SOURCE_I64_CLANG}")
@@ -3067,6 +3354,16 @@ if(BUILD_TESTING)
             --compiler "$<TARGET_FILE:oreslang-llvmc>"
             --clang "${ORE_SOURCE_I64_CLANG}")
     set_tests_properties(native_alias_extension_method_aot PROPERTIES TIMEOUT 120)
+    # `extension mtd (int self)`: compile, link and run, with exact diagnostics.
+    add_test(NAME native_scalar_extension_methods
+        COMMAND "${CMAKE_COMMAND}"
+            "-DCOMPILER=$<TARGET_FILE:oreslang-llvmc>"
+            "-DCLANG=${ORE_SOURCE_I64_CLANG}"
+            "-DRUNTIME=${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime/NativeIntArrayRegion.c;${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime/NativeStringRegion.c;${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime/NativeRecordRegion.c"
+            "-DINCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/scalar-extension-methods"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/extension_methods_scalar_v1.cmake")
+    set_tests_properties(native_scalar_extension_methods PROPERTIES TIMEOUT 180)
     # Exact compiler -> LLVM -> Clang -> OS conformance from the shared TSV.
     add_test(NAME native_shared_type_declaration_conformance
         COMMAND "${Python3_EXECUTABLE}"
@@ -3074,6 +3371,16 @@ if(BUILD_TESTING)
             --compiler "$<TARGET_FILE:oreslang-llvmc>"
             --clang "${ORE_SOURCE_I64_CLANG}")
     set_tests_properties(native_shared_type_declaration_conformance PROPERTIES TIMEOUT 120)
+    # Void bodies without a final `return;`: same IR, then link and run.
+    add_test(NAME native_void_implicit_return
+        COMMAND "${CMAKE_COMMAND}"
+            "-DCOMPILER=$<TARGET_FILE:oreslang-llvmc>"
+            "-DCLANG=${ORE_SOURCE_I64_CLANG}"
+            "-DRUNTIME=${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/oreslang/runtime/NativeStringRegion.c"
+            "-DINCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/void-implicit-return"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/void_implicit_return.cmake")
+    set_tests_properties(native_void_implicit_return PROPERTIES TIMEOUT 180)
     # First executable-level tree-shaking proof: main/pub roots plus transitive
     # direct calls. Size is measured but not thresholded for this tiny ELF fixture.
     add_test(NAME native_tree_shaking_direct_calls
@@ -3777,7 +4084,7 @@ if(BUILD_TESTING)
                     --clang "${ORE_CLANG}"
                     --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-rt-scalar-step-positive.ores"
                     --harness "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_rt_scalar_step_harness.c")
-            set_tests_properties(native_rt_scalar_frame_aot_two_tasks PROPERTIES TIMEOUT 180)
+            set_tests_properties(native_rt_scalar_frame_aot_two_tasks PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
             # Separate real linked guest sanitizer execution: flags are passed
             # to the Rust driver, which instruments both guest IR and C oracle.
             # Never count ordinary CMake/compiler sanitizer flags as evidence.
@@ -3788,7 +4095,7 @@ if(BUILD_TESTING)
                     --clang "${ORE_CLANG}"
                     --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native-rt-scalar-step-positive.ores"
                     --harness "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_rt_scalar_step_harness.c")
-            set_tests_properties(native_rt_scalar_frame_aot_sanitizers PROPERTIES TIMEOUT 300)
+            set_tests_properties(native_rt_scalar_frame_aot_sanitizers PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
         else()
             # This is a required security regression gate. A missing Rust
             # toolchain must not silently remove the LLVM frame tests from
@@ -3815,7 +4122,7 @@ if(BUILD_TESTING)
                 "-DHARNESS=${CMAKE_CURRENT_SOURCE_DIR}/tests/native_rt_scalar_step_harness.c"
                 "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-rt-scalar-frame-integrity"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_rt_scalar_frame_integrity_aot.cmake")
-        set_tests_properties(native_rt_scalar_frame_integrity_aot PROPERTIES TIMEOUT 600)
+        set_tests_properties(native_rt_scalar_frame_integrity_aot PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     endif()
     find_program(ORE_NODE NAMES node nodejs)
     if(ORE_NODE)
@@ -3877,6 +4184,9 @@ if(BUILD_TESTING)
         PROPERTIES TIMEOUT 120)
 
     if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Each native HTTP guest compiles and links its full C/C++ runtime
+        # inside a fixed 90-second build budget. Prevent concurrent heavy
+        # compiler/linker tests from consuming that per-guest budget.
         foreach(mode IN ITEMS release sanitizer)
             set(native_http_extra)
             if(mode STREQUAL "sanitizer")
@@ -3886,13 +4196,13 @@ if(BUILD_TESTING)
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_http_build_and_test.py"
                     --compiler "$<TARGET_FILE:oreslang-llvmc>" --clang "${ORE_RT_AOT_CLANG}"
                     --cxx "${ORE_RT_AOT_CXX}" --root "${CMAKE_CURRENT_SOURCE_DIR}" ${native_http_extra})
-            set_tests_properties(native_http_compiled_actor_${mode} PROPERTIES TIMEOUT 180)
+            set_tests_properties(native_http_compiled_actor_${mode} PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
             foreach(profile IN ITEMS terminal isolated unary serial reentrant serial-timer concurrent-timer)
                 add_test(NAME native_http_compiled_actor_${profile}_${mode}
                     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_http_build_and_test.py"
                         --compiler "$<TARGET_FILE:oreslang-llvmc>" --clang "${ORE_RT_AOT_CLANG}"
                         --cxx "${ORE_RT_AOT_CXX}" --root "${CMAKE_CURRENT_SOURCE_DIR}" --profile ${profile} ${native_http_extra})
-                set_tests_properties(native_http_compiled_actor_${profile}_${mode} PROPERTIES TIMEOUT 180)
+                set_tests_properties(native_http_compiled_actor_${profile}_${mode} PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
             endforeach()
         endforeach()
         add_test(NAME native_http_actor_descriptor_inventory
@@ -4231,6 +4541,21 @@ if(BUILD_TESTING)
         --run 42 --clang "${ORE_SOURCE_I64_CLANG}")
     set_tests_properties(native_six_backend_i64_49 PROPERTIES TIMEOUT 90)
 
+    # Actual .atto source-compiler admission: raw pointer/effect syntax MUST
+    # fail before native IR until trusted grants, effects, and AOT are complete.
+    oreslang_contract_test(native_trusted_pointer_unsafe_failclosed
+        trusted-pointer-unsafe-unlowered.atto
+        --diagnostic "unsafe is reserved until checked unsafe effects and backend lowering exist")
+    oreslang_contract_test(native_trusted_pointer_wrapper_failclosed
+        trusted-pointer-wrapper-unlowered.atto
+        --diagnostic "native Pointer<T> full-AOT lowering unsupported")
+    foreach(pointer_case IN ITEMS type raw-type)
+        oreslang_contract_test(native_trusted_pointer_${pointer_case}_failclosed
+            trusted-pointer-${pointer_case}-unlowered.atto
+            --diagnostic "NATIVE_POINTER_CAPABILITY_UNSUPPORTED")
+    endforeach()
+    oreslang_contract_test(native_trusted_pointer_comment_safe
+        trusted-pointer-comment-safe.atto --ir "ret i64 42")
 
     # HTTP actor source lowering is not verified on LLVM. These compiler-
     # negative fixtures must exercise the real oreslang-llvmc, not a host model.
@@ -4886,6 +5211,36 @@ if(BUILD_TESTING)
         oreslang_contract_test(native_dispatch_result_leading_angle_inferred_runtime
             dispatch-result-leading-angle-inferred-run.ores --run 42 --clang "${ORE_CLANG}")
     endif()
+    oreslang_contract_test(native_dispatch_result_mixed_match_ir
+        dispatch-result-mixed-match-run.ores --ir "ternary.merge")
+    if(ORE_CLANG)
+        oreslang_contract_test(native_dispatch_result_mixed_match_runtime
+            dispatch-result-mixed-match-run.ores --run 42 --clang "${ORE_CLANG}")
+    endif()
+    oreslang_contract_test(native_dispatch_result_mixed_switch_ir
+        dispatch-result-mixed-switch-run.ores --ir "ternary.merge")
+    if(ORE_CLANG)
+        oreslang_contract_test(native_dispatch_result_mixed_switch_runtime
+            dispatch-result-mixed-switch-run.ores --run 42 --clang "${ORE_CLANG}")
+    endif()
+    oreslang_contract_test(native_dispatch_result_postfix_block_ir
+        dispatch-result-postfix-block-run.ores --ir "ternary.merge")
+    if(ORE_CLANG)
+        oreslang_contract_test(native_dispatch_result_postfix_block_runtime
+            dispatch-result-postfix-block-run.ores --run 42 --clang "${ORE_CLANG}")
+    endif()
+    oreslang_contract_test(native_dispatch_result_duplicate_annotation
+        dispatch-result-duplicate-annotation.ores --diagnostic "duplicate native dispatch result annotation")
+    oreslang_contract_test(native_dispatch_result_duplicate_leading
+        dispatch-result-duplicate-leading.ores --diagnostic "duplicate native dispatch result annotation")
+    oreslang_contract_test(native_dispatch_result_duplicate_postfix
+        dispatch-result-duplicate-postfix.ores --diagnostic "duplicate native dispatch result annotation")
+    oreslang_contract_test(native_dispatch_result_switch_mismatch
+        dispatch-result-switch-mismatch.ores --diagnostic "impossible native cast")
+    oreslang_contract_test(native_dispatch_result_split_fat_arrow
+        dispatch-result-split-fat-arrow.ores --diagnostic "native dispatch result clause requires contiguous fat arrow")
+    oreslang_contract_test(native_dispatch_result_missing_angle
+        dispatch-result-missing-angle.ores --diagnostic ">")
     oreslang_contract_test(native_dispatch_replay_unsafe_subject_rejected
         dispatch-replay-unsafe-subject.ores
         --diagnostic "native value switch subject must be a replay-safe scalar expression")
@@ -4956,15 +5311,48 @@ if(BUILD_TESTING)
         native-option-spoof-class-reject.ores
         --diagnostic "native builtin Result/Option names cannot be redefined as classes"
         --parser-diagnostic)
-    oreslang_contract_test(native_critical_actor_state_not_lowered critical-handle-state-using.ores --diagnostic "native actor state { ... } requires sealed handle_state lowering")
+    # AttoLang critical/suspends and Copy-ownership parity programs.
+    oreslang_contract_test(atto_parity_critical_only_unlowered
+        atto-critical-only-unlowered.atto --diagnostic "E_CRITICAL_UNLOWERED")
+    oreslang_contract_test(atto_parity_critical_read_unlowered
+        atto-critical-read-unlowered.atto --diagnostic "native reader/writer critical declaration requires")
+    oreslang_contract_test(atto_parity_critical_suspends_fnc
+        atto-critical-suspends-fnc.atto --diagnostic "E_CRITICAL_SUSPENDS_DECL")
+    oreslang_contract_test(atto_parity_critical_suspends_trivia
+        atto-critical-suspends-trivia.atto --diagnostic "E_CRITICAL_SUSPENDS_DECL")
+    oreslang_contract_test(atto_parity_suspends_critical_routine
+        atto-suspends-critical-routine.atto --diagnostic "E_CRITICAL_SUSPENDS_DECL")
+    oreslang_contract_test(atto_parity_suspends_critical_trivia
+        atto-suspends-critical-trivia.atto --diagnostic "E_CRITICAL_SUSPENDS_DECL")
+    oreslang_contract_test(atto_parity_protected_state_unlowered
+        atto-protected-state-unlowered.atto --diagnostic "STATE_CONTAINER_BACKEND_UNSUPPORTED")
+    oreslang_contract_test(atto_parity_share_move_only_array
+        atto-share-move-only-array.atto --diagnostic "is non-Copy and cannot escape")
+    oreslang_contract_test(atto_parity_share_move_only_class
+        atto-share-move-only-class.atto --diagnostic "class is non-Copy")
+    if(ORE_CLANG)
+        oreslang_contract_test(atto_parity_copyable_copy
+            atto-copyable-copy.atto --run 42 --clang "${ORE_CLANG}")
+        oreslang_contract_test(atto_parity_copyable_share
+            atto-copyable-share.atto --run 42 --clang "${ORE_CLANG}")
+        oreslang_contract_test(atto_parity_copyable_take
+            atto-copyable-take.atto --run 42 --clang "${ORE_CLANG}")
+    endif()
+
+    # The bounded native hosted HTTP profile now lowers sealed scalar guards.
+    # A general DATA receive with guarded state still needs a separate ABI.
+    oreslang_contract_test(native_critical_actor_state_not_lowered critical-handle-state-using.ores
+        --diagnostic "native sealed state profile requires a suspending hosted String HTTP receive")
+    oreslang_contract_test(native_critical_actor_state_hosted_scalar_guard critical-handle-state-hosted.ores
+        --ir "call i32 @ores_actor_i64_heap_field_try_write" --verify-object --clang "${ORE_CLANG}")
     oreslang_contract_test(native_requires_rejects_unverified_wcet requires-unverified.ores --diagnostic "native requires clause awaits verified")
-    oreslang_contract_test(native_actor_state_sealed_until_lowering state-sealed-unsupported.ores --diagnostic "native actor state")
-    # #309: a reference-backed List[int] actor map must never bypass the
-    # current fail-closed sealed-state frontend. The old #309 diagnostic
-    # expected fixed-int parser admission which main no longer implements.
+    oreslang_contract_test(native_actor_state_sealed_until_lowering state-sealed-unsupported.ores
+        --diagnostic "E_STATE_ACCESS: sealed actor state requires a scoped handle_state guard")
+    # #309: a reference-backed List<int> requires a checked owning storage
+    # profile before a scoped snapshot may be lowered.
     oreslang_contract_test(native_actor_list_snapshot_still_unlowered
         actor-state-list-int-current-main-reject.ores
-        --diagnostic "native actor state { ... } requires sealed handle_state lowering")
+        --diagnostic "native actor state with non-scalar fields requires sealed handle_state lowering with checked owning storage")
     # #297/#333: provisional raw i64 try_add status is NOT a public typed
     # Result<void,ArrayError>. Both consumed and discarded forms fail closed.
     oreslang_contract_test(native_array_try_add_scalar_status_unavailable
@@ -5012,6 +5400,12 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm32_target_ir_test.py"
             "$<TARGET_FILE:oreslang-llvmc>"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/constant-main.ores")
+    add_test(NAME native_explicit_android_aarch64_target_ir
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/android_aarch64_target_ir_test.py"
+            "$<TARGET_FILE:oreslang-llvmc>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/android-aarch64-scalar.ores")
+    set_tests_properties(native_explicit_android_aarch64_target_ir PROPERTIES TIMEOUT 30)
     oreslang_contract_test(module_main module-main.ores --ir "demo.main")
     # Compile-time i64 contract subset: actually type-check a module before
     # emitting verified IR, then link/run a native main. Cross-unit imports and
@@ -5384,6 +5778,26 @@ if(BUILD_TESTING)
     oreslang_contract_test(native_owned_local_shared_borrow owned-local-shared-borrow.ores --ir "llvm.lifetime.end")
     oreslang_contract_test(native_owned_local_mutable_borrow owned-local-mutable-borrow.ores --ir "llvm.lifetime.end")
     oreslang_contract_test(reject_actor unsupported-actor.ores --diagnostic "actor requires at least one scalar field")
+    # New unary/stream/network actor declarations may not be silently lowered
+    # to the old fixed-int on_message native actor subset.
+    oreslang_contract_test(native_actor_middleware_next_val_fails_closed source-actor-middleware-next-val-unsupported.ores
+        --diagnostic "native @ActorMiddleware requires typed actor-turn middleware")
+    oreslang_contract_test(native_actor_middleware_fails_closed source-actor-middleware-unsupported.ores
+        --diagnostic "native @ActorMiddleware requires typed actor-turn middleware")
+    oreslang_contract_test(native_supervisor_middleware_fails_closed source-supervisor-middleware-unsupported.ores
+        --diagnostic "native @SupervisorMiddleware requires trusted supervisor")
+    oreslang_contract_test(native_unary_role_fails_closed source-unary-role-unsupported.ores
+        --diagnostic "requires typed unary/stream source dispatch")
+    oreslang_contract_test(native_stream_role_fails_closed source-stream-role-unsupported.ores
+        --diagnostic "requires typed unary/stream source dispatch")
+    oreslang_contract_test(native_http_actor_fails_closed source-http-actor-unsupported.ores
+        --diagnostic "HTTP_ACTOR_BACKEND_UNSUPPORTED")
+    oreslang_contract_test(native_tcp_actor_fails_closed source-tcp-actor-unsupported.ores
+        --diagnostic "requires typed unary/stream source dispatch")
+    oreslang_contract_test(native_websocket_actor_fails_closed source-websocket-actor-unsupported.ores
+        --diagnostic "requires typed unary/stream source dispatch")
+    oreslang_contract_test(native_unary_http_actor_fails_closed source-unary-http-actor-unsupported.ores
+        --diagnostic "requires typed unary/stream source dispatch")
     # Hierarchy and protocol contracts are Java-only at present; the native
     # scalar actor subset must reject before emitting IR or a guest artifact.
     foreach(hierarchy_case IN ITEMS inheritance interface trait)
@@ -5658,7 +6072,7 @@ if(BUILD_TESTING)
                 --compiler "$<TARGET_FILE:oreslang-llvmc>"
                 --clang "${ORE_CLANG}"
                 --root "${CMAKE_CURRENT_SOURCE_DIR}" --sanitize)
-        set_tests_properties(source_actor_compiled_native_asan_ubsan PROPERTIES TIMEOUT 420)
+        set_tests_properties(source_actor_compiled_native_asan_ubsan PROPERTIES TIMEOUT 420 RUN_SERIAL TRUE)
 
         # Intermediate genuine guest execution bridge: compile .atto scalar
         # segments to LLVM IR, link the real native retained DATA/WAKE
@@ -6941,6 +7355,11 @@ if(BUILD_TESTING)
     target_include_directories(oreslang-effect-unwind-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
     target_compile_options(oreslang-effect-unwind-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     add_test(NAME native_typed_exception_unwind COMMAND oreslang-effect-unwind-test)
+    add_executable(atto-effect-unwind-guest-profile-test tests/effect_unwind_guest_profile_test.cpp)
+    target_include_directories(atto-effect-unwind-guest-profile-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_features(atto-effect-unwind-guest-profile-test PRIVATE cxx_std_17)
+    target_compile_options(atto-effect-unwind-guest-profile-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_guest_exception_cleanup_profile COMMAND atto-effect-unwind-guest-profile-test)
     # Primitive-only native Assert ABI substrate; imported source execution
     # and compiler-emitted trap remain separately gated.
     add_executable(oreslang-native-assert-scalar-abi-test
@@ -7035,6 +7454,18 @@ if(BUILD_TESTING)
     set_tests_properties(native_immutable_snapshot_critical_publication_host_only
         PROPERTIES TIMEOUT 45)
 
+
+    # Native host substrate test: immediate try-critical never queues or
+    # bypasses a FIFO waiter. Not source-level Oreslang guest execution.
+    add_executable(oreslang-critical-try-admission-test tests/critical_try_admission_test.cpp)
+    target_include_directories(oreslang-critical-try-admission-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_link_libraries(oreslang-critical-try-admission-test PRIVATE Threads::Threads)
+    target_compile_options(oreslang-critical-try-admission-test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME native_logical_try_critical_fifo
+        COMMAND oreslang-critical-try-admission-test)
+    set_tests_properties(native_logical_try_critical_fifo PROPERTIES TIMEOUT 30)
     add_executable(oreslang-function-effects-test tests/function_effects_test.cpp)
     target_include_directories(oreslang-function-effects-test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
@@ -7375,12 +7806,12 @@ if(BUILD_TESTING)
     # existing compiler-owned contract harness / exact-tree CI configuration.
     oreslang_contract_test(native_ownership_bang_copy_compact_guest
         ownership-bang-v1/copy-compact-native.atto
-        --run 42 --clang "${ORE_CLANG}")
+        --diagnostic "E_BANG_KEYWORD_WHITESPACE")
     oreslang_contract_test(native_ownership_bang_copy_spaced_guest
         ownership-bang-v1/copy-spaced-native.atto
         --run 42 --clang "${ORE_CLANG}")
     oreslang_contract_test(native_ownership_bang_copy_deep_scalars_guest
-        ownership-bang-v1/copy-deep-scalars-native.atto
+        ownership-bang-v1/copy-deep-scalars-native-separated.atto
         --run 42 --clang "${ORE_CLANG}")
     oreslang_contract_test(native_ownership_bang_take_guest
         ownership-bang-v1/take-native.atto
@@ -7411,7 +7842,7 @@ if(BUILD_TESTING)
     foreach(mode IN ITEMS 0 2)
         oreslang_contract_test(native_ownership_bang_copy_compact_O${mode}
             ownership-bang-v1/copy-compact-native.atto
-            --run 42 --clang "${ORE_CLANG}" --opt-level "${mode}")
+            --diagnostic "E_BANG_KEYWORD_WHITESPACE")
         oreslang_contract_test(native_ownership_bang_copy_spaced_O${mode}
             ownership-bang-v1/copy-spaced-native.atto
             --run 42 --clang "${ORE_CLANG}" --opt-level "${mode}")
@@ -7449,10 +7880,10 @@ if(BUILD_TESTING)
         ownership-bang-v1/take-after-use-spaced-reject.atto
         --diagnostic "E_MOVED: use of explicitly moved int")
     oreslang_contract_test(native_ownership_bang_escaping_borrow_reject
-        ownership-bang-v1/borrow-escape-reject.atto
+        ownership-bang-v1/borrow-escape-reject-separated.atto
         --diagnostic "borrowed reference may only be passed")
     oreslang_contract_test(native_ownership_bang_share_class_reject
-        ownership-bang-v1/share-class-reject.atto
+        ownership-bang-v1/share-class-reject-separated.atto
         --diagnostic "class is non-Copy")
     oreslang_contract_test(native_ownership_bang_copy_deep_graph_reject
         ownership-bang-v1/copy-deep-string-reject.atto
@@ -7641,7 +8072,8 @@ if(BUILD_TESTING)
         else()
             add_test(NAME native_class_string_parity_${mode} COMMAND "${CMAKE_COMMAND}" -E false)
         endif()
-        # Each suite independently compiles and executes hundreds of native guests.
+        # Each suite independently builds and executes hundreds of native guest runs.
+        # Protect its existing deadline from concurrent compiler/sanitizer work.
         set_tests_properties(native_class_string_parity_${mode} PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     endforeach()
     # Unary + now lowers as an int-only identity under the existing typed
@@ -8235,6 +8667,9 @@ if(BUILD_TESTING)
         oreslang_contract_test(attoxp_scalar_guest_reset0 ../../contracts/attoxp-scalar-v1/reset-zero.atto --run 0 --clang "${ORE_CLANG}")
         oreslang_contract_test(attoxp_scalar_guest_multiply42 ../../contracts/attoxp-scalar-v1/multiply-42.atto --run 42 --clang "${ORE_CLANG}")
 
+        add_test(NAME attoxp_counter_negative_capture_budget
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_attoxp_counter_llvm_negative.py")
+        set_tests_properties(attoxp_counter_negative_capture_budget PROPERTIES TIMEOUT 15)
         oreslang_contract_test(native_exec_forward_call forward-call-main.ores --run 42 --clang "${ORE_CLANG}")
         oreslang_contract_test(native_exec_arithmetic return-arithmetic.ores --run 28 --clang "${ORE_CLANG}")
         oreslang_contract_test(native_exec_owned_stack_class owned-stack-class.ores --run 13 --clang "${ORE_CLANG}")
@@ -9800,6 +10235,34 @@ if(BUILD_TESTING)
   set_tests_properties(value_boundary_admission PROPERTIES TIMEOUT 60)
 endif()
 
+if(BUILD_TESTING)
+    # Host-only persistent immutable actor map + non-capturing reducer proof.
+    # This does NOT enable source-language PersistentMap or claim native HAMT parity.
+    add_executable(oreslang-native-persistent-actor-map-test
+        tests/native_persistent_actor_map_test.cpp)
+    target_include_directories(oreslang-native-persistent-actor-map-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-persistent-actor-map-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    add_test(NAME native_persistent_actor_map_host_prototype
+        COMMAND oreslang-native-persistent-actor-map-test)
+    set_tests_properties(native_persistent_actor_map_host_prototype
+        PROPERTIES TIMEOUT 20)
+endif()
+
+if(BUILD_TESTING)
+    # Host-only ownership/type boundary: Sendable DATA != wire Serializable != CONTROL.
+    add_executable(oreslang-native-actor-message-boundary-test
+        tests/native_actor_message_boundary_test.cpp)
+    target_include_directories(oreslang-native-actor-message-boundary-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_compile_options(oreslang-native-actor-message-boundary-test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    add_test(NAME native_actor_data_control_boundary_host_prototype
+        COMMAND oreslang-native-actor-message-boundary-test)
+    set_tests_properties(native_actor_data_control_boundary_host_prototype
+        PROPERTIES TIMEOUT 20)
+endif()
 # Cross-family composition is not source-supported on native LLVM yet.
 # Keep unsupported syntax fail-closed until each case has real guest execution.
 if(BUILD_TESTING)

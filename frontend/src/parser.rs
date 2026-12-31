@@ -2265,7 +2265,7 @@ impl Parser {
                 return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
                     "closed scalar match prefix requires explicitly typed fixed int bindings"));
             }
-            arm.body.push(Stmt::Assign { name: slot.clone(), value, pos: ret_pos });
+            arm.body.push(Stmt::Assign { name: slot.clone(), value, arrow: false, pos: ret_pos });
         }
         if seen != [true, true] {
             return Err(Diagnostic::new(pos, "E_MATCH_VALUE", "incomplete bool value match"));
@@ -2394,25 +2394,11 @@ impl Parser {
             }
             // Contextual explicit assignment to an existing local. Reuse the
             // existing Stmt::Assign checker/lowering, including mutability,
-            // type and scope checks; do not admit new lvalue forms here.
-            // Closed scalar transfer pilot: a contiguous arrow and literal
-            // int/bool RHS only. The existing assignment checker decides
-            // target identity, mutability and type; no ownership transfer
-            // for aggregate or reference expressions is inferred.
-            Some("set") if matches!(self.peek_at(1), Tok::Ident(_))
-                && *self.peek_at(2) == Tok::Lt && *self.peek_at(3) == Tok::Minus
-                && self.toks.get(self.i+2).zip(self.toks.get(self.i+3)).is_some_and(|(a,b)|
-                    a.pos.line==b.pos.line && a.pos.col.checked_add(1)==Some(b.pos.col)) => {
-                self.advance();
-                let (name, _) = self.ident("a local variable name")?;
-                self.expect(Tok::Lt, "'<'")?;
-                self.expect(Tok::Minus, "'-'")?;
-                let value=self.parse_expr()?;
-                if !matches!(&value.kind, ExprKind::Int(Some(_)) | ExprKind::Bool(_)) {
-                    return Err(Diagnostic::new(value.pos,"E_OWNERSHIP","scalar replacement arrow requires an intrinsic literal"));
-                }
+            // type, move and scope checks; do not admit new lvalue forms here.
+            Some("set") if self.set_arrow_ahead() => {
+                let stmt = self.parse_set_arrow()?;
                 self.terminator()?;
-                Ok(Stmt::Assign {name,value,pos})
+                Ok(stmt)
             }
             Some("set") if matches!(self.peek_at(1), Tok::Ident(_))
                 && *self.peek_at(2) == Tok::Assign =>
@@ -2524,6 +2510,7 @@ impl Parser {
                                 }), Box::new(value)),
                                 pos: at,
                             },
+                            arrow: false,
                             pos,
                         }),
                         _ => Err(Diagnostic::new(at, "E_ASSIGN_TARGET",
@@ -2544,7 +2531,7 @@ impl Parser {
                     return match e.kind {
                         ExprKind::Var(name) => {
                             let value = value_of(self)?;
-                            Ok(Stmt::Assign { name, value, pos })
+                            Ok(Stmt::Assign { name, value, arrow: false, pos })
                         }
                         ExprKind::Member(target, field) => {
                             let value = value_of(self)?;
@@ -3897,15 +3884,19 @@ impl Parser {
             None
         } else {
             let upos = self.pos();
-            let (name, _) = self.ident("a loop variable")?;
-            if self.eat(&Tok::PlusPlus) {
-                Some(Box::new(incr(name, upos, BinOp::Add)))
-            } else if self.eat(&Tok::MinusMinus) {
-                Some(Box::new(incr(name, upos, BinOp::Sub)))
+            if self.is_word("set") && self.set_arrow_ahead() {
+                Some(Box::new(self.parse_set_arrow()?))
             } else {
-                self.expect(Tok::Assign, "'++', '--' or '='")?;
-                let value = self.parse_expr()?;
-                Some(Box::new(Stmt::Assign { name, value, pos: upos }))
+                let (name, _) = self.ident("a loop variable")?;
+                if self.eat(&Tok::PlusPlus) {
+                    Some(Box::new(incr(name, upos, BinOp::Add)))
+                } else if self.eat(&Tok::MinusMinus) {
+                    Some(Box::new(incr(name, upos, BinOp::Sub)))
+                } else {
+                    self.expect(Tok::Assign, "'++', '--' or '='")?;
+                    let value = self.parse_expr()?;
+                    Some(Box::new(Stmt::Assign { name, value, arrow: false, pos: upos }))
+                }
             }
         };
         if paren {
@@ -3921,12 +3912,33 @@ impl Parser {
         })
     }
 
+    /// `set NAME <-`, with the two arrow tokens touching. The caller has
+    /// already matched `set`; `< -` stays a comparison with a negation.
+    fn set_arrow_ahead(&self) -> bool {
+        matches!(self.peek_at(1), Tok::Ident(_))
+            && *self.peek_at(2) == Tok::Lt
+            && *self.peek_at(3) == Tok::Minus
+            && self.toks.get(self.i + 2).zip(self.toks.get(self.i + 3)).is_some_and(|(a, b)| {
+                a.pos.line == b.pos.line && a.pos.col.checked_add(1) == Some(b.pos.col)
+            })
+    }
+
+    fn parse_set_arrow(&mut self) -> R<Stmt> {
+        let pos = self.pos();
+        self.expect_word("set")?;
+        let (name, _) = self.ident("a local variable name")?;
+        self.expect(Tok::Lt, "'<'")?;
+        self.expect(Tok::Minus, "'-'")?;
+        let value = self.parse_expr()?;
+        Ok(Stmt::Assign { name, value, arrow: true, pos })
+    }
+
     fn parse_simple_assign(&mut self) -> R<Stmt> {
         let pos = self.pos();
         let (name, _) = self.ident("a variable name")?;
         self.expect(Tok::Assign, "'='")?;
         let value = self.parse_expr()?;
-        Ok(Stmt::Assign { name, value, pos })
+        Ok(Stmt::Assign { name, value, arrow: false, pos })
     }
 
     // ---------------------------------------------------------- expressions
@@ -4936,6 +4948,7 @@ fn incr(name: String, pos: Pos, op: BinOp) -> Stmt {
             kind: ExprKind::Binary(op, Box::new(var), Box::new(one)),
             pos,
         },
+        arrow: false,
         pos,
     }
 }

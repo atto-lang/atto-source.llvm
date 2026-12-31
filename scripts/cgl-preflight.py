@@ -64,6 +64,12 @@ def inspect_elf(path):
             kind, machine, version = struct.unpack_from("<HHI", hdr, 16)
             if kind not in (2, 3) or version != 1:
                 raise ValueError("not a supported ELF executable or PIE")
+            # The pilot is intentionally restricted to two native target ABIs.
+            # Keep the architecture gate in inspect_elf as well as preflight
+            # so direct consumers cannot treat unknown e_machine as admitted.
+            if machine not in MACHINES.values():
+                raise ValueError("unsupported ELF machine architecture")
+            entry = struct.unpack_from("<Q", hdr, 24)[0]
             phoff = struct.unpack_from("<Q", hdr, 32)[0]
             ehsize, phentsize, phnum = struct.unpack_from("<HHH", hdr, 52)
             if ehsize != 64 or phentsize != 56 or not 1 <= phnum <= MAX_PROGRAM_HEADERS:
@@ -73,12 +79,23 @@ def inspect_elf(path):
             f.seek(phoff)
             phdrs = f.read(phnum * phentsize)
             has_load = False
+            has_executable_load = False
+            entry_in_executable_load = False
             interp = None
             for i in range(phnum):
-                p_type, _, p_offset, p_vaddr, _, p_filesz, p_memsz, p_align = struct.unpack_from(
+                p_type, p_flags, p_offset, p_vaddr, _, p_filesz, p_memsz, p_align = struct.unpack_from(
                     "<IIQQQQQQ", phdrs, i * phentsize)
                 if p_type == 1:
+                    # Carrier-oriented deployments must not admit a mapping that
+                    # is simultaneously writable and executable.
+                    if (p_flags & 0x3) == 0x3:
+                        raise ValueError("ELF PT_LOAD has writable executable mapping")
+                    if p_flags & 0x1:
+                        has_executable_load = True
                     has_load = True
+                if p_type == 0x6474e551 and p_flags & 0x1:
+                    raise ValueError("ELF requests executable PT_GNU_STACK")
+                if p_type == 1:
                     if p_offset > st.st_size or p_filesz > st.st_size - p_offset:
                         raise ValueError("ELF PT_LOAD extends beyond file")
                     # The loader cannot map more bytes from the file than the
@@ -98,6 +115,14 @@ def inspect_elf(path):
                         raise ValueError("ELF PT_LOAD alignment is not a power of two")
                     if p_align > 1 and (p_vaddr % p_align) != (p_offset % p_align):
                         raise ValueError("ELF PT_LOAD alignment/offset mismatch")
+                    if p_flags & 1:
+                        if p_filesz == 0:
+                            raise ValueError("ELF executable PT_LOAD has no file-backed bytes")
+                        end = p_vaddr + p_filesz
+                        if end > (1 << 64):
+                            raise ValueError("ELF executable PT_LOAD virtual range overflows")
+                        if p_vaddr <= entry < end:
+                            entry_in_executable_load = True
                 if p_type == 3:
                     if interp is not None:
                         raise ValueError("ELF has multiple PT_INTERP segments")
@@ -117,6 +142,10 @@ def inspect_elf(path):
                         raise ValueError("ELF interpreter must be an absolute path")
             if not has_load:
                 raise ValueError("ELF lacks loadable segments")
+            if not has_executable_load:
+                raise ValueError("ELF lacks an executable PT_LOAD segment")
+            if not entry_in_executable_load:
+                raise ValueError("ELF entry point is outside file-backed executable PT_LOAD")
             if kind == 3 and interp is None:
                 raise ValueError("ET_DYN without interpreter is not admitted by pilot")
             if interp is not None and not os.path.isfile(interp):

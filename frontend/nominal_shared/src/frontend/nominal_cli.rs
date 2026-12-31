@@ -159,12 +159,20 @@ impl Checker<'_> {
                     Value::Field(class, 1, Box::new(Value::Local(local))),
                 ));
             }
+            let taken = self.state_taken.clone();
             let (body, returned) = self.statements(&mut arm_scope, body)?;
+            if !returned && self.state_taken != taken {
+                return Err(error(
+                    "critical state take must agree on every continuing branch",
+                ));
+            }
+            self.state_taken = taken;
             selected.extend(body);
             all_terminate &= returned;
             if !returned {
                 continuing_reply |= self.claimed_http;
                 if let Some(previous) = &mut continuing {
+                    Self::check_request_join(scope, previous, &arm_scope)?;
                     for (name, binding) in scope.iter() {
                         if matches!(binding.ty, Ty::TryWrite(_))
                             && previous[name].moved != arm_scope[name].moved

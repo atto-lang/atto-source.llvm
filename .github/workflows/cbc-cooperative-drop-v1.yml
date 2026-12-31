@@ -1,0 +1,47 @@
+name: CBC cooperative destructor execution (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/CbcCooperativeDropV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/CbcDropOrderV1.hpp'
+      - 'verification/cooperative-drop-v1.cpp'
+      - 'formal/CbcCooperativeDropV1.smt2'
+      - '.github/workflows/cbc-cooperative-drop-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head cooperative cleanup
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -Isrc/main/cpp/oreslang/runtime verification/cooperative-drop-v1.cpp -o "$RUNNER_TEMP/coop-$opt"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/main/cpp/oreslang/runtime verification/cooperative-drop-v1.cpp -o "$RUNNER_TEMP/coop-san"
+          for mode in 0 3 san; do
+            ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/coop-$mode" > "$RUNNER_TEMP/coop-$mode.tsv" 2> "$RUNNER_TEMP/coop-$mode.log"
+            grep -Fx 'CBC_COOP_DROP_PASS cases=122880 admitted=24030 callbacks=12330 cancelled=3808 paused=10140 controls=3' "$RUNNER_TEMP/coop-$mode.log"
+            test "$(wc -l < "$RUNNER_TEMP/coop-$mode.tsv")" -eq 122880
+            printf '%s  %s\n' 71cff4db7af0c3442f5ee995fd71716c1ffbff3758794293b2123a632b5b0af5 "$RUNNER_TEMP/coop-$mode.tsv" | sha256sum -c -
+          done
+          cmp "$RUNNER_TEMP/coop-0.tsv" "$RUNNER_TEMP/coop-3.tsv"
+          cmp "$RUNNER_TEMP/coop-0.tsv" "$RUNNER_TEMP/coop-san.tsv"
+          git diff --exit-code HEAD --
+      - name: Replay abstract cooperative cancellation invariant
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcCooperativeDropV1.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"

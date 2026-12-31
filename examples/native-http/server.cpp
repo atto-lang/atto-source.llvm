@@ -44,6 +44,7 @@
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/random.h>
+#include <sys/stat.h>
 
 #if !defined(ORES_NATIVE_HTTP_SOURCE_ROOT)
 extern "C" void oreslang_actor_HttpWorker_init(OresActorI64Heap*, uint64_t, uint64_t);
@@ -85,6 +86,8 @@ struct OresSourceHttpRootContextV1 {
     RootAwait wait_kind = RootAwait::none;
     std::uint64_t lane_index = 0;
     bool lane_active = false, lane_finished = false;
+    // The last runtime call failed because of this exchange's client, not the guest.
+    bool client_fault = false;
     OresDetachedStringScratch* string_scratch = nullptr;
     OresDetachedRecordScratch* record_scratch = nullptr;
     std::atomic<bool> response_done{true};
@@ -132,6 +135,46 @@ public:
     void set(int fd) { close(); fd_ = fd; }
     void close() { if (fd_ >= 0) { ::close(fd_); fd_ = -1; } }
 private: int fd_;
+};
+// A receipt path is claimed exclusively before source admission. Unless the
+// complete receipt is published, the claim is withdrawn, so a run which failed
+// to start can be retried with the same path. Only the file created here is
+// ever removed: an existing file, or one which replaced it, is left alone.
+class ReceiptFile {
+public:
+    ReceiptFile() = default;
+    ~ReceiptFile() {
+        struct stat found{};
+        if (claimed_ && ::lstat(path_.c_str(), &found) == 0
+                && found.st_dev == identity_.st_dev && found.st_ino == identity_.st_ino)
+            (void)::unlink(path_.c_str());
+    }
+    ReceiptFile(const ReceiptFile&) = delete;
+    ReceiptFile& operator=(const ReceiptFile&) = delete;
+    void claim(const std::string& path) {
+        require(!claimed_ && fd_.get() < 0);
+        path_ = path;
+        fd_.set(::open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600));
+        system_check(fd_.get() >= 0, "open carrier topology receipt");
+        system_check(::fstat(fd_.get(), &identity_) == 0, "inspect carrier topology receipt");
+        claimed_ = true;
+    }
+    void publish(std::string_view bytes) {
+        require(claimed_);
+        while (!bytes.empty()) {
+            const auto written = ::write(fd_.get(), bytes.data(), bytes.size());
+            if (written < 0 && errno == EINTR) continue;
+            system_check(written > 0, "write carrier topology receipt");
+            bytes.remove_prefix(static_cast<std::size_t>(written));
+        }
+        system_check(::close(fd_.release()) == 0, "close carrier topology receipt");
+        claimed_ = false;
+    }
+private:
+    std::string path_;
+    Fd fd_;
+    struct stat identity_{};
+    bool claimed_ = false;
 };
 void nonblocking(int fd) {
     system_check(::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK) >= 0, "O_NONBLOCK");
@@ -463,6 +506,7 @@ struct Actor {
     OresNativeActorScheduler* worker_pool = nullptr;
     OresNativeActorRef pool_supervisor{};
     bool reclaim_pending = false;
+    std::atomic<bool> deadline_waiting{false};
     std::atomic<bool> reclaim_ready{false};
     OresNativeActorRef ref{};
     OresActorI64Heap* heap = nullptr;
@@ -495,6 +539,7 @@ class Server {
     static constexpr std::uint64_t retry_slot = max_connections + 2;
     static constexpr std::uint64_t output_slot = max_connections + 3;
     static constexpr std::uint64_t pool_slot = output_slot + 2;
+    static constexpr std::uint64_t drain_slot = pool_slot + 1;
     struct IoCompletion {
         OresNativeWakeTicket ticket;
         OresNativeWakeOutcome outcome;
@@ -536,7 +581,7 @@ class Server {
     std::atomic<std::uint64_t> source_active_count{0}, source_accepted_count{0}, source_completed_count{0}, source_rejected_count{0}, source_peak_count{0};
     unsigned bound_port = 0;
     CarrierProfile carrier_profile;
-    Fd receipt_fd;
+    ReceiptFile receipt_file;
     SourceWorkerDomain source_shared, source_private;
     std::array<OresNativeActorRef, watch_shard_count> watch_shards{};
     http_client::Pool client_pool;
@@ -544,6 +589,13 @@ class Server {
     bool client_configured = false;
     OresNativeWakeTicket listener_watch{}, retry_watch{}, pool_watch{};
     std::uint64_t pool_generation = 0;
+    // shutdown(timeout): accepted exchanges get this long before they are aborted.
+    OresNativeWakeTicket drain_watch{};
+    std::atomic<std::int64_t> drain_timeout_ms{-1};
+    std::atomic<bool> drain_expired{false};
+    bool drain_due = false, drain_final = false;
+    // Extra time for actors that were only waiting for their deadline to retire.
+    static constexpr std::uint64_t retire_grace_ns = 250'000'000;
     std::uint64_t retry_generation = 0;
 #if defined(ORES_NATIVE_HTTP_SOURCE_ROOT)
     static constexpr bool source_root_mode = true;
@@ -594,10 +646,7 @@ public:
         const auto carriers = carrier_profile.control;
         if (!source_root_mode && carrier_profile.split())
             throw std::invalid_argument("split carrier profile requires a compiled source root");
-        if (!carrier_profile.receipt.empty()) {
-            receipt_fd.set(::open(carrier_profile.receipt.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600));
-            system_check(receipt_fd.get() >= 0, "open carrier topology receipt");
-        }
+        if (!carrier_profile.receipt.empty()) receipt_file.claim(carrier_profile.receipt);
         for (const auto& endpoint : connect_grants) (void)client_pool.grant(endpoint);
         if (receive_mode < 0 || receive_mode > 1) throw std::invalid_argument("invalid HTTP receive mode");
         if (heap_slots < 0 || heap_slots > 64) throw std::invalid_argument("invalid compiled actor heap layout");
@@ -773,7 +822,7 @@ public:
         if (ctx.staged == RootAwait::accept) {
             if (external_stop.load(std::memory_order_acquire)) publish_root_wait(ctx, ctx.staged, ORES_NATIVE_WAKE_CANCELLED);
             else if (root_accept_queue.has_ready()) publish_root_wait(ctx, ctx.staged, ORES_NATIVE_WAKE_READY);
-        } else if (ctx.staged == RootAwait::shutdown && transport_done.load(std::memory_order_acquire)) {
+        } else if (ctx.staged == RootAwait::shutdown && source_shutdown_done()) {
             publish_root_wait(ctx, ctx.staged, ORES_NATIVE_WAKE_READY);
         } else if (ctx.staged == RootAwait::output) {
             if (!queue_output(ctx.output_channel, scheduler, ctx.park_ticket, std::move(ctx.output), &ctx))
@@ -791,7 +840,8 @@ public:
         auto& c = connections[ctx.exchange_slot];
         c.close = true;
         if (ctx.streaming) { abort_root(); return; }
-        respond_root(500, "text/plain", "500\n");
+        if (ctx.client_fault) respond_root(400, "text/plain", "400\n");
+        else respond_root(500, "text/plain", "500\n");
     }
     void close_root_admission() {
         auto& ctx = *current_source_root;
@@ -907,7 +957,7 @@ public:
             if (!root_accept_queue.try_pop(slot)) continue;
             require(!ctx.storage && !ctx.record_scratch && !ctx.string_scratch && !ctx.retained.execution_id);
             ctx.lane_active = true;
-            ctx.lane_finished = false;
+            ctx.lane_finished = ctx.client_fault = false;
             ctx.retiring = false;
             ctx.staged = ctx.resumed = RootAwait::none;
             ctx.resume_pc = 0;
@@ -921,7 +971,7 @@ public:
             ++active;
             require(ores_native_actor_scheduler_try_send(scheduler, source_root, ctx.lane_index) == ORES_NATIVE_SEND_ACCEPTED);
         }
-        if (!active && transport_done.load(std::memory_order_acquire)) {
+        if (!active && source_shutdown_done()) {
             serve_running = false;
             serve_step = nullptr;
             serve_retire = nullptr;
@@ -972,7 +1022,7 @@ public:
                 ctx.retained = {};
             }
             ctx.lane_finished = true;
-            if (!success) {
+            if (!success && !ctx.client_fault) {
                 serve_failed = true;
                 stop_requested.store(true, std::memory_order_release);
                 notify_control();
@@ -1257,13 +1307,15 @@ public:
     bool source_shutdown_start(OresSourceHttpHandleV1 server, std::int64_t timeout) {
         if (!root_server_matches(server) || timeout < 0 || (current_source_root->exchange_handle && !current_source_root->exchange_moved)) return false;
         close_root_admission();
+        std::int64_t unset = -1;
+        (void)drain_timeout_ms.compare_exchange_strong(unset, timeout, std::memory_order_acq_rel);
         stop_requested.store(true, std::memory_order_release);
         notify_control();
         return true;
     }
     int source_shutdown(OresSourceHttpHandleV1 server, std::int64_t timeout, std::int64_t pc) {
         if (!source_shutdown_start(server, timeout)) return ORES_HTTP_AWAIT_DENIED;
-        if (transport_done.load(std::memory_order_acquire)) return ORES_HTTP_AWAIT_READY;
+        if (source_shutdown_done()) return ORES_HTTP_AWAIT_READY;
         return stage_root_wait(RootAwait::shutdown, pc) ? ORES_HTTP_AWAIT_PARKED : ORES_HTTP_AWAIT_DENIED;
     }
     int source_shutdown_future(OresSourceHttpHandleV1 server, std::int64_t timeout, OresSourceHttpHandleV1* out) {
@@ -1288,7 +1340,9 @@ public:
     std::uint64_t source_rejected() const { return source_rejected_count.load(std::memory_order_acquire); }
     std::uint64_t source_peak_active() const { return source_peak_count.load(std::memory_order_acquire); }
     unsigned source_port() const { return bound_port; }
-    bool source_shutdown_done() const { return transport_done.load(std::memory_order_acquire); }
+    bool source_shutdown_done() const {
+        return transport_done.load(std::memory_order_acquire) || drain_expired.load(std::memory_order_acquire);
+    }
     bool source_response_done() const { return current_source_root->response_done.load(std::memory_order_acquire); }
     OresNativeWakeOutcome source_response_outcome() const { return current_source_root->response_outcome.load(std::memory_order_acquire); }
 #endif
@@ -1426,7 +1480,9 @@ public:
         auto& domain = s.source_domain<isolated>();
         require(slot == s.actors.size() && payload == 0);
         require(ores_native_actor_scheduler_is_current_actor(domain.scheduler, domain.supervisor));
-        domain.control_queued.store(false, std::memory_order_release);
+        // An exchange, not a store: a notifier that still saw true relies on
+        // this turn seeing the work it published before.
+        (void)domain.control_queued.exchange(false, std::memory_order_acq_rel);
         std::size_t index;
         for (std::size_t count = 0; count < 64 && domain.reclaim_queue.try_pop(index); ++count) {
             auto& a = s.actors.at(index);
@@ -1518,6 +1574,7 @@ public:
                 ++a.abandoned_receives;
                 ++a.cleanup_turns;
                 if (waiting.deadline != ReceiveDeadline::none) {
+                    a.deadline_waiting.store(false, std::memory_order_release);
                     (void)ores_native_actor_scheduler_cancel_wake_timer(s.worker_scheduler(a), waiting.wake);
                     auto& c = s.connections[waiting.payload & 1023u];
                     c.close = true;
@@ -1647,7 +1704,9 @@ public:
 #endif
         require(index == s.actors.size() && payload == 0);
         require(ores_native_actor_scheduler_is_current_actor(s.scheduler, s.transport));
-        s.control_queued.store(false, std::memory_order_release);
+        // An exchange, not a store: a notifier that still saw true relies on
+        // this turn seeing the work it published before.
+        (void)s.control_queued.exchange(false, std::memory_order_acq_rel);
         s.control_turn();
     }
     bool reserve_receive_wake(Actor& a, Connection& c, std::size_t slot,
@@ -1753,11 +1812,13 @@ public:
         const auto remaining = elapsed < request_timeout_ns ? request_timeout_ns - elapsed : 1;
         if (!ores_native_actor_scheduler_arm_wake_timer(pool, waiting.wake, remaining))
             require(ores_native_actor_scheduler_publish_wake(pool, waiting.wake, ORES_NATIVE_WAKE_FAILED) == ORES_NATIVE_WAKE_PUBLISHED);
+        a.deadline_waiting.store(true, std::memory_order_release);
     }
     void finish_receive_deadline(Actor& a, PendingResponse& waiting, OresNativeWakeOutcome) {
         const auto payload = waiting.payload;
         auto& c = connections[payload & 1023u];
         const auto kind = waiting.deadline;
+        a.deadline_waiting.store(false, std::memory_order_release);
         require(c.busy && c.actor == a.index && c.exchange.token().generation == (payload >> 10));
         require(ores_native_actor_scheduler_complete_retained_data(worker_scheduler(a), waiting.retained));
         waiting = {};
@@ -2208,13 +2269,21 @@ public:
         for (unsigned n = 0; n < 256; ++n) {
             Fd client(::accept(listener.get(), nullptr, nullptr));
             if (client.get() < 0) {
-                if (errno == EINTR) continue;
+                if (errno == EINTR || errno == ECONNABORTED) continue;
                 if (errno == EAGAIN || errno == EWOULDBLOCK) return;
                 throw std::system_error(errno, std::generic_category(), "accept");
             }
-            nonblocking(client.get());
-            int one = 1;
-            system_check(::setsockopt(client.get(), IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) == 0, "TCP_NODELAY");
+            // A client may reset before it is accepted. macOS then refuses to
+            // set options on its socket, which ends only that connection.
+            try {
+                nonblocking(client.get());
+                int one = 1;
+                system_check(::setsockopt(client.get(), IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) == 0, "TCP_NODELAY");
+            } catch (const std::system_error& error) {
+                if (error.code().value() != EINVAL && error.code().value() != ECONNRESET) throw;
+                ++errors;
+                continue;
+            }
             auto it = std::find_if(connections.begin(), connections.end(), [](const auto& c) { return !c.used && c.incarnation != UINT32_MAX; });
             if (it == connections.end() || (!source_root_mode && live == listener_capacity)) { ++errors; continue; }
             auto i = static_cast<std::size_t>(it - connections.begin());
@@ -2373,7 +2442,7 @@ public:
                 completion_ns += now() - c.finished;
             }
             c.busy = false; c.progress = now();
-            if (c.aborted) { c.aborted = false; release(i); }
+            if (c.aborted || drain_expired.load(std::memory_order_relaxed)) { c.aborted = false; release(i); }
             else if (c.output.empty() && (c.post_wire_pending || c.root_reply)) {
                 finish_response(c, ORES_NATIVE_WAKE_READY);
                 if (!c.busy) {
@@ -2448,6 +2517,10 @@ public:
                 if (same_io(pool_watch, event.ticket)) pool_watch = {};
                 continue;
             }
+            if (event.ticket.continuation_slot == drain_slot) {
+                if (same_io(drain_watch, event.ticket)) { drain_watch = {}; drain_due = true; }
+                continue;
+            }
             if (event.ticket.continuation_slot == retry_slot) {
                 if (same_io(retry_watch, event.ticket)) retry_watch = {};
                 continue;
@@ -2491,6 +2564,38 @@ public:
                 retry_slot, retry_generation, 1, retry_generation, &retry_watch));
         require(ores_native_actor_scheduler_transfer_wake(scheduler, retry_watch));
         require(ores_native_actor_scheduler_arm_wake_timer(scheduler, retry_watch, 1000000));
+    }
+    void arm_drain_deadline() {
+        const auto timeout = drain_timeout_ms.load(std::memory_order_acquire);
+        if (!closing || timeout < 0 || drain_watch.slot_generation || drain_due || drain_expired.load(std::memory_order_relaxed)) return;
+        const std::uint64_t generation = drain_final ? 2 : 1;
+        require(ores_native_actor_scheduler_reserve_wake(scheduler, transport, transport,
+            drain_slot, generation, 1, generation, &drain_watch));
+        require(ores_native_actor_scheduler_transfer_wake(scheduler, drain_watch));
+        const auto milliseconds = static_cast<std::uint64_t>(std::min<std::int64_t>(timeout, 86400000));
+        require(ores_native_actor_scheduler_arm_wake_timer(scheduler, drain_watch,
+            drain_final ? retire_grace_ns : std::max<std::uint64_t>(milliseconds * 1000000, 1)));
+    }
+    void abort_undrained() {
+        for (std::size_t i = 0; i < connections.size(); ++i) {
+            auto& c = connections[i];
+            if (!c.used) continue;
+            // A handler still owns a busy exchange: only its client is cut off
+            // here, and the slot is released when the handler lets go of it.
+            if (c.busy) (void)::shutdown(c.fd.get(), SHUT_RDWR);
+            else release(i);
+        }
+    }
+    // An actor whose receive has returned but that never ended itself runs no
+    // guest code. It only waits for its request deadline, so end it now.
+    bool stop_deadline_waiters() {
+        bool stopped = false;
+        for (auto& a : actors)
+            if (a.deadline_waiting.exchange(false, std::memory_order_acq_rel)) {
+                (void)ores_native_actor_scheduler_stop_sealed(worker_scheduler(a), a.ref);
+                stopped = true;
+            }
+        return stopped;
     }
     void control_turn() {
         ++control_turns;
@@ -2550,8 +2655,30 @@ public:
             // The retry timer remains on the same scheduling carriers.
             if (terminal_actor && pending_dispatches) arm_retry();
         }
+        arm_drain_deadline();
+        if (drain_due && !drain_expired.load(std::memory_order_relaxed)) {
+            if (!drain_final) {
+                abort_undrained();
+                drain_final = true;
+                drain_due = false;
+                if (stop_deadline_waiters() && in_flight) arm_drain_deadline();
+                else drain_due = true;
+            }
+#if defined(ORES_NATIVE_HTTP_SOURCE_ROOT)
+            if (drain_due && in_flight) {
+                drain_expired.store(true, std::memory_order_release);
+                publish_root_wait(root_context, RootAwait::shutdown, ORES_NATIVE_WAKE_READY);
+                for (auto& lane : serve_lanes) publish_root_wait(lane, RootAwait::shutdown, ORES_NATIVE_WAKE_READY);
+                done_condition.notify_all();
+            }
+#endif
+        }
         if (closing && !in_flight) {
             require(live == 0);
+            if (drain_watch.slot_generation) {
+                (void)ores_native_actor_scheduler_cancel_wake_timer(scheduler, drain_watch);
+                drain_watch = {};
+            }
             {
                 std::lock_guard<std::mutex> lock(done_mutex);
                 transport_done.store(true, std::memory_order_release);
@@ -2657,15 +2784,7 @@ public:
         }
         out << "},\"root_control_coalesced\":" << root_control.coalesced()
             << ",\"drained\":" << (drained ? "true" : "false") << "}\n";
-        const auto json = out.str();
-        std::size_t offset = 0;
-        while (offset != json.size()) {
-            const auto written = ::write(receipt_fd.get(), json.data() + offset, json.size() - offset);
-            if (written < 0 && errno == EINTR) continue;
-            system_check(written > 0, "write carrier topology receipt");
-            offset += static_cast<std::size_t>(written);
-        }
-        system_check(::close(receipt_fd.release()) == 0, "close carrier topology receipt");
+        receipt_file.publish(out.str());
         if (!drained) throw std::runtime_error("carrier topology retirement failed");
     }
     int run(const sigset_t& shutdown_signals) {
@@ -2676,7 +2795,7 @@ public:
         require(stderr_flags >= 0 && fcntl(STDERR_FILENO, F_SETFL, stderr_flags | O_NONBLOCK) == 0);
         require(::signal(SIGPIPE, SIG_IGN) != SIG_ERR);
         require(ores_native_actor_scheduler_try_send(scheduler, source_root, 0) == ORES_NATIVE_SEND_ACCEPTED);
-        while (!root_done.load(std::memory_order_acquire) || !transport_done.load(std::memory_order_acquire)) {
+        while (!root_done.load(std::memory_order_acquire) || !source_shutdown_done()) {
             sigset_t pending;
             require(sigpending(&pending) == 0);
             if (!external_stop.load(std::memory_order_relaxed) &&
@@ -2690,6 +2809,13 @@ public:
             }
             std::unique_lock<std::mutex> lock(done_mutex);
             done_condition.wait_for(lock, std::chrono::milliseconds(10));
+        }
+        if (!transport_done.load(std::memory_order_acquire)) {
+            // main has returned and its shutdown deadline has passed, but a
+            // handler never finished. Joining its carrier could block forever.
+            require(fcntl(STDOUT_FILENO, F_SETFL, stdout_flags) == 0);
+            require(fcntl(STDERR_FILENO, F_SETFL, stderr_flags) == 0);
+            std::_Exit(source_exit);
         }
         require(ores_native_actor_scheduler_drain(scheduler));
         require(ores_native_actor_scheduler_drain(source_private.scheduler));
@@ -2819,6 +2945,7 @@ Server* root_server() {
     auto* context = current_source_root;
     if (!context) return nullptr;
     auto* server = static_cast<Server*>(context->owner);
+    context->client_fault = false;
     return server && server->source_root_authorized() ? server : nullptr;
 }
 bool root_text(OresSourceStringHandleV1 handle, std::string_view& value) {
@@ -3105,7 +3232,7 @@ extern "C" int32_t ores_source_http_root_exchange_respond(OresSourceHttpHandleV1
     auto* server = root_server(); std::string_view type, text;
     if (!server || !server->root_can_respond(handle) || !out || current_source_root->response_future
             || !root_text(content_type, type) || !root_text(body, text)) return ORES_HTTP_DENIED;
-    if (status < 100 || status > 599 || !root_valid_header("content-type", type) || text.size() > 64u * 1024 * 1024) return ORES_HTTP_THROW;
+    if (status < 200 || status > 599 || !root_valid_header("content-type", type) || text.size() > 64u * 1024 * 1024) return ORES_HTTP_THROW;
     current_source_root->response_future = server->new_handle();
     current_source_root->future_kind = RootFuture::response;
     *out = current_source_root->response_future;
@@ -3134,6 +3261,7 @@ extern "C" int32_t ores_source_http_root_future_take_void(OresSourceHttpHandleV1
     case RootFuture::response:
         if (!server->source_response_done()) return ORES_HTTP_DENIED;
         success = server->source_response_outcome() == ORES_NATIVE_WAKE_READY;
+        current_source_root->client_fault = !success;
         break;
     case RootFuture::serve:
         if (!server->source_serve_done()) return ORES_HTTP_DENIED;
@@ -3161,7 +3289,10 @@ extern "C" int32_t ores_source_http_root_exchange_body_text(OresSourceHttpHandle
     auto* server = root_server(); auto* c = root_exchange(handle, true);
     if (!server || !c || !out || current_source_root->response_future || current_source_root->body_offset) return ORES_HTTP_DENIED;
     auto body = std::string_view(c->input).substr(c->request.body_offset, c->request.body_size);
-    if (!ores_source_actor_string_valid_utf8(body.data(), body.size())) return ORES_HTTP_THROW;
+    if (!ores_source_actor_string_valid_utf8(body.data(), body.size())) {
+        current_source_root->client_fault = true;
+        return ORES_HTTP_THROW;
+    }
     current_source_root->body_offset = body.size();
     current_source_root->future_bytes = body;
     current_source_root->response_future = server->new_handle();

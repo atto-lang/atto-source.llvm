@@ -142,14 +142,124 @@ static const IntArraySlot* find_slot(const OresNativeIntArrayRegion* region, uin
     return NULL;
 }
 
+/* Validation runs at the start and end of every owned append and pop, so its
+ * own cost must stay linear in the slot count. */
+#ifdef ORESLANG_NATIVE_TEST_ALLOC_FAILURE
+static _Atomic uint64_t test_validation_steps = 0;
+uint64_t oreslang_int_array_test_take_validation_steps(void) {
+    return atomic_exchange_explicit(&test_validation_steps, 0, memory_order_relaxed);
+}
+static void count_validation_step(void) {
+    atomic_fetch_add_explicit(&test_validation_steps, 1, memory_order_relaxed);
+}
+#else
+static void count_validation_step(void) {}
+#endif
+
+enum { OWNER_INDEX_SLOTS = 2 * MAX_ARRAY_SLOTS, NO_OWNER = MAX_ARRAY_SLOTS };
+_Static_assert((OWNER_INDEX_SLOTS & (OWNER_INDEX_SLOTS - 1)) == 0,
+               "owner index size must be a power of two");
+
+static size_t mix_bucket(uint64_t a, uint64_t b, uint64_t c, size_t mask) {
+    uint64_t hash = a * UINT64_C(0x9e3779b97f4a7c15);
+    hash = (hash ^ (hash >> 32) ^ b) * UINT64_C(0xbf58476d1ce4e5b9);
+    hash = (hash ^ (hash >> 32) ^ c) * UINT64_C(0x94d049bb133111eb);
+    return (size_t)(hash ^ (hash >> 32)) & mask;
+}
+
+/* Every parent edge must name a live slot and an existing element, contain no
+ * cycle, agree with the parent's child count, and give the children of one
+ * element the distinct ordinals 0..n-1. Tables hold slot index + 1; at most
+ * half of each table is used, so every probe finds an empty bucket. */
+static void validate_owned_edges(const OresNativeIntArrayRegion* region) {
+    uint16_t by_token[OWNER_INDEX_SLOTS];   /* token -> slot */
+    uint16_t by_element[OWNER_INDEX_SLOTS]; /* (parent, index) -> first child */
+    uint16_t by_place[OWNER_INDEX_SLOTS];   /* (parent, index, ordinal) -> child */
+    uint16_t parent_of[MAX_ARRAY_SLOTS];
+    uint16_t children[MAX_ARRAY_SLOTS];
+    uint16_t siblings[MAX_ARRAY_SLOTS];     /* indexed by first child */
+    uint16_t first_child[MAX_ARRAY_SLOTS];
+    uint16_t visited[MAX_ARRAY_SLOTS];      /* 0, or 1 + the walk that saw it */
+    const size_t span = (size_t)region->span;
+    size_t buckets = 2;
+    while (buckets < 2 * span) buckets *= 2;
+    const size_t mask = buckets - 1;
+    for (size_t i = 0; i < buckets; ++i)
+        by_token[i] = by_element[i] = by_place[i] = 0;
+    for (size_t i = 0; i < span; ++i) {
+        count_validation_step();
+        parent_of[i] = NO_OWNER;
+        children[i] = siblings[i] = first_child[i] = visited[i] = 0;
+        const uint64_t token = region->arrays[i].token;
+        if (!token) continue;
+        size_t at = mix_bucket(token, 0, 0, mask);
+        for (; by_token[at]; at = (at + 1) & mask) {
+            count_validation_step();
+            if (region->arrays[by_token[at] - 1].token == token) fail_closed();
+        }
+        by_token[at] = (uint16_t)(i + 1);
+    }
+    for (size_t i = 0; i < span; ++i) {
+        const IntArraySlot* slot = &region->arrays[i];
+        if (!slot->parent_token) continue;
+        size_t at = mix_bucket(slot->parent_token, 0, 0, mask);
+        for (;; at = (at + 1) & mask) {
+            count_validation_step();
+            if (!by_token[at]) fail_closed(); /* no such owner */
+            if (region->arrays[by_token[at] - 1].token == slot->parent_token) break;
+        }
+        const size_t parent = by_token[at] - 1u;
+        if (slot->parent_index >= region->arrays[parent].length) fail_closed();
+        parent_of[i] = (uint16_t)parent;
+        ++children[parent];
+
+        at = mix_bucket(slot->parent_token, slot->parent_index, 0, mask);
+        for (; by_element[at]; at = (at + 1) & mask) {
+            count_validation_step();
+            const IntArraySlot* other = &region->arrays[by_element[at] - 1];
+            if (other->parent_token == slot->parent_token &&
+                    other->parent_index == slot->parent_index) break;
+        }
+        if (!by_element[at]) by_element[at] = (uint16_t)(i + 1);
+        first_child[i] = (uint16_t)(by_element[at] - 1);
+        ++siblings[first_child[i]];
+
+        at = mix_bucket(slot->parent_token, slot->parent_index, slot->parent_ordinal, mask);
+        for (; by_place[at]; at = (at + 1) & mask) {
+            count_validation_step();
+            const IntArraySlot* other = &region->arrays[by_place[at] - 1];
+            if (other->parent_token == slot->parent_token &&
+                    other->parent_index == slot->parent_index &&
+                    other->parent_ordinal == slot->parent_ordinal) fail_closed();
+        }
+        by_place[at] = (uint16_t)(i + 1);
+    }
+    for (size_t i = 0; i < span; ++i) {
+        const IntArraySlot* slot = &region->arrays[i];
+        if (children[i] != slot->direct_children) fail_closed();
+        if (slot->parent_token && slot->parent_ordinal >= siblings[first_child[i]])
+            fail_closed();
+        /* Each slot is entered once across all walks; meeting a slot of the
+         * same walk again is a cycle. */
+        for (size_t at = i; at != NO_OWNER; at = parent_of[at]) {
+            count_validation_step();
+            if (visited[at] == i + 1) fail_closed();
+            if (visited[at]) break;
+            visited[at] = (uint16_t)(i + 1);
+        }
+    }
+}
+
 static void validate_region_accounting(const OresNativeIntArrayRegion* region) {
     if (!region || !region->slot_limit || region->slot_limit > MAX_ARRAY_SLOTS ||
             region->span > region->slot_limit || region->live_count > region->span ||
             region->reserved_elements > element_budget(region)) fail_closed();
     uint64_t live = 0;
     uint64_t reserved = 0;
+    int owned = 0;
     for (size_t i = 0; i < region->span; ++i) {
         const IntArraySlot* slot = &region->arrays[i];
+        count_validation_step();
         if (slot->token == 0) {
             if (slot->values || slot->capacity || slot->length ||
                     slot->parent_token || slot->parent_index || slot->parent_ordinal || slot->direct_children)
@@ -162,33 +272,7 @@ static void validate_region_accounting(const OresNativeIntArrayRegion* region) {
             fail_closed();
         if (!slot->parent_token && (slot->parent_index || slot->parent_ordinal))
             fail_closed();
-        const IntArraySlot* cursor = slot;
-        for (size_t hops = 0; cursor->parent_token; ++hops) {
-            if (hops == region->span) fail_closed(); /* cyclic ownership */
-            const IntArraySlot* parent = find_slot(region, cursor->parent_token);
-            if (!parent || cursor->parent_index >= parent->length) fail_closed();
-            cursor = parent;
-        }
-        if (slot->direct_children) {
-            uint64_t children = 0;
-            for (size_t j = 0; j < region->span; ++j)
-                if (region->arrays[j].parent_token == slot->token) ++children;
-            if (children != slot->direct_children) fail_closed();
-        }
-        if (slot->parent_token) {
-            const IntArraySlot* parent = find_slot(region, slot->parent_token);
-            if (!parent || !parent->direct_children) fail_closed();
-            uint64_t siblings = 0;
-            for (size_t j = 0; j < region->span; ++j) {
-                const IntArraySlot* other = &region->arrays[j];
-                if (other->parent_token != slot->parent_token ||
-                        other->parent_index != slot->parent_index) continue;
-                if (other != slot && other->parent_ordinal == slot->parent_ordinal)
-                    fail_closed();
-                ++siblings;
-            }
-            if (slot->parent_ordinal >= siblings) fail_closed();
-        }
+        if (slot->parent_token || slot->direct_children) owned = 1;
         ++live;
         /* capacity is at most one Mi elements, so the bounded sum cannot overflow. */
         reserved += slot->capacity;
@@ -196,6 +280,7 @@ static void validate_region_accounting(const OresNativeIntArrayRegion* region) {
     }
     if (live != region->live_count || reserved != region->reserved_elements)
         fail_closed();
+    if (owned) validate_owned_edges(region);
 }
 
 /* Check the entire invariant before *any* use, including a no-op
@@ -230,6 +315,18 @@ void oreslang_int_array_test_corrupt_length(
         OresNativeIntArrayRegion* region, OresNativeIntArrayHandle handle,
         uint64_t impossible_length) {
     require_slot(region, handle)->length = impossible_length;
+}
+
+/* Test-only corruption of one ownership edge. */
+void oreslang_int_array_test_corrupt_owner(
+        OresNativeIntArrayRegion* region, OresNativeIntArrayHandle handle,
+        OresNativeIntArrayHandle parent, uint64_t index, uint64_t ordinal,
+        uint64_t direct_children) {
+    IntArraySlot* slot = require_slot(region, handle);
+    slot->parent_token = parent;
+    slot->parent_index = index;
+    slot->parent_ordinal = ordinal;
+    slot->direct_children = direct_children;
 }
 
 /* Test-only corruption; never expose mutation of these private counters

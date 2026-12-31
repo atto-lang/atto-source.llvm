@@ -92,6 +92,11 @@ typedef struct {
     uint64_t published_slots;
     atomic_int route_pending;
     atomic_uint_fast64_t adopted_generation;
+    /* Turn counters when the current image was adopted: later turns, and only
+     * those, were run by it. Written on the actor lane before
+     * adopted_generation is published. */
+    atomic_uint_fast64_t adopted_successful;
+    atomic_uint_fast64_t adopted_failed;
     /* Heap status of the last failed migrating adoption (0 = none). */
     atomic_int route_failure;
     /* Old-heap field values around the last migrating adoption (evidence for
@@ -1328,6 +1333,14 @@ static void capture_evidence(SourceActor* instance, EvidenceMigrate* w, int stat
     group_unlock();
 }
 
+static void publish_adopted(SourceActor* instance, uint64_t generation) {
+    atomic_store_explicit(&instance->adopted_successful,
+        atomic_load_explicit(&instance->successful, memory_order_relaxed), memory_order_relaxed);
+    atomic_store_explicit(&instance->adopted_failed,
+        atomic_load_explicit(&instance->failed, memory_order_relaxed), memory_order_relaxed);
+    atomic_store_explicit(&instance->adopted_generation, generation, memory_order_release);
+}
+
 static void adopt_pending_code(SourceActor* instance) {
     if (!atomic_load_explicit(&instance->route_pending, memory_order_acquire)) return;
     group_lock();
@@ -1363,7 +1376,7 @@ static void adopt_pending_code(SourceActor* instance) {
     if (!migrate) {
         if (!instance->task_body) instance->on_message = handler;
         instance->code_lease = lease;
-        atomic_store_explicit(&instance->adopted_generation, generation, memory_order_release);
+        publish_adopted(instance, generation);
         group_unlock();
         if (previous) previous->release(previous);
         return;
@@ -1398,7 +1411,7 @@ static void adopt_pending_code(SourceActor* instance) {
         instance->fields = new_slots;
         instance->on_message = handler;
         instance->code_lease = lease;
-        atomic_store_explicit(&instance->adopted_generation, generation, memory_order_release);
+        publish_adopted(instance, generation);
         atomic_store_explicit(&instance->route_failure, 0, memory_order_release);
         lease = NULL;
     } else {
@@ -1678,6 +1691,8 @@ static SourceActor* spawn_with_protocol(
     instance->pending_generation = 0;
     atomic_init(&instance->route_pending, 0);
     atomic_init(&instance->adopted_generation, SOURCE_ACTOR_BOOTSTRAP_CODE_GENERATION);
+    atomic_init(&instance->adopted_successful, 0);
+    atomic_init(&instance->adopted_failed, 0);
     instance->task_body = task_body;
     instance->task_resume = task_resume;
     instance->task_steps = steps;
@@ -1995,6 +2010,28 @@ uint64_t atto_source_actor_migration_staged_bytes_v1(
         ? atto_actor_heap_migrate_staged_bytes_v1(actor->heap, new_slots, new_fields) : 0;
     group_unlock();
     return bytes;
+}
+
+int atto_source_actor_code_evidence_v1(
+        OresSourceActorId identity, AttoActorCodeEvidenceV1* out) {
+    if (!out) return 0;
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    if (actor) {
+        /* Adoption happens under group.mutex, so the generation and its
+         * counter bases are one consistent snapshot. */
+        out->published = actor->published_generation;
+        out->adopted = atomic_load_explicit(&actor->adopted_generation, memory_order_acquire);
+        out->succeeded = atomic_load_explicit(&actor->successful, memory_order_acquire)
+            - atomic_load_explicit(&actor->adopted_successful, memory_order_relaxed);
+        out->failed = atomic_load_explicit(&actor->failed, memory_order_acquire)
+            - atomic_load_explicit(&actor->adopted_failed, memory_order_relaxed);
+        out->route_failure = atomic_load_explicit(&actor->route_failure, memory_order_acquire);
+        out->stopped = atomic_load_explicit(&actor->stop_requested, memory_order_acquire)
+            || atomic_load_explicit(&actor->join_started, memory_order_acquire);
+    }
+    group_unlock();
+    return actor != NULL;
 }
 
 int atto_source_actor_route_failure_v1(OresSourceActorId identity) {
@@ -2757,6 +2794,30 @@ void oreslang_source_actor_join_done_id(OresSourceActorId identity) {
 void oreslang_source_actor_stop_id(OresSourceActorId identity) {
     oreslang_source_actor_request_stop_id(identity);
     oreslang_source_actor_join_done_id(identity);
+}
+
+void oreslang_source_actor_graceful_stop_id(OresSourceActorId identity) {
+    group_lock();
+    SourceActor* actor = lookup_actor_id_locked(identity);
+    ensure(actor && actor->magic == SOURCE_ACTOR_MAGIC && !actor->task_resume && !actor->protocol);
+    OresNativeExecutionContext carrier = {0};
+    for (int domain = 0; domain < ORES_NATIVE_VM_DOMAIN_COUNT; ++domain)
+        ensure(!ores_native_vm_current_execution_context(group.vm, (enum OresNativeVMDomain)domain, &carrier));
+    ensure(atomic_load_explicit(&actor->startup_state, memory_order_acquire) == ORES_SOURCE_ACTOR_STARTUP_READY);
+    if (!atomic_load_explicit(&actor->stop_requested, memory_order_acquire)) {
+        // Scheduler seals new sends while retaining queued synchronous DATA.
+        ensure(ores_native_vm_stop(group.vm, ORES_NATIVE_VM_MAIN, actor->ref));
+        atomic_store_explicit(&actor->stop_requested, 1, memory_order_release);
+    } else {
+        // A prior actor-origin panic already sealed this incarnation. Join
+        // the failure rather than fabricate a successful graceful request.
+        ensure(atomic_load_explicit(&actor->failure_code, memory_order_acquire));
+    }
+    claim_actor_join_locked(actor);
+    OresNativeVM* vm = group.vm;
+    const OresNativeActorRef target = actor->ref;
+    group_unlock();
+    source_actor_join_claimed(actor, vm, target);
 }
 
 /* Compatibility ABI: pointer membership avoids some stale dereferences,

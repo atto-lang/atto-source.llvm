@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Check independent carrier execution using the compiled Spin mixed guest."""
+"""Check independent carrier execution of a linked source HTTP guest.
+
+CTest links tests/native_http_carrier_topology_guest.c and passes --fixture.
+The same checks run against a compiled Spin mixed guest without that flag."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import http.client
@@ -67,8 +70,8 @@ def check_receipt(path, counts):
     print(json.dumps({'configured': expected, 'result': 'PASS', 'drained': True}))
 
 
-def check_guest(server, folder, counts):
-    receipt = folder / ('receipt-' + '-'.join(map(str, counts)) + '.json')
+def check_guest(server, folder, counts, receipt=None):
+    receipt = receipt or folder / ('receipt-' + '-'.join(map(str, counts)) + '.json')
     env = configuration(counts, receipt)
     command = [str(server), '0', '512', str(counts[0]), '--allow-net=127.0.0.1:0']
     with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
@@ -115,15 +118,34 @@ def check_denials(server, folder):
     print('SPLIT_CARRIER_CONFIGURATION_DENIALS_PASS=7')
 
 
+def check_failed_startup(server, folder):
+    """The receipt path is claimed before startup completes; a failed startup
+    must release it, so that the corrected launch can use the same path."""
+    path = folder / 'retry.json'
+    command = [str(server), '0', '512', '2', '--allow-net=127.0.0.1:0']
+    env = configuration((2, 3, 4), path)
+    env['ATTO_TEST_INVALID_ACTOR_INVENTORY'] = '1'
+    result = subprocess.run(command, env=env, capture_output=True, timeout=5)
+    assert result.returncode == 1 and not result.stdout
+    assert b'invalid compiled HTTP actor descriptor' in result.stderr, result.stderr
+    assert not path.exists(), 'failed startup left its receipt file behind'
+    check_guest(server, folder, (2, 3, 4), path)
+    print('SPLIT_CARRIER_FAILED_STARTUP_RETRY_PASS')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', type=Path, required=True)
+    parser.add_argument('--fixture', action='store_true',
+        help='server links native_http_carrier_topology_guest.c, which can fail its startup on request')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='source-carrier-topology-') as temporary:
         folder = Path(temporary)
         for counts in ((2, 3, 4), (5, 2, 3)):
             check_guest(args.server.resolve(), folder, counts)
         check_denials(args.server.resolve(), folder)
+        if args.fixture:
+            check_failed_startup(args.server.resolve(), folder)
 
 
 if __name__ == '__main__':

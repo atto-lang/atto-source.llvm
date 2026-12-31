@@ -54,7 +54,7 @@ define module reflect as
         if self.fields.get(i).name == field.name; do
           return false;
         fi
-        i = i + 1;
+        set i <- i + 1;
       done
       self.fields.add(field);
       return true;
@@ -86,7 +86,7 @@ define module reflect as
         if self.fields.get(i).name == name; do
           return i;
         fi
-        i = i + 1;
+        set i <- i + 1;
       done
       return -1;
     }
@@ -124,7 +124,7 @@ define module reflect as
            self.types.get(i).name == info.name; do
           return false;
         fi
-        i = i + 1;
+        set i <- i + 1;
       done
       self.types.add(info);
       return true;
@@ -155,7 +155,7 @@ define module reflect as
         if self.types.get(i).name == name; do
           return i;
         fi
-        i = i + 1;
+        set i <- i + 1;
       done
       return -1;
     }
@@ -169,7 +169,7 @@ define module reflect as
         if self.types.get(i).type_id == type_id; do
           return i;
         fi
-        i = i + 1;
+        set i <- i + 1;
       done
       return -1;
     }

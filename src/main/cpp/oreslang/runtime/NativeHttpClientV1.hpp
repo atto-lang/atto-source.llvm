@@ -1,5 +1,6 @@
 #pragma once
 #include "oreslang/runtime/NativeActorScheduler.h"
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -11,6 +12,8 @@
 #include <vector>
 
 namespace oreslang::runtime::http_client {
+// Largest body chunk a guest may ask for (atto-spec hosted-http-byte-pool-v1).
+inline constexpr size_t max_body_chunk = 8192;
 using Headers = std::vector<std::pair<std::string, std::string>>;
 enum class ErrorKind : int64_t {
     transport = 1,

@@ -85,6 +85,7 @@ void ores_record_region_scratch_drop(OresDetachedRecordScratch* scratch);
 #ifdef ORESLANG_RECORD_TEST_ALLOC_FAILURE
 void ores_record_test_fail_after(int64_t attempts);
 void ores_record_test_exhaust_generation(void);
+void ores_record_test_set_generation(uint64_t next);
 #endif
 #ifdef __cplusplus
 }

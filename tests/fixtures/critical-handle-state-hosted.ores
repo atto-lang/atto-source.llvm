@@ -1,0 +1,12 @@
+define actor HttpWorker receives String as
+  state { let int count = 0; }
+  susp receive(ActorMail<String> mail): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> {
+      set s.count <- s.count + 1;
+    });
+    val int observed = self.handle_state(critical-read |s| -> { return s.count; });
+    val request = http.claim(mail.value);
+    await request.respond(200 + observed, "text/plain", request.target);
+    return;
+  }
+end

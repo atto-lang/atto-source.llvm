@@ -67,6 +67,58 @@ abort-before-routing. A partial canary, or moving migrated members back,
 returns `ATTO_DEPLOY_ROLLBACK_UNAVAILABLE` (9) (#662 §5). The old heap is not
 retained across a canary.
 
+## Actor source forms
+
+Both handler forms compile to the same image, and the gate runs in full on
+each (`ATTO_GATE_FORM`):
+
+- `receive(ActorMail<int> mail): void`, or `-> void :: ... end`: the form
+  atto-spec chapter 05 requires. Fields are declared in a
+  `state { let int f: 0 }` block or as plain `let int f = 0;`. Either way they
+  are sealed: only `self.handle_state(critical-write |s| -> { ... })` and
+  `self.handle_state(critical-read |s| -> ...)` reach them, and `self.f` is
+  `E_SEALED` (atto-spec decision 2026-12-22). The message is
+  `mail.value`; a bare `mail` is an error. `self.send(x)` is optional and must
+  come last. Its value is recorded as the turn's result (0 without one). There
+  is no output subscriber on this runtime.
+- `pub fnc on_message(int amount): int`: the older form.
+
+A receive actor has the DATA protocol `on_message(int)->void`, the same string
+and id as Java and Cranelift. The two forms are different protocols, so a
+hot upgrade between them is refused; moving an actor to `receive` needs a
+restart. Both ways of declaring fields give the same schema, so versions can mix them.
+`self.send` is not part of the protocol id on any backend, so a version that
+stops replying is not detected at staging.
+
+`receive(ActorMail<String> mail)` compiles for the hosted HTTP runtime and has no hot
+deploy fixture yet. Refused with a reason: other message types, `on_start`, actor methods, other
+effects in `receive`, and Wasm or embedded targets.
+
+## Automatic canary control
+
+`atto_actor_cohort_canary_start_v1` takes the traffic steps, the successes
+needed per step, a per-step deadline and a failure limit. The host then calls
+`atto_actor_cohort_canary_tick_v1` with a nondecreasing time; the controller
+owns no thread or clock. It advances, promotes or rolls back using the shared
+rules in atto-common-source `stdlib/core/canary_control.atto`.
+
+- Only turns the candidate image ran are evidence
+  (`atto_source_actor_code_evidence_v1`).
+- Crashes, refused adoptions, failed host health checks and lost candidate
+  incarnations are failures. Silence until the deadline also rolls back.
+- `atto_actor_cohort_try_send_v1` rechecks eligibility for every message and
+  returns `NO_ELIGIBLE_ROUTE` (10) instead of rerouting. With a failure limit
+  of 0, the first bad member fences the whole candidate before the next tick.
+  Direct sends to an actor ID bypass this check, and messages already queued
+  are not recalled.
+- A schema-changing candidate goes straight to 100% and is promoted only after
+  every actor has migrated. If it fails it is fenced and HALTED, because it
+  cannot roll back; an operator decides.
+- Not covered: latency or backlog signals, controller state that survives a
+  process restart, and coordination across processes.
+
+A crashed canary used to make `set_traffic(0)` fail and return the healthy
+canaries to the bad image. A stopped member is now only reassigned.
 ## Compile-time upgrade check
 
 Staging refuses a bad upgrade late, when the image is already built. The
@@ -105,9 +157,7 @@ no `.atto` fixture.
 
 Synchronous scalar receivers only (the suspending Task profile is refused).
 Native actor fields are int-only today, so the retype refusal is implemented
-but has no fixture yet. One process; volatile receipts. Health is receipt- and
-predicate-based; message admission does not yet recheck candidate health
-(#662 §8, #664). The UHL-1 `ores_hot_load_v1.h` adapter is unchanged.
+but has no fixture yet. One process; volatile receipts. Health is receipt- and predicate-based. The UHL-1 `ores_hot_load_v1.h` adapter is unchanged.
 
 ## Gate
 

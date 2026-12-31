@@ -1,0 +1,37 @@
+// `and`/`or`/`xor` and Boolean `^^`: values, precedence, short circuit, callables.
+define class Adder as
+  pub final int base: 40;
+  pub or(int other): int { return self.base + other; }
+end
+
+fnc risky(int divisor): bool { return Integer.rem(1, divisor) eq 0; }
+fnc or(int left, int right): int { return left + right; }
+fnc and(bool left, bool right): bool { return left && right; }
+fnc xor(int value): int { return value; }
+fnc differ(bool left, bool right): bool { return left ^^ right; }
+fnc bits(int left, int right): int { return left ^^ right; }
+
+fnc truth(bool a, bool b): bool {
+  return (a and b) == (a && b) && (a or b) == (a || b) &&
+    (a xor b) == Xor(a, b) && (a ^^ b) == Xor(a, b);
+}
+
+pub fnc main(): int {
+  val tables = truth(false, false) and truth(false, true) and
+    truth(true, false) and truth(true, true);
+  val inferred = tables ^^ false;
+  val skipped = !(false and risky(0)) and (true or risky(0));
+  // or < and < xor < equality; and/or/xor group to the left.
+  val precedence = (true or false and false) and
+    !(true xor true and false) and (1 eq 1 xor 2 eq 3) and
+    (1 < 2 ^^ 3 < 2) and (true ^^ true xor true) and
+    (true or true xor true);
+  val typed = differ(true, false) and bits(12, 10) eq 6;
+  val Adder adder = new Adder();
+  val bool callable = or(20, 22) eq 42 and and(true, true) and xor(1) eq 1 and
+    adder.or(2) eq 42;
+  if inferred and skipped and precedence and typed and callable then
+    return 42;
+  fi
+  return 7;
+}

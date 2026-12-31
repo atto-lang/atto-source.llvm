@@ -36,19 +36,25 @@ code dependency.
 
 The graph planner and descriptor emission were adapted from the same exact
 source revision as the typed frontend, atto-source.cranelift
-`fb416045a36b484410677eedc04e9d3944816bdd` (tree
-`326036bda5d59ee5b694a09ca96d33e11b165523`), updated from the initial 435a83d extraction. Their original blobs are:
+`7dfafbd642fb942be2264bb738f0bcf82559516e` (tree
+`c50bce84ae05a296008195384e4a8bbdb6b313fa`), updated from the initial 435a83d extraction. Their original blobs are:
 
 | Upstream file | Git blob |
 | --- | --- |
-| `src/nominal_native.rs` | `d02536d942a100e1e67d9ca9edd04dd2925d87ef` |
+| `src/nominal_native.rs` | `ab863a03ace59b764fb3d175ade84b30fd7d4f5a` |
 | `src/nominal_http_native.rs` | `c7db62d86e7eeb7bfb5f7351b30d9530eb2b84a9` |
-| `src/nominal_http_program.rs` | `6fc8ac30f2233aeca61a262c3381a39701deb5b3` |
-| `src/nominal_cli_native.rs` | `cc7c6bb1af3445170ac47d39d53fef2d27b51384` |
+| `src/nominal_http_program.rs` | `709e2465dd1cb6ee5caf9f862c9e1ad327146425` |
+| `src/nominal_cli_native.rs` | `8af6777adb40c6a4e550fff6dc366cb8a4ef4fc1` |
 | `src/nominal_actor_native.rs` | `a2e64f82cea3f6bc12eb7bae6247f2c785b815e3` |
 | `src/nominal_actor_v2_native.rs` | `9f7edee8a7cdc17346e3d4e8ae08b5a61aa16fa3` |
 | `src/nominal_nio_native.rs` | `915087fb2596b67d329404a7e28b51bee652b756` |
 | `src/http_actor_native.rs` (descriptor subsection) | `d9ae06153bf6fb571ce034d94647bfabbbbc2c76` |
+
+`upstream-delta/` records every local difference in the copied files, and
+`tools/check_upstream_delta.py` (CTest `native_nominal_upstream_delta`) fails
+on any other difference. `frontend/mod.rs`, `functional_pipelines.rs`, `lib.rs`
+and `src/nominal_http_descriptor.rs` are assembled from excerpts and are not
+covered by that check.
 
 The LLVM collector replaces the object module, uses the graph library's own
 verification, and publishes text IR through the normal compiler output staging.

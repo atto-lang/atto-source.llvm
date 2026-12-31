@@ -1,0 +1,211 @@
+--- a/frontend/nominal_shared/src/frontend/nominal.rs
++++ b/frontend/nominal_shared/src/frontend/nominal.rs
+@@ -14,3 +14,3 @@
+ mod purity;
+-pub(crate) use http::HttpOp;
++pub use http::HttpOp;
+ #[path = "nominal_cli.rs"]
+@@ -19,4 +19,4 @@
+ mod nio;
+-pub(crate) use cli::{CliOp, DB_ERROR_SCHEMA, IO_ERROR_SCHEMA, SELECT_RESULT_SCHEMA};
+-pub(crate) use nio::{BytesOp, NIO_PAIR_SCHEMA, NioOp};
++pub use cli::{CliOp, DB_ERROR_SCHEMA, IO_ERROR_SCHEMA, SELECT_RESULT_SCHEMA};
++pub use nio::{BytesOp, NIO_PAIR_SCHEMA, NioOp};
+ #[path = "nominal_actor.rs"]
+@@ -25,3 +25,3 @@
+ mod stream;
+-pub(crate) use generic_actor::{
++pub use generic_actor::{
+     ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA,
+@@ -29,3 +29,3 @@
+ };
+-pub(crate) use stream::StreamStage;
++pub use stream::StreamStage;
+ 
+@@ -253,3 +253,3 @@
+ #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+-pub(crate) enum SupervisorSelection {
++pub enum SupervisorSelection {
+     InheritedLegacy,
+@@ -1913,3 +1913,3 @@
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+-pub(crate) enum Ty {
++pub enum Ty {
+     Int,
+@@ -1979,6 +1979,6 @@
+ }
+-pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
++pub const ERROR_SCHEMA: i64 = 1 << 25;
+ 
+ impl Ty {
+-    pub(crate) fn persistent_array_element(self) -> bool {
++    pub fn persistent_array_element(self) -> bool {
+         matches!(
+@@ -2051,3 +2051,3 @@
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+-pub(crate) enum Unary {
++pub enum Unary {
+     Not,
+@@ -2056,3 +2056,3 @@
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+-pub(crate) enum Binary {
++pub enum Binary {
+     Add,
+@@ -2076,3 +2076,3 @@
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-pub(crate) enum ProcessOp {
++pub enum ProcessOp {
+     UniqueId,
+@@ -2082,8 +2082,8 @@
+ #[derive(Clone, Copy)]
+-pub(crate) struct FlatShape {
+-    pub(crate) schema: i64,
+-    pub(crate) fields: u64,
+-    pub(crate) text_mask: u64,
++pub struct FlatShape {
++    pub schema: i64,
++    pub fields: u64,
++    pub text_mask: u64,
+ }
+-pub(crate) enum Value {
++pub enum Value {
+     Int(i64),
+@@ -2142,3 +2142,3 @@
+ #[derive(Clone, Copy, PartialEq, Eq)]
+-pub(crate) enum LoopScratch {
++pub enum LoopScratch {
+     None,
+@@ -2147,3 +2147,3 @@
+ }
+-pub(crate) enum Instruction {
++pub enum Instruction {
+     Let(usize, Value),
+@@ -2169,3 +2169,3 @@
+ }
+-pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
++pub fn loop_can_exit(body: &[Instruction]) -> bool {
+     body.iter().any(|instruction| match instruction {
+@@ -2178,37 +2178,37 @@
+ }
+-pub(crate) struct Function {
+-    pub(crate) routine: bool,
+-    pub(crate) suspends: bool,
+-    pub(crate) spawns_tasks: bool,
+-    pub(crate) actor: Option<usize>,
+-    pub(crate) result: Ty,
+-    pub(crate) parameters: usize,
+-    pub(crate) locals: usize,
+-    pub(crate) local_types: Vec<Ty>,
+-    pub(crate) body: Vec<Instruction>,
++pub struct Function {
++    pub routine: bool,
++    pub suspends: bool,
++    pub spawns_tasks: bool,
++    pub actor: Option<usize>,
++    pub result: Ty,
++    pub parameters: usize,
++    pub locals: usize,
++    pub local_types: Vec<Ty>,
++    pub body: Vec<Instruction>,
+ }
+-pub(crate) struct TaskSignature {
+-    pub(crate) function: Function,
+-    pub(crate) captures: Vec<(usize, Ty)>,
+-    pub(crate) layout: Option<ActorValueLayout>,
++pub struct TaskSignature {
++    pub function: Function,
++    pub captures: Vec<(usize, Ty)>,
++    pub layout: Option<ActorValueLayout>,
+ }
+-pub(crate) struct Program {
+-    pub(crate) functions: Vec<Function>,
+-    pub(crate) entry: usize,
+-    pub(crate) uses_text: bool,
+-    pub(crate) uses_arrays: bool,
+-    pub(crate) uses_stdout: bool,
+-    pub(crate) uses_process: bool,
+-    pub(crate) root_suspends: bool,
+-    pub(crate) uses_http: bool,
+-    pub(crate) uses_cli: bool,
+-    pub(crate) uses_channel_probe: bool,
+-    pub(crate) uses_nio: bool,
+-    pub(crate) uses_pop: bool,
+-    pub(crate) uses_codepoints: bool,
+-    pub(crate) uses_array_set: bool,
+-    pub(crate) actors: Vec<ActorSignature>,
+-    pub(crate) tasks: Vec<TaskSignature>,
+-    pub(crate) channels: Vec<ActorValueLayout>,
+-    pub(crate) serve_callbacks: Vec<usize>,
++pub struct Program {
++    pub functions: Vec<Function>,
++    pub entry: usize,
++    pub uses_text: bool,
++    pub uses_arrays: bool,
++    pub uses_stdout: bool,
++    pub uses_process: bool,
++    pub root_suspends: bool,
++    pub uses_http: bool,
++    pub uses_cli: bool,
++    pub uses_channel_probe: bool,
++    pub uses_nio: bool,
++    pub uses_pop: bool,
++    pub uses_codepoints: bool,
++    pub uses_array_set: bool,
++    pub actors: Vec<ActorSignature>,
++    pub tasks: Vec<TaskSignature>,
++    pub channels: Vec<ActorValueLayout>,
++    pub serve_callbacks: Vec<usize>,
+ }
+@@ -2335,20 +2335,20 @@
+ }
+-pub(crate) struct ActorStateField {
+-    pub(crate) name: String,
+-    pub(crate) ty: Ty,
+-    pub(crate) mutable: bool,
+-    pub(crate) initial: Value,
+-    pub(crate) has_initial: bool,
++pub struct ActorStateField {
++    pub name: String,
++    pub ty: Ty,
++    pub mutable: bool,
++    pub initial: Value,
++    pub has_initial: bool,
+ }
+-pub(crate) struct ActorSignature {
+-    pub(crate) name: String,
+-    pub(crate) generic: Option<GenericActorSignature>,
+-    pub(crate) pipe: Option<PipeActorSignature>,
+-    pub(crate) isolated: bool,
+-    pub(crate) serial: bool,
+-    pub(crate) unary: bool,
+-    pub(crate) function: usize,
+-    pub(crate) fields: Vec<ActorStateField>,
+-    pub(crate) init: Option<usize>,
+-    pub(crate) retire: Option<usize>,
++pub struct ActorSignature {
++    pub name: String,
++    pub generic: Option<GenericActorSignature>,
++    pub pipe: Option<PipeActorSignature>,
++    pub isolated: bool,
++    pub serial: bool,
++    pub unary: bool,
++    pub function: usize,
++    pub fields: Vec<ActorStateField>,
++    pub init: Option<usize>,
++    pub retire: Option<usize>,
+     retire_effects: (bool, bool),
+@@ -7477,3 +7477,3 @@
+ 
+-pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
++pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
+     checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
+@@ -7484,3 +7484,3 @@
+ /// an actual declared entry, nor silently accept an invalid main.
+-pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
++pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
+     checked(source, imports, false, None).map(|_| ())
+@@ -7499,3 +7499,3 @@
+ /// publishes guest code. Pre-ownership failures do not invent an MIR.
+-pub(crate) fn borrow_report(
++pub fn borrow_report(
+     source: &str,

@@ -1,0 +1,8 @@
+pub fnc main(): int {
+    return match<int> 2 over
+        on 0 (: int) -> 11,
+        on 1 (=> int) -> 12,
+        on 2 -> 40 + 2 as <int>,
+        on _ -> { return 0; } as <int>
+    end;
+}

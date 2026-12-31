@@ -275,6 +275,34 @@ public:
         return true;
     }
     void stop() noexcept { std::lock_guard guard(state_->mutex); state_->stop(); }
+    // Host-only coherent snapshot of a single owned slab. The slab's live
+    // block bytes include draining allocations until the final lease reclaims
+    // them. Requested extents are not rounded allocator block charges.
+    enum class MemoryPhase { open, draining, retired, poisoned };
+    struct MemorySnapshotV1 {
+        MemoryPhase phase;
+        std::optional<SlabMemoryPressureV1> pressure;
+        std::size_t live_slots, draining_slots;
+    };
+    MemorySnapshotV1 memory_snapshot_v1() const {
+        std::lock_guard guard(state_->mutex);
+        if (state_->poisoned)
+            return {MemoryPhase::poisoned, std::nullopt, 0, 0};
+        if (!state_->slab.ok())
+            return {MemoryPhase::retired, std::nullopt, 0, 0};
+        std::size_t live = 0, draining = 0;
+        for (const auto& s : state_->slots) {
+            live += s.phase == Phase::live;
+            draining += s.phase == Phase::draining;
+        }
+        auto pressure = state_->slab.slab_memory_pressure_v1();
+        // Both populations are disjoint subsets of the fixed slot vector.
+        if (!pressure || pressure->live_objects != live + draining
+                || (!state_->open && live != 0))
+            return {MemoryPhase::poisoned, std::nullopt, 0, 0};
+        return {state_->open ? MemoryPhase::open : MemoryPhase::draining,
+                pressure, live, draining};
+    }
     Stats stats() const {
         std::lock_guard guard(state_->mutex);
         Stats out{state_->open, state_->poisoned, 0, 0, 0,

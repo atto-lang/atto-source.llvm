@@ -62,7 +62,7 @@ native pointers.
   It still compiles three real `.atto` guest programs with the actual LLVM
   compiler, screens IR for tracing GC, links Clang O0/O2 and checks exit codes;
   negative compiler admissions remain unchanged.
-- `python3 -m unittest discover -s tests -p test_atto_arena_source_v1.py -v`
+- `cargo test --manifest-path tools/repo-policy/Cargo.toml --test arena_source_v1`
   checks the existing backend-local `.atto` source and 38 policy vectors.
   **These are source-only checks, not compiled AOT cleanup proof.**
 

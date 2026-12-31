@@ -182,6 +182,13 @@ void oreslang_int_array_test_corrupt_length(
  */
 void oreslang_int_array_test_corrupt_region_accounting(
     OresNativeIntArrayRegion* region, uint64_t live, uint64_t reserved);
+/* Test-only corruption of one slot's ownership edge and child count. */
+void oreslang_int_array_test_corrupt_owner(
+    OresNativeIntArrayRegion* region, OresNativeIntArrayHandle handle,
+    OresNativeIntArrayHandle parent, uint64_t index, uint64_t ordinal,
+    uint64_t direct_children);
+/* Slot and table visits made by region validation since the last call. */
+uint64_t oreslang_int_array_test_take_validation_steps(void);
 #endif
 #ifdef __cplusplus
 }

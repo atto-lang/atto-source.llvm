@@ -65,7 +65,8 @@ typedef enum AttoDeployStatusV1 {
     ATTO_DEPLOY_BAD_MEMBER = 6,        /* actor unknown, stopping, or generation drift */
     ATTO_DEPLOY_INVALID_ARGUMENT = 7,
     ATTO_DEPLOY_RESOURCE_LIMIT = 8,
-    ATTO_DEPLOY_ROLLBACK_UNAVAILABLE = 9 /* no reverse migrator for a schema change */
+    ATTO_DEPLOY_ROLLBACK_UNAVAILABLE = 9, /* no reverse migrator for a schema change */
+    ATTO_DEPLOY_NO_ELIGIBLE_ROUTE = 10 /* the assigned member may not take new messages */
 } AttoDeployStatusV1;
 
 typedef struct AttoActorImageV1 AttoActorImageV1;
@@ -135,6 +136,9 @@ typedef struct AttoDeployRoutingReceiptV1 {
 /* Serialized controller routing change: CAS on expected_epoch, then publish a
  * new code route to every member whose bucket assignment changed. Members on
  * the candidate are exactly { m : bucket(salt, m.key) < candidate_bps }.
+ * A crashed or stopped member is only reassigned (its restart uses the new
+ * image); it never blocks the others. A failed increase is undone; after a
+ * failed decrease, members already on stable stay there: retry it.
  * 0 = full traffic rollback, 10000 = full rollout. Member publication is
  * sequential; partial visibility and failed compensation are not atomic.
  * Production use requires a stronger transaction and failure fencing. */
@@ -223,6 +227,74 @@ AttoDeployStatusV1 atto_actor_cohort_set_migration_budget_v1(AttoActorCohortV1* 
  * schema_fingerprint is the descriptor state_schema_id. */
 void atto_deploy_heap_digest_v1(uint64_t schema_fingerprint, const int64_t* fields,
                                 uint32_t field_count, uint8_t out[32]);
+
+/* --- automatic canary controller -----------------------------------------
+ *
+ * Raises traffic through policy.steps_bps, needs min_samples successful turns
+ * RUN BY THE CANDIDATE at each step, promotes after the last, and rolls back
+ * on more than max_failures failures or a missed deadline. Rules and vectors:
+ * atto-common-source stdlib/core/canary_control.atto. The host drives it by
+ * calling tick with a nondecreasing time in any unit; it owns no thread or
+ * clock. While RUNNING or ROLLING_BACK, manual routing calls return BUSY.
+ * Volatile: a controller does not survive the process. */
+#define ATTO_CANARY_MAX_STEPS 16u
+
+typedef enum AttoCanaryActionV1 {
+    ATTO_CANARY_HOLD = 0, ATTO_CANARY_ADVANCE = 1, ATTO_CANARY_ROLLBACK = 2
+} AttoCanaryActionV1;
+
+typedef enum AttoCanaryPhaseV1 {
+    ATTO_CANARY_IDLE = 0,
+    ATTO_CANARY_RUNNING = 1,
+    ATTO_CANARY_ROLLING_BACK = 2, /* rollback incomplete; the next tick retries */
+    ATTO_CANARY_PROMOTED = 3,
+    ATTO_CANARY_ROLLED_BACK = 4,  /* candidate dropped; retire it once leases drain */
+    ATTO_CANARY_HALTED = 5        /* schema change cannot roll back: fenced, needs an operator */
+} AttoCanaryPhaseV1;
+
+typedef struct AttoCanaryPolicyV1 {
+    uint32_t steps_bps[ATTO_CANARY_MAX_STEPS]; /* strictly increasing, last = 10000 */
+    uint32_t step_count;
+    uint64_t min_samples;       /* >= 1, per step */
+    uint64_t max_ticks;         /* >= 1, per step; missing evidence rolls back */
+    uint64_t max_failures;      /* tolerated over the whole rollout */
+    AttoDeployHealthV1 healthy; /* optional; called with the cohort locked, so it
+                                 * must be quick and must not call the cohort */
+    void* context;
+} AttoCanaryPolicyV1;
+
+typedef struct AttoCanaryReportV1 {
+    AttoCanaryPhaseV1 phase;
+    uint32_t step;
+    uint32_t candidate_bps;
+    size_t on_candidate;
+    uint64_t samples;           /* this step */
+    uint64_t failures;          /* whole rollout */
+    int fenced;
+    uint64_t routing_epoch;
+} AttoCanaryReportV1;
+
+AttoCanaryActionV1 atto_canary_decide_v1(
+    int64_t members, int64_t failures, int64_t max_failures, int64_t samples,
+    int64_t min_samples, int64_t elapsed, int64_t max_elapsed);
+
+/* Requires a staged candidate with no traffic. A schema-changing candidate
+ * accepts only the single step 10000. */
+AttoDeployStatusV1 atto_actor_cohort_canary_start_v1(
+    AttoActorCohortV1* cohort, const AttoCanaryPolicyV1* policy, uint64_t now,
+    uint64_t expected_epoch, AttoCanaryReportV1* out);
+AttoDeployStatusV1 atto_actor_cohort_canary_tick_v1(
+    AttoActorCohortV1* cohort, uint64_t now, AttoCanaryReportV1* out);
+/* Operator stop: roll back now. */
+AttoDeployStatusV1 atto_actor_cohort_canary_cancel_v1(
+    AttoActorCohortV1* cohort, AttoCanaryReportV1* out);
+
+/* Send to member `index`, rechecking eligibility for this message (atto-spec
+ * #662 s8). NO_ELIGIBLE_ROUTE: the member is stopped, faulty on the candidate,
+ * or the candidate is fenced; nothing is rerouted. BUSY: mailbox full or
+ * closing. Messages sent with oreslang_source_actor_try_send_id bypass this. */
+AttoDeployStatusV1 atto_actor_cohort_try_send_v1(
+    AttoActorCohortV1* cohort, size_t index, int64_t payload, AttoDeployMemberV1* out);
 
 /* Releases cohort references on its images (not the actors). */
 void atto_actor_cohort_close_v1(AttoActorCohortV1* cohort);

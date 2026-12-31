@@ -11,6 +11,7 @@
 #endif
 #include "NativeStringRegion.h"
 #include "NativeStringRegionInternal.h"
+#include "NativeRegionHandle.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -25,6 +26,7 @@
 #include <unistd.h>
 
 enum { STRING_LIMIT = 65536, BYTE_LIMIT = 64 * 1024 * 1024, OUTPUT_SLOTS = 1024 };
+_Static_assert(STRING_LIMIT <= ORES_REGION_SLOT_MASK, "string slots must fit the handle");
 typedef struct { const char *data; size_t size; char *owned; } String;
 typedef struct { String value; int newline; } Output;
 typedef struct {
@@ -38,7 +40,7 @@ typedef struct {
     String *strings;
     size_t count, capacity, bytes;
     size_t scratch_start, scratch_bytes;
-    uint32_t scratch_generation;
+    uint64_t scratch_generation;
     int scratch_active;
     uint64_t identity;
     int active, mask, diagnostic_lane;
@@ -51,7 +53,7 @@ struct OresDetachedStringRegion {
     String* strings;
     size_t count, capacity, bytes;
     size_t scratch_start, scratch_bytes;
-    uint32_t scratch_generation;
+    uint64_t scratch_generation;
     int scratch_active;
     uint64_t identity;
 };
@@ -208,7 +210,7 @@ int64_t ores_string_region_begin(int64_t console) {
 }
 static int64_t current_handle(const Region* r, size_t slot) {
     const uint64_t generation = r->scratch_active ? r->scratch_generation : 0;
-    return (int64_t)((generation << 32) | slot);
+    return ores_region_handle(generation, slot);
 }
 static int64_t publish(String value) {
     Region *r = &region;
@@ -227,9 +229,8 @@ fail:
 }
 static String lookup(int64_t handle) {
     Region *r = &region;
-    const uint64_t raw = (uint64_t)handle;
-    const uint32_t generation = (uint32_t)(raw >> 32);
-    const uint32_t slot = (uint32_t)raw;
+    const uint64_t generation = ores_region_handle_generation(handle);
+    const uint32_t slot = ores_region_handle_slot(handle);
     if (!r->active || handle <= 0 || !slot || slot > r->count
             || (generation && (!r->scratch_active || generation != r->scratch_generation || slot <= r->scratch_start))
             || (!generation && r->scratch_active && slot > r->scratch_start)) {
@@ -591,13 +592,16 @@ void ores_string_region_detached_destroy(OresDetachedStringRegion* detached) {
     free(detached);
 }
 
-static _Atomic uint32_t next_scratch_generation = 1;
+static _Atomic uint64_t next_scratch_generation = 1;
+#ifdef ORESLANG_STRING_TEST_GENERATION
+void ores_string_test_set_scratch_generation(uint64_t next) { atomic_store(&next_scratch_generation, next); }
+#endif
 int ores_string_region_scratch_begin(void) {
     Region* r = &region;
     if (!r->active || r->mask || r->scratch_active || atomic_load(&r->failed)) return 0;
-    uint32_t generation = atomic_load_explicit(&next_scratch_generation, memory_order_relaxed);
+    uint64_t generation = atomic_load_explicit(&next_scratch_generation, memory_order_relaxed);
     do {
-        if (generation >= INT32_MAX) return 0;
+        if (generation >= ORES_REGION_GENERATION_LIMIT) return 0;
     } while (!atomic_compare_exchange_weak_explicit(&next_scratch_generation, &generation,
                 generation + 1, memory_order_relaxed, memory_order_relaxed));
     r->scratch_generation = generation;
@@ -633,7 +637,7 @@ int64_t ores_string_region_end(void) {
 struct OresDetachedStringScratch {
     String* strings;
     size_t count, bytes, root_count, root_bytes;
-    uint32_t generation;
+    uint64_t generation;
     uint64_t root_identity;
 };
 int ores_string_region_scratch_detach(OresDetachedStringScratch** out) {

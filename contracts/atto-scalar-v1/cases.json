@@ -142,7 +142,7 @@
       "id": "removed-double-caret",
       "kind": "negative",
       "path": "contracts/atto-scalar-v1/negative/removed-double-caret.atto",
-      "git_blob_sha1": "a78edb7537287b93a42f415c352958c17e1936d8",
+      "git_blob_sha1": "af52a849a042d0f96732a22dd73ffe4b087d10e4",
       "diagnostic_family": "removed-operator"
     }
   ]

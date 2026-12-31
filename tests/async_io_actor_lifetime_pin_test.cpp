@@ -19,6 +19,7 @@ int main() {
     NativeActorRetirementBarrier* barrier = nullptr;
     auto ref = group.adopt(
         611, actor_id, generation, [&] { barrier->retire(); });
+    registry->bind_owner(ref);
     NativeActorRetirementBarrier owned(
         registry, group.runtime_finalizer(ref), quarantine);
     barrier = &owned;

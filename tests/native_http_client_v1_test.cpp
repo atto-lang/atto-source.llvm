@@ -112,6 +112,29 @@ int main(int argc, char **argv) {
         require(huge.start("GET", origin + "/huge", {}));
         require(head(huge) == Progress::failed && huge.error().kind == ErrorKind::resource);
     }
+    // The provider owns these fields, so each is refused before any I/O.
+    for (const char *name : {"Host", "Content-Length", "Transfer-Encoding", "Connection", "Keep-Alive",
+                             "Proxy-Connection", "TE", "te", "Trailer", "Upgrade"}) {
+        Exchange reserved(pool);
+        require(!reserved.start("GET", origin + "/fixed", {{name, "trailers"}}));
+        require(reserved.error().kind == ErrorKind::transport);
+    }
+    {
+        Exchange largest(pool);
+        require(largest.start("GET", origin + "/fixed", {}));
+        require(head(largest) == Progress::ready);
+        std::vector<uint8_t> bytes;
+        require(chunk(largest, 8192, bytes) == Progress::ready && bytes.size() == 3);
+        require(largest.close());
+    }
+    for (const size_t size : {size_t{0}, size_t{8193}, size_t{65536}}) {
+        Exchange bounded(pool);
+        require(bounded.start("GET", origin + "/fixed", {}));
+        require(head(bounded) == Progress::ready);
+        std::vector<uint8_t> bytes;
+        require(chunk(bounded, size, bytes) == Progress::failed);
+        require(bounded.error().kind == ErrorKind::resource);
+    }
     counters = pool.counters(endpoint);
     require(counters && counters->live == 0 && counters->waiters == 0 && counters->rejected == 1);
 }

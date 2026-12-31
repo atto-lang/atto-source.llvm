@@ -18,10 +18,9 @@ define module vec as
     values.add(c > 5 ? start + 5 : 0);
     values.add(c > 6 ? start + 6 : 0);
     values.add(c > 7 ? start + 7 : 0);
-    return (c > 0 ? values.get(0) : 0) + (c > 1 ? values.get(1) : 0) +
-      (c > 2 ? values.get(2) : 0) + (c > 3 ? values.get(3) : 0) +
-      (c > 4 ? values.get(4) : 0) + (c > 5 ? values.get(5) : 0) +
-      (c > 6 ? values.get(6) : 0) + (c > 7 ? values.get(7) : 0);
+    // The inactive elements were stored as zero; every index is in bounds.
+    return values.get(0) + values.get(1) + values.get(2) + values.get(3) +
+      values.get(4) + values.get(5) + values.get(6) + values.get(7);
   }
 
   // Store three values, overwrite the middle one, return the new middle.

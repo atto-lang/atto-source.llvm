@@ -100,6 +100,17 @@ static void root_holder_profile(void) {
     require(ores_record_region_scratch_end() == 0);
     require(ores_record_get(persistent, 1, 0) == 42);
     require(ores_record_set(persistent, 1, 0, 43) == 0);
+    /* The exclusive scalar-only CLI profile may mutate approved scalar
+     * fields, retaining the independent immutable-field fence. */
+    int64_t immutable = ores_record_new(1, 1, &value);
+    require(immutable != 0);
+    require(ores_record_region_scratch_begin_exclusive() == 1);
+    require(ores_record_set_scalar(persistent, 1, 0, 44) == 0);
+    require(ores_record_get(persistent, 1, 0) == 44);
+    require(ores_record_set_scalar(immutable, 1, 0, 99) == 1);
+    require(ores_record_region_scratch_end() == 0);
+    require(ores_record_get(immutable, 1, 0) == 42);
+    require(ores_record_set(persistent, 1, 0, 43) == 0);
     require(ores_record_region_root_detach(holder) == 1);
 
     OresRecordRegionRootHolder* other = NULL;
@@ -255,6 +266,65 @@ static void record_resource_profile(void) {
     require(count == 7 && order[5] == 3 && order[6] == 1);
 }
 
+/* Requests keep opening after 2^31 and 2^32 generations. A handle from exactly
+ * 2^32 generations ago must not match, so the checks compare every bit. */
+static void wide_generation_profile(void) {
+    const uint64_t starts[] = {INT32_MAX - UINT64_C(2), UINT32_MAX - UINT64_C(2)};
+    const int64_t values[] = {13, 29};
+    OresRecordRegionRootHolder* holder = NULL;
+    require(ores_record_region_root_create(&holder) == 1);
+    require(ores_record_region_root_attach(holder) == 1);
+    const int64_t persistent = ores_record_new(1, 2, values);
+    for (unsigned i = 0; i < 2; ++i) {
+        ores_record_test_set_generation(starts[i]);
+        int64_t previous = 0;
+        for (unsigned request = 0; request < 6; ++request) {
+            require(ores_record_region_scratch_begin_exclusive() == 1);
+            const int64_t record = ores_record_new(1, 2, values);
+            require(record > previous && ores_record_get(record, 1, 1) == 29);
+            require(ores_record_get(persistent, 1, 0) == 13);
+            previous = record;
+            int64_t retained = 0;
+            require(ores_record_region_retain_flat(record, 1, 2, 0, NULL, &retained) == 1);
+            require(retained > 0 && ores_record_get(retained, 1, 1) == 29);
+            require(ores_record_region_retire_flat(retained, 1) == 1);
+            require(ores_record_region_scratch_end() == 1);
+        }
+    }
+    /* Scratch handle: same slot, generation differs only above bit 31. */
+    ores_record_test_set_generation(5);
+    require(ores_record_region_scratch_begin_exclusive() == 1);
+    const int64_t stale = ores_record_new(1, 2, values);
+    require(ores_record_region_scratch_end() == 1);
+    ores_record_test_set_generation(5 + (UINT64_C(1) << 32));
+    require(ores_record_region_scratch_begin_exclusive() == 1);
+    require(ores_record_new(1, 2, values) != stale);
+    require(ores_record_check(stale, 1) == 1);
+    require(ores_record_region_scratch_end() == 0);
+    /* Retained handle: the freed slot is reused, the old handle stays dead. */
+    int64_t old_retained = 0, new_retained = 0;
+    ores_record_test_set_generation(20);
+    require(ores_record_region_scratch_begin_exclusive() == 1);
+    int64_t record = ores_record_new(1, 2, values);
+    require(ores_record_region_retain_flat(record, 1, 2, 0, NULL, &old_retained) == 1);
+    require(ores_record_region_retire_flat(old_retained, 1) == 1);
+    ores_record_test_set_generation(21 + (UINT64_C(1) << 32));
+    require(ores_record_region_retain_flat(record, 1, 2, 0, NULL, &new_retained) == 1);
+    require((old_retained & 0x1ffff) == (new_retained & 0x1ffff) && old_retained != new_retained);
+    require(ores_record_check(new_retained, 1) == 0);
+    require(ores_record_check(old_retained, 1) == 1);
+    require(ores_record_region_scratch_end() == 0);
+    require(ores_record_region_root_detach(holder) == 1);
+    require(ores_record_region_root_drop(holder) == 1);
+    /* The last generation is refused, never wrapped to a used one. */
+    ores_record_test_set_generation((UINT64_C(1) << 46) - 2);
+    require(ores_record_region_begin() == 0);
+    require(ores_record_new(1, 2, values) > 0);
+    require(ores_record_region_end() == 0);
+    require(ores_record_region_begin() == 1);
+    ores_record_test_set_generation(1);
+}
+
 int main(void) {
     const int64_t values[] = {13, 29};
     require(ores_record_region_begin() == 0);
@@ -373,6 +443,7 @@ int main(void) {
     for (int i = 0; i < 65536; ++i) require(ores_record_new(1, 2, values) != 0);
     require(ores_record_new(1, 2, values) == 0);
     require(ores_record_region_end() == 1);
+    wide_generation_profile();
     root_holder_profile();
     interleaved_scratch_profile();
     record_resource_profile();

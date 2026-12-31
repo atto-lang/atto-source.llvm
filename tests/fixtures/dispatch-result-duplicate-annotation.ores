@@ -1,0 +1,5 @@
+pub fnc main(): int {
+    return match 0 over
+        on _ (: int) -> 42 as <int>
+    end;
+}

@@ -106,6 +106,8 @@ impl Walker {
         Ok(())
     }
 
+    // An unreachable arm here is a safety rule that never runs.
+    #[deny(unreachable_patterns)]
     fn statements(&mut self, statements: &[TStmt], depth: usize) -> Result<(), String> {
         self.tick(depth)?;
         for statement in statements {
@@ -123,10 +125,6 @@ impl Walker {
                     self.effects.insert("state.write");
                     self.expr(value, depth + 1)?;
                 }
-                TStmt::InitializeField(_, value, _) => {
-                    self.expr(value, depth + 1)?;
-                    return Err("E_EFFECT_UNKNOWN: field initialization provenance unverified".into());
-                }
                 TStmt::FieldSet { obj, value, .. } => {
                     // Proven-local/escaped field provenance is not in this
                     // current typed IR. Do not silently model a safe write.
@@ -134,6 +132,8 @@ impl Walker {
                     self.expr(value, depth + 1)?;
                     return Err("E_EFFECT_UNKNOWN: field write provenance unverified".into());
                 }
+                TStmt::InitializeField(..) => return Err(
+                    "E_EFFECT_UNKNOWN: field initialization provenance unverified".into()),
                 TStmt::If(arms, otherwise) => {
                     for (cond, body) in arms {
                         self.expr(cond, depth + 1)?;
@@ -258,6 +258,15 @@ mod tests {
             data: vec![], heap: false, globals: vec![],
             actors: vec![], strings: false, guest_eh: false
         }
+    }
+
+    #[test]
+    fn field_initialization_remains_outside_verified_effect_profile() {
+        let p = program(vec![vec![TStmt::InitializeField(0, e(TExpr::I64(42)), 0)]]);
+        assert_eq!(
+            infer(&p).unwrap_err(),
+            "E_EFFECT_UNKNOWN: field initialization provenance unverified"
+        );
     }
 
     // A test-only rank adapter over the actual infer() output. No change to

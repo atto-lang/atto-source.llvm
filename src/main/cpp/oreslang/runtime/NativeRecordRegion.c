@@ -1,5 +1,5 @@
 #include "NativeRecordRegion.h"
-#include <limits.h>
+#include "NativeRegionHandle.h"
 #include <stddef.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -11,7 +11,7 @@
  * arena at their exact size: a 16-byte header plus 8 bytes per actual field.
  * A 32-bit offset index maps each logical slot to its record. Records are
  * never freed one by one (the whole region ends at once), so a bump arena is
- * the optimal layout. Guest handles are unchanged: (generation << 32) | slot.
+ * the optimal layout. NativeRegionHandle.h defines the handle layout.
  * No payload address ever escapes, and growth only moves the arena, never a
  * logical identity. */
 enum { RECORD_LIMIT = 65536, FIELD_LIMIT = 16 };
@@ -22,6 +22,7 @@ typedef struct {
 } RecordHeader;
 _Static_assert(sizeof(RecordHeader) == 16, "record header must stay 16 bytes");
 _Static_assert(FIELD_LIMIT <= 32, "writable mask must fit 32 bits");
+_Static_assert(RECORD_LIMIT <= ORES_REGION_SLOT_MASK, "record slots must fit the handle");
 /* Largest possible arena: every record at FIELD_LIMIT fields. */
 #define ARENA_LIMIT ((size_t)RECORD_LIMIT * (sizeof(RecordHeader) + FIELD_LIMIT * sizeof(int64_t)))
 _Static_assert(ARENA_LIMIT <= UINT32_MAX, "record offsets must fit 32 bits");
@@ -40,7 +41,7 @@ typedef struct {
     size_t used, arena_capacity;
     uint32_t* index;          /* slot - 1 -> byte offset in arena */
     size_t count, capacity;
-    uint32_t generation;
+    uint64_t generation;
     int active, failed, exclusive;
 } Region;
 typedef struct {
@@ -64,7 +65,7 @@ struct OresRecordRegionRootHolder {
     size_t retained_bytes;
 };
 static _Thread_local OresRecordRegionRootHolder* root_holder;
-static _Atomic uint32_t next_generation = 1;
+static _Atomic uint64_t next_generation = 1;
 
 static Region* current_region(void) {
     if (!root_holder) return &region;
@@ -73,7 +74,8 @@ static Region* current_region(void) {
 #ifdef ORESLANG_RECORD_TEST_ALLOC_FAILURE
 static _Thread_local int64_t fail_after = -1;
 void ores_record_test_fail_after(int64_t attempts) { fail_after = attempts; }
-void ores_record_test_exhaust_generation(void) { atomic_store(&next_generation, INT32_MAX); }
+void ores_record_test_set_generation(uint64_t next) { atomic_store(&next_generation, next); }
+void ores_record_test_exhaust_generation(void) { ores_record_test_set_generation(ORES_REGION_GENERATION_LIMIT); }
 static int allocation_allowed(void) {
     if (fail_after < 0) return 1;
     if (fail_after == 0) return 0;
@@ -84,10 +86,10 @@ static int allocation_allowed(void) {
 static int allocation_allowed(void) { return 1; }
 #endif
 
-static uint32_t fresh_generation(void) {
-    uint32_t generation = atomic_load_explicit(&next_generation, memory_order_relaxed);
+static uint64_t fresh_generation(void) {
+    uint64_t generation = atomic_load_explicit(&next_generation, memory_order_relaxed);
     for (;;) {
-        if (generation >= INT32_MAX) return 0;
+        if (generation >= ORES_REGION_GENERATION_LIMIT) return 0;
         if (atomic_compare_exchange_weak_explicit(&next_generation, &generation,
                 generation + 1, memory_order_relaxed, memory_order_relaxed)) return generation;
     }
@@ -95,7 +97,7 @@ static uint32_t fresh_generation(void) {
 
 static int64_t begin_region(Region* r) {
     if (r->active) { r->failed = 1; return 1; }
-    uint32_t generation = fresh_generation();
+    uint64_t generation = fresh_generation();
     if (!generation) return 1;
     memset(r, 0, sizeof *r);
     r->generation = generation;
@@ -160,7 +162,7 @@ int64_t ores_record_new_mutable(int64_t schema, int64_t fields, const int64_t* v
     r->index[r->count] = (uint32_t)r->used;
     r->used += bytes;
     ++r->count;
-    return (int64_t)(((uint64_t)r->generation << 32) | r->count);
+    return ores_region_handle(r->generation, r->count);
 }
 
 int64_t ores_record_new(int64_t schema, int64_t fields, const int64_t* values) {
@@ -168,8 +170,8 @@ int64_t ores_record_new(int64_t schema, int64_t fields, const int64_t* values) {
 }
 
 static RetainedRecord* retained_lookup(int64_t handle) {
-    const uint32_t slot = (uint32_t)(uint64_t)handle;
-    const uint32_t generation = (uint32_t)((uint64_t)handle >> 32);
+    const uint32_t slot = ores_region_handle_slot(handle);
+    const uint64_t generation = ores_region_handle_generation(handle);
     if (!root_holder || !root_holder->retained || handle <= 0 || !slot || slot > RECORD_LIMIT) return NULL;
     RetainedRecord* record = root_holder->retained[slot - 1];
     return record && record->storage.generation == generation ? record : NULL;
@@ -180,9 +182,8 @@ static RetainedRecord* retained_lookup(int64_t handle) {
 static int lookup(int64_t handle, int64_t schema, RecordHeader* header,
                   size_t* fields_at, Region** owner) {
     Region* current = current_region();
-    const uint64_t token = (uint64_t)handle;
-    const uint32_t generation = (uint32_t)(token >> 32);
-    const uint32_t slot = (uint32_t)token;
+    const uint64_t generation = ores_region_handle_generation(handle);
+    const uint32_t slot = ores_region_handle_slot(handle);
     Region* r = current;
     /* Persistent records are readable from a request scratch turn. A
      * scratch handle always names its own unique generation; closing or
@@ -343,13 +344,13 @@ int32_t ores_record_region_retain_flat(int64_t handle, int64_t schema,
         retained->text_bytes += length;
         memset(retained->storage.arena + sizeof header + field * sizeof text, 0, sizeof text);
     }
-    const uint32_t generation = fresh_generation();
+    const uint64_t generation = fresh_generation();
     if (!generation) { retained_destroy(retained); return 0; }
     retained->storage.generation = generation;
     root_holder->retained_bytes += retained->text_bytes;
     root_holder->retained[slot] = retained;
     root_holder->next_free = (slot + 1) % RECORD_LIMIT;
-    *out = (int64_t)(((uint64_t)generation << 32) | (slot + 1));
+    *out = ores_region_handle(generation, slot + 1);
     return 1;
 }
 
@@ -367,7 +368,7 @@ int32_t ores_record_region_retire_flat(int64_t handle, int64_t schema) {
     RecordHeader header;
     memcpy(&header, retained->storage.arena, sizeof header);
     if (header.schema != schema) return 0;
-    const uint32_t slot = (uint32_t)(uint64_t)handle - 1;
+    const uint32_t slot = ores_region_handle_slot(handle) - 1;
     root_holder->retained[slot] = NULL;
     root_holder->next_free = slot;
     root_holder->retained_bytes -= retained->text_bytes;
@@ -402,7 +403,7 @@ int32_t ores_record_resource_attach(int64_t handle, int64_t schema,
     size_t at;
     Region* owner;
     Region* current = current_region();
-    const uint32_t slot = (uint32_t)(uint64_t)handle;
+    const uint32_t slot = ores_region_handle_slot(handle);
     if (!context || !drop || !lookup(handle, schema, &header, &at, &owner) ||
             current != owner || find_resource(owner, slot)) {
         current->failed = 1;
@@ -422,7 +423,7 @@ static RecordResource* require_resource(int64_t handle, int64_t schema,
     Region* owner;
     Region* current = current_region();
     if (drop && lookup(handle, schema, &header, &at, &owner) && owner == current) {
-        RecordResource* resource = find_resource(owner, (uint32_t)(uint64_t)handle);
+        RecordResource* resource = find_resource(owner, ores_region_handle_slot(handle));
         if (resource && resource->context && resource->drop == drop) return resource;
     }
     current->failed = 1;
@@ -531,7 +532,7 @@ int32_t ores_record_region_scratch_end(void) {
     return end_region(&root_holder->scratch) == 0;
 }
 
-struct OresDetachedRecordScratch { Region region; uint32_t root_generation; };
+struct OresDetachedRecordScratch { Region region; uint64_t root_generation; };
 int32_t ores_record_region_scratch_detach(OresDetachedRecordScratch** out) {
     if (!root_holder || !root_holder->scratch.active || root_holder->scratch.failed || !out || *out) return 0;
     OresDetachedRecordScratch* scratch = malloc(sizeof *scratch);

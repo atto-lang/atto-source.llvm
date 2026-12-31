@@ -1,0 +1,36 @@
+name: CBC native ownership transfer (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/cbc_transfer_ledger_v1.cpp'
+      - '.github/workflows/cbc-native-transfer-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head native transfer reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 3; do
+            g++ -std=c++20 -Wall -Wextra -Werror -O"$opt" verification/cbc_transfer_ledger_v1.cpp -o "$RUNNER_TEMP/transfer-$opt"
+          done
+          clang++ -std=c++20 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all verification/cbc_transfer_ledger_v1.cpp -o "$RUNNER_TEMP/transfer-san"
+          for mode in 0 3 san; do
+            ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/transfer-$mode" | grep -Fx 'CBC_NATIVE_TRANSFER_PASS transitions=17850 accepted=2934 terminals=5884 controls=4'
+            ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/transfer-$mode" --trace > "$RUNNER_TEMP/transfer-$mode.tsv"
+            test "$(wc -l < "$RUNNER_TEMP/transfer-$mode.tsv")" -eq 23734
+            printf '%s  %s\n' 8fceb623dbda1acf050246f40ed3fb532c36b4d5eebef617cf06c92095ddcd84 "$RUNNER_TEMP/transfer-$mode.tsv" | sha256sum -c -
+          done
+          cmp "$RUNNER_TEMP/transfer-0.tsv" "$RUNNER_TEMP/transfer-3.tsv"
+          cmp "$RUNNER_TEMP/transfer-0.tsv" "$RUNNER_TEMP/transfer-san.tsv"
+          git diff --exit-code HEAD --

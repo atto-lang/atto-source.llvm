@@ -241,8 +241,11 @@ static void test_earlier_arm_wakes_keeper_and_cancel_race(void) {
     close_fixture(f);
 }
 
-static void test_idle_hierarchical_timer_does_not_spin(void) {
+/* The keeper parks on a condition variable without I/O and in the readiness
+ * poller with it. Hosted servers always enable I/O, so cover both parks. */
+static void test_idle_hierarchical_timer_does_not_spin(int io) {
     Fixture* f = open_fixture(2);
+    if (io) CHECK(ores_native_actor_scheduler_configure_io(f->s, 1));
     CHECK(ores_native_actor_scheduler_enable_carrier_observation(f->s));
     CHECK(ores_native_actor_scheduler_prestart_carriers(f->s));
     /* A level-one timer far from the next 64ms boundary. A keeper must
@@ -263,9 +266,13 @@ static void test_idle_hierarchical_timer_does_not_spin(void) {
     CHECK(polls > 0 && polls < 1000 && peak_running == 1);
     CHECK(carriers[0].thread_identity && carriers[1].thread_identity
             && carriers[0].thread_identity != carriers[1].thread_identity);
+    /* The I/O keeper must actually have been the one parked. */
+    CHECK(io ? carriers[0].io_parks + carriers[1].io_parks > 0
+            : carriers[0].io_parks + carriers[1].io_parks == 0);
     CHECK(ores_native_actor_scheduler_pending_timers(f->s) == 0);
     close_fixture(f);
-    printf("NATIVE_IDLE_HIERARCHICAL_TIMER_PASS polls=%" PRIu64 "\n", polls);
+    printf("NATIVE_IDLE_HIERARCHICAL_TIMER_PASS keeper=%s polls=%" PRIu64 "\n",
+            io ? "io" : "condition", polls);
 }
 
 static void test_stop_releases_timer_loan(void) {
@@ -486,7 +493,10 @@ int main(void) {
         test_periodic_claim_receipt();
         test_sleep_from_data_turn();
         test_earlier_arm_wakes_keeper_and_cancel_race();
-        test_idle_hierarchical_timer_does_not_spin();
+        test_idle_hierarchical_timer_does_not_spin(0);
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+        test_idle_hierarchical_timer_does_not_spin(1);
+#endif
         test_stop_releases_timer_loan();
         test_busy_carrier_still_fires();
         test_many_timers();

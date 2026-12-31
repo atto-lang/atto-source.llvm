@@ -82,7 +82,7 @@ endfunction()
 
 expect_rejection(namespace-import
   "import namespace billing as payments from \"checkout\";\ndefine module App as pub fnc main(): int { return 0; } end\n"
-  "verified manifest package index")
+  "verified v2 package manifests and cross-unit lowering")
 expect_rejection(lifecycle-init
   "define module App as pub fnc init(): int { return 1; } pub fnc main(): int { return 0; } end\n"
   "once-only reachable initialization lowering")

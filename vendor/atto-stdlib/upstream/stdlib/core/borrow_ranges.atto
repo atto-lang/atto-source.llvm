@@ -4,33 +4,33 @@
 // liveness, loan duration, Copy/Send/Sync, relocation and suspend boundaries.
 // No pointer dereference, runtime lock, actor transfer or allocator here.
 pub fnc range_fits(int region_bytes, int start_bytes, int length_bytes): bool {
-  if region_bytes < 0 || start_bytes < 0 || length_bytes < 0 then return false; fi
-  if start_bytes > region_bytes then return false; fi
+  if region_bytes < 0 || start_bytes < 0 || length_bytes < 0 do return false; fi
+  if start_bytes > region_bytes do return false; fi
   return length_bytes <= region_bytes - start_bytes;
 }
 
 pub fnc ranges_overlap(int region_bytes, int left_start, int left_length,
                        int right_start, int right_length): bool {
   // Invalid bounds are conservatively OVERLAPPING, never an alias-free proof.
-  if !range_fits(region_bytes, left_start, left_length) then return true; fi
-  if !range_fits(region_bytes, right_start, right_length) then return true; fi
-  if left_length == 0 || right_length == 0 then return false; fi
-  if left_start <= right_start then return right_start - left_start < left_length; fi
+  if !range_fits(region_bytes, left_start, left_length) do return true; fi
+  if !range_fits(region_bytes, right_start, right_length) do return true; fi
+  if left_length == 0 || right_length == 0 do return false; fi
+  if left_start <= right_start do return right_start - left_start < left_length; fi
   return left_start - right_start < right_length;
 }
 
 pub fnc mutable_split_admissible(int region_bytes, int left_start, int left_length,
                                  int right_start, int right_length): bool {
-  if !range_fits(region_bytes, left_start, left_length) then return false; fi
-  if !range_fits(region_bytes, right_start, right_length) then return false; fi
+  if !range_fits(region_bytes, left_start, left_length) do return false; fi
+  if !range_fits(region_bytes, right_start, right_length) do return false; fi
   return !ranges_overlap(region_bytes, left_start, left_length, right_start, right_length);
 }
 
 pub fnc read_loan_slot_admissible(int active_readers, int max_readers,
                                   bool writer_held, int queued_writers): bool {
-  if max_readers < 1 || max_readers > 1024 then return false; fi
-  if active_readers < 0 || active_readers >= max_readers then return false; fi
-  if writer_held || queued_writers != 0 then return false; fi
+  if max_readers < 1 || max_readers > 1024 do return false; fi
+  if active_readers < 0 || active_readers >= max_readers do return false; fi
+  if writer_held || queued_writers != 0 do return false; fi
   return true;
 }
 

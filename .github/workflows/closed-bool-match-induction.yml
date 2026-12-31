@@ -1,0 +1,28 @@
+name: Closed Boolean match induction
+on:
+  pull_request:
+    paths:
+      - 'tests/formal/closed-bool-match-induction.smt2'
+      - '.github/workflows/closed-bool-match-induction.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Replay exact solver obligations
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object tests/formal/closed-bool-match-induction.smt2)" = 9fa58f76d1d5c48d3fa3788df36e0b2aa5096de4
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 -version
+          z3 tests/formal/closed-bool-match-induction.smt2 | tee "$RUNNER_TEMP/proof"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/proof"

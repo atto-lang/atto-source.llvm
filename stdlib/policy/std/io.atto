@@ -33,7 +33,7 @@ define module io as
       if source.size > 1048576; do
         throw! new Error("io.Cursor: source exceeds 1MiB");
       fi
-      for (let int i = 0; i < source.size; i = i + 1) {
+      for (let int i = 0; i < source.size; set i <- i + 1) {
         let int b = source.get(i);
         if b < 0 || b > 255; do
           throw! new Error("io.Cursor: invalid byte");
@@ -64,10 +64,10 @@ define module io as
       fi
       let int count = maximum;
       if count > available; do
-        count = available;
+        set count <- available;
       fi
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < count; i = i + 1) {
+      for (let int i = 0; i < count; set i <- i + 1) {
         out.add(self.data.get(self.offset + i));
       }
       self.offset = self.offset + count;
@@ -83,7 +83,7 @@ define module io as
         return Err("UnexpectedEof");
       fi
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < count; i = i + 1) {
+      for (let int i = 0; i < count; set i <- i + 1) {
         out.add(self.data.get(self.offset + i));
       }
       self.offset = self.offset + count;
@@ -105,7 +105,7 @@ define module io as
       self.limit = capacity_bytes;
       // Reserve the logical capacity once; recoverable writes never grow it.
       // Array<int> is an octet model, NOT byte-compact physical storage.
-      for (let int i = 0; i < capacity_bytes; i = i + 1) {
+      for (let int i = 0; i < capacity_bytes; set i <- i + 1) {
         self.data.add(0);
       }
     }
@@ -123,7 +123,7 @@ define module io as
         return Err("InvalidWriteSize");
       fi
       // Validate all bytes before committing even a partial write.
-      for (let int i = 0; i < bytes.size; i = i + 1) {
+      for (let int i = 0; i < bytes.size; set i <- i + 1) {
         let int b = bytes.get(i);
         if b < 0 || b > 255; do
           return Err("InvalidByte");
@@ -138,9 +138,9 @@ define module io as
       fi
       let int count = bytes.size;
       if count > available; do
-        count = available;
+        set count <- available;
       fi
-      for (let int i = 0; i < count; i = i + 1) {
+      for (let int i = 0; i < count; set i <- i + 1) {
         self.data.set(self.used + i, bytes.get(i));
       }
       self.used = self.used + count;
@@ -155,7 +155,7 @@ define module io as
       if bytes.size > 65536; do
         return Err("InvalidWriteSize");
       fi
-      for (let int i = 0; i < bytes.size; i = i + 1) {
+      for (let int i = 0; i < bytes.size; set i <- i + 1) {
         let int b = bytes.get(i);
         if b < 0 || b > 255; do
           return Err("InvalidByte");
@@ -170,7 +170,7 @@ define module io as
     // Snapshot always copies; it cannot alias mutable sink storage.
     pub snapshot(): Array<int> {
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < self.used; i = i + 1) {
+      for (let int i = 0; i < self.used; set i <- i + 1) {
         out.add(self.data.get(i));
       }
       return out;
@@ -200,7 +200,7 @@ define module io as
       fi
       self.limit = capacity_bytes;
       // Allocate the ring once to keep recoverable writes allocation-free.
-      for (let int i = 0; i < capacity_bytes; i = i + 1) {
+      for (let int i = 0; i < capacity_bytes; set i <- i + 1) {
         self.slots.add(0);
       }
     }
@@ -217,7 +217,7 @@ define module io as
       if bytes.size > 65536; do
         return Err("InvalidWriteSize");
       fi
-      for (let int i = 0; i < bytes.size; i = i + 1) {
+      for (let int i = 0; i < bytes.size; set i <- i + 1) {
         let int b = bytes.get(i);
         if b < 0 || b > 255; do
           return Err("InvalidByte");
@@ -232,9 +232,9 @@ define module io as
       fi
       let int count = bytes.size;
       if count > space; do
-        count = space;
+        set count <- space;
       fi
-      for (let int i = 0; i < count; i = i + 1) {
+      for (let int i = 0; i < count; set i <- i + 1) {
         let int index = (self.head + self.used + i) % self.limit;
         self.slots.set(index, bytes.get(i));
       }
@@ -250,7 +250,7 @@ define module io as
       if bytes.size > 65536; do
         return Err("InvalidWriteSize");
       fi
-      for (let int i = 0; i < bytes.size; i = i + 1) {
+      for (let int i = 0; i < bytes.size; set i <- i + 1) {
         let int b = bytes.get(i);
         if b < 0 || b > 255; do
           return Err("InvalidByte");
@@ -274,10 +274,10 @@ define module io as
       fi
       let int count = maximum;
       if count > self.used; do
-        count = self.used;
+        set count <- self.used;
       fi
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < count; i = i + 1) {
+      for (let int i = 0; i < count; set i <- i + 1) {
         out.add(self.slots.get((self.head + i) % self.limit));
       }
       self.head = (self.head + count) % self.limit;
@@ -297,7 +297,7 @@ define module io as
         return Err("WouldBlock");
       fi
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < count; i = i + 1) {
+      for (let int i = 0; i < count; set i <- i + 1) {
         out.add(self.slots.get((self.head + i) % self.limit));
       }
       self.head = (self.head + count) % self.limit;

@@ -200,6 +200,14 @@ void drain_console_before_traps(llvm::Module& module) {
     for (auto* trap : traps) llvm::IRBuilder<>(trap).CreateCall(flush);
 }
 
+// Both operands are already lowered, so exclusive or always evaluates both.
+llvm::Value* boolean_xor(llvm::IRBuilder<>& builder, llvm::Value* left,
+                         llvm::Value* right, llvm::Type* i64) {
+    llvm::Value* lb = builder.CreateICmpNE(left, llvm::ConstantInt::get(i64, 0), "xor.left.i1");
+    llvm::Value* rb = builder.CreateICmpNE(right, llvm::ConstantInt::get(i64, 0), "xor.right.i1");
+    return builder.CreateZExt(builder.CreateXor(lb, rb, "xor.i1"), i64, "xor.bool");
+}
+
 llvm::Value* checked_signed_arithmetic(llvm::IRBuilder<>& builder,
                                       llvm::Intrinsic::ID operation,
                                       llvm::Value* left, llvm::Value* right,
@@ -228,20 +236,47 @@ llvm::Value* checked_signed_arithmetic(llvm::IRBuilder<>& builder,
 }
 
 // Closed trap expressions have no calls, owners or suspension. The shared
-// overflow edge short-circuits later operands; ordinary lowering is unchanged.
-llvm::Value* lower_trapped_overflow(const Expression& e, llvm::IRBuilder<>& builder,
-                                    llvm::Type* i64, llvm::BasicBlock* failure) {
+// overflow and zero-divisor edges short-circuit later operands; ordinary lowering is unchanged.
+llvm::Value* lower_trapped_i64(const Expression& e, llvm::IRBuilder<>& builder,
+                              llvm::Type* i64, llvm::BasicBlock* failure,
+                              llvm::BasicBlock* zero_divisor,
+                              const std::function<llvm::Value*(const Expression&)>& scalar_read) {
     using K = Expression::Kind;
     if (e.kind == K::Integer)
         return llvm::ConstantInt::getSigned(i64, e.integer);
+    if (e.kind == K::Variable) return scalar_read(e);
     const bool negate = e.kind == K::Negate;
-    if (!negate && e.kind != K::Add && e.kind != K::Subtract && e.kind != K::Multiply)
+    const bool remainder = e.kind == K::Remainder || e.kind == K::Modulo;
+    if (!negate && !remainder && e.kind != K::Add && e.kind != K::Subtract && e.kind != K::Multiply)
         throw std::runtime_error("unproved arithmetic operand in native trap");
     if (!e.left || (!negate && !e.right))
         throw std::runtime_error("incomplete native trap arithmetic");
     auto* lhs = negate ? llvm::ConstantInt::get(i64, 0)
-                       : lower_trapped_overflow(*e.left, builder, i64, failure);
-    auto* rhs = lower_trapped_overflow(negate ? *e.left : *e.right, builder, i64, failure);
+                       : lower_trapped_i64(*e.left, builder, i64, failure, zero_divisor, scalar_read);
+    auto* rhs = lower_trapped_i64(negate ? *e.left : *e.right, builder, i64, failure, zero_divisor, scalar_read);
+    if (remainder) {
+        auto* proceed = llvm::BasicBlock::Create(builder.getContext(), "trap.rem.ok",
+            builder.GetInsertBlock()->getParent());
+        builder.CreateCondBr(builder.CreateICmpEQ(rhs, llvm::ConstantInt::get(i64, 0)),
+            zero_divisor, proceed);
+        builder.SetInsertPoint(proceed);
+        // MIN % -1 is zero, not LLVM poison. Replace -1 with 1 before srem.
+        auto* safe = builder.CreateSelect(
+            builder.CreateOr(
+                builder.CreateICmpEQ(rhs, llvm::ConstantInt::getSigned(i64, -1)),
+                builder.CreateICmpEQ(rhs, llvm::ConstantInt::get(i64, 0))),
+            llvm::ConstantInt::get(i64, 1), rhs);
+        auto* rem = builder.CreateSRem(lhs, safe, "trap.rem");
+        if (e.kind == K::Remainder) return rem;
+        // Euclidean modulo is nonnegative even for a negative/MIN divisor.
+        // Neither wrapping intermediate is marked nsw/nuw.
+        auto* adjusted = builder.CreateSelect(
+            builder.CreateICmpSGT(rhs, llvm::ConstantInt::get(i64, 0)),
+            builder.CreateAdd(rem, rhs), builder.CreateSub(rem, rhs));
+        return builder.CreateSelect(
+            builder.CreateICmpSLT(rem, llvm::ConstantInt::get(i64, 0)),
+            adjusted, rem, "trap.mod");
+    }
     const auto op = negate || e.kind == K::Subtract ? llvm::Intrinsic::ssub_with_overflow
         : e.kind == K::Multiply ? llvm::Intrinsic::smul_with_overflow
         : llvm::Intrinsic::sadd_with_overflow;
@@ -278,31 +313,61 @@ llvm::Value* lower(const Expression& expr,
                     type.kind != NativeSumType::Kind::Result ||
                     type.value_type != ScalarType::I64 || expr.name != "Ok" ||
                     expr.arguments.size() != 1 || !expr.arguments.front() ||
-                    !native_trap_pure_integer(*expr.arguments.front()) ||
+                    !native_trap_recoverable_integer(*expr.arguments.front()) ||
                     expr.sum_type != "Result<int,Error>")))
                 throw std::runtime_error("unproved native trap AST reached LLVM codegen");
+            if (expr.trap_origin && !moves->hosted_trap_arithmetic &&
+                    native_trap_contains_remainder(*expr.arguments.front()))
+                throw std::runtime_error("E_TRAP_REMAINDER_PROFILE_UNSUPPORTED: remainder recovery requires hosted non-actor native profile");
             if (expr.trap_origin && moves->hosted_trap_arithmetic &&
                     expr.arguments.front()->kind != Expression::Kind::Integer) {
                 // Stable arithmetic Error ABI ID; still opaque to source.
-                constexpr auto overflow_id = static_cast<std::uint32_t>(types::NativeNumericError::ArithmeticOverflow);
+                constexpr auto arithmetic_overflow_id = static_cast<std::uint32_t>(types::NativeNumericError::ArithmeticOverflow);
+                constexpr auto division_by_zero_id = static_cast<std::uint32_t>(types::NativeNumericError::DivisionByZero);
                 auto* function = builder.GetInsertBlock()->getParent();
-                auto* failed = llvm::BasicBlock::Create(builder.getContext(), "trap.arithmetic.err", function);
-                auto* join = llvm::BasicBlock::Create(builder.getContext(), "trap.arithmetic.result", function);
-                auto* payload = lower_trapped_overflow(*expr.arguments.front(), builder, i64, failed);
+                auto* failed = llvm::BasicBlock::Create(builder.getContext(),
+                    "trap.arithmetic.err", function);
+                auto* zero_divisor = llvm::BasicBlock::Create(builder.getContext(),
+                    "trap.division.zero.err", function);
+                auto* join = llvm::BasicBlock::Create(builder.getContext(),
+                    "trap.arithmetic.result", function);
+                // The ordinary scalar/ownership passes already checked binding
+                // identity, i64 typing, move and borrow state. Independently
+                // refuse lowering through a resource, iterator or boxed handle.
+                const auto scalar_read = [&](const Expression& read) -> llvm::Value* {
+                    if (read.kind != Expression::Kind::Variable ||
+                        read.resolved_type != ScalarType::I64 || read.native_box_read ||
+                        !read.resolved_class.empty() || !read.sum_type.empty() ||
+                        (moves->live_flags && moves->live_flags->count(read.name)) ||
+                        (moves->array_names && moves->array_names->count(read.name)) ||
+                        (moves->native_box_names && moves->native_box_names->count(read.name)) ||
+                        (moves->iterator_item_tags && moves->iterator_item_tags->count(read.name)) ||
+                        moves->checked_failure)
+                        throw std::runtime_error("E_TRAP_DYNAMIC_OPERAND_UNSUPPORTED: expected plain checked scalar slot");
+                    return builder.CreateLoad(i64, require_native_entry(storage, read.name,
+                        "trap scalar storage"), read.name + ".trap.read");
+                };
+                auto* payload = lower_trapped_i64(*expr.arguments.front(), builder, i64, failed,
+                    zero_divisor, scalar_read);
                 auto* success = builder.GetInsertBlock();
                 builder.CreateBr(join);
                 builder.SetInsertPoint(failed);
                 builder.CreateBr(join);
+                builder.SetInsertPoint(zero_divisor);
+                builder.CreateBr(join);
                 builder.SetInsertPoint(join);
-                auto* tag = builder.CreatePHI(i64, 2, "trap.result.tag");
-                auto* ok = builder.CreatePHI(i64, 2, "trap.result.ok");
-                auto* error = builder.CreatePHI(i64, 2, "trap.result.error");
+                auto* tag = builder.CreatePHI(i64, 3, "trap.result.tag");
+                auto* ok = builder.CreatePHI(i64, 3, "trap.result.ok");
+                auto* error = builder.CreatePHI(i64, 3, "trap.result.error");
                 tag->addIncoming(llvm::ConstantInt::get(i64, 0), success);
                 tag->addIncoming(llvm::ConstantInt::get(i64, 1), failed);
                 ok->addIncoming(payload, success);
                 ok->addIncoming(llvm::ConstantInt::get(i64, 0), failed);
                 error->addIncoming(llvm::ConstantInt::get(i64, 0), success);
-                error->addIncoming(llvm::ConstantInt::get(i64, overflow_id), failed);
+                error->addIncoming(llvm::ConstantInt::get(i64, arithmetic_overflow_id), failed);
+                tag->addIncoming(llvm::ConstantInt::get(i64, 1), zero_divisor);
+                ok->addIncoming(llvm::ConstantInt::get(i64, 0), zero_divisor);
+                error->addIncoming(llvm::ConstantInt::get(i64, division_by_zero_id), zero_divisor);
                 auto* fields = entry_alloca(builder, i64, llvm::ConstantInt::get(i64, 3), "trap.result.fields");
                 builder.CreateStore(tag, fields);
                 builder.CreateStore(ok, builder.CreateGEP(i64, fields, llvm::ConstantInt::get(i64, 1)));
@@ -1035,6 +1100,8 @@ llvm::Value* lower(const Expression& expr,
         case Expression::Kind::BitXor: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
+            if (expr.resolved_type == ScalarType::Bool)
+                return boolean_xor(builder, left, right, i64);
             return builder.CreateXor(left, right, "bitxor");
         }
         case Expression::Kind::LogicalNot: {
@@ -1081,9 +1148,7 @@ llvm::Value* lower(const Expression& expr,
         case Expression::Kind::LogicalXor: {
             llvm::Value* left = lower(*expr.left, builder, i64, storage, field_storage, functions, moves);
             llvm::Value* right = lower(*expr.right, builder, i64, storage, field_storage, functions, moves);
-            llvm::Value* lb = builder.CreateICmpNE(left, llvm::ConstantInt::get(i64, 0), "xor.left.i1");
-            llvm::Value* rb = builder.CreateICmpNE(right, llvm::ConstantInt::get(i64, 0), "xor.right.i1");
-            return builder.CreateZExt(builder.CreateXor(lb, rb, "xor.i1"), i64, "xor.bool");
+            return boolean_xor(builder, left, right, i64);
         }
         case Expression::Kind::LogicalAnd:
         case Expression::Kind::LogicalOr: {
@@ -2068,7 +2133,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             throw std::runtime_error("invalid native HTTP actor claim plan");
         if (actor.canonical_receive() &&
                 (wasm32_target || cortex_m_target || tenant_vm_guest))
-            throw std::runtime_error("native ActorMail receive requires the hosted DATA mailbox");
+            throw std::runtime_error(
+                "NATIVE_ACTOR_INGRESS_UNSUPPORTED: native actor receive/private abstract slots unsupported: native ActorMail receive requires the hosted DATA mailbox");
         if (actor.hosted_socket_deadline_ns) {
             if (wasm32_target || cortex_m_target || tenant_vm_guest)
                 throw std::runtime_error(
@@ -2441,7 +2507,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         if (wasm32_target || cortex_m_target || tenant_vm_guest || bounded_allocator_provider)
             throw std::runtime_error("hosted Linux cross target conflicts with another target selector");
         const auto profile = TargetAbi::parse(hosted_linux_triple);
-        if (!profile.experimental_hosted_linux_ir())
+        if (!profile.experimental_hosted_linux_ir() && !profile.experimental_android_aarch64_scalar_ir())
             throw std::runtime_error("target has no hosted Linux IR lowering");
 #if LLVM_VERSION_MAJOR >= 21
         module.setTargetTriple(llvm::Triple(std::string(profile.triple())));
@@ -2657,7 +2723,14 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     llvm::FunctionCallee fieldInit, fieldRead, fieldWrite;
     // All compiler-generated source actor references are non-address
     // 64-bit incarnation IDs, including root CONTROL await callbacks.
-    llvm::FunctionCallee sourceSpawn, sourceSpawnTask, sourceSpawnPlannedTask, sourceSend, sourceStop, sourceRequestStop,
+    const bool source_graceful_stop = std::any_of(source.functions.begin(), source.functions.end(), [](const Function& fn) {
+        return std::any_of(fn.actor_actions.begin(), fn.actor_actions.end(), [](const ActorAction& action) {
+            return action.kind == ActorAction::Kind::GracefulStop;
+        });
+    });
+    if (source_graceful_stop && (wasm32_target || cortex_m_target || tenant_vm_guest))
+        throw std::runtime_error("native graceful_stop requires hosted native root join");
+    llvm::FunctionCallee sourceSpawn, sourceSpawnTask, sourceSpawnPlannedTask, sourceSend, sourceStop, sourceGracefulStop, sourceRequestStop,
         sourceAwaitReady, sourceAwaitDone, sourceWaitReadyBlocking;
     llvm::FunctionCallee actorScopedNew, actorScopedDrop;
     llvm::FunctionCallee actorFramePush, actorFrameStore, actorFrameLoad, actorFramePop;
@@ -2714,6 +2787,10 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             llvm::FunctionType::get(voidTy, {i64, i64}, false));
         sourceStop = module.getOrInsertFunction("oreslang_source_actor_stop_id",
             llvm::FunctionType::get(voidTy, {i64}, false));
+        if (source_graceful_stop) {
+            sourceGracefulStop = module.getOrInsertFunction("oreslang_source_actor_graceful_stop_id",
+                llvm::FunctionType::get(voidTy, {i64}, false));
+        }
         if (std::any_of(source.functions.begin(), source.functions.end(),
                 [](const Function& f) { return bool(f.bounded_actor_churn); }))
             sourceWaitReadyBlocking = module.getOrInsertFunction(
@@ -2784,7 +2861,6 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             } else if (actor.on_message.actor_task_await_name.empty()) {
                 const char* suffix = "on_message";
                 if (actor.ingress == ActorIngress::MailString) suffix = "receive_string";
-                else if (actor.ingress == ActorIngress::MailI64) suffix = "receive_i64";
                 auto* actorHandler = llvm::Function::Create(
                     llvm::FunctionType::get(i64, {native_ptr, i64, i64, i64}, false),
                     llvm::Function::ExternalLinkage, prefix + suffix, module);
@@ -4905,9 +4981,9 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 "future.await.result");
 
             for (const auto& action : fn.actor_actions) {
-                if (action.kind == ActorAction::Kind::Stop)
+                if (action.kind == ActorAction::Kind::Stop || action.kind == ActorAction::Kind::GracefulStop)
                     builder.CreateCall(
-                        sourceStop,
+                        action.kind == ActorAction::Kind::GracefulStop ? sourceGracefulStop : sourceStop,
                         {actorRefs.at(fn.actor_stops.at(action.index))});
             }
         } else if (!fn.done_await_actor.empty()) {
@@ -4932,6 +5008,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                         sourceSend,
                         {actorRefs.at(send.reference), payload});
                 } else {
+                    if (action.kind == ActorAction::Kind::GracefulStop)
+                        throw std::runtime_error("native graceful_stop with get_done requires verified continuation lowering");
                     const auto& stopped = fn.actor_stops.at(action.index);
                     if (stopped != fn.done_await_actor)
                         throw std::runtime_error(
@@ -4999,6 +5077,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                         sourceSend,
                         {actorRefs.at(send.reference), payload});
                 } else {
+                    if (action.kind == ActorAction::Kind::GracefulStop)
+                        throw std::runtime_error("native graceful_stop requires verified READY source path");
                     builder.CreateCall(
                         sourceStop,
                         {actorRefs.at(fn.actor_stops.at(action.index))});

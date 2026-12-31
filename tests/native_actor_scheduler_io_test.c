@@ -420,6 +420,27 @@ static void test_busy_carrier_delivers_readiness(void) {
     close_fixture(f);
 }
 
+/* A busy carrier's nonblocking poll must not swallow the signal that tells the
+ * parked keeper about an earlier deadline. Nothing else runs after each round,
+ * so a lost signal leaves its timer asleep until the check below gives up. */
+static void test_busy_poll_keeps_keeper_signal(void) {
+    Fixture* f = open_fixture(4, 1);
+    int sv[2]; pair(sv);
+    OresNativeWakeTicket watch = ticket(f, 10, 10);
+    CHECK(ores_native_actor_scheduler_arm_wake_io(f->s, watch, sv[0], ORES_NATIVE_IO_READABLE));
+    for (uint64_t id = 100; id < 1000; ++id) {
+        OresNativeWakeTicket t = ticket(f, 20, id);
+        for (size_t a = 30; a < 34; ++a) CHECK(ores_native_actor_scheduler_send(f->s, f->actors[a], 0));
+        CHECK(ores_native_actor_scheduler_arm_wake_timer(f->s, t, 2 * MS));
+        await_wake(f, id, 2000);
+    }
+    CHECK(write(sv[1], "k", 1) == 1);
+    await_wake(f, 10, 2000);
+    CHECK(ores_native_actor_scheduler_drain(f->s));
+    close(sv[0]); close(sv[1]);
+    close_fixture(f);
+}
+
 static void test_many_watches(void) {
     enum { N = 256 };
     Fixture* f = open_fixture(4, 0);
@@ -688,6 +709,7 @@ int main(void) {
     test_publish_cancel_race();
     test_stop_releases_watch();
     test_busy_carrier_delivers_readiness();
+    test_busy_poll_keeps_keeper_signal();
     test_many_watches();
     test_retire_with_armed_watches();
     puts("NATIVE_SCHEDULER_IO_PARK_PASS");

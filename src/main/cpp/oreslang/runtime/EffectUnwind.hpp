@@ -123,9 +123,77 @@ public:
         return result;
     }
 
+    // Opt-in Atto guest callback profile (defer/recover-unwind-v1).
+    // Only use for compiler-authenticated synchronous callbacks safe to drain.
+    // Fatal/exit status is data here, not a guarantee of cleanup after VM death.
+    struct GuestFailure {
+        EffectStatus effective{};
+        EffectStatus origin{};
+    };
+    struct GuestSummary {
+        GuestFailure primary{};
+        std::array<GuestFailure, SecondaryCapacity> secondary{};
+        std::size_t secondary_count = 0;
+        std::size_t overflow_count = 0;
+    };
+
+    [[nodiscard]] GuestSummary finish_guest(EffectStatus current = {}) noexcept {
+        GuestSummary result{};
+        result.primary = guest_failure(current, false);
+        if (finished_) {
+            result.primary = guest_failure({EffectKind::Fatal, 0xFFFFFFFEu}, false);
+            return result;
+        }
+        finished_ = true;
+        const auto record = [&](GuestFailure failure) noexcept {
+            if (failure.effective.kind == EffectKind::Return) return;
+            if (result.secondary_count < SecondaryCapacity)
+                result.secondary[result.secondary_count++] = failure;
+            else
+                ++result.overflow_count;
+        };
+        while (count_ != 0) {
+            Entry cleanup = stack_[--count_];
+            const auto next = guest_failure(cleanup.callback(cleanup.context), true);
+            if (next.effective.kind == EffectKind::Return) continue;
+            if (guest_rank(next.effective.kind) > guest_rank(result.primary.effective.kind)) {
+                record(result.primary);
+                result.primary = next;
+            } else {
+                record(next);
+            }
+        }
+        return result;
+    }
+
     std::size_t remaining() const noexcept { return count_; }
 
 private:
+    // ProcessExit is not a guest exceptional effect in this opt-in profile.
+    // Reject it (and malformed tags) as fatal; retain the original diagnostic.
+    static constexpr GuestFailure guest_failure(EffectStatus origin, bool callback) noexcept {
+        auto effective = normalize_effect(origin);
+        if (effective.kind == EffectKind::ProcessExit ||
+            (effective.kind == EffectKind::Return && effective.code != 0))
+            effective = {EffectKind::Fatal, 0xFFFFFFFDu};
+        if (callback && (effective.kind == EffectKind::Throw || effective.kind == EffectKind::Raise))
+            effective.kind = EffectKind::Panic;
+        return {effective, origin};
+    }
+
+    static constexpr unsigned guest_rank(EffectKind kind) noexcept {
+        switch (kind) {
+            case EffectKind::Return: return 0;
+            case EffectKind::Throw: return 1;
+            case EffectKind::Raise: return 2;
+            case EffectKind::Panic: return 3;
+            case EffectKind::Cancel: return 4;
+            case EffectKind::Fatal: return 5;
+            case EffectKind::ProcessExit: return 5;
+        }
+        return 5;
+    }
+
     struct Entry {
         Cleanup callback = nullptr;
         void* context = nullptr;

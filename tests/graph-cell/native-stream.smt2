@@ -1,0 +1,22 @@
+(set-logic QF_LIA)
+; Canonical decimal encoding of magnitude <=129, positive length 1..3.
+(declare-const n Int)(declare-const a Int)(declare-const b Int)(declare-const c Int)
+(declare-const m Int)(declare-const d Int)(declare-const e Int)(declare-const f Int)
+(assert (and (<= 1 n 3) (<= 1 m 3) (<= 0 a 9) (<= 0 b 9) (<= 0 c 9) (<= 0 d 9) (<= 0 e 9) (<= 0 f 9)))
+(assert (=> (> n 1) (> a 0)))(assert (=> (> m 1) (> d 0)))
+(define-fun v () Int (ite (= n 1) a (ite (= n 2) (+ (* 10 a) b) (+ (* 100 a) (* 10 b) c))))
+(define-fun w () Int (ite (= m 1) d (ite (= m 2) (+ (* 10 d) e) (+ (* 100 d) (* 10 e) f))))
+(assert (and (<= v 129) (<= w 129)))
+(push)(assert (= v w))(assert (distinct n m))(check-sat)(pop)
+(push)(assert (= v w))(assert (= n m))(assert (or (distinct a d) (and (>= n 2) (distinct b e)) (and (= n 3) (distinct c f))))(check-sat)(pop)
+(declare-const neg Bool)(declare-const neg2 Bool)
+(assert (=> neg (> v 0)))(assert (=> neg2 (> w 0)))
+(define-fun signedV () Int (ite neg (- v) v))
+(define-fun signedW () Int (ite neg2 (- w) w))
+(push)(assert (= signedV signedW))(assert (distinct neg neg2))(check-sat)(pop)
+(push)(assert (or (< signedV (- 32768)) (> signedV 32767)))(check-sat)(pop)
+; Control: without negative-zero guard, positive and negative encoding collide.
+(push)(assert (= v 0))(assert (= w 0))(assert (distinct false true))(check-sat)(pop)
+; Control: without leading-zero guard, 0 and 00 represent the same value.
+(declare-const first Int)(declare-const second Int)
+(push)(assert (= first 0))(assert (= second 0))(assert (= first (+ (* 10 first) second)))(check-sat)(pop)

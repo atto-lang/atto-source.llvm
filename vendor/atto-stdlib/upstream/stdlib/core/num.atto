@@ -66,8 +66,8 @@ define module num as
     let int i = 0;
     loop {
       if i >= exponent do break; fi
-      result = result * base;
-      i = i + 1;
+      set result <- result * base;
+      set i <- i + 1;
     }
     return result;
   }

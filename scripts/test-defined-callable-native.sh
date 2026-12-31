@@ -38,7 +38,7 @@ positive following-function 'fnc answer(): int { return 42; } define pub fnc mai
 printf '%s\n' 'define pub module M as fnc hidden(): int { return 42; } pub fnc answer(): int { return hidden(); } end' >"$work/module.atto"
 positive imported-public-module 'import module M from "./module.atto"; pub fnc main(): int { return M.answer(); }'
 negative duplicate-pub 'pub define pub fnc main(): int { return 42; }' 'duplicate pub modifier'
-negative public-module 'define pub module M as pub fnc main(): int { return 42; } end' 'native public module wrapper is not supported'
+positive public-module 'define pub module M as pub fnc main(): int { return 42; } end'
 negative private-member 'import module M from "./module.atto"; pub fnc main(): int { return M.hidden(); }' 'imported function is private'
 negative qualified-only 'import fnc answer from "./module.atto"; pub fnc main(): int { return answer(); }' 'public module members require a qualified module import'
-echo DEFINED_CALLABLE_NATIVE_PASS positives=5 optimizations=2 negatives=4
+echo DEFINED_CALLABLE_NATIVE_PASS positives=6 optimizations=2 negatives=3

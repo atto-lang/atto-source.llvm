@@ -1,0 +1,33 @@
+name: Scoped allocation unwind (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/MultiPool*V1.hpp'
+      - 'verification/scoped-allocation-unwind-v1.cpp'
+      - '.github/workflows/scoped-allocation-unwind-v1.yml'
+permissions:
+  contents: read
+jobs:
+  unwind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head native unwind and sanitizer checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          h=src/main/cpp/oreslang/runtime
+          t=verification/scoped-allocation-unwind-v1.cpp
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -I"$h" "$t" -o "$RUNNER_TEMP/unwind-$opt"
+            "$RUNNER_TEMP/unwind-$opt" | grep -Fx 'SCOPED_UNWIND_PASS cases=1536 modes=6 final_live=0'
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$h" "$t" -o "$RUNNER_TEMP/unwind-san"
+          ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/unwind-san" | grep -Fx 'SCOPED_UNWIND_PASS cases=1536 modes=6 final_live=0'
+          git diff --exit-code HEAD --

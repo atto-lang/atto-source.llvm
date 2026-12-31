@@ -1,0 +1,52 @@
+name: CBC cleanup shutdown (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/runtime/CbcInFlightCleanupV1.hpp'
+      - 'src/main/cpp/oreslang/runtime/CbcDropOrderV1.hpp'
+      - 'verification/shutdown-v1.cpp'
+      - 'verification/inflight-cleanup-v1.cpp'
+      - 'formal/CbcCleanupShutdownV1.smt2'
+      - '.github/workflows/cbc-cleanup-shutdown-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head shutdown and regression scenarios
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          inc=src/main/cpp/oreslang/runtime
+          for opt in 0 3; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -I"$inc" verification/shutdown-v1.cpp -o "$RUNNER_TEMP/shutdown-$opt"
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -I"$inc" verification/inflight-cleanup-v1.cpp -o "$RUNNER_TEMP/old-$opt"
+            timeout 60 "$RUNNER_TEMP/old-$opt" > "$RUNNER_TEMP/old-$opt.tsv" 2> "$RUNNER_TEMP/old-$opt.log"
+            grep -Fx 'CBC_INFLIGHT_PASS races=256 callbacks=1024 replacement=256 controls=7' "$RUNNER_TEMP/old-$opt.log"
+            printf '%s  %s\n' 216f66ea8c40fb6ff0bb6120227ab50081275a7e8c703292418c205c7ccd8246 "$RUNNER_TEMP/old-$opt.tsv" | sha256sum -c -
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$inc" verification/shutdown-v1.cpp -o "$RUNNER_TEMP/shutdown-san"
+          g++ -std=c++20 -O1 -g -pthread -fsanitize=thread -I"$inc" verification/shutdown-v1.cpp -o "$RUNNER_TEMP/shutdown-tsan"
+          for mode in 0 3 san tsan; do
+            ASAN_OPTIONS=detect_leaks=1 TSAN_OPTIONS=halt_on_error=1 timeout 60 "$RUNNER_TEMP/shutdown-$mode" > "$RUNNER_TEMP/shutdown-$mode.tsv" 2> "$RUNNER_TEMP/shutdown-$mode.log"
+            grep -Fx 'CBC_SHUTDOWN_PASS cases=360 callbacks=720 cancelled=148 races=128 controls=5' "$RUNNER_TEMP/shutdown-$mode.log"
+            test "$(wc -l < "$RUNNER_TEMP/shutdown-$mode.tsv")" -eq 360
+            printf '%s  %s\n' bf71839caa40661ec4970004b6ac0e64c2ab83e3e8ca0a98d9447819741991f1 "$RUNNER_TEMP/shutdown-$mode.tsv" | sha256sum -c -
+          done
+          git diff --exit-code HEAD --
+      - name: Replay abstract shutdown and conditional round-robin obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nunsat\nunsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcCleanupShutdownV1.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"

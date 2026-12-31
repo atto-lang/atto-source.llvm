@@ -14,7 +14,11 @@ def main():
     parser.add_argument("--alloc-string-source", help="exact common-source revision of the vendored allocation String module")
     parser.add_argument("--json-text-source", help="exact common-source revision of the vendored JSON text object module")
     args = parser.parse_args()
-    root = args.destination
+    root = args.destination.resolve()
+    # The extracted crate lives at frontend/nominal_shared in the LLVM checkout.
+    # Its compiler-owned source is the same canonical locked library used by
+    # the rest of the repository; keep one compile-time source location.
+    compiler_root = root.parent.parent
     src = root / "src"
     (src / "frontend").mkdir(parents=True, exist_ok=True)
     tracked_sources = []
@@ -24,6 +28,21 @@ def main():
 
     commit = git("rev-parse", args.commit).strip()
     tree = git("rev-parse", commit + "^{tree}").strip()
+
+    upstream_linker = git("show", commit + ":src/module_link.rs")
+    library_paths = ["stdlib/core/budget_growth_v2.atto", "stdlib/core/html_text_width_v1.atto",
+                     "stdlib/core/utf8_width_v1.atto"]
+    for module, path in (("alloc/string", "stdlib/alloc/string.atto"),
+                         ("std/json_text_object", "stdlib/std/json_text_object.atto")):
+        if module in upstream_linker:
+            library_paths.append(path)
+    for path in library_paths:
+        expected = subprocess.check_output(["git", "-C", str(args.source_repo),
+                                            "show", commit + ":" + path])
+        canonical = compiler_root / path
+        if not canonical.is_file() or canonical.read_bytes() != expected:
+            raise SystemExit(f"canonical locked source differs from pinned frontend: {canonical}; "
+                             "synchronize the root shared-library lock before extraction")
 
     def read(path):
         tracked_sources.append(path)
@@ -57,6 +76,10 @@ def main():
     if "mod stream;" in nominal:
         stream = read("src/frontend/nominal_stream.rs")
         write("src/frontend/nominal_stream.rs", stream.replace("pub(crate)", "pub"))
+    if "mod purity;" in nominal:
+        purity = read("src/frontend/nominal_purity.rs")
+        write("src/frontend/nominal_purity.rs", purity.replace("pub(crate)", "pub")
+              .replace("crate::nominal_frontend::check", "crate::check"))
 
     lexer = read("src/frontend.rs")
     helpers = [
@@ -89,6 +112,7 @@ def main():
     linkage=linkage.replace("let source = load_bounded(&path, self.module_bytes)?;",
                             "let source = load_bounded(&path, self.module_bytes)?;\n"
                             "            crate::frontend::reject_source_unicode_controls(&source)?;")
+    linkage=linkage.replace('include_str!("../stdlib/', 'include_str!("../../../stdlib/')
     write("src/module_link.rs", linkage)
 
     cli = read("src/main.rs")
@@ -196,16 +220,7 @@ pub fn borrow_report_file(path: &Path, compiler_git_sha: &str, digest: impl Fn(&
         lib = lib.replace("Program, Ty,", "Program, TaskSignature, Ty,")
     write("src/lib.rs", lib + source_open)
 
-    for path in ("stdlib/core/budget_growth_v2.atto", "stdlib/core/html_text_width_v1.atto",
-                 "stdlib/core/utf8_width_v1.atto", "stdlib/alloc/string.atto", "stdlib/std/json_text_object.atto"):
-        if path == "stdlib/alloc/string.atto" and "alloc/string" not in linkage:
-            continue
-        if path == "stdlib/std/json_text_object.atto" and "std/json_text_object" not in linkage:
-            continue
-        tracked_sources.append(path)
-        out = root / path
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(subprocess.check_output(["git", "-C", str(args.source_repo), "show", commit + ":" + path]))
+    tracked_sources.extend(library_paths)
 
     blobs = [(path, git("rev-parse", commit + ":" + path).strip()) for path in tracked_sources]
     body = f"""# Source frontend provenance
@@ -223,15 +238,16 @@ Changes from the pinned sources are limited to public visibility for the typed
 frontend interface, extraction of the required lexer/source graph definitions,
 removal of scalar backend-only linkage entry points, and provision of
 `parse_file(&Path)` using the original bounded/no-follow reader and full
-source Unicode control admission. Compiler-owned library sources are copied
-byte-for-byte at the pinned revision.
+source Unicode control admission. Compiler-owned library source bytes are
+verified against the pinned frontend and embedded from the canonical root
+standard library tracked in `vendor/atto-stdlib/lock.json`.
 
 | Upstream path | Git blob |
 | --- | --- |
 """
     body += "\n".join(f"| `{path}` | `{blob}` |" for path, blob in blobs) + "\n"
     if args.alloc_string_source:
-        allocation = root / "stdlib/alloc/string.atto"
+        allocation = compiler_root / "stdlib/alloc/string.atto"
         if allocation.is_file():
             digest = hashlib.sha256(allocation.read_bytes()).hexdigest()
             body += (f"\nThe allocation String source matches atto-common-source "
@@ -239,13 +255,13 @@ byte-for-byte at the pinned revision.
     source_argument = (" --alloc-string-source " + args.alloc_string_source
                        if args.alloc_string_source else "")
     if args.json_text_source:
-        json_source = root / "stdlib/std/json_text_object.atto"
+        json_source = compiler_root / "stdlib/std/json_text_object.atto"
         if json_source.is_file():
             digest = hashlib.sha256(json_source.read_bytes()).hexdigest()
             body += (f"\nThe JSON text object source matches atto-common-source "
                      f"`{args.json_text_source}`, SHA-256 `{digest}`.\n")
             source_argument += " --json-text-source " + args.json_text_source
-    body += ("\nReproducible refresh using an authorized local source checkout:\n\n"
+    body += ("\nAfter synchronizing the root shared-library lock, reproducibly refresh using an authorized local source checkout:\n\n"
              "    python3 tools/sync_from_cranelift.py /path/to/atto-source.cranelift "
              f"{commit} .{source_argument}\n\n"
              "Use the standalone Cargo manifest for graph and linker tests. This check "

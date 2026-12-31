@@ -1,0 +1,113 @@
+--- a/src/nominal_native.rs
++++ b/src/nominal_native.rs
+@@ -1,2 +1,2 @@
+-//! Independent native code generation for the synchronous nominal graph.
++//! Nominal graph SSA planning pinned from atto-source.cranelift fb416045a36b.
+ //! Checked record/String ABI operations are shared with native runtimes; the
+@@ -4,13 +4,12 @@
+ use crate::nominal_frontend::{
+-    Binary, FlatShape, Function, HttpOp, Instruction, LoopScratch, ProcessOp, Program, Ty, Unary,
+-    Value as Guest, loop_can_exit,
++    loop_can_exit, Binary, FlatShape, Function, HttpOp, Instruction, LoopScratch, ProcessOp,
++    Program, Ty, Unary, Value as Guest,
+ };
++use crate::nominal_llvm_ir::IrModule;
+ use cranelift_codegen::ir::{
+-    AbiParam, Block, BlockArg, FuncRef, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind,
+-    Value, condcodes::IntCC, types,
++    condcodes::IntCC, types, AbiParam, Block, BlockArg, FuncRef, InstBuilder, MemFlagsData,
++    StackSlotData, StackSlotKind, Value,
+ };
+-use cranelift_codegen::settings::{self, Configurable};
+ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+-use cranelift_module::{DataDescription, FuncId, Linkage, Module, default_libcall_names};
+-use cranelift_object::{ObjectBuilder, ObjectModule};
++use cranelift_module::{DataDescription, FuncId, Linkage};
+ use std::collections::{BTreeMap, BTreeSet};
+@@ -68,3 +67,3 @@
+ fn declare(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     name: &str,
+@@ -183,3 +182,3 @@
+     fn declare(
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         program: &Program,
+@@ -371,3 +370,3 @@
+         &self,
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         ctx: &mut cranelift_codegen::Context,
+@@ -464,9 +463,8 @@
+     match &function.body[function.body.len() - 2..] {
+-        [
+-            Instruction::Eval(Guest::Print(ty, stderr, _)),
+-            Instruction::Return(None),
+-        ] => Some(PreparedOutput {
+-            ty: *ty,
+-            stderr: *stderr,
+-        }),
++        [Instruction::Eval(Guest::Print(ty, stderr, _)), Instruction::Return(None)] => {
++            Some(PreparedOutput {
++                ty: *ty,
++                stderr: *stderr,
++            })
++        }
+         _ => None,
+@@ -486,3 +484,3 @@
+ fn serve_refs(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     ctx: &mut cranelift_codegen::Context,
+@@ -506,3 +504,3 @@
+ fn task_refs(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     ctx: &mut cranelift_codegen::Context,
+@@ -531,3 +529,3 @@
+ fn v2_refs(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     ctx: &mut cranelift_codegen::Context,
+@@ -2004,3 +2002,3 @@
+ fn emit_function(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     imports: &Imports<FuncId>,
+@@ -2220,3 +2218,3 @@
+ fn emit_wrapper(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     imports: &Imports<FuncId>,
+@@ -2317,17 +2315,11 @@
+ 
+-fn object_module() -> Result<ObjectModule, String> {
+-    let mut flags = settings::builder();
+-    flags.set("is_pic", "true").map_err(|e| e.to_string())?;
+-    let isa = cranelift_native::builder()
+-        .map_err(|e| e.to_string())?
+-        .finish(settings::Flags::new(flags))
+-        .map_err(|e| e.to_string())?;
+-    Ok(ObjectModule::new(
+-        ObjectBuilder::new(isa, "atto_nominal_v1", default_libcall_names())
+-            .map_err(|e| e.to_string())?,
+-    ))
++pub(crate) fn emit(program: &Program) -> Result<String, String> {
++    emit_with_address_sanitizer(program, false)
+ }
+ 
+-pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
+-    let mut module = object_module()?;
++pub(crate) fn emit_with_address_sanitizer(
++    program: &Program,
++    sanitize_address: bool,
++) -> Result<String, String> {
++    let mut module = IrModule::new();
+     if module.target_config().pointer_type() != I64 {
+@@ -2578,3 +2570,3 @@
+     }
+-    module.finish().emit().map_err(|e| e.to_string())
+-}
++    module.finish_llvm(sanitize_address)
++}

@@ -1,0 +1,69 @@
+name: Hierarchical payload reference (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/hierarchical-payload-reference.c'
+      - 'verification/split-reservation.c'
+      - 'verification/generation-fenced-transfer.c'
+      - 'verification/mailbox-escrow-reference.c'
+      - 'verification/future-use-reference.c'
+      - '.github/workflows/hierarchical-payload-reference.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact source and run native reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 3; do
+            gcc -std=c11 -Wall -Wextra -Werror -O"$opt" -pthread verification/hierarchical-payload-reference.c -o /tmp/hier
+            /tmp/hier
+          done
+          clang -std=c11 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined verification/hierarchical-payload-reference.c -o /tmp/hier-san
+          ASAN_OPTIONS=detect_leaks=1 /tmp/hier-san
+      - name: Split reservation reference (HOST_ONLY)
+        run: |
+          set -euo pipefail
+          for opt in 0 3; do
+            gcc -std=c11 -Wall -Wextra -Werror -O"$opt" -pthread verification/split-reservation.c -o /tmp/split
+            /tmp/split
+          done
+          clang -std=c11 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined verification/split-reservation.c -o /tmp/split-san
+          ASAN_OPTIONS=detect_leaks=1 /tmp/split-san
+      - name: Generation-fenced transfer (HOST_ONLY)
+        run: |
+          set -euo pipefail
+          for opt in 0 3; do
+            gcc -std=c11 -Wall -Wextra -Werror -O"$opt" -pthread verification/generation-fenced-transfer.c -o /tmp/transfer
+            /tmp/transfer
+          done
+          clang -std=c11 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined verification/generation-fenced-transfer.c -o /tmp/transfer-san
+          ASAN_OPTIONS=detect_leaks=1 /tmp/transfer-san
+      - name: Mailbox escrow receive-cancel race (HOST_ONLY)
+        run: |
+          set -euo pipefail
+          for opt in 0 3; do
+            gcc -std=c11 -Wall -Wextra -Werror -O"$opt" -pthread verification/mailbox-escrow-reference.c -o /tmp/escrow
+            /tmp/escrow
+          done
+          clang -std=c11 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined verification/mailbox-escrow-reference.c -o /tmp/escrow-san
+          ASAN_OPTIONS=detect_leaks=1 /tmp/escrow-san
+      - name: Exhaustive future-use reachability (HOST_ONLY)
+        run: |
+          set -euo pipefail
+          for opt in 0 3; do
+            gcc -std=c11 -Wall -Wextra -Werror -O"$opt" verification/future-use-reference.c -o /tmp/future-use
+            /tmp/future-use | grep -Fx 'PASS cases=4194304 positive=3579904'
+          done
+          clang -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined verification/future-use-reference.c -o /tmp/future-use-san
+          ASAN_OPTIONS=detect_leaks=1 /tmp/future-use-san | grep -Fx 'PASS cases=4194304 positive=3579904'

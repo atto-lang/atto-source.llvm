@@ -1237,7 +1237,7 @@ extern "C" int32_t ores_source_http_client_body_read_chunk(int64_t body, int64_t
     if (r->body_closed || r->response_closed) {
         r->client_error = client::Error{client::ErrorKind::consumed, "HTTP body closed"};
         r->client_ready = true;
-    } else if (max_bytes <= 0 || max_bytes > 65536) {
+    } else if (max_bytes <= 0 || static_cast<uint64_t>(max_bytes) > client::max_body_chunk) {
         r->client_error = client::Error{client::ErrorKind::resource, "HTTP body chunk bound exceeded"};
         r->client_ready = true;
     } else

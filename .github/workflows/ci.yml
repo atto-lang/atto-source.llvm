@@ -22,6 +22,30 @@ jobs:
       tool_revision: 'f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb'
       require_lock: true
       profile_backend: 'llvm'
+  nominal-compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check the files copied from the Cranelift compiler
+        run: |
+          python3 frontend/nominal_shared/tools/check_upstream_delta.py
+          python3 tests/test_nominal_upstream_delta.py
+      - name: Install Rust and Clang
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal --no-self-update
+          sudo apt-get update && sudo apt-get install -y clang
+      - name: Test the shared nominal frontend
+        run: cargo +1.97.0 test --locked --manifest-path frontend/nominal_shared/Cargo.toml
+      - name: Build and test the nominal compiler
+        run: |
+          cargo +1.97.0 build --locked --manifest-path nominal-compiler/Cargo.toml --bins
+          cargo +1.97.0 test --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
+      - name: Run compiled HTTP guests against resetting and stalled clients
+        run: python3 tests/native_http_client_faults.py nominal-compiler/target/debug/atto-llvm
   llvm-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 40

@@ -137,8 +137,8 @@ test("model: sink preflight validation, atomic write_all, partial writes, snapsh
   assert.equal(sink.write([]),"Closed");
 });
 test("source: bounded storage initialized before any writer operations",()=>{
-  assert.match(source,/for \(let int i = 0; i < capacity_bytes; i = i \+ 1\) \{\s*self\.data\.add\(0\);/);
-  assert.match(source,/for \(let int i = 0; i < capacity_bytes; i = i \+ 1\) \{\s*self\.slots\.add\(0\);/);
+  assert.match(source,/for \(let int i = 0; i < capacity_bytes; set i <- i \+ 1\) \{\s*self\.data\.add\(0\);/);
+  assert.match(source,/for \(let int i = 0; i < capacity_bytes; set i <- i \+ 1\) \{\s*self\.slots\.add\(0\);/);
   assert.ok(source.includes("self.data.set(self.used + i, bytes.get(i));"));
   assert.ok(source.includes("self.slots.set(index, bytes.get(i));"));
 });

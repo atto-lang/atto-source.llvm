@@ -272,6 +272,10 @@ typedef struct {
     int on_candidate;
     uint64_t generation;
     uint64_t failed_baseline;
+    /* Rollout evidence already counted for the current candidate route. */
+    uint64_t seen_ok;
+    uint64_t seen_failed;
+    int fault_counted;
 } Member;
 
 struct AttoActorCohortV1 {
@@ -283,6 +287,14 @@ struct AttoActorCohortV1 {
     uint32_t candidate_bps;
     int candidate_migrates;           /* staged candidate changes the state schema */
     uint64_t migration_budget;        /* per-actor staged-byte reservation, UINT64_MAX = none */
+    struct {
+        AttoCanaryPhaseV1 phase;
+        AttoCanaryPolicyV1 policy;
+        uint32_t step;
+        uint64_t step_start, last_tick;
+        uint64_t samples, failures;
+        int fenced;
+    } canary;
     size_t size, capacity;
     Member members[];
 };
@@ -325,8 +337,9 @@ AttoDeployStatusV1 atto_actor_cohort_add_v1(
     for (size_t i = 0; st == ATTO_DEPLOY_OK && i < c->size; ++i)
         if (c->members[i].actor == actor) st = ATTO_DEPLOY_INVALID_ARGUMENT;
     if (st == ATTO_DEPLOY_OK) {
-        c->members[c->size++] = (Member){actor, key, atto_deploy_bucket_v1(c->salt, key), 0, 1,
-                                         failed_count(actor)};
+        c->members[c->size++] = (Member){.actor = actor, .key = key,
+            .bucket = atto_deploy_bucket_v1(c->salt, key), .generation = 1,
+            .failed_baseline = failed_count(actor)};
     }
     pthread_mutex_unlock(&c->mutex);
     return st;
@@ -352,6 +365,12 @@ AttoDeployStatusV1 atto_actor_cohort_restart_member_v1(
         if (!lease) { st = ATTO_DEPLOY_RESOURCE_LIMIT; break; }
         const OresSourceActorId fresh = atto_source_actor_spawn_leased_v1(
             image->init, image->on_message, image->abi.slot_capacity, &lease->base);
+        /* Losing a candidate incarnation is a rollout failure unless its
+         * fault was already counted; no healthy explanation is assumed. */
+        if (m->on_candidate && c->canary.phase == ATTO_CANARY_RUNNING && !m->fault_counted)
+            c->canary.failures++;
+        m->seen_ok = m->seen_failed = 0;
+        m->fault_counted = 0;
         m->actor = fresh;
         m->generation = 1;
         m->failed_baseline = 0;
@@ -450,10 +469,16 @@ AttoDeployStatusV1 atto_actor_cohort_stage_v1(AttoActorCohortV1* c, AttoActorIma
     if (st == ATTO_DEPLOY_OK) {
         c->candidate = candidate;
         c->candidate_migrates = migrates;
+        memset(&c->canary, 0, sizeof c->canary);   /* new candidate, no fence or history */
         image_ref(candidate);
     }
     pthread_mutex_unlock(&c->mutex);
     return st;
+}
+
+static void reset_evidence(Member* m) {
+    m->seen_ok = m->seen_failed = 0;
+    m->fault_counted = 0;
 }
 
 static AttoDeployStatusV1 publish_status(int rc) {
@@ -482,20 +507,27 @@ static AttoDeployStatusV1 route_member(Member* m, const AttoActorImageV1* from,
         : atto_source_actor_publish_code_v1(
               m->actor, image->on_message, image->abi.slot_capacity, &lease->base,
               m->generation, &next);
-    if (rc != ATTO_ACTOR_CODE_OK) {
-        image_lease_release(&lease->base);
-        return publish_status(rc);
+    if (rc != ATTO_ACTOR_CODE_OK) image_lease_release(&lease->base);
+    if (rc == ATTO_ACTOR_CODE_BAD_ACTOR) {
+        /* Crashed, stopping or gone: it will never run another turn, so there
+         * is nothing to publish. Only its assignment changes, and that is what
+         * its supervised restart uses. It must not fail the whole change: a
+         * crashed canary is exactly when the others have to roll back. */
+        m->on_candidate = to_candidate;
+        reset_evidence(m);
+        m->fault_counted = 1;        /* the new image never ran here */
+        return ATTO_DEPLOY_OK;
     }
+    if (rc != ATTO_ACTOR_CODE_OK) return publish_status(rc);
+    reset_evidence(m);
     m->generation = next;
     m->on_candidate = to_candidate;
     m->failed_baseline = failed_count(m->actor);
     return ATTO_DEPLOY_OK;
 }
 
-AttoDeployStatusV1 atto_actor_cohort_set_traffic_v1(
+static AttoDeployStatusV1 set_traffic_locked(
         AttoActorCohortV1* c, uint32_t bps, uint64_t expected_epoch, AttoDeployRoutingReceiptV1* out) {
-    if (!c || bps > ATTO_DEPLOY_BPS_TOTAL) return ATTO_DEPLOY_INVALID_ARGUMENT;
-    pthread_mutex_lock(&c->mutex);
     AttoDeployStatusV1 st = ATTO_DEPLOY_OK;
     size_t to_cand = 0, to_stable = 0, applied = 0;
     if (expected_epoch != c->epoch) st = ATTO_DEPLOY_STALE_EPOCH;
@@ -516,9 +548,9 @@ AttoDeployStatusV1 atto_actor_cohort_set_traffic_v1(
                           want ? c->candidate : c->stable, want, migrate, c->migration_budget);
         if (st == ATTO_DEPLOY_OK) { ++applied; if (want) ++to_cand; else ++to_stable; }
     }
-    if (st != ATTO_DEPLOY_OK && applied && !c->candidate_migrates) {
-        /* All-or-nothing per cohort: restore members changed by this call
-         * (same schema both ways). A member that vanished stays failed.
+    if (st != ATTO_DEPLOY_OK && applied && !c->candidate_migrates && bps > c->candidate_bps) {
+        /* A failed INCREASE is undone. A failed decrease is not: members
+         * already back on stable stay there and the caller retries.
          * A migrating rollout cannot be reverted; the receipt reports it. */
         for (size_t j = 0; j < i; ++j) {
             Member* m = &c->members[j];
@@ -535,13 +567,25 @@ AttoDeployStatusV1 atto_actor_cohort_set_traffic_v1(
         *out = (AttoDeployRoutingReceiptV1){c->epoch, c->candidate_bps, c->size, on,
             st == ATTO_DEPLOY_OK ? to_cand : 0, st == ATTO_DEPLOY_OK ? to_stable : 0};
     }
+    return st;
+}
+
+/* While a controller runs, it alone changes routing. */
+static int canary_owns_routing(const AttoActorCohortV1* c) {
+    return c->canary.phase == ATTO_CANARY_RUNNING || c->canary.phase == ATTO_CANARY_ROLLING_BACK;
+}
+
+AttoDeployStatusV1 atto_actor_cohort_set_traffic_v1(
+        AttoActorCohortV1* c, uint32_t bps, uint64_t expected_epoch, AttoDeployRoutingReceiptV1* out) {
+    if (!c || bps > ATTO_DEPLOY_BPS_TOTAL) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    pthread_mutex_lock(&c->mutex);
+    const AttoDeployStatusV1 st = canary_owns_routing(c)
+        ? ATTO_DEPLOY_BUSY : set_traffic_locked(c, bps, expected_epoch, out);
     pthread_mutex_unlock(&c->mutex);
     return st;
 }
 
-AttoDeployStatusV1 atto_actor_cohort_promote_v1(AttoActorCohortV1* c, uint64_t expected, uint64_t* out_epoch) {
-    if (!c) return ATTO_DEPLOY_INVALID_ARGUMENT;
-    pthread_mutex_lock(&c->mutex);
+static AttoDeployStatusV1 promote_locked(AttoActorCohortV1* c, uint64_t expected, uint64_t* out_epoch) {
     AttoDeployStatusV1 st = ATTO_DEPLOY_OK;
     if (expected != c->epoch) st = ATTO_DEPLOY_STALE_EPOCH;
     else if (!c->candidate) st = ATTO_DEPLOY_NO_CANDIDATE;
@@ -556,19 +600,33 @@ AttoDeployStatusV1 atto_actor_cohort_promote_v1(AttoActorCohortV1* c, uint64_t e
         c->epoch++;
     }
     if (out_epoch) *out_epoch = c->epoch;
+    return st;
+}
+
+AttoDeployStatusV1 atto_actor_cohort_promote_v1(AttoActorCohortV1* c, uint64_t expected, uint64_t* out_epoch) {
+    if (!c) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    pthread_mutex_lock(&c->mutex);
+    const AttoDeployStatusV1 st = canary_owns_routing(c)
+        ? ATTO_DEPLOY_BUSY : promote_locked(c, expected, out_epoch);
     pthread_mutex_unlock(&c->mutex);
     return st;
 }
 
-AttoDeployStatusV1 atto_actor_cohort_abort_v1(AttoActorCohortV1* c, uint64_t expected, uint64_t* out_epoch) {
-    if (!c) return ATTO_DEPLOY_INVALID_ARGUMENT;
-    pthread_mutex_lock(&c->mutex);
+static AttoDeployStatusV1 abort_locked(AttoActorCohortV1* c, uint64_t expected, uint64_t* out_epoch) {
     AttoDeployStatusV1 st = ATTO_DEPLOY_OK;
     if (expected != c->epoch) st = ATTO_DEPLOY_STALE_EPOCH;
     else if (!c->candidate) st = ATTO_DEPLOY_NO_CANDIDATE;
     else if (c->candidate_bps != 0) st = ATTO_DEPLOY_BUSY;
     if (st == ATTO_DEPLOY_OK) { image_unref(c->candidate); c->candidate = NULL; c->candidate_migrates = 0; c->epoch++; }
     if (out_epoch) *out_epoch = c->epoch;
+    return st;
+}
+
+AttoDeployStatusV1 atto_actor_cohort_abort_v1(AttoActorCohortV1* c, uint64_t expected, uint64_t* out_epoch) {
+    if (!c) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    pthread_mutex_lock(&c->mutex);
+    const AttoDeployStatusV1 st = canary_owns_routing(c)
+        ? ATTO_DEPLOY_BUSY : abort_locked(c, expected, out_epoch);
     pthread_mutex_unlock(&c->mutex);
     return st;
 }
@@ -652,4 +710,181 @@ AttoDeployStatusV1 atto_actor_cohort_set_migration_budget_v1(AttoActorCohortV1* 
     c->migration_budget = bytes;
     pthread_mutex_unlock(&c->mutex);
     return ATTO_DEPLOY_OK;
+}
+
+/* ---- automatic canary controller --------------------------------------- */
+
+/* Mirrors stdlib/core/canary_control.atto canary_decide; the gate checks both
+ * against contracts/v1/hot-deploy/canary-vectors-v1.txt. */
+AttoCanaryActionV1 atto_canary_decide_v1(int64_t members, int64_t failures, int64_t max_failures,
+                                         int64_t samples, int64_t min_samples,
+                                         int64_t elapsed, int64_t max_elapsed) {
+    if (members < 0 || failures < 0 || max_failures < 0 || samples < 0
+        || min_samples < 1 || elapsed < 0 || max_elapsed < 1 || failures > max_failures)
+        return ATTO_CANARY_ROLLBACK;
+    if (members == 0 || samples >= min_samples) return ATTO_CANARY_ADVANCE;
+    return elapsed >= max_elapsed ? ATTO_CANARY_ROLLBACK : ATTO_CANARY_HOLD;
+}
+
+static int64_t clamp_i64(uint64_t v) { return v > INT64_MAX ? INT64_MAX : (int64_t)v; }
+
+/* The host health check sees only candidate members that have completed a turn
+ * on the candidate: an older reply says nothing about the new image. */
+static int policy_unhealthy(const AttoActorCohortV1* c, const Member* m, const AttoActorCodeEvidenceV1* e) {
+    OresSourceActorMessageReceipt r;
+    return c->canary.policy.healthy && e->adopted == m->generation && e->succeeded
+        && oreslang_source_actor_message_receipt_id(m->actor, &r)
+        && !c->canary.policy.healthy(m->actor, &r, c->canary.policy.context);
+}
+
+/* Fold new candidate evidence into the rollout totals. Returns how many
+ * candidate members have not adopted the candidate yet. */
+static size_t collect_evidence(AttoActorCohortV1* c, size_t* members) {
+    size_t unadopted = 0;
+    *members = 0;
+    for (size_t i = 0; i < c->size; ++i) {
+        Member* m = &c->members[i];
+        if (!m->on_candidate) continue;
+        ++*members;
+        AttoActorCodeEvidenceV1 e;
+        if (!atto_source_actor_code_evidence_v1(m->actor, &e)) {
+            if (!m->fault_counted) { c->canary.failures++; m->fault_counted = 1; }
+            continue;
+        }
+        if (e.adopted != m->generation) ++unadopted;
+        else {
+            c->canary.samples += e.succeeded - m->seen_ok;
+            m->seen_ok = e.succeeded;
+            if (e.failed != m->seen_failed) {
+                c->canary.failures += e.failed - m->seen_failed;
+                m->seen_failed = e.failed;
+                m->fault_counted = 1;
+            }
+        }
+        if (!m->fault_counted && (e.route_failure || policy_unhealthy(c, m, &e))) {
+            c->canary.failures++;
+            m->fault_counted = 1;
+        }
+    }
+    return unadopted;
+}
+
+static void canary_report(const AttoActorCohortV1* c, AttoCanaryReportV1* out) {
+    if (!out) return;
+    size_t on = 0;
+    for (size_t i = 0; i < c->size; ++i) on += c->members[i].on_candidate != 0;
+    *out = (AttoCanaryReportV1){c->canary.phase, c->canary.step, c->candidate_bps, on,
+        c->canary.samples, c->canary.failures, c->canary.fenced, c->epoch};
+}
+
+AttoDeployStatusV1 atto_actor_cohort_canary_start_v1(
+        AttoActorCohortV1* c, const AttoCanaryPolicyV1* p, uint64_t now,
+        uint64_t expected_epoch, AttoCanaryReportV1* out) {
+    if (!c || !p || p->step_count < 1 || p->step_count > ATTO_CANARY_MAX_STEPS
+        || p->min_samples < 1 || p->max_ticks < 1 || p->steps_bps[p->step_count - 1] != ATTO_DEPLOY_BPS_TOTAL)
+        return ATTO_DEPLOY_INVALID_ARGUMENT;
+    for (uint32_t i = 0; i < p->step_count; ++i)
+        if (p->steps_bps[i] <= (i ? p->steps_bps[i - 1] : 0)) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    pthread_mutex_lock(&c->mutex);
+    AttoDeployStatusV1 st = ATTO_DEPLOY_OK;
+    if (canary_owns_routing(c)) st = ATTO_DEPLOY_BUSY;
+    else if (expected_epoch != c->epoch) st = ATTO_DEPLOY_STALE_EPOCH;
+    else if (!c->candidate) st = ATTO_DEPLOY_NO_CANDIDATE;
+    else if (c->candidate_bps) st = ATTO_DEPLOY_BUSY;
+    else st = set_traffic_locked(c, p->steps_bps[0], expected_epoch, NULL);
+    if (st == ATTO_DEPLOY_OK) {
+        memset(&c->canary, 0, sizeof c->canary);
+        c->canary.phase = ATTO_CANARY_RUNNING;
+        c->canary.policy = *p;
+        c->canary.step_start = c->canary.last_tick = now;
+    }
+    canary_report(c, out);
+    pthread_mutex_unlock(&c->mutex);
+    return st;
+}
+
+static AttoDeployStatusV1 canary_roll_back(AttoActorCohortV1* c) {
+    c->canary.fenced = 1;                    /* before any routing change */
+    if (c->candidate_migrates) {
+        c->canary.phase = ATTO_CANARY_HALTED;
+        return ATTO_DEPLOY_ROLLBACK_UNAVAILABLE;
+    }
+    c->canary.phase = ATTO_CANARY_ROLLING_BACK;
+    AttoDeployStatusV1 st = c->candidate_bps ? set_traffic_locked(c, 0, c->epoch, NULL) : ATTO_DEPLOY_OK;
+    if (st == ATTO_DEPLOY_OK) st = abort_locked(c, c->epoch, NULL);
+    if (st == ATTO_DEPLOY_OK) c->canary.phase = ATTO_CANARY_ROLLED_BACK;
+    return st;
+}
+
+AttoDeployStatusV1 atto_actor_cohort_canary_tick_v1(
+        AttoActorCohortV1* c, uint64_t now, AttoCanaryReportV1* out) {
+    if (!c) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    pthread_mutex_lock(&c->mutex);
+    AttoDeployStatusV1 st = ATTO_DEPLOY_OK;
+    if (c->canary.phase == ATTO_CANARY_IDLE) st = ATTO_DEPLOY_NO_CANDIDATE;
+    else if (now < c->canary.last_tick) st = ATTO_DEPLOY_INVALID_ARGUMENT;
+    else if (c->canary.phase == ATTO_CANARY_ROLLING_BACK) st = canary_roll_back(c);
+    else if (c->canary.phase == ATTO_CANARY_RUNNING) {
+        const AttoCanaryPolicyV1* p = &c->canary.policy;
+        c->canary.last_tick = now;
+        size_t members = 0;
+        const size_t unadopted = collect_evidence(c, &members);
+        /* A schema change is final once promoted, so every member must have
+         * migrated first; until then its evidence is incomplete. */
+        const uint64_t samples = c->candidate_migrates && unadopted ? 0 : c->canary.samples;
+        switch (atto_canary_decide_v1((int64_t)members, clamp_i64(c->canary.failures),
+                    clamp_i64(p->max_failures), clamp_i64(samples), clamp_i64(p->min_samples),
+                    clamp_i64(now - c->canary.step_start), clamp_i64(p->max_ticks))) {
+            case ATTO_CANARY_HOLD: break;
+            case ATTO_CANARY_ROLLBACK: st = canary_roll_back(c); break;
+            case ATTO_CANARY_ADVANCE:
+                if (c->canary.step + 1 == p->step_count) {
+                    st = promote_locked(c, c->epoch, NULL);
+                    if (st == ATTO_DEPLOY_OK) c->canary.phase = ATTO_CANARY_PROMOTED;
+                } else {
+                    st = set_traffic_locked(c, p->steps_bps[c->canary.step + 1], c->epoch, NULL);
+                    if (st == ATTO_DEPLOY_OK) {
+                        c->canary.step++;
+                        c->canary.step_start = now;
+                        c->canary.samples = 0;
+                    }
+                }
+                break;
+        }
+    }
+    canary_report(c, out);
+    pthread_mutex_unlock(&c->mutex);
+    return st;
+}
+
+AttoDeployStatusV1 atto_actor_cohort_canary_cancel_v1(AttoActorCohortV1* c, AttoCanaryReportV1* out) {
+    if (!c) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    pthread_mutex_lock(&c->mutex);
+    const AttoDeployStatusV1 st = canary_owns_routing(c) ? canary_roll_back(c) : ATTO_DEPLOY_NO_CANDIDATE;
+    canary_report(c, out);
+    pthread_mutex_unlock(&c->mutex);
+    return st;
+}
+
+AttoDeployStatusV1 atto_actor_cohort_try_send_v1(
+        AttoActorCohortV1* c, size_t index, int64_t payload, AttoDeployMemberV1* out) {
+    if (!c) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    pthread_mutex_lock(&c->mutex);
+    AttoDeployStatusV1 st = ATTO_DEPLOY_INVALID_ARGUMENT;
+    if (index < c->size) {
+        Member* m = &c->members[index];
+        AttoActorCodeEvidenceV1 e;
+        const int live = atto_source_actor_code_evidence_v1(m->actor, &e) && !e.stopped;
+        const int faulty = m->on_candidate && (!live || m->fault_counted || e.route_failure
+            || (e.adopted == m->generation && e.failed) || policy_unhealthy(c, m, &e));
+        /* Zero tolerance: one bad member fences the candidate at once instead
+         * of at the next tick. The tick still counts it and rolls back. */
+        if (faulty && c->canary.phase == ATTO_CANARY_RUNNING && c->canary.policy.max_failures == 0)
+            c->canary.fenced = 1;
+        if (!live || (m->on_candidate && (c->canary.fenced || faulty))) st = ATTO_DEPLOY_NO_ELIGIBLE_ROUTE;
+        else st = oreslang_source_actor_try_send_id(m->actor, payload) ? ATTO_DEPLOY_OK : ATTO_DEPLOY_BUSY;
+        if (out) *out = (AttoDeployMemberV1){m->actor, m->key, m->bucket, m->on_candidate, m->generation};
+    }
+    pthread_mutex_unlock(&c->mutex);
+    return st;
 }

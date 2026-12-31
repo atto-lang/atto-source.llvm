@@ -240,7 +240,7 @@ NEGATIVE = {
         val Array<Node> values=new Array<Node>();
         val Array<int> child=new Array<int>();
         values.add(new Node(take! child)); child.add(42); return 42;
-    }""", 
+    }""",
     "wrong-element-type": NODE + """pub fnc main():int {
         val Array<int> values=new Array<int>();
         values.add(new Node()); return 42;

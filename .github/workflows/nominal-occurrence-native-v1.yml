@@ -1,0 +1,30 @@
+name: Native nominal occurrence reference
+on:
+  pull_request:
+    paths:
+      - 'verification/nominal-occurrence-native-v1.cpp'
+      - 'verification/nominal-occurrence-retire-v1.smt2'
+      - '.github/workflows/nominal-occurrence-native-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and run native reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eux
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          src=verification/nominal-occurrence-native-v1.cpp
+          for opt in 0 3; do
+            g++ -std=c++20 -Wall -Wextra -Werror -pedantic -O"$opt" "$src" -o "/tmp/occurrence-$opt"
+            "/tmp/occurrence-$opt"
+          done
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O1 -fsanitize=address,undefined -fno-omit-frame-pointer "$src" -o /tmp/occurrence-san
+          /tmp/occurrence-san

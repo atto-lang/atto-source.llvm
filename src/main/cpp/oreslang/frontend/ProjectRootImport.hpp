@@ -195,9 +195,10 @@ inline ManifestLayout validate_manifest(const std::string& manifest_bytes) {
 }
 
 /**
- * Java-compatible native source extension policy:
+ * Native source extension policy (spec 09):
  *   - explicit .atto / .ores stays authoritative;
- *   - implicit imports select an existing .atto entry before legacy .ores;
+ *   - implicit canonical imports select only .atto;
+ *   - implicit legacy imports may fall back to .ores when .atto is absent;
  *   - a nonregular/dangling/symlinked .atto entry NEVER triggers .ores fallback.
  *
  * This is a lexical leaf-admission check, not a descriptor-pinned security

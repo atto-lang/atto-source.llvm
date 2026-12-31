@@ -46,6 +46,11 @@ struct GenericParameter {
     std::string default_type; // empty when required, int or earlier slot otherwise
 };
 
+inline constexpr const char* kMixedCaret =
+    "mixed operands are not allowed: operator '^^' takes two bools (exclusive or) or two ints (bitwise XOR)";
+inline constexpr const char* kIntegerOnlyXor =
+    "bool operands are not allowed: '^^=' and Integer.bitXor are integer XOR; use the '^^' or 'xor' operator";
+
 struct Expression {
     enum class Kind {
         Integer, Boolean, String, Console, Variable,
@@ -59,8 +64,12 @@ struct Expression {
     };
     Kind kind;
     std::size_t offset = 0;
+    std::size_t member_offset = 0; // Field and ArrayCall: where the member name starts
     std::int64_t integer = 0;
     bool boolean = false;
+    // BitXor written as infix `^^`: two bools or two ints. `^^=` and
+    // Integer.bitXor leave this false and stay integer-only.
+    bool infix_caret = false;
     // Minted ONLY by the parser for a compiler-owned Box<int>.get() call.
     // The raw Box owner is non-Copy and must never lower as an i64 value.
     bool native_box_read = false;
@@ -194,11 +203,55 @@ inline bool native_trap_pure_integer(const Expression& e, std::size_t depth = 0)
         case Expression::Kind::Add:
         case Expression::Kind::Subtract:
         case Expression::Kind::Multiply:
+        case Expression::Kind::Remainder:
+        case Expression::Kind::Modulo:
             return e.left && e.right &&
                 native_trap_pure_integer(*e.left, depth + 1) &&
                 native_trap_pure_integer(*e.right, depth + 1);
         default: return false;
     }
+}
+
+ // Called only after the closed-expression admission predicate has succeeded.
+ // Keep restricted runtime profiles fail-closed rather than introducing a
+ // new terminal trap admission or claiming recoverable cleanup.
+inline bool native_trap_contains_remainder(const Expression& e) {
+    if (e.kind == Expression::Kind::Remainder || e.kind == Expression::Kind::Modulo)
+        return true;
+    return (e.left && native_trap_contains_remainder(*e.left)) ||
+           (e.right && native_trap_contains_remainder(*e.right));
+}
+
+// Dynamic recovery remains a named rem/mod expression profile. The separate
+// closed predicate is still used by callers requiring constant expressions.
+// Type and ownership passes must independently validate every scalar read.
+inline bool native_trap_plain_scalar_tree(const Expression& e, std::size_t depth = 0) {
+    using K = Expression::Kind;
+    if (depth > 64 || e.native_box_read || !e.resolved_class.empty() ||
+        !e.sum_type.empty() || e.trap_origin || e.pipeline_stage ||
+        !e.arguments.empty() || !e.argument_names.empty() ||
+        !e.type_arguments.empty() || e.type_arguments_present ||
+        e.condition || e.condition_lhs || e.condition_rhs ||
+        e.when_true || e.when_false || !e.recur_names.empty() ||
+        !e.recur_initializers.empty() || !e.recur_predicates.empty() ||
+        !e.recur_results.empty() || !e.recur_updates.empty()) return false;
+    switch (e.kind) {
+        case K::Integer:
+        case K::Variable:
+            return !e.left && !e.right;
+        case K::Negate:
+            return e.left && !e.right && native_trap_plain_scalar_tree(*e.left, depth + 1);
+        case K::Add: case K::Subtract: case K::Multiply:
+        case K::Remainder: case K::Modulo:
+            return e.left && e.right &&
+                native_trap_plain_scalar_tree(*e.left, depth + 1) &&
+                native_trap_plain_scalar_tree(*e.right, depth + 1);
+        default: return false;
+    }
+}
+inline bool native_trap_recoverable_integer(const Expression& e) {
+    return native_trap_pure_integer(e) ||
+        (native_trap_plain_scalar_tree(e) && native_trap_contains_remainder(e));
 }
 
 
@@ -430,7 +483,7 @@ struct ActorSend {
 // Preserve the sequence of source-visible actor effects. Separating sends
 // from stops changes program behavior and can hide use-after-stop errors.
 struct ActorAction {
-    enum class Kind { Send, Stop, Spawn };
+    enum class Kind { Send, Stop, Spawn, GracefulStop };
     Kind kind;
     std::size_t index = 0;
 };
@@ -473,6 +526,9 @@ struct Statement {
     // Only statically lowered factory callbacks carry this marker.
     // Ordinary delayed direct calls retain their legacy contract.
     bool static_defer_factory = false;
+    // The explicit update arrow currently supports proven intrinsic scalar
+    // bindings only. The scalar and ownership passes still check each store.
+    bool scalar_update_arrow = false;
 };
 
 // Side-effect-free equality guard with return-only taken branch.
@@ -614,7 +670,7 @@ inline bool valid_bounded_actor_churn(const Function& fn) {
 /** Frozen scheduler tier, distinct from ActorGroup-wide parallelism. */
 enum class MaxActorThreads : std::uint8_t { LOW = 1, MEDIUM = 2, HIGH = 3 };
 
-enum class ActorIngress { LegacyI64, MailI64, MailString };
+enum class ActorIngress { LegacyI64, MailString };
 
 inline constexpr char native_http_method_slot[] = "$http_exchange_method";
 inline constexpr char native_http_target_slot[] = "$http_exchange_target";
@@ -689,9 +745,13 @@ struct ActorDecl {
     // The trusted host supplies the connection per actor incarnation. The
     // source binding is consumed only by this terminal socket read.
     std::optional<std::uint64_t> hosted_socket_deadline_ns;
-    bool canonical_receive() const { return ingress != ActorIngress::LegacyI64; }
+    bool canonical_receive() const { return sealed_receive || ingress != ActorIngress::LegacyI64; }
     std::vector<LocalBinding> fields; // bounded, actor-confined integer slots
-    Function on_message; // one native scalar handler, with an internal i64 ABI
+    Function on_message; // exactly one synchronous pub on_message(int): int
+    // Written as receive(ActorMail<int>): void. on_message then holds its
+    // lowering: `mail.value` is the parameter and the self.send value (0 if
+    // none) is the turn result the runtime records.
+    bool sealed_receive = false;
     std::size_t offset = 0;
     MaxActorThreads max_actor_threads = MaxActorThreads::LOW;
     // Native synchronous logical receiver frames. Lifetime 0 means uncapped.

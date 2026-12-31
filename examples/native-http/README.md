@@ -186,6 +186,15 @@ receipt settled and zero remaining watches or timers. Guest stdout/stderr keeps
 its source-owned output contract. This remains a coarse trusted-private domain
 profile; it does not implement per-actor schedulers or hardware isolation.
 
-Run `python3 tests/native_http_carrier_topology.py --server PATH` against
-an actual linked Spin mixed guest to verify asymmetric configurations,
+These counts are an explicit configuration under control-loop decision D7. The
+default ceiling of `clamp(cpus, 2, 10)` carriers per pool does not apply to them,
+so a count above 10 is accepted; it is not a recommended size.
+
+The receipt file is claimed when the server starts. If startup fails, or the
+run ends with an error before the whole receipt is written, the server removes
+that file again, so the same path can be used for the next launch. A process
+which is killed or aborts cannot do this and may leave an empty file.
+
+CTest runs `native_http_carrier_topology` with a small handwritten C guest. Run
+`python3 tests/native_http_carrier_topology.py --server PATH` against an actual linked Spin mixed guest to verify asymmetric configurations,
 per-domain dispatch, receipt settlement and denied launcher settings.

@@ -13,6 +13,8 @@ on:
       - 'tests/atto_actor_hot_deploy_v1_test.c'
       - 'tests/atto_stdlib_deploy_route_guest.c'
       - 'tests/fixtures/atto-hot-deploy/**'
+      - 'tests/fixtures/atto-hot-deploy-receive/**'
+      - 'scripts/test-atto-receive-actormail-v1.sh'
       - 'scripts/test-atto-actor-upgrade-check-v1.sh'
       - 'tests/atto_actor_state_manifest_v1_test.cpp'
       - 'scripts/test-atto-actor-hot-deploy-v1.sh'
@@ -53,6 +55,7 @@ jobs:
           cmake --build build --target oreslang-llvmc --parallel 2
           common=""
           if [ -f _common/stdlib/core/deploy_route.atto ]; then common="$PWD/_common"; fi
+          ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" scripts/test-atto-receive-actormail-v1.sh
           ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CLANG=clang CC=clang ATTO_COMMON_SOURCE="$common" \
             timeout 1200 scripts/test-atto-actor-hot-deploy-v1.sh
       - name: Compile-time actor upgrade check

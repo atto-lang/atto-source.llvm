@@ -1,0 +1,41 @@
+name: Actual LLVM checked i32 interval differential
+on:
+  pull_request:
+    paths:
+      - 'src/main/cpp/oreslang/backend/CheckedI32Interval.hpp'
+      - 'src/main/cpp/oreslang/backend/CheckedI32Source.hpp'
+      - 'tests/checked_i32_interval_differential.cpp'
+      - '.github/workflows/checked-i32-interval-differential.yml'
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        opt: [0, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact production header differential
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object src/main/cpp/oreslang/backend/CheckedI32Interval.hpp)" = dffd2d86d7ba13a3c53447fdab82584ebeabb424
+          test "$(git hash-object tests/checked_i32_interval_differential.cpp)" = bfc27ad6f0d945dbfb013651f71ae6814676c342
+          "$CXX" --version
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -pedantic -O"$OPT" -Isrc/main/cpp tests/checked_i32_interval_differential.cpp -o "$RUNNER_TEMP/interval"
+          "$RUNNER_TEMP/interval" | tee "$RUNNER_TEMP/interval.log"
+          grep -Fx 'LLVM_I32_INTERVAL_COMPOSITION_PASS configurations=196020 points=718740 selected=179685 bottom=121735 conservative=5152' "$RUNNER_TEMP/interval.log"
+          grep -Fx 'LLVM_I32_CARTESIAN_FEASIBILITY_PASS configurations=24300' "$RUNNER_TEMP/interval.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

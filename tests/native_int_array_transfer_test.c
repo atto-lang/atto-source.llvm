@@ -252,7 +252,79 @@ static void invalid_tree(unsigned which) {
     _Exit(0);
 }
 
+/* Appending and popping owned rows validates the region each time. The work per
+ * operation must grow with the slot count, not with its square. */
+static void owned_validation_is_linear(void) {
+    enum { ROWS = 1000 };
+    OresNativeIntArrayRegion* region = NULL;
+    CHECK(oreslang_int_array_try_region_open_with_limit(1024, &region) == ORES_NATIVE_ARRAY_OK);
+    uint64_t parent = oreslang_int_array_new(region);
+    for (int i = 0; i < ROWS; ++i) {
+        uint64_t row = oreslang_int_array_new(region);
+        uint64_t* place[] = {&row};
+        (void)oreslang_int_array_test_take_validation_steps();
+        CHECK(oreslang_int_array_try_add_owned(region, parent, i, 1, place) == ORES_NATIVE_ARRAY_OK);
+        CHECK(oreslang_int_array_test_take_validation_steps() <= 40 * (uint64_t)(i + 2));
+    }
+    for (int i = ROWS - 1; i >= 0; --i) {
+        int64_t element = -1;
+        uint64_t row = 0;
+        (void)oreslang_int_array_test_take_validation_steps();
+        CHECK(oreslang_int_array_try_pop_owned(region, parent, 1, &element, &row) && element == i);
+        CHECK(oreslang_int_array_test_take_validation_steps() <= 40 * (uint64_t)(ROWS + 1));
+        oreslang_int_array_drop(region, row);
+    }
+    /* A deep chain must also stay linear. */
+    uint64_t chain = oreslang_int_array_new(region);
+    for (int i = 0; i < ROWS; ++i) {
+        uint64_t outer = oreslang_int_array_new(region);
+        uint64_t* place[] = {&chain};
+        (void)oreslang_int_array_test_take_validation_steps();
+        CHECK(oreslang_int_array_try_add_owned(region, outer, i, 1, place) == ORES_NATIVE_ARRAY_OK);
+        CHECK(oreslang_int_array_test_take_validation_steps() <= 40 * (uint64_t)(ROWS + 3));
+        chain = outer;
+    }
+    oreslang_int_array_drop(region, chain);
+    oreslang_int_array_drop(region, parent);
+    oreslang_int_array_region_close(region);
+}
+
+/* Case 0 is the intact control. Every other case breaks one ownership rule and
+ * must abort in the next whole-region check. */
+enum { OWNER_CORRUPTIONS = 10 };
+static void corrupt_owner(unsigned which) {
+    OresNativeIntArrayRegion* region = oreslang_int_array_region_open();
+    uint64_t parent = oreslang_int_array_new(region), other = oreslang_int_array_new(region);
+    uint64_t a = oreslang_int_array_new(region), b = oreslang_int_array_new(region);
+    const uint64_t first = a, second = b;
+    uint64_t* places[] = {&a, &b};
+    oreslang_int_array_add(region, other, 1);
+    oreslang_int_array_add(region, first, 1);
+    CHECK(oreslang_int_array_try_add_owned(region, parent, 7, 2, places) == ORES_NATIVE_ARRAY_OK);
+    if (which == 1) oreslang_int_array_test_corrupt_owner(region, first, 999999, 0, 0, 0); // unknown owner
+    if (which == 2) oreslang_int_array_test_corrupt_owner(region, first, parent, 1, 0, 0); // no such element
+    if (which == 3) oreslang_int_array_test_corrupt_owner(region, second, parent, 0, 0, 0); // repeated ordinal
+    if (which == 4) oreslang_int_array_test_corrupt_owner(region, second, parent, 0, 2, 0); // ordinal gap
+    if (which == 5) oreslang_int_array_test_corrupt_owner(region, parent, 0, 0, 0, 3); // too many children
+    if (which == 6) oreslang_int_array_test_corrupt_owner(region, parent, 0, 0, 0, 0); // children not counted
+    if (which == 7) oreslang_int_array_test_corrupt_owner(region, other, other, 0, 0, 1); // owns itself
+    if (which == 8) oreslang_int_array_test_corrupt_owner(region, parent, first, 0, 0, 2),
+                    oreslang_int_array_test_corrupt_owner(region, first, parent, 0, 0, 1); // cycle of two
+    if (which == 9) oreslang_int_array_test_corrupt_owner(region, other, 0, 0, 0, 1); // child that does not exist
+    uint64_t fresh = 0;
+    CHECK(oreslang_int_array_try_new(region, &fresh) == ORES_NATIVE_ARRAY_OK);
+    _Exit(0);
+}
+
 int main(void) {
+    owned_validation_is_linear();
+    for (unsigned i = 0; i != OWNER_CORRUPTIONS; ++i) {
+        pid_t child = fork(); CHECK(child >= 0);
+        if (!child) corrupt_owner(i);
+        int status = 0; CHECK(waitpid(child, &status, 0) == child);
+        if (!i) CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        else CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    }
     success(); quota(0); quota(1);
     owned_tree();
     cross_region_append();

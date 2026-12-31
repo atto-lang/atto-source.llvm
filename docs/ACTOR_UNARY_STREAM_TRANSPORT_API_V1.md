@@ -29,10 +29,12 @@ Normalization:
 | `define unary actor` | UNARY | ACTOR_MAIL | `run(...): R` |
 | `define stream actor` | STREAM | ACTOR_MAIL | `receive(...): void` |
 | `define actor` | STREAM by default | ACTOR_MAIL | `receive(...): void` |
-| `define http actor` | STREAM | HTTP | `receive(HttpMessage): void` |
-| `define tcp actor` | STREAM | TCP | `receive(TcpMessage): void` |
-| `define websocket actor` | STREAM | WEBSOCKET | `receive(WebSocketMessage): void` |
+| `define http actor` | STREAM | HTTP | `receive(ActorMail<HttpMessage>): void` |
+| `define tcp actor` | STREAM | TCP | `receive(ActorMail<TcpMessage>): void` |
+| `define websocket actor` | STREAM | WEBSOCKET | `receive(ActorMail<WebSocketMessage>): void` |
 | `define unary http actor` | UNARY | HTTP | `run(HttpMessage): R` |
+
+`receive` takes only `ActorMail<T>`, for transport actors too (decided 2026-12-31). The runtime creates an `ActorMail<HttpMessage>`, `ActorMail<TcpMessage>` or `ActorMail<WebSocketMessage>` for its own actor; guest code cannot build, keep or send one.
 
 The established legacy unqualified `define actor` + **sole** `run(T): R` may continue to infer UNARY for source compatibility, with a migration diagnostic; it cannot silently switch to STREAM because there is no `receive`. For explicit role declarations, role/handler mismatch is a hard compile error. Do not infer protocol from return type alone.
 
@@ -92,9 +94,9 @@ The current Java `http.handler("ActorType")` dispatches an actor `ActorMail<Stri
 
 ```ores
 define http actor Page as
-    receive(HttpMessage m): void with io, suspend {
-        const req = m.get_request();       // HttpRequestView (read-only)
-        const res = m.get_response();      // HttpResponseWriter (single owner)
+    receive(ActorMail<HttpMessage> message): void with io, suspend {
+        const req = message.value.get_request();   // HttpRequestView (read-only)
+        const res = message.value.get_response();  // HttpResponseWriter (single owner)
         const name = req.query("name");
         await res.start(200, "text/plain; charset=utf-8");
         await res.write(name);
@@ -104,7 +106,7 @@ define http actor Page as
 end
 ```
 
-`HttpMessage` owns an opaque request/session correlation and an unforgeable scoped capability, not an ordinary sendable class. `m.get_response()` gives a **writable** `HttpResponseWriter` only for STREAM HTTP handlers. Its status/headers are single-commit, chunk writes are bounded and await backpressure, and `finish` or `abort` is terminal. Returning `void` without committing/finishing a response is a request failure (500 before headers; abort/reset after partial output), **not** implicit success. One actor can process many requests through request-scoped capabilities, with concurrency separately admitted and ownership generations fenced.
+`HttpMessage` owns an opaque request/session correlation and an unforgeable scoped capability, not an ordinary sendable class. `message.value.get_response()` gives a **writable** `HttpResponseWriter` only for STREAM HTTP handlers. Its status/headers are single-commit, chunk writes are bounded and await backpressure, and `finish` or `abort` is terminal. Returning `void` without committing/finishing a response is a request failure (500 before headers; abort/reset after partial output), **not** implicit success. One actor can process many requests through request-scoped capabilities, with concurrency separately admitted and ownership generations fenced.
 
 ### Unary HTTP: one typed return -> exactly one HTTP reply
 
@@ -129,23 +131,23 @@ For an untrusted HTTP actor, no raw `HttpExchange`, FD or writable socket handle
 
 ```ores
 define tcp actor SocketSession as
-    receive(TcpMessage m): void with io, suspend {
-        // m describes connected/data/eof/error events with generation-fenced
+    receive(ActorMail<TcpMessage> message): void with io, suspend {
+        // message.value describes connected/data/eof/error events with generation-fenced
         // TcpConnection capabilities; all writes await backpressure.
         return;
     }
 end
 
 define websocket actor ChatSession as
-    receive(WebSocketMessage m): void with io, suspend {
-        // m carries typed open/text/binary/ping/pong/close/error events,
+    receive(ActorMail<WebSocketMessage> message): void with io, suspend {
+        // message.value carries typed open/text/binary/ping/pong/close/error events,
         // with strict control-frame and close-handshake sequencing.
         return;
     }
 end
 ```
 
-These type/event names are target contracts, not enabled type signatures in both compilers. TCP emits byte sequences, not a per-read message protocol; require framing before exposing request/reply semantics. WebSocket messages are framed but not automatically correlated RPC requests. The connection owner, reader/writer split, UTF-8 validation, fragmentation, close/ping handling, quotas, cancellation and backpressure remain transport-runtime-owned. The actor may never obtain an unscoped raw FD or send a transport capability as a normal `ActorMail` payload.
+These type/event names are target contracts, not enabled type signatures in both compilers. TCP emits byte sequences, not a per-read message protocol; require framing before exposing request/reply semantics. WebSocket messages are framed but not automatically correlated RPC requests. The connection owner, reader/writer split, UTF-8 validation, fragmentation, close/ping handling, quotas, cancellation and backpressure remain transport-runtime-owned. The actor may never obtain an unscoped raw FD or send a transport capability in mail of its own.
 
 ## Safety / scheduling / placement invariants
 

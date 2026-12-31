@@ -30,6 +30,7 @@
 // checks stop accidents and forged words, not hostile native code in-process.
 
 #include "oreslang/runtime/ManagedRef.hpp"
+#include "oreslang/runtime/SlabMemoryPressureV1.hpp"
 
 #include <array>
 #include <atomic>
@@ -472,8 +473,25 @@ public:
     BasicActorSlabHeap& operator=(const BasicActorSlabHeap&) = delete;
     ~BasicActorSlabHeap() { retire(); }
 
+    // Preflight deterministic caller-buffer table geometry without acquiring
+    // a pool lease or allocating metadata. Capacity zero is not scoped mode.
+    static constexpr bool scoped_handle_capacity_fits(
+            std::size_t bytes, std::uint32_t capacity) noexcept {
+        const auto reserve = bytes / kPageBytes * kPageBytes;
+        return capacity != 0 && capacity < (std::uint32_t{1} << 30)
+            && reserve >= kHeaderBytes && reserve <= Ref::max_addressable_span
+            && std::uint64_t{capacity} * sizeof(HandleEntry) + kHeaderBytes <= reserve;
+    }
+
     bool ok() const noexcept { return !retired_; }
     const ActorSlabHeapStats& stats() const noexcept { return stats_; }
+    // Single-owner snapshot: caller must synchronize against heap mutation.
+    std::optional<SlabMemoryPressureV1> slab_memory_pressure_v1() const noexcept {
+        if (stats_.reserved_bytes != reserve_ || stats_.committed_bytes != committed_)
+            return std::nullopt;
+        return checked_slab_memory_pressure_v1(retired_, stats_.live_block_bytes,
+            committed_, budget_, reserve_, stats_.live_objects);
+    }
     // Sidecar payload, excluding host allocator overhead; not process RSS.
     std::size_t ownership_metadata_bytes() const noexcept {
         return handle_owned_ ? std::size_t{max_pages_} * kBitmapBytes : 0;

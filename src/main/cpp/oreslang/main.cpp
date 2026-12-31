@@ -18,6 +18,7 @@
 #include "oreslang/backend/ActorRegionV2Guest.hpp"
 #include "oreslang/backend/GpuG1AttoSaxpySource.hpp"
 #include "oreslang/frontend/Parser.hpp"
+#include "oreslang/frontend/NominalEnumV1.hpp"
 #include "oreslang/frontend/NamedRecursiveScalarSource.hpp"
 #include "oreslang/frontend/StaticFfiI64Aot.hpp"
 #include "oreslang/types/InvertedProductionSourceMir.hpp"
@@ -1408,6 +1409,7 @@ int main(int argc, char** argv) {
     }
     bool stable_local_scalar_modules = false;
     bool experimental_owned_int = false;
+    bool experimental_nominal_enum_v1 = false;
     bool experimental_rt_scalar_loop = false;
     bool experimental_pointer_int_aot = false;
     bool experimental_static_ffi_i64 = false;
@@ -1418,6 +1420,7 @@ int main(int argc, char** argv) {
     bool owner_backed_inverted_abi = false;
     bool cortex_m_target = false;
     std::string hosted_linux_triple;
+    bool android_aarch64_target = false;
     bool tenant_vm_guest = false;
     bool atto_scalar_actor_abi = false;
     bool target_seen = false;
@@ -1669,6 +1672,11 @@ int main(int argc, char** argv) {
                 std::cerr << "duplicate rt scalar loop option\n"; return 2;
             }
             experimental_rt_scalar_loop = true;
+        } else if (arg == "--experimental-nominal-enum-v1") {
+            if (experimental_nominal_enum_v1) {
+                std::cerr << "duplicate nominal enum v1 option\n"; return 2;
+            }
+            experimental_nominal_enum_v1 = true;
         } else if (arg == "--experimental-static-ffi-i64-aot") {
             if (experimental_static_ffi_i64) {
                 std::cerr << "duplicate static FFI i64 AOT option\n"; return 2;
@@ -1750,7 +1758,9 @@ int main(int argc, char** argv) {
                 wasm32_target = oreslang::TargetAbi::parse("wasm32-unknown-unknown").experimental_wasm32_ir();
             } else {
                 try {
-                    if (oreslang::TargetAbi::parse(target).experimental_hosted_linux_ir()) {
+                    const auto profile = oreslang::TargetAbi::parse(target);
+                    android_aarch64_target = profile.experimental_android_aarch64_scalar_ir();
+                    if (android_aarch64_target || profile.experimental_hosted_linux_ir()) {
                         hosted_linux_triple = target;
                     } else {
                         std::cerr << "target has no certified IR/ABI lowering: " << target << '\n';
@@ -2023,7 +2033,7 @@ int main(int argc, char** argv) {
     if (admittedLevel != oreslang::CoreLog::Level::Off)
         coreLog.reset(new (std::nothrow) oreslang::CoreLog(admittedLevel));
     if (path == nullptr) {
-        std::cerr << "usage: oreslang-llvmc [--guest-abi=tenant-vm|atto-wasm-actor-v1] [--experimental-pointer-int-aot] [--experimental-static-ffi-i64-aot] [--ffi-grant=atto.math.i64.v1] [--release|--strict-aot|--hard-rt] [--freestanding] [--deployment-profile=ebpf-xdp|ebpf-tc|carrier-linux|fpga-hls|asic-rtl (not yet certified)] [--allocator-provider=bounded-arena] [--library-profile=core|std] [--constraint-descriptors] [--aot-profile=sealed-scalar-v1|sealed-class-fields-v1|actor-region-v1] [--tree-shake] [--tree-shake-root=name ...] [--profile=native-hard-rt] [--check|--analyze] [--rt-check] [--rt-entry=name/arity] [--rt-report=path] [--target=host|wasm32|wasm32-unknown-unknown|thumbv7m-none-eabi|x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|i686-unknown-linux-gnu|armv7-unknown-linux-gnueabihf] [--experimental-owned-int] [--experimental-rt-scalar-loop] [--isolate-entry=name --tenant-execution=trusted|untrusted] [--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] <source.atto|source.ores>\n"
+        std::cerr << "usage: oreslang-llvmc [--guest-abi=tenant-vm|atto-wasm-actor-v1] [--experimental-pointer-int-aot] [--experimental-nominal-enum-v1] [--experimental-static-ffi-i64-aot] [--ffi-grant=atto.math.i64.v1] [--release|--strict-aot|--hard-rt] [--freestanding] [--deployment-profile=ebpf-xdp|ebpf-tc|carrier-linux|fpga-hls|asic-rtl (not yet certified)] [--allocator-provider=bounded-arena] [--library-profile=core|std] [--constraint-descriptors] [--aot-profile=sealed-scalar-v1|sealed-class-fields-v1|actor-region-v1] [--tree-shake] [--tree-shake-root=name ...] [--profile=native-hard-rt] [--check|--analyze] [--rt-check] [--rt-entry=name/arity] [--rt-report=path] [--target=host|wasm32|wasm32-unknown-unknown|thumbv7m-none-eabi|x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|i686-unknown-linux-gnu|armv7-unknown-linux-gnueabihf] [--experimental-owned-int] [--experimental-rt-scalar-loop] [--isolate-entry=name --tenant-execution=trusted|untrusted] [--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] <source.atto|source.ores>\n"
                   << "Supported: int functions/parameters, return arithmetic, and same-module calls.\n";
         return 2;
     }
@@ -2177,8 +2187,24 @@ int main(int argc, char** argv) {
             std::cout << oreslang::protocol_actor_codegen::emit(program);
             return 0;
         }
+
+        // Keep nominal source confined to this explicit compiler-owned
+        // lowering lane. The original file was read and authenticated above;
+        // the synthetic scalar text is never accepted as guest source and
+        // cannot introduce imports, external enum parameters, or raw tags.
+        if (experimental_nominal_enum_v1 &&
+                (experimental_owned_int || experimental_rt_scalar_loop ||
+                 wasm32_target || cortex_m_target || native_hard_rt_profile ||
+                 rt_check_only || rt_report_seen || constraint_descriptors_only ||
+                 tree_shake || !tree_shake_roots.empty() ||
+                 isolate_entry_seen || bounded_allocator_provider ||
+                 library_profile_seen))
+            throw std::runtime_error(
+                "ADT v1 nominal enum lowering supports only isolated host-native source");
+        const std::string admitted_text = experimental_nominal_enum_v1
+            ? oreslang::frontend::lower_nominal_enum_v1(text) : text;
         auto ast = oreslang::load_native_program(
-            path, text, source_identity, experimental_owned_int,
+            path, admitted_text, source_identity, experimental_owned_int,
             experimental_rt_scalar_loop, !wasm32_target && !cortex_m_target,
             admitted_provider_bits, static_ffi_i64_capability, language_version,
             stable_local_scalar_modules);
@@ -2387,6 +2413,56 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (android_aarch64_target) {
+            // Pilot surface: import-free int functions without a main. Actors,
+            // classes, heap ownership, suspension and effects stay rejected.
+            if (experimental_owned_int || experimental_rt_scalar_loop ||
+                !ast.module.empty() || !ast.classes.empty() || !ast.actors.empty() ||
+                !ast.sum_types.empty() || !ast.generators.empty() ||
+                !ast.cooperative_loops.empty() || ast.functions.empty())
+                throw std::runtime_error("android aarch64 target supports only import-free scalar functions");
+            constexpr std::size_t max_functions = 32;
+            constexpr std::size_t max_parameters = 8;
+            constexpr std::size_t max_expression_nodes = 4096;
+            constexpr std::size_t max_expression_depth = 32;
+            if (ast.functions.size() > max_functions)
+                throw std::runtime_error("android aarch64 function count exceeds 32");
+            std::size_t expression_nodes = 0;
+            std::function<bool(const oreslang::Expression&, std::size_t)> scalar =
+                [&](const oreslang::Expression& expr, std::size_t depth) -> bool {
+                if (depth > max_expression_depth || ++expression_nodes > max_expression_nodes)
+                    throw std::runtime_error("android aarch64 scalar expression budget exceeded");
+                using Kind = oreslang::Expression::Kind;
+                switch (expr.kind) {
+                    case Kind::Integer: case Kind::Variable: return true;
+                    case Kind::Negate: return expr.left && scalar(*expr.left, depth + 1);
+                    case Kind::Add: case Kind::Subtract: case Kind::Multiply:
+                        return expr.left && expr.right &&
+                               scalar(*expr.left, depth + 1) && scalar(*expr.right, depth + 1);
+                    default: return false;
+                }
+            };
+            for (const auto& fn : ast.functions) {
+                if (fn.name == "main" || fn.returns_void || !fn.result ||
+                    !fn.locals.empty() || !fn.statements.empty() ||
+                    !fn.early_returns.empty() || !fn.actor_spawns.empty() ||
+                    !fn.actor_sends.empty() || !fn.actor_stops.empty() ||
+                    !fn.actor_actions.empty() || !fn.actor_field_writes.empty() ||
+                    fn.scalar_while || fn.caught_throw_value ||
+                    !fn.caught_throw_defers.empty() || fn.has_declared_effects)
+                    throw std::runtime_error("android aarch64 target rejects main, effects or non-scalar functions");
+                if (fn.parameters.size() > max_parameters)
+                    throw std::runtime_error("android aarch64 parameter budget exceeded");
+                for (const auto& param : fn.parameters)
+                    if (!param.class_name.empty() || !param.sum_type.empty() || !param.generic_type.empty() ||
+                        param.scalar_type != oreslang::ScalarType::I64 ||
+                        param.mode != oreslang::Parameter::Mode::Value)
+                        throw std::runtime_error("android aarch64 target requires value int parameters");
+                if (!scalar(*fn.result, 0))
+                    throw std::runtime_error("android aarch64 target requires bounded scalar expressions");
+            }
+        }
+
         if (cortex_m_target) {
             // Deliberately small freestanding ABI: i64 scalar functions only.
             // Never lower native actors, heap regions or unverified host calls
@@ -2422,7 +2498,7 @@ int main(int argc, char** argv) {
                     case Kind::Less: case Kind::LessEqual:
                     case Kind::Greater: case Kind::GreaterEqual:
                     case Kind::LogicalAnd: case Kind::LogicalOr:
-                    case Kind::LogicalXor:
+                    case Kind::LogicalXor: case Kind::BitXor:
                         return expr.left && expr.right &&
                                scalar(*expr.left, depth + 1, calls) &&
                                scalar(*expr.right, depth + 1, calls);

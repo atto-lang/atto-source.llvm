@@ -76,7 +76,7 @@ inline std::string protocol_canonical(const ActorDecl& actor) {
         s += scalar_name(h.parameters[i].scalar_type);
     }
     s += ")->";
-    s += h.returns_void ? "void" : scalar_name(h.return_type);
+    s += h.returns_void || actor.canonical_receive() ? "void" : scalar_name(h.return_type);
     if (!h.actor_task_await_name.empty()) s += "|task";
     return s;
 }

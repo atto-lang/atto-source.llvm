@@ -13,7 +13,7 @@
 namespace oreslang::runtime::http_client {
 namespace {
 constexpr uint64_t ms = 1000000;
-constexpr size_t max_head_bytes = 65536, max_headers = 128, max_body = 8 * 1024 * 1024, max_chunk = 65536,
+constexpr size_t max_head_bytes = 65536, max_headers = 128, max_body = 8 * 1024 * 1024,
                  max_request = 32768;
 void close_fd(int fd) noexcept {
     if (fd >= 0)
@@ -367,7 +367,7 @@ bool Exchange::start(std::string_view method, std::string_view url, const Header
         const auto key = lower(name);
         if (!valid_header_name(name) || !valid_header_value(value) || key == "host" || key == "connection" ||
             key == "content-length" || key == "transfer-encoding" || key == "upgrade" || key == "proxy-connection" ||
-            key == "keep-alive" || key == "trailer") {
+            key == "keep-alive" || key == "te" || key == "trailer") {
             error_ = {ErrorKind::transport, "invalid HTTP request header"};
             return false;
         }
@@ -686,7 +686,7 @@ Progress Exchange::read_chunk(size_t max, std::vector<uint8_t> &out) {
     wait_ = {};
     if (phase_ != Phase::body)
         return fail(ErrorKind::consumed, "HTTP response body unavailable");
-    if (!max || max > max_chunk)
+    if (!max || max > max_body_chunk)
         return fail(ErrorKind::resource, "HTTP body chunk limit");
     if (body_complete_)
         return Progress::ready;

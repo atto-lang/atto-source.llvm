@@ -1,0 +1,24 @@
+define actor Stuck as
+  susp receive(ActorMail<String> mail): void {
+    val request = http.claim(mail.value);
+    await sleep(30000ms);
+    await request.respond(200, "text/plain", "late");
+    return;
+  }
+end
+pub susp fnc main(): void {
+  val server = http.listen("127.0.0.1", 0, 16, 1024, 60000);
+  stdio.println(server.port);
+  val stuck = http.handler("Stuck");
+  while true do
+    val request = await server.accept();
+    if request.target == "/stop" {
+      await request.respond(200, "text/plain", "ok");
+      break;
+    }
+    stuck.dispatch(take! request);
+  done
+  await server.shutdown(300);
+  stdio.println("stopped");
+  return;
+}

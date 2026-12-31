@@ -74,42 +74,46 @@ for opt in 0 2; do
     exit 1
   fi
 done
-# Lowercase operator words remain ordinary user identifiers (not keywords).
-identifier_ir="$tmp/keyword-identifiers.ll"
-timeout 40s "$compiler" --target=host "$fixtures/keyword-identifiers.atto" > "$identifier_ir"
-if [[ ! -s "$identifier_ir" ]]; then
-  echo "compiler emitted empty IR for keyword identifiers" >&2
-  exit 1
-fi
+# `and`/`or`/`xor` are infix operators that may still name a callable, and `^^`
+# on two bools is exclusive or (owner decision 2026-12-26, atto-spec ch.16).
+words_ir="$tmp/word-operators.ll"
+timeout 40s "$compiler" --target=host "$fixtures/word-operators.atto" >"$words_ir"
+test -s "$words_ir" || { echo "missing word operator IR" >&2; exit 1; }
 for opt in 0 2; do
-  binary="$tmp/identifiers-O$opt"
-  timeout 40s "$clang" "-O$opt" -x ir "$identifier_ir" -o "$binary"
+  binary="$tmp/words-O$opt"
+  timeout 40s "$clang" "-O$opt" -x ir "$words_ir" -o "$binary"
   status=0
-  timeout 20s "$binary" >"$tmp/identifiers-O$opt.stdout" 2>"$tmp/identifiers-O$opt.stderr" || status=$?
-  if [[ -s "$tmp/identifiers-O$opt.stdout" ]]; then
-    echo "identifier guest emitted unexpected stdout at O$opt" >&2
-    exit 1
-  fi
-  if [[ "$status" -ne 42 ]]; then
-    echo "identifier fixture returned $status at O$opt, expected 42" >&2
+  timeout 20s "$binary" >"$tmp/words-O$opt.stdout" 2>"$tmp/words-O$opt.stderr" || status=$?
+  if [[ "$status" -ne 42 || -s "$tmp/words-O$opt.stdout" ]]; then
+    echo "word operator guest failed at O$opt: status=$status" >&2
     exit 1
   fi
 done
-# Java LogicalPunctuationOperatorTest.tokensAreAdjacentAndWordsRemainOrdinaryIdentifiers:
-# `val and: bool` locals, named Boolean Xor and operator words inside a comment.
-annotated_ir="$tmp/val-annotated-identifiers.ll"
-timeout 40s "$compiler" --target=host "$fixtures/val-annotated-identifiers.atto" >"$annotated_ir"
-test -s "$annotated_ir" || { echo "missing annotated identifier IR" >&2; exit 1; }
-for opt in 0 2; do
-  binary="$tmp/annotated-O$opt"
-  timeout 40s "$clang" "-O$opt" -x ir "$annotated_ir" -o "$binary"
-  status=0
-  timeout 20s "$binary" >"$tmp/annotated-O$opt.stdout" 2>"$tmp/annotated-O$opt.stderr" || status=$?
-  if [[ "$status" -ne 42 || -s "$tmp/annotated-O$opt.stdout" ]]; then
-    echo "annotated identifier guest failed at O$opt: status=$status" >&2
+# Both exclusive-or spellings evaluate the right operand: rem by zero must trap.
+for operator in xor '^^'; do
+  printf 'pub fnc main(): int { return (false %s (Integer.rem(1, 0) == 0)) ? 42 : 7; }\n' \
+    "$operator" >"$tmp/eager-xor.atto"
+  timeout 40s "$compiler" --target=host "$tmp/eager-xor.atto" >"$tmp/eager-xor.ll"
+  for opt in 0 2; do
+    timeout 40s "$clang" "-O$opt" -x ir "$tmp/eager-xor.ll" -o "$tmp/eager-xor-O$opt"
+    status=0
+    timeout 20s "$tmp/eager-xor-O$opt" >/dev/null 2>&1 || status=$?
+    if [[ "$status" -ne $((128 + $(kill -l ILL))) && "$status" -ne $((128 + $(kill -l TRAP))) ]]; then
+      echo "$operator skipped its right operand at O$opt: status=$status" >&2
+      exit 1
+    fi
+  done
+done
+# Every spelling is admitted in a capture-free Task body, not only Xor().
+for spelling in 'Xor(true, false)' 'true xor false' 'true ^^ false'; do
+  printf 'pub fnc main(): int { let Task<int> t = task { return (%s) ? 42 : 7; }; val int r = await t; return r; }\n' \
+    "$spelling" >"$tmp/task-xor.atto"
+  if ! timeout 40s "$compiler" --target=host "$tmp/task-xor.atto" >"$tmp/task-xor.ll" || [[ ! -s "$tmp/task-xor.ll" ]]; then
+    echo "Task body rejected: $spelling" >&2
     exit 1
   fi
 done
+echo "ATTO_WORD_OPERATORS_O0_O2_PASS"
 # A real runtime-trap RHS must be skipped by false && and true ||.
 # These executable tests go beyond the pure truth table and verify CFG behavior.
 short_ir="$tmp/short-circuit-runtime.ll"
@@ -191,7 +195,7 @@ for name in xor-eager-trap and-reached-rhs-trap or-reached-rhs-trap; do
   echo "ATTO_LOGICAL_TRAP_RUNTIME_O0_O2_PASS name=$name"
 done
 
-for name in reject-int-and reject-int-or reject-int-xor reject-int-and-dead-rhs reject-int-or-dead-rhs reject-int-xor-left reject-bool-double-caret reject-int-xor-equality-precedence reject-single-caret reject-spaced-caret reject-bare-pipe reject-bare-ampersand; do
+for name in reject-int-and reject-int-or reject-int-xor reject-int-and-dead-rhs reject-int-or-dead-rhs reject-int-xor-left reject-skipped-mixed-xor reject-int-word-xor reject-word-operator-binding reject-int-xor-equality-precedence reject-single-caret reject-spaced-caret reject-bare-pipe reject-bare-ampersand; do
   out="$tmp/$name.ll"
   diagnostic="$tmp/$name.stderr"
   status=0
@@ -260,6 +264,28 @@ for body in 'val int x = 12; x ^^= 10; return x;' \
   fi
 done
 echo "ATTO_COMPOUND_XOR_NATIVE_O0_O2_PASS negatives=$negative_index"
+
+# The words never name a variable or parameter, never take ints, and need two
+# operands; Integer.bitXor stays integer-only.
+for body in 'val WORD = true; return 0;' 'let int WORD = 1; return 0;' \
+            'bool WORD = true; return 0;' 'val WORD: bool = true; return 0;' \
+            'return (1 WORD 2) ? 42 : 7;' 'return (true WORD 1) ? 42 : 7;' \
+            'return (WORD true) ? 42 : 7;' 'return (true WORD) ? 42 : 7;' \
+            'return Integer.bitXor(true, false) ? 42 : 7;' \
+            'return 0; } fnc f(int WORD): int { return 1;' \
+            'return 0; } fnc f(WORD: int): int { return 1;'; do
+  for word in and or xor; do
+    printf 'pub fnc main(): int { %s }\n' "${body//WORD/$word}" >"$tmp/word-reject.atto"
+    status=0
+    timeout 40s "$compiler" --target=host "$tmp/word-reject.atto" \
+      >"$tmp/word-reject.ll" 2>"$tmp/word-reject.stderr" || status=$?
+    if [[ "$status" -ne 1 || -s "$tmp/word-reject.ll" || ! -s "$tmp/word-reject.stderr" ]]; then
+      echo "word operator negative was not cleanly rejected: ${body//WORD/$word} status=$status" >&2
+      exit 1
+    fi
+  done
+done
+echo "ATTO_WORD_OPERATOR_NEGATIVES_PASS"
 
 
 

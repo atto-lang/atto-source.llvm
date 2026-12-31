@@ -205,7 +205,9 @@ fn lower_with_limit(t: Vec<Token>, limit: usize) -> Result<Vec<Token>, Diagnosti
         }
         if boundary && w(&t,i)==Some("set") {
             let name=w(&t,i+1).ok_or_else(|| bad(i,"set target required"))?;
-            if main_return_seen || !writable.contains(name) || aliases.contains_key(name) || !is(&t,i+2,Tok::Assign) {
+            let arrow = is(&t,i+2,Tok::Lt) && is(&t,i+3,Tok::Minus);
+            if main_return_seen || !writable.contains(name) || aliases.contains_key(name)
+                || !(arrow || is(&t,i+2,Tok::Assign)) {
                 return Err(bad(i,"set requires an existing writable scalar binding"));
             }
             i+=1; continue;

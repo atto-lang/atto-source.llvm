@@ -67,7 +67,7 @@ def main():
     assert compiled.stdout.startswith("; ModuleID"), "not LLVM IR"
     for symbol in ("oreslang_actor_Counter_init",
                    "oreslang_actor_Counter_on_message",
-                   "ores_actor_i64_heap_field_write"):
+                   "call i32 @ores_actor_i64_heap_field_try_write"):
         assert symbol in compiled.stdout, ("missing executable actor field codegen", symbol)
 
     with tempfile.TemporaryDirectory(prefix="atto-native-counter-four-") as folder:

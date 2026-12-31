@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Native host ABI and two fail-closed mutations; not compiler-backed guest proof.
+# Native host ABI and independent fail-closed mutations; not compiler-backed guest proof.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 workspace="$(mktemp -d)"
@@ -44,8 +44,10 @@ check_killed_mutant() {
     fi
     printf 'PASS: mutation %s killed by native assertion (exit %s)\n' "$label" "$status"
 }
-replace_exact_once '!(header.writable_fields & (UINT32_C(1) << (unsigned)field))' '0' "$workspace/no-write-mask.c"
+replace_exact_once '            !(header.writable_fields & (UINT32_C(1) << (unsigned)field))' '            0' "$workspace/no-write-mask.c"
 check_killed_mutant writable-mask "$workspace/no-write-mask.c"
+replace_exact_once '            (uint64_t)field >= header.count || !(header.writable_fields & (UINT32_C(1) << (unsigned)field))' '            (uint64_t)field >= header.count' "$workspace/no-scalar-write-mask.c"
+check_killed_mutant scalar-writable-mask "$workspace/no-scalar-write-mask.c"
 replace_exact_once 'generation != r->generation' '0' "$workspace/no-generation-fence.c"
 check_killed_mutant generation-fence "$workspace/no-generation-fence.c"
 

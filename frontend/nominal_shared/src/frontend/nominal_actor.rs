@@ -267,6 +267,11 @@ impl Checker<'_> {
         {
             return Err(error("state take requires exclusive owned field"));
         }
+        // A failure between the take and the set would enter the handler with
+        // an empty slot that the checker believes is occupied.
+        if !self.exceptional_ownership.is_empty() {
+            return Err(error("critical state take cannot occur inside try"));
+        }
         let schema = self.state_option_schema(ty)?;
         Ok(self.cli_value(ty, CliOp::ActorStateGet(index, schema, true), vec![]))
     }
@@ -331,6 +336,7 @@ impl Checker<'_> {
         let mut continuing_reply = false;
         let before = self.claimed_http;
         let mut moved = scope.clone();
+        let mut continuing: Option<Scope> = None;
         for (ty, name, body) in arms.iter().rev() {
             let Ty::Class(class) = self.declarations.resolve_type(self.signature.unit, ty)? else {
                 return Err(error("nominal protocol match arm"));
@@ -358,12 +364,23 @@ impl Checker<'_> {
                 index,
                 Value::Field((MAIL_SCHEMA - 1) as usize, 1, Box::new(Value::Local(local))),
             )];
+            let taken = self.state_taken.clone();
             let (body, returned) = self.statements(&mut arm_scope, body)?;
+            if !returned && self.state_taken != taken {
+                return Err(error(
+                    "critical state take must agree on every continuing branch",
+                ));
+            }
+            self.state_taken = taken;
             selected.extend(body);
             all_return &= returned;
             if !returned {
+                if let Some(previous) = &continuing {
+                    Self::check_request_join(scope, previous, &arm_scope)?;
+                }
                 Self::merge_moves(&mut moved, &arm_scope);
                 continuing_reply |= self.claimed_http;
+                continuing = Some(arm_scope);
             }
             let tag = Value::Field((MAIL_SCHEMA - 1) as usize, 2, Box::new(Value::Local(local)));
             chain = vec![Instruction::If(

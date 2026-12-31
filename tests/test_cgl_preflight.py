@@ -17,23 +17,30 @@ spec.loader.exec_module(probe)
 
 def elf(*, machine=62, kind=2, elf_class=2, endian=1, osabi=0,
         version=1, load=True, interpreter=None, phoff=64, phentsize=56,
-        phnum=None, load_offset=0, load_filesz=0, load_memsz=0,
-        load_vaddr=0, load_align=4096):
-    count = (1 if load else 0) + (1 if interpreter is not None else 0)
+        phnum=None, load_offset=0, load_filesz=None, load_memsz=None, entry=0,
+        load_vaddr=0, load_align=4096, load_flags=5, stack_flags=None):
+    count = (1 if load else 0) + (1 if interpreter is not None else 0) + (1 if stack_flags is not None else 0)
     if phnum is None:
         phnum = count
+    if load_filesz is None:
+        load_filesz = 64 + 56 * count + len(interpreter or b"")
+    if load_memsz is None:
+        load_memsz = load_filesz
     h = bytearray(64)
     h[:8] = b"\x7fELF" + bytes((elf_class, endian, 1, osabi))
     struct.pack_into("<HHI", h, 16, kind, machine, version)
+    struct.pack_into("<Q", h, 24, entry)
     struct.pack_into("<Q", h, 32, phoff)
     struct.pack_into("<HHH", h, 52, 64, phentsize, phnum)
     ph = bytearray()
     if load:
-        ph += struct.pack("<IIQQQQQQ", 1, 5, load_offset, load_vaddr, 0,
+        ph += struct.pack("<IIQQQQQQ", 1, load_flags, load_offset, load_vaddr, 0,
                           load_filesz, load_memsz, load_align)
     if interpreter is not None:
         offset = 64 + 56 * count
         ph += struct.pack("<IIQQQQQQ", 3, 4, offset, 0, 0, len(interpreter), len(interpreter), 1)
+    if stack_flags is not None:
+        ph += struct.pack("<IIQQQQQQ", 0x6474e551, stack_flags, 0, 0, 0, 0, 0, 16)
     return bytes(h + ph) + (interpreter or b"")
 
 
@@ -48,6 +55,16 @@ class CGLAdmissionTests(unittest.TestCase):
     def test_accept_64_bit_x86_and_arm_elf_exec(self):
         for machine in (62, 183):
             with self.subTest(machine=machine):
+                self.assertEqual(self.inspect(elf(machine=machine))["machine"], machine)
+
+    def test_reject_unsupported_machine_even_without_preflight_wrapper(self):
+        # Direct inspect_elf callers must not accidentally admit foreign ABIs.
+        for machine in (0, 3, 40, 0xffff):
+            with self.subTest(machine=machine):
+                with self.assertRaisesRegex(ValueError, "unsupported ELF machine"):
+                    self.inspect(elf(machine=machine))
+        for machine in (62, 183):
+            with self.subTest(supported_machine=machine):
                 self.assertEqual(self.inspect(elf(machine=machine))["machine"], machine)
 
     def test_reject_truncated_non_elf(self):
@@ -65,6 +82,35 @@ class CGLAdmissionTests(unittest.TestCase):
         for kwargs in ({"phoff": 100000}, {"phentsize": 0}, {"phnum": 130}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 self.inspect(elf(**kwargs))
+
+    def test_fail_closed_wx_segments_and_executable_stacks(self):
+        for flags in (3, 7):
+            with self.subTest(load_flags=flags), self.assertRaisesRegex(
+                    ValueError, "writable executable"):
+                self.inspect(elf(load_flags=flags))
+        for flags in (1, 5, 7):
+            with self.subTest(stack_flags=flags), self.assertRaisesRegex(
+                    ValueError, "executable PT_GNU_STACK"):
+                self.inspect(elf(stack_flags=flags))
+        # A non-executable stack and a read/execute LOAD are admitted.
+        self.assertEqual(self.inspect(elf(stack_flags=6))["machine"], 62)
+        self.assertEqual(self.inspect(elf(load_flags=5))["machine"], 62)
+
+    def test_reject_empty_executable_segment_and_unmapped_entry(self):
+        with self.assertRaisesRegex(ValueError, "no file-backed bytes"):
+            self.inspect(elf(load_filesz=0, load_memsz=0))
+        with self.assertRaisesRegex(ValueError, "entry point"):
+            self.inspect(elf(entry=0x8000))
+        with self.assertRaisesRegex(ValueError, "entry point"):
+            self.inspect(elf(entry=120))
+        self.assertEqual(self.inspect(elf(entry=119))["machine"], 62)
+
+    def test_reject_loads_without_executable_segment(self):
+        for flags in (0, 2, 4, 6):
+            with self.subTest(load_flags=flags):
+                with self.assertRaisesRegex(ValueError, "executable PT_LOAD"):
+                    self.inspect(elf(load_flags=flags))
+        self.assertEqual(self.inspect(elf(load_flags=5))["machine"], 62)
 
     def test_reject_missing_load_and_overlong_load(self):
         for data in (elf(load=False), elf(load_filesz=100000)):
@@ -96,13 +142,14 @@ class CGLAdmissionTests(unittest.TestCase):
                              (last - 7, 8), (1, last)):
             with self.subTest(vaddr=vaddr, memsz=memsz):
                 with self.assertRaisesRegex(ValueError, "virtual address range"):
-                    self.inspect(elf(load_vaddr=vaddr, load_memsz=memsz,
-                                     load_align=1))
-        # Exact non-overflowing boundary, and an empty segment at UINT64_MAX.
+                    self.inspect(elf(load_vaddr=vaddr, load_filesz=1,
+                                     load_memsz=memsz, load_align=1))
+        # Even a non-overflowing high-address LOAD must contain the entry point.
         for vaddr, memsz in ((last - 1, 1), (last, 0)):
             with self.subTest(vaddr=vaddr, memsz=memsz):
-                self.assertEqual(self.inspect(elf(load_vaddr=vaddr,
-                    load_memsz=memsz, load_align=1))["machine"], 62)
+                with self.assertRaises(ValueError):
+                    self.inspect(elf(load_vaddr=vaddr, load_filesz=0,
+                                     load_memsz=memsz, load_align=1))
 
     def test_reject_shared_object_and_relative_interpreter(self):
         for data in (elf(kind=3), elf(kind=3, interpreter=b"relative/ld.so\0"),

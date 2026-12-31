@@ -150,7 +150,7 @@ impl Lower<'_, '_> {
                 self.builder
                     .ins()
                     .load(I64, MemFlagsData::new(), context, ARRAY_SCRATCH_ACTIVE);
-            let generation = self.builder.ins().ushr_imm_s(array, 32);
+            let generation = self.builder.ins().ushr_imm_s(array, ARRAY_SLOT_BITS);
             let current =
                 self.builder
                     .ins()

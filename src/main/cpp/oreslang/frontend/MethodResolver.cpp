@@ -74,7 +74,9 @@ void resolve_native_methods(Program& program) {
                 if (declared) throw std::runtime_error("duplicate compiler-owned native method slot");
                 declared = &candidate;
             }
-            if (!declared || declared->public_member != fn.exported ||
+            if (!declared)
+                throw std::runtime_error("compiler-owned native method body has no declared slot");
+            if (declared->public_member != fn.exported ||
                     (!fn.static_member && declared->mutable_receiver != (fn.parameters.front().mode == Parameter::Mode::BorrowMut)))
                 throw std::runtime_error("compiler-owned native method signature/visibility mismatch");
             if (!backed_method_slots.insert(native_function_slot(fn.name, source_arity)).second)

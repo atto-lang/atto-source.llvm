@@ -43,6 +43,8 @@ mod compiler_cache_key_policy;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod compiler_cache_ledger;
 mod qualified_provider;
+mod debug_probes_v1;
+mod qualified_consumer;
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
@@ -111,6 +113,10 @@ struct FunctionEmitter<'a> {
     direct_callees: std::collections::BTreeSet<String>,
     // Innermost scalar loop's (break, continue) targets.
     loop_targets: Vec<(String, String)>,
+    // Explicit `--emit-debug-probes` opt-in; false emits zero probe IR.
+    emit_debug_probes: bool,
+    // Only the validated closed portable provider uses status/out returns.
+    portable_provider: bool,
 }
 
 impl<'a> FunctionEmitter<'a> {
@@ -134,6 +140,8 @@ impl<'a> FunctionEmitter<'a> {
             program, func, out: String::new(), counter: 0,
             terminated: false, block_name: String::new(), slots, allow_float, direct_params, stable_symbols: None, direct_callees: Default::default(),
             loop_targets: Vec::new(),
+            emit_debug_probes: false,
+            portable_provider: false,
         })
     }
 
@@ -205,8 +213,8 @@ impl<'a> FunctionEmitter<'a> {
         self.instr(format!("br i1 %{overflow}, label %{trap}, label %{okay}"));
         self.terminated = true;
         self.label(&trap);
-        self.instr("call void @llvm.trap()");
-        self.instr("unreachable");
+        if self.portable_provider { self.instr("ret i32 1"); }
+        else { self.instr("call void @llvm.trap()"); self.instr("unreachable"); }
         self.terminated = true;
         self.label(&okay);
         self.instr(format!("%{result} = extractvalue {{ i64, i1 }} %{pair}, 0"));
@@ -326,8 +334,11 @@ impl<'a> FunctionEmitter<'a> {
                         self.instr(format!("br i1 %{bad}, label %{trap}, label %{okay}"));
                         self.terminated = true;
                         self.label(&trap);
-                        self.instr("call void @llvm.trap()");
-                        self.instr("unreachable");
+                        if self.portable_provider {
+                            let status = self.id("division_status");
+                            self.instr(format!("%{status} = select i1 %{zero}, i32 2, i32 1"));
+                            self.instr(format!("ret i32 %{status}"));
+                        } else { self.instr("call void @llvm.trap()"); self.instr("unreachable"); }
                         self.terminated = true;
                         self.label(&okay);
                         self.instr(format!("%{result} = sdiv i64 {a}, {b}"));
@@ -567,7 +578,10 @@ impl<'a> FunctionEmitter<'a> {
                     return Err("E_INTERNAL: return void value".into());
                 }
                 let x = self.expr(expr)?;
-                self.instr(format!("ret {ty} {x}"));
+                if self.portable_provider {
+                    self.instr(format!("store i64 {x}, ptr %portable_out, align 8"));
+                    self.instr("ret i32 0");
+                } else { self.instr(format!("ret {ty} {x}")); }
                 self.terminated = true;
             }
             TStmt::Return(None) => {
@@ -670,13 +684,19 @@ impl<'a> FunctionEmitter<'a> {
     }
 
     fn emit_with_callees(mut self, index: usize) -> Result<(String, std::collections::BTreeSet<String>), String> {
-        let return_ty = scalar_type(self.func.ret)?;
+        let return_ty = if self.portable_provider { "i32" } else { scalar_type(self.func.ret)? };
         let mut args = Vec::new();
         for (i, t) in self.func.params.iter().enumerate() {
             args.push(format!("{} %arg{i}", scalar_type(*t)?));
         }
         let symbol = self.symbol(index)?;
-        let linkage = if self.stable_symbols.is_some() { "hidden" } else { "internal" };
+        let linkage = if self.portable_provider {
+            if !args.is_empty() || self.func.ret != Type::Int || !self.func.locals.is_empty() {
+                return Err("E_PORTABLE_PROVIDER: unexpected ABI".into());
+            }
+            args.extend(["i64 %unused0","i64 %unused1","i64 %unused2","i64 %unused3","ptr %portable_out"].map(str::to_owned));
+            ""
+        } else if self.stable_symbols.is_some() { "hidden" } else { "internal" };
         let _ = writeln!(self.out, "define {linkage} {return_ty} @{symbol}({}) {{", args.join(", "));
         self.label("entry");
         let all_slots = self.slots.clone();
@@ -692,6 +712,9 @@ impl<'a> FunctionEmitter<'a> {
                 let zero = match ty { Type::Bool => "false", Type::Float => "0x0000000000000000", _ => "0" };
                 self.instr(format!("store {llty} {zero}, ptr %local{idx}"));
             }
+        }
+        if self.emit_debug_probes {
+            self.instr(debug_probes_v1::safepoint_call((index as u32) + 1));
         }
         self.block(&self.func.body)?;
         if !self.terminated {
@@ -914,6 +937,139 @@ fn link_registered_http_import(
     Ok((application_tokens, Some(library)))
 }
 
+/// Closed Spin scalar policy imports. Only three compiler-owned immutable
+/// sources are registered. No filesystem lookup, arbitrary package loading,
+/// legacy namespace rewrite, or relaxation of the normal typed checker.
+fn link_spin_policy_imports(
+    tokens: Vec<atto_compiler::lexer::Token>,
+    profile: LibraryProfile,
+) -> Result<(Vec<atto_compiler::lexer::Token>, Option<atto_compiler::ast::Program>), String> {
+    use atto_compiler::lexer::{Tok, Token};
+    use std::collections::{BTreeMap, BTreeSet};
+    const PREFIX: &str = "atto_spin_policy_v1_";
+    fn word(t: &[Token], i: usize, expected: &str) -> bool {
+        matches!(t.get(i).map(|x| &x.tok), Some(Tok::Ident(s)) if s == expected)
+    }
+    fn registered(path: &str) -> Option<(&'static str, &'static str, &'static [&'static str])> {
+        match path {
+            "atto.core/utf8_width_v1" => Some(("utf8_width_v1", include_str!("../stdlib/core/utf8_width_v1.atto"), &["scalar_width", "is_octet"])),
+            "atto.alloc/budget_growth_v2" => Some(("budget_growth_v2", include_str!("../stdlib/alloc/budget_growth_v2.atto"), &["plan"])),
+            "atto.std/html_text_width_v1" => Some(("html_text_width_v1", include_str!("../stdlib/std/html_text_width_v1.atto"), &["octet_width", "checked_step"])),
+            _ => None,
+        }
+    }
+    // Preserve historical std.http behavior and its negative controls.
+    if !word(&tokens, 0, "import") || !word(&tokens, 1, "module")
+        || !matches!(tokens.get(4).map(|t| &t.tok), Some(Tok::Str(p)) if registered(p).is_some()) {
+        return link_registered_http_import(tokens, profile);
+    }
+    if profile != LibraryProfile::Hosted {
+        return Err("E_FREESTANDING_FORBIDDEN_IMPORT: Spin policy profile requires hosted compilation".into());
+    }
+    let mut linked = atto_compiler::ast::Program::default();
+    let mut modules: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut i = 0usize;
+    while word(&tokens, i, "import") {
+        if modules.len() >= 3 || !word(&tokens, i+1, "module")
+            || !word(&tokens, i+3, "from")
+            || !matches!(tokens.get(i+5).map(|t| &t.tok), Some(Tok::Semi)) {
+            return Err("E_NATIVE_SPIN_IMPORT: expected bounded leading module imports".into());
+        }
+        let Some(Tok::Str(path)) = tokens.get(i+4).map(|t| &t.tok) else {
+            return Err("E_NATIVE_SPIN_IMPORT: expected registered identity".into());
+        };
+        let (name, source, exports) = registered(path)
+            .ok_or("E_NATIVE_SPIN_IMPORT: unregistered identity")?;
+        if !word(&tokens, i+2, name) || modules.contains_key(name) {
+            return Err("E_NATIVE_SPIN_IMPORT: wrong or duplicate declared module name".into());
+        }
+        if source.len() > atto_compiler::SOURCE_CAP {
+            return Err("E_NATIVE_SPIN_IMPORT: library exceeds source limit".into());
+        }
+        let lib = atto_compiler::lexer::lex(source).map_err(|e| e.to_string())?;
+        if lib.len() < 7 || !word(&lib, 0, "define") || !word(&lib, 1, "module")
+            || !word(&lib, 2, name) || !word(&lib, 3, "as")
+            || !word(&lib, lib.len()-2, "end")
+            || !matches!(lib.last().map(|t| &t.tok), Some(Tok::Eof)) {
+            return Err("E_NATIVE_SPIN_IMPORT: malformed packaged module".into());
+        }
+        // Only the independently parsed packaged scalar declarations are
+        // flattened. The explicitly enumerated exports must be exact.
+        let mut body = lib[4..lib.len()-2].to_vec();
+        body.push(lib.last().unwrap().clone());
+        let original = atto_compiler::parser::Parser::new(body.clone()).parse_program()
+            .map_err(|e| e.to_string())?;
+        validate_http_core_copy_boundary(&original)?;
+        let expected: BTreeSet<String> = exports.iter().map(|x| x.to_string()).collect();
+        let actual: BTreeSet<String> = original.funcs.iter().map(|x| x.name.clone()).collect();
+        if actual != expected || original.funcs.len() != expected.len() {
+            return Err("E_NATIVE_SPIN_IMPORT: packaged export set mismatch".into());
+        }
+        let mut public = BTreeSet::new();
+        let mut depth = 0usize;
+        for (j, token) in body.iter().enumerate() {
+            if depth == 0 && word(&body,j,"pub") && word(&body,j+1,"fnc") {
+                if let Some(Tok::Ident(export)) = body.get(j+2).map(|t| &t.tok) {
+                    public.insert(export.clone());
+                }
+            }
+            match &token.tok {
+                Tok::LBrace => depth += 1,
+                Tok::RBrace => depth = depth.checked_sub(1).ok_or("E_NATIVE_SPIN_IMPORT: unmatched brace")?,
+                _ => {}
+            }
+        }
+        if public != expected || depth != 0 {
+            return Err("E_NATIVE_SPIN_IMPORT: packaged public exports mismatch".into());
+        }
+        // The three fixed modules use unqualified internal scalar calls.
+        // Rewrite only their known function names; reject any future use as
+        // a noncall value or local binder rather than guessing its meaning.
+        for j in 0..body.len() {
+            let rename = match &body[j].tok {
+                Tok::Ident(s) if expected.contains(s) => Some(s.clone()),
+                _ => None,
+            };
+            if let Some(s) = rename {
+                if !matches!(body.get(j+1).map(|t| &t.tok), Some(Tok::LParen)) {
+                    return Err("E_NATIVE_SPIN_IMPORT: unsupported internal function reference".into());
+                }
+                body[j].tok = Tok::Ident(format!("{PREFIX}{name}_{s}"));
+            }
+        }
+        let renamed = atto_compiler::parser::Parser::new(body).parse_program()
+            .map_err(|e| e.to_string())?;
+        validate_http_core_copy_boundary(&renamed)?;
+        linked.funcs.extend(renamed.funcs);
+        modules.insert(name.to_string(), expected);
+        i += 6;
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    while i < tokens.len() {
+        if let Tok::Ident(s) = &tokens[i].tok {
+            if s.starts_with(PREFIX) || s == "import" {
+                return Err("E_NATIVE_SPIN_IMPORT: reserved internal name or late import".into());
+            }
+            if let Some(exports) = modules.get(s) {
+                let member = match tokens.get(i+2).map(|x| &x.tok) {
+                    Some(Tok::Ident(m)) if exports.contains(m) => m,
+                    _ => return Err("E_NATIVE_SPIN_IMPORT: unknown public member".into()),
+                };
+                if !matches!(tokens.get(i+1).map(|x| &x.tok), Some(Tok::Dot))
+                    || !matches!(tokens.get(i+3).map(|x| &x.tok), Some(Tok::LParen)) {
+                    return Err("E_NATIVE_SPIN_IMPORT: module may only qualify a call".into());
+                }
+                out.push(Token { tok: Tok::Ident(format!("{PREFIX}{s}_{member}")), pos: tokens[i].pos });
+                i += 3;
+                continue;
+            }
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    Ok((out, Some(linked)))
+}
+
 pub fn compile_ir(source: &str) -> Result<String, String> {
     compile_ir_with_profile(source, LibraryProfile::Hosted)
 }
@@ -948,6 +1104,14 @@ fn compile_hosted_ir(
     compile_ir_impl(source, profile, effect_profile, None)
 }
 
+fn compile_ir_with_debug_probes(
+    source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>,
+    emit_debug_probes: bool,
+) -> Result<String, String> {
+    compile_ir_impl_with_probes(source, profile, effect_profile, None, None, emit_debug_probes)
+}
+
 fn compile_ir_impl(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
@@ -959,8 +1123,18 @@ fn compile_ir_impl(
 fn compile_ir_impl_export(
     source: &str, profile: LibraryProfile,
     effect_profile: Option<effect_check::Profile>,
+    partitions: Option<&mut Vec<String>>,
+    qualified_export: Option<&str>,
+) -> Result<String, String> {
+    compile_ir_impl_with_probes(source, profile, effect_profile, partitions, qualified_export, false)
+}
+
+fn compile_ir_impl_with_probes(
+    source: &str, profile: LibraryProfile,
+    effect_profile: Option<effect_check::Profile>,
     mut partitions: Option<&mut Vec<String>>,
     qualified_export: Option<&str>,
+    emit_debug_probes: bool,
 ) -> Result<String, String> {
     if qualified_export.is_some() && (partitions.is_some() || profile != LibraryProfile::FreestandingCore || effect_profile.is_some()) {
         return Err("E_QUALIFIED_PROVIDER: closed core export required".into());
@@ -1015,7 +1189,7 @@ fn compile_ir_impl_export(
             return Ok(ir);
         }
     }
-    let (toks, linked_http) = link_registered_http_import(toks, profile)?;
+    let (toks, linked_http) = link_spin_policy_imports(toks, profile)?;
     // The explicit source profile selects a separate closed native proof.
     // Never alter the legacy checker or freestanding/effect admission.
     if source.lines().next() == Some("// atto-ownership: borrow-default-v1") {
@@ -1121,6 +1295,9 @@ fn compile_ir_impl_export(
              declare void @atto_actor_finish()\n\n"
         );
     }
+    if emit_debug_probes {
+        out.push_str(debug_probes_v1::llvm_ir_prelude());
+    }
     let core_prelude = if partitions.is_some() { out.clone() } else { String::new() };
     let mut declarations = std::collections::BTreeMap::new();
     let mut symbols = Vec::new();
@@ -1146,6 +1323,7 @@ fn compile_ir_impl_export(
     for (idx, func) in typed.funcs.iter().enumerate() {
         let allow_float = profile == LibraryProfile::Hosted && effect_profile.is_none() && partitions.is_none() && !native_actor_mode && qualified_export.is_none();
         let mut emitter = FunctionEmitter::new(&typed, func, allow_float)?;
+        emitter.emit_debug_probes = emit_debug_probes;
         if partitions.is_some() { emitter.stable_symbols = Some(&symbols); }
         let (body, direct_callees) = emitter.emit_with_callees(idx)?;
         if let Some(parts) = partitions.as_deref_mut() {
@@ -1194,6 +1372,10 @@ fn compile_ir_impl_export(
         }
         out.push_str("init_invalid:\n  call void @llvm.trap()\n  unreachable\n}\n");
         out.push_str("define void @atto_actor_receive(i32 %kind, i64 %value, i64 %sequence) {\nentry:\n");
+        if emit_debug_probes {
+            out.push_str("  %dbg_actor_id = zext i32 %kind to i64\n");
+            let _ = writeln!(out, "  {}", debug_probes_v1::actor_enter_call("%dbg_actor_id", "0"));
+        }
         out.push_str("  switch i32 %kind, label %recv_invalid [\n");
         for ai in 0..typed.actors.len() {
             let _ = writeln!(out, "    i32 {ai}, label %recv_{ai}");
@@ -1355,8 +1537,28 @@ fn cli() -> Result<(), String> {
         return result.map_err(|e| e.to_string());
     }
 
+    // Explicit closed consumer bindings supplied by trusted orchestration.
+    if args.first().is_some_and(|v| v == "--emit-qualified-consumer-ir-v1") {
+        if let [_, src, flag, out, bindings @ ..] = args.as_slice() {
+            if flag != "-o" || !src.ends_with(".atto") {
+                return Err("E_QUALIFIED_CONSUMER: expected source.atto -o output.ll bindings".into());
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(src).map_err(|e|e.to_string())?
+                .take(4097).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+            let source = std::str::from_utf8(&bytes).map_err(|_|"E_QUALIFIED_CONSUMER: invalid UTF-8")?;
+            let ir = qualified_consumer::compile(source, bindings)?;
+            let (stage, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
+            file.write_all(ir.as_bytes()).map_err(|e|e.to_string())?;
+            file.flush().map_err(|e|e.to_string())?;
+            drop(file);
+            return stage.publish();
+        }
+        return Err("E_QUALIFIED_CONSUMER: expected explicit binding arguments".into());
+    }
+
     // Restricted trusted-host provider export. Explicit IR only, no executable main.
-    if args.first().is_some_and(|v| v == "--emit-qualified-provider-ir-v1") {
+    if args.first().is_some_and(|v| v == "--emit-qualified-provider-ir-v1" || v == "--emit-portable-provider-ir-v1") {
         if let [_, package, version, namespace, symbol, src, flag, out] = args.as_slice() {
             if flag != "-o" || !src.ends_with(".atto") {
                 return Err("E_QUALIFIED_PROVIDER: expected source.atto -o output.ll".into());
@@ -1365,7 +1567,9 @@ fn cli() -> Result<(), String> {
             std::fs::File::open(src).map_err(|e|e.to_string())?
                 .take(4097).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
             let source = std::str::from_utf8(&bytes).map_err(|_|"E_QUALIFIED_PROVIDER: invalid UTF-8")?;
-            let ir = qualified_provider::compile(source, package, version, namespace, symbol)?;
+            let ir = if args[0] == "--emit-portable-provider-ir-v1" {
+                qualified_provider::compile_portable(source, package, version, namespace, symbol)?
+            } else { qualified_provider::compile(source, package, version, namespace, symbol)? };
             let (stage, mut file) = OutputStage::create(std::path::Path::new(src),std::path::Path::new(out))?;
             file.write_all(ir.as_bytes()).map_err(|e|e.to_string())?;
             file.flush().map_err(|e|e.to_string())?;
@@ -1444,17 +1648,19 @@ fn cli() -> Result<(), String> {
         [src, flag, out, options @ ..] if flag == "-o" =>
             (src, out, options),
         _ => return Err(
-            "usage: atto-llvm input.atto -o output [--emit-llvm] [--freestanding-core] [--effect-check=pure|deterministic|no-alloc]".into()
+            "usage: atto-llvm input.atto -o output [--emit-llvm] [--freestanding-core] [--effect-check=pure|deterministic|no-alloc] [--emit-debug-probes]".into()
         ),
     };
     let mut supervised = false;
     let mut emit_only = false;
+    let mut emit_debug_probes = false;
     let mut profile = LibraryProfile::Hosted;
     let mut effect_profile = None;
     for option in options {
         match option.as_str() {
             "--emit-llvm" if !emit_only => emit_only = true,
             "--supervised-actor-v1" if !supervised => supervised = true,
+            "--emit-debug-probes" if !emit_debug_probes => emit_debug_probes = true,
             "--freestanding-core" if profile == LibraryProfile::Hosted =>
                 profile = LibraryProfile::FreestandingCore,
             x if x.starts_with("--effect-check=") && effect_profile.is_none() => {
@@ -1475,13 +1681,22 @@ fn cli() -> Result<(), String> {
         if profile != LibraryProfile::Hosted || effect_profile.is_some() {
             return Err("E_ARGS: supervised actors require the hosted profile without effect flags".into());
         }
+        if emit_debug_probes {
+            return Err("E_ARGS: --emit-debug-probes has no hooks in the supervised actor profile".into());
+        }
         let mut content = String::new();
         std::fs::File::open(src).map_err(|e| format!("E_INPUT: {e}"))?
             .take(65537).read_to_string(&mut content).map_err(|e| format!("E_INPUT: {e}"))?;
         supervised_actor::compile(&content)?
     } else {
         let content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
-        compile_hosted_ir(&content, profile, effect_profile, !emit_only)?
+        if emit_debug_probes {
+            // Probe safepoints instrument ordinary functions; the specialized
+            // regex lane has none, so probed builds use the general emitter.
+            compile_ir_with_debug_probes(&content, profile, effect_profile, true)?
+        } else {
+            compile_hosted_ir(&content, profile, effect_profile, !emit_only)?
+        }
     };
     let (staged, mut stage_file) = OutputStage::create(
         std::path::Path::new(src), std::path::Path::new(out)
@@ -1516,6 +1731,17 @@ fn cli() -> Result<(), String> {
             return Err("E_NATIVE_ACTOR_RUNTIME: native C actor runtime missing".into());
         }
         compiler.args(["-x", "c"]).arg(runtime).arg("-pthread");
+    }
+    if emit_debug_probes {
+        let probes = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("runtime/debug_probes_v1.c");
+        if !probes.is_file() {
+            return Err("E_DEBUG_PROBES_RUNTIME: native C debug probe runtime missing".into());
+        }
+        compiler.args(["-x", "c"]).arg(probes);
+        if !native_actor_mode {
+            compiler.arg("-pthread");
+        }
     }
     let mut child = compiler.stdin(Stdio::piped()).spawn()
         .map_err(|e|format!("E_CLANG: {e}"))?;
@@ -1634,6 +1860,35 @@ mod tests {
             let err = compile_ir(source).expect_err("invalid import must emit NO LLVM IR");
             assert!(err.contains(code), "expected {code}, got: {err}");
         }
+    }
+
+
+    #[test]
+    fn spin_registered_policy_source_guests_compile() {
+        for source in [
+            include_str!("../tests/fixtures/alloc-budget-growth-v2.atto"),
+            include_str!("../tests/fixtures/alloc-budget-growth-monotonic-v6.atto"),
+            include_str!("../tests/fixtures/html-text-width-v1.atto"),
+            include_str!("../tests/fixtures/escape-reserve-composition-v7.atto"),
+        ] {
+            assert!(compile_ir(source).is_ok(), "{:?}", compile_ir(source).err());
+        }
+    }
+
+    #[test]
+    fn spin_registered_policy_import_boundaries_reject() {
+        let prefix = "import module budget_growth_v2 from \"atto.alloc/budget_growth_v2\"; ";
+        for body in [
+            "pub fnc main(): int { return budget_growth_v2.missing(); }",
+            "pub fnc main(): int { return atto_spin_policy_v1_budget_growth_v2_plan(0,0,0,0,0); }",
+            "pub fnc main(): int { let int budget_growth_v2 = 0; return 42; }",
+            "import module budget_growth_v2 from \"atto.alloc/budget_growth_v2\"; pub fnc main(): int { return 42; }",
+            "import module unknown from \"atto.alloc/unknown\"; pub fnc main(): int { return 42; }",
+        ] {
+            assert!(compile_ir(&format!("{prefix}{body}")).is_err(), "{body}");
+        }
+        assert!(compile_ir("import module wrong from \"atto.alloc/budget_growth_v2\"; pub fnc main(): int { return 42; }").is_err());
+        assert!(compile_ir_with_profile(&format!("{prefix}pub fnc main(): int {{ return 42; }}"), LibraryProfile::FreestandingCore).is_err());
     }
 
     #[test]
@@ -2095,5 +2350,56 @@ mod hosted_fp64_tests {
     fn unsupported_float_division_and_immutable_write_remain_rejected() {
         assert!(compile_ir("pub fnc main(): int { val float a = 1.0 / 2.0; return 42; }").is_err());
         assert!(compile_ir("pub fnc main(): int { val float a = 1.0; set a <- 2.0; return 42; }").is_err());
+    }
+}
+
+#[cfg(test)]
+mod debug_probes_v1_tests {
+    use super::*;
+
+    #[test]
+    fn default_compile_emits_zero_debug_probes() {
+        let ir = compile_ir("pub fnc main(): int { return 42; }").expect("default compile");
+        assert!(!ir.contains("__atto_dbg_"), "default IR must not contain debug probes: {ir}");
+        assert!(!ir.contains("%AttoDbgAllocEvent"), "default IR must not declare probe types: {ir}");
+    }
+
+    #[test]
+    fn emit_debug_probes_declares_c_abi_hooks_and_safepoints() {
+        let source = "fnc helper(int x): int { return x + 1; } pub fnc main(): int { return helper(41); }";
+        let ir = compile_ir_with_debug_probes(source, LibraryProfile::Hosted, None, true)
+            .expect("debug probes compile");
+        for expected in [
+            "%AttoDbgAllocEvent = type { i64, i64, i64, i32, i64, i64 }",
+            "declare void @__atto_dbg_on_alloc(ptr)",
+            "declare void @__atto_dbg_on_reclaim(i64, i32)",
+            "declare void @__atto_dbg_on_actor_enter(i64, i64)",
+            "declare void @__atto_dbg_safepoint(i32)",
+            "call void @__atto_dbg_safepoint(i32 1)",
+            "call void @__atto_dbg_safepoint(i32 2)",
+        ] {
+            assert!(ir.contains(expected), "missing `{expected}` in IR:\n{ir}");
+        }
+    }
+
+    #[test]
+    fn actor_receive_emits_actor_enter_probe_only_when_enabled() {
+        let source = r#"
+            define actor Ping as
+                receive(ActorMail<int> message): void { stdio.println(message.value); return; }
+            end
+            pub fnc main(): int {
+                val p = spawn Ping();
+                p.send(42);
+                return 0;
+            }
+        "#;
+        let default_ir = compile_ir(source).expect("default actor compile");
+        assert!(!default_ir.contains("__atto_dbg_"), "default actor IR must omit probes");
+
+        let probed_ir = compile_ir_with_debug_probes(source, LibraryProfile::Hosted, None, true)
+            .expect("probed actor compile");
+        assert!(probed_ir.contains("define void @atto_actor_receive"));
+        assert!(probed_ir.contains("call void @__atto_dbg_on_actor_enter(i64 %dbg_actor_id, i64 0)"), "{probed_ir}");
     }
 }

@@ -1,0 +1,40 @@
+name: CBC native concurrent tree ledger
+on:
+  pull_request:
+    paths:
+      - 'verification/cbc-concurrent-tree-v1.cpp'
+      - 'src/main/cpp/oreslang/runtime/CbcTreeLedgerV1.hpp'
+      - '.github/workflows/cbc-concurrent-tree-v1.yml'
+permissions:
+  contents: read
+jobs:
+  races:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [O0, O3, ubsan, tsan]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute native races
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/cbc-concurrent-tree-v1.cpp)" = 43b11397031cc46bfcd7c189e6ffc0b2609da76a
+          test "$(git hash-object src/main/cpp/oreslang/runtime/CbcTreeLedgerV1.hpp)" = 6226562ce8aa2f8e578e00735e74e6b0665bbe1e
+          case "$MODE" in
+            O0|O3) flags=("-$MODE");;
+            ubsan) flags=(-O1 -fsanitize=undefined -fno-sanitize-recover=all);;
+            tsan) flags=(-O1 -fsanitize=thread -fno-omit-frame-pointer);;
+            *) exit 1;;
+          esac
+          g++ -std=c++20 -Wall -Wextra -Werror -pedantic -pthread "${flags[@]}" -Isrc/main/cpp/oreslang/runtime verification/cbc-concurrent-tree-v1.cpp -o "$RUNNER_TEMP/probe"
+          TSAN_OPTIONS=halt_on_error=1 timeout 120 "$RUNNER_TEMP/probe" | grep -Fx 'CBC_CONCURRENT_TREE_PASS races=768 competing_reservations=256 transfer_retire=256 close_reserve=256'
+          git diff --exit-code HEAD --

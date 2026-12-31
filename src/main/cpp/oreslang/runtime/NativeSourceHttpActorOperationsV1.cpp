@@ -411,4 +411,3 @@ extern "C" int32_t ores_source_http_future_discard(OresSourceHttpHandleV1 future
     }
     return ores_source_http_actor_impl_future_discard(future);
 }
-
