@@ -30,6 +30,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <time.h>
+#include <stdio.h>
 #include <fcntl.h>
 #if defined(__linux__)
 #include <sys/epoll.h>
@@ -49,6 +50,7 @@ void ores_native_actor_scheduler_test_fail_next_create(void) {
 }
 #endif
 static int create_carrier(pthread_t* tid, void* context);
+static uint64_t monotonic_ns(void);
 struct OresNativeActorScheduler;
 static size_t poll_timers_locked(struct OresNativeActorScheduler* s);
 static uint64_t timer_now_locked(const struct OresNativeActorScheduler* s);
@@ -412,7 +414,19 @@ static int init_scheduler_mutex(OresNativeActorScheduler* s,
     return pthread_mutex_init(&s->lock, NULL) == 0;
 }
 static void lock(OresNativeActorScheduler* s) {
+    const int trace = getenv("ATTO_HTTP_TRACE_ADMISSION") != NULL;
+    const uint64_t before = trace ? monotonic_ns() : 0;
     if (pthread_mutex_lock(&s->lock) != 0) abort();
+    if (trace) {
+        const uint64_t after = monotonic_ns();
+        if (after - before > UINT64_C(25000000))
+            fprintf(stderr, "SCHED_LOCK_DELAY domain=%llu enter=%llu acquired=%llu pi=%d keeper=%d idle=%zu spinners=%zu outstanding=%llu timers=%zu io=%d\n",
+                (unsigned long long)s->domain, (unsigned long long)before,
+                (unsigned long long)after, s->priority_inheritance_enabled,
+                s->timer_keeper_waiting, (size_t)s->idle_waiters, (size_t)s->spinners,
+                (unsigned long long)s->outstanding,
+                s->timer_wheel ? (size_t)s->timer_wheel->size : 0, s->io_enabled);
+    }
 }
 static void unlock(OresNativeActorScheduler* s) {
     if (pthread_mutex_unlock(&s->lock) != 0) abort();
@@ -2712,6 +2726,8 @@ static size_t poll_timers_locked(OresNativeActorScheduler* s) {
 }
 /* Keeper park: wait on timer_cv until the next deadline or a signal. */
 static void timer_keeper_wait_locked(OresNativeActorScheduler* s, uint64_t wait_ns) {
+    const int trace = getenv("ATTO_HTTP_TRACE_ADMISSION") != NULL;
+    const uint64_t enter = trace ? monotonic_ns() : 0;
 #if defined(__APPLE__)
     struct timespec rel = { (time_t)(wait_ns / 1000000000ull), (long)(wait_ns % 1000000000ull) };
     const int rc = pthread_cond_timedwait_relative_np(&s->timer_cv, &s->lock, &rel);
@@ -2722,6 +2738,14 @@ static void timer_keeper_wait_locked(OresNativeActorScheduler* s, uint64_t wait_
     const int rc = pthread_cond_timedwait(&s->timer_cv, &s->lock, &ts);
 #endif
     if (rc != 0 && rc != ETIMEDOUT) abort();
+    if (trace) {
+        const uint64_t end = monotonic_ns();
+        if (end - enter >= UINT64_C(1000000000))
+            fprintf(stderr, "SCHED_KEEPER_WAIT domain=%llu enter=%llu returned=%llu requested=%llu outcome=%d pi=%d\n",
+                (unsigned long long)s->domain, (unsigned long long)enter,
+                (unsigned long long)end, (unsigned long long)wait_ns, rc,
+                s->priority_inheritance_enabled);
+    }
 }
 /* Caller holds the scheduler lock. Publish the wheel only after both
  * storage and timer condition variable initialization succeed. */
