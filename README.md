@@ -33,6 +33,12 @@ Forge is the opinionated adaptive production backend; Cranelift is the rapid-com
 
 **Roadmap, not current feature support:** these priorities describe the intended architecture, not implemented APIs, measured performance rankings, or certified parity. The existing implementation and evidence sections below remain authoritative about present scope.
 
+## iPhone and Android
+
+**Planned, not working yet.** This is the compiler chosen for both iPhone and Android. Atto code and actors will compile ahead of time to a native library, and a thin Swift or Kotlin app will draw the screens and call into it. Today the Android target accepts only simple integer functions, and there is no iOS target.
+
+The first step is one small actor program on an iPhone simulator and an Android emulator. See the [full plan](https://github.com/atto-lang/atto-platform.mobile/blob/main/docs/IPHONE_ANDROID_PLAN.md).
+
 ## Naming and specification migration
 
 This is the canonical [AttoLang backend repository](https://github.com/atto-lang/atto-source.llvm). Use `.atto` for portable AttoLang source and update local remotes to `https://github.com/atto-lang/atto-source.llvm.git`; do not use historical repository links or naming in new examples.
