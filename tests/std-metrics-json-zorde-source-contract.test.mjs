@@ -36,7 +36,7 @@ test("JSON parser has explicit numeric, Unicode, duplicate-key and quota guards"
     "1048576", "262144", "keys.size >= 128",
     "capture", "read_string(false)", "read_string(true)", "key_comparisons >= 65536",
     "IntegerRange", "floor = -9223372036854775807",
-    "if negative; do floor = floor - 1; fi",
+    "if negative; do set floor <- floor - 1; fi",
     "decode_i32", "parse(String text)", "stringify(Document document)",
   ]) assert.ok(json.includes(invariant), "JSON safeguard missing: " + invariant);
 });
@@ -47,7 +47,7 @@ test("Zorde varuint and frame admission reject ambiguity before exposure", () =>
     "NonCanonicalVaruint", "VaruintOverflow", "TruncatedVaruint",
     "checked_reader", "checked_writer",
     "value > 2147483647", "schema_id > 2147483647",
-    "encoded = (-value - 1) * 2 + 1;",
+    "set encoded <- (-value - 1) * 2 + 1;",
     "write_length_delimited", "read_length_delimited",
     "self.position = start", "InvalidWireByte", "WrongSchema",
     "UnsupportedSchemaVersion", "length != r.remaining()",

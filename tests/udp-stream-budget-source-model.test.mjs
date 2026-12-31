@@ -18,8 +18,8 @@ function asJavaScript(source) {
     .replace(/\bpub fnc budget\(([^)]*)\): Budget \{/g,(_,s)=>'function budget('+argumentsOf(s)+') {')
     .replace(/\bpub fnc main\(\): int \{/g,'function main() {')
     .replace(/\bpub (\w+)\(([^)]*)\): (?:bool|int|void) \{/g,(_,name,s)=>name+'('+argumentsOf(s)+') {')
-    .replace(/\bif ([^\n]+?) then return ([^\n]+?); fi/g,(_,cond,val)=>'if ('+cond+') { return '+val+'; }')
-    .replace(/\bif ([^\n]+?) then/g,(_,cond)=>'if ('+cond+') {')
+    .replace(/\bif ([^\n]+?) (?:then|do) return ([^\n]+?); fi/g,(_,cond,val)=>'if ('+cond+') { return '+val+'; }')
+    .replace(/\bif ([^\n]+?) (?:then|do)$/gm,(_,cond)=>'if ('+cond+') {')
     .replace(/^\s*fi\b/gm,'}')
     .replace(/^\s*end\b/gm,'}')
     .replace(/\bself\b/g,'this')
@@ -98,9 +98,9 @@ test('512 deterministic state traces agree with independent queue oracle',()=>{
 });
 
 test('negative mutation proves full-queue admission is detected',()=>{
-  const token='if self.packets >= self.max_packets then';
+  const token='if self.packets >= self.max_packets do';
   assert.ok(library.includes(token));
-  const changed=library.replace(token,'if self.packets < 0 then');
+  const changed=library.replace(token,'if self.packets < 0 do');
   const safe=load(library).budget(1n,1n);
   const unsafe=load(changed).budget(1n,1n);
   assert.equal(safe.try_admit(0n),true);

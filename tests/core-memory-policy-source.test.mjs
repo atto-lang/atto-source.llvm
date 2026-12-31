@@ -39,7 +39,7 @@ for (const [moduleName, module] of Object.entries(modules)) {
       assert.ok(match, `unknown ${name} formal: ${param}`);
       return match[1];
     });
-    let body = entry[4].replace(/if ([^\n;]+) then return ([^\n;]+); fi/g,
+    let body = entry[4].replace(/if ([^\n;]+?) (?:then|do) return ([^\n;]+); fi/g,
       "if ($1) return $2;");
     body = body.replace(/val int ([a-z_][a-z0-9_]*) =/g, "const $1 =");
     assert.doesNotMatch(body, /\b(?:fi|then|new|import|rt|await|throw|while|for|fnc|class)\b/,
