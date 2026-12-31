@@ -76,7 +76,7 @@ inline std::string protocol_canonical(const ActorDecl& actor) {
         s += scalar_name(h.parameters[i].scalar_type);
     }
     s += ")->";
-    s += h.returns_void || actor.canonical_receive() ? "void" : scalar_name(h.return_type);
+    s += h.returns_void || actor.mail_receive() ? "void" : scalar_name(h.return_type);
     if (!h.actor_task_await_name.empty()) s += "|task";
     return s;
 }
@@ -96,7 +96,8 @@ inline std::string supervisor_protocol_canonical(const ActorDecl& actor) {
 // Per-field table `atto_actor_<Type>_fields_v1` (i64 words):
 //   [0] field count N, then N entries of kFieldWords words, heap index order:
 //   name_id (fnv1a64 of the field name), type tag (0 int, 1 bool, 2 String),
-//   mutable (0/1), has_constant_initializer (0/1), constant initializer value.
+//   mutable (0/1), has_constant_initializer (0/1; 0 for a field on_start assigns), constant
+//   initializer value.
 // A deploy layer derives a code+schema migration from two tables only for
 // same-name same-type copies and newly added fields with constant
 // initializers; anything else (removed, renamed, retyped fields, or a new
@@ -127,11 +128,22 @@ inline bool constant_initializer(const oreslang::Expression* e, std::int64_t& ou
     return false;
 }
 
+/// The value a hot upgrade may give this field when it is new in the upgraded
+/// actor. A field on_start assigns has none: the incarnation is kept, so
+/// on_start will not run and the declared initializer is not its start value.
+inline bool upgrade_initializer(const ActorDecl& actor, const oreslang::LocalBinding& field,
+                                std::int64_t& out) {
+    if (actor.on_start)
+        for (const auto& step : actor.on_start->actor_field_writes)
+            if (!step.binds_local && step.field == field.name) return false;
+    return constant_initializer(field.initializer.get(), out);
+}
+
 inline std::vector<std::uint64_t> field_table(const ActorDecl& actor) {
     std::vector<std::uint64_t> words{actor.fields.size()};
     for (const auto& f : actor.fields) {
         std::int64_t init = 0;
-        const bool constant = constant_initializer(f.initializer.get(), init);
+        const bool constant = upgrade_initializer(actor, f, init);
         words.push_back(fnv1a64(f.name));
         words.push_back(type_tag(f.scalar_type));
         words.push_back(f.field_mutable ? 1 : 0);

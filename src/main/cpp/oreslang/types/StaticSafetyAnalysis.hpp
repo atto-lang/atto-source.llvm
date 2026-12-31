@@ -87,6 +87,7 @@ analyze_native_static_safety(const Program& program) {
         if (!callables.emplace(id, &actor.on_message).second)
             throw std::runtime_error("duplicate native actor receiver");
         actors.emplace(actor.name, id);
+        if (actor.on_start) callables.emplace("actor:" + actor.name + ".on_start", actor.on_start.get());
     }
 
     std::vector<NativeStaticSafetyFinding> findings;

@@ -33,6 +33,8 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 
+#include "oreslang/backend/NativePendingCleanupV1.hpp"
+
 namespace oreslang::actor_panic_v1 {
 
 inline bool is_trap(const llvm::Instruction& instruction) {
@@ -96,7 +98,9 @@ inline bool obligation_free(const llvm::Function& function,
             if (!callee || !llvm::isa<llvm::CallInst>(call) || call->isMustTailCall() ||
                 call->hasOperandBundles())
                 return false;
-            if (!callee->isIntrinsic() && !candidates.count(callee)) return false;
+            // Running the pending cleanups before a failure owns nothing.
+            if (!callee->isIntrinsic() && !candidates.count(callee) &&
+                callee->getName() != pending_cleanup_v1::kRun) return false;
         }
     return true;
 }
@@ -321,8 +325,10 @@ void HandlerSites::finish(
         for (auto owned = site.live.rbegin(); owned != site.live.rend(); ++owned)
             drop(builder, *owned);
         builder.CreateCall(panic);
-        builder.CreateRet(llvm::Constant::getNullValue(
-            failed->getParent()->getReturnType()));
+        if (auto* result = failed->getParent()->getReturnType(); result->isVoidTy())
+            builder.CreateRetVoid();
+        else
+            builder.CreateRet(llvm::Constant::getNullValue(result));
     }
     sites_.clear();
     seen_.clear();

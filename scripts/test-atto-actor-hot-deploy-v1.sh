@@ -133,6 +133,21 @@ for opt in $opts; do
     | tee "$work/out-digest-O$opt"
   grep -q "^ATTO_IMAGE_DIGEST_V1_PASS " "$work/out-digest-O$opt"
   test -z "$(ls -A "$work/tmp-O$opt")"   # no copy left behind
+  # on_start exists only next to receive, so one form covers it.
+  if [ "$ATTO_GATE_FORM" = receive ]; then
+    for v in v1 v2 v3-panics v4-new-field v5-new-constant; do
+      "$llvmc" --target=host "$fx-on-start/start-$v.atto" >"$work/start-$v.ll"
+      "$clang" -O"$opt" -fPIC -Wno-override-module -c -x ir "$work/start-$v.ll" -o "$work/start-$v-O$opt.o"
+      [ "$v" = v1 ] || "$cc" "${so_flags[@]}" "$work/start-$v-O$opt.o" -o "$work/start-$v-O$opt.$so_ext"
+    done
+    "$cc" -O"$opt" -g "${san[@]}" -std=c11 -pthread -I "$root/src/main/cpp" \
+      "$work/start-v1-O$opt.o" "$root/tests/atto_actor_on_start_v1_test.c" "${runtime_c[@]}" \
+      ${host_flags[@]+"${host_flags[@]}"} -o "$work/on-start-O$opt"
+    ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$work/on-start-O$opt" \
+      "$work/start-v2-O$opt.$so_ext" "$work/start-v3-panics-O$opt.$so_ext" \
+      "$work/start-v4-new-field-O$opt.$so_ext" "$work/start-v5-new-constant-O$opt.$so_ext" | tee "$work/out-on-start-O$opt"
+    grep -q "^ATTO_ACTOR_ON_START_V1_PASS " "$work/out-on-start-O$opt"
+  fi
   # Independent SHA-256 of every printed old-heap digest preimage (HU07, HU14).
   for hu in HU07 HU14; do
     pre="$(grep -m1 "^ATTO_HEAP_DIGEST_PREIMAGE hu=$hu " "$work/out-O$opt")"

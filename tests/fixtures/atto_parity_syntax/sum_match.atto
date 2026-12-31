@@ -1,0 +1,88 @@
+// match on Option and Result as a statement and after `return`, including
+// nested matches, matches in loops, and subjects that are calls.
+define module Parse as
+  pub fnc digit(int code): Option<int> {
+    if code < 48 || code > 57 do return None; fi
+    return Some(code - 48);
+  }
+  pub fnc half(int n): Result<int, String> {
+    if Integer.rem(n, 2) != 0 do return Err("odd"); fi
+    return Ok(Integer.div_trunc(n, 2));
+  }
+end
+
+fnc value_of(Option<int> found): int {
+  match found over
+    on Some(v) -> { return v; }
+    on None -> { return -1; }
+  end
+}
+
+fnc is_there(Option<int> found): bool {
+  match found over
+    on None -> return false; end
+    on Some(_) -> return true; end
+  end
+}
+
+fnc digit_or(int code, int other): int {
+  return match Parse.digit(code) over
+    on Some(v) -> v,
+    on None -> other
+  end;
+}
+
+fnc plus_one(Option<int> found): Option<int> {
+  match found over
+    on Some(v) -> { return Some(v + 1); }
+    on _ -> { return None; }
+  end
+}
+
+fnc describe(int n): int {
+  let int score = 0;
+  match Parse.half(n) over
+    on Ok(v) -> {
+      set score <- v;
+      if v > 10 do set score <- 10; fi
+    }
+    on Err(why) -> {
+      if why == "odd" do set score <- -5; fi
+    }
+  end
+  return score;
+}
+
+fnc nested(int a, int b): int {
+  match Parse.digit(a) over
+    on Some(x) -> {
+      match Parse.digit(b) over
+        on Some(y) -> { return x * 10 + y; }
+        on None -> { return x; }
+      end
+    }
+    on None -> { return -1; }
+  end
+}
+
+fnc sum_digits(): int {
+  let int sum = 0;
+  for (let int code = 46; code < 60; set code <- code + 1) do
+    match Parse.digit(code) over
+      on Some(v) -> { set sum <- sum + v; }
+      on None -> { }
+    end
+  done
+  return sum;
+}
+
+pub fnc main(): int {
+  if value_of(Some(7)) != 7 || value_of(None) != -1 || value_of(Some(-1)) != -1 do return 1; fi
+  if !is_there(Some(0)) || is_there(None) do return 2; fi
+  if digit_or(57, 3) != 9 || digit_or(58, 3) != 3 do return 3; fi
+  if value_of(plus_one(Some(4))) != 5 || is_there(plus_one(None)) do return 4; fi
+  if describe(8) != 4 || describe(100) != 10 || describe(3) != -5 do return 5; fi
+  if nested(49, 50) != 12 || nested(49, 0) != 1 || nested(0, 50) != -1 do return 6; fi
+  if sum_digits() != 45 do return 7; fi
+  return 42;
+}

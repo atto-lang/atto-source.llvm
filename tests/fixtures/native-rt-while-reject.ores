@@ -1,5 +1,6 @@
 pub routine main(): int {
   while true do
+    rt cooperate;
   done
   return 0;
 }

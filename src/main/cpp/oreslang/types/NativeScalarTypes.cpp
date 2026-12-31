@@ -145,6 +145,10 @@ void validate_native_scalar_types(const Program& program) {
                 const bool option = type.kind == NativeSumType::Kind::Option;
                 const bool query = option ? e.name == "is_some" || e.name == "is_none" : e.name == "is_ok" || e.name == "is_err";
                 const bool with_argument = e.name == "unwrap_or" || e.name == "expect";
+                if (e.name == "$value" || (e.name == "$error" && !option)) {
+                    if (!e.arguments.empty()) fail(e.offset, "sum member or payload arity");
+                    return scalar(e.name == "$error" ? type.error_type : type.value_type);
+                }
                 if ((!query && e.name != "unwrap" && e.name != "unwrap_or" && e.name != "expect") || e.arguments.size() != (with_argument ? 1u : 0u))
                     fail(e.offset, "sum member or payload arity");
                 if (e.name == "expect") require(expression(*e.arguments.at(0), locals), scalar(ScalarType::String), e.offset, "expect message type");
@@ -615,11 +619,14 @@ void validate_native_scalar_types(const Program& program) {
             else compare(*guard.lhs, *guard.rhs, locals);
             require(expression(*guard.result, locals), result, guard.offset, "guarded return type");
         }
+        for (const auto& write : fn.actor_field_writes) {
+            require(expression(*write.expression, locals), scalar(false), write.offset,
+                    write.binds_local ? "actor local requires int" : "actor field requires int");
+            if (write.binds_local) locals.emplace(write.field, scalar(false));
+        }
         if (fn.result) require(expression(*fn.result, locals), result, fn.offset, "return type");
         for (const auto& send : fn.actor_sends)
             require(expression(*send.payload, locals), scalar(false), send.offset, "actor message requires int");
-        for (const auto& write : fn.actor_field_writes)
-            require(expression(*write.expression, locals), scalar(false), write.offset, "actor field requires int");
     };
     for (const auto& fn : program.functions) {
         if (fn.name == "main" && (fn.return_type != ScalarType::I64 || !fn.return_class.empty() || !fn.return_sum.empty())) fail(fn.offset, "OS entrypoint requires int or void");
@@ -631,6 +638,7 @@ void validate_native_scalar_types(const Program& program) {
             require(expression(*field.initializer, fields), scalar(false), field.offset, "actor initializer requires int");
             fields.emplace(field.name, scalar(false));
         }
+        if (actor.on_start) function(*actor.on_start, fields);
         auto check_header = [&](const ActorHttpHeaderWrite& header) {
             require(expression(*header.name, fields), scalar(ScalarType::String),
                     header.name->offset, "HTTP response header name requires String");

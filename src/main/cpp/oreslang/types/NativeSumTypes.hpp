@@ -363,8 +363,15 @@ inline void resolve_native_sums(Program& program) {
                 // expect(msg) is unwrap with a caller message (Java: panic "msg: <payload>").
                 // The native slice prints a literal message only, so require a literal.
                 const bool expect = e.name == "expect";
-                if ((!query && !unwrap && !fallback && !expect) || e.arguments.size() != (fallback || expect ? 1u : 0u))
+                // Only a match arm that has proved the variant reads these.
+                const bool matched_error = !option && e.name == "$error";
+                const bool matched = e.name == "$value" || matched_error;
+                if (matched_error && type.trap_error)
+                    throw std::runtime_error("native match cannot bind an Error payload yet; use Err(_)");
+                if ((!query && !unwrap && !fallback && !expect && !matched) || e.arguments.size() != (fallback || expect ? 1u : 0u))
                     throw std::runtime_error("unsupported native sum method or arity '" + e.name + "'");
+                if (e.name == "$value" && !type.value_class.empty())
+                    throw std::runtime_error("native match cannot bind a class payload yet; use unwrap");
                 if (expect && !type.value_class.empty())
                     throw std::runtime_error("nominal expect requires owned payload panic diagnostic lowering");
                 if (expect && e.arguments[0]->kind != E::String)
@@ -378,13 +385,15 @@ inline void resolve_native_sums(Program& program) {
                         throw std::runtime_error("native sum unwrap_or fallback type does not match payload");
                 }
                 e.kind = E::SumAccess; e.sum_type = owner.sum; e.nominal_sum_payload = type.value_class;
-                e.resolved_type = query ? ScalarType::Bool : type.value_type;
-                if (!query && !type.value_class.empty()) {
+                e.resolved_type = query ? ScalarType::Bool : matched_error ? type.error_type : type.value_type;
+                if (!query && !matched_error && !type.value_class.empty()) {
                     e.resolved_class = type.value_class;
                     return {ScalarType::I64, {}, type.value_class};
                 }
                 return {e.resolved_type};
             }
+            if (e.name.rfind('$', 0) == 0)
+                throw std::runtime_error("native match needs an Option or Result subject");
             if (!owner.cls.empty()) {
                 const auto method = functions.find(native_function_slot(owner.cls + "." + e.name, e.arguments.size() + 1));
                 if (method != functions.end())
@@ -484,7 +493,12 @@ inline void resolve_native_sums(Program& program) {
                 if (item.branch_local && item.branch_local->initializer) {
                     auto& local = *item.branch_local;
                     const auto actual = expression(*local.initializer, scope, local.sum_type);
-                    if (local.inferred_scalar && !actual.sum.empty()) {
+                    if (local.inferred_match) {
+                        if (!actual.cls.empty() || actual.array)
+                            throw std::runtime_error("native match needs an Option or Result subject");
+                        local.sum_type = actual.sum;
+                        local.scalar_type = actual.scalar;
+                    } else if (local.inferred_scalar && !actual.sum.empty()) {
                         local.sum_type = actual.sum;
                         local.owner_mutable = false;
                         local.inferred_scalar = false;
@@ -538,6 +552,9 @@ inline void resolve_native_sums(Program& program) {
         }
     };
     for (auto& fn : program.functions) function(fn);
-    for (auto& actor : program.actors) function(actor.on_message);
+    for (auto& actor : program.actors) {
+        function(actor.on_message);
+        if (actor.on_start) function(*actor.on_start);
+    }
 }
 }

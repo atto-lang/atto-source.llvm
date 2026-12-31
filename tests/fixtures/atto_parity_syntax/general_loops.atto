@@ -1,0 +1,88 @@
+// Loops whose bodies call, declare, return and leave early. Each check has a
+// value that changes if an edge skips a step, a cleanup or an evaluation.
+fnc below(int n, int limit): bool { return n < limit; }
+fnc twice(int n): int { return n * 2; }
+
+fnc call_in_condition(int limit): int {
+  let int n = 0;
+  while below(n, limit) do
+    set n <- n + 1;
+  done
+  return n;
+}
+
+fnc locals_in_body(int rounds): int {
+  let int sum = 0;
+  let int i = 0;
+  while i < rounds do
+    val int doubled = twice(i);
+    val bool big = doubled > 4;
+    if big do
+      val int extra = doubled - 4;
+      set sum <- sum + extra;
+    fi
+    set i <- i + 1;
+  done
+  return sum;
+}
+
+fnc first_multiple(int base, int start): int {
+  let int n = start;
+  loop do
+    val int rest = Integer.rem(n, base);
+    if rest == 0 do return n; fi
+    set n <- n + 1;
+  done
+  return -1;
+}
+
+fnc flag_loop(): int {
+  let bool more = true;
+  let int runs = 0;
+  while more do
+    set runs <- runs + 1;
+    set more <- below(runs, 5);
+  done
+  return runs;
+}
+
+// `continue` must still run the step, and `break` must not.
+fnc for_edges(): int {
+  let int sum = 0;
+  for (let int i = 0; i < 100; set i <- i + 1) do
+    if Integer.rem(i, 2) == 1 do continue; fi
+    if i == 10 do break; fi
+    set sum <- sum + i;
+  done
+  return sum;
+}
+
+// An inner break leaves only the inner loop, whatever kind encloses it.
+fnc nested_edges(): int {
+  let int cells = 0;
+  for (let int row = 0; row < 4; set row <- row + 1) do
+    let int col = 0;
+    while true do
+      if col == row do break; fi
+      set col <- col + 1;
+      if col == 2 do continue; fi
+      for (let int k = 0; k < 9; set k <- k + 1) do
+        if k == 3 do break; fi
+        set cells <- cells + 1;
+      done
+    done
+    if row == 2 do continue; fi
+    set cells <- cells + 100;
+  done
+  return cells;
+}
+
+pub fnc main(): int {
+  if call_in_condition(7) != 7 do return 1; fi
+  if locals_in_body(5) != 6 do return 2; fi
+  if first_multiple(7, 15) != 21 do return 3; fi
+  if flag_loop() != 5 do return 4; fi
+  if for_edges() != 20 do return 5; fi
+  if nested_edges() != 312 do return 6; fi
+  return 42;
+}

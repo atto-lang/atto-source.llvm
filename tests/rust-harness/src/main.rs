@@ -1171,7 +1171,19 @@ fn native_remainder_parity(compiler: &Path, clang: &Path) -> Result<(), String> 
     let min = "(-9223372036854775807 - 1)";
     let rem_fn = "fnc r(int a, int b): int { return Integer.rem(a, b); }\n";
     let mod_fn = "fnc m(int a, int b): int { return Integer.mod(a, b); }\n";
+    let div_fn = "fnc d(int a, int b): int { return Integer.div_trunc(a, b); }\n";
     let positives: Vec<(&str, String, i32)> = vec![
+        ("div-literal", "pub fnc main(): int { return Integer.div_trunc(17, 5); }\n".into(), 3),
+        ("div-negative-truncates", "pub fnc main(): int { return Integer.div_trunc(-17, 5) + 10; }\n".into(), 7),
+        ("div-precedence", "pub fnc main(): int { return 4 + Integer.div_trunc(17 + 3, 2 + 3) * 3; }\n".into(), 16),
+        ("div-runtime", format!("{div_fn}pub fnc main(): int {{ return d(85, 2); }}\n"), 42),
+        ("div-runtime-negative-dividend", format!("{div_fn}pub fnc main(): int {{ return d(-5, 2) + 10; }}\n"), 8),
+        ("div-runtime-negative-divisor", format!("{div_fn}pub fnc main(): int {{ return d(5, -2) + 10; }}\n"), 8),
+        ("div-runtime-both-negative", format!("{div_fn}pub fnc main(): int {{ return d(-5, -2); }}\n"), 2),
+        ("div-runtime-min-by-two", format!("{div_fn}pub fnc main(): int {{ return (d({min}, 2) == -4611686018427387904) ? 0 : 1; }}\n"), 0),
+        ("div-runtime-max-minus-one", format!("{div_fn}pub fnc main(): int {{ return (d(9223372036854775807, -1) == -9223372036854775807) ? 0 : 1; }}\n"), 0),
+        ("div-rem-identity", format!("{div_fn}{rem_fn}pub fnc main(): int {{ return (d(-1000003, 17) * 17 + r(-1000003, 17) == -1000003) ? 0 : 1; }}\n"), 0),
+        ("div-exact-above-2-53", format!("{div_fn}pub fnc main(): int {{ return (d(9223372036854775807, 3) == 3074457345618258602) ? 0 : 1; }}\n"), 0),
         ("positive", "pub fnc main(): int { return Integer.rem(17, 5); }\n".into(), 2),
         ("negative-dividend", "pub fnc main(): int { return Integer.rem(-17, 5) + 10; }\n".into(), 8),
         ("precedence", "pub fnc main(): int { return 4 + Integer.rem(17, 5) * 3; }\n".into(), 10),
@@ -1253,6 +1265,8 @@ fn native_remainder_parity(compiler: &Path, clang: &Path) -> Result<(), String> 
         }
     }
     let traps: Vec<(&str, String)> = vec![
+        ("div-zero-runtime-divisor", format!("{div_fn}pub fnc main(): int {{ return d(5, 0); }}\n")),
+        ("div-min-minus-one-runtime", format!("{div_fn}pub fnc main(): int {{ return d({min}, -1); }}\n")),
         ("zero-literal-divisor", "pub fnc main(): int { return Integer.rem(5, 0); }\n".into()),
         ("zero-runtime-divisor", format!("{rem_fn}pub fnc main(): int {{ return r(5, 0); }}\n")),
         ("mod-zero-runtime-divisor", format!("{mod_fn}pub fnc main(): int {{ return m(5, 0); }}\n")),
@@ -1278,6 +1292,10 @@ fn native_remainder_parity(compiler: &Path, clang: &Path) -> Result<(), String> 
         // `^^` takes two ints or two bools (spec ch.16); a mix is a type error.
         ("double-caret-mixed", "pub fnc main(): int { return 7 ^^ true; }\n", "mixed operands are not allowed"),
         ("pow-unsupported", "pub fnc main(): int { return Integer.pow(2, 3); }\n", "Integer.pow is unsupported"),
+        ("div-zero-literal", "pub fnc main(): int { return Integer.div_trunc(5, 0); }\n", "E_DIVISION_BY_ZERO"),
+        ("div-wrong-literal-type", "pub fnc main(): int { return Integer.div_trunc(true, 2); }\n", "requires integer operands"),
+        ("div-wrong-variable-type", "fnc d(bool a): int { return Integer.div_trunc(a, 2); }\npub fnc main(): int { return d(true); }\n", "arithmetic requires int"),
+        ("div-one-operand", "pub fnc main(): int { return Integer.div_trunc(5); }\n", "expected"),
         ("wrong-type", "pub fnc main(): int { return Integer.rem(true, 2); }\n", "arithmetic requires int"),
         ("xor-shadowing", "fnc Xor(bool a, bool b): bool { return a; }\npub fnc main(): int { return 0; }\n", "expected non-keyword identifier"),
     ];
@@ -1293,7 +1311,7 @@ fn native_remainder_parity(compiler: &Path, clang: &Path) -> Result<(), String> 
         )?;
     }
     println!(
-        "Native Integer.rem/mod/bitXor: {} compiled cases and {} zero-divisor traps at -O0/-O2, {} reserved-operator negatives",
+        "Native Integer.div_trunc/rem/mod/bitXor: {} compiled cases and {} divisor traps at -O0/-O2, {} reserved-operator negatives",
         positives.len(), traps.len(), negatives.len()
     );
     Ok(())

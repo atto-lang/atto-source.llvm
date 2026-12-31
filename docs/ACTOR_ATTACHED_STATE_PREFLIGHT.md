@@ -1,6 +1,10 @@
 # Actor-attached protected state: LLVM parser/IR admission v1
 
-**Status: parse-only and fail-closed native AOT; NOT executable Counter guest parity.**
+**Status: this page covers the Rust frontend, which is parse-only and refuses
+to compile attached state.** The C++ `oreslang-llvmc` compiles it together with
+`on_start`; see [ATTO_ACTOR_HOT_DEPLOY_V1.md](ATTO_ACTOR_HOT_DEPLOY_V1.md). The
+exact Counter fixtures still do not compile there: they print from an actor and
+leave their actor running when `main` returns.
 
 This implementation consumes the canonical [atto-spec actor state contract #127](https://github.com/atto-lang/atto-spec/pull/127) and the exact portable source fixtures in [conformance #113](https://github.com/atto-lang/atto-platform-conformance/pull/113).
 

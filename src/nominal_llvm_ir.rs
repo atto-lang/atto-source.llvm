@@ -644,6 +644,9 @@ impl Emitter<'_> {
                         "bor" => "or",
                         "bxor" => "xor",
                         "sdiv" => "sdiv",
+                        // Like sdiv, the lowering has already excluded a zero
+                        // divisor and MIN by -1.
+                        "srem" => "srem",
                         "urem" => "urem",
                         "ushr" => "lshr",
                         "ishl" => "shl",
@@ -694,6 +697,18 @@ impl Emitter<'_> {
                     output(self)?,
                     self.typed(arg)?,
                     self.vtype(result()?)?
+                ));
+            }
+            InstructionData::Unary { arg, .. } if opcode == "iabs" => {
+                let value_type = self.vtype(arg)?;
+                let intrinsic = format!("@llvm.abs.{value_type}");
+                self.intrinsics
+                    .insert(format!("declare {value_type} {intrinsic}({value_type}, i1)"));
+                // `false`: the minimum value wraps to itself, as in CLIF.
+                self.line(format!(
+                    "{} = call {value_type} {intrinsic}({}, i1 false)",
+                    output(self)?,
+                    self.typed(arg)?
                 ));
             }
             InstructionData::Ternary { args, .. } if opcode == "select" => {

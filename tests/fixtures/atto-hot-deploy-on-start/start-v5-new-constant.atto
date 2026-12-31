@@ -1,0 +1,14 @@
+// New field `bonus` that on_start leaves alone: an upgrade fills in 5.
+define actor Counter as
+  state {
+    let int total;
+    let int bonus: 5
+  }
+  on_start(): void using state.write {
+    self.handle_state(critical-write |s| -> { s.total = 100; });
+  }
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { s.total += mail.value + s.bonus; });
+    self.send(self.handle_state(critical-read |s| -> s.total));
+  }
+end

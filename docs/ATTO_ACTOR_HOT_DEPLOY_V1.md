@@ -90,9 +90,36 @@ restart. Both ways of declaring fields give the same schema, so versions can mix
 `self.send` is not part of the protocol id on any backend, so a version that
 stops replying is not detected at staging.
 
+A receive body may also bind ints (`val x = ...;`) and update a field with
+`+=`, `-=` or `*=`. The state can be attached from outside the actor, before or
+after it, with `define state on actor Counter as { ... }`; it compiles to the
+same image as an inline `state` block. An actor has exactly one of the two.
+
+### `on_start`
+
+`on_start(): void using state.write { ... }` runs once per incarnation, after
+the field initializers and before the first message. Consequences for deploys:
+
+- A hot upgrade or a rollback keeps the incarnation, so it never runs
+  `on_start`. A restart is a new incarnation and runs the `on_start` of the
+  image it starts on.
+- A field may be declared without a value (`let int total;`) only if
+  `on_start` assigns it before any read. The compiler proves this; nothing
+  defaults to zero.
+- If `on_start` panics, the incarnation never becomes ready, no message runs,
+  and the root supervisor gets the panic. Other actors keep running.
+- A field that is new in the candidate and assigned by its `on_start` has no
+  value an upgraded incarnation could take, even when it also declares one. The
+  candidate is refused (`ATTO_DEPLOY_INCOMPATIBLE`, "computed" in the
+  compile-time check).
+
+`on_start` must declare the guards it uses (`using state.read, state.write`).
+On `receive` the clause may be left out, as in the chapter 05 example, but a
+clause that is written must cover the guards used.
+
 `receive(ActorMail<String> mail)` compiles for the hosted HTTP runtime and has no hot
-deploy fixture yet. Refused with a reason: other message types, `on_start`, actor methods, other
-effects in `receive`, and Wasm or embedded targets.
+deploy fixture yet. Refused with a reason: other message types, printing from an actor, actor
+methods, other effects in a hook, and Wasm or embedded targets.
 
 ## Loading an image
 
@@ -211,6 +238,9 @@ executed its compiled handler. The root receives exactly one PANIC after
 physical finalization, a stable sibling continues serving, and the host
 restarts the retired child on the candidate image. The source-actor test
 covers the runtime root supervisor; nested Director policy is a separate gate.
+`atto_actor_on_start_v1_test.c` covers `on_start`: a message sent before the
+actor is ready, upgrade, rollback, restart on either image, a panic during
+startup, and the refused new field.
 -O0 and -O2, ASan + UBSan. On macOS use Apple clang as `CC`: Homebrew
 LLVM 21's ASan runtime deadlocks in its own initialization on macOS 26.
 
