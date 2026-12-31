@@ -8,14 +8,18 @@
 #   CC               sanitizing C compiler (default: clang; macOS /usr/bin/clang)
 #   ATTO_DEPLOY_CLI  built atto-deploy (atto-deploy.rs). Without it only the raw
 #                    protocol is tested, and the last line says so.
+#   SSHD             OpenSSH server for the other-machine tests (default:
+#                    /usr/sbin/sshd). Runs as this user, on loopback only, with
+#                    keys made for this run. SSHD=none skips them.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 llvmc="${ATTOLANG_LLVMC:?set ATTOLANG_LLVMC to the built oreslang-llvmc}"
 clang="${CLANG:-clang}"
 cli="${ATTO_DEPLOY_CLI:-}"
+sshd="${SSHD:-/usr/sbin/sshd}"; [ -n "$cli" ] || sshd=none
 fx="$root/tests/fixtures/atto-hot-deploy"
 rt="$root/src/main/cpp/oreslang/runtime"
-work="$(mktemp -d /tmp/atto-ctl.XXXXXX)"; trap 'rm -rf "$work"' EXIT   # socket paths are short
+work="$(mktemp -d /tmp/atto-ctl.XXXXXX)"; trap '[ -z "${sshd_pid:-}" ] || kill "$sshd_pid"; rm -rf "$work"' EXIT   # socket paths are short
 
 case "$(uname -s)" in
   Darwin) cc="${CC:-/usr/bin/clang}"; so_ext=dylib; so_flags=(-shared -undefined dynamic_lookup); host_flags=() ;;
@@ -29,6 +33,30 @@ runtime_c=("$rt/AttoDeployControlV1.c" "$rt/AttoDeployStoreV1.c" "$rt/AttoActorD
            "$rt/NativeExecutionContextStore.c" "$rt/NativeContinuationStore.c"
            "$rt/NativeAwaitTraceBridge.c" "$rt/NativeLogicalTrace.c" "$rt/NativeActorLogicalFramesV1.c")
 sum() { shasum -a 256 "$1" | cut -d' ' -f1; }
+
+if [ "$sshd" != none ]; then
+  mkdir -m 700 "$work/ssh"
+  for k in server login; do ssh-keygen -q -t ed25519 -N '' -C test -f "$work/ssh/$k"; done
+  for _ in 1 2 3 4 5; do
+    port=$((20000 + RANDOM % 20000))
+    printf '%s\n' "Port $port" 'ListenAddress 127.0.0.1' "HostKey $work/ssh/server" "AuthorizedKeysFile $work/ssh/login.pub" \
+      'PidFile none' 'StrictModes no' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' \
+      'AcceptEnv UPLOADS' 'ForceCommand TMPDIR="$UPLOADS" exec sh -c "$SSH_ORIGINAL_COMMAND"' 'MaxStartups 200' >"$work/ssh/server.conf"
+    "$sshd" -D -e -f "$work/ssh/server.conf" 2>"$work/ssh/log" & sshd_pid=$!
+    for _ in $(seq 100); do grep -q 'Server listening' "$work/ssh/log" && break 2; kill -0 "$sshd_pid" 2>/dev/null || break; sleep 0.1; done
+    sshd_pid=
+  done
+  [ -n "$sshd_pid" ] || { echo "sshd did not start" >&2; cat "$work/ssh/log" >&2; exit 1; }
+fi
+# ssh_to DIR : an ssh for one test. Every host is this machine, except "gone".
+# Uploads go to DIR/uploads.
+ssh_to() {
+  mkdir "$1/uploads"; echo "far $(cut -d' ' -f1,2 "$work/ssh/server.pub")" >"$1/known"
+  printf '%s\n' 'Host gone' 'Port 1' 'Host *' 'HostName 127.0.0.1' "Port $port" 'HostKeyAlias far' "UserKnownHostsFile $1/known" \
+    'GlobalKnownHostsFile none' 'StrictHostKeyChecking yes' "IdentityFile $work/ssh/login" 'IdentitiesOnly yes' 'IdentityAgent none' \
+    "SetEnv UPLOADS=$1/uploads" >"$1/ssh.conf"
+  printf '#!/bin/sh\nexec ssh -F "%s" "$@"\n' "$1/ssh.conf" >"$1/ssh"; chmod 700 "$1/ssh"; export ATTO_DEPLOY_SSH="$1/ssh"
+}
 
 # Helpers for a test that owns one process with a store. Runs inside gate().
 one_process() {
@@ -173,9 +201,61 @@ restarts() (
   finish ATTO_DEPLOY_RESTART_PASS
 )
 
-# One command, three processes. Runs inside gate().
+# What only another machine can do wrong. Runs inside gate().
+other_machine() (
+  one_process other_machine; ssh_to "$dir"; export CLANG="$clang" ATTOLANG_LLVMC="$llvmc"
+  near="$ATTO_DEPLOY_SOCKET"; far=(--socket "far:$near"); unset ATTO_DEPLOY_SOCKET
+  clean() { for _ in $(seq 100); do [ -z "$(ls -A "$dir/uploads")" ] && return; sleep 0.1; done; fail "uploads left: $(ls "$dir/uploads")"; }
+  runs() { want 0 inspect "${far[@]}"; said "stable\t$1"; said "after_restart\t$2"; }
+  start_at() { ATTO_DEPLOY_SOCKET="$near"; start "$1"; unset ATTO_DEPLOY_SOCKET; }
+  start_at build-a; runs host host
+
+  # From source to a canary on the other machine. The copy is gone afterwards.
+  want 0 canary "${c[@]}" "${far[@]}" --steps 10,100 --samples 50 --step-timeout 60 --source "$fx/counter-v2.atto"
+  said 'canary\tpromoted'; probe 0 48 0; clean
+  now="$(awk -F'\t' '$1=="stable"{print $2}' "$dir/cli")"; die; start_at build-a; runs "$now" "$now"
+
+  # Built for another kind of machine: refused before anything is sent.
+  mkdir "$dir/bin"; printf '#!/bin/sh\necho Plan9 mips\n' >"$dir/bin/uname"; chmod 700 "$dir/bin/uname"
+  PATH="$dir/bin:$PATH" want 2 stage "${c[@]}" "${far[@]}" --source "$fx/counter-v1.atto"; grep -q 'this machine is Plan9' "$dir/err" || fail reason
+
+  # The connection dies while a canary is watched: the command logs in again and sees the end.
+  watched() { # start a canary that cannot finish, of a good version, and wait until it is being watched
+    want 0 stage "${c[@]}" "${far[@]}" --image "$v2" --sha256 "$s2"; clean; : >"$dir/watch-err"
+    "$cli" canary "${c[@]}" "${far[@]}" --steps 10,100 --samples 1000000000 --step-timeout 600 >"$dir/watch" 2>"$dir/watch-err" & watcher=$!
+    for _ in $(seq 600); do grep -q '^step 1' "$dir/watch-err" && break; kill -0 "$watcher" || break; sleep 0.1; done
+    child="$(pgrep -P "$(pgrep -P "$watcher")")" || fail "no ssh: $(cat "$dir/watch-err")"   # the command starts a shell that starts ssh
+  }
+  watched; kill -9 "$child"
+  want 0 rollback "${c[@]}" --socket "$near"; said 'kind\tcanary-cancel'
+  code=0; wait "$watcher" || code=$?
+  [ "$code" = 1 ] && grep -qx "canary$(printf '\t')rolled-back" "$dir/watch" || fail "lost the canary, exit $code: $(cat "$dir/watch-err")"
+
+  # The command itself is killed: its ssh ends and nothing stays behind.
+  watched; kill -9 "$watcher"; wait "$watcher" 2>/dev/null || true
+  for _ in $(seq 100); do kill -0 "$child" 2>/dev/null || break; sleep 0.1; done
+  kill -0 "$child" 2>/dev/null && fail "ssh outlived the command"
+  clean; sleep 1
+  for left in "${TMPDIR:-/tmp}/atto-$watcher-"* "/tmp/atto-$watcher-"*; do [ ! -e "$left" ] || fail "$left was left behind"; done
+
+  # No room for uploads: a stage is refused, going back still works.
+  chmod 500 "$dir/uploads"
+  want 0 rollback "${c[@]}" "${far[@]}"; want 2 stage "${c[@]}" "${far[@]}" --image "$v3" --sha256 "$s3"
+  chmod 700 "$dir/uploads"; want 0 inspect "${far[@]}"; said 'candidate\tnone'
+
+  # No such machine, no such process, no such login, and one that does not hold up a rollback.
+  want 2 inspect --socket "gone:$near"; want 2 inspect --socket "far:$dir/none.sock"
+  want 0 stage "${c[@]}" "${far[@]}" --image "$v3" --sha256 "$s3"; want 0 traffic "${c[@]}" "${far[@]}" --percent 50
+  want 4 rollback "${c[@]}" --socket "gone:$near" "${far[@]}"; want 0 inspect --socket "$near"; said 'candidate_bps\t0'
+  : >"$dir/known"; want 2 inspect "${far[@]}"
+  clean; finish ATTO_DEPLOY_OTHER_MACHINE_PASS
+)
+
+# One command, three processes: fleet NAME PREFIX. With a prefix they are reached
+# through ssh. Runs inside gate().
 fleet() (
-  dir="$dir/fleet"; mkdir -m 700 "$dir"; unset ATTO_DEPLOY_SOCKET
+  dir="$dir/$1"; at="$2"; mkdir -m 700 "$dir"; unset ATTO_DEPLOY_SOCKET
+  [ -z "$at" ] || ssh_to "$dir"
   hosts=(); all=(); c=(--cohort counter)
   trap 'for h in "${hosts[@]}"; do kill -9 "$h" 2>/dev/null || true; done' EXIT
   fail() { echo "ATTO_DEPLOY_FLEET_FAIL opt=$opt line ${BASH_LINENO[*]} $*" >&2; cat "$dir/cli" "$dir/cli-err" "$dir"/err* >&2; exit 1; }
@@ -184,7 +264,7 @@ fleet() (
     "$dir/../host" serve "$dir/$i.sock" <"$dir/in$i" >"$dir/out$i" 2>"$dir/err$i" & hosts+=($!)
     eval "exec $((5 + i))<>\"$dir/in$i\""
     read -r -t 120 line <"$dir/out$i" || fail "no start"
-    all+=(--socket "$dir/$i.sock")
+    all+=(--socket "$at$dir/$i.sock")
   done
   want() { local code=0 expect="$1"; shift; "$cli" "$@" >"$dir/cli" 2>"$dir/cli-err" || code=$?
            [ "$code" = "$expect" ] || fail "exit $code, want $expect: $*"; }
@@ -192,13 +272,13 @@ fleet() (
   # each KEY V0 V1 V2 : what every process says now. "-" skips one.
   each() { local key="$1" i got; shift
     for i in 0 1 2; do [ "${*:$((i + 1)):1}" = - ] && continue
-      "$cli" inspect --socket "$dir/$i.sock" >"$dir/cli" 2>"$dir/cli-err" || fail "inspect $i"
+      "$cli" inspect --socket "$at$dir/$i.sock" >"$dir/cli" 2>"$dir/cli-err" || fail "inspect $i"
       got="$(awk -F'\t' -v k="$key" '$1==k{print $2}' "$dir/cli")"
       [ "$got" = "${*:$((i + 1)):1}" ] || fail "process $i: $key is $got, want ${*:$((i + 1)):1}"; done; }
   s2="$(sum "$v2")"; s3="$(sum "$v3")"; stage2=(stage "${c[@]}" --image "$v2" --sha256 "$s2")
 
   # One process already has it; the command brings the others along.
-  want 0 "${stage2[@]}" --socket "$dir/1.sock"
+  want 0 "${stage2[@]}" --socket "$at$dir/1.sock"
   want 0 "${stage2[@]}" "${all[@]}"; outcomes done,already,done; each candidate "$s2" "$s2" "$s2"
   want 2 traffic "${c[@]}" --percent 10 --epoch 1 "${all[@]}"; want 2 promote "${c[@]}" "${all[@]}"
   want 0 traffic "${c[@]}" --percent 10 "${all[@]}"; outcomes done,done,done; each candidate_bps 1000 1000 1000
@@ -210,27 +290,30 @@ fleet() (
   want 0 traffic "${c[@]}" --percent 50 "${all[@]}"; outcomes already,already,done; each candidate_bps 5000 5000 5000
 
   # A process that hangs stops a rollout before it starts, but not a rollback.
+  # Not repeated through ssh: a login may take longer than a timeout worth waiting for.
+  if [ -z "$at" ]; then
   kill -STOP "${hosts[1]}"
   want 2 traffic "${c[@]}" --percent 100 --timeout 1 "${all[@]}"; each candidate_bps 5000 - 5000
   want 4 rollback "${c[@]}" --timeout 1 "${all[@]}"; outcomes 'done,not changed,done'; each candidate_bps 0 - 0
   kill -CONT "${hosts[1]}"; each candidate_bps - 5000 -
   want 0 rollback "${c[@]}" "${all[@]}"; outcomes already,done,already
+  else want 0 rollback "${c[@]}" "${all[@]}"; outcomes done,done,done; fi
 
   # Promoted in one process only: the same command finishes the others.
   want 0 traffic "${c[@]}" --percent 100 "${all[@]}"
-  want 0 promote "${c[@]}" --socket "$dir/0.sock"
+  want 0 promote "${c[@]}" --socket "$at$dir/0.sock"
   want 0 promote "${c[@]}" "${all[@]}"; outcomes already,done,done; each stable "$s2" "$s2" "$s2"
 
   # A dead process blocks a change to all, and a process on another version is refused.
   kill -9 "${hosts[2]}"
   want 2 stage "${c[@]}" --image "$v3" --sha256 "$s3" "${all[@]}"; each candidate none none -
   want 2 inspect "${all[@]}"; grep -qx "outcome$(printf '\t')unreachable" "$dir/cli" || fail "dead process not shown"
-  want 0 stage "${c[@]}" --image "$v3" --sha256 "$s3" --socket "$dir/0.sock"
-  want 0 traffic "${c[@]}" --percent 100 --socket "$dir/0.sock"; want 0 promote "${c[@]}" --socket "$dir/0.sock"
-  want 2 stage "${c[@]}" --image "$v2" --sha256 "$s2" --socket "$dir/0.sock" --socket "$dir/1.sock"
+  want 0 stage "${c[@]}" --image "$v3" --sha256 "$s3" --socket "$at$dir/0.sock"
+  want 0 traffic "${c[@]}" --percent 100 --socket "$at$dir/0.sock"; want 0 promote "${c[@]}" --socket "$at$dir/0.sock"
+  want 2 stage "${c[@]}" --image "$v2" --sha256 "$s2" --socket "$at$dir/0.sock" --socket "$at$dir/1.sock"
   grep -q 'different current versions' "$dir/cli-err" || fail "wrong reason"
   for i in 0 1; do kill -0 "${hosts[$i]}" || fail "process $i died"; done
-  echo "ATTO_DEPLOY_FLEET_PASS opt=$opt processes=3"
+  echo "ATTO_DEPLOY_FLEET_PASS opt=$opt processes=3 through=$([ -n "$at" ] && echo ssh || echo local)"
 )
 
 gate() (
@@ -247,14 +330,15 @@ gate() (
   "$dir/host" self "$dir/self" "$v2" "$(sum "$v2")" "$v3" "$(sum "$v3")" & self=$!
   [ -n "$cli" ] || { wait "$self"; exit; }
   restarts & restarts=$!
-  fleet & fleet=$!
+  fleet fleet "" & fleet=$!
+  far=; [ "$sshd" = none ] || { { fleet far_fleet far: & a=$!; other_machine & b=$!; wait "$a" && wait "$b"; } & far=$!; }
   canary & canary=$!
   from_source & from_source=$!
 
   mkfifo "$dir/in" "$dir/out"
   export ATTO_DEPLOY_SOCKET="$dir/run/ctl.sock"
   "$dir/host" serve "$ATTO_DEPLOY_SOCKET" <"$dir/in" >"$dir/out" 2>"$dir/err" & host=$!
-  trap 'kill "$host" "$self" "$restarts" "$fleet" "$canary" "$from_source" 2>/dev/null || true' EXIT
+  trap 'kill "$host" "$self" "$restarts" "$fleet" "$canary" "$from_source" $far 2>/dev/null || true' EXIT
   exec 3>"$dir/in" 4<"$dir/out"
   hear() { read -r -t 120 line <&4 || { echo "host stopped" >&2; tail -20 "$dir/err" >&2; exit 1; }; }
   fail() { echo "ATTO_DEPLOY_CLI_FAIL opt=$opt $*" >&2; cat "$dir/cli" "$dir/cli-err" "$dir/err" >&2; exit 1; }
@@ -311,6 +395,7 @@ gate() (
   wait "$fleet" || fail "several-process test"
   wait "$canary" || fail "canary test"
   wait "$from_source" || fail "source test"
+  [ -z "$far" ] || wait "$far" || fail "other-machine test"
   trap - EXIT
   grep -qE 'ERROR: AddressSanitizer|runtime error' "$dir/err" && fail sanitizer
   [ ! -e "$ATTO_DEPLOY_SOCKET" ] || fail "socket left behind"
@@ -319,4 +404,4 @@ gate() (
 pids=(); for o in 0 2; do gate "$o" & pids+=($!); done
 status=0; for p in "${pids[@]}"; do wait "$p" || status=1; done
 [ "$status" = 0 ]
-echo "ATTO_DEPLOY_CONTROL_V1_GATE_PASS opt=0,2 sanitizers=asan,ubsan cli=$([ -n "$cli" ] && echo executed || echo not_requested)"
+echo "ATTO_DEPLOY_CONTROL_V1_GATE_PASS opt=0,2 sanitizers=asan,ubsan cli=$([ -n "$cli" ] && echo executed || echo not_requested) ssh=$([ "$sshd" != none ] && echo executed || echo not_requested)"

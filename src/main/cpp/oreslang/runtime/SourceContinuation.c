@@ -139,9 +139,12 @@ static int arm(Scope* scope, Activation* activation, uint32_t next_pc,
                 if (transferred && operation == ORES_SOURCE_CONT_SLEEP)
                     armed = ores_native_actor_scheduler_arm_wake_timer(
                         scope->scheduler, ticket, (uint64_t)value);
-                if (transferred && operation == ORES_SOURCE_CONT_READABLE)
-                    armed = ores_native_actor_scheduler_arm_wake_io(
+                if (transferred && operation == ORES_SOURCE_CONT_READABLE) {
+                    /* The guest waits for input and reads nothing, so an ordinary
+                     * blocking stdin (a shell pipe or terminal) is valid. */
+                    armed = ores_native_actor_scheduler_arm_wake_io_observe(
                         scope->scheduler, ticket, 0, ORES_NATIVE_IO_READABLE);
+                }
                 break;
         }
         if (!armed) {

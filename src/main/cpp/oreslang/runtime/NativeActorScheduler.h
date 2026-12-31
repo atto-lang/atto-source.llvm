@@ -505,7 +505,10 @@ size_t ores_native_actor_scheduler_pending_timers(OresNativeActorScheduler* sche
  * thread, no allocation after configure, never guest code on this path.
  * cancel_wake_io: returns 1 only if it beat readiness, then publishes the
  * wake CANCELLED. STOP/retire deregister and release I/O-owned wake loans.
- * The caller keeps ownership of fd and must not close it while armed. */
+ * The caller owns fd and must keep it open and O_NONBLOCK through the
+ * last retry (including via aliases). Both of these arm functions
+ * (arm_wake_io, arm_wake_io_timeout) reject blocking descriptors without
+ * modifying flags or consuming the transferred ticket. */
 enum {
     ORES_NATIVE_IO_READABLE = 1u, ORES_NATIVE_IO_WRITABLE = 2u,
     ORES_NATIVE_IO_ERROR = 4u, ORES_NATIVE_IO_HANGUP = 8u
@@ -513,6 +516,11 @@ enum {
 int ores_native_actor_scheduler_configure_io(
     OresNativeActorScheduler* scheduler, uint32_t capacity);
 int ores_native_actor_scheduler_arm_wake_io(
+    OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd, uint32_t events);
+/* Readiness only: the woken actor performs no I/O on fd because of this wake.
+ * Accepts a blocking descriptor, such as inherited standard input, and never
+ * changes its flags. Use arm_wake_io for any actor that reads or writes fd. */
+int ores_native_actor_scheduler_arm_wake_io_observe(
     OresNativeActorScheduler* scheduler, OresNativeWakeTicket ticket, int fd, uint32_t events);
 /* Atomically attach readiness and a relative monotonic timeout to a fresh
  * transferred ticket. Both services must be configured. Failure installs

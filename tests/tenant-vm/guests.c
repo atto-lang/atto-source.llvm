@@ -213,6 +213,45 @@ static int64_t restartable(const OresVmHostApi* h, void* inst, uint8_t* cage, ui
     return 8;
 }
 
+/* KIND_CONCURRENT: several turns share the state, as compiled code with atomics would. Input: op, a, b. */
+static int64_t concurrent(const OresVmHostApi* h, void* inst, uint8_t* cage, uint64_t self, uint32_t state, uint32_t in,
+                          uint32_t in_len, uint32_t out, uint32_t cap) {
+    (void)inst; (void)self; (void)cap; (void)in_len;
+    int64_t* arrived = AT(int64_t, cage, state);
+    int64_t* total = AT(int64_t, cage, state + 8);
+    const int64_t a = READ_I64(cage, in + 8);
+    switch (READ_I64(cage, in)) {
+        case CONC_MEET: /* ends only once `a` turns have arrived. Then replies with b, read late */
+            __atomic_add_fetch(arrived, 1, __ATOMIC_SEQ_CST);
+            while (__atomic_load_n(arrived, __ATOMIC_SEQ_CST) < a) (void)h->free(0, 1, 1);
+            WRITE_I64(cage, out, READ_I64(cage, in + 16));
+            return 8;
+        case CONC_ADD:
+            WRITE_I64(cage, out, __atomic_add_fetch(total, a, __ATOMIC_SEQ_CST));
+            return 8;
+        case CONC_HEAP: { /* no two turns may ever hold the same block */
+            const int64_t tag = READ_I64(cage, in + 16);
+            for (int64_t i = 0; i < a; ++i) {
+                const uint32_t block = h->alloc(64, 16);
+                if (!block) return -4;
+                for (uint32_t at = 0; at < 64; at += 8) WRITE_I64(cage, block + at, tag);
+                for (uint32_t at = 0; at < 64; at += 8)
+                    if (*(volatile int64_t*)AT(int64_t, cage, block + at) != tag) return -5;
+                if (!h->free(block, 64, 16)) return -6;
+            }
+            WRITE_I64(cage, out, tag);
+            return 8;
+        }
+        case CONC_SPIN: __atomic_add_fetch(arrived, 1, __ATOMIC_SEQ_CST); for (;;) {}
+        case CONC_SPIN_IN_HOST_CALLS: __atomic_add_fetch(arrived, 1, __ATOMIC_SEQ_CST); for (;;) (void)h->free(0, 1, 1); /* always refused, so it takes nothing from its siblings */
+        case CONC_TRAP_AFTER:
+            while (__atomic_load_n(arrived, __ATOMIC_SEQ_CST) < a) (void)h->free(0, 1, 1);
+            h->trap();
+            return -7;
+        default: return -3;
+    }
+}
+
 static const OresVmGuestKind kinds[] = {
     [KIND_COUNTER] = {counter, 16, 0, 64, 0, 0, 0},
     [KIND_MEMORY] = {memory, 64, 4096, 256, 0, 0, 0},
@@ -228,5 +267,6 @@ static const OresVmGuestKind kinds[] = {
     [KIND_INSTANCE] = {instance, 16, 0, 64, 64, 0, 0},
     [KIND_RESTARTABLE] = {restartable, 16, 8192, 64, 16, 8, ORES_VM_KIND_RESTARTABLE},
     [KIND_RESTART_UNFLAGGED] = {restartable, 16, 8192, 64, 16, 8, 0},
+    [KIND_CONCURRENT] = {concurrent, 16, 8192, 72, 0, 0, ORES_VM_KIND_RESTARTABLE | ORES_VM_KIND_CONCURRENT},
 };
 const OresVmGuestModule ores_vm_test_module = {ORES_VM_GUEST_ABI_VERSION, sizeof kinds / sizeof kinds[0], kinds};

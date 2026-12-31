@@ -52,7 +52,7 @@ enum class Status {
     TenantFailed,
     HostClosed,
     SignalHandlerLost, // another component replaced our fault handler, so a guest fault would be fatal
-    ActorRestarted,    // this turn failed. The actor restarted from its stored state and goes on
+    ActorRestarted,    // this turn, or one running beside it, failed. The actor restarted from its stored state and goes on
     ActorTerminated,   // the actor spent its restart budget and has ended; the rest of the VM goes on
     ConfidentialComputeUnavailable // no verified hardware-TEE attestation provider; never downgrade
 };
@@ -79,7 +79,7 @@ struct VmLimits {
     std::uint32_t mailbox_capacity = 64;   // per actor
     std::uint32_t max_inflight = 65536;    // mail queued across this VM
     std::uint64_t max_queued_bytes = std::uint64_t{16} << 20; // host memory that mail may hold for this VM
-    std::uint32_t max_parallel_turns = 4;  // carriers one tenant can hold at once
+    std::uint32_t max_parallel_turns = 4;  // carriers one tenant, or one concurrent actor, can hold at once
     std::uint32_t max_payload_bytes = 64 * 1024;
     std::uint32_t max_reply_bytes = 64 * 1024;
     std::uint32_t turn_deadline_ms = 1000; // CPU time of one turn, with a wall-clock backstop
@@ -121,7 +121,7 @@ struct VmTerminal {
     std::uint64_t fault_offset = 0; // within the cage, when reason == MemoryFault
     // A VM can stop cleanly after some of its turns failed. These keep that from looking like a clean run.
     std::uint64_t actor_restarts = 0;
-    std::uint64_t mail_lost = 0; // restarts whose failed turn had no caller to tell
+    std::uint64_t mail_lost = 0; // turns ended by a restart that had no caller to tell
     std::uint64_t actors_terminated = 0; // spent their restart budget
     std::uint64_t mail_abandoned = 0;    // queued for an actor that then ended this way
     std::string detail;

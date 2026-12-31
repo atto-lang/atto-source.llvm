@@ -39,6 +39,12 @@ if(TENANT_VM_TSAN)
 endif()
 add_test(NAME tenant_vm_test COMMAND tenant_vm_test)
 set_tests_properties(tenant_vm_test PROPERTIES TIMEOUT 300)
+if(NOT TENANT_VM_SANITIZE AND NOT TENANT_VM_TSAN)
+    # Use a separate process so the default disposition precedes host startup.
+    add_test(NAME tenant_vm_default_siginfo
+        COMMAND tenant_vm_test a_host_fault_stays_fatal --default-siginfo)
+    set_tests_properties(tenant_vm_default_siginfo PROPERTIES TIMEOUT 15)
+endif()
 add_executable(tenant_vm_restart_backoff_test restart_backoff_test.cpp)
 add_test(NAME tenant_vm_restart_backoff_test COMMAND tenant_vm_restart_backoff_test)
 set_tests_properties(tenant_vm_restart_backoff_test PROPERTIES TIMEOUT 30)

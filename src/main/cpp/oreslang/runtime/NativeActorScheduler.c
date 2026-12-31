@@ -3284,10 +3284,15 @@ int ores_native_actor_scheduler_configure_io(
 }
 
 static int arm_io_request(OresNativeActorScheduler* s, OresNativeWakeTicket ticket,
-        int fd, uint32_t events, int timed, uint64_t delay_ns) {
+        int fd, uint32_t events, int observe_only, int timed, uint64_t delay_ns) {
     if (!s || fd < 0 || !(events & (ORES_NATIVE_IO_READABLE | ORES_NATIVE_IO_WRITABLE))
             || (events & ~(uint32_t)(ORES_NATIVE_IO_READABLE | ORES_NATIVE_IO_WRITABLE)))
         return 0;
+    /* Readiness may be stale by dispatch time. Never arm a descriptor whose
+     * retry can park the actor, or change flags shared with its owner. A pure
+     * observer performs no retry, so its descriptor may be blocking. */
+    const int flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || (!observe_only && !(flags & O_NONBLOCK))) return 0;
     lock(s);
     WakeCredit* w = s->io_enabled ? matching_wake_locked(s, ticket) : NULL;
     int ok = w && w->state == WAKE_TRANSFERRED && !w->io_watch && !w->channel_queue
@@ -3343,13 +3348,18 @@ static int arm_io_request(OresNativeActorScheduler* s, OresNativeWakeTicket tick
 
 int ores_native_actor_scheduler_arm_wake_io(
         OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events) {
-    return arm_io_request(s, ticket, fd, events, 0, 0);
+    return arm_io_request(s, ticket, fd, events, 0, 0, 0);
+}
+
+int ores_native_actor_scheduler_arm_wake_io_observe(
+        OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events) {
+    return arm_io_request(s, ticket, fd, events, 1, 0, 0);
 }
 
 int ores_native_actor_scheduler_arm_wake_io_timeout(
         OresNativeActorScheduler* s, OresNativeWakeTicket ticket, int fd, uint32_t events,
         uint64_t delay_ns) {
-    return arm_io_request(s, ticket, fd, events, 1, delay_ns);
+    return arm_io_request(s, ticket, fd, events, 0, 1, delay_ns);
 }
 
 int ores_native_actor_scheduler_cancel_wake_io(

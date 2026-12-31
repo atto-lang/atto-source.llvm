@@ -71,11 +71,19 @@ typedef int64_t (*OresVmGuestTurn)(const OresVmHostApi* host, void* instance, ui
  * and code that merely follows the addressing rule cannot, since it could write over a sibling. */
 #define ORES_VM_KIND_RESTARTABLE 1u
 
+/* The compiled code accepts several turns of one actor at the same time, up to the VM's limit.
+ * Turns share `state`, the heap and `instance`, and have separate input and output areas. The code
+ * must keep everything else a turn uses on its stack, and reach shared state only through atomics or
+ * a lock built from them. A race it gets wrong can harm only its own actor. If one turn fails in a
+ * way that restarts the actor, its other turns are ended too, so a lock never outlives its holder.
+ * Without this flag an actor runs one turn at a time. Older hosts refuse a module that sets it. */
+#define ORES_VM_KIND_CONCURRENT 2u
+
 typedef struct {
     OresVmGuestTurn turn;
     uint32_t state_bytes;
     uint32_t heap_bytes;
-    uint32_t scratch_bytes; /* holds this turn's input and output */
+    uint32_t scratch_bytes; /* holds one turn's input and output; one area per parallel turn */
     uint32_t instance_bytes;
     /* What survives a restart: this many bytes right after `instance`, also outside the cage. A
      * restart clears the actor's region and instance, and the guest loads its state back from here.

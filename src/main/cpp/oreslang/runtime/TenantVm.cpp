@@ -95,8 +95,10 @@ constexpr std::uint32_t kMaxActorBytes = std::uint32_t{1} << 30;
 constexpr std::uint32_t kMaxInstanceBytes = std::uint32_t{1} << 20;
 constexpr std::uint32_t kMaxGeneration = (std::uint32_t{1} << 31) - 1; // bit 63 of a ref marks guest refs
 constexpr std::uint64_t kMailOverheadBytes = 256;
+constexpr std::uint64_t kEveryActor = std::numeric_limits<std::uint64_t>::max(); // no ref has generation bits this high
 constexpr std::uint64_t kWallBackstopFactor = 16; // a host that is this oversubscribed is not healthy
 constexpr int kCarrierSpins = 200;
+constexpr std::uint32_t kMaxLanes = 64; // one bit each in Actor::lanes_busy
 
 inline void cpu_relax() {
 #if defined(__aarch64__)
@@ -130,7 +132,7 @@ bool valid_module(const OresVmGuestModule* m) {
         const OresVmGuestKind& k = m->kinds[i];
         const std::uint64_t total = std::uint64_t{k.state_bytes} + k.heap_bytes + k.scratch_bytes;
         if (!k.turn || k.scratch_bytes == 0 || total > kMaxActorBytes || k.instance_bytes > kMaxInstanceBytes ||
-            k.stored_bytes > kMaxInstanceBytes || (k.flags & ~std::uint32_t{ORES_VM_KIND_RESTARTABLE}) != 0) return false;
+            k.stored_bytes > kMaxInstanceBytes || (k.flags & ~std::uint32_t{ORES_VM_KIND_RESTARTABLE | ORES_VM_KIND_CONCURRENT}) != 0) return false;
     }
     return true;
 }
@@ -151,13 +153,23 @@ struct Actor {
     std::uint32_t region_bytes = 0;
     // Trusted bitmap metadata; allocated at actor spawn, never in guest cage.
     std::unique_ptr<ActorSlabHeap32> heap_allocator;
+    std::mutex heap_mutex; // for concurrent kinds. Host calls cannot be interrupted, so a kill never leaves it held.
     std::unique_ptr<std::uint8_t[]> instance;   // outside the cage: instance_bytes, then stored_bytes
     std::deque<std::uint64_t> recent_failures_ns; // within the restart window, so at most budget + 1
     std::uint64_t backoff_until_ns = 0;           // not schedulable until the watchdog clears this
     std::uint32_t terminated_generation = std::numeric_limits<std::uint32_t>::max();
     std::deque<Mail> mailbox;
+    // Each turn in progress has a lane: its own input and output area. One lane unless the kind is concurrent.
+    std::uint32_t lanes = 1;
+    std::uint64_t lanes_busy = 0;
+    std::uint32_t running = 0;
+    // A turn failed and the actor must be reset, once every other turn has left it. Written under
+    // Vm::mutex. A carrier entering a turn reads it without, as it does the VM's phase.
+    std::atomic<bool> failed{false};
+    bool ending = false; // the failure spent the restart budget
+    FailReason failure = FailReason::None;
+    std::vector<std::promise<TurnResult>> failed_turns; // told once the actor has been reset or ended
     bool live = false;
-    bool running = false;
     bool queued = false;
     bool stopping = false;
 };
@@ -210,6 +222,7 @@ struct Carrier {
     std::atomic<std::uint64_t> turn_seq{0};
     std::atomic<std::uint64_t> abort_seq{0};
     std::atomic<std::uint64_t> vm_generation{0};
+    std::atomic<std::uint64_t> actor_ref{0};
     std::atomic<std::uint64_t> deadline_ms{0};
     std::atomic<std::uint64_t> started_ns{0};
     std::atomic<bool> restartable_turn{false};
@@ -232,8 +245,16 @@ struct Carrier {
     const std::shared_ptr<Vm>* vm = nullptr;
     Actor* actor = nullptr;
     std::uint32_t actor_slot = 0;
+    std::uint32_t lane = 0;
     internal::FsTurnAuth fs_turn{}; // host-only, never guest-visible
 };
+
+// Several threads may ask at once, about different turns. The newest turn wins, so that a request
+// delayed since an earlier one cannot cancel it.
+void request_abort(Carrier& c, std::uint64_t seq) {
+    std::uint64_t current = c.abort_seq.load(std::memory_order_seq_cst);
+    while (current < seq && !c.abort_seq.compare_exchange_weak(current, seq, std::memory_order_seq_cst)) {}
+}
 
 // Read in signal handlers, including on threads that never ran a turn. In a library that was
 // dlopen'ed the default TLS model can call malloc on first touch, which a handler must not do.
@@ -265,12 +286,15 @@ const int kFaultSignals[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP};
 
 void chain_previous(int signal, siginfo_t* info, void* context) {
     const struct sigaction& previous = g_previous[signal];
-    if (previous.sa_flags & SA_SIGINFO) {
-        previous.sa_sigaction(signal, info, context);
-    } else if (previous.sa_handler == SIG_IGN) {
+    // Darwin can retain SA_SIGINFO on a default disposition. The sentinel
+    // takes precedence over the calling convention, or we call address zero
+    // and fault recursively instead of handing the host fault back to the OS.
+    if (previous.sa_handler == SIG_IGN) {
         return;
     } else if (previous.sa_handler == SIG_DFL) {
         if (signal != kInterruptSignal) ::signal(signal, SIG_DFL); // returning re-executes the fault, now fatal
+    } else if (previous.sa_flags & SA_SIGINFO) {
+        previous.sa_sigaction(signal, info, context);
     } else {
         previous.sa_handler(signal);
     }
@@ -441,7 +465,8 @@ struct TenantVmHost::Core {
 
     void make_ready_locked(const std::shared_ptr<Vm>& vm, std::uint32_t slot) {
         Actor& actor = *vm->actors[slot];
-        if (actor.queued || actor.running || actor.backoff_until_ns || actor.mailbox.empty()) return;
+        if (actor.queued || actor.running >= actor.lanes || actor.failed.load(std::memory_order_relaxed) ||
+            actor.backoff_until_ns || actor.mailbox.empty()) return;
         actor.queued = true;
         vm->ready.push_back(slot);
         schedule_locked(vm);
@@ -480,6 +505,7 @@ struct TenantVmHost::Core {
         Mail mail;
         Actor* actor = nullptr;
         std::uint32_t slot = 0;
+        std::uint32_t lane = 0;
         {
             std::lock_guard<std::mutex> lock(vm->mutex);
             vm->enqueued = false;
@@ -491,17 +517,20 @@ struct TenantVmHost::Core {
             vm->ready.pop_front();
             actor = vm->actors[slot].get();
             actor->queued = false;
-            actor->running = true;
+            while (actor->lanes_busy >> lane & 1) ++lane; // one is free, or it would not have been queued
+            actor->lanes_busy |= std::uint64_t{1} << lane;
+            ++actor->running;
             ++vm->running;
             mail = std::move(actor->mailbox.front());
             actor->mailbox.pop_front();
             --vm->inflight;
             refund_mail_locked(*vm, mail.bytes.size());
             ++vm->turns;
+            make_ready_locked(vm, slot); // a concurrent actor may take its next message now
             schedule_locked(vm); // others of this VM may run in parallel, at the back of the line
         }
 
-        TurnResult result = execute(c, vm, *actor, slot, mail);
+        TurnResult result = execute(c, vm, *actor, slot, lane, mail);
 
         bool trapped = false;
         bool checked = false;
@@ -517,68 +546,95 @@ struct TenantVmHost::Core {
             if (reason != FailReason::HostKill) traps_contained.fetch_add(1, std::memory_order_relaxed);
         }
 
-        bool restarted = false;
-        bool terminated = false;
-        std::deque<Mail> abandoned;
+        Settled settled;
         bool over_budget = false;
         bool escalate = trapped && reason != FailReason::HostKill;
         {
             std::lock_guard<std::mutex> lock(vm->mutex);
             const Phase phase = vm->current_phase();
             const bool alive = phase == Phase::Running || phase == Phase::Quiescing;
-            if (trapped && alive && confined_to_actor(*actor, reason, checked)) {
-                if (!mail.has_promise) ++vm->mail_lost;
+            // Stopped because a turn beside it failed, not for anything it did.
+            const bool collateral = reason == FailReason::HostKill && actor->failed.load(std::memory_order_relaxed);
+            if (trapped && alive && (collateral || confined_to_actor(*actor, reason, checked))) {
                 escalate = false;
-                if (restart_allowed_locked(vm, *actor, slot)) {
-                    reset_actor_locked(*vm, *actor);
-                    ++vm->actor_restarts;
-                    actor_restarts.fetch_add(1, std::memory_order_relaxed);
-                    restarted = true;
-                } else {
-                    terminate_actor_locked(*vm, *actor, slot, abandoned);
-                    terminated = true;
-                }
+                if (!actor->failed.load(std::memory_order_relaxed)) fail_actor_locked(vm, *actor, slot, reason);
+                if (mail.has_promise) actor->failed_turns.push_back(std::move(mail.promise));
+                else ++vm->mail_lost;
+                mail.has_promise = false;
             }
-            if (!escalate) finish_turn_locked(vm, *actor, slot, over_budget);
-        }
-        if (restarted) {
-            result = TurnResult{};
-            result.status = Status::ActorRestarted;
-            result.failure = reason;
-        }
-        if (terminated) {
-            result = TurnResult{};
-            result.status = Status::ActorTerminated;
-            result.failure = reason;
-            for (auto& queued : abandoned) {
-                if (!queued.has_promise) continue;
-                TurnResult r;
-                r.status = Status::ActorTerminated;
-                r.failure = reason;
-                queued.promise.set_value(std::move(r));
-            }
+            if (!escalate) finish_turn_locked(vm, *actor, slot, lane, over_budget, settled);
         }
         if (escalate) {
             // Fails the VM first, so that nothing else can run in this actor once it is idle.
             fail(vm, reason, fault_offset);
             std::lock_guard<std::mutex> lock(vm->mutex);
-            finish_turn_locked(vm, *actor, slot, over_budget);
+            finish_turn_locked(vm, *actor, slot, lane, over_budget, settled);
         }
+        settled.report();
         // After the bookkeeping, so that a caller acting on this result sees the actor idle.
         if (mail.has_promise) mail.promise.set_value(std::move(result));
         if (over_budget) fail(vm, FailReason::CpuBudget, 0);
         maybe_retire(vm);
     }
 
-    void finish_turn_locked(const std::shared_ptr<Vm>& vm, Actor& actor, std::uint32_t slot, bool& over_budget) {
-        actor.running = false;
+    // What the last turn out of a failed actor has to tell, after the lock is released.
+    struct Settled {
+        std::vector<std::promise<TurnResult>> turns;
+        std::deque<Mail> abandoned;
+        TurnResult result;
+        void report() {
+            for (auto& turn : turns) turn.set_value(result);
+            for (auto& mail : abandoned)
+                if (mail.has_promise) mail.promise.set_value(result);
+        }
+    };
+
+    // Closes the actor to new turns and stops the ones in it. Resetting its memory waits for them.
+    void fail_actor_locked(const std::shared_ptr<Vm>& vm, Actor& actor, std::uint32_t slot, FailReason reason) {
+        actor.failure = reason;
+        actor.ending = !restart_allowed_locked(vm, actor, slot);
+        actor.failed.store(true, std::memory_order_seq_cst);
+        if (actor.queued) {
+            vm->ready.erase(std::find(vm->ready.begin(), vm->ready.end(), slot));
+            actor.queued = false;
+        }
+        // Under the lock, so none of these can already be a turn of the restarted actor.
+        if (actor.running > 1) interrupt_carriers(vm->generation, (std::uint64_t{actor.generation} << 32) | slot);
+    }
+
+    void settle_failure_locked(Vm& vm, Actor& actor, std::uint32_t slot, bool alive, Settled& out) {
+        out.turns = std::move(actor.failed_turns);
+        actor.failed_turns.clear();
+        out.result.failure = actor.failure;
+        if (!alive) { // the VM ended first, and the actor with it
+            out.result.status = Status::TenantFailed;
+            out.result.failure = FailReason::None;
+        } else if (actor.ending) {
+            out.result.status = Status::ActorTerminated;
+            terminate_actor_locked(vm, actor, slot, out.abandoned);
+        } else {
+            out.result.status = Status::ActorRestarted;
+            reset_actor_locked(vm, actor);
+            ++vm.actor_restarts;
+            actor_restarts.fetch_add(1, std::memory_order_relaxed);
+            actor.failed.store(false, std::memory_order_seq_cst);
+        }
+    }
+
+    void finish_turn_locked(const std::shared_ptr<Vm>& vm, Actor& actor, std::uint32_t slot, std::uint32_t lane,
+                            bool& over_budget, Settled& settled) {
+        actor.lanes_busy &= ~(std::uint64_t{1} << lane);
+        --actor.running;
         --vm->running;
         const std::uint64_t budget = vm->spec.limits.cpu_budget_ms;
         over_budget = internal::cpu_budget_exceeded(vm->cpu_ns.load(std::memory_order_relaxed), budget);
         const Phase phase = vm->current_phase();
-        if (phase == Phase::Running || phase == Phase::Quiescing) {
-            if (actor.stopping && actor.mailbox.empty()) release_actor_locked(*vm, actor, slot);
-            else make_ready_locked(vm, slot);
+        const bool alive = phase == Phase::Running || phase == Phase::Quiescing;
+        const bool idle = actor.running == 0;
+        if (idle && actor.failed.load(std::memory_order_relaxed)) settle_failure_locked(*vm, actor, slot, alive, settled);
+        if (alive) {
+            if (actor.live && idle && actor.stopping && actor.mailbox.empty()) release_actor_locked(*vm, actor, slot);
+            else if (actor.live) make_ready_locked(vm, slot);
             schedule_locked(vm);
         }
     }
@@ -718,11 +774,20 @@ struct TenantVmHost::Core {
         return true;
     }
 
-    TurnResult execute(Carrier* c, const std::shared_ptr<Vm>& shared, Actor& actor, std::uint32_t slot, const Mail& mail) {
+    static std::uint32_t lane_bytes(const OresVmGuestKind& kind, std::uint32_t lanes) {
+        return lanes == 1 ? kind.scratch_bytes : static_cast<std::uint32_t>(align_up(kind.scratch_bytes, kAlignment));
+    }
+    static std::uint64_t scratch_offset(const Actor& actor, std::uint32_t lane) {
+        return std::uint64_t{actor.region} + actor.kind->state_bytes + actor.kind->heap_bytes +
+               std::uint64_t{lane} * lane_bytes(*actor.kind, actor.lanes);
+    }
+
+    TurnResult execute(Carrier* c, const std::shared_ptr<Vm>& shared, Actor& actor, std::uint32_t slot,
+                       std::uint32_t lane, const Mail& mail) {
         Vm& vm = *shared;
         TurnResult result;
         const OresVmGuestKind* kind = actor.kind;
-        const std::uint32_t scratch = actor.region + kind->state_bytes + kind->heap_bytes;
+        const auto scratch = static_cast<std::uint32_t>(scratch_offset(actor, lane));
         const auto input_length = static_cast<std::uint32_t>(mail.bytes.size());
         const auto output = static_cast<std::uint32_t>(align_up(scratch + std::uint64_t{input_length}, kAlignment));
         const std::uint32_t scratch_end = scratch + kind->scratch_bytes;
@@ -735,6 +800,7 @@ struct TenantVmHost::Core {
         c->vm = &shared;
         c->actor = &actor;
         c->actor_slot = slot;
+        c->lane = lane;
         c->trap_reason = FailReason::None;
         c->trap_was_checked = false;
         const std::uint64_t started = now_ns();
@@ -742,6 +808,7 @@ struct TenantVmHost::Core {
         c->deadline_ms.store(vm.spec.limits.turn_deadline_ms, std::memory_order_relaxed);
         c->restartable_turn.store((kind->flags & ORES_VM_KIND_RESTARTABLE) != 0, std::memory_order_relaxed);
         c->vm_generation.store(vm.generation, std::memory_order_seq_cst);
+        c->actor_ref.store(self, std::memory_order_seq_cst);
         c->current_seq = c->turn_seq.fetch_add(1, std::memory_order_seq_cst) + 1; // now odd
         c->fs_turn = internal::FsTurnAuth{vm.generation, self, actor.fs_incarnation,
                                             c->current_seq, actor.region, actor.region_bytes,
@@ -749,8 +816,10 @@ struct TenantVmHost::Core {
         std::int64_t value = 0;
         bool completed = false;
         // Pairs with fail(): it publishes the phase and then scans carriers, this announces
-        // the turn and then reads the phase, so at least one of the two sees the other.
-        if (vm.current_phase() == Phase::Running || vm.current_phase() == Phase::Quiescing) {
+        // the turn and then reads the phase, so at least one of the two sees the other. The same
+        // holds for fail_actor_locked() and the actor's failed flag.
+        if ((vm.current_phase() == Phase::Running || vm.current_phase() == Phase::Quiescing) &&
+            !actor.failed.load(std::memory_order_seq_cst)) {
             completed = enter_guest(c, kind, &api, actor.instance.get(), vm.cage, self, actor.region, scratch,
                                     input_length, output, capacity, &value);
         } else {
@@ -759,6 +828,7 @@ struct TenantVmHost::Core {
         c->turn_seq.fetch_add(1, std::memory_order_seq_cst); // even again
         c->fs_turn = {}; // cannot carry authority to a later tenant or turn
         c->actor_slot = 0;
+        c->lane = 0;
         const std::uint64_t spent = now_ns() - started;
         internal::charge_cpu(vm.cpu_ns, spent);
         vm.vtime_ns.fetch_add(spent, std::memory_order_relaxed);
@@ -844,8 +914,12 @@ struct TenantVmHost::Core {
         if (kind_index >= v.spec.module->kind_count) return Status::BadKind;
         const OresVmGuestKind* kind = &v.spec.module->kinds[kind_index];
         if (v.live_actors >= v.spec.limits.max_actors) return Status::ActorQuota;
-        const auto bytes = static_cast<std::uint32_t>(align_up(
-            std::uint64_t{kind->state_bytes} + kind->heap_bytes + kind->scratch_bytes, kAlignment));
+        const std::uint32_t lanes = kind->flags & ORES_VM_KIND_CONCURRENT
+            ? std::min({v.spec.limits.max_parallel_turns, limits.carriers, kMaxLanes}) : 1;
+        const std::uint64_t wanted = align_up(std::uint64_t{kind->state_bytes} + kind->heap_bytes +
+                                              std::uint64_t{lanes} * lane_bytes(*kind, lanes), kAlignment);
+        if (wanted > kMaxActorBytes) return Status::HeapBudget;
+        const auto bytes = static_cast<std::uint32_t>(wanted);
         if (std::uint64_t{kind->instance_bytes} + kind->stored_bytes > v.spec.limits.heap_bytes - std::min(v.spec.limits.heap_bytes, v.instance_bytes))
             return Status::HeapBudget;
         std::unique_ptr<std::uint8_t[]> instance;
@@ -880,6 +954,10 @@ struct TenantVmHost::Core {
         v.instance_bytes += std::uint64_t{kind->instance_bytes} + kind->stored_bytes;
         actor.recent_failures_ns.clear();
         actor.backoff_until_ns = 0;
+        actor.lanes = lanes;
+        actor.lanes_busy = 0;
+        actor.failed.store(false, std::memory_order_relaxed);
+        actor.ending = false;
         actor.live = true;
         actor.stopping = false;
         ++v.live_actors;
@@ -935,8 +1013,7 @@ struct TenantVmHost::Core {
         const std::uint64_t seq = c->turn_seq.load(std::memory_order_seq_cst);
         if (seq != c->current_seq ||
             c->abort_seq.load(std::memory_order_acquire) == seq) return false;
-        const std::uint64_t scratch = std::uint64_t{actor.region} +
-                                      actor.kind->state_bytes + actor.kind->heap_bytes;
+        const std::uint64_t scratch = scratch_offset(actor, c->lane);
         if (scratch > UINT32_MAX) return false;
         const internal::FsTurnAuth live{vm.generation,
             (std::uint64_t{actor.generation} << 32) | c->actor_slot,
@@ -947,7 +1024,16 @@ struct TenantVmHost::Core {
 
     static Carrier* host_enter() {
         Carrier* c = t_carrier;
-        if (!authenticated_fs_turn(c)) return nullptr;
+        if (!authenticated_fs_turn(c)) {
+            if (!c || !c->in_guest) return nullptr; // not called from a turn
+            // This turn is being stopped: its VM has ended, or its own stop signal is on the way. End
+            // here. Refusing the call would let the guest act on a failure that never happened, and
+            // even finish its turn that way.
+            c->in_guest = 0;
+            c->fault_address = 0;
+            c->trap_reason = FailReason::HostKill;
+            siglongjmp(c->resume, 1);
+        }
         const auto sp = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
         const auto stack_low = reinterpret_cast<std::uintptr_t>(c->stack_guard_low) + kCarrierGuardBytes;
         if (sp < stack_low + kHostCallStackBytes) {
@@ -977,11 +1063,17 @@ struct TenantVmHost::Core {
     // compiler ownership/lifetime analysis until a separately versioned ABI.
     static std::uint32_t alloc_impl(Vm&, Actor& actor, std::uint32_t bytes,
                                     std::uint32_t alignment) noexcept {
-        return actor.heap_allocator ? actor.heap_allocator->allocate(bytes, alignment) : 0;
+        if (!actor.heap_allocator) return 0;
+        std::unique_lock<std::mutex> lock(actor.heap_mutex, std::defer_lock);
+        if (actor.lanes > 1) lock.lock();
+        return actor.heap_allocator->allocate(bytes, alignment);
     }
     static int free_impl(Vm&, Actor& actor, std::uint32_t offset,
                          std::uint32_t bytes, std::uint32_t alignment) noexcept {
-        return actor.heap_allocator && actor.heap_allocator->release(offset, bytes, alignment) ? 1 : 0;
+        if (!actor.heap_allocator) return 0;
+        std::unique_lock<std::mutex> lock(actor.heap_mutex, std::defer_lock);
+        if (actor.lanes > 1) lock.lock();
+        return actor.heap_allocator->release(offset, bytes, alignment) ? 1 : 0;
     }
 
     // Host calls run on the guest's stack, under a C frame. No exception may cross it.
@@ -1086,15 +1178,16 @@ struct TenantVmHost::Core {
 
     // -------------------------------------------------------------- lifecycle
 
-    // Stop the VM's carriers wherever they are. Signals carry the targeted sequence, so one
+    // Stop the VM's carriers wherever they are, or only those in one actor. Signals carry the targeted sequence, so one
     // arriving late is ignored, and the watchdog repeats them until the turn has ended.
-    void interrupt_carriers(std::uint64_t generation) {
+    void interrupt_carriers(std::uint64_t generation, std::uint64_t only_actor = kEveryActor) {
         for (auto& owned : carriers) {
             Carrier& c = *owned;
             const std::uint64_t seq = c.turn_seq.load(std::memory_order_seq_cst);
             if (!(seq & 1) || c.vm_generation.load(std::memory_order_seq_cst) != generation) continue;
+            if (only_actor != kEveryActor && c.actor_ref.load(std::memory_order_seq_cst) != only_actor) continue;
             if (c.turn_seq.load(std::memory_order_seq_cst) != seq) continue;
-            c.abort_seq.store(seq, std::memory_order_seq_cst);
+            request_abort(c, seq);
             pthread_kill(c.thread, kInterruptSignal);
             kills_delivered.fetch_add(1, std::memory_order_relaxed);
         }
@@ -1202,7 +1295,7 @@ struct TenantVmHost::Core {
                     // Stop this turn alone. If it was the last restart allowed, the carrier fails the
                     // VM on the way out. The sequence means a late signal cannot hit the next turn.
                     c.deadline_abort_seq.store(seq, std::memory_order_seq_cst);
-                    c.abort_seq.store(seq, std::memory_order_seq_cst);
+                    request_abort(c, seq);
                     pthread_kill(c.thread, kInterruptSignal);
                     kills_delivered.fetch_add(1, std::memory_order_relaxed);
                     continue;

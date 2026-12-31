@@ -104,7 +104,9 @@ and keeps the earlier record.
   group or others. Otherwise open fails.
 - Each connection must come from the same user (`SO_PEERCRED` or `getpeereid`).
 - Staging loads code into the process, so anyone who can run programs as that
-  user can deploy. There is no finer authority, remote access or audit log yet.
+  user can deploy. There is no finer authority or audit log yet.
+- The endpoint never listens on a network. From another machine, `atto-deploy`
+  forwards the socket through an SSH login of the same user.
 
 ## Protocol
 
@@ -148,8 +150,8 @@ Receipts live in memory: after a restart, old IDs return `OUTCOME_UNKNOWN`. The
 
 ## Limits
 
-- One process per socket. `atto-deploy` can change several processes on one
-  machine with one command; the processes do not know about each other.
+- One process per socket. `atto-deploy` can change several processes with one
+  command, also on other machines; the processes do not know about each other.
 - LLVM only, for cohorts of source actors (`AttoActorCohortV1`). The
   general-actor runtime is not connected.
 - An automatic canary covers one process. If the host runs its own through the

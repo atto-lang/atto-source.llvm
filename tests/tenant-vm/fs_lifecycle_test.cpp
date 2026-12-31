@@ -9,6 +9,7 @@
 #endif
 #include <cassert>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -73,11 +74,14 @@ void expect_file(const char* p, const char* text) {
 int await_ticket(atto_fs_async_service* service, const atto_fs_host_actor& actor,
                  std::uint64_t ticket, std::uint8_t* output,
                  std::size_t capacity, std::size_t* bytes) {
-    for (unsigned i = 0; i < 2000000u; ++i) {
+    // Wait on the clock, not on a poll count: two million polls can pass in a fraction of a second,
+    // sooner than a loaded machine finishes one durable write.
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    do {
         const int rc = atto_fs_async_poll(service, &actor, ticket, output, capacity, bytes);
         if (rc != -EAGAIN) return rc;
-        if ((i & 511u) == 0u) sched_yield();
-    }
+        sched_yield();
+    } while (std::chrono::steady_clock::now() < give_up);
     return -ETIMEDOUT;
 }
 } // namespace

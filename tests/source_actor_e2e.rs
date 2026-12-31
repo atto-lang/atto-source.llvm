@@ -171,12 +171,52 @@ fn execute(mut cmd: Command, scratch: &Scratch, label: &str) -> Result<ResultRec
 fn check(condition: bool, context: impl AsRef<str>) -> Result<(), String> {
     if condition { Ok(()) } else { Err(context.as_ref().to_owned()) }
 }
-fn count(haystack: &str, needle: &str) -> usize { haystack.matches(needle).count() }
+
+// The current CONTROL bridge accepts a checked incarnation ID. A declaration,
+// an unrelated continuation definition or a call to the old pointer ABI
+// cannot establish that the guest actually crossed that bridge.
+fn checked_await(ir: &str, edge: &str) -> bool {
+    let call = format!("call i64 @oreslang_source_actor_await_{edge}_id(i64 ");
+    let continuation = format!(".{edge}_continuation");
+    let mut calls = ir.lines().map(|line| line.split(';').next().unwrap_or(""))
+        .filter(|line| line.contains(&call));
+    calls.next().is_some_and(|line| line.contains(&continuation)) && calls.next().is_none()
+}
 /// IR without panic exits: those return early and carry their own drops.
 /// `scripts/test-atto-actor-guest-panic-v1.sh` executes them.
 fn without_panic_exits(ir: &str) -> String {
     ir.split("\n\n").filter(|block|!block.contains("call void @oreslang_source_actor_panic()"))
         .collect::<Vec<_>>().join("\n\n")
+}
+
+fn checked_scoped_heap(ir: &str, actors: usize) -> bool {
+    let spawns: Vec<_> = ir.lines()
+        .filter(|line| line.contains("call i64 @oreslang_source_actor_spawn_id("))
+        .collect();
+    if spawns.len() != actors || !spawns.iter().all(|line| line.trim_end().ends_with(", i64 3)")) {
+        return false;
+    }
+    // Check the actual token operands, not a payload literal that happens to be 3.
+    let normal = without_panic_exits(ir);
+    let mut tokens = Vec::new();
+    let mut issued = 0;
+    for line in normal.lines().filter(|l| l.contains("call ") && l.contains("@ores_actor_i64_heap_scoped_")) {
+        let Some((_, token)) = line.trim_end().strip_suffix(')').and_then(|s| s.rsplit_once(", ptr ")) else {
+            return false;
+        };
+        if line.contains("call i32 @ores_actor_i64_heap_scoped_try_new(") {
+            if !token.ends_with(".actor.owned.token") || tokens.contains(&token)
+                || !normal.contains(&format!("{token} = alloca [3 x i64]")) {
+                return false;
+            }
+            tokens.push(token);
+            issued += 1;
+        } else if !line.contains("call void @ores_actor_i64_heap_scoped_drop(")
+            || issued != 2 || tokens.pop() != Some(token) {
+            return false;
+        }
+    }
+    issued == 2 && tokens.is_empty()
 }
 fn exact_line<'a>(stderr: &'a str, marker: &str) -> Result<&'a str, String> {
     let mut matching = stderr.lines().filter(|s|s.contains(marker));
@@ -258,30 +298,38 @@ fn positives(options:&Options, scratch:&Scratch)->Result<(),String> {
         compiler.arg(source);
         let result=execute(compiler,scratch,&format!("pos-compile-{i}"))?;
         let ir=&result.stdout;
+        let stop_call = if case.name == "source-actor-await-done.ores" {
+            "call void @oreslang_source_actor_request_stop_id("
+        } else {
+            "call void @oreslang_source_actor_stop_id("
+        };
         check(result.code==Some(0) && ir.starts_with("; ModuleID") &&
-            ir.contains("oreslang_source_actor_spawn") && ir.contains("oreslang_source_actor_stop"),
+            ir.contains("call i64 @oreslang_source_actor_spawn_id(") &&
+            ir.contains(stop_call),
             format!("{}: compiler failed or missed actor IR: exit={:?}, stderr={}",case.name,result.code,result.stderr))?;
+        for op in ["spawn", "send", "stop", "request_stop", "await_ready", "await_done"] {
+            let legacy = format!("@oreslang_source_actor_{op}(");
+            check(!ir.lines().any(|line| line.contains("call ") && line.contains(&legacy)),
+                format!("{}: legacy actor pointer call {op}", case.name))?;
+        }
         if !["source-actor-spawn-stop.ores","source-actor-await-done.ores"].contains(&case.name) {
-            check(ir.contains("oreslang_source_actor_send"),format!("{}: missing native actor send",case.name))?;
+            check(ir.contains("call void @oreslang_source_actor_send_id("),format!("{}: missing native actor send",case.name))?;
         }
         if ["source-actor-scoped-owned-i64.ores","source-actor-two-owned-heaps.ores"].contains(&case.name) {
-            check(count(ir,"call void @ores_actor_i64_heap_scoped_new(")==2 &&
-                 count(&without_panic_exits(ir),"call void @ores_actor_i64_heap_scoped_drop(")==2 && ir.contains("i64 3"),
+            check(checked_scoped_heap(ir, case.actors),
                  format!("{}: missing scoped heap create/drop/reserve",case.name))?;
         }
         if ["source-actor-await-ready.ores","source-actor-await-worker.ores","source-actor-future-void-ready.ores"].contains(&case.name) {
-            check(ir.contains("oreslang_source_actor_await_ready") && ir.contains("ready_continuation") &&
-               ir.lines().filter(|x|x.contains("call i64 @oreslang_source_actor_await_ready(")).count()==1,
+            check(checked_await(ir, "ready"),
                format!("{}: missing one real await/continuation bridge",case.name))?;
         }
         if case.name=="source-actor-await-done.ores" {
-            check(["oreslang_source_actor_request_stop","oreslang_source_actor_await_done",
-                "done_continuation","call void @oreslang_source_actor_request_stop"].iter().all(|x|ir.contains(x)),
+            check(checked_await(ir, "done"),
                 "native await_done lacks real STOP/continuation")?;
         }
         if case.name=="source-actor-interleaved-stop.ores" {
-            let first_stop=ir.find("call void @oreslang_source_actor_stop");
-            let last_send=ir.rfind("call void @oreslang_source_actor_send");
+            let first_stop=ir.find("call void @oreslang_source_actor_stop_id(");
+            let last_send=ir.rfind("call void @oreslang_source_actor_send_id(");
             check(first_stop.is_some() && last_send.is_some() && first_stop<last_send,
                 "native actor source effects reordered")?;
         }
@@ -353,6 +401,28 @@ fn main(){if let Err(e)=run(){eprintln!("FAIL Rust source-actor execution gate: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn scoped_heap_requires_checked_allocation_and_reverse_release() {
+        let ir = "call i64 @oreslang_source_actor_spawn_id(ptr @init, ptr @receive, i64 3)
+%a.actor.owned.token = alloca [3 x i64]
+%b.actor.owned.token = alloca [3 x i64]
+%1 = call i32 @ores_actor_i64_heap_scoped_try_new(ptr %heap, i64 1, i64 2, i64 3, ptr %a.actor.owned.token)
+%2 = call i32 @ores_actor_i64_heap_scoped_try_new(ptr %heap, i64 1, i64 2, i64 3, ptr %b.actor.owned.token)
+call void @ores_actor_i64_heap_scoped_drop(ptr %heap, i64 1, i64 2, ptr %b.actor.owned.token)
+call void @ores_actor_i64_heap_scoped_drop(ptr %heap, i64 1, i64 2, ptr %a.actor.owned.token)";
+        assert!(checked_scoped_heap(ir, 1));
+        assert!(!checked_scoped_heap(&ir.replace("try_new", "new"), 1));
+        assert!(!checked_scoped_heap(&ir.replace("i64 2, ptr %b", "i64 2, ptr %a"), 1));
+        assert!(!checked_scoped_heap(&ir.replace("@receive, i64 3", "@receive, i64 2"), 1));
+    }
+    #[test] fn await_requires_one_checked_call_with_its_continuation() {
+        let call = "%n = call i64 @oreslang_source_actor_await_ready_id(i64 %actor, ptr @main.ready_continuation, i64 1)";
+        assert!(checked_await(call, "ready"));
+        assert!(!checked_await(&call.replace("_ready_id(", "_ready("), "ready"));
+        assert!(!checked_await(&call.replace("call ", "declare "), "ready"));
+        assert!(!checked_await(&call.replace(".ready_", ".done_"), "ready"));
+        assert!(!checked_await(&format!("; {call}"), "ready"));
+        assert!(!checked_await(&format!("{call}\n{call}"), "ready"));
+    }
     #[test] fn inventory_exact() {
         assert_eq!(POSITIVES.len(),16);
         assert_eq!(NEGATIVES.len(),49);

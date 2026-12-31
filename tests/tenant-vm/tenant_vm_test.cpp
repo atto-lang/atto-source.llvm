@@ -29,7 +29,7 @@ using Bytes = std::vector<std::uint8_t>;
 #endif
 
 namespace {
-int failures = 0;
+std::atomic<int> failures{0}; // cases check from several threads
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 #define CHECK_EQ(a, b) do { const auto va = (a); const auto vb = (b); if (!(va == vb)) { std::fprintf(stderr, "  FAIL %s:%d: %s == %s\n", __FILE__, __LINE__, #a, #b); ++failures; } } while (0)
 #define CHECK_STATUS(actual, want) do { const Status va = (actual); if (va != (want)) { std::fprintf(stderr, "  FAIL %s:%d: got %s, want %s\n", __FILE__, __LINE__, to_string(va), to_string(want)); ++failures; } } while (0)
@@ -635,7 +635,13 @@ void destructor_retires_everything() {
 void a_host_fault_stays_fatal() {
     TenantVmHost host;
     const pid_t child = fork();
+    if (child < 0) {
+        CHECK(child >= 0);
+        return;
+    }
     if (child == 0) {
+        // Bound a recursive fault in the child even outside CTest.
+        alarm(5);
         volatile std::uintptr_t unmapped = 8;
         *reinterpret_cast<volatile int*>(unmapped) = 1;
         _exit(0); // reached only if the fault was swallowed
@@ -1413,6 +1419,181 @@ void restart_stress() {
     std::printf("  %llu turns failed and restarted, across 240 VMs ended in every way\n", static_cast<unsigned long long>(restarted.load()));
 }
 
+#if defined(TENANT_VM_TSAN_BUILD)
+#define CONC_SPIN_OP CONC_SPIN_IN_HOST_CALLS
+#else
+#define CONC_SPIN_OP CONC_SPIN
+#endif
+
+// None of these turns can end until all of them have started, so they overlap or the test fails.
+void a_concurrent_actor_runs_turns_in_parallel() {
+    TenantVmHost host;
+    VmSpec s = spec("t");
+    s.limits.max_parallel_turns = 4;
+    auto v = host.open(s);
+    REQUIRE_OK(v);
+    auto a = host.spawn_actor(v.handle, KIND_CONCURRENT);
+    REQUIRE_OK(a);
+    std::vector<std::future<TurnResult>> turns;
+    for (std::int64_t i = 0; i < 4; ++i) turns.push_back(host.call(a.actor, words({CONC_MEET, 4, 100 + i})));
+    // Input is read after the meeting, so this also shows that each turn has its own input and reply.
+    for (std::int64_t i = 0; i < 4; ++i) CHECK_EQ(word(turns[i].get().payload), 100 + i);
+
+    // The limit holds: a third turn cannot start while two wait for it.
+    s = spec("limit");
+    s.limits.max_parallel_turns = 2;
+    s.limits.turn_deadline_ms = 50;
+    auto w = host.open(s);
+    REQUIRE_OK(w);
+    auto b = host.spawn_actor(w.handle, KIND_CONCURRENT);
+    REQUIRE_OK(b);
+    auto first = host.call(b.actor, words({CONC_MEET, 3, 1})), second = host.call(b.actor, words({CONC_MEET, 3, 2}));
+    CHECK_STATUS(first.get().status, Status::ActorRestarted);
+    CHECK_STATUS(second.get().status, Status::ActorRestarted);
+    CHECK_EQ(host.snapshot(w.handle).actor_restarts, std::uint64_t{1}); // one failure, however many turns it ended
+
+    // A kind that does not ask for this still runs one turn at a time. Its additions are not atomic.
+    auto serial = host.spawn_actor(v.handle, KIND_COUNTER);
+    REQUIRE_OK(serial);
+    std::int64_t total = 0;
+    for (int round = 0; round < 200; ++round) {
+        std::vector<std::future<TurnResult>> adds;
+        for (int i = 0; i < 32; ++i) adds.push_back(host.call(serial.actor, words({1})));
+        for (auto& add : adds) CHECK_EQ(word(add.get().payload), ++total);
+    }
+}
+
+void parallel_turns_share_state_and_heap_safely() {
+    TenantVmHost host;
+    auto v = host.open(spec("t"));
+    REQUIRE_OK(v);
+    auto a = host.spawn_actor(v.handle, KIND_CONCURRENT);
+    REQUIRE_OK(a);
+    std::int64_t expected = 0;
+    for (int round = 0; round < 100; ++round) {
+        std::vector<std::future<TurnResult>> turns;
+        for (int i = 0; i < 32; ++i) {
+            const bool heap = i % 4 == 3;
+            turns.push_back(host.call(a.actor, heap ? words({CONC_HEAP, 50, round * 100 + i}) : words({CONC_ADD, i, 0})));
+            if (!heap) expected += i;
+        }
+        for (int i = 0; i < 32; ++i) {
+            const auto r = turns[i].get();
+            CHECK_STATUS(r.status, Status::Ok);
+            if (i % 4 == 3) CHECK_EQ(word(r.payload), round * 100 + i);
+        }
+    }
+    CHECK_EQ(word(host.call(a.actor, words({CONC_ADD, 0, 0})).get().payload), expected);
+}
+
+// The actor's memory is about to be cleared, so nothing may still be running in it.
+void a_failed_turn_ends_the_turns_beside_it() {
+    TenantVmHost host;
+    VmSpec s = spec("t");
+    s.limits.max_parallel_turns = 4;
+    s.limits.turn_deadline_ms = 60000; // only the failure can end these
+    auto v = host.open(s);
+    REQUIRE_OK(v);
+    auto neighbour = host.spawn_actor(v.handle, KIND_CONCURRENT);
+    auto a = host.spawn_actor(v.handle, KIND_CONCURRENT);
+    REQUIRE_OK(neighbour);
+    REQUIRE_OK(a);
+    CHECK_EQ(word(host.call(neighbour.actor, words({CONC_ADD, 7, 0})).get().payload), 7);
+    CHECK_EQ(word(host.call(a.actor, words({CONC_ADD, 5, 0})).get().payload), 5);
+    std::vector<std::future<TurnResult>> turns;
+    for (int i = 0; i < 3; ++i) turns.push_back(host.call(a.actor, words({CONC_SPIN_OP, 0, 0})));
+    turns.push_back(host.call(a.actor, words({CONC_TRAP_AFTER, 3, 0})));
+    auto queued = host.call(a.actor, words({CONC_ADD, 1, 0}));
+    for (auto& turn : turns) {
+        const auto r = turn.get();
+        CHECK_STATUS(r.status, Status::ActorRestarted);
+        CHECK_REASON(r.failure, FailReason::Trap);
+    }
+    CHECK_EQ(word(queued.get().payload), 1); // kept, and run on cleared memory
+    CHECK_EQ(word(host.call(neighbour.actor, words({CONC_ADD, 0, 0})).get().payload), 7);
+    CHECK_EQ(host.snapshot(v.handle).actor_restarts, std::uint64_t{1});
+
+    // With no restarts left, the same failure ends the actor and everything waiting on it.
+    s = spec("ends");
+    s.limits.restart_budget = 0;
+    s.limits.turn_deadline_ms = 60000;
+    auto w = host.open(s);
+    REQUIRE_OK(w);
+    auto b = host.spawn_actor(w.handle, KIND_CONCURRENT);
+    REQUIRE_OK(b);
+    turns.clear();
+    for (int i = 0; i < 3; ++i) turns.push_back(host.call(b.actor, words({CONC_SPIN_OP, 0, 0})));
+    turns.push_back(host.call(b.actor, words({CONC_TRAP_AFTER, 3, 0})));
+    turns.push_back(host.call(b.actor, words({CONC_ADD, 1, 0})));
+    for (auto& turn : turns) CHECK_STATUS(turn.get().status, Status::ActorTerminated);
+    CHECK_EQ(host.snapshot(w.handle).live_actors, std::size_t{0});
+    CHECK_EQ(host.snapshot(w.handle).inflight, std::size_t{0});
+    CHECK(host.snapshot(w.handle).phase == Phase::Running);
+}
+
+void stopping_waits_for_every_parallel_turn() {
+    TenantVmHost host;
+    VmSpec s = spec("t");
+    s.limits.max_parallel_turns = 4;
+    auto v = host.open(s);
+    REQUIRE_OK(v);
+    for (int round = 0; round < 300; ++round) {
+        auto a = host.spawn_actor(v.handle, KIND_CONCURRENT);
+        REQUIRE_OK(a);
+        std::vector<std::future<TurnResult>> turns;
+        for (std::int64_t i = 0; i < 4; ++i) turns.push_back(host.call(a.actor, words({CONC_MEET, 4, i})));
+        CHECK_STATUS(host.stop_actor(a.actor), Status::Ok);
+        for (std::int64_t i = 0; i < 4; ++i) CHECK_EQ(word(turns[i].get().payload), i);
+    }
+    host.begin_shutdown(v.handle);
+    CHECK(host.wait_closed(v.handle).phase == Phase::Stopped);
+}
+
+// Failures, deadlines, stops, kills and shutdowns, all while turns overlap in the same actors.
+void parallel_turn_stress() {
+    TenantVmHost host;
+    std::vector<std::thread> threads;
+    std::atomic<std::uint64_t> counts[3] {};
+    for (int t = 0; t < 4; ++t) threads.emplace_back([&, t] {
+        std::uint64_t seed = 0x51ED + t;
+        const auto next = [&seed] { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return seed; };
+        for (int round = 0; round < 60; ++round) {
+            VmSpec s = spec("par-" + std::to_string(t) + "-" + std::to_string(round));
+            s.limits.turn_deadline_ms = 5;
+            s.limits.restart_budget = next() % 5;
+            s.limits.restart_backoff_ms = next() & 1;
+            auto v = host.open(s);
+            if (v.status != Status::Ok) { ++failures; continue; }
+            std::vector<VmActor> actors;
+            for (int i = 0; i < 3; ++i) actors.push_back(host.spawn_actor(v.handle, KIND_CONCURRENT).actor);
+            std::vector<std::future<TurnResult>> pending;
+            for (int i = 0; i < 80; ++i) {
+                const std::int64_t op = std::array<std::int64_t, 8>{CONC_ADD, CONC_ADD, CONC_ADD, CONC_HEAP, CONC_HEAP, CONC_HEAP,
+                    CONC_SPIN_OP, CONC_TRAP_AFTER}[next() % 8];
+                pending.push_back(host.call(actors[next() % 3], words({op, op == CONC_HEAP ? 20 : 0, i})));
+                if (next() % 32 == 0) host.stop_actor(actors[next() % 3]);
+            }
+            if (next() & 1) host.kill(v.handle);
+            else host.begin_shutdown(v.handle);
+            for (auto& f : pending) {
+                const auto r = f.get(); // every admitted call is answered, exactly once
+                CHECK_EQ(r.guest_code, std::int64_t{0}); // no heap block was shared, and no host call was refused to a turn that then went on
+                if (r.status == Status::Ok) counts[0].fetch_add(1);
+                else if (r.status == Status::ActorRestarted) counts[1].fetch_add(1);
+                else if (r.status == Status::ActorTerminated) counts[2].fetch_add(1);
+            }
+            host.wait_closed(v.handle);
+        }
+    });
+    for (auto& thread : threads) thread.join();
+    for (const auto& count : counts) CHECK(count.load() > 0);
+    CHECK_EQ(host.stats().queued_bytes, std::uint64_t{0});
+    CHECK_EQ(host.stats().live_vms, std::size_t{0});
+    CHECK_EQ(host.stats().wild_accesses, std::uint64_t{0});
+    std::printf("  240 VMs: %llu turns finished, %llu ended by a restart, %llu by termination\n", static_cast<unsigned long long>(counts[0].load()),
+        static_cast<unsigned long long>(counts[1].load()), static_cast<unsigned long long>(counts[2].load()));
+}
+
 void confidential_compute_request_never_falls_back_to_plain_vm() {
     TenantVmHost host;
     auto request = spec("confidential");
@@ -1472,11 +1653,27 @@ const Case cases[] = {
     {"an_unconfined_fault_still_fails_the_vm", an_unconfined_fault_still_fails_the_vm},
     {"a_clean_stop_still_reports_failures", a_clean_stop_still_reports_failures},
     {"restart_stress", restart_stress},
+    {"a_concurrent_actor_runs_turns_in_parallel", a_concurrent_actor_runs_turns_in_parallel},
+    {"parallel_turns_share_state_and_heap_safely", parallel_turns_share_state_and_heap_safely},
+    {"a_failed_turn_ends_the_turns_beside_it", a_failed_turn_ends_the_turns_beside_it},
+    {"stopping_waits_for_every_parallel_turn", stopping_waits_for_every_parallel_turn},
+    {"parallel_turn_stress", parallel_turn_stress},
     {"thousand_vms_in_one_process", thousand_vms_in_one_process},
 };
 } // namespace
 
 int main(int argc, char** argv) {
+    // This mode must run before the first VM installs the process handlers.
+    if (argc == 3 && std::strcmp(argv[1], "a_host_fault_stays_fatal") == 0
+            && std::strcmp(argv[2], "--default-siginfo") == 0) {
+        struct sigaction action {};
+        action.sa_handler = SIG_DFL;
+        action.sa_flags = SA_SIGINFO;
+        sigemptyset(&action.sa_mask);
+        for (int sig : {SIGSEGV, SIGBUS}) {
+            if (sigaction(sig, &action, nullptr) != 0) return 1;
+        }
+    }
     int ran = 0, failed = 0;
     for (const Case& c : cases) {
         if (argc > 1 && std::strcmp(argv[1], c.name) != 0) continue;

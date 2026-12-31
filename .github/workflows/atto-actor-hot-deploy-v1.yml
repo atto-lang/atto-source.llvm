@@ -49,7 +49,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: atto-lang/atto-deploy.rs
-          ref: 1ebacdb72036f32c23845ac756313e02377bda18
+          ref: 5651b6eb5b23137d1a60f05cf8a6b30552ded3d3
           path: _deploy
           persist-credentials: false
       - name: Build compiler and run the hot deploy gate
@@ -84,4 +84,4 @@ jobs:
           cargo build --locked --manifest-path _deploy/cli/Cargo.toml --target-dir "$RUNNER_TEMP/deploy"
           ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CLANG=clang CC=clang ATTO_DEPLOY_CLI="$RUNNER_TEMP/deploy/debug/atto-deploy" \
             timeout 300 scripts/test-atto-deploy-control-v1.sh | tee "$RUNNER_TEMP/control.log"
-          grep -q '^ATTO_DEPLOY_CONTROL_V1_GATE_PASS .* cli=executed$' "$RUNNER_TEMP/control.log"
+          grep -q '^ATTO_DEPLOY_CONTROL_V1_GATE_PASS .* cli=executed ssh=executed$' "$RUNNER_TEMP/control.log"
