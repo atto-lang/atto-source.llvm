@@ -22,17 +22,17 @@
 -pub(crate) use stream::StreamStage;
 +pub use stream::StreamStage;
  
-@@ -280,3 +280,3 @@
+@@ -283,3 +283,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -2007,3 +2007,3 @@
+@@ -2029,3 +2029,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -2073,6 +2073,6 @@
+@@ -2095,6 +2095,6 @@
  }
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
 +pub const ERROR_SCHEMA: i64 = 1 << 25;
@@ -41,22 +41,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -2145,3 +2145,3 @@
+@@ -2167,3 +2167,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -2150,3 +2150,3 @@
+@@ -2172,3 +2172,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -2177,3 +2177,3 @@
+@@ -2199,3 +2199,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -2183,8 +2183,8 @@
+@@ -2205,8 +2205,8 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -70,22 +70,22 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -2243,3 +2243,3 @@
+@@ -2265,3 +2265,3 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -2248,3 +2248,3 @@
+@@ -2270,3 +2270,3 @@
  }
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -2270,3 +2270,3 @@
+@@ -2292,3 +2292,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -2279,37 +2279,37 @@
+@@ -2301,37 +2301,37 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -156,7 +156,7 @@
 +    pub channels: Vec<ActorValueLayout>,
 +    pub serve_callbacks: Vec<usize>,
  }
-@@ -2438,20 +2438,20 @@
+@@ -2498,20 +2498,20 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -194,17 +194,17 @@
 +    pub init: Option<usize>,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -7797,3 +7797,3 @@
+@@ -7963,3 +7963,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -7804,3 +7804,3 @@
+@@ -7970,3 +7970,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -7819,3 +7819,3 @@
+@@ -7985,3 +7985,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
