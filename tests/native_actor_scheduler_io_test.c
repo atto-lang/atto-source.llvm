@@ -99,6 +99,15 @@ static void on_data(void* raw, size_t actor, uint64_t payload) {
         } else {
             f->deferred_ticket = t;
         }
+    } else if (payload >= 100) {
+        /* Outlast the busy-poll interval, so this carrier polls the kernel
+         * right after the turn, then arm a deadline earlier than the keeper's. */
+        const uint64_t until = now_ns() + MS / 2;
+        while (now_ns() < until) { }
+        OresNativeWakeTicket t;
+        CHECK(ores_native_actor_scheduler_reserve_wake(f->s, f->actors[actor], f->actors[actor], payload + 1, 1, 1, 1, &t));
+        CHECK(ores_native_actor_scheduler_transfer_wake(f->s, t));
+        CHECK(ores_native_actor_scheduler_arm_wake_timer(f->s, t, 5 * MS));
     } else if (payload == 6) {
         CHECK(ores_native_actor_scheduler_try_schedule_task(f->s, f->actors[actor], 123) == ORES_NATIVE_TASK_ACCEPTED);
     } else if (payload == 5) {
@@ -408,6 +417,24 @@ static void test_busy_carrier_delivers_readiness(void) {
     close_fixture(f);
 }
 
+/* A busy carrier's nonblocking poll shares the keeper's poller. It must not
+ * consume the signal that tells a parked keeper about an earlier deadline. */
+static void test_busy_poll_keeps_keeper_signal(void) {
+    int sv[2];
+    pair(sv);
+    Fixture* f = open_fixture(4, 1);
+    OresNativeWakeTicket watch = ticket(f, 1, 70);
+    CHECK(ores_native_actor_scheduler_arm_wake_io_timeout(f->s, watch, sv[0], ORES_NATIVE_IO_READABLE, 60000 * MS));
+    for (uint64_t id = 100; id < 600; ++id) {
+        CHECK(ores_native_actor_scheduler_send(f->s, f->actors[0], id));
+        await_wake(f, id, 2000);
+    }
+    CHECK(ores_native_actor_scheduler_cancel_wake_io(f->s, watch));
+    await_wake(f, 70, 2000);
+    close_fixture(f);
+    close(sv[0]); close(sv[1]);
+}
+
 static void test_many_watches(void) {
     enum { N = 256 };
     Fixture* f = open_fixture(4, 0);
@@ -676,6 +703,7 @@ int main(void) {
     test_publish_cancel_race();
     test_stop_releases_watch();
     test_busy_carrier_delivers_readiness();
+    test_busy_poll_keeps_keeper_signal();
     test_many_watches();
     test_retire_with_armed_watches();
     puts("NATIVE_SCHEDULER_IO_PARK_PASS");

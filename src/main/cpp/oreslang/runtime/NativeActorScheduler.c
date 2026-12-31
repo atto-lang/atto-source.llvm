@@ -3084,6 +3084,17 @@ static size_t poll_io_nonblocking_locked(OresNativeActorScheduler* s) {
     s->io_last_poll = now;
     IoEvent ev[IO_BATCH];
     const int n = io_wait(s, ev, IO_BATCH, 0);
+#if defined(ORES_SCHED_IO_KQUEUE)
+    /* EVFILT_USER is EV_CLEAR, so this poll can take the signal meant for a
+     * parked keeper. Dropping it would leave the keeper asleep past a newly
+     * armed, earlier deadline. Hand it back; a spurious wake is harmless.
+     * (epoll's eventfd stays readable until the keeper drains it.) */
+    for (int k = 0; k < n; ++k)
+        if (ev[k].token == IO_WAKE_TOKEN && s->timer_keeper_waiting) {
+            keeper_signal_locked(s);
+            break;
+        }
+#endif
     return n > 0 ? io_deliver_locked(s, ev, n) : 0;
 }
 
