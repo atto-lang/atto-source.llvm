@@ -1,0 +1,466 @@
+// Hosts compiled actors that are saved in a file. tests/saved_actor_host_v1.mjs
+// compiles the versions and runs this program:
+//   DIRECTORY CARRIERS NAME=PATH:SHA256...     every check
+//   crash FILE | check FILE                    see below
+#include "oreslang/runtime/AttoSavedActorStoreV1.hpp"
+#include "oreslang/runtime/AttoSavedActorsV1.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+using namespace atto::saved_actor_v1;
+namespace {
+std::atomic<int> checks = 0; // some tests check on several threads
+std::string directory, carriers = "2";
+std::map<std::string, std::pair<std::string, std::string>> images; // path and SHA-256 by name
+
+void need(bool good, const std::string &what) {
+    ++checks;
+    if (good)
+        return;
+    std::fprintf(stderr, "FAILED: %s\n  last error: %s\n", what.c_str(), atto_saved_error());
+    std::_Exit(1);
+}
+void same(const std::string &found, const std::string &expected, const std::string &what) {
+    need(found == expected, what + "\n  found    " + found + "\n  expected " + expected);
+}
+std::string new_file() {
+    static int files = 0;
+    return directory + "/actors-" + std::to_string(++files) + ".db";
+}
+bool reason(const char *part) { return std::string(atto_saved_error()).find(part) != std::string::npos; }
+
+/// A table as a program would use it.
+struct Host {
+    AttoSavedHostV1 *host = nullptr;
+    AttoSavedTableV1 *table = nullptr;
+    std::string file, actor;
+    uint32_t shards;
+    std::vector<std::string> sent; // what the sink got
+    std::function<int(const std::string &, const std::string &)> sink = [](const auto &, const auto &) { return 0; };
+
+    static int take(void *self, const char *key, const char *id, const AttoSavedValueV1 *value) {
+        auto &host = *static_cast<Host *>(self);
+        const std::string text = value->kind == ATTO_SAVED_STRING ? std::string(value->text, value->text_bytes) : std::to_string(value->number);
+        host.sent.push_back(std::string(key) + " " + id + " " + text);
+        return host.sink(key, text);
+    }
+    uint64_t load(const std::string &version) {
+        uint64_t id = 1;
+        const auto &[path, sha256] = images.at(version);
+        need(atto_saved_load(host, path.c_str(), sha256.c_str(), &id) == ATTO_SAVED_OK, "load " + version);
+        return id;
+    }
+    AttoSavedStatusV1 open(const std::string &version) {
+        const AttoSavedTableOptionsV1 options{file.c_str(), "tenant", "test", actor.c_str(), version.empty() ? 1 : load(version), shards, take, this};
+        return atto_saved_table_open(host, &options, &table);
+    }
+    explicit Host(std::string file_, uint32_t shards_ = 4, const std::string &version = "", std::string actor_ = "Ledger", bool opens = true)
+        : file(std::move(file_)), actor(std::move(actor_)), shards(shards_) {
+        const char *const options[] = {"--carriers", carriers.c_str()};
+        need(atto_saved_open(2, options, &host) == ATTO_SAVED_OK, "the host opens");
+        if (opens)
+            need(open(version) == ATTO_SAVED_OK, "the table opens");
+    }
+    Host(const Host &) = delete;
+    ~Host() { atto_saved_close(host); }
+
+    AttoSavedStatusV1 tell(const std::string &key, const std::string &id, const std::string &text) {
+        const AttoSavedValueV1 value{ATTO_SAVED_STRING, 0, text.data(), text.size()};
+        return atto_saved_tell(table, key.c_str(), id.c_str(), &value);
+    }
+    /// Runs until no shard has work. The keys that stopped.
+    std::set<std::string> run() {
+        std::set<std::string> stopped;
+        for (uint32_t shard = 0; shard < shards; ++shard)
+            for (;;) {
+                const char *key = nullptr;
+                const auto status = atto_saved_dispatch(table, shard, &key);
+                if (status == ATTO_SAVED_IDLE)
+                    break;
+                need(status == ATTO_SAVED_OK || status == ATTO_SAVED_STOPPED, "dispatch");
+                if (status == ATTO_SAVED_STOPPED)
+                    stopped.insert(key);
+            }
+        return stopped;
+    }
+    uint32_t shard(const std::string &key) {
+        uint32_t found = 0;
+        need(atto_saved_shard(table, key.c_str(), &found) == ATTO_SAVED_OK, "the shard of " + key);
+        return found;
+    }
+    AttoSavedStatusV1 move_all(uint64_t version, uint64_t from) {
+        for (uint32_t shard = 0; shard < shards; ++shard) {
+            uint64_t epoch = from;
+            if (const auto status = atto_saved_move(table, shard, version, &epoch); status != ATTO_SAVED_OK)
+                return status;
+            need(epoch == from + 1, "the new epoch");
+        }
+        return ATTO_SAVED_OK;
+    }
+};
+
+const char *const ledger = "let log:String;let count:int;let odd:bool;";
+const char *const renamed = "let history:String;let total:int;let odd:bool;let tag:String;";
+struct Seen {
+    std::string state; // the fields, separated by blanks
+    int64_t version = 0;
+    size_t waiting = 0;
+};
+/// Reads the file as another program would. It takes the key from its owner.
+Seen read(const std::string &file, const std::string &key, const char *contract = ledger, const char *actor = "Ledger") {
+    Store store(file);
+    Store::Transaction reading(store);
+    const auto found = store.activate({"tenant", "test", actor, key});
+    const auto state = State::read(actor, contract);
+    same(found.saved.schema, state.schema, "the schema of " + key);
+    need(store.description(state.schema) == state.descriptor, "its description");
+    Seen seen{"", found.saved.version, found.inbox.size()};
+    for (const auto &value : decode(state.fields, found.saved.state)) {
+        for (const auto &cell : value.cells)
+            seen.state += cell.text.empty() ? std::to_string(cell.number) + " " : cell.text + " ";
+        for (const auto &column : value.columns)
+            for (const auto number : column)
+                seen.state += std::to_string(number) + " ";
+        seen.state += value.columns.empty() ? "" : "/ ";
+    }
+    return seen; // not committed, so the epoch stays as well
+}
+void is(const std::string &file, const std::string &key, const std::string &state, size_t waiting, const char *contract = ledger) {
+    const auto seen = read(file, key, contract);
+    same(seen.state + "+" + std::to_string(seen.waiting), state + " +" + std::to_string(waiting), "the state of " + key);
+}
+
+void one_key_outlives_its_host() {
+    const auto file = new_file();
+    {
+        Host h(file);
+        need(h.tell("a", "1", "one") == ATTO_SAVED_OK && h.tell("a", "1", "one") == ATTO_SAVED_DUPLICATE, "a message is accepted once");
+        need(h.tell("a", "1", "other") == ATTO_SAVED_ERROR && reason("other contents"), "another message with this ID");
+        is(file, "a", "start, 0 0", 1);
+        need(h.run().empty(), "nothing stops");
+        is(file, "a", "start,one, 1 1", 0);
+        need(h.tell("a", "1", "one") == ATTO_SAVED_DUPLICATE && h.tell("a", "2", "two") == ATTO_SAVED_OK, "after it ran");
+    }
+    Host h(file);
+    need(h.run().empty(), "the table does not look for keys itself");
+    is(file, "a", "start,one, 1 1", 1);
+    need(atto_saved_resume(h.table, "a", 0) == ATTO_SAVED_OK && atto_saved_resume(h.table, "nobody", 0) == ATTO_SAVED_OK, "resume");
+    need(h.run().empty(), "the message that waited runs");
+    is(file, "a", "start,one,two, 2 0", 0);
+    need(read(file, "a").version == 2, "a version for each message");
+}
+void a_failure_stops_one_key() {
+    const auto file = new_file();
+    Host h(file, 1);
+    for (const auto *text : {"one", "panic", "three"})
+        need(h.tell("a", text, text) == ATTO_SAVED_OK, "accepted");
+    need(h.tell("b", "1", "one") == ATTO_SAVED_OK && h.tell("c", "1", "spawn") == ATTO_SAVED_OK, "accepted");
+    need(h.run() == std::set<std::string>{"a", "c"}, "one panics, and one tries to start an actor");
+    need(atto_saved_key(h.table, "a") == ATTO_SAVED_STOPPED && reason("the receive failed"), "the reason");
+    need(atto_saved_key(h.table, "b") == ATTO_SAVED_OK, "the other key");
+    is(file, "a", "start,one, 1 1", 2);
+    is(file, "b", "start,one, 1 1", 0);
+    is(file, "c", "start, 0 0", 1);
+    need(h.tell("a", "four", "four") == ATTO_SAVED_OK && h.run().empty(), "a stopped key accepts messages and does not run");
+    need(atto_saved_resume(h.table, "a", 0) == ATTO_SAVED_OK && h.run() == std::set<std::string>{"a"}, "the same again");
+    need(atto_saved_resume(h.table, "a", 1) == ATTO_SAVED_OK && h.run().empty(), "without the message");
+    is(file, "a", "start,one,three,four, 3 1", 0);
+    for (int i = 0; i < 5; ++i) // an ordinary actor would give up
+        need(h.tell("d", "x" + std::to_string(i), "panic") == ATTO_SAVED_OK && !h.run().empty() && atto_saved_resume(h.table, "d", 1) == ATTO_SAVED_OK, "again and again");
+    need(h.tell("d", "1", "one") == ATTO_SAVED_OK && h.run().empty(), "and it still runs");
+    is(file, "d", "start,one, 1 1", 0);
+}
+void waiting_holds_no_thread() {
+    const auto file = new_file();
+    Host h(file, 8);
+    std::vector<std::string> keys;
+    std::set<uint32_t> used;
+    for (int i = 0; keys.size() < 8; ++i)
+        if (const auto key = "k" + std::to_string(i); used.insert(h.shard(key)).second)
+            keys.push_back(key);
+    for (const auto &key : keys)
+        need(h.tell(key, "1", "wait") == ATTO_SAVED_OK, "accepted");
+    for (uint32_t shard = 0; shard < 8; ++shard)
+        need(atto_saved_start(h.table, shard) == ATTO_SAVED_OK, "all start before one ends");
+    need(atto_saved_start(h.table, 0) == ATTO_SAVED_BUSY && atto_saved_finish(h.table, 0, 0, nullptr) == ATTO_SAVED_BUSY, "it still waits");
+    uint64_t epoch = 1;
+    need(atto_saved_move(h.table, 0, 1, &epoch) == ATTO_SAVED_OK, "to the same version");
+    for (const auto &key : keys) {
+        const char *done = nullptr;
+        need(atto_saved_finish(h.table, h.shard(key), -1, &done) == ATTO_SAVED_OK && key == done, "finished");
+        is(file, key, "start,wait, 1 1", 0);
+    }
+    need(atto_saved_finish(h.table, 0, -1, nullptr) == ATTO_SAVED_IDLE, "nothing was started");
+}
+void closing_drops_what_runs() {
+    const auto file = new_file();
+    const auto began = std::chrono::steady_clock::now();
+    {
+        Host h(file);
+        need(h.tell("a", "1", "long") == ATTO_SAVED_OK && atto_saved_start(h.table, h.shard("a")) == ATTO_SAVED_OK, "a minute's work");
+        need(h.tell("a", "2", "two") == ATTO_SAVED_OK, "another one waits");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    need(std::chrono::steady_clock::now() - began < std::chrono::seconds(20), "closing does not wait for it");
+    is(file, "a", "start, 0 0", 2);
+}
+void many_keys_and_threads() {
+    const auto file = new_file();
+    Host h(file, 8);
+    const int keys = 120, messages = 5;
+    std::vector<std::thread> threads;
+    std::atomic<int> told{0};
+    const auto began = std::chrono::steady_clock::now();
+    for (int t = 0; t < 4; ++t)
+        threads.emplace_back([&, t] {
+            for (int n = 0; n < messages; ++n)
+                for (int i = t; i < keys; i += 4) {
+                    need(h.tell("k" + std::to_string(i), std::to_string(n), std::to_string(n)) == ATTO_SAVED_OK, "accepted");
+                    ++told;
+                    (void)atto_saved_dispatch(h.table, static_cast<uint32_t>(i % 8), nullptr);
+                }
+            while (told < keys * messages)
+                std::this_thread::yield();
+            for (uint32_t shard = 0; shard < 8; ++shard)
+                for (;;) {
+                    const auto status = atto_saved_dispatch(h.table, shard, nullptr);
+                    need(status != ATTO_SAVED_STOPPED && status != ATTO_SAVED_ERROR, "dispatch");
+                    if (status == ATTO_SAVED_IDLE)
+                        break;
+                    if (status == ATTO_SAVED_BUSY)
+                        std::this_thread::yield();
+                }
+        });
+    for (auto &thread : threads)
+        thread.join();
+    const std::chrono::duration<double> took = std::chrono::steady_clock::now() - began;
+    std::printf("%d messages to %d keys: %.2f s\n", keys * messages, keys, took.count());
+    for (int i = 0; i < keys; ++i)
+        is(file, "k" + std::to_string(i), "start,0,1,2,3,4, 5 1", 0);
+}
+void versions_take_over() {
+    const auto file = new_file();
+    Host h(file);
+    const auto v2 = h.load("V2"), fails = h.load("Fails");
+    for (const auto *key : {"a", "b", "c"})
+        need(h.tell(key, "1", "one") == ATTO_SAVED_OK, "accepted");
+    need(h.run().empty(), "the first version");
+    uint64_t epoch = 7;
+    need(atto_saved_move(h.table, 0, v2, &epoch) == ATTO_SAVED_STALE_EPOCH, "a stale epoch");
+    for (const auto &[version, why] : {std::pair{"Lost", "count is gone"}, {"OneWay", "could not take over"}, {"More", "extra is gone"}, {"Numbers", "different types of messages"}}) {
+        epoch = 1;
+        need(atto_saved_move(h.table, 0, h.load(version), &epoch) == ATTO_SAVED_ERROR && reason(why) && epoch == 1, version);
+    }
+    need(h.move_all(v2, 1) == ATTO_SAVED_OK, "to the second version");
+    need(h.tell("a", "2", "two") == ATTO_SAVED_OK && h.run().empty(), "its block converts the state");
+    is(file, "a", "start,one,two, 2 0 v2", 0, renamed);
+    is(file, "b", "start,one, 1 1", 0);
+    const char *last = nullptr;
+    uint32_t converted = 0, stopped = 0;
+    need(atto_saved_convert(h.table, nullptr, 1, &last, &converted, &stopped) == ATTO_SAVED_OK && std::string(last) == "b" && converted == 1, "b");
+    const std::string after = last;
+    need(atto_saved_convert(h.table, after.c_str(), 10, &last, &converted, &stopped) == ATTO_SAVED_OK && !last && converted == 1 && !stopped, "c");
+    is(file, "c", "start,one, 1 1 v2", 0, renamed);
+    need(h.move_all(1, 2) == ATTO_SAVED_OK && h.tell("a", "3", "three") == ATTO_SAVED_OK && h.run().empty(), "and back");
+    is(file, "a", "start,one,two,three, 3 1", 0);
+    need(h.move_all(fails, 3) == ATTO_SAVED_OK, "a block that fails for some");
+    need(h.tell("a", "4", "four") == ATTO_SAVED_OK && h.tell("b", "2", "two") == ATTO_SAVED_OK, "accepted");
+    need(h.run() == std::set<std::string>{"a"} && atto_saved_key(h.table, "a") == ATTO_SAVED_STOPPED && reason("migration block failed"), "it stops a");
+    is(file, "a", "start,one,two,three, 3 1", 1);
+    is(file, "b", "start,one,two, 2 0 v2", 0, renamed);
+    need(h.move_all(1, 4) == ATTO_SAVED_OK && atto_saved_retry(h.table, v2) == 0 && atto_saved_retry(h.table, fails) == 1, "back again");
+    need(h.run().empty(), "a goes on");
+    is(file, "a", "start,one,two,three,four, 4 0", 0);
+}
+void a_later_version_opens_the_file() {
+    const auto file = new_file();
+    {
+        Host h(file);
+        need(h.tell("a", "1", "one") == ATTO_SAVED_OK && h.run().empty(), "the first version");
+    }
+    {
+        Host h(file, 4, "More");
+        need(h.tell("a", "2", "two") == ATTO_SAVED_OK && h.run().empty(), "a version with another field");
+        is(file, "a", "start,one,two, 2 0 7 new", 0, "let log:String;let count:int;let odd:bool;let extra:int;let word:String;");
+        need(h.tell("a", "3", "panic") == ATTO_SAVED_OK && h.run().size() == 1, "one message waits");
+    }
+    for (const auto &[version, why] : {std::pair{"", "extra is gone"}, {"Lost", "count is gone"}, {"Numbers", "extra is gone"}, {"Init", "constructor arguments"}}) {
+        Host h(file, 4, "", "Ledger", false);
+        need(h.open(version) == ATTO_SAVED_ERROR && reason(why), std::string("refused: ") + version);
+    }
+    const auto other = new_file();
+    {
+        Host h(other);
+        need(h.tell("a", "1", "one") == ATTO_SAVED_OK, "a text waits");
+    }
+    Host h(other, 4, "", "Ledger", false);
+    need(h.open("Numbers") == ATTO_SAVED_ERROR && reason("messages wait"), "a version that receives int");
+    need(h.open("OneWay") == ATTO_SAVED_OK && atto_saved_resume(h.table, "a", 0) == ATTO_SAVED_OK && h.run().empty(), "one without a way back");
+    is(other, "a", "start,one, 1 1 v2", 0, renamed);
+}
+void a_state_type_that_is_not_loaded() {
+    // Only the description in the file says what fields these bytes have.
+    const auto file = new_file();
+    {
+        Host h(file, 4, "V2");
+        need(h.tell("a", "1", "one") == ATTO_SAVED_OK && h.run().empty(), "the second version");
+    }
+    Host h(file, 4, "", "Ledger", false);
+    need(h.open("") == ATTO_SAVED_ERROR && reason("history is gone"), "its way back is not loaded");
+}
+void outputs_of_another_program_arrive() {
+    const auto file = new_file();
+    Host h(file);
+    need(h.tell("a", "1", "one") == ATTO_SAVED_OK && h.run().empty(), "a key");
+    const auto save = [&](const std::string &message) { // as Java or .NET would
+        Store store(file);
+        Store::Transaction turn(store);
+        const Address at{"tenant", "test", "Ledger", "a"};
+        (void)store.enqueue(at, {message, encode(Mail{Mail::Kind::text, 0, message})});
+        const auto taken = store.activate(at);
+        store.save_turn(at, message, {taken.saved.schema, taken.saved.version + 1, taken.saved.state}, taken.saved.schema,
+                        {{message + "/0", encode(Mail{Mail::Kind::number, 7, ""})}, {message + "/1", encode(Mail{Mail::Kind::text, 0, "out"})}});
+        turn.commit();
+    };
+    save("x");
+    need(h.tell("a", "2", "two") == ATTO_SAVED_OK && h.run() == std::set<std::string>{"a"}, "this table no longer owns the key");
+    need(atto_saved_key(h.table, "a") == ATTO_SAVED_STOPPED && reason("no longer owns"), "the reason");
+    h.sink = [&](const auto &, const std::string &text) { return text == "7" ? 0 : 1; };
+    need(atto_saved_resume(h.table, "a", 0) == ATTO_SAVED_OK && h.run() == std::set<std::string>{"a"}, "the sink takes one only");
+    h.sent.clear();
+    h.sink = [&](const std::string &key, const std::string &text) { // an output becomes a message to two keys
+        need(h.tell(key, "from " + text, text) == ATTO_SAVED_OK && h.tell("b", "from " + text, text) == ATTO_SAVED_OK, "the sink tells");
+        need(atto_saved_dispatch(h.table, h.shard(key), nullptr) == ATTO_SAVED_BUSY, "its shard is busy");
+        return 0;
+    };
+    need(atto_saved_resume(h.table, "a", 0) == ATTO_SAVED_OK && h.run().empty() && h.run().empty(), "and now the other one");
+    need(h.sent == std::vector<std::string>{"a x/1 out"}, "once");
+    is(file, "a", "start,one,two,out, 3 1", 0);
+    is(file, "b", "start,out, 1 1", 0);
+}
+void arrays_and_enums() {
+    const char *const shelf = "let level:enum Level{Low{},High{by:int;unit:enum Unit{Meter{},Foot{}};},Named{text:String;loud:bool;}};"
+                              "let sizes:[int];let flags:[bool];let units:[enum Unit{Meter{},Foot{}}];"
+                              "let rows:class $InvertedArray.Row{let $n:[int];let $even:[bool];let $unit:[enum Unit{Meter{},Foot{}}];};";
+    const auto file = new_file();
+    for (int round = 0; round < 3; ++round) {
+        Host h(file, 2, round == 0 ? "ShelfV1" : round == 1 ? "ShelfMore" : "", "Shelf", round != 2);
+        if (round == 2) {
+            need(h.open("ShelfV1") == ATTO_SAVED_ERROR && reason("extra is gone"), "the version before");
+            break;
+        }
+        const auto send = [&](AttoSavedKindV1 kind, int64_t number, const std::string &text) {
+            const AttoSavedValueV1 value{kind, number, text.data(), text.size()};
+            static int id = 0;
+            need(atto_saved_tell(h.table, "s", std::to_string(++id).c_str(), &value) == ATTO_SAVED_OK && h.run().empty(), "a message of this type");
+        };
+        if (round == 0) {
+            send(ATTO_SAVED_INT, 3, "");
+            send(ATTO_SAVED_BOOL, 1, "");
+            same(read(file, "s", shelf, "Shelf").state, "1 0 1 0 3 10 / 0 1 / 0 1 / 10 -1 0 1 1 1 / ", "two messages");
+            // More than 1 MiB is not saved.
+            const AttoSavedValueV1 many{ATTO_SAVED_STRING, 0, "many", 4};
+            need(atto_saved_tell(h.table, "s", "many", &many) == ATTO_SAVED_OK && h.run().size() == 1 && atto_saved_key(h.table, "s") == ATTO_SAVED_STOPPED && reason("1 MiB"), "too much");
+            need(atto_saved_resume(h.table, "s", 1) == ATTO_SAVED_OK && h.run().empty(), "without it");
+        }
+        send(ATTO_SAVED_STRING, 0, round ? "again" : "word");
+        const auto more = std::string(shelf) + "let extra:int;";
+        same(read(file, "s", round ? more.c_str() : shelf, "Shelf").state,
+             round ? "2 0 0 again 3 10 20 30 / 0 1 0 0 / 0 1 0 0 / 20 -1 -2 -3 0 1 0 0 1 1 1 1 / 1 "
+                   : "2 0 0 word 3 10 20 / 0 1 0 / 0 1 0 / 15 -1 -2 0 1 0 1 1 1 / ", "the arrays");
+    }
+}
+void what_is_refused() {
+    Host h(new_file(), 64);
+    const AttoSavedValueV1 number{ATTO_SAVED_INT, 1, nullptr, 0}, none{};
+    need(atto_saved_tell(h.table, "a", "1", &number) == ATTO_SAVED_ERROR && reason("does not receive"), "an int");
+    need(atto_saved_tell(h.table, "a", "1", &none) == ATTO_SAVED_ERROR && reason("invalid argument"), "nothing");
+    for (const auto *key : {"", "  ", "a\n", "\xc3\xa4"})
+        need(h.tell(key, "1", "one") == ATTO_SAVED_ERROR && reason("ASCII"), "this key");
+    need(h.tell("a", "", "one") == ATTO_SAVED_ERROR && h.tell("a", "1", "\xff") == ATTO_SAVED_ERROR && reason("UTF-8"), "this text");
+    need(atto_saved_start(h.table, 64) == ATTO_SAVED_ERROR && reason("no shard"), "a shard that does not exist");
+    uint64_t version = 0, epoch = 1;
+    need(atto_saved_load(h.host, images.at("V2").first.c_str(), images.at("More").second.c_str(), &version) == ATTO_SAVED_ERROR, "another digest");
+    need(atto_saved_move(h.table, 0, 9, &epoch) == ATTO_SAVED_ERROR && reason("no version 9"), "an unknown version");
+    Host other(h.file, 4, "", "Nobody", false);
+    need(other.open("") == ATTO_SAVED_ERROR && reason("no actor Nobody"), "an unknown actor");
+    // The digits of this address are those of tests in Java and .NET.
+    AttoSavedTableV1 *counters = nullptr;
+    const AttoSavedTableOptionsV1 options{h.file.c_str(), "tenant", "shards", "Counter", h.load("Counter"), 64, nullptr, nullptr};
+    uint32_t shard = 0;
+    need(atto_saved_table_open(h.host, &options, &counters) == ATTO_SAVED_OK && atto_saved_shard(counters, "key-0", &shard) == ATTO_SAVED_OK && shard == 37, "key-0 is in shard 37 of 64");
+    Host fails(new_file(), 1, "StartFails");
+    need(fails.tell("a", "1", "one") == ATTO_SAVED_ERROR && reason("on_start failed"), "a first state that cannot be made");
+    need(fails.run().empty() && !Store(fails.file).exists({"tenant", "test", "Ledger", "a"}), "nothing was stored");
+}
+/// Tells messages and runs them until it is killed. It says which were accepted.
+void crash(const std::string &file) {
+    Host h(file);
+    for (int i = 0; i < 5; ++i)
+        (void)atto_saved_resume(h.table, ("k" + std::to_string(i)).c_str(), 0);
+    for (int n = 0;; ++n) {
+        const auto key = "k" + std::to_string(n % 5);
+        std::printf("?%s %d\n", key.c_str(), n / 5); // it may be accepted now
+        std::fflush(stdout);
+        const auto status = h.tell(key, std::to_string(n / 5), std::to_string(n / 5));
+        need(status == ATTO_SAVED_OK || status == ATTO_SAVED_DUPLICATE, "accepted");
+        std::printf("%s %d\n", key.c_str(), n / 5);
+        std::fflush(stdout);
+        if (n % 3 == 0)
+            need(h.run().empty(), "nothing stops");
+    }
+}
+/// After all the crashes: every message ran once and in order.
+void after_crashes(const std::string &file) {
+    Host h(file);
+    for (int i = 0; i < 5; ++i)
+        (void)atto_saved_resume(h.table, ("k" + std::to_string(i)).c_str(), 0);
+    need(h.run().empty(), "nothing stops");
+    for (int i = 0; i < 5; ++i) {
+        const auto key = "k" + std::to_string(i);
+        const auto count = read(file, key).version;
+        std::string log = "start,";
+        for (int64_t n = 0; n < count; ++n)
+            log += std::to_string(n) + ",";
+        is(file, key, log + " " + std::to_string(count) + " " + std::to_string(count % 2), 0);
+        std::printf("%s %lld\n", key.c_str(), static_cast<long long>(count));
+    }
+}
+} // namespace
+int main(int argc, char **argv) {
+    const std::string first = argc > 2 ? argv[1] : "";
+    if (first == "crash" || first == "check") {
+        (first == "crash" ? crash : after_crashes)(argv[2]);
+        return 0;
+    }
+    directory = first;
+    carriers = argv[2];
+    for (int i = 3; i < argc; ++i) {
+        const std::string text = argv[i];
+        const auto name = text.find('='), digest = text.rfind(':');
+        images[text.substr(0, name)] = {text.substr(name + 1, digest - name - 1), text.substr(digest + 1)};
+    }
+    one_key_outlives_its_host();
+    a_failure_stops_one_key();
+    waiting_holds_no_thread();
+    closing_drops_what_runs();
+    many_keys_and_threads();
+    versions_take_over();
+    a_later_version_opens_the_file();
+    a_state_type_that_is_not_loaded();
+    outputs_of_another_program_arrive();
+    arrays_and_enums();
+    what_is_refused();
+    std::printf("PASS saved actor host: %d checks\n", checks.load());
+}
