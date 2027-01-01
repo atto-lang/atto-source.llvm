@@ -1,0 +1,16 @@
+// The runtime in the same executable calls libc's read, close, poll and free.
+// Functions of the same name in the source must not replace them.
+fnc read(int a): int { return a + 1; }
+fnc close(int a): int { return a + 2; }
+fnc poll(int a): int { return a + 3; }
+fnc free(int a): int { return a + 4; }
+fnc pipe(int a): int { return a + 5; }
+
+fnc main(): int {
+  stdio.stdout.println(read(1));
+  stdio.stdout.println(close(1));
+  stdio.stdout.println(poll(1));
+  stdio.stdout.println(free(1));
+  stdio.stdout.println(pipe(1));
+  return 7;
+}

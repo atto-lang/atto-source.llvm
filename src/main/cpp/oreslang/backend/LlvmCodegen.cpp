@@ -7050,6 +7050,16 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     pending_cleanup_v1::report(module, !wasm32_target && !cortex_m_target);
     // A zero mask starts no writer, so such programs gain no runtime import.
     if (native_main && console_mask) drain_console_before_exits(module);
+    // A complete program shares one link with the C runtime. A public `read`,
+    // `write` or `close` from the source would replace libc's for the runtime's
+    // threads too, so source functions stay private to the program. Names the
+    // compiler mints for other objects start with `__` and remain public.
+    if (native_main)
+        for (const auto& item : declarations) {
+            auto* fn = item.second;
+            if (!fn->isDeclaration() && fn->hasExternalLinkage() && !fn->getName().starts_with("__"))
+                fn->setLinkage(llvm::GlobalValue::InternalLinkage);
+        }
     std::string diagnostics;
     llvm::raw_string_ostream errors(diagnostics);
     if (llvm::verifyModule(module, &errors)) {
