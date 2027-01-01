@@ -77,6 +77,7 @@ class Crew extends Running {
     await closed;
     return reply;
   }
+  refused() { return this.lines.filter((line) => line.startsWith('main CLOSED: ')).length; }
   async kill() { this.child.kill('SIGKILL'); await this.exit; }
 }
 const all = (version) => Array(8).fill(version);
@@ -394,6 +395,38 @@ const shops = {
   },
 };
 
+// A shop whose carts take an enum. The new version knows one of its two messages,
+// at another position. Each reserved cart has one message of either kind.
+const orders = {
+  async 'old mail of reserved carts stays with the old version'(app) {
+    const { ordersV2: version } = images, share = between(version, 'ann', 'bob'), expected = split(version, share, names);
+    await app.deploy(0, 'stage', '--cohort', 'Cart', '--image', version.path, '--sha256', version.sha256, '--key-argument', '1');
+    // At 100 percent the reserved carts are to change too, and wait with their old mail.
+    for (const each of [10000, 0, 10000, share]) {
+      await app.deploy(0, 'traffic', '--cohort', 'Cart', '--percent', percent(each));
+      assert.deepEqual((await customers(app)).cart, split(version, each, names), `share ${each}`);
+    }
+    const from = app.lines.length;
+    await app.finish();
+    assert.deepEqual(app.lines.slice(from).sort(), ['v1 cart ann 1', 'v1 cart bob 1', `${expected.ann} cart ann 2`, `${expected.bob} cart bob 2`].sort());
+  },
+  async 'a customer with old mail finishes it and then changes'(app) {
+    const { ordersV2: version } = images;
+    await app.deploy(0, 'stage', '--cohort', 'Cart', '--image', version.path, '--sha256', version.sha256, '--key-argument', '1');
+    const from = app.lines.length;
+    for (let i = 0; i < 20; ++i) app.send('old');
+    await app.deploy(0, 'traffic', '--cohort', 'Cart', '--percent', '100');
+    await app.until_('a cart does not change', async () => (await app.inspect('Cart')).on_candidate === '14' && app.lines.slice(from).length + app.refused() >= 20);
+    // Every message was handled by the version that knows it, or its sender was told.
+    const handled = app.lines.slice(from).filter((line) => line.startsWith('v'));
+    assert.deepEqual(handled, handled.map((_, i) => `v1 cart ann ${i + 1}`));
+    assert.equal(handled.length + app.refused(), 20);
+    assert.deepEqual((await customers(app)).cart, split(version, 10000, names));
+    await app.deploy(0, 'promote', '--cohort', 'Cart');
+    await app.finish();
+  },
+};
+
 // These run the program several times, some on one store.
 const restarts = {
   async 'a canary in several processes promotes in all of them'(start) {
@@ -527,7 +560,17 @@ const restarts = {
 
 try {
   binaries.crew = await program('crew', crew); // also compiles the runtime that the other shares
-  [binaries.release, binaries.shop] = await Promise.all([program('release', change(crew, ['"v1 worker', '"v9 worker'])), program('shop', shop)]);
+  const order = '-> { stdio.println("v1 cart " + line); }';
+  const ordersV1 = change(shop, ['define actor Cart as', 'define enum Order { Old, Now }\ndefine actor Cart as'],
+    ['receive(ActorMail<int> mail): void using state.write {\n    val String line', 'receive(ActorMail<Order> mail): void using state.write {\n    val String line'],
+    ['stdio.println("v1 cart " + line);', `do match mail.value over\n      on Old ${order}\n      on Now ${order}\n    end`],
+    ...[...'abcdef'].flatMap((each) => [1, 2].map((number) => [`${each}${number}.send(0)`, `${each}${number}.send(Order.Now)`])),
+    ['cart.send(0)', 'cart.send(Order.Now)'], ['other.send(0)', 'other.send(Order.Now)'],
+    ['first.send(0);', 'first.send(Order.Old);\n  first.send(Order.Now);'], ['second.send(0);', 'second.send(Order.Old);\n  second.send(Order.Now);'],
+    ['    if order eq "new" do', '    if order eq "old" do\n      do match a1.send(Order.Old) over\n        on Ok(ack) -> { }\n        on Err(err) -> { stdio.println("main " + err.message); }\n      end\n    fi\n    if order eq "new" do']);
+  const ordersV2 = change(ordersV1, ['enum Order { Old, Now }', 'enum Order { Now, Later }'], ['"v1 ', '"v2 '],
+    [`on Old ${order.replace('v1', 'v2')}`, 'on Later -> { stdio.println("wrong " + line); }'], ['Order.Old', 'Order.Now']);
+  [binaries.release, binaries.shop, binaries.orders] = await Promise.all([program('release', change(crew, ['"v1 worker', '"v9 worker'])), program('shop', shop), program('orders', ordersV1)]);
   const jobs = (version, blocks) => change(crew, ['"v1 worker', `"${version} worker`], ['let int jobs = 0;', 'let int done = 0;'], ['s.jobs', 's.done'],
     ['let int done = 0;', `let int done = 0;\n  ${blocks}`]);
   const up = 'upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }', down = 'downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }';
@@ -542,10 +585,11 @@ try {
     otherState: change(crew, ['let int jobs = 0;', 'let String jobs = "";'], ['{ set s.jobs <- s.jobs + 1; return s.jobs; }', '{ set s.jobs <- "x"; return 1; }']),
     shopV2: change(shop, ['"v1 ', '"v2 ']),
     shopState: change(shop, ['"v1 ', '"v2 '], ['let int asked = 0;', 'let int total = 0;\n  upgrade from (int asked, String customer) as |old, s| -> { s.total = old.asked; s.customer = old.customer; }\n  downgrade to (int asked, String customer) as |cur, s| -> { s.asked = cur.total; s.customer = cur.customer; }'], ['s.asked + 1', 's.total + 1'], ['set s.asked', 'set s.total'], ['to_string(s.asked)', 'to_string(s.total)']),
+    ordersV2,
     noLate: change(crew, ['define actor Late', 'define actor Later'], ['spawn Late()', 'spawn Later()']),
   }).map(async ([name, source]) => { images[name] = await image(name, source); }));
   const carriers = option('carriers', '1,2,8').split(','), rounds = Number(option('rounds', '2')), only = option('only', '');
-  const chosen = [scenarios, shops, restarts].flatMap(Object.keys).filter((name) => name.includes(only));
+  const chosen = [scenarios, shops, orders, restarts].flatMap(Object.keys).filter((name) => name.includes(only));
   const cases = carriers.flatMap((each) => Array.from({ length: rounds }, () => chosen.map((name) => [name, each])).flat());
   const total = cases.length, failed = [];
   await Promise.all(Array.from({ length: 4 }, async () => {
@@ -561,6 +605,7 @@ try {
       };
       try {
         if (scenarios[name]) await scenarios[name](await start(binaries.crew));
+        else if (orders[name]) await orders[name](await start(binaries.orders));
         else if (shops[name]) await shops[name](await start(binaries.shop), start);
         else {
           const directory = mkdtempSync(join(sockets, 'r'));
