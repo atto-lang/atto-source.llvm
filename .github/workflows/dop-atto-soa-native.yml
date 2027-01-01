@@ -1,16 +1,16 @@
 name: Native AttoLang DOP SoA guest AOT smoke
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'examples/dop-cache/**'
-      - 'scripts/verify-dop-atto-aot.sh'
-      - 'scripts/test_verify_dop_atto_aot.py'
-      - 'scripts/compile-aot.sh'
-      - 'scripts/audit_no_gc_ir.rs'
-      - '.github/workflows/dop-atto-soa-native.yml'
-      - 'src/main/cpp/oreslang/**'
-      - 'CMakeLists.txt'
+      - examples/dop-cache/**
+      - scripts/verify-dop-atto-aot.sh
+      - scripts/test_verify_dop_atto_aot.py
+      - .github/workflows/dop-atto-soa-native.yml
+  schedule:
+    - cron: 24 1 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

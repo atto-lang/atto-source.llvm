@@ -1,11 +1,14 @@
 name: Full-width native LLVM closure SSA
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'src/main/cpp/**'
-      - 'CMakeLists.txt'
-      - 'tests/native_leading_scalar_ssa_full_width.mjs'
-      - '.github/workflows/native-leading-scalar-ssa-full-width.yml'
+      - tests/native_leading_scalar_ssa_full_width.mjs
+      - .github/workflows/native-leading-scalar-ssa-full-width.yml
+  schedule:
+    - cron: 48 2 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

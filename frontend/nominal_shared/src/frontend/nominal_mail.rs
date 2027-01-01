@@ -177,10 +177,13 @@ impl Parser {
         params: Vec<Parameter>,
     ) -> Result<OutsideMethod, String> {
         let targets = self.targets.len();
+        let entry = self.cover_outside(&owner, &name, params.len());
         if !self.eat(":") {
             self.need("->")?;
         }
         let result = self.ty(0)?;
+        self.cover_signature(Some(&receiver), &params, Some(&result));
+        self.cover_type(None);
         // Without a clause the receiver decides: `mut self` may write.
         let effects = if self.peek() == "using" {
             Some(self.actor_effects()?)
@@ -191,8 +194,10 @@ impl Parser {
             return Err(error("E_STATE: `using state.write` requires `mut self`"));
         }
         self.need("{")?;
-        let body = self.statements(&["}"], 0)?;
+        let mut body = self.statements(&["}"], 0)?;
         self.need("}")?;
+        self.cover_end();
+        body.splice(0..0, entry);
         if !(type_parameters.is_empty() && own_parameters.is_empty()) {
             self.no_targets_since(targets)?;
         }
@@ -510,6 +515,15 @@ impl Declarations {
     }
     pub(super) fn mail(&self, actor: usize) -> Option<&MailActorSignature> {
         self.actors.get(actor)?.mail.as_ref()
+    }
+    /// Can an ownership graph show this actor's hooks and methods? State that owns
+    /// objects or arrays is not in a graph.
+    pub(super) fn records_actor(&self, actor: usize) -> bool {
+        self.mail(actor).is_some()
+            && !self.actors[actor]
+                .fields
+                .iter()
+                .any(|field| field.ty.owner())
     }
     /// Runtime kind of every cell of a state field.
     pub(super) fn state_kinds(&self, ty: Ty) -> Result<Vec<u64>, String> {
@@ -855,6 +869,12 @@ impl Checker<'_> {
         let declared = &self.declarations.actors[actor];
         let mail = declared.mail.as_ref().expect("mail actor hook");
         let start = self.signature.name.starts_with("$actor_init_");
+        let outside = self.signature.params.iter().any(|formal| formal.ty.owner())
+            || start && mail.on_start.is_some()
+            || self.declarations.migration_of(self.signature).is_some();
+        if let Some(audit) = self.audit.as_mut().filter(|_| outside) {
+            audit.unsupported("actor hook outside bounded ownership observation");
+        }
         if let Some(body) = self.migration_body()? {
             return self.mail_task(actor, vec![], body);
         }
@@ -877,6 +897,12 @@ impl Checker<'_> {
                 [message] => *message,
                 _ => Ty::Int,
             };
+            if let Some(audit) = &mut self.audit {
+                match mail.messages.as_slice() {
+                    [message] => audit.message(0, *message),
+                    _ => audit.unsupported("mail of several types outside ownership observation"),
+                }
+            }
             self.local_types.extend([Ty::Int, Ty::Int]);
             self.locals += 2;
             captures.extend((0..3).map(|index| (index, self.local_types[index])));
@@ -917,6 +943,9 @@ impl Checker<'_> {
         if once {
             if on_start.is_none() && !returned {
                 code.push(Instruction::Return(None));
+                if let Some(audit) = &mut self.audit {
+                    audit.return_scope(scope);
+                }
             }
             let first = self.unless_restarted(code);
             code = first;
@@ -939,6 +968,9 @@ impl Checker<'_> {
         }
         if !returned {
             code.push(Instruction::Return(None));
+            if let Some(audit) = self.audit.as_mut().filter(|_| !once) {
+                audit.return_scope(scope);
+            }
         }
         self.mail_task(actor, captures, code)
     }
@@ -972,18 +1004,21 @@ impl Checker<'_> {
         vec![Instruction::If(restarted, vec![], code)]
     }
     /// `mail.value` and `mail.sequence`; the token itself is not a value.
+    /// A receive owns its message, so `take! mail.value` moves it out.
     pub(super) fn mail_member(
         &mut self,
-        scope: &Scope,
+        scope: &mut Scope,
         receiver: &Expr,
         name: &str,
+        take: bool,
     ) -> Result<Option<TypedValue>, String> {
         let Expr::Name(local) = receiver else {
             return Ok(None);
         };
-        if scope.get(local).is_none_or(|b| b.ty != Ty::MailToken) {
+        let Some(binding) = scope.get(local).filter(|b| b.ty == Ty::MailToken) else {
             return Ok(None);
-        }
+        };
+        let moved = binding.moved_fields.contains(&0);
         let mail = self.mail_actor().expect("mail token outside its actor");
         match name {
             "value" => {
@@ -991,6 +1026,33 @@ impl Checker<'_> {
                     [message] => *message,
                     members => self.union_type(members),
                 };
+                if let Some(audit) = &mut self.audit {
+                    if take {
+                        audit.take_message();
+                    } else {
+                        audit.read_message();
+                    }
+                }
+                if moved {
+                    return Err(error("use after move: mail.value was taken"));
+                }
+                if take {
+                    if !ty.owner() || matches!(ty, Ty::Union(_)) {
+                        return Err(error("take! mail.value requires one message class"));
+                    }
+                    if self.capture_limit.is_some() {
+                        return Err(error("a task cannot take the mail of its receive"));
+                    }
+                    if self.temporary_loans.contains(&0) || scope.values().any(|b| b.borrows(0)) {
+                        return Err(error(
+                            "E_BORROW: take requires an owner without any active loans",
+                        ));
+                    }
+                    let binding = scope.get_mut(local).expect("checked mail");
+                    binding.moved_fields.insert(0);
+                    self.record_exceptional_ownership(scope);
+                    return Ok(Some(TypedValue::owned(ty, Value::Local(0))));
+                }
                 let mut value = TypedValue::borrowed(ty, Value::Local(0));
                 if ty.owner() {
                     self.temporary_loans.insert(0);
@@ -1130,7 +1192,23 @@ impl Checker<'_> {
         let mut all_return = true;
         let mut continuing: Option<Scope> = None;
         let mut ends = Vec::new();
+        let (mut left, mut audit_ends) = (arms.len(), Vec::new());
+        if let Some(audit) = &mut self.audit {
+            audit.statement_end();
+        }
         for (condition, bindings, body) in arms.into_iter().rev() {
+            left -= 1;
+            // One of the arms runs, so the last one needs no branch of its own.
+            let other = self.audit.as_mut().filter(|_| left > 0).map(|audit| {
+                let (arm, other) = audit.split();
+                audit.enter(arm);
+                other
+            });
+            if let Some(audit) = &mut self.audit
+                && bindings.iter().any(|(ty, _, _)| ty.owner())
+            {
+                audit.unsupported("match on an owned part outside bounded ownership observation");
+            }
             let mut arm_scope = scope.clone();
             let mut selected = Vec::new();
             let payload = self.locals;
@@ -1165,6 +1243,12 @@ impl Checker<'_> {
                 ));
             }
             self.state_taken = taken;
+            if let Some(audit) = &mut self.audit {
+                audit_ends.push(audit.leave_branch(&arm_scope, scope));
+                if let Some(other) = other {
+                    audit.enter(other);
+                }
+            }
             selected.extend(body);
             all_return &= returned;
             if !returned {
@@ -1176,6 +1260,9 @@ impl Checker<'_> {
                 continuing = Some(arm_scope);
             }
             chain = vec![Instruction::If(condition, selected, chain)];
+        }
+        if let Some(audit) = &mut self.audit {
+            audit.join_all(&audit_ends);
         }
         Self::join_arms(scope, ends.into_iter());
         code.extend(chain);
