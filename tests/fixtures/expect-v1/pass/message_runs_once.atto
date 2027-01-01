@@ -1,0 +1,22 @@
+// exit: 1
+// order: after Some 1 | after Ok 2
+// says: call 3: bad
+// never: WRONG
+// The message runs once, before the check, whether or not it is needed.
+define class Calls as
+  pub let int n;
+  pub constructor() { self.n = 0; }
+  pub label(mut self)(): String { self.n = self.n + 1; return "call " + to_string(self.n); }
+end
+fnc some(): Option<int> { return Some(4); }
+fnc number(bool ok): Result<int, String> { if ok { return Ok(7); } return Err("bad"); }
+pub susp fnc main(): int {
+  const mut calls = new Calls();
+  val a = some().expect(calls.label());
+  stdio.println("after Some " + to_string(calls.n));
+  val b = number(true).expect(calls.label());
+  stdio.println("after Ok " + to_string(calls.n));
+  val c = number(false).expect(calls.label());
+  stdio.println("WRONG");
+  return a + b + c;
+}

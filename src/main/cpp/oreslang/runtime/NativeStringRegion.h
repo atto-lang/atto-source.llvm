@@ -41,6 +41,9 @@ int64_t ores_string_print_i64(int64_t value, int64_t newline);
 int64_t ores_string_print_bool(int64_t value, int64_t newline);
 int64_t ores_string_print_error(int64_t handle, int64_t newline);
 int64_t ores_string_print_metadata(int64_t handle, int64_t newline);
+/* Just before an uncaught throw ends the process: writes "uncaught Error: ",
+ * the text and a newline to stderr. */
+void ores_string_report_uncaught(int64_t handle);
 /* Private variadic display ABI, one bounded record. kinds holds two bits per
  * value, lowest first: 0 checked string handle, 1 int, 2 bool. */
 int64_t ores_string_print_values(const int64_t *values, int64_t kinds, int64_t count,

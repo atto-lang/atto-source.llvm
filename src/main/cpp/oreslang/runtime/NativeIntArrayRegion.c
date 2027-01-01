@@ -10,7 +10,7 @@ enum { DEFAULT_ARRAY_SLOTS = 64, MAX_ARRAY_SLOTS = 1024, MAX_ARRAY_ELEMENTS = 65
 
 typedef struct {
     int64_t* values;
-    uint64_t capacity;
+    __attribute__((aligned(8))) uint64_t capacity; // the offsets of AttoIntArrayView, on every target
     uint64_t length;
     uint64_t token;
     uint64_t parent_token; // zero for an independently owned lexical place

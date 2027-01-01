@@ -1,4 +1,4 @@
-//! Nominal graph SSA planning pinned from atto-source.cranelift 34d8af52f1f7.
+//! Nominal graph SSA planning pinned from atto-source.cranelift 259894674973.
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
 use crate::nominal_frontend::{
@@ -1162,6 +1162,11 @@ impl Lower<'_, '_> {
         value: Value,
     ) -> Result<Value, String> {
         if self.imports.http.is_some() {
+            // Only a failed `expect` writes to stderr from here. An HTTP
+            // program shows no text for a panic, so it goes without.
+            if stderr {
+                return Ok(constant(self.builder, 0));
+            }
             return Err("E_HTTP_STDIO_CONTINUATION_UNIMPLEMENTED".into());
         }
         let fd = if stderr { 2 } else { 1 };
@@ -1350,10 +1355,10 @@ impl Lower<'_, '_> {
                     }
                     Binary::Double(op) => self.double(*op, lhs, rhs),
                     Binary::BitAnd => self.builder.ins().band(lhs, rhs),
+                    Binary::BitOr => self.builder.ins().bor(lhs, rhs),
                     Binary::BitXor => self.builder.ins().bxor(lhs, rhs),
                     Binary::Rem | Binary::Mod => {
-                        let valid = self.builder.ins().icmp_imm_s(IntCC::NotEqual, rhs, 0);
-                        self.check(valid, Reason::ZeroDivisor);
+                        self.fault_unless(rhs, control::ZERO_DIVISOR);
                         // MIN rem -1 is 0, but a native remainder may trap on
                         // it. Every value rem 1 is 0 too, so divide by 1.
                         let negative_one = self.builder.ins().icmp_imm_s(IntCC::Equal, rhs, -1);

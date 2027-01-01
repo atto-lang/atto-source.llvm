@@ -124,6 +124,7 @@ struct Expression {
     std::unique_ptr<Expression> when_false;
     std::vector<std::unique_ptr<Expression>> arguments;
     std::vector<std::string> argument_names; // indexed in lexical source order
+    bool struct_literal = false; // RecordConstruct written `Point{x: 1, y: 2}`; see StructLiterals.hpp
     std::vector<GenericTypeArgument> type_arguments;
     bool type_arguments_present = false;
     mutable std::string sum_type;
@@ -382,6 +383,7 @@ struct ClassMethod {
 
 struct ClassDecl {
     bool exported = false;
+    bool is_struct = false; // `define struct`; see StructLiterals.hpp
     std::vector<ClassMethod> methods;
     std::string name;
     // Up to 16 scalar i64 or owned Array<int> fields.
@@ -545,7 +547,8 @@ struct Statement {
     // alias is compile-time-only;
     // no guest-visible pointer, dynamic handle or actor message transfer.
     std::string telemetry_operation;
-    // Throw: the literal message of `throw! new Error("...")`.
+    // Throw: the literal message of `throw! new Error("...")`. Any other String
+    // message is `expression`, and this is empty.
     std::string throw_message;
     // ForIndex: branch_local initializer, condition and checked next value.
     std::unique_ptr<Expression> loop_step;
@@ -916,6 +919,8 @@ struct ScalarGenerator {
 
 struct ModuleImport {
     bool selected_class = false;
+    // `import type Point from "./shapes.atto";` binds one struct. selected_class is also set.
+    bool selected_struct = false;
     // `import fnc name [as alias] from "path";` binds one pub function by name.
     bool selected_function = false;
     // `import extension name [as alias] from "path";` activates one extension method.

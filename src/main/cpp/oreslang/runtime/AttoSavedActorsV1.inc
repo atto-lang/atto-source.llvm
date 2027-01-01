@@ -1,0 +1,915 @@
+// The host of saved actors, included by NativeSourceRootV1.cpp in place of `main`.
+// See AttoSavedActorsV1.h.
+//
+// Each shard has a lane: an actor of the runtime that is no key of its own. The
+// host fills it with a key's state and one message, waits until everything that
+// the message started has ended, and takes the new state. In between, only the
+// actor's own scheduler lane touches it.
+#include "AttoSavedActorStoreV1.hpp"
+#include "AttoSavedActorsV1.h"
+
+static_assert(ATTO_SOURCE_ACTOR_UPGRADE && ORES_SOURCE_HAS_MAIL_ACTORS, "a host of saved actors can load versions");
+
+namespace {
+namespace saved = atto::saved_actor_v1;
+thread_local std::string saved_error, saved_name;
+
+/// One version of the table's actor type.
+struct SavedCode {
+    std::shared_ptr<MailImage> image;
+    size_t type = 0;
+    const OresSourceMailActorDescriptorV1 *descriptor = nullptr;
+    const AttoSourceMailSchemaV1 *schema = nullptr;
+    saved::State state;
+    std::vector<saved::Mail::Kind> receives; // for each ordinal
+
+    std::optional<uint64_t> ordinal(saved::Mail::Kind kind) const {
+        const auto found = std::find(receives.begin(), receives.end(), kind);
+        return found == receives.end() ? std::nullopt : std::optional<uint64_t>(found - receives.begin());
+    }
+};
+using SavedCodeRef = std::shared_ptr<const SavedCode>;
+bool saved_array(const std::vector<saved::Field> &fields) {
+    return std::any_of(fields.begin(), fields.end(), [](const auto &field) { return !field.type->columns.empty(); });
+}
+/// As OresSourceMailActorDescriptorV1::state_kinds, except that a bool is an int.
+std::vector<uint64_t> saved_kinds(const std::vector<saved::Field> &fields) {
+    std::vector<uint64_t> kinds;
+    for (const auto &field : fields) {
+        for (const bool text : field.type->text_cells)
+            kinds.push_back(text ? ORES_SOURCE_MAIL_STATE_TEXT : ORES_SOURCE_MAIL_STATE_INT);
+        kinds.insert(kinds.end(), field.type->columns.size(), ORES_SOURCE_MAIL_STATE_ARRAY);
+    }
+    return kinds;
+}
+SavedCodeRef saved_code(OresSourceRootContextV1 &context, const std::shared_ptr<MailImage> &image, const std::string &actor) {
+    const auto type = context.mail_types.find(actor);
+    const auto *descriptor = type == context.mail_types.end() ? nullptr : image->find(type->second);
+    if (!descriptor)
+        throw saved::Error("this version has no actor " + actor);
+    const auto position = mail_position(*image, type->second);
+    const auto &contract = image->contracts[position];
+    if (!valid_contract(contract) || !image->schemas)
+        throw saved::Error("actor " + actor + " has a type that cannot be compared between versions");
+    if (descriptor->init_count)
+        throw saved::Error("actor " + actor + " takes constructor arguments, which a saved actor cannot");
+    if (descriptor->serial & ORES_SOURCE_MAIL_ACTOR_ISOLATED)
+        throw saved::Error("an isolated actor cannot be a saved actor: " + actor);
+    auto code = std::make_shared<SavedCode>();
+    code->image = image;
+    code->type = type->second;
+    code->descriptor = descriptor;
+    code->schema = &image->schemas[position];
+    code->state = saved::State::read(actor, {contract.state, contract.state_bytes});
+    for (std::string_view rest(contract.messages, contract.message_bytes); !rest.empty();) {
+        const auto one = rest.substr(0, rest.find(','));
+        rest.remove_prefix(std::min(rest.size(), one.size() + 1));
+        code->receives.push_back(one == "int" ? saved::Mail::Kind::number : one == "bool" ? saved::Mail::Kind::flag
+                                 : one == "String" ? saved::Mail::Kind::text : saved::Mail::Kind::none);
+        if (code->receives.back() == saved::Mail::Kind::none)
+            throw saved::Error("actor " + actor + " receives a type other than int, bool and String, which cannot be saved");
+    }
+    auto kinds = std::vector<uint64_t>(descriptor->state_kinds, descriptor->state_kinds + descriptor->state_count);
+    std::replace(kinds.begin(), kinds.end(), uint64_t{ORES_SOURCE_MAIL_STATE_BOOL}, uint64_t{ORES_SOURCE_MAIL_STATE_INT});
+    if (kinds != saved_kinds(code->state.fields) || code->receives.size() != descriptor->message_count ||
+        code->state.fields.size() != code->schema->field_count)
+        throw saved::Error("the contract of actor " + actor + " does not fit its code");
+    return code;
+}
+
+/// What a lane gets for one turn.
+struct SavedTurn {
+    SavedCodeRef code;
+    std::unique_ptr<atto::runtime::ActorMemory> memory;
+    std::unique_ptr<MailArrays> arrays;
+    bool first = false; // make the key's first state
+    std::unique_ptr<MailMove> move; // run a migration block first. Its `old` heap has the cells `before`
+    std::vector<uint64_t> before;
+    std::optional<MailMessage> message;
+};
+auto saved_is_text(const uint64_t *kinds) {
+    return [kinds](size_t field) { return kinds[field] == ORES_SOURCE_MAIL_STATE_TEXT; };
+}
+void saved_make(SavedTurn &turn, const std::vector<uint64_t> &kinds) {
+    turn.memory = atto::runtime::ActorMemory::create(kinds.size());
+    const auto arrays = static_cast<size_t>(std::count(kinds.begin(), kinds.end(), uint64_t{ORES_SOURCE_MAIL_STATE_ARRAY}));
+    if (turn.memory && arrays)
+        turn.arrays = MailArrays::open(arrays, turn.memory->regions());
+    if (!turn.memory || (arrays && !turn.arrays))
+        throw saved::Error("no memory for the actor's heap");
+}
+void saved_fill(SavedTurn &turn, const std::vector<saved::Field> &fields, const std::vector<saved::Value> &values) {
+    const auto kinds = saved_kinds(fields);
+    saved_make(turn, kinds);
+    bool fits = true;
+    size_t at = 0, array = 0;
+    for (size_t i = 0; i < fields.size(); ++i) {
+        for (const auto &cell : values[i].cells) {
+            if (kinds[at] == ORES_SOURCE_MAIL_STATE_TEXT)
+                fits = fits && turn.memory->set_text(at, cell.text);
+            else
+                turn.memory->set_number(at, cell.number);
+            ++at;
+        }
+        for (const auto &column : values[i].columns) {
+            fits = fits && turn.arrays->load(array++, column);
+            ++at;
+        }
+    }
+    if (!fits)
+        throw saved::Error("the saved state does not fit in the actor's heap");
+    turn.memory->commit(saved_is_text(kinds.data()));
+}
+std::vector<saved::Value> saved_values(const MailActor &mail, const std::vector<saved::Field> &fields) {
+    std::vector<saved::Value> values(fields.size());
+    size_t at = 0, array = 0;
+    for (size_t i = 0; i < fields.size(); ++i) {
+        for (const bool text : fields[i].type->text_cells) {
+            auto &cell = values[i].cells.emplace_back();
+            if (text)
+                cell.text = mail.memory->text(at);
+            else
+                cell.number = mail.memory->number(at);
+            ++at;
+        }
+        for (size_t column = 0; column < fields[i].type->columns.size(); ++column, ++at)
+            values[i].columns.push_back(mail.arrays->elements(array++));
+    }
+    return values;
+}
+
+/// A new lane. Like mail_reserve, but the actor does not belong to a guest.
+LocalActor &saved_lane(OresSourceRootContextV1 &context, const SavedCode &code) {
+    LocalActor entry;
+    entry.mail = std::make_shared<MailActor>();
+    entry.mail->type = code.type;
+    entry.mail->name.assign(code.descriptor->name_utf8, code.descriptor->name_bytes);
+    entry.mail->lane = std::make_unique<MailLane>();
+    entry.owner_task = -1;
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    OresNativeActorRef parent{};
+    if (context.next_actor_slot > max_actor_slots)
+        throw saved::Error("the host has no room for this many shards");
+    if (spawn_parent_locked(context, false, parent) != ORES_SOURCE_OP_OK ||
+        !(entry.ref = spawn_registered_actor_locked(context, parent, false)).scheduler_domain)
+        throw saved::Error("the runtime refuses another actor");
+    entry.id = context.new_handle();
+    const auto id = entry.id;
+    auto &lane = context.actors.emplace(id, std::move(entry)).first->second;
+    context.mail_slots[lane.ref.actor_slot] = &lane;
+    return lane;
+}
+void saved_lane_start(OresSourceRootContextV1 &context, LocalActor &actor, SavedTurn turn) {
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    auto &mail = *actor.mail;
+    auto &lane = *mail.lane;
+    require(!mail.spawned && !mail.ended && mail.frames.empty() && mail.inbox.empty());
+    lane.failed = nullptr;
+    lane.convert = turn.move != nullptr;
+    mail.arrays.reset(); // before the heap they are in
+    mail.memory = std::move(turn.memory);
+    mail.arrays = std::move(turn.arrays);
+    mail.route = mail.code = {MailLease(*turn.code->image), turn.code->descriptor};
+    mail.move = std::move(turn.move);
+    if (mail.move) {
+        lane.before_kinds = std::move(turn.before);
+        lane.before = *turn.code->descriptor;
+        lane.before.state_kinds = lane.before_kinds.data();
+        lane.before.state_count = lane.before_kinds.size();
+        mail.code.descriptor = &lane.before;
+    }
+    mail.settled.clear();
+    mail.started = !turn.first;
+    mail.start_counted = turn.first;
+    context.mail_outstanding += turn.first;
+    if (turn.message) {
+        turn.message->sequence = mail.next_sequence++;
+        mail.waiting_bytes += turn.message->bytes;
+        ++mail.outstanding;
+        ++context.mail_outstanding;
+        mail.inbox.push_back(std::move(*turn.message));
+    }
+    mail.spawned = true;
+    mail_kick_locked(context, actor);
+}
+/// False if it has not ended by then. Without a time it waits for the end.
+bool saved_lane_wait(OresSourceRootContextV1 &context, LocalActor &actor, std::optional<std::chrono::milliseconds> wait) {
+    std::unique_lock<std::mutex> lock(context.mailbox_mutex);
+    const auto rests = [&] { return !actor.mail->spawned; };
+    if (wait)
+        return actor.mail->lane->rested.wait_for(lock, *wait, rests);
+    actor.mail->lane->rested.wait(lock, rests);
+    return true;
+}
+/// The state after a turn that has ended. Throws if the turn failed.
+saved::Bytes saved_lane_take(OresSourceRootContextV1 &context, LocalActor &actor, const SavedCode &code) {
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    auto &mail = *actor.mail;
+    const auto drop = [](MailActor *of) {
+        of->arrays.reset();
+        of->memory.reset();
+    };
+    const std::unique_ptr<MailActor, decltype(drop)> after(&mail, drop);
+    if (mail.lane->failed)
+        throw saved::Error(mail.lane->failed);
+    return saved::encode(code.state.fields, saved_values(mail, code.state.fields));
+}
+} // namespace
+
+struct AttoSavedHostV1 {
+    OresSourceRootContextV1 context;
+    std::mutex mutex; // of the list of images and of `tables`
+    std::vector<std::unique_ptr<AttoSavedTableV1>> tables;
+    explicit AttoSavedHostV1(ProcessOptions options) : context(std::move(options)) {}
+};
+struct AttoSavedTableV1 {
+  private:
+    struct Active { // a key that this table owns in the store
+        int64_t epoch = 0;
+        saved::Snapshot saved;
+        std::deque<saved::Record> waiting;
+    };
+    struct Stop {
+        std::string reason;
+        uint64_t version = 0;
+    };
+    struct Shard {
+        LocalActor *lane = nullptr;
+        SavedCodeRef code;
+        uint64_t epoch = 1;
+        bool busy = false;    // one thread works for it, or its lane runs
+        bool running = false; // the lane has a message, or has ended it
+        std::string key;      // of that message
+        std::deque<std::string> ready;
+        std::set<std::string> queued; // the same keys
+        std::map<std::string, Active> active;
+        std::map<std::string, Stop> stopped;
+
+        void schedule(const std::string &key) {
+            if (queued.insert(key).second)
+                ready.push_back(key);
+        }
+        void unschedule(const std::string &key) {
+            if (queued.erase(key))
+                ready.erase(std::find(ready.begin(), ready.end(), key));
+        }
+    };
+    // Keys without work that a shard keeps in memory. Loading one again costs a write.
+    static constexpr size_t idle_keys = 256;
+
+    AttoSavedHostV1 &host_;
+    const std::string tenant_, domain_, actor_, address_;
+    const AttoSavedSinkV1 sink_;
+    void *const sink_context_;
+    std::mutex mutex_; // of everything below but the first lane
+    saved::Store store_;
+    std::map<uint64_t, SavedCodeRef> versions_; // by image
+    std::vector<Shard> shards_;
+    std::mutex first_mutex_; // of `first_`. Taken before the other one
+    LocalActor *first_ = nullptr; // makes the first state of keys
+
+    saved::Address at(const std::string &key) const { return {tenant_, domain_, actor_, key}; }
+
+    // The canonical address of a key and its shard, as in VirtualActorAddressV1 of
+    // atto-source.java and AttoVirtualActorAddressV1 of atto-source.net. They take
+    // text in Unicode normal form C, which this runtime cannot check.
+    static std::string part(std::string_view value, const char *what, size_t most) {
+        if (value.empty() || value.size() > most || value.find_first_not_of(' ') == value.npos ||
+            std::any_of(value.begin(), value.end(), [](char c) { return c < ' ' || c > '~'; }))
+            throw saved::Error(std::string("a ") + what + " has 1 to " + std::to_string(most) + " ASCII characters, not all of them blank");
+        static constexpr char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        std::string out = ".";
+        for (size_t i = 0; i < value.size(); i += 3) {
+            const auto byte = [&](size_t k) { return i + k < value.size() ? static_cast<uint32_t>(value[i + k]) : 0u; };
+            const uint32_t bits = byte(0) << 16 | byte(1) << 8 | byte(2);
+            for (size_t k = 0; k <= std::min<size_t>(3, value.size() - i); ++k)
+                out += digits[bits >> (18 - 6 * k) & 63];
+        }
+        return out;
+    }
+
+    /// The state that another version saved, or this one.
+    SavedTurn load(const SavedCodeRef &to, const std::string &schema, const saved::Bytes &bytes) const {
+        SavedTurn turn;
+        turn.code = to;
+        const auto &fields = to->state.fields;
+        if (schema == to->state.schema) {
+            saved_fill(turn, fields, saved::decode(fields, bytes));
+            return turn;
+        }
+        std::vector<std::pair<std::string, std::string>> old;
+        for (const auto &[id, version] : versions_)
+            if (version->state.schema == schema && old.empty())
+                for (const auto &field : version->state.fields)
+                    old.emplace_back(field.name, field.type->name);
+        if (old.empty()) {
+            const auto description = store_.description(schema);
+            if (!description)
+                throw saved::Error("the file does not say what fields the saved state has");
+            old = saved::described(actor_, *description);
+        }
+        const auto is = [](const saved::Field &field, const auto &pair) { return field.name == pair.first && field.type->name == pair.second; };
+        const auto by_block = [&](const AttoSourceMailMigrationV1 &block, const SavedCode &owner, MailPlan plan,
+                                  const std::vector<saved::Field> &before, const std::vector<saved::Value> &values) {
+            if (saved_array(before) || saved_array(fields))
+                throw saved::Error("a migration block cannot carry an array");
+            saved_fill(turn, before, values);
+            plan.hook = &block.hook;
+            plan.owner = owner.image.get();
+            turn.before = saved_kinds(before);
+            turn.move = std::make_unique<MailMove>();
+            turn.move->old = std::move(turn.memory);
+            turn.move->plan = std::move(plan);
+            turn.move->to = {MailLease(*to->image), to->descriptor};
+            saved_make(turn, saved_kinds(fields));
+        };
+        for (uint64_t i = 0; i < to->schema->migration_count; ++i) {
+            const auto &block = to->schema->migrations[i];
+            if (block.reverse || block.field_count != old.size())
+                continue;
+            std::vector<saved::Field> before, stored;
+            for (uint64_t j = 0; j < block.field_count; ++j)
+                before.push_back(saved::read_field({block.fields[j].text, block.fields[j].text_bytes}));
+            std::vector<size_t> places; // in `before`, of each stored field
+            for (const auto &pair : old)
+                for (size_t j = 0; j < before.size(); ++j)
+                    if (is(before[j], pair)) {
+                        stored.push_back(before[j]);
+                        places.push_back(j);
+                    }
+            if (stored.size() != old.size())
+                continue;
+            auto values = saved::decode(stored, bytes);
+            std::vector<saved::Value> ordered(values.size());
+            for (size_t j = 0; j < values.size(); ++j)
+                ordered[places[j]] = std::move(values[j]);
+            MailPlan plan;
+            plan.read = own_cells(saved_kinds(before).size());
+            plan.write = own_cells(to->descriptor->state_count);
+            by_block(block, *to, std::move(plan), before, ordered);
+            return turn;
+        }
+        for (const auto &[id, from] : versions_)
+            for (uint64_t i = 0; from->state.schema == schema && i < from->schema->migration_count; ++i) {
+                MailPlan plan;
+                if (const auto &block = from->schema->migrations[i]; block.reverse && same_fields(block, *to->schema, plan.write)) {
+                    plan.read = own_cells(from->descriptor->state_count);
+                    by_block(block, *from, std::move(plan), from->state.fields, saved::decode(from->state.fields, bytes));
+                    return turn;
+                }
+            }
+        std::vector<saved::Field> stored;
+        std::vector<saved::Value> values(fields.size());
+        std::vector<size_t> places;
+        for (const auto &pair : old) {
+            const auto found = std::find_if(fields.begin(), fields.end(), [&](const auto &field) { return is(field, pair); });
+            if (found == fields.end())
+                throw saved::Error("the saved field " + pair.first + " is gone or has another type, and no migration block says what becomes of it");
+            stored.push_back(*found);
+            places.push_back(static_cast<size_t>(found - fields.begin()));
+        }
+        auto decoded = saved::decode(stored, bytes);
+        std::vector<bool> known(fields.size(), false);
+        for (size_t i = 0; i < places.size(); ++i) {
+            known[places[i]] = true;
+            values[places[i]] = std::move(decoded[i]);
+        }
+        for (size_t i = 0; i < fields.size(); ++i) {
+            const auto &made = to->schema->fields[i];
+            if (known[i])
+                continue;
+            if (!made.has_default)
+                throw saved::Error("the new field " + fields[i].name + " has no literal to start from, and no migration block gives it a value");
+            values[i].cells.resize(fields[i].type->text_cells.size());
+            if (fields[i].type->text_cells.at(0))
+                values[i].cells[0].text.assign(made.default_bytes ? made.default_text : "", made.default_bytes);
+            else
+                values[i].cells[0].number = made.default_word;
+        }
+        saved_fill(turn, fields, values);
+        return turn;
+    }
+    static MailMessage message(const SavedCode &code, const saved::Mail &mail) {
+        const auto ordinal = code.ordinal(mail.kind);
+        if (!ordinal)
+            throw saved::Error("this version does not receive a message of this type");
+        MailMessage out;
+        out.ordinal = *ordinal;
+        out.type = code.image->message_type(code.type);
+        out.payload.scalar = mail.number;
+        out.payload.text = mail.text;
+        out.bytes = mail_bytes(out.payload);
+        return out;
+    }
+
+    /// Before a version runs: can it take up what the file holds? No state is changed.
+    SavedCodeRef version(uint64_t id) {
+        if (const auto known = versions_.find(id); known != versions_.end())
+            return known->second;
+        std::shared_ptr<MailImage> image;
+        SavedCodeRef code;
+        {
+            std::lock_guard<std::mutex> guard(host_.mutex);
+            image = mail_image(host_.context, id);
+            if (!image)
+                throw saved::Error("no version " + std::to_string(id) + " is loaded");
+            code = saved_code(host_.context, image, actor_);
+        }
+        for (const auto &group : store_.saved_states(tenant_, domain_, actor_))
+            (void)load(code, group.schema, group.sample);
+        for (const auto &group : store_.waiting_messages(tenant_, domain_, actor_))
+            if (const auto mail = saved::decode_mail(group.greatest); !code->ordinal(mail.kind))
+                throw saved::Error("messages wait that this version does not receive: " + std::to_string(group.messages));
+        // While some shards run another version, a shard may have to go back to it.
+        versions_.emplace(id, code);
+        try {
+            std::vector<saved::Value> zero(code->state.fields.size());
+            for (size_t i = 0; i < zero.size(); ++i) {
+                zero[i].cells.resize(code->state.fields[i].type->text_cells.size());
+                zero[i].columns.resize(code->state.fields[i].type->columns.size());
+            }
+            const auto state = saved::encode(code->state.fields, zero);
+            for (const auto &shard : shards_) {
+                (void)load(shard.code, code->state.schema, state);
+                if (shard.code->receives != code->receives)
+                    throw saved::Error("the two receive different types of messages");
+            }
+        } catch (const std::exception &failure) {
+            versions_.erase(id);
+            throw saved::Error(std::string("the version that runs now could not take over from this one: ") + failure.what());
+        }
+        return code;
+    }
+
+    AttoSavedStatusV1 stop(Shard &shard, const std::string &key, const std::string &reason) {
+        shard.active.erase(key);
+        shard.stopped[key] = {reason, shard.code->image->id};
+        saved_error = reason;
+        return ATTO_SAVED_STOPPED;
+    }
+    /// A table keeps every key that has work, and some of the others.
+    static void settle(Shard &shard, const std::string &key) {
+        const auto found = shard.active.find(key);
+        if (found == shard.active.end())
+            return;
+        if (!found->second.waiting.empty())
+            shard.schedule(key);
+        else if (shard.active.size() > idle_keys)
+            shard.active.erase(found);
+    }
+    /// Takes the key over in the store and sends what its last owner left unsent.
+    /// The shard is busy; the sink runs without the lock.
+    Active &activate(std::unique_lock<std::mutex> &lock, Shard &shard, const std::string &key) {
+        if (const auto found = shard.active.find(key); found != shard.active.end())
+            return found->second;
+        saved::Store::Transaction taking(store_);
+        auto taken = store_.activate(at(key));
+        taking.commit();
+        auto &active = shard.active[key]; // at once, so that it gets the messages that the sink sends
+        active.epoch = taken.epoch;
+        active.saved = std::move(taken.saved);
+        active.waiting.assign(std::make_move_iterator(taken.inbox.begin()), std::make_move_iterator(taken.inbox.end()));
+        for (const auto &output : taken.outbox) {
+            const auto mail = saved::decode_mail(output.payload);
+            if (mail.kind == saved::Mail::Kind::none)
+                throw saved::Error("an output waits whose type is not supported here");
+            const AttoSavedValueV1 value{mail.kind == saved::Mail::Kind::number ? ATTO_SAVED_INT
+                                         : mail.kind == saved::Mail::Kind::flag ? ATTO_SAVED_BOOL : ATTO_SAVED_STRING,
+                                         mail.number, mail.text.data(), mail.text.size()};
+            lock.unlock();
+            const bool delivered = sink_ && sink_(sink_context_, key.c_str(), output.id.c_str(), &value) == 0;
+            lock.lock();
+            if (!delivered)
+                throw saved::Error("an output was not delivered: " + output.id);
+            saved::Store::Transaction noting(store_);
+            store_.check_owner(at(key), active.epoch);
+            store_.acknowledge(at(key), output.id);
+            noting.commit();
+        }
+        return active;
+    }
+    void save(Active &active, const SavedCode &code, const std::string &key, saved::Bytes state, bool with_message) {
+        saved::Snapshot next{code.state.schema, active.saved.version + 1, std::move(state)};
+        saved::Store::Transaction saving(store_);
+        if (with_message)
+            store_.check_turn(at(key), active.epoch, active.waiting.front().id, next.version, active.saved.schema);
+        else
+            store_.check_owner(at(key), active.epoch);
+        if (next.schema != active.saved.schema)
+            store_.describe(code.state);
+        if (with_message)
+            store_.save_turn(at(key), active.waiting.front().id, next, active.saved.schema, {});
+        else
+            store_.convert(at(key), next, active.saved.schema);
+        saving.commit();
+        active.saved = std::move(next);
+        if (with_message)
+            active.waiting.pop_front();
+    }
+    Shard &shard_at(uint32_t shard) {
+        if (shard >= shards_.size())
+            throw saved::Error("the table has no shard " + std::to_string(shard));
+        return shards_[shard];
+    }
+
+  public:
+    AttoSavedTableV1(AttoSavedHostV1 &host, const AttoSavedTableOptionsV1 &options)
+        : host_(host), tenant_(options.tenant), domain_(options.domain), actor_(options.actor),
+          address_("atto-va1" + part(domain_, "domain", 128) + part(actor_, "actor type", 128)), sink_(options.sink),
+          sink_context_(options.context), store_(options.file) {
+        (void)part(tenant_, "tenant", 128);
+        if (!options.shards || options.shards >= max_actor_slots)
+            throw saved::Error("a table has 1 to " + std::to_string(max_actor_slots - 1) + " shards");
+        const auto code = version(options.version);
+        {
+            saved::Store::Transaction describing(store_);
+            store_.describe(code->state);
+            describing.commit();
+        }
+        shards_.resize(options.shards);
+        first_ = &saved_lane(host.context, *code);
+        for (auto &shard : shards_) {
+            shard.lane = &saved_lane(host.context, *code);
+            shard.code = code;
+        }
+    }
+    uint32_t shard_of(const std::string &key) const {
+        uint64_t remainder = 0;
+        for (const auto byte : atto::event_sourced_v1::sha256(address_ + part(key, "key", 256)))
+            remainder = (remainder * 256 + byte) % shards_.size();
+        return static_cast<uint32_t>(remainder);
+    }
+    AttoSavedStatusV1 tell(const std::string &key, const saved::Record &message, saved::Mail::Kind kind) {
+        auto &shard = shards_[shard_of(key)];
+        if (message.id.empty() || message.id.size() > 1024 || !saved::valid_utf8(message.id))
+            throw saved::Error("a message ID has 1 to 1024 bytes of UTF-8");
+        std::unique_lock<std::mutex> lock(mutex_);
+        const auto code = shard.code;
+        if (!code->ordinal(kind))
+            throw saved::Error("actor " + actor_ + " does not receive a message of this type");
+        std::optional<saved::Bytes> first;
+        if (!shard.active.count(key) && !store_.exists(at(key))) {
+            // Without the table's lock: on_start may take its time.
+            lock.unlock();
+            std::lock_guard<std::mutex> making(first_mutex_);
+            lock.lock();
+            if (!store_.exists(at(key))) { // another thread may have been first
+                lock.unlock();
+                SavedTurn turn;
+                turn.code = code;
+                turn.first = true;
+                saved_make(turn, saved_kinds(code->state.fields));
+                saved_lane_start(host_.context, *first_, std::move(turn));
+                (void)saved_lane_wait(host_.context, *first_, std::nullopt);
+                first = saved_lane_take(host_.context, *first_, *code);
+                lock.lock();
+            }
+        }
+        saved::Store::Transaction accepting(store_);
+        if (first) {
+            store_.describe(code->state);
+            (void)store_.bootstrap(at(key), code->state.schema, *first);
+        }
+        const bool fresh = store_.enqueue(at(key), message);
+        accepting.commit();
+        if (const auto found = shard.active.find(key); fresh && found != shard.active.end())
+            found->second.waiting.push_back(message);
+        if (!shard.stopped.count(key) && !(shard.running && shard.key == key)) // that one looks again when it ends
+            shard.schedule(key);
+        return fresh ? ATTO_SAVED_OK : ATTO_SAVED_DUPLICATE;
+    }
+    AttoSavedStatusV1 start(uint32_t number) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        auto &shard = shard_at(number);
+        if (shard.busy)
+            return ATTO_SAVED_BUSY;
+        while (!shard.ready.empty()) {
+            const auto key = saved_name = shard.ready.front();
+            shard.unschedule(key);
+            shard.busy = true;
+            try {
+                auto &active = activate(lock, shard, key);
+                if (active.waiting.empty()) {
+                    shard.busy = false;
+                    settle(shard, key);
+                    continue;
+                }
+                const auto mail = saved::decode_mail(active.waiting.front().payload);
+                auto turn = load(shard.code, active.saved.schema, active.saved.state);
+                turn.message = message(*shard.code, mail);
+                saved_lane_start(host_.context, *shard.lane, std::move(turn));
+                shard.unschedule(key); // the sink may have sent it a message
+                shard.running = true;
+                shard.key = key;
+                return ATTO_SAVED_OK;
+            } catch (const std::exception &failure) {
+                shard.busy = false;
+                shard.unschedule(key);
+                return stop(shard, key, failure.what());
+            }
+        }
+        return ATTO_SAVED_IDLE;
+    }
+    AttoSavedStatusV1 finish(uint32_t number, std::optional<std::chrono::milliseconds> wait) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        auto &shard = shard_at(number);
+        if (!shard.running)
+            return shard.busy ? ATTO_SAVED_BUSY : ATTO_SAVED_IDLE;
+        lock.unlock();
+        if (!saved_lane_wait(host_.context, *shard.lane, wait))
+            return ATTO_SAVED_BUSY;
+        lock.lock();
+        if (!shard.running) // another thread has saved it
+            return ATTO_SAVED_IDLE;
+        shard.running = shard.busy = false;
+        const auto key = saved_name = shard.key;
+        try {
+            save(shard.active.at(key), *shard.code, key, saved_lane_take(host_.context, *shard.lane, *shard.code), true);
+        } catch (const std::exception &failure) {
+            // A commit that failed may have happened. Only a new activation can tell.
+            return stop(shard, key, failure.what());
+        }
+        settle(shard, key);
+        return ATTO_SAVED_OK;
+    }
+    AttoSavedStatusV1 status(const std::string &key) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto &stopped = shards_[shard_of(key)].stopped;
+        const auto found = stopped.find(key);
+        if (found == stopped.end())
+            return ATTO_SAVED_OK;
+        saved_error = found->second.reason;
+        return ATTO_SAVED_STOPPED;
+    }
+    AttoSavedStatusV1 resume(const std::string &key, bool discard) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto &shard = shards_[shard_of(key)];
+        const bool stopped = shard.stopped.count(key) != 0;
+        if (!stopped && !store_.exists(at(key)))
+            return ATTO_SAVED_OK;
+        if (stopped && discard) {
+            saved::Store::Transaction dropping(store_);
+            const auto taken = store_.activate(at(key));
+            if (!taken.inbox.empty()) {
+                const auto version = taken.saved.version + 1;
+                store_.check_turn(at(key), taken.epoch, taken.inbox.front().id, version, taken.saved.schema);
+                store_.save_turn(at(key), taken.inbox.front().id, {taken.saved.schema, version, taken.saved.state}, taken.saved.schema, {});
+            }
+            dropping.commit();
+        }
+        shard.stopped.erase(key);
+        if (!(shard.running && shard.key == key))
+            shard.schedule(key);
+        return ATTO_SAVED_OK;
+    }
+    uint64_t retry(uint64_t version) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        uint64_t count = 0;
+        for (auto &shard : shards_)
+            for (auto stop = shard.stopped.begin(); stop != shard.stopped.end();) {
+                if (stop->second.version != version) {
+                    ++stop;
+                    continue;
+                }
+                shard.schedule(stop->first);
+                stop = shard.stopped.erase(stop);
+                ++count;
+            }
+        return count;
+    }
+    AttoSavedStatusV1 move(uint32_t number, uint64_t version, uint64_t &epoch) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto &shard = shard_at(number);
+        if (epoch != shard.epoch)
+            return ATTO_SAVED_STALE_EPOCH;
+        if (shard.code->image->id == version)
+            return ATTO_SAVED_OK;
+        if (shard.busy)
+            return ATTO_SAVED_BUSY;
+        shard.code = this->version(version);
+        epoch = ++shard.epoch;
+        return ATTO_SAVED_OK;
+    }
+    AttoSavedStatusV1 convert(const std::string &after, uint32_t limit, std::optional<std::string> &last, uint32_t &converted, uint32_t &failed) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const auto code = shards_[0].code;
+        if (std::any_of(shards_.begin(), shards_.end(), [&](const auto &shard) { return shard.code != code; }))
+            throw saved::Error("the shards run different versions");
+        const auto keys = store_.saved_by_others(tenant_, domain_, actor_, code->state.schema, after, limit);
+        for (const auto &key : keys) {
+            auto &shard = shards_[shard_of(key)];
+            // One that has work is converted by it.
+            if (shard.busy || shard.code != code || shard.queued.count(key))
+                continue;
+            if (shard.stopped.count(key)) {
+                ++failed;
+                continue;
+            }
+            shard.busy = true;
+            try {
+                auto &active = activate(lock, shard, key);
+                if (active.saved.schema != code->state.schema) {
+                    auto turn = load(code, active.saved.schema, active.saved.state);
+                    saved_lane_start(host_.context, *shard.lane, std::move(turn));
+                    lock.unlock();
+                    (void)saved_lane_wait(host_.context, *shard.lane, std::nullopt); // a block never waits
+                    lock.lock();
+                    save(active, *code, key, saved_lane_take(host_.context, *shard.lane, *code), false);
+                    ++converted;
+                }
+                shard.busy = false;
+                settle(shard, key);
+            } catch (const std::exception &failure) {
+                shard.busy = false;
+                shard.unschedule(key);
+                (void)stop(shard, key, failure.what());
+                ++failed;
+            }
+        }
+        last = keys.size() < limit ? std::nullopt : std::optional(keys.back());
+        return ATTO_SAVED_OK;
+    }
+};
+
+namespace {
+template <typename Call> AttoSavedStatusV1 saved_call(Call call) {
+    saved_error.clear();
+    try {
+        return call();
+    } catch (const std::exception &failure) {
+        saved_error = failure.what();
+        return ATTO_SAVED_ERROR;
+    }
+}
+void saved_require(bool valid) {
+    if (!valid)
+        throw saved::Error("invalid argument");
+}
+saved::Mail saved_mail(const AttoSavedValueV1 *value) {
+    saved_require(value && value->kind >= ATTO_SAVED_INT && value->kind <= ATTO_SAVED_STRING);
+    saved::Mail mail;
+    if (value->kind == ATTO_SAVED_STRING) {
+        saved_require(value->text || !value->text_bytes);
+        mail.kind = saved::Mail::Kind::text;
+        mail.text.assign(value->text ? value->text : "", value->text_bytes);
+    } else {
+        mail.kind = value->kind == ATTO_SAVED_INT ? saved::Mail::Kind::number : saved::Mail::Kind::flag;
+        mail.number = value->kind == ATTO_SAVED_INT ? value->number : value->number != 0;
+    }
+    return mail;
+}
+// As `retire` does for a program whose main has returned. What a receive cleans up
+// has its usual time.
+void saved_close(OresSourceRootContextV1 &context) {
+    const auto stop = [&] {
+        for (auto &[id, actor] : context.actors)
+            if (!actor.stopped)
+                mail_force_locked(context, actor);
+    };
+    const auto deadline = now_ns() + cleanup_deadline_ns;
+    {
+        std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+        context.retiring = true;
+        stop();
+    }
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+            if (std::all_of(context.actors.begin(), context.actors.end(), [](const auto &item) { return item.second.stopped; }))
+                break;
+            if (now_ns() >= deadline && !context.cleanup_over.exchange(true))
+                stop();
+        }
+        std::unique_lock<std::mutex> lock(context.finish_mutex);
+        context.finished.wait_for(lock, std::chrono::milliseconds(10));
+    }
+#if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
+    close_files(context);
+#endif
+    close_vm(context);
+}
+} // namespace
+
+const char *atto_saved_error(void) { return saved_error.c_str(); }
+AttoSavedStatusV1 atto_saved_open(int count, const char *const *list, AttoSavedHostV1 **out) {
+    return saved_call([&] {
+        saved_require(out && count >= 0 && (list || !count));
+        std::vector<std::string> copies{"saved-actors"};
+        copies.insert(copies.end(), list, list + count);
+        std::vector<char *> arguments;
+        for (auto &copy : copies)
+            arguments.push_back(copy.data());
+        auto parsed = options(static_cast<int>(arguments.size()), arguments.data());
+        if (parsed.actor_control >= 0 || !parsed.actor_deploy_socket.empty() || !parsed.actor_deploy_service.empty())
+            throw saved::Error("saved actors do not take versions from `atto deploy` yet");
+        auto host = std::make_unique<AttoSavedHostV1>(std::move(parsed));
+        auto &context = host->context;
+        context.stdio = {-1, 1, 2};
+#if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
+        open_files(context);
+#endif
+#if defined(ATTO_SOURCE_ENV) && ATTO_SOURCE_ENV
+        open_environment(context.config.env);
+#endif
+        require(load_descriptors(context) && load_pipe_descriptors(context) && load_mail_descriptors(context));
+        open_vm(context);
+        *out = host.release();
+        return ATTO_SAVED_OK;
+    });
+}
+AttoSavedStatusV1 atto_saved_load(AttoSavedHostV1 *host, const char *path, const char *sha256, uint64_t *version) {
+    return saved_call([&] {
+        saved_require(host && path && sha256 && version);
+        std::lock_guard<std::mutex> guard(host->mutex);
+        switch (upgrade_load(host->context, path, sha256, *version)) {
+        case ATTO_UPGRADE_OK:
+            return ATTO_SAVED_OK;
+        case ATTO_UPGRADE_RESOURCE_LIMIT:
+            throw saved::Error("too many versions are loaded");
+        default:
+            throw saved::Error("this file is not a version that the host can load, or has another SHA-256");
+        }
+    });
+}
+void atto_saved_close(AttoSavedHostV1 *host) {
+    if (!host)
+        return;
+    saved_close(host->context);
+    delete host;
+}
+AttoSavedStatusV1 atto_saved_table_open(AttoSavedHostV1 *host, const AttoSavedTableOptionsV1 *options, AttoSavedTableV1 **out) {
+    return saved_call([&] {
+        saved_require(host && options && out && options->file && options->tenant && options->domain && options->actor);
+        auto table = std::make_unique<AttoSavedTableV1>(*host, *options);
+        std::lock_guard<std::mutex> guard(host->mutex);
+        *out = host->tables.emplace_back(std::move(table)).get();
+        return ATTO_SAVED_OK;
+    });
+}
+AttoSavedStatusV1 atto_saved_tell(AttoSavedTableV1 *table, const char *key, const char *message_id, const AttoSavedValueV1 *value) {
+    return saved_call([&] {
+        saved_require(table && key && message_id);
+        const auto mail = saved_mail(value);
+        return table->tell(key, {message_id, saved::encode(mail)}, mail.kind);
+    });
+}
+int atto_saved_shard(AttoSavedTableV1 *table, const char *key, uint32_t *shard) {
+    return saved_call([&] {
+        saved_require(table && key && shard);
+        *shard = table->shard_of(key);
+        return ATTO_SAVED_OK;
+    });
+}
+AttoSavedStatusV1 atto_saved_start(AttoSavedTableV1 *table, uint32_t shard) {
+    return saved_call([&] {
+        saved_require(table);
+        return table->start(shard);
+    });
+}
+AttoSavedStatusV1 atto_saved_finish(AttoSavedTableV1 *table, uint32_t shard, int64_t wait_ms, const char **key) {
+    return saved_call([&] {
+        saved_require(table);
+        // A condition variable adds the wait to the clock: a week is as good as longer.
+        const auto wait = std::chrono::milliseconds(std::min<int64_t>(wait_ms, 604800000));
+        const auto status = table->finish(shard, wait_ms < 0 ? std::nullopt : std::optional(wait));
+        if (key)
+            *key = status == ATTO_SAVED_OK || status == ATTO_SAVED_STOPPED ? saved_name.c_str() : nullptr;
+        return status;
+    });
+}
+AttoSavedStatusV1 atto_saved_dispatch(AttoSavedTableV1 *table, uint32_t shard, const char **key) {
+    const auto started = atto_saved_start(table, shard);
+    if (key)
+        *key = started == ATTO_SAVED_STOPPED ? saved_name.c_str() : nullptr;
+    return started == ATTO_SAVED_OK ? atto_saved_finish(table, shard, -1, key) : started;
+}
+AttoSavedStatusV1 atto_saved_key(AttoSavedTableV1 *table, const char *key) {
+    return saved_call([&] {
+        saved_require(table && key);
+        return table->status(key);
+    });
+}
+AttoSavedStatusV1 atto_saved_resume(AttoSavedTableV1 *table, const char *key, int discard) {
+    return saved_call([&] {
+        saved_require(table && key);
+        return table->resume(key, discard != 0);
+    });
+}
+uint64_t atto_saved_retry(AttoSavedTableV1 *table, uint64_t version) { return table ? table->retry(version) : 0; }
+AttoSavedStatusV1 atto_saved_move(AttoSavedTableV1 *table, uint32_t shard, uint64_t version, uint64_t *epoch) {
+    return saved_call([&] {
+        saved_require(table && epoch);
+        return table->move(shard, version, *epoch);
+    });
+}
+AttoSavedStatusV1 atto_saved_convert(AttoSavedTableV1 *table, const char *after, uint32_t limit, const char **last,
+                                     uint32_t *converted, uint32_t *stopped) {
+    return saved_call([&] {
+        saved_require(table && limit && last && converted && stopped);
+        *converted = *stopped = 0;
+        std::optional<std::string> end;
+        const auto status = table->convert(after ? after : "", limit, end, *converted, *stopped);
+        *last = end ? (saved_name = *end).c_str() : nullptr;
+        return status;
+    });
+}

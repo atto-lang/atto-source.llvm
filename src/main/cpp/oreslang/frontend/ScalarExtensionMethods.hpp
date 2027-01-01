@@ -156,7 +156,7 @@ public:
                 const auto found = classes_.find(self.class_name);
                 if (found == classes_.end() || own_classes_.count(found->second))
                     fail("E_EXTENSION_RECEIVER: '" + self.class_name +
-                         "' is not a class imported from another file", entry.offset);
+                         "' is not a class or struct imported from another file", entry.offset);
                 extension.receiver = found->second;
             }
             check_class_member(extension, name);
