@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Compiles the versions of two saved actors and a host program, and runs its checks.
-//   node tests/saved_actor_host_v1.mjs --compiler PATH [--sanitize 1|thread] [--carriers 1,4] [--kills 20]
+//   node tests/saved_actor_host_v1.mjs --compiler PATH [--sanitize 1|thread] [--carriers 1,4] [--kills 20] [--also COMMAND]
+// COMMAND is the host of another backend that understands `crash FILE`, like
+// verification/Ores.Net.DurableGeneralActors of atto-source.net. Then the two are
+// killed in turn on the same file.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
@@ -63,8 +66,10 @@ try {
   // Kill a program that tells and runs messages, and start it again on its file.
   const file = join(work, 'killed.db'), accepted = {}, tried = {};
   const kills = Number(option('kills', '20'));
+  const hosts = [[binary], ...(option('also') ? [option('also').split(' ')] : [])];
+  const gains = hosts.map(() => 0);
   for (let i = 0; i < kills; ++i) {
-    const child = spawn(binary, ['crash', file], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const child = spawn(hosts[i % hosts.length][0], [...hosts[i % hosts.length].slice(1), 'crash', file], { stdio: ['ignore', 'pipe', 'inherit'] });
     let text = '', killer;
     child.stdout.setEncoding('utf8').on('data', (part) => {
       text += part;
@@ -75,15 +80,17 @@ try {
     for (const line of text.split('\n').slice(0, -1)) {
       const [key, n] = line.replace('?', '').split(' ');
       const into = line[0] === '?' ? tried : accepted;
+      if (into === accepted && Number(n) >= (into[key] ?? 0)) ++gains[i % hosts.length];
       into[key] = Math.max(into[key] ?? 0, Number(n) + 1);
     }
   }
+  assert(!kills || gains.every((gain) => gain > 0), `new messages by host: ${gains}`);
   const { stdout } = await run(binary, ['check', file]);
   for (const line of stdout.trim().split('\n')) {
     const [key, count] = line.split(' ');
     assert(Number(count) >= (accepted[key] ?? 0) && Number(count) <= tried[key], `${key}: ${accepted[key]} accepted, ${tried[key]} tried, ${count} ran`);
   }
-  console.log(`PASS saved actor host: ${kills} kills, messages ${stdout.trim().split('\n').join(', ')}`);
+  console.log(`PASS saved actor host: ${kills} kills, ${gains.join(' + ')} new messages, by key ${stdout.trim().split('\n').join(', ')}`);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
