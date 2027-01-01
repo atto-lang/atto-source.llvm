@@ -789,6 +789,11 @@ int ores_native_actor_scheduler_try_destroy(OresNativeActorScheduler* scheduler)
 /* Every later turn of this scheduler is chosen by AttoScheduleControlV1. It
  * must have one carrier. */
 void ores_native_actor_scheduler_control_schedule(OresNativeActorScheduler* scheduler);
+/* Calls EXPIRE once, outside all locks, when the virtual clock reaches DEADLINE.
+ * It is a limit for work that hangs: the clock only gets there when no lane has
+ * work, because work that is ready does not take seconds. */
+void ores_native_actor_scheduler_control_limit(OresNativeActorScheduler* scheduler,
+    uint64_t deadline_ns, void (*expire)(void*), void* context);
 #endif
 /* Actor-ready selection, distinct from POSIX carrier scheduling. AUTO uses
  * bounded locality and ROUND_ROBIN takes the oldest ready lane per class.

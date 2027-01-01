@@ -3145,6 +3145,7 @@ void write_actor_events(const OresSourceRootContextV1 &context) {
 #if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
 #include "AttoSourceActorUpgradeV1.inc"
 #endif
+void expire_cleanup(OresSourceRootContextV1 &context);
 void retire(OresSourceRootContextV1 &context, bool success) {
     bool mail_failed = false;
     std::string failed_task;
@@ -3194,6 +3195,11 @@ void retire(OresSourceRootContextV1 &context, bool success) {
             }
         }
     }
+#if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
+    if (atto_schedule_active())
+        ores_native_actor_scheduler_control_limit(context.scheduler, now_ns() + cleanup_deadline_ns,
+            [](void *raw) { expire_cleanup(*static_cast<OresSourceRootContextV1 *>(raw)); }, &context);
+#endif
     oreslang_source_main_retire(&context);
     context.bytes.clear();
     context.network.retire_owner(0);
@@ -3428,6 +3434,23 @@ void wake(void *raw, size_t slot, OresNativeWakeTicket ticket, OresNativeWakeOut
 }
 // Cleanup of an ending process stops at a deadline or at a second signal. The
 // root and its tasks are then dropped where they are suspended.
+void expire_cleanup(OresSourceRootContextV1 &context) {
+    std::lock_guard<std::mutex> wake_lock(context.wake_mutex);
+    context.cleanup_over.store(true, std::memory_order_release);
+    if (context.unwinding.active && context.ticket.slot_generation)
+        (void)publish_wake(context, context.ticket, ORES_NATIVE_WAKE_CANCELLED);
+    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    for (const auto &[id, task] : context.tasks) {
+        (void)id;
+        if ((task->unwinding.active || task->in_cleanup) && task->ticket.slot_generation)
+            (void)publish_wake(context, task->ticket, ORES_NATIVE_WAKE_CANCELLED);
+    }
+    for (auto &[id, actor] : context.actors) {
+        (void)id;
+        if (actor.mail && actor.mail->forced && !actor.mail->ended)
+            mail_kick_locked(context, actor); // its lane drops the frames
+    }
+}
 void limit_cleanup(OresSourceRootContextV1 &context, const sigset_t &signals, bool root_ended, uint64_t &deadline) {
     if (context.cleanup_over.load(std::memory_order_acquire))
         return;
@@ -3445,23 +3468,13 @@ void limit_cleanup(OresSourceRootContextV1 &context, const sigset_t &signals, bo
         if (!signalled)
             context.cancellation.store(signal, std::memory_order_release);
     }
+#if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
+    if (atto_schedule_active() && !signalled && !again)
+        return; // see retire: this loop runs at any moment of the virtual clock
+#endif
     if (!again && now_ns() < deadline)
         return;
-    std::lock_guard<std::mutex> wake_lock(context.wake_mutex);
-    context.cleanup_over.store(true, std::memory_order_release);
-    if (context.unwinding.active && context.ticket.slot_generation)
-        (void)publish_wake(context, context.ticket, ORES_NATIVE_WAKE_CANCELLED);
-    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-    for (const auto &[id, task] : context.tasks) {
-        (void)id;
-        if ((task->unwinding.active || task->in_cleanup) && task->ticket.slot_generation)
-            (void)publish_wake(context, task->ticket, ORES_NATIVE_WAKE_CANCELLED);
-    }
-    for (auto &[id, actor] : context.actors) {
-        (void)id;
-        if (actor.mail && actor.mail->forced && !actor.mail->ended)
-            mail_kick_locked(context, actor); // its lane drops the frames
-    }
+    expire_cleanup(context);
 }
 int retained_cleanup(void *, size_t, OresNativeRetainedDataTicket) {
     // The trusted process root always retires its retained DATA in its own

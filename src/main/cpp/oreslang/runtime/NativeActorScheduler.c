@@ -114,6 +114,9 @@ struct WakeCredit {
     uint64_t timer;
     uint64_t periodic_epoch, periodic_period, periodic_last, periodic_deadline;
     unsigned periodic_timer_won;
+#if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
+    uint64_t controlled_deadline;
+#endif
     /* I/O readiness watch (index + 1) owning this TRANSFERRED wake, else 0,
      * and the readiness mask delivered with its READY publication. */
     uint32_t io_watch;
@@ -294,6 +297,9 @@ struct OresNativeActorScheduler {
     int retired;
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
     int schedule_controlled;
+    uint64_t control_deadline; /* 0 is none */
+    void (*control_expire)(void*);
+    void* control_context;
 #endif
     int priority_inheritance_enabled;
 #ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1
@@ -788,6 +794,37 @@ static void controlled_time_locked(OresNativeActorScheduler* s) {
     }
     atto_schedule_record("C %llu", (unsigned long long)atto_schedule_clock_ns());
 }
+enum { TIME_NONE, TIME_TIMER, TIME_ACTOR_LIMIT, TIME_LIMIT };
+/* What the clock reaches next. An actor's timer on continuation slot 1 is the
+ * limit of its cleanup, and belongs to no receive. */
+static int controlled_next_time(const OresNativeActorScheduler* s) {
+    uint64_t timer = UINT64_MAX, limit = UINT64_MAX;
+    for (size_t i = 0; s->timer_wheel && s->timer_wheel->size && i < s->actor_count; ++i)
+        for (size_t k = 0; s->actors[i].wakes && k < s->wake_credits_per_actor; ++k) {
+            const WakeCredit* w = &s->actors[i].wakes[k];
+            if (w->state != WAKE_TRANSFERRED || !w->timer) continue;
+            uint64_t* least = i && w->ticket.continuation_slot == 1 ? &limit : &timer;
+            if (w->controlled_deadline < *least) *least = w->controlled_deadline;
+        }
+    if (s->control_deadline && s->control_deadline < timer && s->control_deadline < limit)
+        return TIME_LIMIT;
+    if (limit < timer) return TIME_ACTOR_LIMIT;
+    return timer < UINT64_MAX ? TIME_TIMER : TIME_NONE;
+}
+/* Nothing can run before the limit, so time passes until then. */
+static void controlled_expire_locked(OresNativeActorScheduler* s) {
+    const int64_t time = ATTO_SCHEDULE_TIME;
+    const uint64_t now = timer_now_locked(s), deadline = s->control_deadline;
+    void (*const expire)(void*) = s->control_expire;
+    (void)atto_schedule_pick(&time, 1, 0);
+    atto_schedule_record("D -1 T -1");
+    if (deadline > now) atto_schedule_clock_advance(deadline - now);
+    atto_schedule_record("C %llu", (unsigned long long)atto_schedule_clock_ns());
+    s->control_deadline = 0;
+    unlock(s);
+    expire(s->control_context);
+    lock(s);
+}
 /* One carrier runs everything, so any lane with work could be the next one to
  * reach a carrier in a real run, and a timer could fire before any of them.
  * CONTROL and CLEANUP turns run no guest code and keep their priority. */
@@ -810,8 +847,9 @@ static int controlled_ready_locked(OresNativeActorScheduler* s, size_t* actor, i
          * before one that is ready to continue. */
         if (s->actors[0].rq_in[TURN_WAKE] && s->actors[0].rq_in[TURN_TASK]) lanes[count++] = ATTO_SCHEDULE_TASK;
         const int timers = s->timer_wheel && s->timer_wheel->size;
-        if (!count && (!timers || s->io_armed)) return 0;
-        if (timers) lanes[count++] = ATTO_SCHEDULE_TIME;
+        const int next = timers ? controlled_next_time(s) : TIME_NONE;
+        if (!count && (!timers || s->io_armed || next == TIME_LIMIT)) return 0;
+        if (timers && (!count || next == TIME_TIMER)) lanes[count++] = ATTO_SCHEDULE_TIME;
         const size_t chosen = atto_schedule_pick(lanes, count, preferred);
         char text[64 + (MAX_LANES + 2) * 8];
         int used = 0;
@@ -836,14 +874,20 @@ static void controlled_wait_locked(OresNativeActorScheduler* s) {
     if (s->io_armed) {
         const int timers = s->timer_wheel && s->timer_wheel->size;
         s->timer_keeper_waiting = 1;
-        io_keeper_park_locked(s, timers ? 20000000 : UINT64_MAX);
+        io_keeper_park_locked(s, timers || s->control_deadline ? 20000000 : UINT64_MAX);
         s->timer_keeper_waiting = 0;
-        if (timers && !s->runnable_lanes) {
+        if (!s->runnable_lanes && controlled_next_time(s) == TIME_LIMIT) {
+            controlled_expire_locked(s);
+        } else if (timers && !s->runnable_lanes) {
             const int64_t time = ATTO_SCHEDULE_TIME;
             (void)atto_schedule_pick(&time, 1, 0);
             atto_schedule_record("D -1 T -1");
             controlled_time_locked(s);
         }
+        return;
+    }
+    if (s->timer_wheel && s->timer_wheel->size) {
+        controlled_expire_locked(s); /* the only reason to get here with a timer */
         return;
     }
     const uint64_t epoch = atomic_load_explicit(&s->work_epoch, memory_order_relaxed);
@@ -857,6 +901,10 @@ static void controlled_wait_locked(OresNativeActorScheduler* s) {
     if (rc != 0 && rc != ETIMEDOUT) abort();
     if (rc == ETIMEDOUT && !s->retired
             && epoch == atomic_load_explicit(&s->work_epoch, memory_order_relaxed)) {
+        if (s->control_deadline) {
+            controlled_expire_locked(s);
+            return;
+        }
         unlock(s);
         atto_schedule_idle();
         lock(s);
@@ -865,6 +913,14 @@ static void controlled_wait_locked(OresNativeActorScheduler* s) {
 void ores_native_actor_scheduler_control_schedule(OresNativeActorScheduler* s) {
     lock(s);
     s->schedule_controlled = 1;
+    unlock(s);
+}
+void ores_native_actor_scheduler_control_limit(OresNativeActorScheduler* s,
+        uint64_t deadline_ns, void (*expire)(void*), void* context) {
+    lock(s);
+    s->control_deadline = deadline_ns;
+    s->control_expire = expire;
+    s->control_context = context;
     unlock(s);
 }
 #endif
@@ -3066,6 +3122,9 @@ static int arm_timer_at_locked(OresNativeActorScheduler* s,
         + ticket.slot;
     w->timer = ores_timer_wheel_arm(s->timer_wheel, deadline, payload);
     if (!w->timer) return 0;
+#if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
+    w->controlled_deadline = deadline;
+#endif
     if (w->reason == ORES_NATIVE_REASON_UNKNOWN_WAIT)
         w->reason = ORES_NATIVE_REASON_TIMER_WAIT;
     if (deadline < s->timer_next) s->timer_next = deadline;
