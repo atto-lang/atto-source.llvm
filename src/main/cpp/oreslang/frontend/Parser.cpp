@@ -3436,6 +3436,7 @@ public:
                at_bare_type_alias() || at_denotation() ||
                 (token_.text == "pub" &&
                  (peek_next().text == "define" || peek_next().text == "declare"))) {
+            reject_historical_external_mtd();
             if (token_.text == "export") {
                 export_declaration(program);
                 continue;
@@ -7268,7 +7269,10 @@ private:
     // No backend accepts `external mtd`, for receive or for init. An attached
     // init has no spelling yet, so the message must not suggest one.
     void reject_historical_external_mtd() const {
-        if (token_.text == "external" && peek_next().text == "mtd")
+        Lexer look = lexer_;
+        Token word = token_;
+        while (word.text == "pub" || word.text == "define") word = look.next();
+        if (word.text == "external" && look.next().text == "mtd")
             fail("E_HISTORICAL_FORM: 'external mtd' is historical (atto-spec OSF-10); "
                  "write the mailbox handler as 'mtd (Foo f) receive(ActorMail<T> mail)'; "
                  "an attached init has no spelling yet");

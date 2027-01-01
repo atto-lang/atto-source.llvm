@@ -128,10 +128,15 @@ if(NOT receive_diagnostic MATCHES "E_HISTORICAL_FORM: 'external mtd' is historic
   message(FATAL_ERROR "missing historical external mtd rejection: ${receive_diagnostic}")
 endif()
 
-# The same holds for init, and for a form that is not the first declaration.
+# The same holds for init, after another declaration, after define and pub,
+# and inside a module.
 set(historical_init "external mtd (Counter c) init(): void { return; }\n")
 set(historical_later "pub fnc main(): int { return 42; }\nexternal mtd (Counter c) receive(ActorMail<int> mail): void { return; }\n")
-foreach(form IN ITEMS init later)
+set(historical_define "define external mtd (Counter c) receive(ActorMail<int> mail): void { return; }\n")
+set(historical_pub_define "pub define external mtd (Counter c) init(): void { return; }\n")
+set(historical_later_define "define class Box as\n  let int n = 1;\nend\ndefine pub external mtd (Counter c) init(): void { return; }\n")
+set(historical_module "define module Counters as\nexternal mtd (Counter c) init(): void { return; }\nend\n")
+foreach(form IN ITEMS init later define pub_define later_define module)
   set(source "${OUTPUT_DIR}/historical-${form}.atto")
   file(WRITE "${source}" "${historical_${form}}")
   execute_process(
