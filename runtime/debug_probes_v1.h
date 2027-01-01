@@ -48,6 +48,35 @@ void __atto_dbg_safepoint(uint32_t pc_site_id);
 void __atto_dbg_register_hooks(const AttoDbgProbeHooks *hooks);
 void __atto_dbg_clear_hooks(void);
 
+/*
+ * Line sites. Every statement of a probed program is guarded by one relaxed
+ * load of armed[site]. When the byte is set, the program copies the visible
+ * int and bool variables into `values` and calls __atto_dbg_fire_v1.
+ *
+ * An agent in the same process owns the `armed` bytes: setting one while the
+ * program runs arms that line. The agent may hold the calling thread inside
+ * __atto_dbg_fire_v1, which pauses only that thread. It gets copies of the
+ * values, so it cannot change guest state.
+ */
+typedef struct AttoDbgFrameV1 {
+    const struct AttoDbgFrameV1 *previous; /* caller, or NULL */
+    uint32_t function_site;                /* first site of this function */
+    uint32_t current_site;                 /* last site reached in it */
+} AttoDbgFrameV1;
+
+typedef struct AttoDbgImageV1 {
+    uint32_t abi_version;  /* 1 */
+    uint32_t site_count;
+    uint8_t *armed;        /* site_count bytes, accessed atomically */
+    const char *manifest;  /* UTF-8 JSON, format atto-debug-image-v1 */
+    uint64_t manifest_len;
+} AttoDbgImageV1;
+
+/* Called once, before guest main. */
+void __atto_dbg_start_v1(const AttoDbgImageV1 *image);
+void __atto_dbg_fire_v1(uint32_t site, const int64_t *values, uint32_t count,
+                        const AttoDbgFrameV1 *frame);
+
 #if defined(ATTO_DBG_PROBES_ENABLED) && (ATTO_DBG_PROBES_ENABLED != 0)
 #define ATTO_DBG_PROBE_ON_ALLOC(ev_ptr) __atto_dbg_on_alloc((ev_ptr))
 #define ATTO_DBG_PROBE_ON_RECLAIM(alloc_id, drop_site_id) \

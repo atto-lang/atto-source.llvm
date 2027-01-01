@@ -116,7 +116,7 @@ impl Walker {
                 TStmt::Set(_, value) | TStmt::Expr(value) => self.expr(value, depth + 1)?,
                 TStmt::Return(Some(value)) => self.expr(value, depth + 1)?,
                 TStmt::Return(None) | TStmt::Break | TStmt::Continue |
-                TStmt::Unreachable => {}
+                TStmt::Unreachable | TStmt::DebugSite { .. } => {}
                 TStmt::Throw(value) => {
                     self.effects.insert("throw");
                     self.expr(value, depth + 1)?;

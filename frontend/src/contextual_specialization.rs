@@ -383,7 +383,7 @@ fn contextual_stmts(body: &[crate::check::TStmt], caller: usize) -> bool {
             contextual_expr(c, caller) && contextual_stmts(b, caller))
             && other.as_ref().map_or(true, |b| contextual_stmts(b, caller)),
         TStmt::Block(b) => contextual_stmts(b, caller),
-        TStmt::Unreachable => true,
+        TStmt::Unreachable | TStmt::DebugSite { .. } => true,
         _ => false,
     })
 }
