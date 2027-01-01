@@ -1,0 +1,70 @@
+// The proxy data path rules that need a guest: what it can still do after a
+// failed relay, forward or tunnel. Driven by tests/native_http_proxy_wire_test.cpp.
+import namespace http as client from std.http;
+
+define actor DataPath as
+  state { let int closed = 0; }
+
+  susp receive(ActorMail<String> mail): void using state.read, state.write {
+    val request = http.claim(mail.value);
+    val path = request.target;
+
+    if request.method eq "CONNECT" || path eq "/tunnel" do
+      val String authority = if path eq "/tunnel" then "127.0.0.1:21101" else path fi;
+      val done = trap! await request.tunnel(authority, 300);
+      if done.is_err() && request.can_respond do
+        await request.respond(403, "text/plain", "no tunnel");
+      fi
+      return;
+    fi
+
+    if path eq "/closed" do
+      val int closed = self.handle_state(critical-read |s| -> s.closed);
+      await request.respond(200, "text/plain", to_string(closed));
+      return;
+    fi
+
+    if path eq "/used" do
+      val first = await request.read_chunk(1);
+    fi
+    val none = new Array<(String, String)>();
+    val opened = trap! await client.forward(borrow! request, request.method, "http://127.0.0.1:21101" + path, none, 8);
+    if opened.is_err() do
+      await request.respond(413, "text/plain", "not forwarded");
+      return;
+    fi
+    val response = (take! opened).unwrap();
+    val extracted = trap! response.take_body();
+    if extracted.is_err() do
+      await request.respond(500, "text/plain", "no body");
+      return;
+    fi
+    val body = (take! extracted).unwrap();
+    request.set_header("X-Guest", "1");
+    val int limit = if path eq "/limit" then 3 else 1000000 fi;
+    val sent = trap! await request.relay(203, "text/x-relay", take! body, limit);
+    val retired = trap! await response.close();
+    if retired.is_ok() do
+      self.handle_state(critical-write |s| -> { set s.closed <- s.closed + 1; });
+    fi
+    if sent.is_err() && request.can_respond do
+      await request.respond(502, "text/plain", "not relayed");
+    fi
+    return;
+  }
+end
+
+pub susp fnc main(): void {
+  val pool = client.configure_pool("http://127.0.0.1:21101", 4, 16, 1000, 60000, 2000);
+  if pool.is_err() do
+    stdio.log("invalid origin pool configuration");
+    return;
+  fi
+  val server = http.listen_proxy("127.0.0.1", 21100, 64, 65536, 3000);
+  val handler = http.handler("DataPath").pooled(1);
+  stdio.println(server.port);
+  loop {
+    val request = await server.accept();
+    handler.dispatch(take! request);
+  }
+}

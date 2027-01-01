@@ -5,6 +5,8 @@
 #include "oreslang/runtime/NativeActorScheduler.h"
 #include "oreslang/runtime/NativeOresVM.h"
 #include "oreslang/runtime/NativeSourceHttpSupervisorV1.h"
+#include "oreslang/runtime/NativeSourceHttpDescriptorsV1.hpp"
+#include "oreslang/runtime/NativeHttpActorUpgradeV1.hpp"
 #include "oreslang/runtime/NativeSourceHttpOperationsV1.h"
 #include "oreslang/runtime/NativeRecordRegion.h"
 #include "oreslang/runtime/NativeStringRegion.h"
@@ -67,6 +69,9 @@ static constexpr OresSourceActorMessage http_resume_callback = oreslang_actor_Ht
 #else
 static constexpr OresSourceActorMessage http_resume_callback = nullptr;
 #endif
+#endif
+#if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
+#define ATTO_HTTP_ACTOR_UPGRADE 1
 #endif
 struct SourceHttpHandler {
     OresSourceHttpHandleV1 handle = 0;
@@ -507,32 +512,8 @@ bool initialize_source_metadata(Connection& c) {
 #endif
 #if defined(ORES_NATIVE_HTTP_SOURCE_ROOT)
 std::vector<OresSourceHttpActorDescriptorV1> source_descriptors() {
-    const auto count = oreslang_source_http_actor_count();
-    if (count > 128) throw std::invalid_argument("HTTP actor descriptor inventory exceeds bound");
-    std::vector<OresSourceHttpActorDescriptorV1> result;
-    result.reserve(static_cast<std::size_t>(count));
-    for (std::uint64_t i = 0; i < count; ++i) {
-        OresSourceHttpActorDescriptorV1 descriptor{};
-        if (oreslang_source_http_actor_descriptor(i, sizeof descriptor, &descriptor) != 1
-                || descriptor.abi_version != ORES_SOURCE_HTTP_ACTOR_ABI_V1
-                || descriptor.struct_size != sizeof descriptor || !descriptor.name_utf8
-                || !descriptor.name_bytes || descriptor.name_bytes > 256
-                || !descriptor.init || !descriptor.receive_string || descriptor.heap_slots > 64
-                || descriptor.execution_domain > ORES_SOURCE_HTTP_ISOLATED
-                || descriptor.unary > ORES_SOURCE_HTTP_UNARY || descriptor.receive_mode > ORES_SOURCE_HTTP_SERIAL
-                || descriptor.terminal > 1 || (descriptor.unary && descriptor.terminal))
-            throw std::invalid_argument("invalid compiled HTTP actor descriptor");
-        std::string_view name(descriptor.name_utf8, static_cast<std::size_t>(descriptor.name_bytes));
-        if (!ores_source_actor_string_valid_utf8(name.data(), name.size())
-                || name.find('\0') != std::string_view::npos
-                || std::any_of(name.begin(), name.end(), [](unsigned char c) { return c <= 32 || c == 127; }))
-            throw std::invalid_argument("invalid qualified HTTP actor name");
-        for (const auto& prior : result)
-            if (std::string_view(prior.name_utf8, prior.name_bytes) == name)
-                throw std::invalid_argument("duplicate HTTP actor descriptor name");
-        result.push_back(descriptor);
-    }
-    return result;
+    return oreslang::runtime::read_http_actor_descriptors(
+        oreslang_source_http_actor_count, oreslang_source_http_actor_descriptor);
 }
 #endif
 class Server;
@@ -548,6 +529,14 @@ struct Actor {
     Server* owner = nullptr;
     std::size_t index = 0;
     const OresSourceHttpActorDescriptorV1* descriptor = nullptr;
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+    oreslang::runtime::HttpActorSlot slot;
+    bool draining = false;
+    const OresSourceHttpActorDescriptorV1* wanted() const {
+        const auto* type = slot.type.load(std::memory_order_relaxed);
+        return type ? type->rollout.load(std::memory_order_acquire)->code(index) : descriptor;
+    }
+#endif
     bool fresh = false;
     OresNativeActorScheduler* worker_pool = nullptr;
     OresNativeActorRef pool_supervisor{};
@@ -665,6 +654,9 @@ class Server {
 #endif
     std::vector<OresSourceHttpActorDescriptorV1> descriptors;
     OresSourceHttpActorDescriptorV1 legacy_descriptor{};
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+    std::unique_ptr<oreslang::runtime::HttpActorUpgrades> upgrades;
+#endif
     std::atomic<std::uint64_t> private_control_turns{0};
     BoundedMpscQueue<IoCompletion, 2048> io_completions;
     std::atomic<bool> control_queued{false}, stop_requested{false}, transport_done{false};
@@ -710,6 +702,9 @@ public:
 #if defined(ORES_NATIVE_HTTP_SOURCE_ROOT)
         (void)port;
         descriptors = source_descriptors();
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+        upgrades = std::make_unique<oreslang::runtime::HttpActorUpgrades>(descriptors);
+#endif
 #else
         open_listener(port, max_connections);
 #endif
@@ -1190,6 +1185,9 @@ public:
             a.pool_supervisor = source_shared.supervisor;
         }
         a.descriptor = handler.descriptor;
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+        a.slot.type.store(upgrades->type({a.descriptor->name_utf8, static_cast<std::size_t>(a.descriptor->name_bytes)}), std::memory_order_release);
+#endif
         a.fresh = !handler.pool_size;
         index = allocated_workers++;
         handler.slots.push_back(index);
@@ -1205,6 +1203,15 @@ public:
                 if (!allocate_worker(handler, index)) return ORES_HTTP_THROW;
             } else {
                 index = handler.slots[handler.next_slot++ % handler.slots.size()];
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+                // An actor that has to change its code first finishes what it
+                // began, such as a tunnel. Give new requests to the others.
+                auto least = upgrade_load(actors[index]);
+                for (std::size_t i = 1; least && i < handler.slots.size(); ++i) {
+                    const auto other = handler.slots[(handler.next_slot + i - 1) % handler.slots.size()];
+                    if (const auto load = upgrade_load(actors[other]); load < least) { least = load; index = other; }
+                }
+#endif
             }
         } else {
             for (auto slot : handler.slots) if (!actors[slot].reserved) { index = slot; break; }
@@ -1231,6 +1238,29 @@ public:
         if (created) ++handler.created; else ++handler.reused;
         return ORES_HTTP_OK;
     }
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+    // Requests that this actor must finish or start before it can change its
+    // code. Zero if it runs the wanted code already.
+    std::size_t upgrade_load(const Actor& a) const {
+        return !a.ref.scheduler_domain || a.slot.code.load(std::memory_order_acquire) == a.wanted() ? 0
+            : ores_native_actor_scheduler_data_load(worker_scheduler(a), a.ref);
+    }
+    // At the start of a receive. Code changes only while no receive of the old
+    // code runs or is suspended. Otherwise this one still runs on the old code,
+    // and the mailbox waits until all of them have ended.
+    void adopt_code(Actor& a) {
+        const auto* wanted = a.wanted();
+        if (wanted == a.descriptor && !a.draining) return;
+        auto* pool = worker_scheduler(a);
+        const bool busy = wanted != a.descriptor && ores_native_actor_scheduler_retained_data_count(pool, a.ref);
+        if (!busy) {
+            a.descriptor = wanted;
+            a.slot.code.store(wanted, std::memory_order_release);
+        }
+        if (busy != a.draining) require(ores_native_actor_scheduler_drain_receives(pool, busy));
+        a.draining = busy;
+    }
+#endif
     int source_handler(std::string_view name, OresSourceHttpHandleV1* out) {
         if (!source_root_authorized() || !out || root_context.handlers.size() >= 256) return ORES_HTTP_DENIED;
         for (const auto& descriptor : descriptors) {
@@ -1409,7 +1439,17 @@ public:
         system_check(::getsockname(listener.get(), reinterpret_cast<sockaddr*>(&address), &length) == 0, "getsockname");
         bound_port = ntohs(address.sin_port);
     }
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+    void serve_operator(int socket) {
+        std::vector<oreslang::runtime::HttpActorSlot*> slots;
+        for (auto& a : actors) slots.push_back(&a.slot);
+        upgrades->serve(socket, std::move(slots));
+    }
+#endif
     ~Server() {
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+        upgrades->stop();
+#endif
         if (vm) {
             require(ores_native_vm_close(vm));
             vm = nullptr;
@@ -1432,6 +1472,11 @@ public:
     }
     void spawn_worker(Actor& a) {
         auto* pool = worker_scheduler(a);
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+        a.descriptor = a.wanted();
+        a.draining = false;
+        a.slot.code.store(a.descriptor, std::memory_order_release);
+#endif
         require(a.descriptor != nullptr);
         const std::size_t limit = a.fresh || a.descriptor->receive_mode == ORES_SOURCE_HTTP_SERIAL
             ? 1 : ORES_NATIVE_WAKE_CREDITS_PER_ACTOR - 1;
@@ -1442,6 +1487,9 @@ public:
             require(ores_native_actor_scheduler_bind_supervisor(pool, worker_supervisor(a), a.ref));
     }
     void reclaim_worker(Actor& a) {
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+        a.slot.code.store(nullptr, std::memory_order_release);
+#endif
         retire_heap(a);
         require(ores_native_actor_scheduler_reclaim_stopped_leaf_v1(
             worker_scheduler(a), worker_supervisor(a), a.ref));
@@ -2176,6 +2224,9 @@ public:
         NativeHttpExchange::Token token{payload >> 10, a.ref};
         c.started = now();
         const auto heap_owner = a.ref.actor_slot + 1;
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+        s.adopt_code(a);
+#endif
         if (!a.heap) {
             a.heap = ores_actor_i64_heap_open(heap_owner, a.ref.generation, static_cast<std::size_t>(std::max<std::uint64_t>(1, a.descriptor->heap_slots)));
             a.frames = ores_logical_frames_v1_open(heap_owner, a.ref.generation, 1, 16, 64);
@@ -3495,8 +3546,18 @@ int main(int argc, char** argv) {
         require(::pthread_sigmask(SIG_BLOCK, &shutdown_signals, nullptr) == 0);
         std::vector<http_client::Endpoint> connect_grants;
         std::set<unsigned> listen_grants;
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+        int actor_control = -1;
+#endif
         for (int i = 4; i < argc; ++i) {
             std::string_view arg(argv[i]);
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+            if (arg == "--actor-control-fd" && i + 1 < argc) {
+                actor_control = static_cast<int>(number(argv[++i], 65535));
+                if (actor_control < 3) throw std::invalid_argument("invalid actor control descriptor");
+                continue;
+            }
+#endif
             constexpr std::string_view connect = "--allow-net-connect=", listen = "--allow-net-listen=", legacy = "--allow-net=";
             if (arg.substr(0, connect.size()) == connect) {
                 auto endpoint = http_client::numeric_endpoint(arg.substr(connect.size()));
@@ -3511,6 +3572,9 @@ int main(int argc, char** argv) {
         }
         auto server = std::make_unique<Server>(port, actors, carrier_profile_from_environment(carriers),
             connect_grants, std::move(listen_grants));
+#if defined(ATTO_HTTP_ACTOR_UPGRADE)
+        if (actor_control >= 0) server->serve_operator(actor_control);
+#endif
         return server->run(shutdown_signals);
     } catch (const std::exception& e) { std::cerr << e.what() << std::endl; return 1; }
 }

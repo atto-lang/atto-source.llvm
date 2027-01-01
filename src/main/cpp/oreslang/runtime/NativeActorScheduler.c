@@ -170,6 +170,7 @@ typedef struct {
     RetainedDataCredit* retained; /* preallocated DATA receipts */
     size_t retained_live;
     size_t receive_limit;
+    int drain_receives; /* starts no DATA while a receive is retained */
     unsigned retained_in_callback; /* active DATA already counted in retained_live */
     size_t cleanup_reserved;
     unsigned cleanup_ready, cleanup_running, cleanup_failed;
@@ -530,6 +531,10 @@ static int lane_has_work(const ActorLane* lane) {
         || lane->has_control || lane->wake_ready
         || lane->failure_head != RQ_NIL || lane->cleanup_ready;
 }
+static int lane_may_start_data(const ActorLane* lane) {
+    return lane->queued != 0 && (lane->drain_receives ? lane->retained_live == 0
+        : lane->retained_live < lane->receive_limit);
+}
 static int lane_wants_class(const ActorLane* lane, int k) {
     if (lane->active) return 0;
     return k == TURN_CONTROL ? (lane->has_control != 0 || lane->failure_head != RQ_NIL)
@@ -537,7 +542,7 @@ static int lane_wants_class(const ActorLane* lane, int k) {
          : k == TURN_TASK ? lane->task_queued != 0
          : k == TURN_COOPERATE ? lane->cooperate_handle != 0
          : k == TURN_CLEANUP ? lane->cleanup_ready != 0
-         : lane->queued != 0 && lane->retained_live < lane->receive_limit;
+         : lane_may_start_data(lane);
 }
 static int sharded_ready_class(const OresNativeActorScheduler* s, int k) {
     return s->queue_policy == ORES_NATIVE_QUEUE_WORK_STEALING
@@ -758,8 +763,7 @@ static int find_ready(OresNativeActorScheduler* s, size_t* actor, int* kind,
     if (s->queue_policy == ORES_NATIVE_QUEUE_AUTO
             && recent_actor < s->actor_count && consecutive < 2
             && !s->actors[recent_actor].active
-            && s->actors[recent_actor].queued
-            && s->actors[recent_actor].retained_live < s->actors[recent_actor].receive_limit) {
+            && lane_may_start_data(&s->actors[recent_actor])) {
         *actor = recent_actor; *kind = TURN_DATA;
         return 1;
     }
@@ -1938,6 +1942,7 @@ static OresNativeActorRef spawn_locked(OresNativeActorScheduler* s, size_t i, si
 #endif
     a->spawned = 1;
     a->receive_limit = receive_limit;
+    a->drain_receives = 0;
     /* A fresh incarnation must not inherit an older actor's cache hint. */
     a->last_carrier1 = 0;
     a->generation = a->authority.generation;
@@ -4506,6 +4511,25 @@ size_t ores_native_actor_scheduler_retained_data_count(
     size_t count = matching(s, actor) ? s->actors[actor.actor_slot].retained_live : 0;
     unlock(s);
     return count;
+}
+size_t ores_native_actor_scheduler_data_load(
+        OresNativeActorScheduler* s, OresNativeActorRef actor) {
+    if (!s) return 0;
+    lock(s);
+    size_t count = matching(s, actor) ? actor_data_occupancy(&s->actors[actor.actor_slot]) : 0;
+    unlock(s);
+    return count;
+}
+int ores_native_actor_scheduler_drain_receives(
+        OresNativeActorScheduler* s, int drain) {
+    if (!s || !ores_native_actor_scheduler_is_current_actor(s, executing_actor)) return 0;
+    const OresNativeActorRef actor = executing_actor;
+    lock(s);
+    const int ok = matching(s, actor) && s->actors[actor.actor_slot].active;
+    /* The lane is active, so its readiness is derived again when it ends. */
+    if (ok) s->actors[actor.actor_slot].drain_receives = drain != 0;
+    unlock(s);
+    return ok;
 }
 /* Original user DATA-mail sequence is available only while the authenticated
  * actor callback is RUNNING on this scheduler's physical carrier. It is not

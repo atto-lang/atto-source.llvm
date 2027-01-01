@@ -285,6 +285,14 @@ int ores_native_actor_scheduler_retained_cleanup_failed(
  * from STOP alone. */
 size_t ores_native_actor_scheduler_retained_data_count(
     OresNativeActorScheduler* scheduler, OresNativeActorRef actor);
+/* Messages that wait in the actor's mailbox or whose receive has not ended. */
+size_t ores_native_actor_scheduler_data_load(
+    OresNativeActorScheduler* scheduler, OresNativeActorRef actor);
+/* From the actor's own turn: while on, no further DATA turn starts until every
+ * retained receive has ended. Messages wait in order, and receives that have
+ * begun still resume. An actor changes its code at the turn that follows. */
+int ores_native_actor_scheduler_drain_receives(
+    OresNativeActorScheduler* scheduler, int drain);
 
 typedef void (*OresNativeActorWakeFn)(
     void* ctx, size_t actor_index, OresNativeWakeTicket ticket,
