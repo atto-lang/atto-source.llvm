@@ -27,7 +27,7 @@
 
 namespace oreslang::runtime::vm {
 
-// Each is empty for nothing, "*" for everything beneath the root, or a folder or file beneath it. Deny wins over allow, and
+// Each is empty for nothing, "*" for everything beneath the root, or folders and files beneath it, one per line. Deny wins over allow, and
 // ignores case, as some file systems do. On macOS these also find a file under other spellings of a name, so there a deny
 // has to be ASCII, and refuses every path that is not.
 struct FileScopes {

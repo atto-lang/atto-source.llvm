@@ -19,7 +19,7 @@ const MAX_INPUT_BYTES: u64 = 1 << 20;
 const USAGE: &str = "usage: atto-lower-assembly PROGRAM... --out FOLDER [options]
 
 EXPERIMENTAL: only for code that somebody reviewed.
-Each PROGRAM is an AttoAssembly module, version 3 to 6, and becomes one actor kind, in this order.
+Each PROGRAM is an AttoAssembly module, version 3 to 7, and becomes one actor kind, in this order.
 It is binary, or hexadecimal digits with spaces and # comments.
   --backend cranelift|llvm  (cranelift)
   --clang FILE              links, and compiles for the llvm backend

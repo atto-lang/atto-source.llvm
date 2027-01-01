@@ -11,11 +11,38 @@ typedef struct {
     Tally slots[2];
 } Stored;
 typedef struct {
-    uint32_t ready, taken_over;
-    char padding[56 + PADDING];
+    uint32_t ready, taken_over, migrate;
+    char padding[52 + PADDING];
 } Instance;
+_Static_assert(offsetof(Instance, migrate) == TALLY_MIGRATE_AT, "as the tests have it");
 
 static void copy(Tally* to, const Tally* from) { __builtin_memcpy(to, from, sizeof *to); }
+
+/* One turn on a copy of the stored state, for another version. */
+static int64_t rewrite(const OresVmHostApi* h, Stored* stored, uint8_t* cage, uint64_t self, uint32_t state, uint32_t in, uint32_t in_len) {
+    Tally* now = ORES_VM_AT(Tally, cage, state);
+    const uint8_t* way = ORES_VM_AT(uint8_t, cage, in);
+    if (!stored->version) return 0;
+    copy(now, &stored->slots[stored->version & 1]);
+    ++now->rewrites;
+    now->rewriter = VERSION;
+    now->way = way[0];
+    now->cells = 0;
+    for (uint32_t i = 1; i < in_len; ++i) now->cells += (int64_t)i * way[i];
+    switch (way[0]) {
+        case WAY_TIMES_TEN: now->total *= 10; break;
+        case WAY_TRAP: h->trap(); break;
+        case WAY_SPIN: for (;;) (void)h->free(0, 1, 1);
+        case WAY_CALL_HOST:
+            now->said = h->send(self, in, 24) + h->send(0, in, 24) + (h->spawn(KIND_TALLY) != 0) + h->stop(0) + h->stop(self) + (h->alloc(8, 8) != 0);
+            break;
+        case WAY_REFUSE: return -7;
+    }
+    const uint32_t next = stored->version + 1;
+    copy(&stored->slots[next & 1], now);
+    h->commit(offsetof(Stored, version), next);
+    return 0;
+}
 
 static int64_t tally(const OresVmHostApi* h, void* inst, uint8_t* cage, uint64_t self, uint32_t state, uint32_t in,
                      uint32_t in_len, uint32_t out, uint32_t cap) {
@@ -24,6 +51,7 @@ static int64_t tally(const OresVmHostApi* h, void* inst, uint8_t* cage, uint64_t
     Stored* stored = (Stored*)((char*)inst + sizeof(Instance));
     Tally* now = ORES_VM_AT(Tally, cage, state);
     int64_t* scribble = ORES_VM_AT(int64_t, cage, state + SCRIBBLE);
+    if (instance->migrate) return rewrite(h, stored, cage, self, state, in, in_len);
     if (!instance->ready) {
         const int dirty = *scribble != 0 || now->version != 0 || instance->padding[sizeof instance->padding - 1] != 0;
         if (stored->version) copy(now, &stored->slots[stored->version & 1]);
@@ -100,12 +128,13 @@ static const OresVmGuestKind kinds[] = {
 static const TallyMessage messages[] = {{TALLY_ADD, {1}},  {TALLY_READ, {1}},          {TALLY_SEND_ADD, {1}},
                                         {TALLY_SPIN, {1}}, {TALLY_ADD_THEN_TRAP, {1}}, {TALLY_SPAWN, {1}}};
 #define MESSAGES sizeof messages / sizeof *messages, (const uint8_t*)messages
+#define NO_FIELDS 0, 0, 0, 0, 0
 static const AttoVmKindContract contracts[] = {
-    [KIND_TALLY] = {{1}, {VERSION == 5 ? 9 : 1}, offsetof(Instance, taken_over), MESSAGES},
-    [KIND_TOGETHER] = {{2}, {2}, offsetof(Instance, taken_over), MESSAGES},
-    [KIND_MAIN] = {{3}, {0}, 0, 0, 0},
+    [KIND_TALLY] = {{1}, {VERSION == 5 ? 9 : 1}, offsetof(Instance, taken_over), MESSAGES, NO_FIELDS},
+    [KIND_TOGETHER] = {{2}, {2}, offsetof(Instance, taken_over), MESSAGES, NO_FIELDS},
+    [KIND_MAIN] = {{3}, {0}, 0, 0, 0, NO_FIELDS},
 #if VERSION == 6
-    [KIND_MAIN + 1] = {{4}, {0}, 0, 0, 0},
+    [KIND_MAIN + 1] = {{4}, {0}, 0, 0, 0, NO_FIELDS},
 #endif
 };
 __attribute__((visibility("default"))) const OresVmGuestModule ores_vm_guest_module = {ORES_VM_GUEST_ABI_VERSION, sizeof kinds / sizeof *kinds, kinds};

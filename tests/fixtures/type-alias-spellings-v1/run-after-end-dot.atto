@@ -1,0 +1,14 @@
+// The dot of `end.` does not make the next type name a member.
+int <- one()
+begin
+  return 1;
+end.
+i64 <- two()
+begin
+  return 2;
+end.
+int64 <- rest()
+begin
+  return 39;
+end.
+pub fnc main(): int { return one() + two() + rest(); }

@@ -26,6 +26,7 @@
 #include "oreslang/frontend/GpuKernelOpenClSource.hpp"
 #include "oreslang/frontend/ArraySignatures.hpp"
 #include "oreslang/frontend/InferredOwners.hpp"
+#include "oreslang/frontend/StructLiterals.hpp"
 #include "oreslang/frontend/ConstructorBodies.hpp"
 #include "oreslang/frontend/MethodResolver.hpp"
 #include "oreslang/types/NativeScalarTypes.hpp"
@@ -363,9 +364,12 @@ public:
 
 private:
     // Import-free type names such as int64 and boolean become the one spelling
-    // the parser knows. A member name after '.' keeps its own spelling.
+    // the parser knows. A member name after '.' keeps its own spelling, but the
+    // dot of `end.` is a terminator.
     void resolve_primitive(Token& token) {
-        const std::string_view before = std::exchange(before_primitive_, spelling(token));
+        std::string_view now = spelling(token);
+        if (now == "." && before_primitive_ == "end") now = ";";
+        const std::string_view before = std::exchange(before_primitive_, now);
         if (token.kind != Kind::Identifier || before == "." || before == "?.") return;
         const auto canonical = frontend::canonical_primitive(token.text);
         if (canonical == std::string_view(token.text)) return;
@@ -3375,7 +3379,8 @@ public:
             }
             ModuleImport imported;
             imported.offset = token_.offset;
-            imported.selected_class = accept("class");
+            imported.selected_struct = accept("type");
+            imported.selected_class = imported.selected_struct || accept("class");
             if (!imported.selected_class) require("module");
             imported.selected_module = identifier();
             imported.local_name = accept("as") ? identifier() : imported.selected_module;
@@ -3553,8 +3558,8 @@ public:
                 program.functions.push_back(function({}, exported));
                 continue;
             }
-            if (exported && token_.text != "class" && token_.text != "module")
-                fail("native pub define currently supports only class and module declarations");
+            if (exported && token_.text != "class" && token_.text != "struct" && token_.text != "module")
+                fail("native pub define currently supports only class, struct and module declarations");
             if (accept("module")) {
                 if (!local_class_kinds.empty())
                     fail("NATIVE_KIND_SCOPE_UNSUPPORTED: custom declaration descriptors do not enter modules");
@@ -3577,12 +3582,13 @@ public:
             } else {
                 if (at_attached_state()) attached_state(program);
                 else if (accept("class")) { auto cls = class_declaration(); cls.exported = exported; remember_class_scalar_fields(cls); program.classes.push_back(std::move(cls)); }
+                else if (accept("struct")) struct_declaration(program, exported);
                 else if (token_.text == "actor" || token_.text == "shared" || token_.text == "isolated" || token_.text == "unary" || token_.text == "serial")
                     program.actors.push_back(actor_with_domain());
                 else if (accept_transform_pipe_modifier()) {
                     require("actor");
                     fail("native transform-pipe actor requires typed pipeline role and transport lowering");
-                } else fail("expected 'module', 'class' or 'actor'");
+                } else fail("expected 'module', 'class', 'struct' or 'actor'");
             }
             break;
         }
@@ -3830,19 +3836,21 @@ public:
                     continue;
                 }
                 if (!public_class && at_attached_state()) { attached_state(program); continue; }
-                if (public_class && token_.text != "class") fail("native pub define currently supports only class declarations");
+                if (public_class && token_.text != "class" && token_.text != "struct")
+                    fail("native pub define currently supports only class and struct declarations");
                 if (accept("enum")) {
                     if (token_.text != "MaxActorThreads")
                         fail("native user-defined tagged enum requires ADT layout and constructor lowering; expected 'MaxActorThreads'");
                     built_in_actor_threads_enum();
                 }
                 else if (accept("class")) { auto cls = class_declaration(); cls.exported = public_class; remember_class_scalar_fields(cls); program.classes.push_back(std::move(cls)); }
+                else if (accept("struct")) struct_declaration(program, public_class);
                 else if (token_.text == "actor" || token_.text == "shared" || token_.text == "isolated" || token_.text == "unary" || token_.text == "serial")
                     program.actors.push_back(actor_with_domain());
                 else if (accept_transform_pipe_modifier()) {
                     require("actor");
                     fail("native transform-pipe actor requires typed pipeline role and transport lowering");
-                } else fail("expected 'class' or 'actor'");
+                } else fail("expected 'class', 'struct' or 'actor'");
             } else if (token_.text == "import") {
                 fail("native module imports unsupported until typed module/linker lowering");
             } else if (token_.text == "suspend") {
@@ -3944,7 +3952,7 @@ public:
             // source FFI can acquire identity/dispatch authority here.
             const bool checked_scalar_main = namespace_checked_scalar_main(program);
             // Only the existing explicit relative-file function linker may
-            // consume a function-only file with a namespace header. The header
+            // consume a file of functions, classes and structs with a namespace header. The header
             // grants no `import namespace` identity here. The standalone
             // parser and final resolver retain their existing gates, except
             // for namespace_function_entry.
@@ -3953,13 +3961,14 @@ public:
             const bool linked_functions = relative_import_unit_ &&
                 program.module.empty() &&
                 program.namespace_imports.empty() && program.exports.empty() &&
-                program.classes.empty() && program.actors.empty() &&
+                program.actors.empty() &&
                 program.sum_types.empty() && program.contracts.empty() &&
                 program.conforms.empty() && program.type_only_declarations.empty() &&
                 program.type_constraint_descriptors.empty() &&
                 program.inverted_structs.empty() && !program.inverted_main &&
                 !program.pointer_int_plan && program.cooperative_loops.empty() &&
-                program.generators.empty() && !program.functions.empty();
+                program.generators.empty() &&
+                (!program.functions.empty() || !program.classes.empty());
             // The loader proved physical ownership of this exported namespace.
             // Ordinary typed nominal classes and tagged sums follow the same
             // checked explicit module-link path as unnamespaced source.
@@ -6330,9 +6339,12 @@ private:
             if (token_.text == ")")
                 fail("receiver 'self' must be followed by a value parameter after ','");
         }
+        const bool mut_formal = token_.text == "mut" && peek_next().text == "NioConnection" && accept("mut");
         const bool socket_formal = accept("NioConnection");
         if (socket_formal && !suspends_actor)
             fail("NATIVE_HOST_SOCKET_SUSPENDS_REQUIRED: NioConnection read needs a suspends actor");
+        if (socket_formal && !mut_formal)
+            fail("E_MUTABILITY: reading from or writing to a socket parameter requires `mut`");
         if (!socket_formal) require("int");
         Parameter param;
         param.name = identifier();
@@ -6566,6 +6578,66 @@ private:
                     field.scalar_type == ScalarType::Bool)
                 fields.emplace(field.name, field.scalar_type);
         }
+    }
+
+    // define [pub] struct Point as int x; int y; end
+    //
+    // A struct is a class with only public scalar fields and no constructor of
+    // its own. Its values are written `Point{x: 1, y: 2}`.
+    void struct_declaration(Program& program, bool exported) {
+        ClassDecl result;
+        result.is_struct = true;
+        result.exported = exported;
+        result.name = nominal_declaration_name();
+        if (token_.text == "<")
+            fail("E_UNSUPPORTED: generic structs are not supported yet");
+        require("as");
+        std::unordered_set<std::string> seen;
+        while (!accept("end")) {
+            if (token_.kind == Kind::End) fail("expected 'end'");
+            if (result.fields.size() == 16) fail("native struct field limit exceeded (16)");
+            ClassField field;
+            field.public_member = field.constructor_argument = true;
+            if (accept("bool")) field.scalar_type = ScalarType::Bool;
+            else if (accept("string") || accept("String")) field.scalar_type = ScalarType::String;
+            else if (!accept("int"))
+                fail("E_UNSUPPORTED: a struct field must be 'int', 'bool' or 'string' followed by its name");
+            field.name = identifier();
+            if (!seen.insert(field.name).second) fail("duplicate struct field '" + field.name + "'");
+            require(";");
+            field.initializer_expression = make_expression(Expression::Kind::Variable, token_.offset);
+            field.initializer_expression->name = field.name;
+            result.constructor_parameters.push_back(field.name);
+            result.constructor_parameter_types.push_back(field.scalar_type);
+            result.fields.push_back(std::move(field));
+        }
+        if (result.fields.empty()) fail("a struct needs at least one field");
+        remember_class_scalar_fields(result);
+        program.classes.push_back(std::move(result));
+    }
+
+    // At the '{' of `Point{x: ...}`, where `name` is a struct or a class.
+    bool struct_literal_ahead(const std::string& name) const {
+        if (token_.text != "{" || token_.kind != Kind::Symbol) return false;
+        Lexer look = lexer_;
+        if (look.next().kind != Kind::Identifier || look.next().text != ":") return false;
+        if (class_import_names_.count(name) || name.find('.') != std::string::npos) return true;
+        const auto kind = declared_nominal_kind(name);
+        return kind == "struct" || kind == "class";
+    }
+
+    // The fields are checked and put in order once every file is loaded.
+    void struct_literal(Expression& expr) {
+        expr.kind = Expression::Kind::RecordConstruct;
+        expr.struct_literal = true;
+        require("{");
+        do {
+            if (token_.text == "}") break; // trailing comma
+            expr.argument_names.push_back(identifier());
+            require(":");
+            expr.arguments.push_back(expression());
+        } while (accept(","));
+        require("}");
     }
 
     ClassDecl class_declaration() {
@@ -7464,7 +7536,7 @@ private:
                 self.mode = Parameter::Mode::Borrow;
             } else if (!accept_pending_scalar_alias(self.pending_type_alias)) {
                 fail("E_UNSUPPORTED: extension methods currently support only int, bool, string and "
-                     "'import class' receivers, not '" + type + "'");
+                     "imported class or struct receivers, not '" + type + "'");
             }
         }
         if (!self_first) {
@@ -9479,6 +9551,8 @@ private:
                             binding.initializer.reset();
                         } else if (is_class_loan(*binding.initializer)) {
                             binding.named_class_loan = true;
+                        } else if (binding.initializer->struct_literal) {
+                            // Becomes a constructed local; see StructLiterals.hpp.
                         } else if (binding.initializer->kind != Expression::Kind::Call &&
                                 binding.initializer->kind != Expression::Kind::Conditional &&
                                 binding.initializer->kind != Expression::Kind::ArrayCall)
@@ -9582,9 +9656,10 @@ private:
                         fail("native class move requires explicit take! or rt take (move! is an alias)");
                     if (binding.initializer->kind != Expression::Kind::Call &&
                             binding.initializer->kind != Expression::Kind::Conditional &&
-                            binding.initializer->kind != Expression::Kind::ArrayCall)
+                            binding.initializer->kind != Expression::Kind::ArrayCall &&
+                            !binding.initializer->struct_literal)
                         fail("native class initializer requires new or immutable record value");
-                    binding.record_view = true;
+                    binding.record_view = !binding.initializer->struct_literal;
                 } else {
                     if (accept("rt")) {
                         require("take");
@@ -16113,7 +16188,9 @@ private:
             if (token_.text != "(")
                 fail("generic type arguments require a call");
         }
-        if (accept("(")) {
+        if (struct_literal_ahead(expr->name)) {
+            struct_literal(*expr);
+        } else if (accept("(")) {
             expr->kind = Expression::Kind::Call;
             bool named_seen = false;
             std::unordered_set<std::string> labels;
@@ -20154,6 +20231,7 @@ void resolve_and_validate_program(Program& program) {
         if (!http_actor_names.insert(actor.qualified_http_name).second)
             throw std::runtime_error("duplicate source-qualified HTTP actor name '" + actor.qualified_http_name + "'");
     }
+    struct_literals::lower(program);
     array_signatures::generate(program);
     inferred_owners::lower(program);
     array_signatures::lower(program);

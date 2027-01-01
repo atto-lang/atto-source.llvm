@@ -741,12 +741,12 @@ fn main() {
         harness.reject(&work.0, &TIMERS.replace("2_000us", wrong));
     }
     for (before, after) in [
-        ("await pendingWrite;", ""),
-        ("await pendingWrite;", "await pendingWrite; await pendingWrite;"),
-        ("await pendingRead", "await pendingWrite"),
+        ("await pending_write;", ""),
+        ("await pending_write;", "await pending_write; await pending_write;"),
+        ("await pending_read", "await pending_write"),
         ("nb readch values", "nb readch wrong"),
         ("Future<Result<Option<int>,IoError>>", "Future<int>"),
-        ("readOutcome.unwrap().unwrap()", "readOutcome"),
+        ("read_outcome.unwrap().unwrap()", "read_outcome"),
     ] {
         harness.reject(&work.0, &CHANNEL_FUTURES.replace(before, after));
     }

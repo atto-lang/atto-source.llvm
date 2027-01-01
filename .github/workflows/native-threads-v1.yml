@@ -7,6 +7,7 @@ on:
       - src/main/cpp/oreslang/runtime/**
       - src/nominal_*.rs
       - frontend/nominal_shared/**
+      - stdlib/alloc/contracts.atto
       - scripts/build-native-source-cli.sh
       - scripts/test-native-threads.sh
       - scripts/test-native-programs.sh
@@ -16,6 +17,9 @@ on:
       - tests/fixtures/actor-tasks-v1/**
       - tests/fixtures/enum-actors-v1/**
       - tests/fixtures/task-scope-v1/**
+      - tests/fixtures/expect-v1/**
+      - tests/fixtures/contracts-v1/**
+      - tests/fixtures/taken-mail-v1/**
       - .github/workflows/native-threads-v1.yml
 permissions:
   contents: read
@@ -46,4 +50,4 @@ jobs:
           sudo apt-get install -y -qq clang libsqlite3-dev
           cargo build --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm
           scripts/test-native-threads.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/threads"
-          scripts/test-native-programs.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/programs" tasks-v1 actor-pools-v1 actor-tasks-v1 enum-actors-v1 task-scope-v1
+          scripts/test-native-programs.sh nominal-compiler/target/debug/atto-llvm "$RUNNER_TEMP/programs" tasks-v1 actor-pools-v1 actor-tasks-v1 enum-actors-v1 task-scope-v1 expect-v1 contracts-v1 taken-mail-v1

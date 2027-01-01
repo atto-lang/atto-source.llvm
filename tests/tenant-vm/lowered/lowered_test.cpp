@@ -465,6 +465,17 @@ void typed_actor_goes_on_with_another_version() {
     CHECK((four(t.call(0, 1).payload) == Four{19, 19, 3, 7}));
 }
 
+void typed_actor_with_a_bad_migration_keeps_its_state() {
+    TypedActor t("typed_fields");
+    const LoadedGuest far = load("typed_far_fields");
+    if (!t.guest.module || !far.module) return;
+    CHECK((four(t.call(0, 5).payload) == Four{5, 5, 1, 1}));
+    const VmUpgradeResult refused = t.host.upgrade(t.vm, {far.module, far.owner, far.contract}, std::chrono::milliseconds(5000));
+    CHECK_STATUS(refused.status, Status::GuestError);
+    CHECK((four(t.call(0, 1).payload) == Four{6, 6, 1, 2}));
+    CHECK(t.host.stats().wild_accesses == 0);
+}
+
 // As a CPU that predicted the check wrongly would: run on, with a place for the state that is not the actor's.
 void typed_actor_clamps_what_its_check_let_through() {
     {
@@ -584,6 +595,58 @@ void atto_actor_goes_on_with_another_version() {
         CHECK_STATUS(upgrade(shop), Status::Ok);
         CHECK_STATUS(gift().get().status, Status::InterfaceChanged);
     }
+}
+
+// store.atto and store_blocks.atto keep other fields. The second one has `upgrade from` and `downgrade to` blocks for the first.
+void atto_actor_changes_what_it_keeps() {
+    const LoadedGuest first = load("atto_typed_store"), next = load("atto_typed_store_blocks");
+    if (!first.module || !next.module) return;
+    const ActorTypes types(read_file(g_root + "/atto_typed_store/actors.json"), digest_of("atto_typed_store"));
+    TenantVmHost host;
+    auto v = host.open(spec("store", first));
+    REQUIRE_OK(v);
+    ServiceQueue queue; // plays the log
+    auto log = host.spawn_service(v.handle, 0, queue, 0);
+    REQUIRE_OK(log);
+    auto store = host.spawn_actor(v.handle, 1), late = host.spawn_actor(v.handle, 1);
+    REQUIRE_OK(store);
+    REQUIRE_OK(late);
+    const auto upgrade = [&](const LoadedGuest& to, Status want) {
+        const VmUpgradeResult result = host.upgrade(v.handle, {to.module, to.owner, to.contract}, std::chrono::milliseconds(5000));
+        CHECK_STATUS(result.status, want);
+        CHECK(result.kind == (want == Status::GuestError ? 1u : 0u));
+    };
+    const Bytes init = types.to_frame(1, "init", "[{\"ActorRef\": 0}]", {{log.actor.guest_ref(), 0}});
+    const auto says = [&](const VmActor& actor, const std::string& step, const std::string& text, int number) {
+        CHECK_STATUS(host.call(actor, types.to_frame(1, "Step", step)).get().status, Status::Ok);
+        ServiceMail mail;
+        CHECK(queue.take(mail));
+        const std::string got = types.message_from_frame(0, mail.payload.data(), mail.payload.size());
+        const std::string want = "{\"type\":\"Seen\",\"value\":{\"text\":\"" + text + "\",\"number\":" + std::to_string(number) + "}}";
+        if (got != want) {
+            std::fprintf(stderr, "  FAIL got %s, want %s\n", got.c_str(), want.c_str());
+            ++failures;
+        }
+    };
+    const auto add = [](int by) { return "{\"Add\": {\"by\": " + std::to_string(by) + "}}"; };
+    CHECK_STATUS(host.call(store.actor, init).get().status, Status::Ok);
+    says(store.actor, "{\"Label\": {\"text\": \"x\"}}", "1 x low open", 0);
+    says(store.actor, "{\"Raise\": {\"by\": 7, \"why\": \"why\"}}", "1 x why7 open", 0);
+    says(store.actor, add(4), "1 x why7 open", 4);
+    upgrade(next, Status::Ok);
+    says(store.actor, add(2), "2 x+ open new41 why7", 42); // 4 times 10, and the new fields began with their literals
+    upgrade(first, Status::Ok);                            // with the block of the version that goes
+    says(store.actor, add(9), "1 x+ why7 open", 13);
+    upgrade(next, Status::GuestError); // its block divides by zero at 13
+    says(store.actor, add(1), "1 x+ why7 open", 14);
+    upgrade(next, Status::Ok);
+    says(store.actor, add(-63), "2 x++ open new41 why7", 77);
+    upgrade(first, Status::GuestError); // and so does the other one at 77
+    says(store.actor, add(3), "2 x++ open new42 why7", 80);
+    // One that was still waiting for its arguments gets them on the new code.
+    CHECK_STATUS(host.call(late.actor, init).get().status, Status::Ok);
+    says(late.actor, add(1), "2  ? new41 low", 1);
+    CHECK(host.snapshot(v.handle).actor_restarts == 0);
 }
 #endif
 
@@ -990,10 +1053,12 @@ const Case cases[] = {
     {"typed_actor_a_fault_in_a_commit_cannot_tear_state", typed_actor_a_fault_in_a_commit_cannot_tear_state},
     {"typed_actor_clamps_what_its_check_let_through", typed_actor_clamps_what_its_check_let_through},
     {"typed_actor_goes_on_with_another_version", typed_actor_goes_on_with_another_version},
+    {"typed_actor_with_a_bad_migration_keeps_its_state", typed_actor_with_a_bad_migration_keeps_its_state},
 #endif
 #if defined(TENANT_VM_HAVE_TYPED_ATTO)
     {"typed_atto_actors_start_and_message_each_other", typed_atto_actors_start_and_message_each_other},
     {"atto_actor_goes_on_with_another_version", atto_actor_goes_on_with_another_version},
+    {"atto_actor_changes_what_it_keeps", atto_actor_changes_what_it_keeps},
 #endif
 #if defined(TENANT_VM_HAVE_ATTO)
     {"atto_actor_state_is_private_and_durable", atto_actor_state_is_private_and_durable},

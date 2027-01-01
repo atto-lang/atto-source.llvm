@@ -7,7 +7,7 @@ AttoLang language semantics or a claim that LLVM can execute `std/assert`.
 - `cases.schema.json` is the independently maintained JSON Schema 2020-12.
 - `cases.json` lists scalar predicate, mismatch, untrapped failure and
   `trap -> None` golden scenarios.
-- `verify.py` checks schema validity, malformed-input mutations, canonical
+- `tools/conformance` (command `assertions`) checks schema validity, malformed-input mutations, canonical
   scalar/arity constraints and a deterministic scalar-only oracle.
 
 The `same` examples intentionally use **primitive ints only**. Heap-object

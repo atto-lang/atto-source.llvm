@@ -17,4 +17,12 @@ typedef struct {
     long long from_newer;/* messages sent by newer code than handled them, which must never happen */
     long long dirty;     /* times its memory was not empty when it began */
     long long said;      /* what the last host call returned */
+    long long rewrites;  /* times an upgrade rewrote this state */
+    long long rewriter;  /* the version whose code did that last */
+    long long way;       /* the way it was told, and a checksum of the cells after it */
+    long long cells;
 } Tally;
+/* Where KIND_TALLY is told to rewrite its state. No contract here says so: a test does, with the fields and blocks it needs. */
+#define TALLY_MIGRATE_AT 8
+/* What it does then. Another way keeps the total. */
+enum { WAY_TIMES_TEN = 1, WAY_TRAP, WAY_SPIN, WAY_CALL_HOST, WAY_REFUSE };

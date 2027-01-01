@@ -257,7 +257,7 @@ void refusals() {
     CHECK(got["status"] == "INVALID_ARGUMENT" && got["ran"] == "0" && got["error"].find("no keys are trusted here") == 0);
     CHECK(process.inspect()["trusted_keys"] == "0");
     got = process.stage(OTHER_STATE);
-    CHECK(got["status"] == "INCOMPATIBLE" && got["reason"] == "the actor with the number 0 keeps its state in another form");
+    CHECK(got["status"] == "INCOMPATIBLE" && got["reason"] == "the actor with the number 0 keeps its state in another form, and no upgrade or downgrade block leads there");
     // A stale epoch, which the endpoint refuses itself: not the reason of the one before.
     std::string id = process.ask("issue\tshop")["operation"];
     id[id.find(':')] = '\t';

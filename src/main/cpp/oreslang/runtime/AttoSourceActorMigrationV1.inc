@@ -237,6 +237,8 @@ uint64_t mail_may_lose(OresSourceRootContextV1 &context, const MailActor &mail) 
 }
 void mail_moved(OresSourceRootContextV1 &context, LocalActor &actor, bool done) {
     auto &mail = *actor.mail;
+    if (mail.lane)
+        return mail_lane_moved(context, actor, done);
     if (done) {
         mail.memory->commit(mail_is_text(mail));
         if (!mail.trial && mail_wants_trial(context))

@@ -26,8 +26,10 @@ def check_socket_admission(compiler, fixture, scratch):
     candidate = scratch / "socket-admission.atto"
     cases = (
         (hosted_actor, ["--target=wasm32"], "NATIVE_HOST_SOCKET_TARGET_UNSUPPORTED"),
-        (source.replace("suspends fnc on_message(NioConnection", "fnc on_message(NioConnection"),
+        (source.replace("suspends fnc on_message(mut NioConnection", "fnc on_message(mut NioConnection"),
          [], "NATIVE_HOST_SOCKET_SUSPENDS_REQUIRED"),
+        (source.replace("mut NioConnection", "NioConnection"), [], "E_MUTABILITY"),
+        (source.replace("mut NioConnection", "rebind NioConnection"), [], "expected 'int'"),
         (source.replace("  worker.send(19);",
                         "  const reader: ActorRef<TcpReader> = spawn TcpReader();\n  worker.send(19);"),
          [], "NATIVE_HOST_SOCKET_SPAWN_DENIED"),

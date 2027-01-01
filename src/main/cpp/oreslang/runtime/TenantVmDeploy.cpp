@@ -288,7 +288,7 @@ private:
         switch (result.status) {
             case Status::Ok: return true;
             case Status::NoContract: why = "the library does not say what its actors take and keep; build it with a newer lowering tool"; break;
-            case Status::StateChanged: why = actor + " keeps its state in another form"; break;
+            case Status::StateChanged: why = actor + " keeps its state in another form, and no upgrade or downgrade block leads there"; break;
             default:
                 why = actor + " takes or answers something else";
         }

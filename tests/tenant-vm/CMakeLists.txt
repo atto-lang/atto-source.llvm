@@ -303,11 +303,17 @@ if(WAT2WASM AND WASM2C AND WASM_RT_INCLUDE AND LOWER_CLANG AND CARGO)
     # Other versions of it, for hot upgrades: one that adds the value twice, one with another state, one that does not say
     # what its state is, and one that claims more state than it has memory, which must be refused.
     file(READ "${CMAKE_CURRENT_LIST_DIR}/lowered/typed.wat" TYPED_WAT)
-    function(typed_version name from to)
-        string(REPLACE "${from}" "${to}" changed "${TYPED_WAT}")
-        if(changed STREQUAL TYPED_WAT)
-            message(FATAL_ERROR "typed.wat has no place to change for ${name}")
-        endif()
+    function(typed_version name) # then pairs: a text, and what takes its place
+        set(changed "${TYPED_WAT}")
+        set(pairs ${ARGN})
+        while(pairs)
+            list(POP_FRONT pairs from to)
+            set(before "${changed}")
+            string(REPLACE "${from}" "${to}" changed "${changed}")
+            if(changed STREQUAL before)
+                message(FATAL_ERROR "typed.wat has no place to change for ${name}")
+            endif()
+        endwhile()
         file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${name}.wat" CONTENT "${changed}" @ONLY)
         add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${name}.wasm"
             COMMAND "${WAT2WASM}" ${ANNOTATIONS} "${CMAKE_CURRENT_BINARY_DIR}/${name}.wat" -o "${CMAKE_CURRENT_BINARY_DIR}/${name}.wasm"
@@ -318,7 +324,21 @@ if(WAT2WASM AND WASM2C AND WASM_RT_INCLUDE AND LOWER_CLANG AND CARGO)
     typed_version(typed_other_state "0001\\n" "0002\\n")
     typed_version(typed_silent "state\\tatto.state.v1.0000000000000000000000000000000000000000000000000000000000000001\\n" "")
     typed_version(typed_greedy "state_bytes\\t64" "state_bytes\\t200000")
-    foreach(name typed_next typed_other_state typed_silent)
+    # Two with fields, whose state can change: the second one then says that its state is far outside its memory. And one that
+    # has fields and no code for it, which must be refused.
+    set(field "\\nfield\\tn:int\\tI\\t1\\nmessage")
+    set(first_export "  (func (export \"atto_state_at\")")
+    typed_version(typed_fields "0001\\nmessage" "0005${field}" "${first_export}"
+        "  (func (export \"atto_migrate_0\") (param i32 i32))\n${first_export}")
+    typed_version(typed_far_fields "0001\\nmessage" "0006${field}" "${first_export}"
+        "  (func (export \"atto_migrate_0\") (param i32 i32) (global.set $at (i32.const 0x40000000)))\n${first_export}")
+    typed_version(typed_only_fields "0001\\nmessage" "0005${field}")
+    add_custom_target(tenant_vm_typed_only_fields ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/typed_only_fields.wasm")
+    add_test(NAME tenant_vm_typed_only_fields_is_refused COMMAND "${LOWER}" "${CMAKE_CURRENT_BINARY_DIR}/typed_only_fields.wasm"
+        --out "${GEN}/typed_only_fields" ${LOWER_ARGS})
+    set_tests_properties(tenant_vm_typed_only_fields_is_refused PROPERTIES TIMEOUT 60
+        PASS_REGULAR_EXPRESSION "REFUSED: missing required exports: atto_migrate_0")
+    foreach(name typed_next typed_other_state typed_silent typed_fields typed_far_fields)
         lower_guest(${name} "${CMAKE_CURRENT_BINARY_DIR}/${name}.wasm")
     endforeach()
     add_custom_target(tenant_vm_typed_greedy ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/typed_greedy.wasm")
@@ -328,7 +348,7 @@ if(WAT2WASM AND WASM2C AND WASM_RT_INCLUDE AND LOWER_CLANG AND CARGO)
         PASS_REGULAR_EXPRESSION "REFUSED: an actor keeps more than its memory holds")
     if(TENANT_VM_TYPED_COMPILER)
         list(APPEND TYPED_DEFINITION TENANT_VM_HAVE_TYPED_ATTO)
-        foreach(fixture shop echo cells office notes copier fetcher relay)
+        foreach(fixture shop echo cells office notes copier fetcher relay store store_blocks)
             set(scratch "")
             if(fixture MATCHES "^(notes|copier|fetcher|relay)$")
                 set(scratch --scratch-bytes 131072) # room for messages of 64 KiB, with the text of a file

@@ -309,21 +309,22 @@ ORES_VM_C_API OresVmCActor* ores_vm_c_http_open(OresVmCHttp*, OresVmCVm*, uint32
 enum {
     ATTO_VM_C_NO_CONTRACT = 25,       /* one of the two libraries does not say what its actors take and keep */
     ATTO_VM_C_INTERFACE_CHANGED = 26, /* a kind takes or answers something else, is gone, or has another number */
-    ATTO_VM_C_STATE_CHANGED = 27      /* a live actor keeps its state in another form than the new library reads */
+    ATTO_VM_C_STATE_CHANGED = 27      /* a live actor keeps its state in another form, and neither library has code that leads there */
 };
 typedef struct AttoVmCUpgrade {
     uint64_t code_generation; /* 1 for the library the VM was opened with, and one more with each upgrade */
     uint64_t switched;        /* actors that now run the new code */
     uint64_t left;            /* actors without state to take over, as main. They run the old code until they end */
-    uint32_t kind;            /* the first one in the way, if the status is INTERFACE_CHANGED or STATE_CHANGED */
+    uint32_t kind;            /* the first one in the way, if the status is INTERFACE_CHANGED, STATE_CHANGED or GUEST_ERROR */
     uint32_t reserved;        /* 0 */
 } AttoVmCUpgrade;
 /* The tenant's actors go on with the code of another library. They keep their references, their waiting messages and the
  * state of their last turn. Only for a VM from ores_vm_c_open_guest or ores_vm_c_open_guest_limited.
  *
  * No turn of this tenant starts from now on, and this waits up to `patience_ms`, at most an hour, for those that run.
- * ORES_VM_C_BUSY if that was not enough, or if another upgrade is under way. With any status but ORES_VM_C_OK the tenant goes
- * on with the code it had. Going back to earlier code is another upgrade.
+ * ORES_VM_C_BUSY if that was not enough, or if another upgrade is under way. If the new library keeps other fields, the states
+ * are rewritten on copies first, and ORES_VM_C_GUEST_ERROR says that the tenant's code for that failed. With any status but
+ * ORES_VM_C_OK the tenant goes on with the code and the state it had. Going back to earlier code is another upgrade.
  *
  * The tenant's ores_vm_c_types still fit its old kinds. New kinds need those of the new library. `result` may be NULL, and
  * the library's handle may be freed right after this. */

@@ -42,5 +42,5 @@ positive public-module 'define pub module M as pub fnc main(): int { return 42; 
 positive pub-define-module 'pub define module M { pub fnc main(): int { return 42; } }'
 negative private-member 'import module M from "./module.atto"; pub fnc main(): int { return M.hidden(); }' 'imported function is private'
 negative qualified-only 'import fnc answer from "./module.atto"; pub fnc main(): int { return answer(); }' 'public module members require a qualified module import'
-negative public-actor 'define pub serial actor A as end pub fnc main(): int { return 42; }' 'only class and module declarations'
+negative public-actor 'define pub serial actor A as end pub fnc main(): int { return 42; }' 'only class, struct and module declarations'
 echo DEFINED_CALLABLE_NATIVE_PASS positives=7 optimizations=2 negatives=4

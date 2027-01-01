@@ -10,6 +10,8 @@ extern "C" {
  * A trusted scheduler must authenticate tenant/generation arguments; these
  * numbers alone are NOT unforgeable credentials. Artifact/host ceilings must
  * be intersected by the caller before constructing the broker. */
+/* A scope is a path, or "*" for everything, or several of these, one per
+ * line. The limit is for all of its lines together, and for a path. */
 #define ATTO_FS_SCOPE_LIMIT 1024u
 #define ATTO_FS_MAX_BYTES 1048576u
 #define ATTO_FS_POLICY_LAYER_COUNT 6u

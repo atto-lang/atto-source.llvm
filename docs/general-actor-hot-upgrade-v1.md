@@ -37,6 +37,12 @@ Apple M4 Max that was busy with other work. Programs from atto-source.llvm and a
 An ordinary message took about 0.25 ms, most of it in the pipes between the two programs. A pause that is much shorter
 than that cannot be seen here.
 
+Keeping [the state from before the upgrade](#until-the-new-code-has-proven-itself) is part of the pause, and it takes longer the more text there is.
+In alternating runs on the same Mac with and without it, 8 MiB of text made a migration about 1 to 2 ms longer, and new
+code for the same state 0.1 to 0.3 ms. With 1 MiB or less there was no clear difference. This has not been measured on
+Linux. The script measures upgrades in both directions as one. With a kept state every second one only restores it, which
+is faster. To measure migrations alone, its program has to run with `--actor-trial-receives 0 --actor-trial-ms 0`.
+
 ## What is refused
 
 The compiler writes the message and `init` types of each actor, by name and in

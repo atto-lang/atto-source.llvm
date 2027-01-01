@@ -30,6 +30,10 @@ on:
       - tests/fixtures/actor-events-v1/**
       - tests/actor_retirement_v1.mjs
       - tests/fixtures/actor-retirement-v1/**
+      - tests/saved_actor_v1_test.cpp
+      - tests/saved_actor_host_v1_test.cpp
+      - tests/saved_actor_host_v1.mjs
+      - tests/fixtures/saved-actors-v1/**
       - .github/workflows/general-actor-upgrade-v1.yml
 permissions:
   contents: read
@@ -77,6 +81,13 @@ jobs:
         run: |
           ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/schedule_control_v1.mjs \
             --compiler nominal-compiler/target/release/atto-llvm
+      - name: Keep actors in a file
+        run: |
+          clang++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -I src/main/cpp \
+            tests/saved_actor_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/saved-actor-v1-test"
+          "$RUNNER_TEMP/saved-actor-v1-test"
+          ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/runtime" node tests/saved_actor_host_v1.mjs \
+            --compiler nominal-compiler/target/release/atto-llvm --sanitize ${{ matrix.sanitize }}
       - name: Keep what a receive creates in its actor's heap
         run: |
           node tests/general_actor_heap_v1.mjs \

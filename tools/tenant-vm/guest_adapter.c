@@ -37,6 +37,7 @@ typedef struct {
     uint32_t ready;
     uint32_t main_ran;
     uint32_t taken_over; /* the host sets it after a hot upgrade, see AttoVmKindContract */
+    uint32_t migrate;    /* the host sets it in an instance that only rewrites a state for another version */
 } Blob;
 
 /* The same value for every turn of a host: its host API. Never reachable from guest code. */
@@ -231,6 +232,11 @@ typedef struct {
 /* Otherwise the check of where the state is would wrap around. */
 _Static_assert(ORES_VM_STATE_BYTES <= ORES_VM_MEMORY_BYTES, "an actor keeps more than its memory holds");
 typedef u64 (*TypedTurn)(w2c_guest*, u32 input, u32 length, u32 output, u32 capacity, u64 turn);
+typedef void (*Migrate)(w2c_guest*, u32 input, u32 length);
+static void no_migration(w2c_guest* guest, u32 input, u32 length) {
+    (void)guest; (void)input; (void)length;
+    wasm_rt_trap(WASM_RT_TRAP_OOB);
+}
 
 static uint8_t* state_block(Blob* blob, uint32_t length) {
     const uint32_t at = w2c_guest_atto_state_at(&blob->instance);
@@ -254,18 +260,27 @@ static void commit(const OresVmHostApi* host, Blob* blob, Stored* stored) {
     stored->lengths[committed & 1] = length;
     host->commit(offsetof(Stored, version), committed);
 }
-/* `run` is a constant at every call, so this has no indirect call left. */
-static inline __attribute__((always_inline)) int64_t typed_turn(TypedTurn run, const OresVmHostApi* host, void* raw,
+static void restore(Blob* blob, const Stored* stored, uint32_t version) {
+    const uint32_t length = stored->lengths[version & 1];
+    memcpy(state_block(blob, length), stored->slots[version & 1], length);
+    w2c_guest_atto_restore(&blob->instance, length);
+}
+/* `run` and `migrate` are constants at every call, so this has no indirect call left. */
+static inline __attribute__((always_inline)) int64_t typed_turn(TypedTurn run, Migrate migrate, const OresVmHostApi* host, void* raw,
         uint8_t* cage, uint32_t state, uint32_t input, uint32_t input_length, uint32_t output, uint32_t capacity) {
     Blob* blob = enter(host, raw, cage, state);
     Stored* stored = (Stored*)((char*)raw + sizeof(Blob));
+    if (blob->migrate) { /* this instance has no other turn */
+        const uint32_t version = __atomic_load_n(&stored->version, __ATOMIC_ACQUIRE);
+        if (!version) return 0; /* it has stored nothing yet, in any form */
+        restore(blob, stored, version);
+        migrate(&blob->instance, input - state, input_length);
+        commit(host, blob, stored);
+        return 0;
+    }
     if (!blob->ready) {
         const uint32_t version = __atomic_load_n(&stored->version, __ATOMIC_ACQUIRE);
-        if (version) {
-            const uint32_t length = stored->lengths[version & 1];
-            memcpy(state_block(blob, length), stored->slots[version & 1], length);
-            w2c_guest_atto_restore(&blob->instance, length);
-        }
+        if (version) restore(blob, stored, version);
         /* The start hook, in a turn of its own: a message that fails does not undo it. An actor that only got new code has
          * started before, unless it had no turn yet that it could keep. */
         if (!blob->taken_over || !version) {
@@ -280,11 +295,13 @@ static inline __attribute__((always_inline)) int64_t typed_turn(TypedTurn run, c
     if (reply >= 0) commit(host, blob, stored);
     return reply;
 }
-#define ORES_VM_ACTOR(index, run)                                                                                     \
+/* The module's function gets a wrapper, so that the C compiler checks how it is called. */
+#define ORES_VM_ACTOR(index, run, migrate)                                                                            \
+    static void actor_migrate_##index(w2c_guest* guest, u32 input, u32 length) { migrate(guest, input, length); }     \
     static int64_t actor_turn_##index(const OresVmHostApi* host, void* raw, uint8_t* cage, uint64_t self, uint32_t state, \
                                       uint32_t input, uint32_t input_length, uint32_t output, uint32_t capacity) {      \
         (void)self;                                                                                                   \
-        return typed_turn(run, host, raw, cage, state, input, input_length, output, capacity);                         \
+        return typed_turn(run, actor_migrate_##index, host, raw, cage, state, input, input_length, output, capacity);                         \
     }
 /* Like the main above: not restartable, and it keeps nothing. */
 #define ORES_VM_MAIN(index, run)                                                                                      \
@@ -300,7 +317,7 @@ static inline __attribute__((always_inline)) int64_t typed_turn(TypedTurn run, c
 #include "kinds.inc"
 #undef ORES_VM_ACTOR
 #undef ORES_VM_MAIN
-#define ORES_VM_ACTOR(index, run) \
+#define ORES_VM_ACTOR(index, run, migrate) \
     {actor_turn_##index, ORES_VM_MEMORY_BYTES, 0, ORES_VM_SCRATCH_BYTES, sizeof(Blob), sizeof(Stored), ORES_VM_ACTOR_FLAGS},
 #define ORES_VM_MAIN(index, run) {main_turn, ORES_VM_MEMORY_BYTES, 0, ORES_VM_SCRATCH_BYTES, sizeof(Blob), 0, 0},
 static const OresVmGuestKind kinds[] = {
@@ -321,8 +338,9 @@ __attribute__((visibility("default"))) const OresVmGuestModule ores_vm_guest_mod
     ORES_VM_GUEST_ABI_VERSION, sizeof kinds / sizeof kinds[0], kinds};
 
 #if defined(ATTO_VM_HAS_CONTRACT)
-/* One line for each kind: the digests of its interface and of its state, and its messages. */
+/* One line for each kind: the digests of its interface and of its state, its messages, and how its state can change. */
 #define ATTO_VM_TAKEN_OVER_AT offsetof(Blob, taken_over)
+#define ATTO_VM_MIGRATE_AT offsetof(Blob, migrate)
 static const AttoVmKindContract contracts[] = {
 #include "contract.inc"
 };
