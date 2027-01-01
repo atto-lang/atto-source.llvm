@@ -513,7 +513,7 @@ impl Checker<'_> {
         // outside its supported source-root admission authority.
         if selection == SupervisorSelection::Workers
             && (self.signature.name != "main"
-                || self.signature.unit + 1 != self.declarations.units.len()
+                || self.signature.unit + 1 != self.declarations.files()
                 || self.signature.owner.is_some()
                 || self.signature.public != Visibility::Public
                 || !self.signature.params.is_empty())

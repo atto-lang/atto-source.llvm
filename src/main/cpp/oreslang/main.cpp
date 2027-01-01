@@ -39,6 +39,7 @@
 #include "oreslang/types/ScalarEffectIr.hpp"
 #include "oreslang/runtime/CoreLog.hpp"
 #include "oreslang/runtime/McpCompilerDescriptorsV1.hpp"
+#include "oreslang/select_arms_v1.hpp"
 #include "oreslang/types/RealtimeAnalysis.hpp"
 #include "oreslang/types/NativeGuestCallGraphGate.hpp"
 
@@ -1217,6 +1218,24 @@ static int compile_command(int argc, char** argv) {
             std::cout << (std::string_view(argv[1]) == "--local-scalar-channel-ir-v1"
                               ? oreslang::scalar_channel::compile_ir(source)
                               : oreslang::scalar_channel::compile(source));
+            std::cout.flush();
+            return std::cout ? 0 : 1;
+        } catch (const std::exception& e) {
+            print_safe_diagnostic(std::cerr, e.what(), 512);
+            std::cerr << '\n';
+            return 2;
+        }
+    }
+    // Check portable static select arms, then emit ordinary verified IR for the
+    // lowered scalar program.
+    if (argc > 1 && std::string_view(argv[1]) == "--select-arms-v1") {
+        try {
+            if (argc != 3 || std::filesystem::path(argv[2]).extension() != ".atto")
+                throw std::invalid_argument("usage: --select-arms-v1 source.atto");
+            const auto source = read_regular_source(argv[2], 65536, "select arms source exceeds limit");
+            require_valid_source_utf8(source);
+            std::cout << oreslang::emit_verified_llvm_ir(
+                oreslang::parse_program(atto::select_arms_v1::lower(source)));
             std::cout.flush();
             return std::cout ? 0 : 1;
         } catch (const std::exception& e) {

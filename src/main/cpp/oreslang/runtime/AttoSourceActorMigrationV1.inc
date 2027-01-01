@@ -224,6 +224,8 @@ void mail_refuse_move_locked(OresSourceRootContextV1 &context, LocalActor &actor
 }
 void mail_moved(OresSourceRootContextV1 &context, LocalActor &actor, bool done) {
     auto &mail = *actor.mail;
+    if (mail.lane)
+        return mail_lane_moved(context, actor, done);
     if (done)
         mail.memory->commit(mail_is_text(mail));
     else {

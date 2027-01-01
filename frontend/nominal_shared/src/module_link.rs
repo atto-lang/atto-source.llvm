@@ -649,7 +649,7 @@ fn manifest_has_package_name(source: &str) -> bool {
     saw_schema && saw_package && saw_name
 }
 
-fn absolute_entry(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn absolute_entry(path: &Path) -> Result<PathBuf, String> {
     // Do not normalize a lexical .. that the CLI's no-follow policy rejected.
     if path
         .components()
@@ -1403,7 +1403,8 @@ pub(crate) fn load_nominal_linked_units(
     entry_path: &Path,
     source: ImportHeader<'_>,
 ) -> Result<(String, Vec<LinkedUnit>), String> {
-    let (body, units, _) = load_source_graph(entry_path, source, MAX_NOMINAL_MODULE_BYTES, false)?;
+    let max = MAX_NOMINAL_MODULE_BYTES;
+    let (body, units, _) = load_source_graph(entry_path, source, max, false)?;
     Ok((body, units))
 }
 

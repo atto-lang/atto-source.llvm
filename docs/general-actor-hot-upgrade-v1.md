@@ -293,6 +293,16 @@ With `--compiler atto-cranelift` it runs `$ATTO_CRANELIFT`. Either compiler will
 do, also for a program that the other one compiled. `canary` takes the same
 options, and then builds, stages and tries the version in one command.
 
+To see which types a new source changes, compare it with the one that runs:
+
+```sh
+atto-deploy changed --from v1.atto --source v2.atto
+```
+
+It compiles both with `$ATTO_LLVM` and looks at everything that the code of each
+type can reach. In doubt it says `changed`
+([details](https://github.com/atto-lang/atto-deploy.rs/blob/main/docs/CLI_REFERENCE.md#which-actors-changed)).
+
 Every actor type of the program is one cohort, named like the type. It consists
 of the live actors and of those that are created later. The commands, the
 protocol, who may connect and the rules of the store are in

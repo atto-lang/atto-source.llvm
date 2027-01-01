@@ -110,3 +110,13 @@ fn the_agent_library_needs_probes_and_an_executable() {
         assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("E_ARGS"), "{extra:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 }
+
+#[test]
+fn a_rewritten_program_gets_no_probes() {
+    let out = std::env::temp_dir().join(format!("atto-select-probes-{}.ll", std::process::id()));
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/missing.atto");
+    let result = compiler(&[source, "-o", out.to_str().unwrap(), "--emit-llvm", "--emit-debug-probes", "--select-arms-v1"]);
+    assert!(!result.status.success() && !out.exists());
+    let message = String::from_utf8_lossy(&result.stderr).into_owned();
+    assert!(message.contains("E_ARGS: --emit-debug-probes cannot be combined with --select-arms-v1"), "{message}");
+}

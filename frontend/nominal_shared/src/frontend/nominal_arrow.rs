@@ -262,6 +262,13 @@ impl Checker<'_> {
         } else {
             value
         };
+        if let Some(audit) = &mut self.audit {
+            let source = match &value.value {
+                Value::Local(source) => Some(*source),
+                _ => None,
+            };
+            audit.replace(&scope[name], source, value.access == Access::Own);
+        }
         if let Some(borrower) = Self::lent_to(scope, index) {
             return Err(error(format!(
                 "E_BORROW: {name} cannot be set while {borrower} borrows it"

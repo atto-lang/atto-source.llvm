@@ -29,6 +29,7 @@ Before each statement the compiler emits one relaxed load of a byte and a branch
 - Function entry is reported on the line of the function's first statement.
 - Library functions linked from another file have no line sites.
 - The supervised actor profile (`routine main`) has no hooks yet and is refused.
+- `--select-arms-v1` is refused together with probes: it rewrites the program, so lines would not match your file.
 - Other Atto compilers do not emit these tables yet.
 
 ## Cost of a probed build with nothing armed
