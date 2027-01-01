@@ -69,6 +69,54 @@ than that: it would run again.
   had. Receipts that are in the file when it is first opened with this version
   therefore stay for another 7 days.
 
+## Several processes
+
+Several processes on one machine can run one actor type on one file, and share its
+shards. They may be programs of atto-source.java and atto-source.net, too. Give the
+table a name in `share_as`, and call `atto_saved_share` in the loop that starts
+messages:
+
+```c
+options.share_as = "ledger-1";
+atto_saved_table_open(host, &options, &table);
+while (running) {
+    atto_saved_share(table);
+    for (uint32_t shard = 0; shard < shards; ++shard)
+        atto_saved_dispatch(table, shard, NULL); /* NOT_OWNER if another process has it */
+    /* ... and wait a little if there was nothing to do */
+}
+```
+
+- **Who runs a shard.** Each process gets the same number of shards, or one more. When
+  one joins, the others give it some of theirs, each after its running message. All
+  processes need the same number of shards; `atto_saved_share` refuses another one.
+- **Messages.** Any process may accept a message for any key. The process that has the
+  key's shard finds it in the file at its next `atto_saved_share`.
+- **A process that dies.** It counts as dead when it has not called `atto_saved_share`
+  for the time of its lease, 10 seconds if `lease_ms` does not say. Then the others take
+  its shards and run the messages that wait there. A process that closes its host gives
+  its shards back at once. Call `atto_saved_share` between messages: a loop that runs
+  many of them first may lose its own lease.
+- **A process that was only slow** may still believe that it has a shard. That does no
+  harm: a key is taken over only if the process has the shard, in the same transaction,
+  and that raises the key's epoch, without which nothing is saved. An output can be
+  delivered by both, with the same ID.
+- **A key that stopped** is stopped only in the process where it did. When its shard
+  moves, the next process tries it again.
+- **Versions.** Each process has its own versions and its own `atto deploy`. A process
+  with an older version cannot continue keys that a newer one saved, unless it was given
+  the newer one. They stop there. A canary counts only the messages of its own process:
+  if the shards that try the new version are in other processes, it ends without evidence
+  and goes back.
+
+SQLite lets one process write at a time. A process that stands still in the middle of a
+write, for instance in a debugger, blocks all others until it goes on or ends. After 30
+seconds their calls fail, and the keys that they were saving stop. While one stands
+still in a read, the file's log (`-wal`) cannot be reset and grows with every message.
+
+The tables are `durable_processes` and `durable_shards`. A table without `share_as` does
+not look at them, so do not use both kinds on one file at the same time.
+
 ## Versions
 
 `atto_saved_move` gives one shard another version. The state of a key is converted

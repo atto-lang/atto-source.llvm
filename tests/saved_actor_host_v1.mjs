@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // Compiles the versions of two saved actors and a host program, and runs its checks.
-//   node tests/saved_actor_host_v1.mjs --compiler PATH [--sanitize 1|thread] [--carriers 1,4] [--kills 20] [--also COMMAND] [--power-cuts 20]
+//   node tests/saved_actor_host_v1.mjs --compiler PATH [--sanitize 1|thread] [--carriers 1,4] [--kills 20] [--sharing 10] [--also COMMAND] [--power-cuts 20]
 // COMMAND is the host of another backend that understands `crash FILE`, like
 // verification/Ores.Net.DurableGeneralActors of atto-source.net. Then the two are
 // killed in turn on the same file.
+// --sharing: how often one of three processes that share a file is killed or frozen.
 // --power-cuts also runs scripts/test-saved-actor-power-cut.sh, on Linux with sudo.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -45,6 +48,60 @@ const versions = {
   ShelfV1: shelf,
   ShelfMore: change(shelf, ['new InvertedArray<Row>();\n', 'new InvertedArray<Row>();\n    let int extra = 1;\n']),
 };
+// Three processes send and run messages on one file. They are killed, or stand still until
+// the others have taken their shards and then go on. Every accepted message runs once.
+async function share(binary, file, times) {
+  const tried = new Set(), accepted = new Set(), running = new Set();
+  let started = 0, frozen = 0;
+  const start = () => {
+    const child = spawn(binary, ['share', `p${started++}`, file], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let text = '';
+    child.stdout.setEncoding('utf8').on('data', (part) => {
+      const lines = (text + part).split('\n');
+      text = lines.pop();
+      child.works ||= lines.some((line) => line[0] === '!');
+      for (const line of lines) (line[0] === '?' ? tried : accepted).add(line.slice(1));
+    });
+    running.add(child);
+  };
+  try {
+    for (let i = 0; i < 3; ++i) start();
+    for (let i = 0; i < times; ++i) {
+      for (const before = accepted.size, end = Date.now() + 60000; accepted.size < before + 40 || ![...running].every((child) => child.works); await sleep(5)) {
+        assert([...running].every((child) => child.exitCode === null && child.signalCode === null), 'no process fails');
+        assert(Date.now() < end, 'messages are accepted');
+      }
+      await sleep(37 * i % 300);
+      const child = [...running][i % 3];
+      if (i % 2) {
+        child.kill('SIGSTOP');
+        await sleep(1500); // three leases
+        child.kill('SIGCONT');
+        ++frozen;
+      } else {
+        running.delete(child);
+        child.kill('SIGKILL');
+        await once(child, 'close'); // with all it has said
+        start();
+      }
+    }
+  } finally {
+    await Promise.all([...running].map((child) => (child.kill('SIGKILL'), once(child, 'close'))));
+  }
+  const { stdout } = await run(binary, ['ran', file]), ran = new Set();
+  for (const line of stdout.trim().split('\n')) {
+    const [key, log] = line.split(' '), last = {};
+    for (const text of log.split(',').slice(1, -1)) {
+      const [sender, n] = text.split('.');
+      assert(!(Number(n) <= last[sender]), `${key}: ${text} ran twice or out of order`);
+      last[sender] = Number(n);
+      ran.add(`${key} ${text}`);
+    }
+  }
+  for (const one of accepted) assert(ran.has(one), `${one} was accepted and did not run`);
+  for (const one of ran) assert(tried.has(one), `${one} ran and was not sent`);
+  console.log(`PASS shared shards: ${times - frozen} kills, ${frozen} times frozen, ${accepted.size} messages`);
+}
 try {
   const host = join(work, 'host.o');
   const flags = sanitize === '0' ? ['-O2'] : ['-O1', '-g', sanitize === 'thread' ? '-fsanitize=thread' : '-fsanitize=address,undefined'];
@@ -93,6 +150,7 @@ try {
     assert(Number(count) >= (accepted[key] ?? 0) && Number(count) <= tried[key], `${key}: ${accepted[key]} accepted, ${tried[key]} tried, ${count} ran`);
   }
   console.log(`PASS saved actor host: ${kills} kills, ${gains.join(' + ')} new messages, by key ${stdout.trim().split('\n').join(', ')}`);
+  await share(binary, join(work, 'shared.db'), Number(option('sharing', '10')));
   const cuts = option('power-cuts');
   if (cuts)
     process.stdout.write((await run('sudo', ['-E', 'bash', join(root, 'scripts/test-saved-actor-power-cut.sh'), cuts, ...hosts.map((host) => host.join(' '))], { timeout: 600000 })).stdout);

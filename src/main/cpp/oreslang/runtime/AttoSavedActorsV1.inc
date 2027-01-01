@@ -8,6 +8,12 @@
 #include "AttoSavedActorStoreV1.hpp"
 #include "AttoSavedActorsV1.h"
 
+#include <cinttypes>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/random.h>
+#endif
+
 static_assert(ATTO_SOURCE_ACTOR_UPGRADE && ORES_SOURCE_HAS_MAIL_ACTORS, "a host of saved actors can load versions");
 
 namespace {
@@ -263,6 +269,7 @@ struct AttoSavedTableV1 {
         int64_t epoch = 0;
         saved::Snapshot saved;
         std::deque<saved::Record> waiting;
+        bool more = false; // in the file, after these. Only in a table that shares its shards
     };
     struct Stop {
         std::string reason;
@@ -282,6 +289,9 @@ struct AttoSavedTableV1 {
         std::set<std::string> queued; // the same keys
         std::map<std::string, Active> active;
         std::map<std::string, Stop> stopped;
+        // For a table that shares its shards: this process's hold on the shard, by its epoch, and
+        // the hold that the keys above belong to. They differ only while the shard is busy.
+        std::optional<int64_t> claim, taken;
 
         void schedule(const std::string &key) {
             if (queued.insert(key).second)
@@ -290,6 +300,14 @@ struct AttoSavedTableV1 {
         void unschedule(const std::string &key) {
             if (queued.erase(key))
                 ready.erase(std::find(ready.begin(), ready.end(), key));
+        }
+        /// It is not busy.
+        void take(std::optional<int64_t> hold) {
+            ready.clear();
+            queued.clear();
+            active.clear();
+            stopped.clear();
+            claim = taken = hold;
         }
     };
     // Keys without work that a shard keeps in memory. Loading one again costs a write.
@@ -322,8 +340,112 @@ struct AttoSavedTableV1 {
         std::optional<int64_t> after;
         int64_t last = 0;
     } forgetting_;
+    struct Sharing { // with other processes. Times are from a clock that is never set
+        std::string process;
+        uint64_t lease_ns = 0;
+        uint64_t until = 0; // the others leave us our shards
+        uint64_t renew_at = 0, retry_at = 0;
+        std::vector<uint32_t> surplus;
+        bool too_few = false, gained = false;
+        int64_t changes = -1, read = 0;
+    };
+    std::optional<Sharing> share_;
 
     saved::Address at(const std::string &key) const { return {tenant_, domain_, actor_, key}; }
+    saved::ActorType type() const { return {tenant_, domain_, actor_}; }
+    uint32_t number(const Shard &shard) const { return static_cast<uint32_t>(&shard - shards_.data()); }
+    static int64_t clock_ms() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+
+    // Sharing.
+    static Sharing sharing(const char *name, int64_t lease_ms) {
+        Sharing share;
+        uint64_t random[2];
+        if (!*name || lease_ms < 0 || (lease_ms && lease_ms < 100) || lease_ms > 3'600'000)
+            throw saved::Error("a process that shares has a name, and a lease of 100 ms to an hour");
+        if (getentropy(random, sizeof random) != 0)
+            throw saved::Error("no random number for the name of this process");
+        // Another one each time, so that a restarted process does not take its predecessor for itself.
+        char text[34];
+        std::snprintf(text, sizeof text, "/%016" PRIx64 "%016" PRIx64, random[0], random[1]);
+        share.process = std::string(name) + text;
+        share.lease_ns = static_cast<uint64_t>(lease_ms ? lease_ms : 10'000) * 1'000'000;
+        return share;
+    }
+    /// This process may run messages of the shard.
+    bool here(const Shard &shard) const {
+        return !share_ || (shard.taken && shard.claim == shard.taken && now_ns() < share_->until &&
+                           std::find(share_->surplus.begin(), share_->surplus.end(), number(shard)) == share_->surplus.end());
+    }
+    /// Another process has the shard, so what failed here says nothing about the key.
+    bool lost(Shard &shard) {
+        if (!share_ || shard.claim != shard.taken)
+            return share_.has_value();
+        try {
+            if (store_.holds(type(), share_->process, {number(shard), *shard.taken}))
+                return false;
+        } catch (const saved::Error &) { // the key stops, as in any other failure of the file
+            return false;
+        }
+        shard.claim.reset();
+        return true;
+    }
+    /// What the file says. A message that runs is abandoned if the shard is lost: nothing of it is saved here.
+    void set_claim(Shard &shard, std::optional<int64_t> claim) {
+        if (shard.claim == claim)
+            return;
+        shard.claim = claim;
+        if (!shard.busy)
+            take_claim(shard);
+        else if (shard.running)
+            saved_lane_cancel(host_.context, *shard.lane);
+    }
+    /// The shard is not busy.
+    void take_claim(Shard &shard) {
+        shard.take(shard.claim);
+        share_->gained |= shard.claim.has_value();
+    }
+    /// These keys may have messages that this table does not know.
+    void wake(const std::set<std::string> &keys) {
+        for (const auto &key : keys) {
+            auto &shard = shards_[shard_of(key)];
+            if (!shard.taken || shard.stopped.count(key))
+                continue;
+            if (const auto found = shard.active.find(key); found != shard.active.end())
+                found->second.more = true;
+            if (!(shard.running && shard.key == key)) // that one looks again when it ends
+                shard.schedule(key);
+        }
+    }
+    void renew() {
+        auto &share = *share_;
+        for (bool again = true; again;) {
+            std::vector<uint32_t> give;
+            for (const auto i : share.surplus)
+                if (!shards_[i].busy) { // or its message ends first. No new one starts
+                    shards_[i].take(std::nullopt);
+                    give.push_back(i);
+                }
+            const auto before = now_ns();
+            if (!share.surplus.empty() && give.empty() && before < share.renew_at)
+                return;
+            saved::Store::Transaction renewing(store_);
+            const auto shares = store_.share(type(), share.process, shards(), clock_ms(), static_cast<int64_t>(share.lease_ns / 1'000'000), give);
+            renewing.commit();
+            share.until = before + share.lease_ns;
+            share.renew_at = before + share.lease_ns / 3;
+            share.retry_at = before + share.lease_ns / 50;
+            std::vector<std::optional<int64_t>> claims(shards_.size());
+            for (const auto &one : shares.claims)
+                claims[one.shard] = one.epoch;
+            again = share.surplus.empty() && !shares.surplus.empty();
+            share.surplus = shares.surplus;
+            share.too_few = shares.too_few;
+            for (size_t i = 0; i < shards_.size(); ++i)
+                set_claim(shards_[i], claims[i]);
+        }
+    }
 
     // The canonical address of a key and its shard, as in VirtualActorAddressV1 of
     // atto-source.java and AttoVirtualActorAddressV1 of atto-source.net. They take
@@ -517,7 +639,7 @@ struct AttoSavedTableV1 {
         constexpr int64_t at_once = 256, most_between = 3'600'000;
         if (remember_ms_ < 0)
             return;
-        const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const int64_t now = clock_ms();
         if (!forgetting_.after && now < forgetting_.next_ms && forgetting_.next_ms - now <= most_between) // or the clock was set back
             return;
         try {
@@ -536,6 +658,8 @@ struct AttoSavedTableV1 {
     }
     AttoSavedStatusV1 stop(Shard &shard, const std::string &key, const std::string &reason, bool unread = false) {
         shard.active.erase(key);
+        if (lost(shard))
+            return ATTO_SAVED_NOT_OWNER;
         shard.stopped[key] = {reason, shard.code->image->id, unread};
         evidence_[shard.code->image->id].failed += !unread;
         saved_error = reason;
@@ -545,6 +669,8 @@ struct AttoSavedTableV1 {
     /// The shard is no longer busy.
     void release(Shard &shard) {
         shard.busy = false;
+        if (shard.claim != shard.taken)
+            take_claim(shard);
         if (!shard.next)
             return;
         const auto before = std::exchange(shard.code, std::exchange(shard.next, nullptr))->image->id;
@@ -572,7 +698,7 @@ struct AttoSavedTableV1 {
         const auto found = shard.active.find(key);
         if (found == shard.active.end())
             return;
-        if (!found->second.waiting.empty())
+        if (!found->second.waiting.empty() || found->second.more)
             shard.schedule(key);
         else if (shard.active.size() > idle_keys)
             shard.active.erase(found);
@@ -604,6 +730,8 @@ struct AttoSavedTableV1 {
         if (const auto found = shard.active.find(key); found != shard.active.end())
             return found->second;
         saved::Store::Transaction taking(store_);
+        if (share_ && !(shard.taken && store_.holds(type(), share_->process, {number(shard), *shard.taken})))
+            throw saved::Error("another process has shard " + std::to_string(number(shard)));
         auto taken = store_.activate(at(key));
         taking.commit();
         auto &active = shard.active[key]; // at once, so that it gets the messages that the sink sends
@@ -655,6 +783,8 @@ struct AttoSavedTableV1 {
         : host_(host), tenant_(options.tenant), domain_(options.domain), actor_(options.actor),
           address_("atto-va1" + part(domain_, "domain", 128) + part(actor_, "actor type", 128)), sink_(options.sink),
           sink_context_(options.context), store_(options.file), remember_ms_(options.remember_ms ? options.remember_ms : int64_t{7} * 24 * 3'600'000) {
+        if (options.share_as)
+            share_ = sharing(options.share_as, options.lease_ms);
         (void)part(tenant_, "tenant", 128);
         if (!options.shards || options.shards >= max_actor_slots)
             throw saved::Error("a table has 1 to " + std::to_string(max_actor_slots - 1) + " shards");
@@ -671,7 +801,43 @@ struct AttoSavedTableV1 {
             shard.code = code;
         }
     }
+    ~AttoSavedTableV1() {
+        if (share_)
+            try {
+                saved::Store::Transaction leaving(store_);
+                store_.leave(type(), share_->process);
+                leaving.commit();
+            } catch (const std::exception &) { // the others wait for the end of the lease, then
+            }
+    }
     const std::string &warning() const { return warning_; }
+    AttoSavedStatusV1 share() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!share_)
+            throw saved::Error("the table was opened without share_as");
+        auto &share = *share_;
+        const auto changes = store_.changes(); // before anything is read, so that nothing can be missed
+        const bool changed = changes != share.changes;
+        const auto now = now_ns();
+        if (now >= share.renew_at || !share.surplus.empty() || (share.too_few && changed && now >= share.retry_at))
+            renew();
+        if (std::exchange(share.gained, false))
+            try {
+                wake(store_.unfinished(type()));
+            } catch (const saved::Error &) {
+                share.gained = true;
+                throw;
+            }
+        if (changed) {
+            wake(store_.arrived(type(), share.read));
+            share.changes = changes;
+        }
+        return ATTO_SAVED_OK;
+    }
+    bool runs(uint32_t number) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return here(shard_at(number));
+    }
     uint32_t shard_of(const std::string &key) const {
         uint64_t remainder = 0;
         for (const auto byte : atto::event_sourced_v1::sha256(address_ + part(key, "key", 256)))
@@ -722,6 +888,10 @@ struct AttoSavedTableV1 {
         }
         const bool fresh = store_.enqueue(at(key), message);
         accepting.commit();
+        if (share_) {
+            wake({key}); // and read it from the file: another process's may come before it
+            return fresh ? ATTO_SAVED_OK : ATTO_SAVED_DUPLICATE;
+        }
         if (const auto found = shard.active.find(key); fresh && found != shard.active.end())
             found->second.waiting.push_back(message);
         if (!shard.stopped.count(key) && !(shard.running && shard.key == key)) // that one looks again when it ends
@@ -733,6 +903,8 @@ struct AttoSavedTableV1 {
         auto &shard = shard_at(number);
         if (shard.busy)
             return ATTO_SAVED_BUSY;
+        if (!here(shard))
+            return ATTO_SAVED_NOT_OWNER;
         forget_receipts();
         while (!shard.ready.empty()) {
             const auto key = saved_name = shard.ready.front();
@@ -741,7 +913,13 @@ struct AttoSavedTableV1 {
             bool loading = false;
             try {
                 auto &active = activate(lock, shard, key);
-                if (active.waiting.empty() || shard.next) { // the sink may have taken its time, and `atto deploy` changed the shard
+                if (active.waiting.empty() && active.more) {
+                    for (auto &message : store_.unread(at(key)))
+                        active.waiting.push_back(std::move(message));
+                    active.more = false;
+                }
+                // The sink may have taken its time, and `atto deploy` or another process has the shard now.
+                if (active.waiting.empty() || shard.next || shard.claim != shard.taken) {
                     release(shard);
                     settle(shard, key);
                     continue;
@@ -781,8 +959,15 @@ struct AttoSavedTableV1 {
         const auto key = saved_name = shard.key;
         try {
             auto &active = shard.active.at(key);
-            deliver(lock, key, active, save(active, *shard.code, key, saved_lane_take(host_.context, *shard.lane, *shard.code), true));
+            auto left = saved_lane_take(host_.context, *shard.lane, *shard.code);
+            if (shard.claim != shard.taken)
+                throw SavedTakenBack{};
+            deliver(lock, key, active, save(active, *shard.code, key, std::move(left), true));
         } catch (const SavedTakenBack &) {
+            if (shard.claim != shard.taken) {
+                release(shard);
+                return ATTO_SAVED_NOT_OWNER;
+            }
             shard.schedule(key); // it runs again, on the version before
         } catch (const std::exception &failure) {
             shard.unschedule(key); // the sink may have sent it a message
@@ -809,6 +994,8 @@ struct AttoSavedTableV1 {
     AttoSavedStatusV1 resume(const std::string &key, bool discard) {
         std::lock_guard<std::mutex> lock(mutex_);
         auto &shard = shards_[shard_of(key)];
+        if (!here(shard))
+            return ATTO_SAVED_NOT_OWNER;
         const bool stopped = shard.stopped.count(key) != 0;
         if (!stopped && !store_.exists(at(key)))
             return ATTO_SAVED_OK;
@@ -858,7 +1045,7 @@ struct AttoSavedTableV1 {
         for (const auto &key : keys) {
             auto &shard = shards_[shard_of(key)];
             // One that has work is converted by it.
-            if (shard.busy || shard.code != code || shard.queued.count(key))
+            if (shard.busy || shard.code != code || shard.queued.count(key) || !here(shard))
                 continue;
             if (shard.stopped.count(key)) {
                 ++failed;
@@ -883,9 +1070,8 @@ struct AttoSavedTableV1 {
                 settle(shard, key);
             } catch (const std::exception &failure) {
                 shard.unschedule(key);
-                (void)stop(shard, key, failure.what(), loading);
+                failed += stop(shard, key, failure.what(), loading) == ATTO_SAVED_STOPPED;
                 release(shard);
-                ++failed;
             }
         }
         last = keys.size() < limit ? std::nullopt : std::optional(keys.back());
@@ -1175,6 +1361,21 @@ int atto_saved_shard(AttoSavedTableV1 *table, const char *key, uint32_t *shard) 
         *shard = table->shard_of(key);
         return ATTO_SAVED_OK;
     });
+}
+AttoSavedStatusV1 atto_saved_share(AttoSavedTableV1 *table) {
+    return saved_call([&] {
+        saved_require(table);
+        return table->share();
+    });
+}
+int atto_saved_runs(AttoSavedTableV1 *table, uint32_t shard) {
+    bool here = false;
+    (void)saved_call([&] {
+        saved_require(table);
+        here = table->runs(shard);
+        return ATTO_SAVED_OK;
+    });
+    return here;
 }
 AttoSavedStatusV1 atto_saved_start(AttoSavedTableV1 *table, uint32_t shard) {
     return saved_call([&] {

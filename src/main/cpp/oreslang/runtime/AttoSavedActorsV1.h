@@ -41,7 +41,8 @@ typedef enum {
     ATTO_SAVED_BUSY = 3,        /* a message of this shard is running */
     ATTO_SAVED_STOPPED = 4,     /* the key failed, and waits for atto_saved_resume */
     ATTO_SAVED_STALE_EPOCH = 5, /* the shard has moved since */
-    ATTO_SAVED_ERROR = 6        /* nothing was changed, as far as is known */
+    ATTO_SAVED_ERROR = 6,       /* nothing was changed, as far as is known */
+    ATTO_SAVED_NOT_OWNER = 7    /* another process runs the shard */
 } AttoSavedStatusV1;
 /* Why the last call of this thread returned STOPPED or ERROR. */
 const char *atto_saved_error(void);
@@ -86,6 +87,12 @@ typedef struct {
      * from the file, a few at a time, while the host starts messages. A receipt stays
      * until the message has run and its outputs were delivered. */
     int64_t remember_ms;
+    /* Optional: share the shards with other processes that use the same file, also those of
+     * atto-source.java and atto-source.net, all with the same number of shards. A name for
+     * reading the file; it need not be unique. After `lease_ms` without atto_saved_share
+     * the others count this process as dead: 0 for 10 seconds. */
+    const char *share_as;
+    int64_t lease_ms;
 } AttoSavedTableOptionsV1;
 /* Without `deploy`, refused if this version cannot take up what the file holds. */
 AttoSavedStatusV1 atto_saved_table_open(AttoSavedHostV1 *host, const AttoSavedTableOptionsV1 *options, AttoSavedTableV1 **out);
@@ -95,6 +102,18 @@ AttoSavedStatusV1 atto_saved_table_open(AttoSavedHostV1 *host, const AttoSavedTa
  * which on_start runs to its end. */
 AttoSavedStatusV1 atto_saved_tell(AttoSavedTableV1 *table, const char *key, const char *message_id, const AttoSavedValueV1 *value);
 int atto_saved_shard(AttoSavedTableV1 *table, const char *key, uint32_t *shard);
+/* Say that this process is alive, take and give back shards, and look for messages that
+ * other processes accepted. Any process may accept a message; the one that has the key's
+ * shard runs it. Call it in the loop that starts messages, also when there is nothing to
+ * do. Most calls only ask the file if something changed. After ERROR, call it again.
+ *
+ * If the calls stop for the time of the lease, the others take the shards. That is safe
+ * also when this process was only slow: it can then save nothing more for them, and gets
+ * NOT_OWNER from the functions below. Finish what was started all the same. A key that
+ * stopped is tried again by the next process that has its shard. */
+AttoSavedStatusV1 atto_saved_share(AttoSavedTableV1 *table);
+/* 1 if this process has the shard now. Another one may take it at any time. */
+int atto_saved_runs(AttoSavedTableV1 *table, uint32_t shard);
 /* Start the oldest message of the shard's next key. */
 AttoSavedStatusV1 atto_saved_start(AttoSavedTableV1 *table, uint32_t shard);
 /* Save the message that was started, once it has ended: OK or STOPPED. BUSY if it

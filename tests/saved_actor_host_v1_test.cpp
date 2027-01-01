@@ -1,7 +1,7 @@
 // Hosts compiled actors that are saved in a file. tests/saved_actor_host_v1.mjs
 // compiles the versions and runs this program:
 //   DIRECTORY CARRIERS NAME=PATH:SHA256...     every check
-//   crash FILE | check FILE                    see below
+//   crash FILE | check FILE | share NAME FILE | ran FILE    see below
 #include "oreslang/runtime/AttoDeployControlV1.h"
 #include "oreslang/runtime/AttoSavedActorStoreV1.hpp"
 #include "oreslang/runtime/AttoSavedActorsV1.h"
@@ -52,7 +52,8 @@ struct Host {
     AttoSavedHostV1 *host = nullptr;
     AttoSavedTableV1 *table = nullptr;
     AttoDeployControlV1 *deploy = nullptr; // set these before `open`
-    int64_t remember_ms = 0;
+    int64_t remember_ms = 0, lease_ms = 0;
+    const char *share_as = nullptr;
     std::string file, actor;
     uint32_t shards;
     std::vector<std::string> sent; // what the sink got
@@ -71,7 +72,7 @@ struct Host {
         return id;
     }
     AttoSavedStatusV1 open(const std::string &version) {
-        const AttoSavedTableOptionsV1 options{file.c_str(), "tenant", "test", actor.c_str(), version.empty() ? 1 : load(version), shards, take, this, deploy, nullptr, remember_ms};
+        const AttoSavedTableOptionsV1 options{file.c_str(), "tenant", "test", actor.c_str(), version.empty() ? 1 : load(version), shards, take, this, deploy, nullptr, remember_ms, share_as, lease_ms};
         return atto_saved_table_open(host, &options, &table);
     }
     explicit Host(std::string file_, uint32_t shards_ = 4, const std::string &version = "", std::string actor_ = "Ledger", bool opens = true)
@@ -394,7 +395,7 @@ void outputs_go_to_the_sink() {
     Host h(new_file(), 1, "Durable");
     AttoSavedTableV1 *silent = nullptr;
     const auto other = new_file();
-    const AttoSavedTableOptionsV1 options{other.c_str(), "tenant", "test", "Ledger", h.load("Durable"), 1, nullptr, nullptr, nullptr, nullptr, 0};
+    const AttoSavedTableOptionsV1 options{other.c_str(), "tenant", "test", "Ledger", h.load("Durable"), 1, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0};
     const AttoSavedValueV1 one{ATTO_SAVED_STRING, 0, "one", 3};
     need(atto_saved_table_open(h.host, &options, &silent) == ATTO_SAVED_OK && atto_saved_tell(silent, "a", "1", &one) == ATTO_SAVED_OK, "a table without a sink");
     need(atto_saved_dispatch(silent, 0, nullptr) == ATTO_SAVED_STOPPED && reason("not delivered: 1/0"), "nobody took it");
@@ -490,6 +491,105 @@ void old_receipts_are_removed() {
         need(h.run().empty(), "no work");
     need(count("durable_inbox") == 0 && count("durable_outbox") == 0, "none is left");
     need(h.tell("k0", "0", "x") == ATTO_SAVED_OK, "this ID is new again");
+}
+/// A table whose shards are shared with others on the same file.
+struct Sharer : Host {
+    Sharer(const std::string &file_, const char *name, int64_t lease, uint32_t shards_ = 9) : Host(file_, shards_, "", "Ledger", false) {
+        share_as = name;
+        lease_ms = lease;
+        need(open("") == ATTO_SAVED_OK, "a shared table opens");
+    }
+    uint32_t has() {
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < shards; ++i)
+            count += atto_saved_runs(table, i);
+        return count;
+    }
+    /// What a host does again and again.
+    void turn() {
+        need(atto_saved_share(table) == ATTO_SAVED_OK, "share");
+        for (uint32_t i = 0; i < shards; ++i) {
+            const auto status = atto_saved_dispatch(table, i, nullptr);
+            need(status == ATTO_SAVED_OK || status == ATTO_SAVED_IDLE || status == ATTO_SAVED_NOT_OWNER, "no key stops");
+        }
+    }
+};
+void until(const std::function<bool()> &done, const std::string &what, std::initializer_list<Sharer *> hosts) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (!done()) {
+        need(std::chrono::steady_clock::now() < end, what);
+        for (auto *const host : hosts)
+            host->turn();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+void processes_share_the_shards() {
+    constexpr int64_t lease = 600, longer = 300'000; // than this test may take
+    const auto file = new_file();
+    std::vector<std::string> keys;
+    for (int i = 0; i < 24; ++i)
+        keys.push_back("k" + std::to_string(i));
+    const auto all = [&](const std::string &log, int count) {
+        return [&, log, count] {
+            return std::all_of(keys.begin(), keys.end(), [&](const auto &key) { return read(file, key).state == "start," + log + " " + std::to_string(count) + " " + std::to_string(count % 2) + " "; });
+        };
+    };
+    auto a = std::make_unique<Sharer>(file, "a", lease);
+    Sharer b(file, "b", lease);
+    need(atto_saved_start(a->table, 0) == ATTO_SAVED_NOT_OWNER && a->has() == 0, "before it has shards");
+    need(atto_saved_share(a->table) == ATTO_SAVED_OK && a->has() == 9, "alone");
+    need(atto_saved_share(b.table) == ATTO_SAVED_OK && b.has() == 0, "a has all");
+    need(atto_saved_resume(b.table, "k0", 0) == ATTO_SAVED_NOT_OWNER, "only the owner continues a key");
+    // b accepts messages for shards of a, between those that a accepts.
+    for (const auto &key : keys)
+        need(a->tell(key, "0", "a") == ATTO_SAVED_OK && b.tell(key, "1", "b") == ATTO_SAVED_OK && b.tell(key, "0", "a") == ATTO_SAVED_DUPLICATE && a->tell(key, "2", "c") == ATTO_SAVED_OK, "accepted");
+    until(all("a,b,c,", 3), "a runs all", {a.get()});
+    until([&] { return a->has() + b.has() == 9 && a->has() >= 4 && b.has() >= 4; }, "both have a part", {a.get(), &b});
+    {
+        Sharer other(file, "c", lease, 8);
+        need(atto_saved_share(other.table) == ATTO_SAVED_ERROR && reason("into 9 shards, not 8"), "another number of shards");
+    }
+
+    // a stands still after one more message, and its lease ends. b runs the rest, also that message.
+    const auto of_a = [&](const std::string &key) { return atto_saved_runs(a->table, a->shard(key)) == 1; };
+    const auto slow = *std::find_if(keys.begin(), keys.end(), of_a);
+    need(a->tell(slow, "3", "wait") == ATTO_SAVED_OK && atto_saved_start(a->table, a->shard(slow)) == ATTO_SAVED_OK, "a starts it");
+    for (const auto &key : keys)
+        need(key == slow || b.tell(key, "3", "wait") == ATTO_SAVED_OK, "b accepts");
+    until(all("a,b,c,wait,", 4), "b runs all", {&b});
+    need(atto_saved_share(b.table) == ATTO_SAVED_OK && b.has() == 9 && a->has() == 0, "b has all"); // its lease may have ended, too
+    need(atto_saved_finish(a->table, a->shard(slow), -1, nullptr) == ATTO_SAVED_NOT_OWNER, "a saves nothing any more");
+    need(atto_saved_key(a->table, slow.c_str()) == ATTO_SAVED_OK, "and the key has not stopped");
+
+    // It comes back. Then it learns that a shard is lost while a message runs there, and stops it.
+    until([&] { return a->has() >= 4; }, "a is back", {a.get(), &b});
+    const auto stuck = *std::find_if(keys.begin(), keys.end(), of_a);
+    need(a->tell(stuck, "4", "long") == ATTO_SAVED_OK && atto_saved_start(a->table, a->shard(stuck)) == ATTO_SAVED_OK, "one minute");
+    const auto began = std::chrono::steady_clock::now();
+    while (b.has() != 9) {
+        need(std::chrono::steady_clock::now() - began < std::chrono::seconds(30), "b has all again");
+        need(atto_saved_share(b.table) == ATTO_SAVED_OK, "b");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    need(atto_saved_share(a->table) == ATTO_SAVED_OK && atto_saved_finish(a->table, a->shard(stuck), -1, nullptr) == ATTO_SAVED_NOT_OWNER, "it was stopped");
+    need(std::chrono::steady_clock::now() - began < std::chrono::seconds(50), "before its time");
+    need(read(file, stuck).waiting == 1 && read(file, stuck).state == "start,a,b,c,wait, 4 0 ", "nothing of it is saved");
+
+    // The next one does not wait for the lease of one that ended.
+    const auto next = new_file();
+    a = std::make_unique<Sharer>(next, "first", longer);
+    need(atto_saved_share(a->table) == ATTO_SAVED_OK && a->has() == 9 && a->tell("k", "0", "a") == ATTO_SAVED_OK, "the first has all");
+    a.reset();
+    Sharer second(next, "second", 0);
+    need(atto_saved_share(second.table) == ATTO_SAVED_OK && second.has() == 9, "the second has all");
+    second.turn();
+    need(read(next, "k").waiting == 0, "and runs what waited");
+
+    Host alone(next);
+    need(atto_saved_share(alone.table) == ATTO_SAVED_ERROR && reason("without share_as"), "a table that does not share");
+    alone.share_as = "short";
+    alone.lease_ms = 99;
+    need(alone.open("") == ATTO_SAVED_ERROR && reason("100 ms"), "a lease that is too short");
 }
 void deploys_change_the_version() {
     const auto file = new_file(), store = socket_directory + "/store" + carriers;
@@ -701,7 +801,7 @@ void what_is_refused() {
     need(other.open("") == ATTO_SAVED_ERROR && reason("no actor Nobody"), "an unknown actor");
     // The digits of this address are those of tests in Java and .NET.
     AttoSavedTableV1 *counters = nullptr;
-    const AttoSavedTableOptionsV1 options{h.file.c_str(), "tenant", "shards", "Counter", h.load("Counter"), 64, nullptr, nullptr, nullptr, nullptr, 0};
+    const AttoSavedTableOptionsV1 options{h.file.c_str(), "tenant", "shards", "Counter", h.load("Counter"), 64, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0};
     uint32_t shard = 0;
     need(atto_saved_table_open(h.host, &options, &counters) == ATTO_SAVED_OK && atto_saved_shard(counters, "key-0", &shard) == ATTO_SAVED_OK && shard == 37, "key-0 is in shard 37 of 64");
     Host fails(new_file(), 1, "StartFails");
@@ -745,11 +845,50 @@ void after_crashes(const std::string &file) {
         std::printf("%s %lld\n", key.c_str(), static_cast<long long>(count));
     }
 }
+/// One of several processes on a file. It tells and runs messages until it is killed, and
+/// says which it tries ("?key text") and which were accepted ("!key text"). The test of
+/// atto-source.net, `--shared-with`, can start it beside its own processes, too.
+void share(const char *name, const std::string &file) {
+    Sharer h(file, name, 500, 8);
+    for (int n = 0;; ++n) {
+        const auto key = "k" + std::to_string(n % 5), text = std::string(name) + "." + std::to_string(n);
+        std::printf("?%s %s\n", key.c_str(), text.c_str());
+        std::fflush(stdout);
+        need(h.tell(key, text, text) == ATTO_SAVED_OK, "accepted");
+        std::printf("!%s %s\n", key.c_str(), text.c_str());
+        std::fflush(stdout);
+        h.turn();
+    }
+}
+/// After them: runs the rest, and says what ran.
+void ran(const std::string &file) {
+    Sharer h(file, "last", 500, 8);
+    std::set<std::string> left;
+    for (int i = 0; i < 5; ++i)
+        left.insert("k" + std::to_string(i));
+    until([&] {
+        for (auto key = left.begin(); key != left.end();)
+            key = read(file, *key).waiting ? std::next(key) : left.erase(key);
+        return left.empty();
+    }, "the rest runs", {&h});
+    for (int i = 0; i < 5; ++i) {
+        const auto state = read(file, "k" + std::to_string(i)).state;
+        std::printf("k%d %s\n", i, state.substr(0, state.find(' ')).c_str());
+    }
+}
 } // namespace
 int main(int argc, char **argv) {
     const std::string first = argc > 2 ? argv[1] : "";
     if (first == "crash" || first == "check") {
         (first == "crash" ? crash : after_crashes)(argv[2]);
+        return 0;
+    }
+    if (first == "share" && argc == 4) {
+        share(argv[2], argv[3]);
+        return 0;
+    }
+    if (first == "ran") {
+        ran(argv[2]);
         return 0;
     }
     directory = first;
@@ -773,6 +912,7 @@ int main(int argc, char **argv) {
     outputs_of_another_program_arrive();
     outputs_go_to_the_sink();
     old_receipts_are_removed();
+    processes_share_the_shards();
     deploys_change_the_version();
     a_deploy_that_was_cut_short();
     a_deploy_that_cannot_start_keys();
