@@ -39,66 +39,174 @@
  use mail::MailImports;
 -use object::ObjectModule;
  
-@@ -89,3 +86,3 @@
+@@ -73,2 +70,6 @@
+ const _: () = assert!(ROOT_ARRAY_LIMIT <= ARRAY_SLOT_MASK);
++// The context starts with its counters and its regions. Behind them is a part of
++// ARRAY_PART_BYTES for each region: the tokens of its arrays, then their
++// generations. A frame that makes few arrays has only the parts it can use, and
++// ARRAY_CAPACITY says how many arrays fit.
+ const ARRAY_COUNT: i32 = 0;
+@@ -79,13 +80,19 @@
+ const ARRAY_SCRATCH_ACTIVE: i32 = 40;
+-const ARRAY_REGIONS: i32 = 48;
++const ARRAY_CLI_ROOT: i32 = 48;
++const ARRAY_CLI_SCRATCH: i32 = 56;
++const ARRAY_ACTOR_STATE: i32 = 64;
++/// The generation of the first array made in the open scratch turn.
++const ARRAY_SCRATCH_GENERATION: i32 = 72;
++const ARRAY_CAPACITY: i32 = 80;
++const ARRAY_REGIONS: i32 = 88;
+ const ARRAY_TOKENS: i32 = ARRAY_REGIONS + ROOT_REGION_LIMIT as i32 * 8;
+-const ARRAY_GENERATIONS: i32 = ARRAY_TOKENS + ROOT_ARRAY_LIMIT as i32 * 8;
+-const ARRAY_CLI_ROOT: i32 = ARRAY_GENERATIONS + ROOT_ARRAY_LIMIT as i32 * 8;
+-const ARRAY_CLI_SCRATCH: i32 = ARRAY_CLI_ROOT + 8;
+-const ARRAY_ACTOR_STATE: i32 = ARRAY_CLI_SCRATCH + 8;
+-/// The generation of the first array made in the open scratch turn.
+-const ARRAY_SCRATCH_GENERATION: i32 = ARRAY_ACTOR_STATE + 8;
+-const ARRAY_CONTEXT_BYTES: i32 = ARRAY_SCRATCH_GENERATION + 8;
++const ARRAY_GENERATIONS: i32 = ARRAY_TOKENS + ARRAYS_PER_REGION as i32 * 8;
++const ARRAY_PART_BYTES: i64 = ARRAYS_PER_REGION * 16;
++const ARRAY_CONTEXT_BYTES: i32 = array_context_bytes(ROOT_ARRAY_LIMIT);
++/// The size of a context with room for `capacity` arrays, in whole regions.
++const fn array_context_bytes(capacity: i64) -> i32 {
++    ARRAY_TOKENS + (capacity / ARRAYS_PER_REGION * ARRAY_PART_BYTES) as i32
++}
  fn declare(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      name: &str,
-@@ -231,3 +228,3 @@
+@@ -137,2 +144,14 @@
+     builder.ins().iadd(start, displacement)
++}
++/// Where the token of an array is, or with ARRAY_GENERATIONS its generation.
++fn array_address(
++    builder: &mut FunctionBuilder<'_>,
++    context: Value,
++    offset: i32,
++    slot: Value,
++) -> Value {
++    // Every region before this one adds its tokens and as many generations.
++    let before = builder.ins().band_imm_s(slot, -ARRAYS_PER_REGION);
++    let index = builder.ins().iadd(slot, before);
++    indexed_address(builder, context, offset, index)
+ }
+@@ -231,3 +250,3 @@
      fn declare(
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          program: &Program,
-@@ -462,3 +459,3 @@
+@@ -462,3 +481,3 @@
          &self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -610,3 +607,3 @@
+@@ -610,3 +629,3 @@
          &self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -627,3 +624,3 @@
+@@ -627,3 +646,3 @@
  fn serve_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -647,3 +644,3 @@
+@@ -647,3 +666,3 @@
  fn task_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -678,3 +675,3 @@
+@@ -678,3 +697,3 @@
  fn v2_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -729,2 +726,3 @@
+@@ -729,2 +748,3 @@
  /// What a function does with `Instruction::Cover`.
 +#[allow(dead_code)] // this backend refuses coverage and call counters
  #[derive(Clone, Copy)]
-@@ -757,3 +755,3 @@
+@@ -757,3 +777,3 @@
              let counter = row * 3 + event as u32;
 -            crate::linked_native::count_to(builder, base, counter, CALLS_MAX);
 +            unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter} {CALLS_MAX}");
          }
-@@ -2096,3 +2094,3 @@
+@@ -836,3 +856,3 @@
+         let slot = self.builder.ins().iadd_imm_s(slot_one, -1);
+-        let generation_slot = indexed_address(self.builder, context, ARRAY_GENERATIONS, slot);
++        let generation_slot = array_address(self.builder, context, ARRAY_GENERATIONS, slot);
+         let expected = self
+@@ -848,3 +868,3 @@
+             .load(I64, MemFlagsData::new(), address, 0);
+-        let address = indexed_address(self.builder, context, ARRAY_TOKENS, slot);
++        let address = array_address(self.builder, context, ARRAY_TOKENS, slot);
+         let token = self
+@@ -863,3 +883,3 @@
+         let slot = self.builder.ins().iadd_imm_s(slot, -1);
+-        let address = indexed_address(self.builder, context, ARRAY_TOKENS, slot);
++        let address = array_address(self.builder, context, ARRAY_TOKENS, slot);
+         let zero = constant(self.builder, 0);
+@@ -944,6 +964,10 @@
+             .load(I64, MemFlagsData::new(), context, ARRAY_COUNT);
+-        let admitted =
++        let capacity =
+             self.builder
+                 .ins()
+-                .icmp_imm_s(IntCC::UnsignedLessThan, count, ROOT_ARRAY_LIMIT);
++                .load(I64, MemFlagsData::new(), context, ARRAY_CAPACITY);
++        let admitted = self
++            .builder
++            .ins()
++            .icmp(IntCC::UnsignedLessThan, count, capacity);
+         guard(self.builder, admitted, self.fail);
+@@ -978,3 +1002,3 @@
+             .load(I64, MemFlagsData::new(), region_slot, 0);
+-        let address = indexed_address(self.builder, context, ARRAY_TOKENS, count);
++        let address = array_address(self.builder, context, ARRAY_TOKENS, count);
+         let status = call(self.builder, arrays.new, &[region, address]);
+@@ -989,3 +1013,3 @@
+                 .load(I64, MemFlagsData::new(), context, ARRAY_GENERATION);
+-        let generation_slot = indexed_address(self.builder, context, ARRAY_GENERATIONS, count);
++        let generation_slot = array_address(self.builder, context, ARRAY_GENERATIONS, count);
+         self.builder
+@@ -1360,4 +1384,3 @@
+                     Binary::Rem | Binary::Mod => {
+-                        let valid = self.builder.ins().icmp_imm_s(IntCC::NotEqual, rhs, 0);
+-                        self.check(valid, Reason::ZeroDivisor);
++                        self.fault_unless(rhs, control::ZERO_DIVISOR);
+                         // MIN rem -1 is 0, but a native remainder may trap on
+@@ -2096,3 +2119,3 @@
                  let counter = order[site as usize];
 -                crate::linked_native::count_hit(self.builder, base, counter);
 +                unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}");
              }
-@@ -2598,3 +2596,3 @@
+@@ -2598,3 +2621,3 @@
  fn emit_function(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2935,3 +2933,3 @@
+@@ -2793,3 +2816,3 @@
+     let next = builder.ins().iadd_imm_s(count, -1);
+-    let address = indexed_address(builder, context, ARRAY_TOKENS, next);
++    let address = array_address(builder, context, ARRAY_TOKENS, next);
+     let token = builder.ins().load(I64, MemFlagsData::new(), address, 0);
+@@ -2912,2 +2935,5 @@
+ fn init_array_context(builder: &mut FunctionBuilder<'_>, context: Value) {
++    init_array_context_of(builder, context, ROOT_ARRAY_LIMIT);
++}
++fn init_array_context_of(builder: &mut FunctionBuilder<'_>, context: Value, capacity: i64) {
+     let zero = constant(builder, 0);
+@@ -2932,2 +2958,6 @@
+         .store(MemFlagsData::new(), first, context, ARRAY_GENERATION);
++    let capacity = constant(builder, capacity);
++    builder
++        .ins()
++        .store(MemFlagsData::new(), capacity, context, ARRAY_CAPACITY);
+ }
+@@ -2935,3 +2965,3 @@
  fn emit_wrapper(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3032,82 +3030,11 @@
+@@ -3032,82 +3062,11 @@
  
 -fn object_module() -> Result<ObjectModule, String> {
 -    let mut flags = settings::builder();
@@ -187,7 +295,7 @@
 +) -> Result<String, String> {
 +    emit_with(program, sanitize_address, |_| Ok(Counters::Refused))
  }
-@@ -3116,5 +3043,6 @@
+@@ -3116,5 +3075,6 @@
      program: &Program,
 -    counters: impl FnOnce(&mut ObjectModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
 -) -> Result<Vec<u8>, String> {
@@ -197,7 +305,7 @@
 +) -> Result<String, String> {
 +    let mut module = IrModule::new();
      if module.target_config().pointer_type() != I64 {
-@@ -3392,4 +3320,3 @@
+@@ -3392,4 +3352,3 @@
      }
 -    module.close()?;
 -    module.finish().emit().map_err(|e| e.to_string())
