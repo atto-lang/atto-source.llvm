@@ -1,4 +1,4 @@
-# Extension methods on int, bool, string and imported classes: real compile, link and run.
+# Extension methods on int, bool, string, and imported classes and structs: real compile, link and run.
 # The shared cases live in atto-platform-conformance/fixtures/extension-methods-v1.
 # This file covers what is specific to this compiler. Run via CTest.
 if(NOT EXISTS "${COMPILER}" OR NOT DEFINED WORK OR NOT CLANG OR NOT DEFINED RUNTIME OR NOT DEFINED INCLUDE)
@@ -264,10 +264,6 @@ file(WRITE "${WORK}/bad.atto" [=[
 import extension inc from "./ints.atto";
 pub extension mtd (int self) worse(): int { return true.inc(); }
 ]=])
-file(WRITE "${WORK}/ns_class.atto" [=[
-use namespace shapes;
-pub define class Cell as pub let int value=42; end
-]=])
 
 set(prelude [=[
 import fnc double as inc, extension inc from "./ints.atto";
@@ -441,7 +437,6 @@ rejects_import(error_in_dependency "bad.atto: E_TYPE" "import extension worse fr
 rejects_import(kind_not_repeated "E_SYNTAX: a mixed import list" "import fnc double, hidden, extension inc from \"./ints.atto\";" "return 0;")
 rejects_import(other_mixed_kind "E_UNSUPPORTED: 'import class'" "import extension inc, class Cell from \"./ints.atto\";" "return 0;")
 rejects_import(package_source "E_UNSUPPORTED" "import extension inc from pkg \"@a.b.c\";" "return 0;")
-rejects_import(namespaced_class "NAMESPACE_RUNTIME_BACKEND_UNSUPPORTED" "import class Cell from \"./ns_class.atto\";" "return 0;")
 rejects_import(private_namespaced_function "private imported function 'hidden'" "import fnc hidden from \"./ints.atto\";" "return 0;")
 set(point "import class Point from \"./types.atto\";\n")
 set(geo "${point}import extension area, grow from \"./geo.atto\";\n")
@@ -512,6 +507,96 @@ rejects_import(namespaced_entry_class "NAMESPACE_RUNTIME_BACKEND_UNSUPPORTED" "u
 rejects_import(namespaced_entry_functions "NAMESPACE_RUNTIME_BACKEND_UNSUPPORTED" "use namespace a;\nfnc one(): int { return 1; }" "return one();")
 # `extension` stays an ordinary name here, not an import kind.
 rejects_import(extension_as_name "expected 'module'" "import extension from \"./ints.atto\";" "return 0;")
+
+# Structs: declaration, literals, imports and receivers. figures.atto is read
+# only under its `use namespace` header; folks.atto has none.
+file(WRITE "${WORK}/figures.atto" [=[
+use namespace figures;
+define pub struct Dot as
+    int x;
+    int y;
+end
+define struct Hidden as int x; end
+pub define class Crate as pub let int x=1; end
+pub fnc make_dot(int x): Dot { return Dot{x: x, y: 2}; }
+]=])
+file(WRITE "${WORK}/folks.atto" [=[
+pub define struct User as string name; bool active; int points; end
+pub fnc rename(mut User u, string name): void { u.name = name; }
+]=])
+file(WRITE "${WORK}/dots.atto" [=[
+use namespace dots;
+import type Dot from "./figures.atto";
+pub extension mtd (Dot self) sum(): int { return self.x + self.y; }
+pub extension mtd (mut self: Dot) move_by(int n): void { self.x = self.x + n; }
+]=])
+set(prelude [=[
+import type Dot as Point from "./figures.atto";
+import type User from "./folks.atto";
+import class Crate from "./figures.atto";
+import fnc make_dot from "./figures.atto";
+import namespace figures from "./figures.atto";
+import namespace folks from "./folks.atto";
+import extension sum, move_by from "./dots.atto";
+]=])
+runs(structs 42 [=[
+define struct Pair as int a; int b; end
+define pub mtd (Pair self) both(): int { return self.a * 10 + self.b; }
+extension mtd (Point self) moved(int n): Point { return Point{x: self.x + n, y: self.y}; }
+extension mtd (User self) score(): int { if self.active { return self.points; } return 0; }
+fnc trace(int n): int { stdio.println(n); return n; }
+fnc total(Point p): int { return p.sum(); }
+fnc push(mut Point p): void { p.move_by(5); }
+fnc traced(int n): Pair { return Pair{a: trace(n), b: trace(n + 1)}; }
+]=] [=[
+val Point a = Point{x: 1, y: 2};
+let mut Point b = Point{y: 4, x: 3};
+const c = Point{x: 5, y: 6};
+let Point d = make_dot(7);
+if a.sum() + b.sum() + c.sum() + d.sum() != 30 { return 1; }
+push(borrow! b);
+if total(b) != 12 || total(Point{x: 1, y: 1}) != 2 { return 2; }
+let mut Point e = take! b;
+e.x = 1;
+if e.moved(4).moved(5).sum() != 14 || e.x != 1 { return 3; }
+val f = Pair{a: trace(1), b: trace(2)};
+if f.both() != 12 || traced(3).both() != 34 { return 4; }
+let mut u = folks.User{name: "ada", active: true, points: 20};
+folks.rename(borrow! u, "bob");
+if u.name != "bob" || u.score() != 20 { return 5; }
+val crate = new Crate();
+if crate.x != 1 { return 8; }
+val figures.Dot g = figures.Dot{x: 8, y: 9};
+if g.sum() != 17 { return 6; }
+let t = 0;
+for (let int i = 0; i < 2; i = i + 1) { let mut p = Point{x: trace(i), y: 1}; p.move_by(1); t = t + p.sum(); }
+if t != 5 { return 7; }
+return 42;]=] "1\n2\n3\n4\n0\n1\n")
+
+set(dot "import type Dot from \"./figures.atto\";\n")
+set(pair "define struct Pair as int a; int b; end\nfnc one(): int { return 1; }\n")
+rejects_import(struct_missing_field "E_SHAPE: struct 'Dot' needs a value for field 'y'" "${dot}" "return Dot{x: 1}.x;")
+rejects_import(struct_unknown_field "E_SHAPE: struct 'Dot' has no field 'z'" "${dot}" "return Dot{x: 1, y: 2, z: 3}.x;")
+rejects_import(struct_repeated_field "E_DUPLICATE: field 'a' of struct 'Pair' is given twice" "${pair}" "val p = Pair{a: 1, a: 2, b: 3}; return p.a;")
+rejects_import(struct_computed_out_of_order "E_UNSUPPORTED: computed values of struct 'Pair'" "${pair}" "val p = Pair{b: one(), a: 2}; return p.a;")
+rejects_import(struct_wrong_value "requires int, got bool" "${pair}" "return Pair{a: true, b: 1}.a;")
+rejects_import(struct_other_type "E_TYPE: 'p' is declared as 'Dot' but its value is a 'Pair'" "${dot}${pair}" "val Dot p = Pair{a: 1, b: 2}; return p.x;")
+rejects_import(struct_new "E_TYPE: write struct 'Dot' as Dot{field: value}" "${dot}" "val p = new Dot(1, 2); return p.x;")
+rejects_import(struct_new_class_literal "E_TYPE: 'Crate' is a class" "import class Crate from \"./figures.atto\";" "val b = Crate{x: 1}; return b.x;")
+rejects_import(struct_implicit_copy "cannot erase owner" "${dot}" "let mut a = Dot{x: 1, y: 2}; let mut b = a; b.x = 9; return a.x;")
+rejects_import(struct_used_after_move "use-after-move" "${dot}" "let mut a = Dot{x: 1, y: 2}; let mut Dot b = take! a; return a.x;")
+rejects_import(struct_private "E_PRIVATE: struct 'Hidden' is not pub" "import type Hidden from \"./figures.atto\";" "return 0;")
+rejects_import(struct_unbound "E_UNBOUND: imported file declares no struct 'Nope'" "import type Nope from \"./figures.atto\";" "return 0;")
+rejects_import(struct_as_class "E_IMPORT_KIND: 'Dot' is a struct" "import class Dot from \"./figures.atto\";" "return 0;")
+rejects_import(struct_as_function "E_IMPORT_KIND: 'Dot' is not a function" "import fnc Dot from \"./figures.atto\";" "return 0;")
+rejects_import(class_as_struct "E_IMPORT_KIND: 'Crate' is a class" "import type Crate from \"./figures.atto\";" "return 0;")
+rejects_import(function_as_struct "E_IMPORT_KIND: 'make_dot' is not a struct" "import type make_dot from \"./figures.atto\";" "return 0;")
+rejects_import(struct_owned "E_EXTENSION_OWNED: struct 'Pair'" "${pair}extension mtd (Pair self) f(): int { return 1; }" "return 0;")
+rejects_import(struct_owned_by_namespace "E_EXTENSION_OWNED: struct 'Dot' is declared in this file's own namespace 'figures'" "use namespace figures;\n${dot}extension mtd (Dot self) f(): int { return 1; }" "return 0;")
+rejects_import(struct_field_type "E_UNSUPPORTED: a struct field" "define struct Bad as float x; end" "return 0;")
+rejects_import(struct_generic "E_UNSUPPORTED: generic structs" "define struct Bad<T> as int x; end" "return 0;")
+rejects_import(struct_duplicate_field "duplicate struct field 'x'" "define struct Bad as int x; int x; end" "return 0;")
+rejects_import(struct_empty "needs at least one field" "define struct Bad as end" "return 0;")
 
 get_property(programs GLOBAL PROPERTY programs)
 list(LENGTH programs count)
