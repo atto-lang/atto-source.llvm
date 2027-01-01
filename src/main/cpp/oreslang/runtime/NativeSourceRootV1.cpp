@@ -841,6 +841,17 @@ struct OresSourceRootContextV1 {
     std::map<size_t, std::shared_ptr<MailRollout>> mail_rollouts; // by actor type; guarded by mailbox_mutex
     std::map<size_t, MailLosses> mail_losses;                     // the same
     std::map<int64_t, LocalActor> actors;
+    std::vector<LocalActor *> supervised; // of those, the ones under `workers`; guarded by mailbox_mutex
+    std::vector<LocalActor *> mail_ending; // general actors, the newest last, for the end of the program; the same
+    LocalActor &add_actor(LocalActor &&entry) { // with its id; an entry stays until the program ends
+        const auto id = entry.id;
+        auto &actor = actors.emplace(id, std::move(entry)).first->second;
+        if (actor.under_workers)
+            supervised.push_back(&actor);
+        if (actor.mail)
+            mail_ending.push_back(&actor);
+        return actor;
+    }
     size_t mail_unspawned = 0; // reserved slots without a start
 #if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
     std::atomic<uint64_t> mail_event_sequence{0};
@@ -2435,9 +2446,10 @@ void isolated_child_ended(OresSourceRootContextV1 &context, int64_t id) {
 // receipts only. Policy/CONTROL dispatch runs on the supervisor's carrier.
 void publish_worker_notices(OresSourceRootContextV1 &context) {
     std::lock_guard<std::mutex> guard(context.mailbox_mutex);
-    for (auto &[handle, actor] : context.actors) {
-        (void)handle;
-        if (!actor.under_workers || actor.terminal_published || !actor.stopped
+    // Runs at each end of an actor, so it does not look at all that ever were.
+    for (auto *const supervised : context.supervised) {
+        auto &actor = *supervised;
+        if (actor.terminal_published || !actor.stopped
                 || !actor_finished(context, actor))
             continue;
         require(!(actor.descriptor_v2 || actor.descriptor_pipe) || actor.retired);
@@ -4559,7 +4571,7 @@ static int32_t spawn_actor_v1(uint64_t descriptor, const int64_t *arguments,
     entry.under_workers = under_workers;
     entry.ref = actor;
     entry.descriptor = &context->descriptors[descriptor];
-    context->actors.emplace(id, std::move(entry));
+    context->add_actor(std::move(entry));
     *out = id;
     return ORES_SOURCE_OP_OK;
 }
@@ -4883,7 +4895,7 @@ static int32_t spawn_actor_v2(uint64_t descriptor, const int64_t *args, uint64_t
     entry.ref = spawn_registered_actor_locked(*context, parent, under_workers);
     if (!entry.ref.scheduler_domain)
         return ORES_SOURCE_OP_DENIED;
-    auto &actor = context->actors.emplace(id, std::move(entry)).first->second;
+    auto &actor = context->add_actor(std::move(entry));
     if (ores_native_actor_scheduler_try_send(context->scheduler, actor.ref, 0) != ORES_NATIVE_SEND_ACCEPTED) {
         actor.init_completed = true;
         actor.init_error = io_failure(EAGAIN, "actor initialization admission failed");
@@ -5816,7 +5828,7 @@ static int32_t spawn_pipe(uint64_t descriptor, const int64_t *args, uint64_t cou
     entry.ref = spawn_registered_actor_locked(context, parent, under_workers);
     if (!entry.ref.scheduler_domain)
         return ORES_SOURCE_OP_DENIED;
-    auto &actor = context.actors.emplace(id, std::move(entry)).first->second;
+    auto &actor = context.add_actor(std::move(entry));
     if (ores_native_actor_scheduler_try_send(context.scheduler, actor.ref, 0) != ORES_NATIVE_SEND_ACCEPTED) {
         actor.init_completed = true;
         actor.init_error = io_failure(EAGAIN, "pipeline stage initialization admission failed");
@@ -6030,7 +6042,7 @@ static int32_t mail_reserve(OresSourceRootContextV1 &context, int64_t caller, ui
     if (!entry.ref.scheduler_domain)
         return ORES_SOURCE_OP_DENIED;
     const auto id = entry.id;
-    out = &context.actors.emplace(id, std::move(entry)).first->second;
+    out = &context.add_actor(std::move(entry));
     if (out->isolated) {
         out->pool = std::move(claim.pool);
         out->pool->actor = out;

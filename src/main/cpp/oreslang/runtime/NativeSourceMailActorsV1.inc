@@ -572,14 +572,13 @@ bool mail_drained_locked(OresSourceRootContextV1 &context) {
     mail_drop_slots_locked(context, 0);
     if (context.mail_outstanding)
         return false;
-    for (auto found = context.actors.rbegin(); found != context.actors.rend(); ++found) {
-        auto &actor = found->second;
-        if (!actor.mail || actor.stopped)
-            continue;
-        mail_stop_locked(context, actor);
-        return false;
-    }
-    return true;
+    auto &ending = context.mail_ending;
+    while (!ending.empty() && ending.back()->stopped)
+        ending.pop_back();
+    if (ending.empty())
+        return true;
+    mail_stop_locked(context, *ending.back());
+    return false;
 }
 // Tasks or general actors that main has to wait for when it returns.
 bool work_left(OresSourceRootContextV1 &context) {
