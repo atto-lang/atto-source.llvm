@@ -610,6 +610,7 @@ void crash(const std::string &file) {
     for (int n = 0;; ++n) {
         const auto key = "k" + std::to_string(n % 5);
         std::printf("?%s %d\n", key.c_str(), n / 5); // it may be accepted now
+        std::fflush(stdout);
         const auto status = h.tell(key, std::to_string(n / 5), std::to_string(n / 5));
         need(status == ATTO_SAVED_OK || status == ATTO_SAVED_DUPLICATE, "accepted");
         std::printf("%s %d\n", key.c_str(), n / 5);
