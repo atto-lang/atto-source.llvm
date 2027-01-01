@@ -327,15 +327,20 @@ int64_t ores_record_get(int64_t handle, int64_t schema, int64_t field) {
     return value;
 }
 
+static void erase_bytes(void* data, size_t count) {
+    if (!count) return;
+    /* The empty asm reads the memory, so the compiler cannot drop the clear. */
+    memset(data, 0, count);
+    __asm__ __volatile__("" : : "r"(data) : "memory");
+}
+
 static void retained_destroy(RetainedRecord* record) {
     if (!record) return;
     for (size_t i = 0; i < FIELD_LIMIT; ++i) {
-        volatile char* bytes = record->text[i];
-        for (size_t j = 0; j < record->lengths[i]; ++j) bytes[j] = 0;
+        erase_bytes(record->text[i], record->lengths[i]);
         atto_region_give(record->storage.memory, record->text[i]);
     }
-    volatile unsigned char* data = record->storage.arena;
-    for (size_t i = 0; i < record->storage.used; ++i) data[i] = 0;
+    erase_bytes(record->storage.arena, record->storage.used);
     atto_region_give(record->storage.memory, record->storage.arena);
     free(record);
 }
@@ -566,10 +571,8 @@ static int64_t end_region(Region* r) {
         free(attachment);
     }
     if (!r->memory) { /* otherwise giving it back clears it */
-        volatile unsigned char* bytes = (volatile unsigned char*)r->arena;
-        for (size_t i = 0; i < r->arena_capacity; ++i) bytes[i] = 0;
-        volatile unsigned char* slots = (volatile unsigned char*)r->index;
-        for (size_t i = 0; i < r->capacity * sizeof(uint32_t); ++i) slots[i] = 0;
+        erase_bytes(r->arena, r->arena_capacity);
+        erase_bytes(r->index, r->capacity * sizeof(uint32_t));
     }
     atto_region_give(r->memory, r->arena);
     atto_region_give(r->memory, r->index);

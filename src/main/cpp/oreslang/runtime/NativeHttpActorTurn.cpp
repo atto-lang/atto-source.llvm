@@ -371,13 +371,7 @@ static int claim_request(HttpActorTurn* turn, std::int64_t* method,
         if (clock_gettime(CLOCK_MONOTONIC, &time) || time.tv_sec < 0) return 0;
         const auto claimed = static_cast<std::uint64_t>(time.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(time.tv_nsec);
         metadata->move_to_claim_ns = claimed - metadata->mailbox_admitted_ns;
-        const auto startup = static_cast<double>(claimed - metadata->accept_ready_ns) / 1000000.0;
-        const auto transfer = static_cast<double>(metadata->move_to_claim_ns) / 1000000.0;
-        char timing[128];
-        const auto count = std::snprintf(timing, sizeof timing, "actor-startup;dur=%.4f, move-to-claim;dur=%.4f", startup, transfer);
-        if (count < 0 || static_cast<std::size_t>(count) >= sizeof timing) return 0;
-        try { metadata->server_timing.assign(timing, static_cast<std::size_t>(count)); }
-        catch (const std::bad_alloc&) { return 0; }
+        metadata->timing_measured = true;
     }
     *method = method_handle;
     *target = target_handle;
@@ -711,8 +705,20 @@ extern "C" int32_t ores_source_http_actor_impl_exchange_##name(int64_t exchange,
 }
 SOURCE_METADATA_STRING(operation_id)
 SOURCE_METADATA_STRING(request_id)
-SOURCE_METADATA_STRING(server_timing)
 #undef SOURCE_METADATA_STRING
+// Most programs never read this, so the text is only made when one does.
+extern "C" int32_t ores_source_http_actor_impl_exchange_server_timing(int64_t exchange, int64_t* out) {
+    auto* turn = owned_exchange(exchange);
+    if (!turn) return ORES_HTTP_DENIED;
+    const auto* metadata = turn->request.metadata;
+    if (!metadata || !metadata->timing_measured) return publish_string({}, out);
+    const auto startup = metadata->mailbox_admitted_ns + metadata->move_to_claim_ns - metadata->accept_ready_ns;
+    char timing[128];
+    const auto count = std::snprintf(timing, sizeof timing, "actor-startup;dur=%.4f, move-to-claim;dur=%.4f",
+        static_cast<double>(startup) / 1000000.0, static_cast<double>(metadata->move_to_claim_ns) / 1000000.0);
+    if (count < 0 || static_cast<std::size_t>(count) >= sizeof timing) return ORES_HTTP_DENIED;
+    return publish_string(std::string_view{timing, static_cast<std::size_t>(count)}, out);
+}
 
 #define SOURCE_METADATA_NUMBER(name) \
 extern "C" int32_t ores_source_http_actor_impl_exchange_##name(int64_t exchange, int64_t* out) { \
