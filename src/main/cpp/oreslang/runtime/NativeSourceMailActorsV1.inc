@@ -360,9 +360,11 @@ struct MailOutput {
     std::string text;
 };
 constexpr size_t mail_outputs = 4096; // of one message, as in atto-source.net
+constexpr const char *mail_taken_back = "the message was taken back";
 struct MailLane {
     bool convert = false;       // run the migration block of `move` first
     const char *failed = nullptr; // what failed. Nothing of this turn is kept then
+    bool cancelled = false;       // it fails next, with mail_taken_back
     std::condition_variable rested; // `spawned` is false again
     // What `convert` reads, when no loaded version has that state.
     OresSourceMailActorDescriptorV1 before{};
@@ -1207,7 +1209,7 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
 void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
     auto &mail = *actor.mail;
     MailMessage message;
-    bool forced = false, move = false, give_way = false, receive = false, finish = false, convert = false;
+    bool forced = false, move = false, give_way = false, receive = false, finish = false, convert = false, cancelled = false;
     size_t dropped = 0;
     {
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
@@ -1218,18 +1220,19 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
         if (mail.lane && !forced) {
             if (mail.lane->failed)
                 return;
+            cancelled = std::exchange(mail.lane->cancelled, false);
             convert = std::exchange(mail.lane->convert, false);
         }
-        if (!forced && mail_adopt_locked(mail)) {
+        if (!forced && !cancelled && mail_adopt_locked(mail)) {
             move = true;
             mail.move = std::make_unique<MailMove>();
             mail.move->to = mail.route;
             mail.move->generation = mail.generation;
         }
-        give_way = !forced && !move && mail_gives_way_locked(mail);
+        give_way = !forced && !cancelled && !move && mail_gives_way_locked(mail);
         if (give_way)
             dropped = mail_drop_unread_locked(context, mail);
-        const bool idle = !forced && !move && !give_way && !convert && mail.started && !mail.exclusive && !mail.holder && mail.held.empty();
+        const bool idle = !forced && !cancelled && !move && !give_way && !convert && mail.started && !mail.exclusive && !mail.holder && mail.held.empty();
         if (idle && mail_takes_mail(mail) && !mail.inbox.empty() && mail.receives < (mail.code.descriptor->serial & ORES_SOURCE_MAIL_ACTOR_SERIAL ? 1 : mail_live_receives)) {
             message = std::move(mail.inbox.front());
             mail.inbox.pop_front();
@@ -1243,6 +1246,8 @@ void mail_turn(OresSourceRootContextV1 &context, LocalActor &actor) {
     }
     if (forced)
         mail_unwind(context, actor);
+    else if (cancelled)
+        mail_lane_failed(context, actor, mail_taken_back);
     else if (move)
         mail_move(context, actor);
     else if (convert)

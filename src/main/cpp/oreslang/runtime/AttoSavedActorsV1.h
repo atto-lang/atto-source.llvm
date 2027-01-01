@@ -72,6 +72,14 @@ typedef struct {
     uint32_t shards;
     AttoSavedSinkV1 sink;
     void *context;
+    /* Optional: lets `atto deploy` change the version, shard by shard. The host opens
+     * the endpoint, with a store if a promoted version should outlive the process,
+     * and calls atto_deploy_control_poll_v1 from one thread. It closes the endpoint
+     * before the host. If the store has a version, the table starts on that one; if
+     * that fails it starts on `version`, and atto_saved_error says why. Do not call
+     * atto_saved_move for this table. */
+    struct AttoDeployControlV1 *deploy;
+    const char *deploy_name; /* null: the name of the actor */
 } AttoSavedTableOptionsV1;
 /* Refused if this version cannot take up what the file holds. */
 AttoSavedStatusV1 atto_saved_table_open(AttoSavedHostV1 *host, const AttoSavedTableOptionsV1 *options, AttoSavedTableV1 **out);
@@ -85,6 +93,7 @@ int atto_saved_shard(AttoSavedTableV1 *table, const char *key, uint32_t *shard);
 AttoSavedStatusV1 atto_saved_start(AttoSavedTableV1 *table, uint32_t shard);
 /* Save the message that was started, once it has ended: OK or STOPPED. BUSY if it
  * has not ended after `wait_ms`; negative waits for it. IDLE if none was started.
+ * OK also if `atto deploy` took the message back: it runs again on the other version.
  * `key`, which may be null, names the key until this thread's next call. */
 AttoSavedStatusV1 atto_saved_finish(AttoSavedTableV1 *table, uint32_t shard, int64_t wait_ms, const char **key);
 /* Both. */

@@ -68,10 +68,47 @@ without one, close the table and open it on that version.
 An array is carried over if it keeps its name and type. A migration block cannot
 be used for an actor with arrays.
 
+## Changing the version with `atto deploy`
+
+Open an endpoint ([ATTO_DEPLOY_CONTROL_V1.md](ATTO_DEPLOY_CONTROL_V1.md)) and name
+it in the table's options. Then `atto deploy` stages a version, gives it traffic,
+runs a canary, promotes it and takes it back, without closing the table:
+
+```c
+AttoDeployControlV1 *control;
+atto_deploy_control_open_v1("/run/ledger/deploy.sock", &control);
+atto_deploy_control_use_store_v1(control, "/var/lib/ledger/versions", "build-41"); /* optional */
+options.deploy = control;
+atto_saved_table_open(host, &options, &table);
+atto_deploy_control_started_v1(control);
+/* in one thread: */ atto_deploy_control_poll_v1(control, 100);
+/* at the end: */ atto_deploy_control_close_v1(control); atto_saved_close(host);
+```
+
+- A member is a shard. All keys of a shard run the same version. With traffic of
+  25% and 64 shards, the first 16 shards run the new one.
+- `stage` refuses a version that could not go on with what the file holds, or that
+  could not be taken back, and says why.
+- A shard that runs a message changes when the message has ended. Before `promote`
+  succeeds, every shard has changed.
+- When traffic goes down, by hand or because a canary failed, nothing waits for the
+  messages that still run on the new version. They are stopped, nothing of them is
+  saved, and they run again on the old version. So do the messages on which the new
+  version failed. What they did outside the actor may have happened already, as
+  after a crash.
+- After an abort or a rollback, the keys that the new version saved are converted
+  back a few at a time. The version is unloaded when no key needs its `downgrade to`
+  block. If some cannot be converted, it stays loaded, and this is tried again
+  every 30 seconds.
+- A canary counts messages that were saved and keys that stopped.
+- With a store, the next process starts on the promoted version. If that fails, it
+  starts on `options.version` and `atto_saved_error` says why.
+- `--key-argument` and `--drain-policy` are refused, as both are for actors that
+  live in memory.
+
 ## Limits
 
 - Keys have ASCII characters only. Java and .NET accept other characters in
   Unicode normal form C, which this runtime cannot check.
 - The state of a key is at most 1 MiB. All tables of a host have at most 1023
   actors: one for each shard, and one more for each table.
-- `atto deploy` does not reach saved actors yet.
