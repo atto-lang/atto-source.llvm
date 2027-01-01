@@ -306,6 +306,7 @@ struct Unwinding {
     bool has_cleanup = false; // the frame asked, so cancelling it runs cleanup
     bool active = false;      // cancelled once and running its cleanup
     bool deliver = false;     // the next entry takes the failure edge
+    bool failed = false;      // a panic ended the cleanup
 };
 // Saved frames of recursive suspending functions. The buffer belongs to one
 // root or task and comes from its actor's heap when it has one.
@@ -3377,6 +3378,11 @@ void limit_cleanup(OresSourceRootContextV1 &context, const sigset_t &signals, bo
         if (task->unwinding.active && task->ticket.slot_generation)
             (void)publish_wake(context, task->ticket, ORES_NATIVE_WAKE_CANCELLED);
     }
+    for (auto &[id, actor] : context.actors) {
+        (void)id;
+        if (actor.mail && actor.mail->forced && !actor.mail->ended)
+            mail_kick_locked(context, actor); // its lane drops the frames
+    }
 }
 int retained_cleanup(void *, size_t, OresNativeRetainedDataTicket) {
     // The trusted process root always retires its retained DATA in its own
@@ -5525,19 +5531,18 @@ extern "C" int32_t ores_source_cli_task_scope_result(void) {
     return status;
 }
 // Called on every entry of a frame that has cleanup. Bit 0: the frame belongs
-// to an actor. Bit 1: this entry only delivers a cancellation.
+// to an actor, where a panic skips the cleanup. Bit 1: this entry only delivers
+// a cancellation.
 extern "C" int32_t ores_source_cli_cleanup_state(void *frame) {
     if (!frame)
         return 0;
-    if (frame == active_task && active_task->home && !active_task->unwinding.active) {
-        active_task->unwinding.has_cleanup = true; // a task of an actor can be cancelled
-        return 1;
-    }
     auto *unwinding = frame == active_task ? &active_task->unwinding : frame == active ? &active->unwinding : nullptr;
     if (!unwinding)
         return 0;
     unwinding->has_cleanup = true;
-    return std::exchange(unwinding->deliver, false) ? 2 : 0;
+    if (unwinding->active) // a cancelled receive cleans up like any other frame
+        return std::exchange(unwinding->deliver, false) ? 2 : 0;
+    return frame == active_task && active_task->home ? 1 : 0;
 }
 // A panic that ended a cleanup. It is the outcome of the frame already, unless
 // the frame was cancelled: that stays the outcome, so the panic is reported.
@@ -5545,6 +5550,7 @@ extern "C" int32_t ores_source_cli_cleanup_failed(int64_t error) {
     auto *context = active_task ? active_task->owner : active;
     if (!context || !(active_task ? active_task->unwinding.active : active->unwinding.active))
         return ORES_SOURCE_OP_OK;
+    (active_task ? active_task->unwinding : active->unwinding).failed = true;
     const auto failure = error > 0 ? guest_failure(error) : std::nullopt;
     const std::string text = "cleanup after cancellation failed" + (failure ? ": " + failure->message : "") + "\n";
     if (context->stdio[2] >= 0)

@@ -189,9 +189,16 @@ void mail_returned(OresSourceRootContextV1 &context, LocalActor &actor, int64_t 
             mail_discard(context, actor);
         else
             mail_commit(context, actor);
+    } else if (frame.task->cancelled) {
+        // The actor is ending. What this cleanup did is there for the next one,
+        // unless a panic ended it.
+        if (frame.task->unwinding.active && !frame.task->unwinding.failed)
+            mail_commit(context, actor);
+        else
+            mail_rollback(context, actor);
     }
     // A receive or hook that fails takes the whole incarnation with it.
-    if (!frame.children || (!completed && frame.role != MailRole::task)) {
+    if (!frame.children || (!completed && !frame.task->cancelled && frame.role != MailRole::task)) {
         mail_finish(context, actor, id, status);
         return;
     }
