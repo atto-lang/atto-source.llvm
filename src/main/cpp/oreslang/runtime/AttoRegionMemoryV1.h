@@ -9,8 +9,10 @@
  * room; the region then fails as it does when malloc fails. release clears the
  * storage. Only the thread that runs the owner's turn may call either one. */
 #include <stddef.h>
+#if __STDC_HOSTED__
 #include <stdlib.h>
 #include <string.h>
+#endif
 
 typedef struct AttoRegionMemoryV1 {
     void *context;
@@ -18,6 +20,8 @@ typedef struct AttoRegionMemoryV1 {
     void (*release)(void *context, void *data);
 } AttoRegionMemoryV1;
 
+/* A build without an operating system has no malloc; its regions bring their own. */
+#if __STDC_HOSTED__
 static inline void *atto_region_take(const AttoRegionMemoryV1 *memory, size_t bytes) {
     return memory ? memory->allocate(memory->context, bytes) : malloc(bytes);
 }
@@ -41,3 +45,4 @@ static inline void *atto_region_grow(const AttoRegionMemoryV1 *memory, void *dat
     }
     return grown;
 }
+#endif

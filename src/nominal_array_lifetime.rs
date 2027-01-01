@@ -72,7 +72,8 @@ fn walk_code<'a>(code: &'a [Instruction], visit: &mut dyn FnMut(Node<'a>)) {
 fn walk_value<'a>(value: &'a Guest, visit: &mut dyn FnMut(Node<'a>)) {
     visit(Node::Value(value));
     match value {
-        Guest::Int(_) | Guest::Text(_) | Guest::Local(_) | Guest::Process(_) => {}
+        Guest::Int(_) | Guest::Text(_) | Guest::Local(_) | Guest::Viewed(_) | Guest::Process(_) => {
+        }
         Guest::Unary(_, a)
         | Guest::Field(_, _, a)
         | Guest::TextField(_, _, a)
@@ -80,6 +81,7 @@ fn walk_value<'a>(value: &'a Guest, visit: &mut dyn FnMut(Node<'a>)) {
         | Guest::TextCodepoints(a)
         | Guest::TextFromCodepoints(_, a)
         | Guest::ArraySize(a)
+        | Guest::ArrayView(a)
         | Guest::SumTest(_, _, a)
         | Guest::SumUnwrap(_, _, a)
         | Guest::InterfaceCast(a)

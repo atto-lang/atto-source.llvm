@@ -247,7 +247,8 @@ protocol, who may connect and the rules of the store are in
 [ATTO_DEPLOY_CONTROL_V1.md](ATTO_DEPLOY_CONTROL_V1.md). For general actors:
 
 - **Who tries a version first** follows from the version's digest and the
-  actor's address. Another version is tried by other actors.
+  actor's address. Another version is tried by other actors. To move all actors
+  of a customer together, see [below](#rollout-by-customer).
 - **Unhealthy** actors in `inspect` are those with a failed receive since they
   last changed code, and those that stayed on other code than they should run.
   `promote` tries the latter once more.
@@ -262,14 +263,50 @@ protocol, who may connect and the rules of the store are in
 - A program takes either `--actor-control-socket` or `--actor-control-fd`.
 - At most 64 types can be deployed to. Others are named on standard error.
 
+### Rollout by customer
+
+If the constructor of an actor takes what it belongs to, a version can be tried
+by customers instead of by single actors:
+
+```atto
+define actor Cart as
+  init(String customer, int number): void using state.write { ... }
+```
+
+```sh
+atto-deploy stage   --cohort Cart --image v2.image --sha256 "$DIGEST" --key-argument 1
+atto-deploy traffic --cohort Cart --percent 5
+```
+
+Now 5 percent of the customers have the new version, each with all of their
+carts. `--key-argument 1` names the first argument of the constructor. The choice
+holds until the version is promoted or dropped, also for a canary.
+
+- **Same customers everywhere.** Every process chooses the same customers. So do
+  other actor types that are deployed from the same image with the same
+  percentage and a key of the same type.
+- **The argument** is an `int` or a `String`. Any other type, or a position that
+  the constructor does not have, gives `INVALID_ARGUMENT`. The program needs no
+  change and no new build.
+- **The value is the one that the actor was first started with.** What the actor
+  later writes to its state does not move it. Restarts and upgrades keep it.
+- **A reserved actor** (`ActorSlot`) belongs to nobody until it is spawned. Until
+  then it has the old version, except at 100 percent.
+- **The move** is decided for all actors of a customer at once, but each of them
+  changes code before its next message. For a moment one may still finish a
+  message on the old version while another already runs the new one.
+- A percentage is of customers. One with very many actors moves all at once.
+
+The keys are defined in atto-common-source `contracts/v1/hot-deploy`. The
+`--actor-control-fd` protocol always chooses by address.
+
 ## Not in this version
 
 - Without a rollout, a new actor starts on the code of whoever spawns it.
-- Buckets use the actor's address, not a business key such as a tenant.
+- A rollout key is one constructor argument, named by its position and not by its
+  name. Two arguments cannot be combined.
 - Operation receipts exist only with `atto deploy`.
-- `atto-deploy --source` builds images for the older actor profile. Build those
-  of general actors with `scripts/build-actor-image.sh`.
-- A canary judges one process, and does not survive a restart of it.
+- A canary does not survive a restart of its process.
 - Mail cannot be migrated: the message types must stay the same.
 
 ## Tests

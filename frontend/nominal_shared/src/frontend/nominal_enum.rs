@@ -463,7 +463,7 @@ impl Declarations {
         let Some(id) = self.enum_names.get(&(unit, name.to_owned())).copied() else {
             return Ok(self.target_enum(name));
         };
-        if unit != from && !self.enums[id].public {
+        if !self.reaches(unit, name, from) && !self.enums[id].public {
             return Err(error(format!("private enum {name}")));
         }
         Ok(Some(self.enum_type(id)))

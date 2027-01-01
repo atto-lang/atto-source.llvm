@@ -13,6 +13,7 @@ class DeployType {
     uint64_t epoch_ = 1;
     uint64_t rollout_ = 0; // the generation of its rollout as this object left it
     uint32_t share_ = 0;   // of 10000
+    uint64_t argument_ = 0; // what the candidate's actors are chosen by
     ActorCanaries canary_;
     AttoDeployReceiptsV1 receipts_{};
 
@@ -39,7 +40,7 @@ class DeployType {
         return value;
     }
     AttoDeployStatusV1 route(const MailImage &stable, const MailImage &candidate, uint32_t share, RolloutMoves *moves = nullptr) {
-        return deployed(upgrade_rollout(context_, stable.id, candidate.id, share, salt(candidate), rollout_, name_, moves));
+        return deployed(upgrade_rollout(context_, stable.id, candidate.id, share, salt(candidate), rollout_, name_, argument_, moves));
     }
     bool canary_runs() const {
         const auto phase = canary_.view(type_).phase;
@@ -52,7 +53,7 @@ class DeployType {
             if (!actor.mail || actor.mail->type != type_ || actor.mail->ended || actor.mail->stopping || actor.mail->dropped)
                 continue;
             const auto &mail = *actor.mail;
-            const bool chosen = candidate_ && rollout_bucket(salt(*candidate_), static_cast<uint64_t>(id)) < share_;
+            const bool chosen = candidate_ && rollout_chosen_locked(actor, salt(*candidate_), argument_, share_);
             // Faulty: receives failed since it was last moved, or it is not on
             // the code that it should run because its state could not migrate.
             const bool faulty = mail.faults || mail.route.image.get() != (chosen ? candidate_ : stable_).get();
@@ -68,10 +69,13 @@ class DeployType {
             return ATTO_DEPLOY_STALE_EPOCH;
         if (candidate_)
             return ATTO_DEPLOY_BUSY;
+        if (!key_argument_valid(*stable_, type_, request.key_argument))
+            return ATTO_DEPLOY_INVALID_ARGUMENT;
         if (!mail_plan(*stable_, *image, type_))
             return ATTO_DEPLOY_INCOMPATIBLE;
         candidate_ = image;
         keep_candidate_ = MailLease(*image);
+        argument_ = request.key_argument;
         canary_ = {};
         return ATTO_DEPLOY_OK;
     }
@@ -120,6 +124,7 @@ class DeployType {
         candidate_ = nullptr;
         keep_candidate_ = {};
         share_ = 0;
+        argument_ = 0;
         ++epoch_;
         return ATTO_DEPLOY_OK;
     }
@@ -155,7 +160,7 @@ class DeployType {
         if (share_)
             return ATTO_DEPLOY_BUSY;
         auto generation = rollout_;
-        const auto status = deployed(canary_.start(context_, stable_->id, candidate_->id, std::move(policy), salt(*candidate_), generation, name_));
+        const auto status = deployed(canary_.start(context_, stable_->id, candidate_->id, std::move(policy), salt(*candidate_), generation, name_, argument_));
         return status == ATTO_DEPLOY_OK ? follow_canary() : status;
     }
     AttoDeployStatusV1 continue_canary(uint64_t expected_epoch) {

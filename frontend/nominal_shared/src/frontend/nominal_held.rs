@@ -53,7 +53,9 @@ pub(super) fn not_awaited() -> String {
 /// The code inside `value`, which runs first, and its direct operands.
 fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) {
     let operands: Vec<&mut Value> = match value {
-        Value::Int(_) | Value::Text(_) | Value::Local(_) | Value::Process(_) => vec![],
+        Value::Int(_) | Value::Text(_) | Value::Local(_) | Value::Viewed(_) | Value::Process(_) => {
+            vec![]
+        }
         Value::Block(code, a) | Value::StateGuard(code, a) | Value::ActorInline(code, a) => {
             return (Some(code), vec![&mut **a]);
         }
@@ -64,6 +66,7 @@ fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) 
         | Value::TextCodepoints(a)
         | Value::TextFromCodepoints(_, a)
         | Value::ArraySize(a)
+        | Value::ArrayView(a)
         | Value::ArrayPop(_, a)
         | Value::SumTest(_, _, a)
         | Value::SumUnwrap(_, _, a)

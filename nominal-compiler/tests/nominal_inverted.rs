@@ -172,6 +172,138 @@ fn erase_swap_moves_the_last_row() {
 }
 
 #[test]
+fn columns_that_grow_are_read_where_they_are_now() {
+    check(
+        &format!(
+            "{PARTICLE}
+             fnc grow(borrow! mut InvertedArray<Particle> ps, int by): int {{
+               let int before = ps[0].x;
+               ps[0].x = before + 1;
+               for (let int i = 0; i < by; i++) {{
+                 val x = ps[0].x; val last = ps.size;
+                 ps.push(new Particle(x, 1, last));
+                 ps[last].step(x);
+                 ps[0].x = ps[0].x + 1;
+               }}
+               return before * 10000 + ps[0].x * 100 + ps.size;
+             }}
+             pub fnc main(): int {{
+               const mut ps = new InvertedArray<Particle>();
+               ps.push(new Particle(3, 2, 0));
+               ps[0].step(1);
+               val int seen = grow(borrow! mut ps, 9);
+               let int sum = 0;
+               for (const p of ps) {{ sum = sum + p.x; }}
+               return seen * 1000 + sum + ps[9].id;
+             }}"
+        ),
+        // x: 5, then 6 to 15 in row 0; the rows added are 2 * (6 + .. + 14).
+        (5 * 10_000 + 15 * 100 + 10) * 1000 + 15 + 180 + 9,
+    );
+}
+
+#[test]
+fn function_values_and_columns_go_together() {
+    // What a lambda captures is read like a field, but of no declared class.
+    check(
+        &format!(
+            "{PARTICLE}
+             fnc total(borrow! InvertedArray<Particle> ps, (fnc(int) => int) f): int {{
+               let int sum = 0;
+               for (let int i = 0; i < ps.size; i++) {{ sum = sum + f(ps[i].x); }}
+               return sum;
+             }}
+             pub fnc main(): int {{
+               const mut ps = new InvertedArray<Particle>();
+               for (let int i = 0; i < 4; i++) {{ ps.push(new Particle(i, 1, i)); }}
+               val int by = ps[3].x; val bool up = true;
+               return total(borrow! ps, |int n| -> up ? n * by : n) * 100
+                 + total(borrow! ps, |n| -> n + 1);
+             }}"
+        ),
+        18 * 100 + 10,
+    );
+}
+
+#[test]
+fn a_method_body_decides_whether_a_row_is_written() {
+    let source = |main: &str| {
+        format!(
+            "define inverted class Ball as
+               pub let int x;
+               pub constructor(int x) {{ self.x = x; }}
+               pub twice(): int {{ return self.x * 2; }}
+               pub move(int by): void {{ self.x = self.x + by; return; }}
+               pub jump(): void {{ self.move(100); return; }}
+             end
+             impl Ball as pub mtd shrink(mut me)(int by): void {{ me.x = me.x - by; return; }} end
+             define class World as
+               val mut InvertedArray<Ball> balls;
+               pub constructor() {{ self.balls = new InvertedArray<Ball>(); }}
+               pub add(int x): void {{ self.balls.push(new Ball(x)); return; }}
+               pub tick(): void {{
+                 for (borrow! mut b of self.balls) {{ b.jump(); }}
+                 self.balls[0].shrink(1);
+                 return;
+               }}
+               pub sum(): int {{
+                 let int total = 0;
+                 for (const b of self.balls) {{ total = total + b.twice(); }}
+                 return total;
+               }}
+             end
+             pub fnc main(): int {{ {main} }}"
+        )
+    };
+    check(
+        &source("const mut w = new World(); w.add(1); w.add(2); w.tick(); return w.sum();"),
+        404,
+    );
+    rejects(
+        &source("const w = new World(); w.tick(); return w.sum();"),
+        "E_MUTABILITY",
+    );
+    rejects(
+        &source(
+            "const mut bs = new InvertedArray<Ball>(); for (const b of bs) { b.jump(); } return 0;",
+        ),
+        "E_BORROW",
+    );
+}
+
+#[test]
+fn generic_classes_and_structs() {
+    check(
+        "define inverted class Pair<T, U> as
+           pub let T first;
+           pub let U second;
+           pub constructor(T first, U second) { self.first = first; self.second = second; }
+           pub replace(mut self)(T first): void { self.first = first; return; }
+           pub unused(T a, T b): T { return a + b; }
+         end
+         impl Pair<T, U> as pub mtd get(): T { return self.first; } end
+         pub fnc main(): int {
+           const mut ints = new InvertedArray<Pair<int, bool>>();
+           const mut flags = new InvertedArray<Pair<bool, int>>();
+           for (let int i = 0; i < 4; i++) {
+             ints.push(new Pair<int, bool>(i, i > 1));
+             flags.push(new Pair<bool, int>(i == 3, i * 10));
+           }
+           for (borrow! mut p of ints) { if (p.second) { const int next = p.first + 100; p.replace(next); } }
+           let int sum = 0;
+           for (const p of ints) { sum = sum + p.first; }
+           for (const p of flags) { if (p.first) { sum = sum + p.second * 1000; } }
+           return sum + ints[1].get() * 100000;
+         }",
+        130_206,
+    );
+    rejects(
+        "define struct Cell<T> as let value: T; end pub fnc main(): int { return 0; }",
+        "E_GENERIC",
+    );
+}
+
+#[test]
 fn a_missing_row_fails() {
     for main in [
         "return ps[1].x;",
@@ -352,6 +484,43 @@ fn a_row_never_leaves_its_store() {
             "{POINT}define class Box as val Point p; end
              pub fnc main(): int {{ const mut ps = new InvertedArray<Point>(); ps.push(1, 2);
                val b = new Box(ps[0]); return 0; }}"
+        ),
+        "E_INVERTED_ESCAPE",
+    );
+}
+
+/// A `mut` parameter takes a loan or an owned object. Its body decides which
+/// calls are possible, and a stored row can only be lent.
+#[test]
+fn rows_and_parameters_that_accept_ownership() {
+    let source = |declared: &str, main: &str| {
+        format!(
+            "{POINT}{declared}\npub fnc main(): int {{ const mut ps = new InvertedArray<Point>(); ps.push(1, 2); {main} }}"
+        )
+    };
+    let bump = "fnc bump(mut Point p): int { p.x = p.x + 10; return p.x; }
+        fnc grow(mut InvertedArray<Point> all): int { all.push(7, 8); return all.size; }";
+    check(
+        &source(
+            bump,
+            "val a = bump(borrow! mut ps[0]); val b = bump(Point { x: 3, y: 4 });
+             val c = grow(borrow! mut ps);
+             return a * 10000 + b * 100 + c * 10 + ps[1].x - ps[0].x + 11;",
+        ),
+        111_327,
+    );
+    rejects(
+        &source(
+            "define class Box as val Point p; end
+             fnc keep(mut Point p): Box { return new Box(take! p); }",
+            "val b = keep(ps[0]); return b.p.x;",
+        ),
+        "E_OWNERSHIP",
+    );
+    rejects(
+        &source(
+            "fnc swap(rebind Point p): int { return p.x; }",
+            "return swap(ps[0]);",
         ),
         "E_INVERTED_ESCAPE",
     );

@@ -114,6 +114,9 @@ static int vectors(const char* path) {
 /* The reply to "10% traffic" is lost and an operator rolls back meanwhile. The
  * late retry must report the old success without routing anyone again. */
 static void lost_reply(void) {
+    AttoDeployRequestV1 keyed = stage(); /* the host of a cohort gives the keys */
+    keyed.key_argument = 1;
+    CHECK(submit(issue(), keyed) == ATTO_DEPLOY_INVALID_ARGUMENT && got.operation.sequence);
     CHECK(submit(issue(), stage()) == ATTO_DEPLOY_OK && got.kind == ATTO_DEPLOY_OP_STAGE);
     const AttoDeployOperationIdV1 id = issue();
     const AttoDeployRequestV1 ten = traffic(1000);

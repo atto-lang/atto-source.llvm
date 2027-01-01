@@ -147,6 +147,10 @@ AttoDeployStatusV1 atto_actor_image_retire_v1(AttoActorImageV1* image);
  * Shared vectors: tests/fixtures/atto-hot-deploy/bucket-vectors-v1.txt. */
 uint32_t atto_deploy_bucket_v1(uint64_t salt, uint64_t affinity_key);
 
+/* The key of a text, such as a customer's name: the first 8 bytes of the
+ * SHA-256 of its UTF-8 bytes, most significant first. An integer is its own key. */
+uint64_t atto_deploy_text_key_v1(const char* text, size_t bytes);
+
 /* --- cohorts ------------------------------------------------------------ */
 
 AttoDeployStatusV1 atto_actor_cohort_open_v1(
@@ -368,6 +372,8 @@ typedef struct AttoDeployRequestV1 {
     uint64_t expected_epoch;     /* all kinds except CANARY_CANCEL, which always applies */
     AttoActorImageV1* candidate; /* STAGE; not read when a receipt is replayed */
     uint64_t candidate_id;       /* STAGE: atto_actor_image_id_v1(candidate) */
+    uint64_t key_argument;       /* STAGE: 0, or which constructor argument chooses the actors that run
+                                  * the candidate, counted from 1. Cohorts refuse it: their host gives the keys */
     uint32_t candidate_bps;      /* SET_TRAFFIC */
     AttoCanaryPolicyV1 policy;   /* CANARY_START */
     uint64_t now;                /* CANARY_START */

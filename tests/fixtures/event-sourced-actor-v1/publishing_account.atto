@@ -1,0 +1,54 @@
+// A bank account that tells others about each withdrawal. The message is stored in the
+// same disk write as the event, so neither can exist without the other.
+use namespace demo.bank;
+
+define record Account as
+  string owner;
+  int balance;
+end
+
+define enum Command { Open { owner: string }, Deposit { amount: int }, Withdraw { amount: int } }
+
+define enum Event { Opened { owner: string }, Deposited { amount: int }, Withdrawn { amount: int } }
+
+define record Receipt as
+  string owner;
+  int amount;
+  int balance;
+end
+
+define durable actor BankAccount implements EventSourced<Account, Command, Event>, Publishes<Account, Event, Receipt> as
+  state { let Account account = Account { owner: "", balance: 0 }; }
+
+  pure decide(Account account, Command command): Result<Array<Event>, string> {
+    do match command over
+      on Command.Open { owner } -> { return Ok([Event.Opened({ owner: owner })]); }
+      on Command.Deposit { amount } -> {
+        if (amount == 0) { return Ok([]); }
+        return Ok([Event.Deposited({ amount: amount })]);
+      }
+      on Command.Withdraw { amount } -> {
+        if (amount > account.balance) { return Err("not enough money"); }
+        return Ok([Event.Withdrawn({ amount: amount })]);
+      }
+    end
+  }
+
+  pure apply_event(Account account, Event event): Account {
+    return match event over
+      on Event.Opened { owner } -> Account { owner: owner, balance: account.balance };
+      on Event.Deposited { amount } -> Account { owner: account.owner, balance: account.balance + amount };
+      on Event.Withdrawn { amount } -> Account { owner: account.owner, balance: account.balance - amount };
+    end;
+  }
+
+  // Called once for each new event, with the account after it. Never called on replay.
+  pure effects(Account account, Event event): Array<Receipt> {
+    do match event over
+      on Event.Withdrawn { amount } -> {
+        return [Receipt { owner: account.owner, amount: amount, balance: account.balance }];
+      }
+      default -> { return []; }
+    end
+  }
+end

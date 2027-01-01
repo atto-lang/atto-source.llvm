@@ -1382,6 +1382,16 @@ if(BUILD_TESTING)
     add_test(NAME native_string_contains_literal_binary_unit
         COMMAND oreslang-native-string-contains-literal-test)
     set_tests_properties(native_string_contains_literal_binary_unit PROPERTIES TIMEOUT 20)
+    # The shortest text of a double, also under a locale that writes a comma.
+    add_executable(atto-double-text-test
+        tests/atto_double_text_test.c
+        src/main/cpp/oreslang/runtime/NativeStringRegion.c)
+    target_include_directories(atto-double-text-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+    target_link_libraries(atto-double-text-test PRIVATE pthread)
+    target_compile_options(atto-double-text-test PRIVATE
+        $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+    add_test(NAME atto_double_text COMMAND atto-double-text-test)
+    set_tests_properties(atto_double_text PROPERTIES TIMEOUT 20)
     # Real native String-region + checked owned Array<String> cross-boundary
     # runtime. This C ABI test is in addition to source/LLVM/Clang guests.
     add_executable(oreslang-native-string-split-test
@@ -3335,6 +3345,11 @@ if(BUILD_TESTING)
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_stdout_backpressure.sh"
             "$<TARGET_FILE:oreslang-llvmc>" "${ORE_SOURCE_I64_CLANG}")
     set_tests_properties(native_stdout_backpressure PROPERTIES TIMEOUT 120)
+    # Printed ints, bools, records and literals must not use up string slots.
+    add_test(NAME native_stdout_many_lines
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_stdout_many_lines.sh"
+            "$<TARGET_FILE:oreslang-llvmc>" "${ORE_SOURCE_I64_CLANG}")
+    set_tests_properties(native_stdout_many_lines PROPERTIES TIMEOUT 120)
     # Explicit v1/v2 Atto callable-body grammar through the production native
     # source parser, LLVM IR generator, Clang guest and negative no-IR checks.
     add_test(NAME native_atto_callable_language_versions

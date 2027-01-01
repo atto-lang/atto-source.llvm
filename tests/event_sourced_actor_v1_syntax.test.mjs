@@ -16,6 +16,36 @@ const programs = JSON.parse(readFileSync(join(root, 'tests/fixtures/event-source
 // The shared lexer has no hex integers and no line breaks inside strings.
 const REFUSED_ONLY_HERE = ['i_hex', 't_multi'];
 
+const counter = `define enum Ev { Added { amount: int } }
+define durable actor Counter implements EventSourced<int, int, Ev>, Publishes<int, Ev, string> as
+  state { let int total = 0; }
+  pure decide(int total, int change): Result<Array<Ev>, string> { return Ok([Ev.Added({ amount: change })]); }
+  pure apply_event(int total, Ev event): int { return match event over on Ev.Added { amount } -> total + amount; end; }
+  pure effects(int after, Ev event): Array<string> { if (after > 9) { return ["big", "total"]; } return []; }
+end`, head = 'use namespace demo.count;\n';
+for (const [name, source, error] of [
+  ['accepted', head + counter],
+  ['no namespace', counter, "start the file with its namespace, such as 'use namespace demo.bank;'"],
+  ['a folder namespace', 'use folder namespace;\n' + counter, 'start the file with its namespace'],
+  ['a reserved namespace', 'use namespace atto.count;\n' + counter, 'the namespace atto is reserved'],
+  ['a long namespace', `use namespace ${Array(4).fill('a'.repeat(40)).join('.')};\n` + counter, 'at most 128 bytes'],
+  ['effects without Publishes', head + counter.replace(', Publishes<int, Ev, string>', ''), "effects needs 'Publishes<int, Ev, Effect>'"],
+  ['Publishes without effects', head + counter.replace(/  pure effects.*\n/, ''), 'must define effects'],
+  ['another state', head + counter.replace('Publishes<int', 'Publishes<string'), 'expected int, as in EventSourced'],
+  ['another event', head + counter.replace('Publishes<int, Ev', 'Publishes<int, int'), 'expected Ev, as in EventSourced'],
+  ['another effect', head + counter.replace('return [];', 'return [1];'), 'expected string, found int'],
+  ['one effect', head + counter.replace('return [];', 'return "one";'), "expected '['"],
+  ['effects twice', head + counter.replace(/(  pure effects.*\n)/, '$1$1'), 'defined twice'],
+  ['a path without a list', head + counter.replace('return [];', ''), 'every path must return'],
+]) test(`namespaces and effects: ${name}`, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'atto-event-sourced-effects-')), atto = join(dir, 'a.atto');
+  writeFileSync(atto, source);
+  const found = await run(compiler, ['--event-sourced-actor-v1', atto, '-o', join(dir, 'a.ll')]).then(() => undefined, e => e.stderr);
+  rmSync(dir, {recursive: true});
+  if (error) assert(found?.startsWith('E_EVENT_SOURCED_ACTOR: ') && found.includes(error), found);
+  else assert.equal(found, undefined);
+});
+
 test('accepts the same programs as Java, and the output is valid LLVM IR', async () => {
   assert(programs.length >= 200);
   const dir = mkdtempSync(join(tmpdir(), 'atto-event-sourced-syntax-'));
@@ -23,7 +53,8 @@ test('accepts the same programs as Java, and the output is valid LLVM IR', async
   const worker = async () => {
     for (let program; (program = queue.pop());) {
       const [atto, ir] = [join(dir, `${program.name}.atto`), join(dir, `${program.name}.ll`)];
-      writeFileSync(atto, program.source);
+      // Java does not read the namespace yet.
+      writeFileSync(atto, program.source.startsWith('use ') ? program.source : 'use namespace demo;\n' + program.source);
       const error = await run(compiler, ['--event-sourced-actor-v1', atto, '-o', ir]).then(() => null, e => e.stderr);
       if ((error === null) !== (program.java && !REFUSED_ONLY_HERE.includes(program.name))) wrong.push(`${program.name}: ${error ?? 'accepted'}`);
       if (error !== null && !/^(E_EVENT_SOURCED_ACTOR: |E_CONST_OVERFLOW: |\d+:\d+: E_)/.test(error)) wrong.push(`${program.name}: bad error ${error}`);

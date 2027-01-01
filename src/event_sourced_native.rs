@@ -6,7 +6,7 @@
 //! A value is a row of cells, `{ i64, ptr }`. Cell 0 holds the enum case, counted
 //! from 1, or 1 for anything else. The fields follow in stored order. An int or bool
 //! is in the i64. A string is its length and its bytes. Strings point into the inputs
-//! or into constants, so neither function allocates.
+//! or into constants, so the functions do not allocate.
 
 use crate::sha256;
 use atto_compiler::event_sourced::{Actor, Arm, Case, Expr, Op, Scalar, Shape, Stmt, TypeId};
@@ -23,13 +23,18 @@ fn emit(actor: &Actor) -> String {
     let rules = sha256::sha256(format!("{REPLAY_VERSION}\n{}", actor.replay_text()).as_bytes());
     let mut constants = Vec::new();
     let mut functions = String::new();
-    for (name, parameters, body) in [
-        ("initial", "ptr %out", None),
-        ("decide", "ptr %in0, ptr %in1, ptr %out, ptr %count", Some((&actor.decide, actor.command))),
-        ("apply_event", "ptr %in0, ptr %in1, ptr %out", Some((&actor.apply_event, actor.event))),
-    ] {
+    const LIST: &str = "ptr %in0, ptr %in1, ptr %out, ptr %count";
+    let mut methods = vec![
+        ("initial", "ptr %out", None, actor.state),
+        ("decide", LIST, Some((&actor.decide, actor.command)), actor.event),
+        ("apply_event", "ptr %in0, ptr %in1, ptr %out", Some((&actor.apply_event, actor.event)), actor.state),
+    ];
+    if let Some((effect, body)) = &actor.effects {
+        methods.push(("effects", LIST, Some((body, actor.event)), *effect));
+    }
+    for (name, parameters, body, result) in methods {
         let mut lowering = Lowering {
-            actor, constants: &mut constants, out: String::new(), next: 0, block: "entry".into(), locals: Vec::new(),
+            actor, result, constants: &mut constants, out: String::new(), next: 0, block: "entry".into(), locals: Vec::new(),
         };
         match body {
             None => {
@@ -48,12 +53,19 @@ fn emit(actor: &Actor) -> String {
         ));
     }
     let mut globals = String::new();
-    for (name, bytes) in [
-        ("slot", actor.slot()),
+    let mut texts = vec![
+        ("namespace", actor.namespace.clone()),
+        ("actor_type", actor.stored_type()),
         ("state_type", actor.types[actor.state].text()),
         ("command_type", actor.types[actor.command].text()),
         ("event_type", actor.types[actor.event].text()),
-    ] {
+    ];
+    let (mut effect_type, mut effects) = ("null", "null");
+    if let Some((effect, _)) = &actor.effects {
+        texts.push(("effect_type", actor.types[*effect].text()));
+        (effect_type, effects) = ("@effect_type", "@effects");
+    }
+    for (name, bytes) in texts {
         globals.push_str(&constant(name, format!("{bytes}\0").as_bytes()));
     }
     globals.push_str(&constant("replay_rules", &rules));
@@ -62,9 +74,9 @@ fn emit(actor: &Actor) -> String {
     }
     format!(
         "; Event-sourced durable actor {}\n%cell = type {{ i64, ptr }}\n\n{globals}\n\
-         @atto_event_sourced_program_v1 = constant {{ i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr }} {{\n  \
-         i64 1, ptr @slot, ptr @state_type, ptr @command_type, ptr @event_type, ptr @replay_rules,\n  \
-         ptr @initial, ptr @decide, ptr @apply_event\n}}\n\n{functions}\
+         @atto_event_sourced_program_v1 = constant {{ i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr }} {{\n  \
+         i64 2, ptr @namespace, ptr @actor_type, ptr @state_type, ptr @command_type, ptr @event_type, ptr {effect_type},\n  \
+         ptr @replay_rules, ptr @initial, ptr @decide, ptr @apply_event, ptr {effects}\n}}\n\n{functions}\
          declare {{ i64, i1 }} @llvm.sadd.with.overflow.i64(i64, i64)\n\
          declare {{ i64, i1 }} @llvm.ssub.with.overflow.i64(i64, i64)\n\
          declare {{ i64, i1 }} @llvm.smul.with.overflow.i64(i64, i64)\n\
@@ -92,6 +104,8 @@ enum Value {
 
 struct Lowering<'a> {
     actor: &'a Actor,
+    /// The type that the function returns, or of each value in its list.
+    result: TypeId,
     constants: &'a mut Vec<String>,
     out: String,
     next: usize,
@@ -191,13 +205,13 @@ impl Lowering<'_> {
                     self.store(&reason, "%out", 0);
                     self.line("ret i32 3");
                 }
-                Stmt::Events(events) => {
-                    let width = width(self.actor, self.actor.event);
-                    for (i, event) in events.iter().enumerate() {
-                        let event = self.value(event);
-                        self.store(&event, "%out", i * width);
+                Stmt::List(items) => {
+                    let width = width(self.actor, self.result);
+                    for (i, item) in items.iter().enumerate() {
+                        let item = self.value(item);
+                        self.store(&item, "%out", i * width);
                     }
-                    self.line(format!("store i64 {}, ptr %count", events.len()));
+                    self.line(format!("store i64 {}, ptr %count", items.len()));
                     self.line("ret i32 0");
                 }
                 Stmt::If(branches, otherwise) => {
@@ -391,7 +405,7 @@ fn returns(body: &[Stmt]) -> bool {
         Stmt::Const(..) => false,
         Stmt::If(branches, otherwise) => returns(otherwise) && branches.iter().all(|(_, body)| returns(body)),
         Stmt::Match(_, _, arms) => arms.iter().all(|arm| returns(&arm.body)),
-        Stmt::Return(_) | Stmt::Events(_) | Stmt::Refuse(_) => true,
+        Stmt::Return(_) | Stmt::List(_) | Stmt::Refuse(_) => true,
     })
 }
 

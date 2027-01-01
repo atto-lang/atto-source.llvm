@@ -11,6 +11,7 @@ clang="${CLANG:-clang}"
 cxx="${CXX:-clang++}"
 flags=(-O2 -g)
 if [[ "${SANITIZE:-0}" == 1 ]]; then flags=(-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined); fi
+if [[ "${SANITIZE:-0}" == thread ]]; then flags=(-O1 -g -fno-omit-frame-pointer -fsanitize=thread); fi
 runtime=()
 # On Mach-O a direct weak import in the executable still needs a defining
 # object. Admit the complete optional descriptor inventory at native link.
@@ -120,7 +121,7 @@ receipt = {
     'binary_sha256': sha(output / 'native-cli'),
     'clang': subprocess.check_output([sys.argv[4], '--version'], text=True).splitlines()[0],
     'cxx': subprocess.check_output([sys.argv[5], '--version'], text=True).splitlines()[0],
-    'sanitized': sys.argv[6] == '1',
+    'sanitized': sys.argv[6] != '0',
     'dynamic_dependencies': subprocess.check_output(loader + [str(output / 'native-cli')], text=True).splitlines(),
 }
 (output / 'build-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')

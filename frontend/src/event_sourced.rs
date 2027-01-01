@@ -1,13 +1,14 @@
 //! Event-sourced durable actors: reading, checking and the stored type text.
 //!
-//! One file holds records, enums and one
-//! `define durable actor Name implements EventSourced<State, Command, Event>`.
-//! The language is the one that atto-source.java accepts for this form: `const`,
+//! One file holds a namespace, records, enums and one
+//! `define durable actor Name implements EventSourced<State, Command, Event>`. The
+//! actor can also implement `Publishes<State, Event, Effect>` to send messages after
+//! an event is stored. The language is the one that atto-source.java accepts for this form: `const`,
 //! `if`, `match`, `return`, record and enum values, field reads, checked `int`
-//! arithmetic, comparisons and boolean operators. It has no calls, so neither
-//! `decide` nor `apply_event` can have an effect. Everything else is refused.
+//! arithmetic, comparisons and boolean operators. It has no calls, so none of
+//! the methods can do anything besides returning a value. Everything else is refused.
 //!
-//! The type text is stored with the data. See "Event-sourced actor storage v1" in
+//! The type text is stored with the data. See "Event-sourced actor storage v2" in
 //! atto-spec before changing anything that [`Type::text`] returns.
 
 use crate::diag::Pos;
@@ -16,9 +17,11 @@ use std::collections::HashMap;
 
 const MAX_SOURCE: usize = 65_536;
 const MAX_NAME: usize = 48;
+const MAX_NAMESPACE: usize = 128;
 const MAX_FIELDS: usize = 64;
 const MAX_CASES: usize = 256;
-pub const MAX_EVENTS: usize = 256;
+/// Events or effects in one list.
+pub const MAX_ITEMS: usize = 256;
 const MAX_NESTING: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,12 +151,14 @@ pub enum Stmt {
     /// Covers every case, and each case once.
     Match(Expr, TypeId, Vec<Arm>),
     Return(Expr),
-    Events(Vec<Expr>),
+    /// The events of `decide`, or the effects of `effects`.
+    List(Vec<Expr>),
     Refuse(Expr),
 }
 
 #[derive(Debug)]
 pub struct Actor {
+    pub namespace: String,
     pub name: String,
     pub field: String,
     pub types: Vec<Type>,
@@ -165,18 +170,21 @@ pub struct Actor {
     pub decide: Vec<Stmt>,
     /// Locals 0 and 1 are the state and the event. Every path returns.
     pub apply_event: Vec<Stmt>,
+    /// The effect type and the body of `effects`. Locals 0 and 1 are the state after
+    /// the event, and the event.
+    pub effects: Option<(TypeId, Vec<Stmt>)>,
 }
 
 impl Actor {
     /// Names the actor and its state field, so another actor cannot read the stream.
-    pub fn slot(&self) -> String {
+    pub fn stored_type(&self) -> String {
         format!("{}.{}", self.name, self.field)
     }
 
-    /// Everything that replay depends on: the state type, the initial state and
-    /// `apply_event`. Names of locals and source layout are left out.
+    /// Everything that replay depends on: the state and event types, the initial state
+    /// and `apply_event`. Names of locals and source layout are left out.
     pub fn replay_text(&self) -> String {
-        let mut out = format!("{}\n", self.types[self.state].text());
+        let mut out = format!("{}\n{}\n", self.types[self.state].text(), self.types[self.event].text());
         self.write(&mut out, &self.initial);
         out.push('\n');
         self.write_all(&mut out, &self.apply_event);
@@ -220,8 +228,8 @@ impl Actor {
                     out.push_str("(return ");
                     self.write(out, value);
                 }
-                Stmt::Events(values) => {
-                    out.push_str("(events");
+                Stmt::List(values) => {
+                    out.push_str("(list");
                     for value in values {
                         out.push(' ');
                         self.write(out, value);
@@ -361,7 +369,7 @@ struct Checked {
 struct Local {
     ty: TypeId,
     constant: Option<i64>,
-    /// A record that got another name or became an event can no longer be used. Enums are copied.
+    /// A record that got another name or went into a list can no longer be used. Enums are copied.
     moved: bool,
 }
 
@@ -370,6 +378,7 @@ struct Local {
 enum Returns {
     Value(TypeId),
     Decision(TypeId),
+    List(TypeId),
 }
 
 struct Reader {
@@ -453,7 +462,29 @@ impl Reader {
         })
     }
 
+    /// `use namespace demo.bank;`
+    fn namespace(&mut self) -> Result<String, String> {
+        let pos = self.pos();
+        // Not taken from the folder, because moving the file would then lose the data.
+        if !(self.eat_word("use") && self.eat_word("namespace")) {
+            return Err(refuse(pos, "start the file with its namespace, such as 'use namespace demo.bank;'. It is stored with every actor"));
+        }
+        let mut namespace = self.name()?;
+        if ["atto", "core", "alloc", "std"].contains(&namespace.as_str()) {
+            return Err(refuse(pos, format_args!("the namespace {namespace} is reserved")));
+        }
+        while self.eat(&Tok::Dot) {
+            namespace = format!("{namespace}.{}", self.name()?);
+        }
+        if namespace.len() > MAX_NAMESPACE {
+            return Err(refuse(pos, format_args!("a namespace has at most {MAX_NAMESPACE} bytes")));
+        }
+        self.need(Tok::Semi, "';'")?;
+        Ok(namespace)
+    }
+
     fn file(&mut self) -> Result<Actor, String> {
+        let namespace = self.namespace()?;
         loop {
             let early_pub = self.eat_word("pub");
             self.words(&["define"])?;
@@ -463,7 +494,7 @@ impl Reader {
             } else if self.eat_word("enum") {
                 self.enumeration()?;
             } else if !(early_pub && public) && self.is_word(0, "durable") {
-                let actor = self.actor()?;
+                let actor = self.actor(namespace)?;
                 if *self.peek(0) != Tok::Eof {
                     return self.fail("expected nothing after the actor");
                 }
@@ -575,7 +606,7 @@ impl Reader {
         self.declare(pos, name, Shape::Enum(cases))
     }
 
-    fn actor(&mut self) -> Result<Actor, String> {
+    fn actor(&mut self, namespace: String) -> Result<Actor, String> {
         self.words(&["durable", "actor"])?;
         let name = self.name()?;
         self.words(&["implements", "EventSourced"])?;
@@ -586,6 +617,22 @@ impl Reader {
         self.need(Tok::Comma, "','")?;
         let event = self.type_id()?;
         self.need(Tok::Gt, "'>'")?;
+        let effect = if self.eat(&Tok::Comma) {
+            self.words(&["Publishes"])?;
+            self.need(Tok::Lt, "'<'")?;
+            for wanted in [state, event] {
+                let pos = self.pos();
+                if self.type_id()? != wanted {
+                    return Err(refuse(pos, format_args!("expected {}, as in EventSourced", self.types[wanted].name)));
+                }
+                self.need(Tok::Comma, "','")?;
+            }
+            let effect = self.type_id()?;
+            self.need(Tok::Gt, "'>'")?;
+            Some(effect)
+        } else {
+            None
+        };
         self.words(&["as", "state"])?;
         self.need(Tok::LBrace, "'{'")?;
         self.words(&["let"])?;
@@ -600,7 +647,7 @@ impl Reader {
         let initial = self.value(state)?.expr;
         self.need(Tok::Semi, "';'")?;
         self.need(Tok::RBrace, "'}'; an event-sourced actor has one state field")?;
-        let (mut decide, mut apply_event) = (None, None);
+        let (mut decide, mut apply_event, mut effects) = (None, None, None);
         while !self.eat_word("end") {
             self.eat_word("pure");
             let pos = self.pos();
@@ -608,17 +655,26 @@ impl Reader {
                 (&mut decide, command, Returns::Decision(event))
             } else if self.eat_word("apply_event") {
                 (&mut apply_event, event, Returns::Value(state))
+            } else if self.eat_word("effects") {
+                let Some(effect) = effect else {
+                    return Err(refuse(pos, format_args!("effects needs 'Publishes<{}, {}, Effect>' after EventSourced", self.types[state].name, self.types[event].name)));
+                };
+                (&mut effects, event, Returns::List(effect))
             } else {
-                return self.fail("expected decide, apply_event or 'end'");
+                return self.fail("expected decide, apply_event, effects or 'end'");
             };
             if slot.is_some() {
                 return Err(refuse(pos, "the method is defined twice"));
             }
             *slot = Some(self.method([state, second], returns)?);
         }
+        if effect.is_some() && effects.is_none() {
+            return self.fail("an actor that implements Publishes must define effects");
+        }
         match (decide, apply_event) {
             (Some(decide), Some(apply_event)) => Ok(Actor {
-                name, field, types: self.types.clone(), state, command, event, initial, decide, apply_event,
+                namespace, name, field, types: self.types.clone(), state, command, event, initial, decide, apply_event,
+                effects: effect.zip(effects),
             }),
             _ => self.fail("the actor must define both decide and apply_event"),
         }
@@ -653,6 +709,13 @@ impl Reader {
         let pos = self.pos();
         let found = match returns {
             Returns::Value(_) => self.type_id()?,
+            Returns::List(_) => {
+                self.words(&["Array"])?;
+                self.need(Tok::Lt, "'<'")?;
+                let item = self.type_id()?;
+                self.need(Tok::Gt, "'>'")?;
+                item
+            }
             Returns::Decision(_) => {
                 self.words(&["Result"])?;
                 self.need(Tok::Lt, "'<'")?;
@@ -666,7 +729,7 @@ impl Reader {
                 event
             }
         };
-        let (Returns::Value(wanted) | Returns::Decision(wanted)) = returns;
+        let (Returns::Value(wanted) | Returns::Decision(wanted) | Returns::List(wanted)) = returns;
         if found != wanted {
             return Err(refuse(pos, format_args!("expected the type {}", self.types[wanted].name)));
         }
@@ -687,7 +750,7 @@ impl Reader {
         Ok(self.locals.len() - 1)
     }
 
-    /// The value goes to a new name or into the event list.
+    /// The value goes to a new name or into a list.
     fn give_away(&mut self, value: &Checked) {
         if let (Expr::Local(from), Shape::Record(_)) = (&value.expr, &self.types[value.ty].shape) {
             self.locals[*from].moved = true;
@@ -825,6 +888,7 @@ impl Reader {
     fn returned(&mut self, returns: Returns) -> Result<Stmt, String> {
         let event = match returns {
             Returns::Value(ty) => return Ok(Stmt::Return(self.value(ty)?.expr)),
+            Returns::List(item) => return self.list(item),
             Returns::Decision(event) => event,
         };
         if self.eat_word("Err") {
@@ -837,24 +901,30 @@ impl Reader {
             return self.fail("return Ok([event, ...]) or Err(reason)");
         }
         self.need(Tok::LParen, "'('")?;
+        let events = self.list(event)?;
+        self.need(Tok::RParen, "')'")?;
+        Ok(events)
+    }
+
+    /// `[value, ...]`
+    fn list(&mut self, item: TypeId) -> Result<Stmt, String> {
         self.need(Tok::LBracket, "'['")?;
-        let mut events = Vec::new();
+        let mut items = Vec::new();
         if !self.eat(&Tok::RBracket) {
             loop {
-                if events.len() == MAX_EVENTS {
-                    return self.fail(format_args!("more than {MAX_EVENTS} events"));
+                if items.len() == MAX_ITEMS {
+                    return self.fail(format_args!("more than {MAX_ITEMS} values"));
                 }
-                let value = self.value(event)?;
+                let value = self.value(item)?;
                 self.give_away(&value);
-                events.push(value.expr);
+                items.push(value.expr);
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
             }
             self.need(Tok::RBracket, "']'")?;
         }
-        self.need(Tok::RParen, "')'")?;
-        Ok(Stmt::Events(events))
+        Ok(Stmt::List(items))
     }
 
     /// Every case must be covered once, so a case added later cannot be forgotten.

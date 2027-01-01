@@ -5,7 +5,7 @@
  * each index and each call target also depends on a comparison that is data, not control flow. The
  * branch still gives Wasm its trap; the clamp holds when the branch is predicted wrongly.
  *
- * lower_guest.py includes this in the generated C, after wasm2c's macros and before their first use.
+ * lower-guest includes this in the generated C, after wasm2c's macros and before their first use.
  *
  * Not covered: branch target injection into the indirect call itself, return prediction, speculative
  * store bypass of a spilled index, and host code that handles guest values.

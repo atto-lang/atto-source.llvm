@@ -72,7 +72,7 @@ fn main() {
         }
     }
 
-    let print_start = string_text.find("static int64_t print_to(")
+    let print_start = string_text.find("static int64_t enqueue(")
         .unwrap_or_else(|| fail("native stdout publish function missing"));
     let print_rest = &string_text[print_start..];
     // End at the function's own closing brace: main places the panic-time
@@ -91,6 +91,31 @@ fn main() {
             || print_body.contains("pthread_")
             || !print_body.contains("wake_writer(lane)") {
         fail("guest stdout publish must use bounded queue, wait only when it is full and wake without blocking");
+    }
+
+    // Every guest print goes through that one publish path. Text made only to
+    // be printed must not take a string slot, which lasts until the run ends.
+    if string_text.matches("&lane->head, head + 1").count() != 1 {
+        fail("guest stdout must have a single publish path");
+    }
+    for (signature, publish) in [
+        ("static int64_t print_to(", "return enqueue(lane, value,"),
+        ("int64_t ores_string_print_i64(", "return enqueue(lane, "),
+        ("int64_t ores_string_print_bool(", "enqueue(lane, "),
+        ("int64_t ores_string_print_values(", "return enqueue(lane, "),
+    ] {
+        let start = string_text.find(signature)
+            .unwrap_or_else(|| fail(&format!("native print function missing: {signature}")));
+        let rest = &string_text[start..];
+        let print = &rest[..rest.find("\n}\n").unwrap_or(rest.len())];
+        if !print.contains(publish) {
+            fail(&format!("native print must use the bounded queue: {signature}"));
+        }
+        for forbidden in ["publish(", "ores_string_from_", "owned_copy(", "write(", "poll("] {
+            if print.contains(forbidden) {
+                fail(&format!("native print must not use {forbidden}: {signature}"));
+            }
+        }
     }
 
     // Policy: a full queue parks the synchronous host main. The wait must end
@@ -119,6 +144,12 @@ fn main() {
             || !body("int64_t ores_string_region_begin_in(").contains("ores_string_region_begin(0)")
             || !body("OresDetachedStringRegion* ores_string_region_detach(").contains("|| r->mask ||") {
         fail("a region that carriers run must not have output lanes");
+    }
+    // Shared literal slots rely on that, and on scratch never reclaiming them.
+    if !body("int64_t ores_string_static_literal(").contains("!r->mask ||")
+            || !body("int ores_string_region_scratch_begin(").contains("|| r->mask ||")
+            || !body("int ores_string_region_own_spans(").contains("!region.mask &&") {
+        fail("only regions with output lanes may share static literal slots");
     }
 
     let reactor_start = string_text.find("static void write_queued(")

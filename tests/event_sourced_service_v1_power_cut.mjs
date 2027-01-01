@@ -33,7 +33,7 @@ try {
   sh('dmsetup', 'create', name, '--table', `0 ${sectors} linear ${loop} 0`);
   sh('mkfs.ext4', '-q', device);
   sh('mount', device, mount);
-  let accounts, acknowledged = 0, stored_only = 0;
+  let accounts, acknowledged = 0, stored_only = 0, effects = 0;
   for (let cut = 0; cut < cuts; cut++) {
     // Four cuts for each database, so creating the files is tested too.
     if (cut % 4 === 0) accounts = new Accounts(host, join(mount, `bank-${cut}.db`), 8);
@@ -48,9 +48,12 @@ try {
     sh('mount', device, mount);
     acknowledged += accounts.acknowledged - before[0];
     stored_only += accounts.stored_only - before[1];
-    if (cut % 4 === 3) accounts.check_file();
+    if (cut % 4 === 3) {
+      await accounts.check_file();
+      effects += accounts.effects;
+    }
   }
-  console.log(`${cuts} power cuts, ${acknowledged} acknowledged commands, ${stored_only} stored without a reply: nothing lost or repeated`);
+  console.log(`${cuts} power cuts, ${acknowledged} acknowledged commands, ${stored_only} stored without a reply, ${effects} effects: nothing lost or repeated`);
 } catch (error) {
   console.error(error); // Before the cleanup, which can fail too.
   process.exitCode = 1;

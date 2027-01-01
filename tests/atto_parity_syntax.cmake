@@ -197,6 +197,8 @@ run_case(quoted_symbols "${fixtures}/quoted_symbols.atto" 0)
 run_case(sum_match "${fixtures}/sum_match.atto" 42)
 run_case(sum_match_once "${fixtures}/sum_match_once.atto" 42)
 run_case(scoped_class_owner "${fixtures}/scoped_class_owner.atto" 5)
+run_case(c_library_names "${fixtures}/c_library_names.atto" 42)
+run_case(c_library_abs "${fixtures}/c_library_abs.atto" 42)
 # Real compiler + LLVM IR + clang + process exit status, not parser-only fixtures.
 run_case(comma_body_fnc_routine "${fixtures}/comma_body_fncs.atto" 42)
 run_case(comma_body_mtd "${fixtures}/comma_body_methods.atto" 42)
@@ -587,6 +589,10 @@ reject_case(dotted_module_trailing_dot
   "define module foo. as fnc main(): int { return 1; } end\n" "expected fnc")
 reject_case(dotted_module_reserved_component
   "define module foo.class as fnc main(): int { return 1; } end\n" "expected fnc")
+reject_case(dotted_module_reserved_first_component
+  "define module class.foo as fnc main(): int { return 1; } end\n" "E_RESERVED")
+reject_case(module_named_shared
+  "define module shared as fnc main(): int { return 1; } end\n" "E_RESERVED")
 reject_case(braced_module_needs_brace
   "define module foo.bar { fnc main(): int { return 1; } end\n" "expected fnc")
 reject_case(as_module_needs_end

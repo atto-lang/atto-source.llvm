@@ -28,7 +28,7 @@ class ActorCanaries {
         CanaryPolicy policy;
         std::string name;
         std::shared_ptr<MailImage> stable, candidate;
-        uint64_t salt = 0;
+        uint64_t salt = 0, argument = 0;
         uint64_t generation = 0; // of the rollout as this canary left it
         size_t step = 0;
         uint64_t step_began = 0, members = 0;
@@ -42,7 +42,7 @@ class ActorCanaries {
         uint64_t count = 0;
         for (const auto &[id, actor] : context.actors)
             count += actor.mail && actor.mail->type == type && !actor.mail->ended && !actor.mail->dropped &&
-                     rollout_bucket(rollout.salt, static_cast<uint64_t>(id)) < rollout.share;
+                     rollout_chosen_locked(actor, rollout.salt, rollout.argument, rollout.share);
         return count;
     }
     int begin_step(OresSourceRootContextV1 &context, size_t type, Canary &canary, size_t step) {
@@ -52,7 +52,7 @@ class ActorCanaries {
             before = mail_evidence_locked(*canary.candidate, type);
         }
         const auto status = upgrade_rollout(context, canary.stable->id, canary.candidate->id, canary.policy.steps[step],
-                                            canary.salt, canary.generation, canary.name);
+                                            canary.salt, canary.generation, canary.name, canary.argument);
         if (status != ATTO_UPGRADE_OK)
             return status;
         std::lock_guard<std::mutex> guard(context.mailbox_mutex);
@@ -67,7 +67,7 @@ class ActorCanaries {
         // The rollout is refused only while an actor cannot go back yet; the
         // next tick tries again.
         const auto status = upgrade_rollout(context, canary.stable->id, canary.candidate->id, 0, canary.salt,
-                                            canary.generation, canary.name);
+                                            canary.generation, canary.name, canary.argument);
         canary.phase = status == ATTO_UPGRADE_OK ? Phase::rolled_back : Phase::rolling_back;
     }
     void tick(OresSourceRootContextV1 &context, size_t type, Canary &canary) {
@@ -119,7 +119,7 @@ class ActorCanaries {
 
   public:
     int start(OresSourceRootContextV1 &context, uint64_t stable, uint64_t candidate, CanaryPolicy policy, uint64_t salt,
-              uint64_t &generation, const std::string &name) {
+              uint64_t &generation, const std::string &name, uint64_t argument = 0) {
         Canary canary;
         canary.stable = mail_image(context, stable);
         canary.candidate = mail_image(context, candidate);
@@ -138,6 +138,7 @@ class ActorCanaries {
         canary.policy = std::move(policy);
         canary.name = name;
         canary.salt = salt;
+        canary.argument = argument;
         canary.generation = generation;
         if (const auto status = begin_step(context, type->second, canary, 0); status != ATTO_UPGRADE_OK)
             return status;

@@ -410,7 +410,9 @@ int main() {
                                    [] {});
             std::thread closed([&] { group.close(); });
             std::thread finished([&] {
-                (void) group.finalized(ref, "initialization failed");
+                // Refused while close() runs the stop callback; the caller asks again.
+                while (!group.finalized(ref, "initialization failed"))
+                    std::this_thread::yield();
             });
             closed.join();
             finished.join();

@@ -24,8 +24,8 @@ permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
 concurrency:
-  group: atto-actor-region-checked-finish-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
-  cancel-in-progress: true
+  group: atto-actor-region-checked-finish-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   checked-native-cleanup:

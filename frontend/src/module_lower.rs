@@ -122,7 +122,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                     "file-local module must start with 'define [pub] module Name as' or 'define [pub] module Name {'",
                 ));
             }
-            if owner.split('.').any(crate::parser::is_reserved) || FIXED_ROOTS.contains(&owner.as_str()) {
+            if owner.split('.').any(|part| crate::parser::is_reserved(part) || matches!(part, "ifnot" | "unless")) || FIXED_ROOTS.contains(&owner.as_str()) {
                 return Err(Diagnostic::new(toks[name_index].pos, "E_RESERVED",
                     format!("'{owner}' cannot name a file-local module")));
             }

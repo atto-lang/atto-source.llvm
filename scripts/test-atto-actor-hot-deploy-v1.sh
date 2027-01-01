@@ -79,8 +79,8 @@ for opt in $opts; do
   ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     "$work/hot-deploy-O$opt" "$work/counter-v2-O$opt.$so_ext" "$work/counter-v3-unhealthy-O$opt.$so_ext" \
     "$work/counter-v4-schema-O$opt.$so_ext" "$work/counter-v5-renamed-O$opt.$so_ext" \
-    "$work/counter-v7-nonconstant-O$opt.$so_ext" "$fx/bucket-vectors-v1.txt" | tee "$work/out-O$opt"
-  for marker in ATTO_DEPLOY_BUCKET_VECTORS_PASS ATTO_DEPLOY_SCHEMA_GATE_PASS ATTO_DEPLOY_CANARY_PASS \
+    "$work/counter-v7-nonconstant-O$opt.$so_ext" "$fx/bucket-vectors-v1.txt" "$fx/key-vectors-v1.txt" | tee "$work/out-O$opt"
+  for marker in ATTO_DEPLOY_BUCKET_VECTORS_PASS ATTO_DEPLOY_KEY_VECTORS_PASS ATTO_DEPLOY_SCHEMA_GATE_PASS ATTO_DEPLOY_CANARY_PASS \
                 ATTO_DEPLOY_CANARY_PANIC_PASS \
                 ATTO_DEPLOY_PROMOTE_PASS ATTO_DEPLOY_SUPERVISOR_RESTART_PASS ATTO_DEPLOY_ROLLBACK_PASS \
                 ATTO_DEPLOY_SCHEMA_MIGRATION_PASS ATTO_DEPLOY_MIGRATION_FAILURE_PASS ATTO_DEPLOY_MIGRATION_BUDGET_PASS \
@@ -166,6 +166,7 @@ if [ -n "${ATTO_COMMON_SOURCE:-}" ]; then
   shared="$ATTO_COMMON_SOURCE/stdlib/core/deploy_route.atto"
   shared_vectors="$ATTO_COMMON_SOURCE/contracts/v1/hot-deploy/bucket-vectors-v1.txt"
   cmp "$shared_vectors" "$fx/bucket-vectors-v1.txt"
+  cmp "$ATTO_COMMON_SOURCE/contracts/v1/hot-deploy/key-vectors-v1.txt" "$fx/key-vectors-v1.txt"
   "$llvmc" --target=host "$shared" >"$work/deploy_route.ll"
   "$clang" -O2 -Wno-override-module -c -x ir "$work/deploy_route.ll" -o "$work/deploy_route.o"
   "$cc" -O1 -g "${san[@]}" -std=c11 -pthread -I "$root/src/main/cpp" \

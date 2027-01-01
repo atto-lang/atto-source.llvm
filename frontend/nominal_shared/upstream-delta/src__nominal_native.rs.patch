@@ -2,7 +2,7 @@
 +++ b/src/nominal_native.rs
 @@ -1,2 +1,2 @@
 -//! Independent native code generation for the synchronous nominal graph.
-+//! Nominal graph SSA planning pinned from atto-source.cranelift 47a438facb5a.
++//! Nominal graph SSA planning pinned from atto-source.cranelift 94d08c8567b0.
  //! Checked record/String ABI operations are shared with native runtimes; the
 @@ -4,13 +4,12 @@
  use crate::nominal_frontend::{
@@ -13,10 +13,10 @@
  };
 +use crate::nominal_llvm_ir::IrModule;
  use cranelift_codegen::ir::{
--    AbiParam, Block, BlockArg, FuncRef, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind,
--    Value, condcodes::IntCC, types,
-+    condcodes::IntCC, types, AbiParam, Block, BlockArg, FuncRef, InstBuilder, MemFlagsData,
-+    StackSlotData, StackSlotKind, Value,
+-    AbiParam, AliasRegionData, Block, BlockArg, FuncRef, InstBuilder, MemFlagsData, StackSlotData,
+-    StackSlotKind, Value, condcodes::IntCC, types,
++    condcodes::IntCC, types, AbiParam, AliasRegionData, Block, BlockArg, FuncRef, InstBuilder,
++    MemFlagsData, StackSlotData, StackSlotKind, Value,
  };
 -use cranelift_codegen::settings::{self, Configurable};
  use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
@@ -29,74 +29,61 @@
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      name: &str,
-@@ -198,3 +197,3 @@
+@@ -210,3 +209,3 @@
      fn declare(
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          program: &Program,
-@@ -402,3 +401,3 @@
+@@ -418,3 +417,3 @@
          &self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -501,10 +500,9 @@
-     match &function.body[function.body.len() - 2..] {
--        [
--            Instruction::Eval(Guest::Print(ty, stderr, newline, _)),
--            Instruction::Return(None),
--        ] => Some(PreparedOutput {
--            ty: *ty,
--            stderr: *stderr,
--            newline: *newline,
--        }),
-+        [Instruction::Eval(Guest::Print(ty, stderr, newline, _)), Instruction::Return(None)] => {
-+            Some(PreparedOutput {
-+                ty: *ty,
-+                stderr: *stderr,
-+                newline: *newline,
-+            })
-+        }
-         _ => None,
-@@ -526,3 +524,3 @@
+@@ -553,3 +552,3 @@
+         &self,
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         ctx: &mut cranelift_codegen::Context,
+@@ -567,3 +566,3 @@
  fn serve_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -546,3 +544,3 @@
+@@ -587,3 +586,3 @@
  fn task_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -571,3 +569,3 @@
+@@ -612,3 +611,3 @@
  fn v2_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -603,2 +601,3 @@
+@@ -644,2 +643,3 @@
  /// What a function does with `Instruction::Cover`.
 +#[allow(dead_code)] // this backend only refuses them
  #[derive(Clone, Copy)]
-@@ -628,3 +627,3 @@
+@@ -669,3 +669,3 @@
              let counter = row * 3 + event as u32;
 -            crate::linked_native::count_to(builder, base, counter, CALLS_MAX);
 +            unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter} {CALLS_MAX}");
          }
-@@ -1753,3 +1752,3 @@
+@@ -1866,3 +1866,3 @@
                          let counter = order[*site as usize];
 -                        crate::linked_native::count_hit(self.builder, base, counter);
 +                        unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}");
                      }
-@@ -2230,3 +2229,3 @@
+@@ -2344,3 +2344,3 @@
  fn emit_function(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2559,3 +2558,3 @@
+@@ -2670,3 +2670,3 @@
  fn emit_wrapper(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2656,44 +2655,11 @@
+@@ -2767,44 +2767,11 @@
  
 -fn object_module() -> Result<ObjectModule, String> {
 -    let mut flags = settings::builder();
@@ -148,7 +135,7 @@
 +) -> Result<String, String> {
 +    emit_with(program, sanitize_address, |_| Ok(Counters::Refused))
  }
-@@ -2702,5 +2668,6 @@
+@@ -2813,5 +2780,6 @@
      program: &Program,
 -    counters: impl FnOnce(&mut ObjectModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
 -) -> Result<Vec<u8>, String> {
@@ -158,7 +145,7 @@
 +) -> Result<String, String> {
 +    let mut module = IrModule::new();
      if module.target_config().pointer_type() != I64 {
-@@ -2969,3 +2936,3 @@
+@@ -3073,3 +3041,3 @@
      }
 -    module.finish().emit().map_err(|e| e.to_string())
 -}

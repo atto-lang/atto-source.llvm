@@ -6,6 +6,9 @@
 
 #include <cstdio>
 #include <cstring>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -61,6 +64,9 @@ int main() {
         std::fflush(stdout);
         const pid_t child = fork(); // the test may crash; guests never run in a child otherwise
         if (child == 0) {
+#if defined(__linux__)
+            prctl(PR_SET_DUMPABLE, 0); // a crash dump of the reserved address space takes up to a minute
+#endif
             const TurnResult r = ask(c.op, c.number);
             std::uint64_t value = 0;
             if (r.payload.size() == 8) std::memcpy(&value, r.payload.data(), 8);

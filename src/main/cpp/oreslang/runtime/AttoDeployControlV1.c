@@ -26,7 +26,7 @@
 #define PROTOCOL "atto-deploy-control/1"
 #define NAME_MAX_BYTES 63
 #define TYPE_MAX_BYTES 127
-#define MAX_FIELDS 8
+#define MAX_FIELDS 9
 #define CANARY_TICK_MS 50
 
 typedef struct { int known; int from_host; uint8_t sha[32]; } ImageName;
@@ -45,6 +45,7 @@ typedef struct {
     uint64_t epoch;
     uint32_t bps;
     ImageName stable, candidate;
+    uint64_t key_argument; /* what the candidate's actors are chosen by; 0: their address */
     /* What the store holds for this cohort. */
     ImageName saved;
     int saved_damaged;
@@ -497,7 +498,7 @@ static void head(Reply* r, AttoDeployStatusV1 st) { put(r, PROTOCOL "\t%d\t%s\n"
 
 static void inspect(AttoDeployControlV1* c, Reply* r) {
     head(r, ATTO_DEPLOY_OK);
-    put(r, "pid\t%ld\nheld_canary\t1\nimages\t%zu\n", (long)getpid(), atto_deploy_control_images_v1(c));
+    put(r, "pid\t%ld\nheld_canary\t1\nrollout_key\t1\nimages\t%zu\n", (long)getpid(), atto_deploy_control_images_v1(c));
     for (size_t i = 0; i < c->count; ++i) {
         const Cohort* e = &c->cohorts[i];
         AttoDeployHealthReportV1 h = {0};
@@ -510,6 +511,7 @@ static void inspect(AttoDeployControlV1* c, Reply* r) {
             h.stable_members + h.candidate_members, h.candidate_members, h.stable_unhealthy, h.candidate_unhealthy);
         put_image(r, "stable", &e->stable, epoch == e->epoch);
         put_image(r, "candidate", &e->candidate, epoch == e->epoch);
+        if (epoch == e->epoch && e->candidate.known && e->key_argument) put(r, "key\targument:%" PRIu64 "\n", e->key_argument);
         put_after_restart(e, r);
         if (e->canary.phase != ATTO_CANARY_IDLE) {
             static const char* const phases[] = {"idle", "running", "rolling-back", "promoted", "rolled-back", "halted"};
@@ -535,13 +537,14 @@ static void put_receipt(Reply* r, AttoDeployStatusV1 st, const AttoDeployOperati
         got->routing.moved_to_candidate, got->routing.moved_to_stable);
 }
 
-static void remember(Cohort* e, const AttoDeployOperationReceiptV1* got, uint64_t before, const uint8_t* sha) {
+static void remember(Cohort* e, const AttoDeployOperationReceiptV1* got, uint64_t before, const uint8_t* sha, uint64_t key_argument) {
     if (!got->operation.sequence || got->replayed || before != e->epoch) return;
     e->epoch = got->routing.routing_epoch;
     e->bps = got->routing.candidate_bps;
     if (got->status != ATTO_DEPLOY_OK) return;
     if (got->kind == ATTO_DEPLOY_OP_STAGE) {
         e->candidate = named(sha);
+        e->key_argument = key_argument;
         e->canary = (AttoCanaryReportV1){.phase = ATTO_CANARY_IDLE};
     } else if (got->kind == ATTO_DEPLOY_OP_PROMOTE) {
         e->stable = e->candidate;
@@ -553,8 +556,9 @@ static void remember(Cohort* e, const AttoDeployOperationReceiptV1* got, uint64_
 }
 
 static AttoDeployStatusV1 stage(AttoDeployControlV1* c, Cohort* e, AttoDeployOperationIdV1 id, uint64_t epoch,
-                                const uint8_t sha[32], const char* path, AttoDeployOperationReceiptV1* got) {
-    AttoDeployRequestV1 q = {.kind = ATTO_DEPLOY_OP_STAGE, .expected_epoch = epoch};
+                                const uint8_t sha[32], const char* path, uint64_t key_argument,
+                                AttoDeployOperationReceiptV1* got) {
+    AttoDeployRequestV1 q = {.kind = ATTO_DEPLOY_OP_STAGE, .expected_epoch = epoch, .key_argument = key_argument};
     StageRecord* record = &e->stages[id.sequence % ATTO_DEPLOY_RECEIPT_CAPACITY];
     AttoDeployStatusV1 st = e->ops->status(e->target, id, got);
     if (st == ATTO_DEPLOY_OK) {
@@ -599,7 +603,7 @@ static AttoDeployStatusV1 stage(AttoDeployControlV1* c, Cohort* e, AttoDeployOpe
         *record = (StageRecord){.sequence = id.sequence, .image = q.candidate, .id = q.candidate_id};
         memcpy(record->sha, sha, 32);
     }
-    remember(e, got, before, sha);
+    remember(e, got, before, sha, key_argument);
     return st;
 }
 
@@ -650,8 +654,13 @@ static AttoDeployStatusV1 canary(Cohort* e, AttoDeployOperationIdV1 id, AttoDepl
             e->canary = (AttoCanaryReportV1){.phase = ATTO_CANARY_RUNNING};
         }
     }
-    remember(e, got, before, NULL);
+    remember(e, got, before, NULL, 0);
     return st;
+}
+
+/* "argument:1" and so on. */
+static int parse_key(const char* text, uint64_t* argument) {
+    return strncmp(text, "argument:", 9) == 0 && parse_u64(text + 9, argument) && *argument;
 }
 
 /* Returns 1 if the request was a mutation. */
@@ -689,12 +698,13 @@ static int answer(AttoDeployControlV1* c, char* line, Reply* r) {
             put_receipt(r, st, &got);
             return 1;
         }
-        uint64_t epoch = 0, bps = 0;
+        uint64_t epoch = 0, bps = 0, key_argument = 0;
         uint8_t sha[32];
         if (has_id && n >= 6 && parse_u64(f[5], &epoch)) {
             AttoDeployRequestV1 q = {.expected_epoch = epoch};
-            if (n == 8 && strcmp(verb, "stage") == 0 && atto_deploy_unhex_v1(f[6], sha) && f[7][0] == '/') {
-                const AttoDeployStatusV1 st = stage(c, e, id, epoch, sha, f[7], &got);
+            if ((n == 8 || (n == 9 && parse_key(f[8], &key_argument))) && strcmp(verb, "stage") == 0
+                && atto_deploy_unhex_v1(f[6], sha) && f[7][0] == '/') {
+                const AttoDeployStatusV1 st = stage(c, e, id, epoch, sha, f[7], key_argument, &got);
                 put_receipt(r, st, &got);
                 return 1;
             }
@@ -713,7 +723,7 @@ static int answer(AttoDeployControlV1* c, char* line, Reply* r) {
             if (q.kind) {
                 const uint64_t before = epoch_of(e);
                 const AttoDeployStatusV1 st = e->ops->submit(e->target, id, &q, &got);
-                remember(e, &got, before, NULL);
+                remember(e, &got, before, NULL, 0);
                 put_receipt(r, st, &got);
                 if (q.kind == ATTO_DEPLOY_OP_PROMOTE && got.operation.sequence) {
                     save_promoted(c);

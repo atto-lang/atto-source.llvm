@@ -138,7 +138,7 @@ tab-separated fields, starting with `atto-deploy-control/1`:
 |---|---|
 | Inventory | `inspect` |
 | New operation ID | `issue`, cohort |
-| Stage | `stage`, cohort, namespace, sequence, epoch, SHA-256 (lower-case hex), absolute path |
+| Stage | `stage`, cohort, namespace, sequence, epoch, SHA-256 (lower-case hex), absolute path. Then, if wanted, `argument:N`: actors with equal values of their Nth constructor argument, counted from 1, get the version together |
 | Traffic | `traffic`, cohort, namespace, sequence, epoch, basis points (0 to 10000) |
 | Promote or abort | `promote` or `abort`, cohort, namespace, sequence, epoch |
 | Start a canary | `canary-start`, cohort, namespace, sequence, epoch, basis points of each step (`100,1000,10000`), then `samples,milliseconds,failures`: the first two per step, the last in total. A final `,held` makes it wait after each step |
@@ -159,6 +159,13 @@ also has `canary_waiting`: 1 when its step has passed and can be released. Anoth
 epoch gives `STALE_EPOCH`, a step that does not wait `BUSY`, and a canary that is
 over `NO_CANDIDATE`. `held_canary 1` at the top of the inventory says that this
 endpoint knows them.
+
+`key argument:N` after `candidate` shows what the staged version's actors are
+chosen by; without the line it is the actor's own key. `rollout_key 1` at the top
+says that this endpoint knows such keys, and an older one refuses the longer
+`stage` request. Cohorts of source actors refuse it too, because their host gives
+each actor its key (`atto_actor_cohort_add_v1`; `atto_deploy_text_key_v1` makes one
+from a text). See [Rollout by customer](general-actor-hot-upgrade-v1.md#rollout-by-customer).
 
 For a change, `ran 1` means the operation ran, now or earlier (`replayed 1`), and
 `result` is its outcome. `ran 0` means nothing ran for this request.

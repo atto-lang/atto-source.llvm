@@ -2,6 +2,7 @@
 // killed processes and for power loss, so both check the same rules.
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {DatabaseSync} from 'node:sqlite';
@@ -22,7 +23,7 @@ export async function build(dir, sanitize) {
     return run(command, [...flags, `-I${runtime}`, `-I${join(root, 'src/main/cpp')}`, ...options, '-c', source, '-o', objects.at(-1)]);
   };
   await Promise.all([
-    run(compiler, ['--event-sourced-actor-v1', join(root, 'tests/fixtures/event-sourced-actor-v1/bank_account.atto'), '-o', ir]),
+    run(compiler, ['--event-sourced-actor-v1', join(root, 'tests/fixtures/event-sourced-actor-v1/publishing_account.atto'), '-o', ir]),
     object(join(root, 'tests/event_sourced_service_v1_host.cpp'), cxx, ['-std=c++17', '-Wall', '-Wextra', '-Werror', '-pedantic']),
     ...['NativeOresVM', 'NativeActorScheduler', 'NativeActorFuture'].map(name => object(join(runtime, `${name}.c`), cc, ['-std=c11'])),
   ]);
@@ -30,19 +31,21 @@ export async function build(dir, sanitize) {
   return host;
 }
 
-/// Many accounts that deposit as fast as they can, over several owners of one file.
+const balance_after = now => Array.from({length: now}, (_, i) => i + 1).reduce((sum, n) => n === 1 ? 0 : n % 3 ? sum + n : sum - 1, 0);
+
+/// Many accounts that move money as fast as they can, over several owners of one file.
+/// Another actor adds up what the accounts withdraw. It learns that through effects.
 export class Accounts {
   known = new Map();
   acknowledged = 0;
   stored_only = 0;
-  epoch = 0;
   constructor(host, file, count) { Object.assign(this, {host, file, count}); }
 
   /// Starts a new owner, checks what it recovered and each reply, and calls
   /// interrupt(child) at a random moment. That must end the process. The process has
   /// ended when this returns, also after a failed check.
   async round(interrupt) {
-    const child = spawn(this.host, ['run', this.file, String(++this.epoch), String(this.count)], {stdio: ['ignore', 'pipe', 'inherit']});
+    const child = spawn(this.host, ['run', this.file, String(this.count)], {stdio: ['ignore', 'pipe', 'inherit']});
     const exited = new Promise(done => child.on('exit', (code, signal) => done(signal ?? code)));
     const opened = new Set(), wanted = this.count + Math.floor(Math.random() * 40);
     let seen = 0, interrupted;
@@ -70,8 +73,8 @@ export class Accounts {
           assert.equal(now, last + 1, name);
           this.acknowledged++;
         }
-        // Command n deposits n. The first one opens the account.
-        assert.equal(Number(balance), now === 0 ? 0 : now * (now + 1) / 2 - 1, `${name} at ${now}`);
+        // The first command opens the account. Command n deposits n, or every third withdraws 1.
+        assert.equal(Number(balance), balance_after(now), `${name} at ${now}`);
         this.known.set(name, now);
         if (++seen === wanted) interrupted = stop();
       }
@@ -86,12 +89,30 @@ export class Accounts {
     }
   }
 
-  /// Each command is in the file once.
-  check_file() {
+  /// Sends the effects that are left. Then each command and each effect must be in the file once.
+  async check_file() {
+    await run(this.host, ['settle', this.file, String(this.count)]);
     const db = new DatabaseSync(this.file, {readOnly: true});
-    const stored = db.prepare('SELECT actor, count(*) AS n, count(DISTINCT op_id) AS ids FROM command_v2_events GROUP BY actor').all();
+    const all = (sql, ...values) => db.prepare(sql).all(...values);
+    // The key is the last part of the stream ID.
+    const streams = new Map(all('SELECT id FROM streams').map(({id}) => [Buffer.from(id).toString('latin1').match(/[a-z]+(-\d+)?$/)[0], id]));
+    const count = (sql, ...values) => all(sql, ...values)[0].n;
+    for (const [name, known] of this.known) {
+      const n = count('SELECT count(*) AS n FROM events WHERE stream=? AND kind>0', streams.get(name));
+      assert(n === count('SELECT count(*) AS n FROM operations WHERE stream=?', streams.get(name)) && (n === known || n === known + 1), `${name}: ${n}`);
+    }
+    const sent = new Map(all('SELECT stream, operation, delivered FROM outbox').map(({stream, operation, delivered}) => {
+      const parts = [Buffer.from(stream), Buffer.from(operation), Buffer.alloc(8)];
+      const bytes = [Buffer.from('atto-effect-v1\0'), ...parts.flatMap(part => { const n = Buffer.alloc(8); n.writeBigInt64BE(BigInt(part.length)); return [n, part]; })];
+      return [createHash('sha256').update(Buffer.concat(bytes)).digest('hex'), delivered];
+    }));
+    const received = all("SELECT operation FROM operations WHERE stream=? AND operation<>'open'", streams.get('collector')).map(row => row.operation);
+    const events = count('SELECT count(*) AS n FROM events WHERE stream=? AND kind=2', streams.get('collector'));
     db.close();
-    assert.equal(stored.length, this.count);
-    for (const {actor, n, ids} of stored) assert(n === ids && (n === this.known.get(actor) || n === this.known.get(actor) + 1), `${actor}: ${n}`);
+    assert.equal(streams.size, this.count + 1);
+    assert([...sent.values()].every(delivered => delivered === 1));
+    assert.deepEqual(received.sort(), [...sent.keys()].sort());
+    assert.equal(events, sent.size);
+    this.effects = sent.size;
   }
 }

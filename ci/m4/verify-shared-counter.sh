@@ -27,9 +27,9 @@ for bin in clang clang++ wasm-ld wat2wasm wasm2c python3; do
 done
 out="$build/tenant-vm/lowered/atto_m4_shared_counter"
 test ! -e "$out" || { echo 'M4_LLVM_NOT_EXECUTED: refusing pre-existing guest IR/library' >&2; exit 2; }
-python3 tools/tenant-vm/lower_guest.py "$fixture" --out "$out" \
-  --include "$repo/src/main/cpp" \
-  --adapter "$repo/tools/tenant-vm/guest_adapter.c" \
+lower="$build/tenant-vm/lower-guest/release/atto-lower-guest"
+test -x "$lower" || { echo 'M4_LLVM_NOT_EXECUTED: guest lowering tool missing' >&2; exit 2; }
+"$lower" "$fixture" --out "$out" \
   --wasm-rt-include "$wasm_rt_include" \
   --compiler "$compiler" --clang "$(command -v clang)" \
   --wasm-clang "$(command -v clang)" --wasm-ld "$(command -v wasm-ld)" \

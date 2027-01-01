@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -244,8 +245,136 @@ static void check_stuck_reader_times_out(void) {
     close(saved);
 }
 
+/* Static literals share one slot in a region with output, and only there. */
+static void check_static_literals(void) {
+    static const char bytes[300] = "shared text";
+    assert(ores_string_region_begin(1) == 0);
+    const int64_t first = ores_string_static_literal(bytes, 11);
+    const int64_t shorter = ores_string_static_literal(bytes, 6);
+    assert(first > 0 && shorter > 0 && shorter != first);
+    int64_t handles[300];
+    for (int i = 0; i != 300; ++i) /* makes the table grow */
+        assert((handles[i] = ores_string_static_literal(bytes + i, 0)) > shorter);
+    for (int round = 0; round != 1000; ++round)
+        for (int i = 0; i != 300; ++i)
+            assert(ores_string_static_literal(bytes + i, 0) == handles[i]);
+    assert(!ores_string_region_own_spans()); /* copying the bytes would end the sharing */
+    assert(ores_string_static_literal(bytes, 11) == first);
+    assert(ores_string_static_literal(bytes, 6) == shorter);
+    assert(ores_string_equal(first, ores_string_literal("shared text", 11)) == 1);
+    assert(ores_string_equal(shorter, ores_string_literal("shared", 6)) == 1);
+    /* Ordinary literals may borrow reused buffers, so they are never shared. */
+    char reused[] = "a";
+    const int64_t before = ores_string_literal(reused, 1);
+    assert(ores_string_literal(reused, 1) != before);
+    assert(ores_string_region_end() == 0);
+
+    assert(ores_string_region_begin(0) == 0);
+    const int64_t actor = ores_string_static_literal(bytes, 11);
+    assert(ores_string_static_literal(bytes, 11) != actor);
+    assert(ores_string_static_literal(NULL, 1) == 0);
+    assert(ores_string_region_end() == 1);
+}
+
+enum { UNSLOTTED = 80000 };
+
+/* Prints five lines per round, far past the 65,536-string limit, and checks
+ * that guest strings made before and after them stay valid. */
+static void print_unslotted(void) {
+    assert(ores_string_region_begin(1) == 0);
+    const int64_t kept = ores_string_concat(ores_string_literal("ke", 2), ores_string_literal("pt", 2));
+    const int64_t label = ores_string_static_literal("n=", 2);
+    for (int64_t i = 0; i != UNSLOTTED; ++i) {
+        const int64_t values[] = {label, -i, i % 2};
+        assert(ores_string_print_i64(i, 1) == 0);
+        assert(ores_string_print_bool(i % 2, 1) == 0);
+        assert(ores_string_print(ores_string_static_literal("text", 4), 1) == 0);
+        assert(ores_string_print_values(values, 1 << 2 | 2 << 4, 3, 1, 1) == 0);
+        assert(ores_string_print_record(&label, 1, 0, 1) == 0);
+    }
+    assert(ores_string_print_i64(INT64_MIN, 0) == 0);
+    /* No slot was used above: ke, pt, kept, "n=" and "text" are the only five. */
+    assert(ores_string_literal("", 0) == 6);
+    assert(ores_string_print(kept, 1) == 0);
+    assert(ores_string_region_end() == 0);
+}
+
+static void* unslotted_reader(void* raw) {
+    FILE* in = fdopen(*(int*)raw, "r");
+    char line[128], expected[128];
+    assert(in);
+    for (int i = 0; i != UNSLOTTED; ++i) {
+        assert(snprintf(expected, sizeof expected, "%d\n", i) > 0);
+        assert(fgets(line, sizeof line, in) && strcmp(line, expected) == 0);
+        assert(fgets(line, sizeof line, in) && strcmp(line, i % 2 ? "true\n" : "false\n") == 0);
+        assert(fgets(line, sizeof line, in) && strcmp(line, "text\n") == 0);
+        assert(snprintf(expected, sizeof expected, "n= %d %s\n", -i, i % 2 ? "true" : "false") > 0);
+        assert(fgets(line, sizeof line, in) && strcmp(line, expected) == 0);
+        assert(fgets(line, sizeof line, in) && strcmp(line, "n=\n") == 0);
+    }
+    assert(fgets(line, sizeof line, in) && strcmp(line, "-9223372036854775808kept\n") == 0);
+    assert(!fgets(line, sizeof line, in) && feof(in));
+    assert(fclose(in) == 0);
+    return NULL;
+}
+
+static void check_printed_text_takes_no_slot(void) {
+    enum { BIG = 65535 };
+    const int saved = dup(STDOUT_FILENO);
+    int output[2];
+    pthread_t reader;
+    assert(saved >= 0 && pipe(output) == 0);
+    assert(dup2(output[1], STDOUT_FILENO) == STDOUT_FILENO);
+    close(output[1]);
+    assert(pthread_create(&reader, NULL, unslotted_reader, &output[0]) == 0);
+    print_unslotted();
+    assert(dup2(saved, STDOUT_FILENO) == STDOUT_FILENO);
+    assert(pthread_join(reader, NULL) == 0);
+
+    char path[] = "native-string-unslotted.XXXXXX";
+    int file = mkstemp(path);
+    assert(file >= 0 && unlink(path) == 0 && dup2(file, STDOUT_FILENO) == STDOUT_FILENO);
+    print_unslotted();
+    assert(dup2(saved, STDOUT_FILENO) == STDOUT_FILENO);
+    assert(lseek(file, 0, SEEK_SET) == 0);
+    (void)unslotted_reader(&file);
+
+    const int null = open("/dev/null", O_WRONLY);
+    assert(null >= 0 && dup2(null, STDOUT_FILENO) == STDOUT_FILENO);
+    close(null);
+    print_unslotted();
+    /* 128 MiB of records passes the 64 MiB budget for guest strings. */
+    char* payload = malloc(BIG);
+    assert(payload);
+    memset(payload, 'r', BIG);
+    assert(ores_string_region_begin(1) == 0);
+    int64_t big = ores_string_literal(payload, BIG);
+    for (int i = 0; i != 2048; ++i) assert(ores_string_print_values(&big, 0, 1, 0, 1) == 0);
+    assert(ores_string_region_end() == 0);
+    /* Malformed operands fail the run and print nothing. */
+    assert(ores_string_region_begin(1) == 0);
+    assert(ores_string_print_values(&big, 3, 1, 0, 1) == 1);
+    assert(ores_string_region_end() == 1);
+    assert(ores_string_region_begin(0) == 0);
+    assert(ores_string_print_i64(1, 1) == 1); /* a region without output */
+    assert(ores_string_region_end() == 1);
+
+    /* The reader leaves while records are queued; none of them may leak. */
+    assert(pipe(output) == 0 && dup2(output[1], STDOUT_FILENO) == STDOUT_FILENO);
+    close(output[1]);
+    assert(ores_string_region_begin(1) == 0);
+    big = ores_string_literal(payload, BIG);
+    for (int i = 0; i != 100; ++i) assert(ores_string_print_values(&big, 0, 1, 0, 1) == 0);
+    close(output[0]);
+    assert(ores_string_region_end() == 1);
+    free(payload);
+    assert(dup2(saved, STDOUT_FILENO) == STDOUT_FILENO);
+    close(saved);
+}
+
 int main(void) {
     check_wide_generations();
+    check_static_literals();
     check_detached_region();
     check_root_scratch();
     check_interleaved_scratch();
@@ -379,6 +508,7 @@ int main(void) {
     assert(dup2(saved, STDOUT_FILENO) == STDOUT_FILENO);
 
     check_full_queue_waits();
+    check_printed_text_takes_no_slot();
     check_stuck_reader_times_out();
 
     char path[] = "native-string-regular-output.XXXXXX";

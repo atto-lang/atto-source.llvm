@@ -97,7 +97,7 @@ fn malformed_and_reserved_modules_are_rejected() {
     ] {
         rejected(&format!("{module} {main}"), code);
     }
-    for name in ["if", "return", "actor", "core", "alloc", "std", "main", "stdio", "foo.if", "actor.foo"] {
+    for name in ["if", "return", "actor", "core", "alloc", "std", "main", "stdio", "foo.if", "actor.foo", "unless", "foo.ifnot"] {
         rejected(&format!("define module {name} {{ }} {main}"), "E_RESERVED");
     }
 }

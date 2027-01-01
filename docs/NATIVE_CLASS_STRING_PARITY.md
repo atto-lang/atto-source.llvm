@@ -35,12 +35,23 @@ There is no tracing, reference counting or runtime evaluation of source code.
 The current limits are 65,536 descriptors and a conservative 64 MiB cumulative
 string-byte budget, counting literal and concatenation lengths. Exhaustion
 latches failure; the wrapper returns status 1 after cleanup. These are bounded
-implementation limits, not the final language-wide memory policy. Each
-evaluated literal and each printed int or bool uses a descriptor until root
-exit, so a loop that prints more than 65,536 of them still exits 1, however
-fast its output drains. The current
-allocator retains concatenation buffers until root exit; it is not yet a
-long-running server string allocator.
+implementation limits, not the final language-wide memory policy.
+
+Text made only to be printed uses neither. A printed int or bool is rendered
+inside its output record, and the joined text of a multi-argument print is
+owned by the output queue and freed once written, so at most 1,024 such
+records of up to 64 KiB each are held at a time. In a root region with console
+output, a literal in the source uses one descriptor however often it is
+evaluated, because its bytes are static. A loop may therefore print ints, bools
+and literals without a limit.
+
+Every other string that guest code creates still keeps its descriptor and bytes
+until root exit: concatenation, `to_string`, `replace_literal` and split
+results. A loop that creates more than 65,536 of them exits 1 without a
+message, even if it only prints them. So does a root program without console
+output that evaluates more than 65,536 literals. Releasing these earlier needs
+a language-level lifetime rule; the current allocator is not yet a long-running
+server string allocator.
 
 Leading console effects and local declarations lower in source order using
 compiler-owned anonymous slots. This preserves effects in initializers rather
@@ -70,7 +81,7 @@ not constitute verification.
 
 ## Nonblocking console transport
 
-Guest print calls enqueue immutable views in a bounded 1,024-record SPSC queue.
+Guest print calls enqueue immutable views, or text the queue owns, in a bounded 1,024-record SPSC queue.
 One same-process output reactor writes using `O_NONBLOCK` and readiness polling.
 Guest code does not poll or write descriptors, or create one thread per print.
 The OS wrapper joins the reactor before destroying any referenced string bytes.
@@ -107,7 +118,9 @@ program, effect ordering, function arguments and returns, lazy expressions,
 Unicode and NULs. Negative cases require rejection before any IR is emitted.
 A C runtime test checks repeated region destruction, invalid handles, descriptor
 and byte limits, failure recovery, regular-file and `/dev/null` output, a full
-queue on each of these and a reader that never reads.
+queue on each of these, a reader that never reads, and printing far more than
+65,536 ints, bools, records and literals. `native_stdout_many_lines` does the
+last from a compiled program.
 
 This milestone does **not** establish full Spin parity. Strings currently require
 a synchronous host `main`; actor, suspension and exception-frame integration

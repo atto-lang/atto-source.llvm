@@ -1,4 +1,4 @@
-//! Nominal graph SSA planning pinned from atto-source.cranelift 47a438facb5a.
+//! Nominal graph SSA planning pinned from atto-source.cranelift 94d08c8567b0.
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
 use crate::nominal_frontend::{
@@ -7,8 +7,8 @@ use crate::nominal_frontend::{
 };
 use crate::nominal_llvm_ir::IrModule;
 use cranelift_codegen::ir::{
-    condcodes::IntCC, types, AbiParam, Block, BlockArg, FuncRef, InstBuilder, MemFlagsData,
-    StackSlotData, StackSlotKind, Value,
+    condcodes::IntCC, types, AbiParam, AliasRegionData, Block, BlockArg, FuncRef, InstBuilder,
+    MemFlagsData, StackSlotData, StackSlotKind, Value,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, FuncId, Linkage};
@@ -142,6 +142,17 @@ struct TextImports<T> {
     scalar_length: T,
     replace: T,
 }
+/// Offsets in the runtime's `AttoIntArrayView`.
+const VIEW_ELEMENTS: i32 = 0;
+const VIEW_LENGTH: i32 = 16;
+/// Memory that generated code reaches in one way only, so that a write there
+/// changes nothing else it has loaded. An access without a region is taken to
+/// touch neither: use these for every access to an element or a view.
+#[derive(Clone, Copy)]
+enum Apart {
+    Elements = 1,
+    Views = 2,
+}
 #[derive(Clone, Copy)]
 struct ArrayImports<T> {
     begin: T,
@@ -151,6 +162,7 @@ struct ArrayImports<T> {
     get: T,
     pop: Option<T>,
     set: Option<T>,
+    view: Option<T>,
     decode_codepoints: Option<T>,
     split: Option<T>,
     encode_codepoints: Option<T>,
@@ -209,6 +221,7 @@ impl Imports<FuncId> {
             uses_split,
             uses_dispatch,
             uses_array_set,
+            uses_array_view,
             uses_cli,
             ..
         } = *program;
@@ -344,6 +357,9 @@ impl Imports<FuncId> {
                 size: import("oreslang_int_array_length", 2, I64)?,
                 get: import("oreslang_int_array_try_get_copy", 4, I32)?,
                 set: array_set,
+                view: uses_array_view
+                    .then(|| import("atto_int_array_view", 2, I64))
+                    .transpose()?,
                 decode_codepoints: if uses_codepoints {
                     Some(import("ores_string_region_decode_codepoints", 3, I32)?)
                 } else {
@@ -455,6 +471,7 @@ impl Imports<FuncId> {
                 get: reference(arrays.get),
                 pop: arrays.pop.map(&mut reference),
                 set: arrays.set.map(&mut reference),
+                view: arrays.view.map(&mut reference),
                 decode_codepoints: arrays.decode_codepoints.map(&mut reference),
                 split: arrays.split.map(&mut reference),
                 encode_codepoints: arrays.encode_codepoints.map(&mut reference),
@@ -490,21 +507,28 @@ struct PreparedOutput {
     newline: bool,
 }
 
+/// The print that a body ends with, if only its return comes after it.
+fn last_print(body: &[Instruction]) -> Option<usize> {
+    let [before @ .., Instruction::Return(None)] = body else {
+        return None;
+    };
+    // A written return has a counter.
+    let print = before
+        .iter()
+        .rposition(|instruction| !matches!(instruction, Instruction::Cover(_)))?;
+    matches!(before[print], Instruction::Eval(Guest::Print(..))).then_some(print)
+}
 fn tail_output(function: &Function) -> Option<PreparedOutput> {
-    if function.result != Ty::Void
-        || function.body.len() < 2
-        || direct_output(&function.body[..function.body.len() - 2])
-    {
+    let print = last_print(&function.body)?;
+    if function.result != Ty::Void || direct_output(&function.body[..print]) {
         return None;
     }
-    match &function.body[function.body.len() - 2..] {
-        [Instruction::Eval(Guest::Print(ty, stderr, newline, _)), Instruction::Return(None)] => {
-            Some(PreparedOutput {
-                ty: *ty,
-                stderr: *stderr,
-                newline: *newline,
-            })
-        }
+    match &function.body[print] {
+        Instruction::Eval(Guest::Print(ty, stderr, newline, _)) => Some(PreparedOutput {
+            ty: *ty,
+            stderr: *stderr,
+            newline: *newline,
+        }),
         _ => None,
     }
 }
@@ -520,6 +544,24 @@ struct FunctionGraph<'a> {
     task_v2_prepare: &'a BTreeMap<usize, FuncId>,
     layouts: &'a BTreeMap<ActorValueLayout, LayoutData>,
     array_access: Option<AccessIds<FuncId>>,
+    counters: Counters<'a, cranelift_module::DataId>,
+}
+impl<'a> FunctionGraph<'a> {
+    /// The site counters for the body of an actor hook, a task or the root.
+    fn counters(
+        &self,
+        module: &mut IrModule,
+        ctx: &mut cranelift_codegen::Context,
+    ) -> Counters<'a, cranelift_codegen::ir::GlobalValue> {
+        match self.counters {
+            Counters::Skipped => Counters::Skipped,
+            Counters::At(data, order) => {
+                Counters::At(module.declare_data_in_func(data, &mut ctx.func), order)
+            }
+            // Calls are only counted in functions.
+            Counters::Refused | Counters::Calls(..) => Counters::Refused,
+        }
+    }
 }
 fn serve_refs(
     module: &mut IrModule,
@@ -886,6 +928,41 @@ impl Lower<'_, '_> {
         let (region, token) = self.array_handle(array)?;
         let arrays = self.imports.arrays.as_ref().ok_or("E_NOMINAL_ARRAY_ABI")?;
         Ok(call(self.builder, arrays.size, &[region, token]))
+    }
+    fn apart(&mut self, memory: Apart) -> MemFlagsData {
+        let region = self.builder.func.dfg.alias_regions.insert(AliasRegionData {
+            user_id: memory as u32,
+            description: match memory {
+                Apart::Elements => "array elements".into(),
+                Apart::Views => "array views".into(),
+            },
+        });
+        MemFlagsData::new().with_alias_region(Some(region))
+    }
+    fn view_size(&mut self, view: Value) -> Value {
+        let flags = self.apart(Apart::Views);
+        self.builder.ins().load(I64, flags, view, VIEW_LENGTH)
+    }
+    fn view_read(&mut self, view: usize, index: Value) -> Result<Value, String> {
+        let address = self.view_element(view, index)?;
+        let flags = self.apart(Apart::Elements);
+        Ok(self.builder.ins().load(I64, flags, address, 0))
+    }
+    /// The address of one element of a viewed array; fails outside its length.
+    /// The array may have grown since the view was taken, so both the length
+    /// and the address of the elements are read here.
+    fn view_element(&mut self, view: usize, index: Value) -> Result<Value, String> {
+        let view = self.load_local(view)?;
+        let length = self.view_size(view);
+        let inside = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, index, length);
+        guard(self.builder, inside, self.fail);
+        let flags = self.apart(Apart::Views);
+        let elements = self.builder.ins().load(I64, flags, view, VIEW_ELEMENTS);
+        let offset = self.builder.ins().ishl_imm_s(index, 3);
+        Ok(self.builder.ins().iadd(elements, offset))
     }
     fn allocate_record(
         &mut self,
@@ -1368,14 +1445,36 @@ impl Lower<'_, '_> {
                 }
                 self.array_allocate(&values)?
             }
+            Guest::ArrayView(array) => {
+                let array = self.expression(array)?;
+                let (region, token) = self.array_handle(array)?;
+                let arrays = self.imports.arrays.as_ref().ok_or("E_NOMINAL_ARRAY_ABI")?;
+                let view = arrays.view.ok_or("E_NOMINAL_ARRAY_VIEW_ABI")?;
+                call(self.builder, view, &[region, token])
+            }
+            Guest::Viewed(_) => return Err("E_NOMINAL_ARRAY_VIEW_OPERAND".into()),
             Guest::ArraySize(array) => {
+                if let Guest::Viewed(view) = **array {
+                    let view = self.load_local(view)?;
+                    return Ok(self.view_size(view));
+                }
                 let token = self.expression(array)?;
                 self.array_size(token)?
             }
             Guest::ArrayGetCopy(schema, array, index) => {
-                let array = self.expression(array)?;
+                let view = match **array {
+                    Guest::Viewed(view) => Some(view),
+                    _ => None,
+                };
+                let array = match view {
+                    Some(view) => self.load_local(view)?,
+                    None => self.expression(array)?,
+                };
                 let index = self.expression(index)?;
-                let count = self.array_size(array)?;
+                let count = match view {
+                    Some(_) => self.view_size(array),
+                    None => self.array_size(array)?,
+                };
                 let some = self.builder.create_block();
                 let none = self.builder.create_block();
                 let join = self.builder.create_block();
@@ -1387,7 +1486,10 @@ impl Lower<'_, '_> {
                 self.builder.ins().brif(valid, some, &[], none, &[]);
                 self.builder.switch_to_block(some);
                 self.builder.seal_block(some);
-                let value = self.array_read(array, index)?;
+                let value = match view {
+                    Some(view) => self.view_read(view, index)?,
+                    None => self.array_read(array, index)?,
+                };
                 let tag = constant(self.builder, 1);
                 let result = self.allocate_record(*schema, 0, &[tag, value])?;
                 self.builder.ins().jump(join, &[BlockArg::Value(result)]);
@@ -1401,6 +1503,10 @@ impl Lower<'_, '_> {
                 self.builder.block_params(join)[0]
             }
             Guest::ArrayGet(array, index) => {
+                if let Guest::Viewed(view) = **array {
+                    let index = self.expression(index)?;
+                    return self.view_read(view, index);
+                }
                 let token = self.expression(array)?;
                 let index = self.expression(index)?;
                 self.array_read(token, index)?
@@ -1421,6 +1527,14 @@ impl Lower<'_, '_> {
                 self.flat_array_write(*shape, array, Some(index), element)?
             }
             Guest::ArraySet(array, index, element, ty) => {
+                if let Guest::Viewed(view) = **array {
+                    let index = self.expression(index)?;
+                    let element = self.expression(element)?;
+                    let address = self.view_element(view, index)?;
+                    let flags = self.apart(Apart::Elements);
+                    self.builder.ins().store(flags, element, address, 0);
+                    return Ok(constant(self.builder, 0));
+                }
                 let array = self.expression(array)?;
                 let index = self.expression(index)?;
                 let element = self.expression(element)?;
@@ -2042,6 +2156,7 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
         | Guest::Field(_, _, value)
         | Guest::TextField(_, _, value)
         | Guest::ArraySize(value)
+        | Guest::ArrayView(value)
         | Guest::TextLength(value)
         | Guest::TextCodepoints(value)
         | Guest::SumTest(_, _, value)
@@ -2164,7 +2279,7 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
                 collect_expr(payload, texts, calls);
             }
         }
-        Guest::Int(_) | Guest::Local(_) | Guest::Process(_) => {}
+        Guest::Int(_) | Guest::Local(_) | Guest::Viewed(_) | Guest::Process(_) => {}
     }
 }
 fn collect_code(code: &[Instruction], texts: &mut BTreeMap<String, ()>, calls: &mut Vec<usize>) {
@@ -2233,7 +2348,6 @@ fn emit_function(
     index: usize,
     function: &Function,
     texts: &BTreeMap<String, cranelift_module::DataId>,
-    counters: Counters<'_, cranelift_module::DataId>,
 ) -> Result<(), String> {
     let function_id = graph.ids[index].ok_or("E_NOMINAL_MISSING_FUNCTION")?;
     let mut ctx = module.make_context();
@@ -2260,16 +2374,12 @@ fn emit_function(
     let serve_callbacks = serve_refs(module, &mut ctx, graph);
     let task_callbacks = task_refs(module, &mut ctx, graph);
     let (task_v2_prepare, value_layouts, array_access) = v2_refs(module, &mut ctx, graph);
-    let counters = match counters {
-        Counters::Refused => Counters::Refused,
-        Counters::Skipped => Counters::Skipped,
-        Counters::At(data, order) => {
-            Counters::At(module.declare_data_in_func(data, &mut ctx.func), order)
-        }
+    let counters = match graph.counters {
         Counters::Calls(data, rows) => Counters::Calls(
             module.declare_data_in_func(data, &mut ctx.func),
             &rows[index..=index],
         ),
+        _ => graph.counters(module, &mut ctx),
     };
     let mut fbctx = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fbctx);
@@ -2343,7 +2453,7 @@ fn emit_function(
         exception,
     };
     if graph.prepared[index].is_some() {
-        let split = function.body.len() - 2;
+        let split = last_print(&function.body).ok_or("E_HTTP_STDIO_PREPARE")?;
         if lower.statements(&function.body[..split])? {
             return Err("E_HTTP_STDIO_PREPARE_EARLY_RETURN".into());
         }
@@ -2351,6 +2461,8 @@ fn emit_function(
             return Err("E_HTTP_STDIO_PREPARE".into());
         };
         let prepared = lower.expression(value)?;
+        // The caller prints the value, so a counted return is counted first.
+        lower.statements(&function.body[split + 1..function.body.len() - 1])?;
         let success = lower.builder.ins().iconst(I32, 0);
         lower.builder.ins().return_(&[prepared, success]);
     } else if !lower.statements(&function.body)? {
@@ -2708,7 +2820,7 @@ fn emit_with<'a>(
                     .iter()
                     .any(|index| reachable[*index])));
     let counters = counters(&mut module)?;
-    if hosted && !matches!(counters, Counters::Refused) {
+    if hosted && matches!(counters, Counters::Calls(..)) {
         return Err("E_COVERAGE_UNSUPPORTED: hosted programs".into());
     }
     if hosted && !program.uses_cli && program.actors.is_empty() {
@@ -2907,19 +3019,12 @@ fn emit_with<'a>(
         task_v2_prepare: &task_v2_prepare,
         layouts: &layouts,
         array_access,
+        counters,
     };
     for (index, function) in program.functions.iter().enumerate() {
         if ids[index].is_some() {
-            emit_function(
-                &mut module,
-                &imports,
-                &graph,
-                index,
-                function,
-                &texts,
-                counters,
-            )
-            .map_err(|error| format!("{error} in native callable {index}"))?;
+            emit_function(&mut module, &imports, &graph, index, function, &texts)
+                .map_err(|error| format!("{error} in native callable {index}"))?;
         }
     }
     if hosted {

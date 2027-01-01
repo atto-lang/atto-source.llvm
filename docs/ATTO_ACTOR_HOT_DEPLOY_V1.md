@@ -292,6 +292,20 @@ parser, and both repositories test against the same reviewed files.
 Gate: `scripts/test-atto-actor-interface-v1.sh`. A C host that knows the actor
 only from its `.attoabi` checks every value against the compiled image.
 
+## Shared upgrade rules
+
+atto-common-source `stdlib/core/deploy_upgrade.atto` states the rules above once
+for every backend. This runtime keeps its own C code, and a gate compares the
+two: it compiles the shared file with this backend, then checks descriptors,
+staging, traffic, the state of live actors, and what an actor accepts after a
+failed migration. If either side changes alone, the gate fails.
+
+`upgrade_mail` is checked against the shared vectors only. This runtime refuses a
+candidate with another DATA protocol, so it never holds mail that the new code
+cannot read.
+
+Gate: `scripts/test-atto-stdlib-deploy-upgrade-v1.sh`.
+
 ## Scope limits (fail closed)
 
 Synchronous scalar receivers only (the suspending Task profile is refused).

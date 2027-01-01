@@ -10,7 +10,7 @@ the Java reference's existing rules.
 | --- | --- | --- | --- |
 | `if cond then … fi` | canonical; `;` optional; `do` deprecated | only `if cond; then` / `if cond; do` | `;` optional, `then` or deprecated `do` |
 | `stdio.stdout.write(x)` / `println(x)` | exactly one argument, rendered; `write` adds no newline | rejected | lowered onto the existing console node |
-| printing `int` / `bool` | rendered as decimal / `true`/`false` | String only | `ores_string_from_i64` / `ores_string_from_bool` |
+| printing `int` / `bool` | rendered as decimal / `true`/`false` | String only | `ores_string_print_i64` / `ores_string_print_bool` |
 | `Option/Result.expect("msg")` | value, or panic `msg: <payload>` | rejected | value, or `msg` on stderr then `abort()` |
 | `import fnc a, b from "./f";`, `import fnc a as b from …` | named function import | rejected (`import module` only) | binds each name to the target file's `pub fnc` |
 

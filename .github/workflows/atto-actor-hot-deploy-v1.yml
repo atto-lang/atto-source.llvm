@@ -21,6 +21,8 @@ on:
       - 'tests/atto_deploy_receipts_v1_test.c'
       - 'tests/atto_image_digest_v1_test.c'
       - 'tests/atto_stdlib_deploy_route_guest.c'
+      - 'tests/atto_stdlib_deploy_upgrade_guest.c'
+      - 'scripts/test-atto-stdlib-deploy-upgrade-v1.sh'
       - 'tests/fixtures/atto-hot-deploy/**'
       - 'tests/fixtures/atto-hot-deploy-receive/**'
       - 'tests/fixtures/atto-hot-deploy-on-start/**'
@@ -92,6 +94,11 @@ jobs:
           set -euo pipefail
           ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CC=clang CXX=clang++ \
             timeout 600 scripts/test-atto-actor-upgrade-check-v1.sh
+      - name: Shared upgrade rules
+        run: |
+          set -euo pipefail
+          ATTOLANG_LLVMC="$PWD/build/oreslang-llvmc" CLANG=clang CC=clang ATTO_COMMON_SOURCE="$PWD/_common" \
+            timeout 300 scripts/test-atto-stdlib-deploy-upgrade-v1.sh
       - name: Migration blocks
         run: |
           set -euo pipefail

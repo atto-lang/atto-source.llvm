@@ -163,7 +163,7 @@ impl Declarations {
             ),
             _ => return Err(error("actor name path")),
         };
-        if owner != unit
+        if !self.reaches(owner, name, unit)
             && !self.units[owner]
                 .actors
                 .iter()

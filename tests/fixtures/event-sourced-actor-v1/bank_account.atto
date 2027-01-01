@@ -1,4 +1,6 @@
 // A bank account that survives crashes. Amounts are in cents.
+use namespace demo.bank;
+
 define record Account as
   string owner;
   int balance;

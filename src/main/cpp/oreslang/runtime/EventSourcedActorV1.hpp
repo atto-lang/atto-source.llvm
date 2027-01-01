@@ -6,30 +6,50 @@
 // Outcome. perform() does the Job, and it blocks until the data is on disk.
 // EventSourcedServiceV1.hpp runs the two on different pools of the actor runtime.
 // Actor calls one after the other, for hosts that may block.
-#include "EventSourcedStorageV1.hpp"
+#include "EventSourcedStorageV2.hpp"
 
 #include <functional>
 #include <variant>
 
 namespace atto::event_sourced_v1 {
+/// A start never applies many more events than this.
+inline constexpr std::int64_t SNAPSHOT_EVERY = 100;
+
 /// What the compiler exports as `atto_event_sourced_program_v1`. Functions return 0,
 /// 1 for an int overflow, 2 for an unknown case, and decide returns 3 to refuse.
 struct Program {
     std::int64_t version;
-    const char *slot, *state_type, *command_type, *event_type;
+    const char *space, *actor_type, *state_type, *command_type, *event_type;
+    /// Null if the actor publishes nothing. Then `effects` is null too.
+    const char* effect_type;
     const std::uint8_t* replay_rules;
     std::int32_t (*initial)(Cell* state);
     std::int32_t (*decide)(const Cell* state, const Cell* command, Cell* events_or_reason, std::int64_t* count);
     std::int32_t (*apply_event)(const Cell* state, const Cell* event, Cell* next);
+    std::int32_t (*effects)(const Cell* after, const Cell* event, Cell* effects, std::int64_t* count);
 };
 
-enum class Status { Committed, NoChange, Refused, Conflict, Stale, OutcomeUnknown, Unavailable };
+enum class Status {
+    Committed,
+    /// The actor said no. This answer is stored, so the same operation ID always gets it.
+    Refused,
+    /// The operation ID belongs to a different command.
+    Conflict,
+    /// The command is invalid, or the program failed on it. Nothing is stored.
+    Fault,
+    /// Another owner has the actor.
+    Stale,
+    /// The command is stored or not. Open the actor again and retry to find out.
+    OutcomeUnknown,
+    Unavailable
+};
 
 struct Reply {
     Status status;
+    /// The version after the command, if it is stored.
     std::int64_t version = 0;
     bool duplicate = false;
-    /// The encoded state after the command, if there is one.
+    /// The encoded state after the command. A duplicate does not have it.
     std::optional<Bytes> state;
     std::string detail;
 };
@@ -39,138 +59,182 @@ using Probe = std::function<void(const char* when, const std::string& operation)
 
 /// Work for storage. It holds copies only, so another thread can do it.
 struct Job {
-    enum class Kind { Open, Page, Command } kind;
-    Stream id;
-    std::int64_t epoch;
-    /// The version that the actor has now.
-    std::int64_t version = 0;
-    // For a command. Without events it is only looked up.
-    std::string operation;
-    Bytes identity;
-    std::int64_t schema = 0;
-    /// Set if this event type is not stored yet.
-    std::optional<std::string> new_type;
-    std::vector<Bytes> events;
-    Bytes result;
+    enum class Kind { Take, Read, Pending, Append, Lookup, Save, Confirm } kind;
+    Bytes stream;
+    std::int64_t epoch = 0;
+    /// Where to continue reading events or effects, or the position of an effect.
+    std::int64_t position = 0;
+    Append append;
 };
 struct Outcome {
     /// Empty if the job worked.
     std::string error;
-    /// The error came while writing, so the command can still be on disk.
-    bool wrote = false;
-    Head head;
+    /// The command can be on disk although there is an error.
+    bool unknown = false;
+    Taken taken;
     Page page;
-    /// The stored command, which can be from an earlier attempt.
+    std::vector<Effect> pending;
     std::optional<Receipt> receipt;
 };
 
 /// Blocks until the work is on disk. Never throws Error.
 inline Outcome perform(Store& store, const Job& job, const Probe& probe = {}) {
     Outcome out;
-    try {
-        if (job.kind == Job::Kind::Open) {
-            store.grant_epoch(job.id.actor, job.epoch);
-            out.head = store.load_head(job.id, job.epoch);
+    const Append& append = job.append;
+    for (int attempt = 1;; ++attempt) {
+        try {
+            switch (job.kind) {
+                case Job::Kind::Take: out.taken = store.take(job.stream); break;
+                case Job::Kind::Read: out.page = store.read(job.stream, job.epoch, job.position); break;
+                case Job::Kind::Pending: out.pending = store.pending(job.stream, job.epoch, job.position); break;
+                case Job::Kind::Save: store.save_snapshot(job.stream, job.epoch, append.expected, *append.snapshot); break;
+                case Job::Kind::Confirm: store.confirm(job.stream, job.epoch, append.operation, job.position); break;
+                case Job::Kind::Lookup: out.receipt = store.find_operation(job.stream, job.epoch, append.operation, append.request); break;
+                case Job::Kind::Append:
+                    if (probe) probe("before-append", append.operation);
+                    out.receipt = store.append(job.stream, job.epoch, append);
+                    // What an earlier attempt stored is new to the caller. A command that was
+                    // stored before this one cannot end at this version, unless it has no events.
+                    if (out.unknown && out.receipt->version == append.expected + static_cast<std::int64_t>(append.events.size()))
+                        out.receipt->duplicate = false;
+                    if (probe) probe("after-commit", append.operation);
+            }
+            out.error.clear();
+            out.unknown = false;
             return out;
-        }
-        if (job.kind == Job::Kind::Page) {
-            out.page = store.load_page(job.id, job.epoch, job.version);
-            return out;
-        }
-        out.receipt = store.find(job.id, job.epoch, job.operation, job.identity);
-        if (out.receipt || job.events.empty()) return out;
-        out.wrote = true;
-        if (job.new_type) store.add_event_type(job.id, job.epoch, job.schema, *job.new_type);
-        if (probe) probe("before-append", job.operation);
-        out.receipt = store.append(job.id, job.epoch, job.operation, job.version, job.schema, job.identity, job.events, job.result);
-        if (probe) probe("after-commit", job.operation);
-    } catch (const Error& error) { out.error = error.what(); }
-    return out;
+        } catch (const Error& error) { out.error = error.what(); }
+        if (job.kind != Job::Kind::Append) return out;
+        out.unknown |= out.error == "COMMIT_FAILED";
+        // A failed commit can appear in the file later, after a crash. Only a repeat
+        // that works settles what happened.
+        if (!out.unknown || attempt == 3) return out;
+    }
 }
 
 /// The actor without its storage. Call it from one thread at a time, and finish each
 /// Job before the next call.
 class Machine {
 public:
-    Machine(const Program& program, std::string tenant, std::string entity, std::int64_t epoch)
-        : program_(program), id_{std::move(tenant), std::move(entity), program.slot}, epoch_(epoch),
+    Machine(const Program& program, const std::string& tenant, const std::string& key)
+        : program_(check_version(program)), stream_(Stream{tenant, program.space, program.actor_type, key}.id()),
           state_type_(program.state_type), command_type_(program.command_type), event_type_(program.event_type),
-          next_(state_type_.width()) {
-        if (program.version != 1) fail("UNSUPPORTED_PROGRAM");
-        const Digest type = sha256(std::string_view(program.state_type));
-        trailer_.assign(type.begin(), type.end());
-        trailer_.insert(trailer_.end(), program.replay_rules, program.replay_rules + 32);
+          event_digest_(sha256(event_type_.text())), next_(state_type_.width()) {
+        if (program.effect_type) effect_type_.emplace(program.effect_type);
+        const Digest type = sha256(state_type_.text());
+        fit_.assign(program.replay_rules, program.replay_rules + 32);
+        fit_.insert(fit_.end(), type.begin(), type.end());
     }
 
     /// The first job. Then call recover() with each outcome until it returns no job.
-    Job open() const { return job(Job::Kind::Open); }
+    Job open() const { return job(Job::Kind::Take); }
 
     /// Throws Error if the actor cannot start.
     std::optional<Job> recover(Outcome outcome) {
         if (!outcome.error.empty()) fail(outcome.error);
-        if (!opened_) {
-            opened_ = true;
-            choose_schema(outcome.head);
-            if (outcome.head.last && starts_from(outcome.head.last->result)) {
-                const Bytes& result = outcome.head.last->result;
-                state_ = state_type_.decode(Bytes(result.begin(), result.end() - static_cast<std::ptrdiff_t>(trailer_.size())));
-                version_ = outcome.head.version;
-                return std::nullopt;
-            }
-            check(program_.initial(next_.data()));
-            state_ = state_type_.decode(state_type_.encode(next_.data()));
-            return job(Job::Kind::Page);
+        switch (step_) {
+            case Job::Kind::Take:
+                epoch_ = outcome.taken.epoch;
+                if (!restore(outcome.taken.snapshot)) {
+                    check(program_.initial(next_.data()));
+                    state_ = state_type_.decode(state_type_.encode(next_.data()));
+                }
+                return job(step_ = Job::Kind::Read, version_);
+            case Job::Kind::Read:
+                for (const Event& event : outcome.page.events) replay(event);
+                if (version_ != outcome.page.head) return job(Job::Kind::Read, version_);
+                return job(step_ = Job::Kind::Pending);
+            default:
+                if (outcome.pending.empty()) return std::nullopt;
+                const std::int64_t last = outcome.pending.back().entry;
+                for (Effect& effect : outcome.pending) published_.push_back(std::move(effect));
+                return job(Job::Kind::Pending, last);
         }
-        for (const Event& event : outcome.page.events) {
-            state_ = applied(state_, event.payload);
-            version_ = event.version;
-            ++replayed_;
-        }
-        if (version_ == outcome.page.head) return std::nullopt;
-        return job(Job::Kind::Page);
     }
 
+    std::int64_t epoch() const { return epoch_; }
     std::int64_t version() const { return version_; }
     const Bytes& state() const { return state_.bytes; }
-    /// How many events the start applied. It is 0 after a start from stored state.
+    /// How many stored events the start read.
     std::int64_t replayed() const { return replayed_; }
+
+    /// Effects to send since the last call, oldest first. They are all on disk. After a
+    /// start, these are the ones that no receiver has confirmed.
+    std::vector<Effect> take_effects() { return std::exchange(published_, {}); }
 
     /// Decides one command. The reply comes now if storage is not needed, and from
     /// finish() otherwise. The state changes only in finish().
     std::variant<Reply, Job> begin(const std::string& operation, Bytes encoded) {
         if (!stopped_.empty()) return Reply{Status::Unavailable, 0, false, {}, stopped_};
         Value command;
-        Job job = this->job(Job::Kind::Command);
-        job.operation = operation;
+        Job job = this->job(Job::Kind::Append);
         try {
+            Stream::checked(operation);
             command = command_type_.decode(std::move(encoded));
-            job.identity = command_type_.identity(command.cells.data());
-        } catch (const Error& error) { return Reply{Status::Refused, 0, false, {}, std::string("INVALID_COMMAND: ") + error.what()}; }
-        // An earlier attempt of this command wins over this decision. Deciding has no
-        // effects, so it can come before the lookup, and storage is asked only once.
-        candidate_ = Value();
-        undecided_ = decide(command, job);
+            const Digest request = sha256(command_type_.identity(command.cells.data()));
+            job.append.request.assign(request.begin(), request.end());
+        } catch (const Error& error) { return Reply{Status::Fault, 0, false, {}, std::string("INVALID_COMMAND: ") + error.what()}; }
+        job.append.operation = operation;
+        job.append.expected = version_;
+        candidate_ = Candidate();
+        try {
+            decide(command, job.append);
+        } catch (const Error& error) {
+            // Nothing is stored, but an earlier attempt of this command can be.
+            job.kind = Job::Kind::Lookup;
+            candidate_.fault = error.what();
+        }
         return job;
     }
 
     Reply finish(Outcome outcome) {
         const std::string& code = outcome.error;
-        if (!code.empty()) {
-            // A failed commit can still have reached the disk.
-            if (outcome.wrote) return stop(Status::OutcomeUnknown, code);
-            // The lookup wrote nothing, so only a fence or a broken store stops the actor.
-            if (code == "OP_ID_CONFLICT") return {Status::Conflict, 0, false, {}, code};
-            if (code == "INVALID_IDENTITY") return {Status::Refused, 0, false, {}, "INVALID_OPERATION_ID"};
-            return stop(code == "STALE_EPOCH" ? Status::Stale : Status::Unavailable, code);
+        if (outcome.unknown) return stop(Status::OutcomeUnknown, code);
+        if (code == "OPERATION_CONFLICT") return {Status::Conflict, 0, false, {}, code};
+        if (!code.empty()) return stop(code == "STALE_EPOCH" ? Status::Stale : Status::Unavailable, code);
+        if (!outcome.receipt) return {Status::Fault, 0, false, {}, candidate_.fault};
+        const Receipt& receipt = *outcome.receipt;
+        Reply reply{Status::Committed, receipt.version, receipt.duplicate, {}, ""};
+        if (receipt.reply != ACCEPTED) {
+            if (receipt.reply.size() < 5 || receipt.reply[0] != 2) return stop(Status::Unavailable, "CORRUPT_JOURNAL");
+            reply.status = Status::Refused;
+            reply.detail.assign(receipt.reply.begin() + 5, receipt.reply.end());
         }
-        if (outcome.wrote) {
-            schema_stored_ = true;
-            state_ = std::move(candidate_);
-            version_ = outcome.receipt->last_version;
-        }
-        if (outcome.receipt) return committed(*outcome.receipt);
-        if (undecided_->status == Status::Unavailable) stopped_ = undecided_->detail;
-        return std::move(*undecided_);
+        if (receipt.duplicate) return reply;
+        version_ = receipt.version;
+        if (!candidate_.state.cells.empty()) state_ = std::move(candidate_.state);
+        if (candidate_.declares) declare(declared_ + 1, event_digest_);
+        if (candidate_.saves) saved_ = version_;
+        for (Effect& effect : candidate_.effects) published_.push_back(std::move(effect));
+        if (reply.status == Status::Committed) reply.state = state_.bytes;
+        return reply;
+    }
+
+    /// Says that the receiver has stored an effect. It is not sent again after this.
+    /// Receivers can see an effect twice, so they must recognize its ID.
+    std::variant<Reply, Job> begin_confirm(const Effect& effect) {
+        if (!stopped_.empty()) return Reply{Status::Unavailable, 0, false, {}, stopped_};
+        Job out = job(Job::Kind::Confirm, effect.position);
+        out.append.operation = effect.operation;
+        return out;
+    }
+    Reply finish_confirm(const Outcome& outcome) {
+        if (outcome.error == "STALE_EPOCH") return stop(Status::Stale, outcome.error);
+        // It can be repeated, so an unknown outcome needs no other care.
+        return {outcome.error.empty() ? Status::Committed : Status::Fault, 0, false, {}, outcome.error};
+    }
+
+    /// Saves the state, so that the next start reads no events. The actor also does
+    /// this by itself every SNAPSHOT_EVERY events. None if there is nothing to save.
+    std::optional<Job> save() const {
+        if (!stopped_.empty() || version_ == saved_) return std::nullopt;
+        Job out = job(Job::Kind::Save);
+        out.append.expected = version_;
+        out.append.snapshot = snapshot(state_, declared_, declared_digest_);
+        if (out.append.snapshot->size() > MAX_ITEM) return std::nullopt;
+        return out;
+    }
+    void saved(const Outcome& outcome) {
+        if (outcome.error.empty()) saved_ = version_;
     }
 
     /// Accepts no more commands.
@@ -180,48 +244,87 @@ public:
     }
 
 private:
-    Job job(Job::Kind kind) const {
+    /// What the actor becomes once the command is stored.
+    struct Candidate {
+        Value state;
+        std::vector<Effect> effects;
+        bool declares = false, saves = false;
+        /// Why nothing can be stored.
+        std::string fault;
+    };
+    static inline const Bytes ACCEPTED{1};
+
+    static const Program& check_version(const Program& program) {
+        if (program.version != 2) fail("UNSUPPORTED_PROGRAM");
+        return program;
+    }
+
+    Job job(Job::Kind kind, std::int64_t position = 0) const {
         Job out;
         out.kind = kind;
-        out.id = id_;
+        out.stream = stream_;
         out.epoch = epoch_;
-        out.version = version_;
+        out.position = position;
         return out;
     }
 
-    /// Fills in what to store, or returns the reply of a command that stores nothing.
-    std::optional<Reply> decide(const Value& command, Job& job) {
-        // Room for the most events, which one actor needs only during this call.
+    /// Fills in everything to store.
+    void decide(const Value& command, Append& append) {
+        // Room for the longest list, which one actor needs only during this call.
         thread_local std::vector<Cell> produced;
-        produced.assign(static_cast<std::size_t>(MAX_EVENTS) * event_type_.width() + 2, Cell{0, nullptr});
-        try {
-            std::int64_t count = 0;
-            const int code = program_.decide(state_.cells.data(), command.cells.data(), produced.data(), &count);
-            if (code == 3)
-                return Reply{Status::Refused, 0, false, {}, std::string(produced[1].number ? produced[1].text : "", static_cast<std::size_t>(produced[1].number))};
-            check(code);
-            if (count == 0) return Reply{Status::NoChange, 0, false, {}, ""};
-            if (count < 0 || count > MAX_EVENTS) fail("INVALID_PROGRAM");
-            std::vector<Bytes> events;
-            for (std::int64_t i = 0; i < count; ++i)
-                events.push_back(event_type_.encode(produced.data() + static_cast<std::size_t>(i) * event_type_.width()));
-            // Apply before storing: an event that overflows here would also overflow
-            // on every replay, and the actor could never start again.
-            for (const Bytes& event : events) candidate_ = applied(candidate_.cells.empty() ? state_ : candidate_, event);
-            job.result = candidate_.bytes;
-            job.result.insert(job.result.end(), trailer_.begin(), trailer_.end());
-            std::size_t bytes = job.identity.size() + job.result.size();
-            for (const Bytes& event : events) bytes += event.size();
-            if (bytes > MAX_BYTES) fail("TOO_LARGE");
-            job.events = std::move(events);
-            job.schema = schema_;
-            if (!schema_stored_) job.new_type = event_type_.text();
-            return std::nullopt;
-        } catch (const Error& error) {
-            const std::string code = error.what();
-            const bool refused = code == "ArithmeticOverflowError" || code == "TOO_LARGE";
-            return Reply{refused ? Status::Refused : Status::Unavailable, 0, false, {}, code};
+        const auto room = [](const Type& type) {
+            produced.assign(MAX_EVENTS * type.width() + 2, Cell{0, nullptr});
+            return produced.data();
+        };
+        const auto listed = [](std::int64_t count) {
+            if (count < 0 || static_cast<std::uint64_t>(count) > MAX_EVENTS) fail("INVALID_PROGRAM");
+            return static_cast<std::size_t>(count);
+        };
+        std::int64_t count = 0;
+        const int code = program_.decide(state_.cells.data(), command.cells.data(), room(event_type_), &count);
+        append.reply = ACCEPTED;
+        if (code == 3) {
+            append.reply = {2};
+            put_prefixed(append.reply, std::string_view(produced[1].number ? produced[1].text : "", static_cast<std::size_t>(produced[1].number)));
+            count = 0;
+        } else check(code);
+        std::vector<Bytes> events;
+        for (std::size_t i = 0; i < listed(count); ++i) events.push_back(event_type_.encode(produced.data() + i * event_type_.width()));
+
+        std::uint32_t schema = declared_;
+        if (!events.empty() && (declared_ == 0 || declared_digest_ != event_digest_)) {
+            const std::string& text = event_type_.text();
+            append.events.push_back({0, ++schema, Bytes(text.begin(), text.end())});
+            candidate_.declares = true;
         }
+        // Apply before storing: an event that overflows here would also overflow on
+        // every replay, and the actor could never start again.
+        for (const Bytes& bytes : events) {
+            const Value event = event_type_.decode(bytes);
+            candidate_.state = applied(candidate_.state.cells.empty() ? state_ : candidate_.state, event);
+            const bool named = event_type_.is_enum();
+            append.events.push_back({static_cast<std::uint32_t>(event.cells[0].number), schema, Bytes(bytes.begin() + (named ? 4 : 0), bytes.end())});
+            if (!effect_type_) continue;
+            check(program_.effects(candidate_.state.cells.data(), event.cells.data(), room(*effect_type_), &count));
+            for (std::size_t i = 0; i < listed(count); ++i) {
+                Effect effect;
+                effect.operation = append.operation;
+                effect.position = static_cast<std::int64_t>(append.outbox.size());
+                effect.id = effect_id(stream_, effect.operation, effect.position);
+                effect.type = effect_type_->text();
+                effect.value = effect_type_->encode(produced.data() + i * effect_type_->width());
+                Bytes payload;
+                put_prefixed(payload, effect.type);
+                payload.insert(payload.end(), effect.value.begin(), effect.value.end());
+                append.outbox.push_back(std::move(payload));
+                candidate_.effects.push_back(std::move(effect));
+            }
+        }
+        if (!append.fits()) fail("TOO_LARGE");
+        if (version_ + static_cast<std::int64_t>(append.events.size()) - saved_ < SNAPSHOT_EVERY || events.empty()) return;
+        append.snapshot = snapshot(candidate_.state, schema, event_digest_);
+        candidate_.saves = append.snapshot->size() <= MAX_ITEM;
+        if (!candidate_.saves) append.snapshot.reset();
     }
 
     static void check(int code) {
@@ -229,77 +332,104 @@ private:
         if (code != 0) fail("UNKNOWN_CASE");
     }
 
-    Value applied(const Value& state, const Bytes& event) {
-        const Value value = event_type_.decode(event);
-        check(program_.apply_event(state.cells.data(), value.cells.data(), next_.data()));
+    Value applied(const Value& state, const Value& event) {
+        check(program_.apply_event(state.cells.data(), event.cells.data(), next_.data()));
         // The result points into its inputs, so copy it out before they go away.
         return state_type_.decode(state_type_.encode(next_.data()));
     }
 
-    /// Old events must keep their meaning, so an event type can only gain cases at the end.
-    void choose_schema(const Head& head) {
-        std::vector<std::string> types = head.event_types;
-        // Streams from before types were recorded hold int events with schema 1.
-        if (types.empty() && head.version > 0) types.emplace_back("int");
-        for (std::size_t i = 0; i < types.size(); ++i)
-            if (types[i] == event_type_.text()) {
-                schema_ = static_cast<std::int64_t>(i) + 1;
-                schema_stored_ = true;
-                return;
+    /// Applies one stored event.
+    void replay(const Event& event) {
+        ++version_;
+        ++replayed_;
+        if (event.kind == 0) {
+            if (event.schema != declared_ + 1) fail("CORRUPT_JOURNAL");
+            const std::string text(event.payload.begin(), event.payload.end());
+            // An enum can gain cases at the end, and an older program can come back.
+            if (text != event_type_.text()) {
+                const Type type(text);
+                if (!event_type_.extends(type) && !type.extends(event_type_)) fail("EVENT_TYPE_CHANGED");
             }
-        if (!types.empty() && !event_type_.extends(Type(types.back()))) fail("EVENT_TYPE_CHANGED");
-        schema_ = static_cast<std::int64_t>(types.size()) + 1;
+            return declare(event.schema, sha256(text));
+        }
+        if (declared_ == 0 || event.schema != declared_) fail("CORRUPT_JOURNAL");
+        Bytes bytes;
+        if (event_type_.is_enum()) put32(bytes, event.kind);
+        else if (event.kind != 1) fail("UNKNOWN_CASE");
+        bytes.insert(bytes.end(), event.payload.begin(), event.payload.end());
+        state_ = applied(state_, event_type_.decode(std::move(bytes)));
     }
 
-    bool starts_from(const Bytes& result) const {
-        return result.size() > trailer_.size() &&
-               std::equal(trailer_.begin(), trailer_.end(), result.end() - static_cast<std::ptrdiff_t>(trailer_.size()));
+    void declare(std::uint32_t number, const Digest& type) {
+        declared_ = number;
+        declared_digest_ = type;
     }
 
-    Reply committed(const Receipt& receipt) const {
-        const Bytes& result = receipt.result;
-        std::optional<std::size_t> size;
-        if (result.size() > trailer_.size() && std::equal(trailer_.begin(), trailer_.begin() + 32, result.end() - 64))
-            size = result.size() - 64;
-        // Results from before types were recorded hold an int, and later also the rules.
-        else if (state_type_.text() == "int" && (result.size() == 8 || result.size() == 40)) size = 8;
-        Reply reply{Status::Committed, receipt.last_version, receipt.duplicate, {}, size ? "" : "STATE_TYPE_CHANGED"};
-        if (size) reply.state = Bytes(result.begin(), result.begin() + static_cast<std::ptrdiff_t>(*size));
-        return reply;
+    /// The replay rules, the state type, the newest event type and the state.
+    Bytes snapshot(const Value& state, std::uint32_t schema, const Digest& type) const {
+        Bytes out = fit_;
+        put32(out, schema);
+        out.insert(out.end(), type.begin(), type.end());
+        out.insert(out.end(), state.bytes.begin(), state.bytes.end());
+        return out;
+    }
+    /// Uses a saved state if this program would compute the same one.
+    bool restore(const std::optional<Snapshot>& found) {
+        if (!found || found->schema != SNAPSHOT_SCHEMA || found->state.size() < 100 || !std::equal(fit_.begin(), fit_.end(), found->state.begin())) return false;
+        const auto at = found->state.begin() + 64;
+        Digest type;
+        std::copy(at + 4, at + 36, type.begin());
+        declare(static_cast<std::uint32_t>(at[0]) << 24 | static_cast<std::uint32_t>(at[1]) << 16 | static_cast<std::uint32_t>(at[2]) << 8 | at[3], type);
+        state_ = state_type_.decode(Bytes(at + 36, found->state.end()));
+        version_ = saved_ = found->version;
+        return true;
     }
 
     const Program& program_;
-    Stream id_;
-    std::int64_t epoch_;
+    Bytes stream_;
     Type state_type_, command_type_, event_type_;
-    Bytes trailer_;  // Digests of the state type and the replay rules.
+    std::optional<Type> effect_type_;
+    Digest event_digest_;
+    Bytes fit_;  // The replay rules and the digest of the state type.
     std::vector<Cell> next_;
-    Value state_, candidate_;
-    std::optional<Reply> undecided_;
-    std::int64_t version_ = 0, replayed_ = 0, schema_ = 0;
-    bool opened_ = false, schema_stored_ = false;
+    Job::Kind step_ = Job::Kind::Take;
+    std::int64_t epoch_ = 0, version_ = 0, saved_ = 0, replayed_ = 0;
+    Value state_;
+    /// The newest event type that is stored: its number, or 0, and its digest.
+    std::uint32_t declared_ = 0;
+    Digest declared_digest_{};
+    Candidate candidate_;
+    std::vector<Effect> published_;
     std::string stopped_;
 };
 
 /// Runs a Machine and its storage on the calling thread. Every call blocks.
 class Actor {
 public:
-    /// Takes ownership with an epoch that the host made higher than every earlier
-    /// one, and recovers the state. It throws Error if that is not possible.
-    Actor(Store& store, const Program& program, std::string entity, std::int64_t epoch, Probe probe = {})
-        : store_(store), probe_(std::move(probe)), machine_(program, store.tenant(), std::move(entity), epoch) {
+    /// Becomes the only owner and recovers the state. Throws Error if that fails.
+    Actor(Store& store, const Program& program, const std::string& key, Probe probe = {})
+        : store_(store), probe_(std::move(probe)), machine_(program, store.tenant(), key) {
         for (std::optional<Job> job = machine_.open(); job;) job = machine_.recover(perform(store_, *job));
     }
 
-    std::int64_t version() const { return machine_.version(); }
-    const Bytes& state() const { return machine_.state(); }
-    std::int64_t replayed() const { return machine_.replayed(); }
+    const Machine& machine() const { return machine_; }
 
     /// Retry with the same operation ID and the same command. The command is encoded.
     Reply submit(const std::string& operation, Bytes encoded) {
         auto step = machine_.begin(operation, std::move(encoded));
         if (auto* reply = std::get_if<Reply>(&step)) return std::move(*reply);
         return machine_.finish(perform(store_, std::get<Job>(step), probe_));
+    }
+
+    /// See Machine.
+    std::vector<Effect> take_effects() { return machine_.take_effects(); }
+    Reply confirm(const Effect& effect) {
+        auto step = machine_.begin_confirm(effect);
+        if (auto* reply = std::get_if<Reply>(&step)) return std::move(*reply);
+        return machine_.finish_confirm(perform(store_, std::get<Job>(step)));
+    }
+    void save() {
+        if (const auto job = machine_.save()) machine_.saved(perform(store_, *job));
     }
 
 private:

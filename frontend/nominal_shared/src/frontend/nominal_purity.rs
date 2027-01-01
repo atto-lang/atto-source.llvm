@@ -121,7 +121,7 @@ impl<'a> Effects<'a> {
     }
     fn value(&mut self, value: &'a Value) {
         match value {
-            Value::Int(_) | Value::Text(_) | Value::Local(_) => {}
+            Value::Int(_) | Value::Text(_) | Value::Local(_) | Value::Viewed(_) => {}
             Value::Unary(_, operand)
             | Value::Field(_, _, operand)
             | Value::TextField(_, _, operand)
@@ -129,6 +129,7 @@ impl<'a> Effects<'a> {
             | Value::TextCodepoints(operand)
             | Value::TextFromCodepoints(_, operand)
             | Value::ArraySize(operand)
+            | Value::ArrayView(operand)
             | Value::SumTest(_, _, operand)
             | Value::SumUnwrap(_, _, operand)
             | Value::InterfaceCast(operand)

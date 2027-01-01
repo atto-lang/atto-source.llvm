@@ -1,11 +1,11 @@
 {
   "repository": "atto-lang/atto-source.cranelift",
-  "commit": "6219cc61283484b32694b1d9e5df86846df4127a",
-  "tree": "c116db8471d7934cd4e02ed9ba0f77bfe0db9654",
+  "commit": "94d08c8567b0c97a91a52b13bf46e74a0c78da74",
+  "tree": "8da3907e7c3ff949a5546446525ee5fa60e979c7",
   "files": {
     "frontend/nominal_shared/src/frontend/nominal.rs": {
       "upstream": "src/frontend/nominal.rs",
-      "blob": "e6d238fb0d51ac527c097f70cc989b33039b2aff"
+      "blob": "9d8ba734487578745e7af89e6a2359aaba651df8"
     },
     "frontend/nominal_shared/src/frontend/nominal_http.rs": {
       "upstream": "src/frontend/nominal_http.rs",
@@ -13,7 +13,7 @@
     },
     "frontend/nominal_shared/src/frontend/nominal_nio.rs": {
       "upstream": "src/frontend/nominal_nio.rs",
-      "blob": "ca7f0fac71c3ddc9318b079e11536dd4a342bb47"
+      "blob": "b9a88e22aa78220dca437ea23bcd53a2093db8d7"
     },
     "frontend/nominal_shared/src/frontend/nominal_cli.rs": {
       "upstream": "src/frontend/nominal_cli.rs",
@@ -21,15 +21,15 @@
     },
     "frontend/nominal_shared/src/frontend/nominal_actor.rs": {
       "upstream": "src/frontend/nominal_actor.rs",
-      "blob": "f0ebc53b7d8716fdc37c4451f102d48a913bc9a5"
+      "blob": "82e05ddf1056656b9d1f8b1711a056d587fd872d"
     },
     "frontend/nominal_shared/src/frontend/nominal_generics.rs": {
       "upstream": "src/frontend/nominal_generics.rs",
-      "blob": "3a2e12c437fc7cb975d2071e2b475336db8d97f8"
+      "blob": "4b872cae591235ef8388115c2c6f9426b3163809"
     },
     "frontend/nominal_shared/src/frontend/nominal_enum.rs": {
       "upstream": "src/frontend/nominal_enum.rs",
-      "blob": "06395dcdca8c27bba9662eed83b021cabccf1cd8"
+      "blob": "0e334fced3729454760db3ec3ac97c5ae5174dd4"
     },
     "frontend/nominal_shared/src/frontend/nominal_mail.rs": {
       "upstream": "src/frontend/nominal_mail.rs",
@@ -53,11 +53,11 @@
     },
     "frontend/nominal_shared/src/frontend/nominal_purity.rs": {
       "upstream": "src/frontend/nominal_purity.rs",
-      "blob": "fe9d093785399190981b1b9c581cf281d365ac44"
+      "blob": "bfe84564e06a55066f6be80f93190417b3dd9afb"
     },
     "frontend/nominal_shared/src/frontend/nominal_coverage.rs": {
       "upstream": "src/frontend/nominal_coverage.rs",
-      "blob": "41e4334adf85a3785b82c4ed2e24362f757b4d18"
+      "blob": "fa73cbe2f935cf0c58cd249b7202a04be2d6151a"
     },
     "frontend/nominal_shared/src/frontend/nominal_inverted.rs": {
       "upstream": "src/frontend/nominal_inverted.rs",
@@ -65,7 +65,7 @@
     },
     "frontend/nominal_shared/src/frontend/nominal_columns.rs": {
       "upstream": "src/frontend/nominal_columns.rs",
-      "blob": "bda327d7bfb92eefb14315009dc67a854caa1977"
+      "blob": "9d335dd61d336480820614373caa67f13085be2c"
     },
     "frontend/nominal_shared/src/frontend/nominal_function.rs": {
       "upstream": "src/frontend/nominal_function.rs",
@@ -73,11 +73,15 @@
     },
     "frontend/nominal_shared/src/frontend/nominal_held.rs": {
       "upstream": "src/frontend/nominal_held.rs",
-      "blob": "4e3854801c10e2d7ebb2d0ba50709f9cae55bc5a"
+      "blob": "e6f781fa4e92ee5835998eff8dc1709f495efa27"
+    },
+    "frontend/nominal_shared/src/frontend/nominal_alias.rs": {
+      "upstream": "src/frontend/nominal_alias.rs",
+      "blob": "00a243aa90e01024d1405ba2a1631f06b4457661"
     },
     "src/nominal_native.rs": {
       "upstream": "src/nominal_native.rs",
-      "blob": "eba58160d85facae022bfee71b314df9ebd7a882"
+      "blob": "823f536c9c73140216a909b5738ea1207c5bdb02"
     },
     "src/nominal_http_native.rs": {
       "upstream": "src/nominal_http_native.rs",
@@ -85,7 +89,7 @@
     },
     "src/nominal_http_program.rs": {
       "upstream": "src/nominal_http_program.rs",
-      "blob": "1b175f0c62167fec91adc38e397e4cc21b9cee27"
+      "blob": "b4b8e8286a30b277072a7030025b8b8720b9cd8c"
     },
     "src/nominal_cli_native.rs": {
       "upstream": "src/nominal_cli_native.rs",
@@ -97,7 +101,7 @@
     },
     "src/nominal_actor_v2_native.rs": {
       "upstream": "src/nominal_actor_v2_native.rs",
-      "blob": "dff573713b717ea9ee1df0807cdee3fded25ec05"
+      "blob": "034fefaef7f30fb3d7f71534ebb07b7eb5740330"
     },
     "src/nominal_mail_native.rs": {
       "upstream": "src/nominal_mail_native.rs",
@@ -113,7 +117,7 @@
     },
     "src/nominal_array_lifetime.rs": {
       "upstream": "src/nominal_array_lifetime.rs",
-      "blob": "4990585eef4e82f5a8e614ae3fd44017d222e714"
+      "blob": "ebb88c173d1f72da86b53a5d6590de8a5493259c"
     },
     "frontend/nominal_shared/src/frontend/quoted_source.rs": {
       "upstream": "src/quoted_source.rs",
@@ -121,11 +125,11 @@
     },
     "frontend/nominal_shared/src/module_link.rs": {
       "upstream": "src/module_link.rs",
-      "blob": "c4c75f5247bd9cda9bfed60f1456111f821bb976"
+      "blob": "bfccd8a3e3e3c0dbfa7e5249abe1eba9b477ee78"
     },
     "frontend/nominal_shared/src/module_names.rs": {
       "upstream": "src/module_names.rs",
-      "blob": "802ac0bf8b9838d4040684ccaa7851c5f41076cc"
+      "blob": "2fe65986574be8fac7de8f8a3421b12702b7e256"
     }
   }
 }

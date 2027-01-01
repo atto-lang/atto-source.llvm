@@ -1,0 +1,9 @@
+// LLVM knows labs and llabs by name and signature, and folds their calls at -O2.
+fnc labs(int a): int { return a + 3; }
+fnc llabs(int a): int { return a + 4; }
+fnc twice(int a): int { return labs(a) + llabs(a); }
+
+fnc main(): int {
+  stdio.stdout.println(twice(-2));
+  return twice(-2) + 39;
+}

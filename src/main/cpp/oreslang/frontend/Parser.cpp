@@ -1474,6 +1474,14 @@ std::shared_ptr<const ModulePaths> dotted_module_paths(std::string_view source, 
             before = token;
             token = look.next();
             if (!header || token.kind != Kind::Identifier) continue;
+            // No part of a module name is a reserved word (atto-spec chapter 16,
+            // which also lists `shared`; elsewhere this parser allows it).
+            const auto keyword = [](const Token& part) {
+                return part.kind == Kind::Identifier && part.text != "pattern" && (reserved(part.text) || part.text == "shared");
+            };
+            if (keyword(token))
+                throw std::length_error("E_RESERVED: '" + std::string(token.text) +
+                                        "' cannot be used in a module name at byte " + std::to_string(token.offset));
             const std::string root(token.text);
             std::string path = root;
             std::size_t count = 1;
@@ -1481,7 +1489,7 @@ std::shared_ptr<const ModulePaths> dotted_module_paths(std::string_view source, 
             while ((token = look.next()).kind == Kind::Symbol && token.text == ".") {
                 before = token;
                 token = look.next();
-                if (token.kind != Kind::Identifier || reserved(token.text)) break;
+                if (token.kind != Kind::Identifier || keyword(token)) break;
                 if (++count <= ModulePaths::kMaxComponents)
                     path.append(1, '.').append(token.text);
                 before = token;

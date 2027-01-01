@@ -116,7 +116,7 @@ extern const AttoSourceMailSchemaV1 atto_source_mail_schema_table_v1[];
  * A rollout decides the code of every actor of one type, those that exist and
  * those that are created later: CANDIDATE for SHARE of 10000 actors, chosen by
  * the shared deploy_route bucket of the actor's address, and STABLE for the
- * others. Its GENERATION is 0 before the first. It holds both images until the
+ * others. (`atto deploy` can choose by a constructor argument instead.) Its GENERATION is 0 before the first. It holds both images until the
  * next rollout of that type names others. A candidate with other state fields
  * is refused with ROLLBACK_UNAVAILABLE for a share below 10000 unless the way
  * back exists too. "progress" counts the live actors of the type: on the code

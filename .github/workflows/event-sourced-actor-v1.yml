@@ -27,7 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {sanitize: "address,undefined", tests: "tests/event_sourced_actor_v1.test.mjs tests/event_sourced_actor_v1_syntax.test.mjs tests/event_sourced_service_v1.test.mjs"}
+          - {sanitize: "address,undefined", tests: tests/event_sourced_actor_v1.test.mjs}
+          - {sanitize: "address,undefined", tests: "tests/event_sourced_actor_v1_syntax.test.mjs tests/event_sourced_service_v1.test.mjs"}
           - {sanitize: thread, tests: tests/event_sourced_service_v1.test.mjs}
           - {sanitize: "", tests: "tests/event_sourced_actor_v1.test.mjs tests/event_sourced_service_v1.test.mjs", power_cuts: 40}
     steps:

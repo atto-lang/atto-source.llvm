@@ -255,19 +255,42 @@ impl Checker<'_> {
             TypedValue::plain(ty, value)
         })
     }
-    pub(super) fn nio_destructure(
+    /// `val (a, b) = value;` of a tuple of scalars or of a split socket.
+    pub(super) fn destructure(
         &mut self,
         scope: &mut Scope,
         names: &[String],
         value: &Expr,
         flavor: BindingFlavor,
     ) -> Result<Vec<Instruction>, String> {
+        let pair = self.expression(scope, value)?;
+        if let Ty::Product(product) = pair.ty {
+            let (element, count) = self.declarations.product_types.borrow()[product];
+            if names.len() != count {
+                return Err(error(format!(
+                    "E_TYPE: the tuple has {count} elements, but {} names",
+                    names.len()
+                )));
+            }
+            let tuple = self.hidden_local(pair.ty)?;
+            let mut code = vec![Instruction::Let(tuple, pair.value)];
+            for (at, name) in names.iter().enumerate() {
+                let local = self.bind(scope, name.clone(), element, Access::Copy, flavor, None)?;
+                let value = Value::ProductIndex(
+                    Declarations::product_schema(product),
+                    count,
+                    Box::new(Value::Local(tuple)),
+                    Box::new(Value::Int(at as i64)),
+                );
+                code.push(Instruction::Let(local, value));
+            }
+            return Ok(code);
+        }
         if names.len() != 2 || names[0] == names[1] || flavor == BindingFlavor::Read {
             return Err(error(
                 "owned split tuple requires two distinct owned bindings",
             ));
         }
-        let pair = self.expression(scope, value)?;
         if pair.ty != Ty::NioPair || pair.access != Access::Own {
             return Err(error("owned Nio split tuple required"));
         }

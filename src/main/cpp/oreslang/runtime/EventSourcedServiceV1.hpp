@@ -41,6 +41,10 @@ struct Opened {
 /// Callbacks run on the actor's lane, so they must not block. They may submit more work.
 class Service {
 public:
+    /// Something to send. It is on disk already. Call confirm() when its receiver has
+    /// stored it. Until then, each new owner of the actor gets it again. This owner gets
+    /// it once, so the host must keep it until that works.
+    using OnEffect = std::function<void(ActorId, const Effect&)>;
     using OnReply = std::function<void(Reply)>;
     using OnOpen = std::function<void(const Opened&)>;
     using OnClose = std::function<void()>;
@@ -57,7 +61,8 @@ public:
     };
 
     /// The store is used by this service only.
-    Service(Store& store, Place place, Probe probe = {}) : store_(store), place_(place), probe_(std::move(probe)), lanes_(place.lanes) {
+    Service(Store& store, Place place, OnEffect on_effect = {}, Probe probe = {})
+        : store_(store), place_(place), on_effect_(std::move(on_effect)), probe_(std::move(probe)), lanes_(place.lanes) {
         for (std::size_t i = place.lanes; i > 0; --i) free_.push_back(i - 1);
     }
     Service(const Service&) = delete;
@@ -78,15 +83,14 @@ public:
         }
     }
 
-    /// Takes ownership of an actor and recovers it. The program must outlive the service.
-    /// The id can be used at once, because commands wait for the recovery. Close it
+    /// Becomes the only owner of an actor and recovers it. The program must outlive the
+    /// service. The id can be used at once, because commands wait for the recovery. Close it
     /// later, also if the start failed.
-    Admission open(const Program& program, std::string entity, std::int64_t epoch, OnOpen on_open, ActorId& id) {
+    Admission open(const Program& program, std::string key, OnOpen on_open, ActorId& id) {
         auto message = std::make_unique<Message>();
         message->kind = Message::Kind::Open;
         message->program = &program;
-        message->text = std::move(entity);
-        message->epoch = epoch;
+        message->text = std::move(key);
         message->on_open = std::move(on_open);
         std::lock_guard<std::mutex> guard(lock_);
         if (closing_) return Admission::Closed;
@@ -105,6 +109,18 @@ public:
         message->generation = id.generation;
         message->text = std::move(operation);
         message->command = std::move(command);
+        message->on_reply = std::move(on_reply);
+        std::lock_guard<std::mutex> guard(lock_);
+        if (closing_ || id.lane >= lanes_.size()) return Admission::Closed;
+        return send(id.lane, std::move(message));
+    }
+
+    /// Says that the receiver has stored an effect. Repeat it unless the reply is Committed.
+    Admission confirm(ActorId id, Effect effect, OnReply on_reply = {}) {
+        auto message = std::make_unique<Message>();
+        message->kind = Message::Kind::Confirm;
+        message->generation = id.generation;
+        message->effect = std::move(effect);
         message->on_reply = std::move(on_reply);
         std::lock_guard<std::mutex> guard(lock_);
         if (closing_ || id.lane >= lanes_.size()) return Admission::Closed;
@@ -145,7 +161,7 @@ public:
             lane.generation = message.generation;
             lane.failure.clear();
             try {
-                lane.machine = std::make_unique<Machine>(*message.program, store_.tenant(), message.text, message.epoch);
+                lane.machine = std::make_unique<Machine>(*message.program, store_.tenant(), message.text);
                 lane.job = lane.machine->open();
             } catch (const Error& error) { return opened(lane, error.what()); }
             return suspend(lane);
@@ -161,7 +177,8 @@ public:
             return answer(lane, unavailable("CLOSED"));
         }
         if (!lane.machine) return answer(lane, unavailable(lane.failure));
-        auto step = lane.machine->begin(message.text, std::move(message.command));
+        auto step = message.kind == Message::Kind::Confirm ? lane.machine->begin_confirm(message.effect)
+                                                           : lane.machine->begin(message.text, std::move(message.command));
         if (auto* reply = std::get_if<Reply>(&step)) return answer(lane, std::move(*reply));
         lane.job = std::move(std::get<Job>(step));
         suspend(lane);
@@ -182,6 +199,8 @@ public:
         const OresNativeRetainedDataTicket retained = lane.retained;
         if (lane.current->kind == Message::Kind::Command) {
             answer(lane, lane.machine->finish(std::move(lane.outcome)));
+        } else if (lane.current->kind == Message::Kind::Confirm) {
+            answer(lane, lane.machine->finish_confirm(lane.outcome));
         } else {
             try {
                 if (auto next = lane.machine->recover(std::move(lane.outcome))) {
@@ -207,13 +226,13 @@ public:
 
 private:
     struct Message {
-        enum class Kind { Open, Command, Close } kind;
+        enum class Kind { Open, Command, Confirm, Close } kind;
         std::uint64_t generation = 0;
-        /// The entity or the operation ID.
+        /// The key or the operation ID.
         std::string text;
+        Effect effect;
         Bytes command;
         const Program* program = nullptr;
-        std::int64_t epoch = 0;
         OnReply on_reply;
         OnOpen on_open;
         OnClose on_close;
@@ -275,13 +294,21 @@ private:
             lane.machine.reset();
         }
         if (message->on_open) message->on_open(result);
+        publish(lane);
         settled();
     }
     void answer(Lane& lane, Reply reply) {
         const auto message = std::move(lane.current);
         if (message->on_reply) message->on_reply(std::move(reply));
         if (message->on_close) message->on_close();
+        publish(lane);
         settled();
+    }
+    void publish(Lane& lane) {
+        if (!lane.machine) return;
+        const ActorId id{static_cast<std::size_t>(&lane - lanes_.data()), lane.generation};
+        for (const Effect& effect : lane.machine->take_effects())
+            if (on_effect_) on_effect_(id, effect);
     }
     void settled() {
         std::lock_guard<std::mutex> guard(lock_);
@@ -290,6 +317,7 @@ private:
 
     Store& store_;
     Place place_;
+    OnEffect on_effect_;
     Probe probe_;
     OresNativeActorScheduler *scheduler_ = nullptr, *storage_ = nullptr;
     OresNativeActorRef storage_actor_{};

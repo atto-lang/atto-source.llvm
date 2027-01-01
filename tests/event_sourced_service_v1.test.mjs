@@ -22,14 +22,14 @@ describe('event-sourced actors on the actor runtime', {concurrency: 2}, () => {
     mkdirSync(files);
     const {stdout} = await promisify(execFile)(host, ['check', files]);
     console.log(stdout.trim());
-    assert.equal(stdout.match(/^ok /gm).length, 7);
+    assert.equal(stdout.match(/^ok /gm).length, 8);
   });
 
-  test('random kills lose no acknowledged command and repeat none', async () => {
+  test('random kills lose and repeat no acknowledged command and no effect', async () => {
     const accounts = new Accounts(host, join(dir, 'kills.db'), 8);
     for (let kills = 0; kills < 20; kills++) await accounts.round(child => child.kill('SIGKILL'));
-    accounts.check_file();
-    console.log(`20 kills, ${accounts.acknowledged} acknowledged commands, ${accounts.stored_only} stored without a reply`);
-    assert(accounts.acknowledged >= 20);
+    await accounts.check_file();
+    console.log(`20 kills, ${accounts.acknowledged} acknowledged commands, ${accounts.stored_only} stored without a reply, ${accounts.effects} effects`);
+    assert(accounts.acknowledged >= 20 && accounts.effects >= 8);
   });
 });

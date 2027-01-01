@@ -3,8 +3,8 @@
 set -euo pipefail
 compiler=$(realpath "$1")
 fixtures=$(realpath "$2")
-test "$(git -C "$fixtures" rev-parse HEAD)" = 9b092f4281961405e9e1a872f73b35101ca471c8
-test "$(git -C "$fixtures" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb20237f71034b8357
+test "$(git -C "$fixtures" rev-parse HEAD)" = b4c05c08ef246a6ff7e3d2407cc84a997a09add0
+test "$(git -C "$fixtures" rev-parse HEAD^{tree})" = 904adc09285faba086f7307c257f9c8768737a67
 cd "$fixtures"
 test "$(git hash-object expected.tsv)" = 83ee26c95723a519f9d4a1a2e6c7cd779624da8d
 work=$(mktemp -d)
@@ -71,8 +71,8 @@ printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if e is type Error{re
 printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw e;}}finally{return 0;}}' > bad-cleanup.atto
 printf 'pub fnc main(int a):int{try{return a+1;%s\n' "$handler" > bad-entry.atto
 printf 'pub fnc main():int{try{return 1+2;%s trailing\n' "$handler" > bad-trailing.atto
-printf '%s\n' 'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{}}' > bad-unmatched-return.atto
-printf '%s\n' 'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}' > bad-rethrow-binding.atto
+printf '%s\n' 'pub fnc main():int{try{return Integer.div_trunc(1,0);}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{}}' > bad-unmatched-return.atto
+printf '%s\n' 'pub fnc main():int{try{return Integer.div_trunc(1,0);}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}' > bad-rethrow-binding.atto
 for source in bad-*.atto; do
     status=0
     timeout 30 "$compiler" --typed-overflow-recovery-v1 "$source" > denied.ll 2> denial || status=$?

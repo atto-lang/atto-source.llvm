@@ -268,6 +268,7 @@ impl IrModule {
             .unwrap();
         }
         let mut intrinsics = BTreeSet::new();
+        let mut regions = BTreeSet::new();
         for (id, decl) in self.declarations.get_functions() {
             if let Some(function) = self.functions.get(&id) {
                 let mut emitter = Emitter {
@@ -275,6 +276,7 @@ impl IrModule {
                     function,
                     out: &mut out,
                     intrinsics: &mut intrinsics,
+                    regions: &mut regions,
                     temp: 0,
                 };
                 emitter.emit(&self.function_name(id)?, decl.linkage, sanitize_address)?;
@@ -294,6 +296,14 @@ impl IrModule {
         }
         for declaration in intrinsics {
             writeln!(out, "{declaration}").unwrap();
+        }
+        if !regions.is_empty() {
+            writeln!(out, "!0 = !{{!\"atto memory\"}}").unwrap();
+        }
+        for id in regions {
+            let (ty, tag) = (2 * id + 1, 2 * id + 2);
+            writeln!(out, "!{ty} = !{{!\"region {id}\", !0, i64 0}}").unwrap();
+            writeln!(out, "!{tag} = !{{!{ty}, !{ty}, i64 0}}").unwrap();
         }
         Ok(out)
     }
@@ -351,9 +361,19 @@ struct Emitter<'a> {
     function: &'a Function,
     out: &'a mut String,
     intrinsics: &'a mut BTreeSet<String>,
+    regions: &'a mut BTreeSet<u32>,
     temp: usize,
 }
 impl Emitter<'_> {
+    /// Keeps the alias region of a CLIF access. As in CLIF, accesses without
+    /// one form a region of their own: 0 here.
+    fn region(&mut self, inst: ir::Inst) -> String {
+        let dfg = &self.function.dfg;
+        let region = dfg.insts[inst].alias_region(dfg);
+        let id = region.map_or(0, |region| dfg.alias_regions[region].user_id);
+        self.regions.insert(id);
+        format!(", !tbaa !{}", 2 * id + 2)
+    }
     fn line(&mut self, line: impl std::fmt::Display) {
         writeln!(self.out, "  {line}").unwrap();
     }
@@ -745,16 +765,18 @@ impl Emitter<'_> {
             }
             InstructionData::Load { arg, offset, .. } if opcode == "load" => {
                 let pointer = self.pointer(arg, i64::from(offset))?;
+                let region = self.region(inst);
                 self.line(format!(
-                    "{} = load {}, ptr {pointer}, align 1",
+                    "{} = load {}, ptr {pointer}, align 1{region}",
                     output(self)?,
                     self.vtype(result()?)?
                 ));
             }
             InstructionData::Store { args, offset, .. } if opcode == "store" => {
                 let pointer = self.pointer(args[1], i64::from(offset))?;
+                let region = self.region(inst);
                 self.line(format!(
-                    "store {}, ptr {pointer}, align 1",
+                    "store {}, ptr {pointer}, align 1{region}",
                     self.typed(args[0])?
                 ));
             }
@@ -975,6 +997,75 @@ mod tests {
         let zero = remainder_program(1, 0, 0, 1);
         for optimize in ["-O0", "-O2"] {
             assert_eq!(run(&zero, optimize), None, "zero divisor {optimize}");
+        }
+    }
+
+    /// Writes 1 to a slot, 2 to a second address and reads the slot back.
+    fn two_regions(first: Option<u32>, second: Option<u32>) -> String {
+        let mut module = IrModule::new();
+        let mut signature = module.make_signature();
+        signature.params.extend([AbiParam::new(types::I64); 2]);
+        signature.returns.push(AbiParam::new(types::I64));
+        let name = module
+            .declare_function("regions", Linkage::Export, &signature)
+            .unwrap();
+        let mut context = module.make_context();
+        context.func.signature = signature;
+        let mut fbc = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut fbc);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        b.seal_block(entry);
+        let [first, second] = [first, second].map(|region| {
+            let region = region.map(|user_id| {
+                b.func.dfg.alias_regions.insert(ir::AliasRegionData {
+                    user_id,
+                    description: "test".into(),
+                })
+            });
+            MemFlagsData::new().with_alias_region(region)
+        });
+        let (one, two) = (b.ins().iconst(types::I64, 1), b.ins().iconst(types::I64, 2));
+        let (left, right) = (b.block_params(entry)[0], b.block_params(entry)[1]);
+        b.ins().store(first, one, left, 0);
+        b.ins().store(second, two, right, 0);
+        let read = b.ins().load(types::I64, first, left, 0);
+        b.ins().return_(&[read]);
+        b.finalize(module.target_config());
+        module.define_function(name, &mut context).unwrap();
+        module.finish_llvm(false).unwrap()
+    }
+
+    #[test]
+    fn a_store_changes_only_what_its_alias_region_holds() {
+        let optimized = |llvm: &str| {
+            let mut clang = Command::new("clang")
+                .args(["-O2", "-Wno-override-module", "-S", "-emit-llvm"])
+                .args(["-x", "ir", "-", "-o", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = clang.stdin.take().unwrap();
+            input.write_all(llvm.as_bytes()).unwrap();
+            drop(input);
+            let output = clang.wait_with_output().unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap()
+        };
+        for (first, second, apart) in [
+            (Some(1), Some(2), true),
+            (Some(1), None, true),
+            (Some(1), Some(1), false),
+            (None, None, false),
+        ] {
+            let text = optimized(&two_regions(first, second));
+            assert_eq!(
+                text.contains("ret i64 1"),
+                apart,
+                "{first:?} {second:?}\n{text}"
+            );
         }
     }
 }

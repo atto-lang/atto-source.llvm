@@ -2,7 +2,6 @@
 # A compiled program may print far more lines than the runtime's 1,024-record
 # queue holds. It must wait for its output, not fail, and a reader that never
 # reads must still end the run with a nonzero status.
-# LINES_PRINTED stays below the runtime's 65,536-string limit.
 set -euo pipefail
 export LC_ALL=C
 if [[ $# -ne 2 ]]; then
