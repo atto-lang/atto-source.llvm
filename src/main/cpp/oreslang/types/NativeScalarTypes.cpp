@@ -548,6 +548,8 @@ void validate_native_scalar_types(const Program& program) {
                 } else if (item.kind == Statement::Kind::Return) {
                     if (item.expression) require(expression(*item.expression, scope), result_type(fn), item.offset, "structured return type");
                     else if (!fn.returns_void) fail(item.offset, "non-void structured return requires value");
+                } else if (item.kind == Statement::Kind::Throw) {
+                    if (item.expression) require(expression(*item.expression, scope), scalar(ScalarType::String), item.offset, "throw message requires String");
                 } else if (item.kind == Statement::Kind::ForEach) {
                     const auto source = expression(*item.expression, scope);
                     if (source.kind != Kind::Array) fail(item.offset, "for-of requires an array");

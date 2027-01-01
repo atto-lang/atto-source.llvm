@@ -10,8 +10,8 @@ records="$root/src/main/cpp/oreslang/runtime/NativeRecordRegion.c"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-expected=('8\n4\n100\n' '8\n100\n' '8\n1\n100\n' '8\n3\n2\n100\n' '8\n4\n100\n')
-message=('' 'negative' 'always' 'reached' 'positive: too small')
+expected=('8\n4\n100\n' '8\n100\n' '8\n1\n100\n' '8\n3\n2\n100\n' '8\n4\n100\n' '8\n6\n100\n' '8\n5\n100\n')
+message=('' 'negative' 'always' 'reached' 'positive: too small' 'not allowed' 'no such case: six')
 for case in "${!expected[@]}"; do
     sed "s/SELECTED/$case/" "$fixture" > "$work/case.atto"
     "$compiler" "$work/case.atto" > "$work/guest.ll"
@@ -39,3 +39,12 @@ for case in "${!expected[@]}"; do
     done
     echo "NATIVE_UNCAUGHT_THROW_PASS case=$case"
 done
+
+# The message must be a String, and a refused program leaves no IR behind.
+printf 'pub fnc main(): int {\n    throw! new Error(1 + 2);\n}\n' > "$work/number.atto"
+if "$compiler" "$work/number.atto" > "$work/number.ll" 2> "$work/stderr"; then
+    echo "a message that is not a String was accepted"; exit 1
+fi
+test ! -s "$work/number.ll"
+grep -q 'throw message requires string' "$work/stderr" || { cat "$work/stderr"; exit 1; }
+echo "NATIVE_UNCAUGHT_THROW_PASS non-String message refused"

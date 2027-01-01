@@ -595,6 +595,21 @@ add_dependencies(tenant_vm_artifact_key_test tenant_vm_artifact_key_fixture)
 add_test(NAME tenant_vm_artifact_key_test COMMAND tenant_vm_artifact_key_test "$<TARGET_FILE:tenant_vm_artifact_key_fixture>")
 set_tests_properties(tenant_vm_artifact_key_test PROPERTIES TIMEOUT 30)
 
+# Receives that wait for a service of the host. The guest is never sanitized, see above.
+add_library(tenant_vm_waits_guest STATIC waits_guest.c)
+target_compile_options(tenant_vm_waits_guest PRIVATE -O1 -fno-stack-protector -Wno-gnu-designator -Wno-c99-designator -fno-sanitize=all)
+add_executable(tenant_vm_waits_test waits_test.cpp "${ROOT}/src/main/cpp/oreslang/runtime/TenantVm.cpp")
+target_link_libraries(tenant_vm_waits_test PRIVATE tenant_vm_waits_guest Threads::Threads)
+if(TENANT_VM_SANITIZE)
+    target_compile_options(tenant_vm_waits_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(tenant_vm_waits_test PRIVATE -fsanitize=address,undefined)
+endif()
+if(TENANT_VM_TSAN)
+    target_compile_options(tenant_vm_waits_test PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+    target_link_options(tenant_vm_waits_test PRIVATE -fsanitize=thread)
+endif()
+add_test(NAME tenant_vm_waits_test COMMAND tenant_vm_waits_test)
+set_tests_properties(tenant_vm_waits_test PROPERTIES TIMEOUT 120)
 # Hot upgrade: three versions of one program, loaded as a host loads them.
 add_executable(tenant_vm_upgrade_test upgrade_test.cpp "${ROOT}/src/main/cpp/oreslang/runtime/TenantVm.cpp"
     "${ROOT}/src/main/cpp/oreslang/runtime/TenantVmGuestLoader.cpp")

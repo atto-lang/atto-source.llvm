@@ -1059,6 +1059,9 @@ AttoSavedStatusV1 atto_saved_open(int count, const char *const *list, AttoSavedH
 #if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
         open_files(context);
 #endif
+#if defined(ATTO_SOURCE_ENV) && ATTO_SOURCE_ENV
+        open_environment(context.config.env);
+#endif
         require(load_descriptors(context) && load_pipe_descriptors(context) && load_mail_descriptors(context));
         open_vm(context);
         *out = host.release();

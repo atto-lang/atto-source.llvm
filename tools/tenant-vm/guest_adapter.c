@@ -92,10 +92,11 @@ void w2c_env_oreslang_vm_stop(struct w2c_env* env, uint64_t target) {
     if (!__atomic_load_n(&g_host, __ATOMIC_RELAXED)->stop(target)) wasm_rt_trap(WASM_RT_TRAP_OOB);
 }
 /* The same for actors with typed messages, which are told of a refusal: 1 if accepted. The message is in the
- * actor's own memory. The host checks that the offset is in this actor's region, and clamps it. */
+ * actor's own memory. The host checks that the offset is in this actor's region, and clamps it. A service of the host can
+ * also answer -1, see TenantVmGuestAbi.h. */
 uint32_t w2c_env_atto_vm_send(struct w2c_env* env, uint64_t target, uint32_t at, uint32_t length) {
     if ((uint64_t)at + length > ORES_VM_MEMORY_BYTES) wasm_rt_trap(WASM_RT_TRAP_OOB);
-    return __atomic_load_n(&g_host, __ATOMIC_RELAXED)->send(target, env->region + at, length) ? 1 : 0;
+    return (uint32_t)__atomic_load_n(&g_host, __ATOMIC_RELAXED)->send(target, env->region + at, length);
 }
 uint32_t w2c_env_atto_vm_stop(struct w2c_env* env, uint64_t target) {
     (void)env;
@@ -220,7 +221,7 @@ static const OresVmGuestKind kinds[] = {
 typedef struct {
     uint32_t version;
     uint32_t lengths[2];
-    uint32_t reserved;
+    uint16_t waits[2]; /* receives that wait for an answer, see AttoVmKindContract */
     uint64_t turns; /* messages ever given to this actor, also those whose turn failed */
     uint8_t slots[2][ORES_VM_STATE_BYTES];
 } Stored;
@@ -258,6 +259,10 @@ static void commit(const OresVmHostApi* host, Blob* blob, Stored* stored) {
     ORES_VM_COMMIT_FAULT_POINT(blob->ready ? stored->turns : 0, 0); /* once, not again when it restarts */
     memcpy(stored->slots[committed & 1] + length / 2, block + length / 2, length - length / 2);
     stored->lengths[committed & 1] = length;
+#if defined(ORES_VM_WAITS)
+    const uint32_t waits = w2c_guest_atto_waiting(&blob->instance);
+    stored->waits[committed & 1] = (uint16_t)(waits < UINT16_MAX ? waits : UINT16_MAX);
+#endif
     host->commit(offsetof(Stored, version), committed);
 }
 static void restore(Blob* blob, const Stored* stored, uint32_t version) {
@@ -341,6 +346,11 @@ __attribute__((visibility("default"))) const OresVmGuestModule ores_vm_guest_mod
 /* One line for each kind: the digests of its interface and of its state, its messages, and how its state can change. */
 #define ATTO_VM_TAKEN_OVER_AT offsetof(Blob, taken_over)
 #define ATTO_VM_MIGRATE_AT offsetof(Blob, migrate)
+#if defined(ORES_VM_WAITS)
+#define ATTO_VM_WAITS_AT offsetof(Stored, waits)
+#else
+#define ATTO_VM_WAITS_AT 0
+#endif
 static const AttoVmKindContract contracts[] = {
 #include "contract.inc"
 };

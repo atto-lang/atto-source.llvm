@@ -1,8 +1,16 @@
 name: Actual retirement observer mutations (HOST_ONLY)
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
-    paths: ['verification/retirement-observer-mutations.mjs', '.github/workflows/retirement-observer-mutations.yml', 'src/**', 'runtime/**', 'tests/**', 'verification/PhysicalReceiptRaceProduct/**', 'verification/physical_receipt_race_product_test.cpp']
+    paths:
+      - verification/retirement-observer-mutations.mjs
+      - .github/workflows/retirement-observer-mutations.yml
+      - verification/PhysicalReceiptRaceProduct/**
+      - verification/physical_receipt_race_product_test.cpp
+  schedule:
+    - cron: 39 3 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

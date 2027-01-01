@@ -47,7 +47,11 @@ typedef struct {
      * separate ABI version. Never treat an Offset32 as an ActorRef. */
     int (*free)(uint32_t offset, uint32_t bytes, uint32_t alignment);
     /* Copy [offset, offset+length) to an actor in THIS VM. 1 if admitted. Other tenants'
-     * actors cannot be named: a reference only resolves within the caller's VM. */
+     * actors cannot be named: a reference only resolves within the caller's VM.
+     *
+     * The target ~kind, for a kind of this module, is the host's service of that kind in this VM. A guest that does not
+     * know a reference to one reaches it so. Then 0 means that this VM has no such service, and -1 that the service does
+     * not take this message, or none now. */
     int (*send)(uint64_t target, uint32_t offset, uint32_t length);
     /* New actor in this VM. 0 when refused. */
     uint64_t (*spawn)(uint32_t kind);
@@ -126,8 +130,12 @@ typedef struct {
  * fields over by name and start new ones from their literals, or the number of a block of this kind, counted from 1. Then 3
  * bytes for each cell of the version whose code does not run: its form, and its number in the count of the code that runs, low
  * byte first. They are in the order of the stored bytes that this turn reads, or for a downgrade block those that it
- * writes. What the turn commits is what the other version goes on with. A turn that fails changes nothing. */
-#define ATTO_VM_CONTRACT_VERSION 3u
+ * writes. What the turn commits is what the other version goes on with. A turn that fails changes nothing.
+ *
+ * An actor can have receives that wait for an answer. What they need again is in its stored bytes, and how many they are is
+ * at `waits_at` there: two uint16_t, of which the one at `value & 1` belongs to what the commit of `value` stored. The host
+ * reads it with that commit. While any waits, an actor that is stopped gets its answers before it ends. */
+#define ATTO_VM_CONTRACT_VERSION 4u
 typedef struct {
     uint8_t digest[32];  /* of its name and type */
     uint32_t cells;
@@ -152,6 +160,7 @@ typedef struct {
     const AttoVmField* fields; /* in the order of the stored bytes */
     uint32_t block_count;
     const AttoVmBlock* blocks;
+    uint32_t waits_at; /* 0: no receive of this kind waits */
 } AttoVmKindContract;
 typedef struct {
     uint32_t version;
