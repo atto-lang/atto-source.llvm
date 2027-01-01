@@ -30,6 +30,26 @@ Both versions need the same state fields, by name, type and order, and the same
 `serial`, `unary` and isolation. Otherwise the answer is `INCOMPATIBLE` and
 nothing changes. There is no state migration for HTTP actors yet.
 
+## Not in line with general actors yet
+
+A general actor keeps a copy of its state from before the upgrade until the new
+code has proven itself (atto-spec chapter 27, section 3.5). An HTTP actor does
+not:
+
+- **No copy.** The state stays in place and the new code changes it there. A
+  rollout back to the old image gives the old code the present state. There is no
+  `restore`, `accept` or `kept`.
+- **No way back by itself.** An HTTP actor whose receive fails answers that
+  request with an error and goes on, on the same code and with what the failed
+  receive had already written. It has no failure count, no restart and no
+  rollback of a failed turn.
+- **No time limit.** An actor waits for its old receives for as long as they
+  take, as `--actor-drain-ms` does not exist here. One more receive can start on
+  the old code before it begins to wait.
+
+Code that keeps nothing in its state, like a proxy worker, loses nothing by the
+first point. For other HTTP actors, do not count on going back to the old state.
+
 ## Using it
 
 ```sh
