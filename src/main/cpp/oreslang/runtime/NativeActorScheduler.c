@@ -4131,23 +4131,12 @@ int ores_native_actor_scheduler_reclaim_supervised_leaf_v1(
     return reclaimed;
 }
 
-/* A bound supervisor can reclaim a normally stopped leaf on its own CONTROL
- * carrier after trusted external heap/frame finalization. WAKE and retained
- * DATA are supported only after all scheduler-owned escrow is empty. */
-int ores_native_actor_scheduler_reclaim_stopped_leaf_v1(
-        OresNativeActorScheduler* s, OresNativeActorRef supervisor, OresNativeActorRef actor) {
-    if (!s || executing_kind != TURN_CONTROL ||
-            !ores_native_actor_scheduler_is_current_actor(s, supervisor)) return 0;
-    lock(s);
-    int ok = !s->retired && s->wake_callback && s->cleanup_callback && !s->task_callback
-        && matching(s, supervisor) && matching(s, actor)
-        && supervisor.actor_slot != actor.actor_slot;
-    ActorLane* a = ok ? &s->actors[actor.actor_slot] : NULL;
-    if (ok) ok = a->retired && a->terminal_valid
+/* Requires scheduler lock. Nothing of a normally stopped actor is left: no turn,
+ * mail, task, wake, retained DATA, loan or waiter, and no child names it. */
+static int stopped_leaf_locked(const OresNativeActorScheduler* s, const ActorLane* a,
+                               OresNativeActorRef actor) {
+    int ok = a->retired && a->terminal_valid
         && a->terminal.kind == ORES_NATIVE_TERMINATION_STOPPED && a->supervisor_bound
-        && a->supervisor.scheduler_domain == supervisor.scheduler_domain
-        && a->supervisor.actor_slot == supervisor.actor_slot
-        && a->supervisor.generation == supervisor.generation
         && !a->failure_state && a->failure_next == RQ_NIL
         && a->failure_tail == RQ_NIL && !a->active && !a->carrier_owner_valid
         && !lane_has_work(a) && !a->wake_live && !a->wake_ready && !a->retained_live
@@ -4166,6 +4155,9 @@ int ores_native_actor_scheduler_reclaim_stopped_leaf_v1(
             if (a->rq_in[k] || a->rq_next[k] != RQ_NIL || a->rq_prev[k] != RQ_NIL) ok = 0;
         for (size_t k = 0; k < s->wake_credits_per_actor; ++k) {
             const WakeCredit* w = &a->wakes[k];
+            /* The first free credit is always taken, so none after one that
+             * was never used was used either. Leave their pages untouched. */
+            if (w->state == WAKE_EMPTY && !w->generation) break;
             if (w->state != WAKE_EMPTY || w->timer || w->io_watch || w->channel_queue ||
                     w->critical_slot1 || s->scalar_join.waiter == w) ok = 0;
         }
@@ -4173,9 +4165,44 @@ int ores_native_actor_scheduler_reclaim_stopped_leaf_v1(
             if (a->retained[k].state != RETAINED_EMPTY || a->retained[k].execution_id
                     || a->retained[k].cleanup_reserved) ok = 0;
     }
+    return ok;
+}
+
+/* A bound supervisor can reclaim a normally stopped leaf on its own CONTROL
+ * carrier after trusted external heap/frame finalization. WAKE and retained
+ * DATA are supported only after all scheduler-owned escrow is empty. */
+int ores_native_actor_scheduler_reclaim_stopped_leaf_v1(
+        OresNativeActorScheduler* s, OresNativeActorRef supervisor, OresNativeActorRef actor) {
+    if (!s || executing_kind != TURN_CONTROL ||
+            !ores_native_actor_scheduler_is_current_actor(s, supervisor)) return 0;
+    lock(s);
+    int ok = !s->retired && s->wake_callback && s->cleanup_callback && !s->task_callback
+        && matching(s, supervisor) && matching(s, actor)
+        && supervisor.actor_slot != actor.actor_slot;
+    ActorLane* a = ok ? &s->actors[actor.actor_slot] : NULL;
+    if (ok) ok = a->supervisor.scheduler_domain == supervisor.scheduler_domain
+        && a->supervisor.actor_slot == supervisor.actor_slot
+        && a->supervisor.generation == supervisor.generation
+        && stopped_leaf_locked(s, a, actor);
     const int reclaimed = ok && reclaim_leaf_locked(s, a);
     unlock(s);
     return reclaimed;
+}
+
+int ores_native_actor_scheduler_reclaim_ended_leaf_v1(
+        OresNativeActorScheduler* s, OresNativeActorRef actor) {
+    if (!s || ores_native_actor_scheduler_is_current_actor(s, actor)) return 0;
+    lock(s);
+    int result = 0;
+    if (!s->retired && s->task_callback && matching(s, actor)) {
+        ActorLane* a = &s->actors[actor.actor_slot];
+        if (a->retired && a->active)
+            result = -1;
+        else if (!a->cooperate_handle && stopped_leaf_locked(s, a, actor))
+            result = reclaim_leaf_locked(s, a);
+    }
+    unlock(s);
+    return result;
 }
 
 #ifdef ORES_NATIVE_COVERAGE_LIFECYCLE_V1

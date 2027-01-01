@@ -848,6 +848,10 @@ struct OresSourceRootContextV1 {
     std::vector<MailUnloadedImage> mail_unloaded_images; // guarded by mailbox_mutex
 #endif
     std::vector<LocalActor *> mail_slots;
+    // Slots of actors that have ended, oldest first, and of those the ones that
+    // the scheduler has given back. Guarded by mailbox_mutex.
+    std::deque<OresNativeActorRef> ended_slots;
+    std::vector<size_t> free_slots;
     size_t mail_outstanding = 0; // accepted messages and start hooks not settled
     bool mail_failed = false;
     OresNativeWakeTicket drain_waiter{};
@@ -1978,24 +1982,30 @@ bool same_actor_ref(OresNativeActorRef a, OresNativeActorRef b) {
 // is published. Worker-owned children also register their exact parent in
 // the VM's finalization/terminal receipt authority.
 OresNativeActorRef spawn_registered_actor_locked(OresSourceRootContextV1 &context,
-                                                 OresNativeActorRef parent, bool under_workers) {
+                                                 OresNativeActorRef parent, bool under_workers, bool reuse = false) {
     OresNativeActorRef actor{};
+    const size_t slot = reuse ? context.free_slots.back() : context.next_actor_slot;
+    const auto take = [&] {
+        if (reuse)
+            context.free_slots.pop_back();
+        else
+            ++context.next_actor_slot;
+    };
     if (under_workers) {
-        actor = ores_native_vm_spawn_supervised(context.vm, ORES_NATIVE_VM_MAIN,
-                                               context.next_actor_slot, parent);
+        actor = ores_native_vm_spawn_supervised(context.vm, ORES_NATIVE_VM_MAIN, slot, parent);
     } else {
-        actor = ores_native_actor_scheduler_spawn(context.scheduler, context.next_actor_slot);
+        actor = ores_native_actor_scheduler_spawn(context.scheduler, slot);
         if (actor.scheduler_domain
                 && !ores_native_actor_scheduler_bind_supervisor(context.scheduler, parent, actor)) {
             // Preserve the legacy unpublished-slot failure path. A burned
             // slot is never reissued without a generation-fenced reclaim.
-            ++context.next_actor_slot;
+            take();
             require(ores_native_actor_scheduler_stop_sealed(context.scheduler, actor));
             return {};
         }
     }
     if (actor.scheduler_domain)
-        ++context.next_actor_slot;
+        take();
     return actor;
 }
 void mark_worker_panic_locked(LocalActor &actor, uint64_t correlation) {
@@ -5945,6 +5955,21 @@ extern "C" int32_t ores_source_cli_pipe_emit_result(void) {
 static const MailImage *mail_caller(OresSourceRootContextV1 &context) {
     return active_task && active_task->image ? active_task->image : context.mail_program;
 }
+// Looks for the slot of an ended actor. False if one may come free in a moment.
+static bool mail_free_slot_locked(OresSourceRootContextV1 &context) {
+    for (auto left = context.ended_slots.size(); left && context.free_slots.empty(); --left) {
+        const auto ref = context.ended_slots.front();
+        context.ended_slots.pop_front();
+        const int reclaimed = ores_native_actor_scheduler_reclaim_ended_leaf_v1(context.scheduler, ref);
+        if (reclaimed > 0) {
+            // No reference is left that could be taken for the slot's next actor.
+            std::exchange(context.mail_slots[ref.actor_slot], nullptr)->ref = {};
+            context.free_slots.push_back(ref.actor_slot);
+        } else if (reclaimed < 0)
+            context.ended_slots.push_back(ref);
+    }
+    return !context.free_slots.empty() || context.ended_slots.empty();
+}
 static int32_t mail_reserve(OresSourceRootContextV1 &context, int64_t caller, uint64_t index, bool workers, LocalActor *&out,
                             std::vector<ores::source_transfer::FrozenValue> values = {}) {
     const auto &image = *mail_caller(context);
@@ -5967,12 +5992,19 @@ static int32_t mail_reserve(OresSourceRootContextV1 &context, int64_t caller, ui
             return ORES_SOURCE_OP_ERROR;
         }
     }
-    std::lock_guard<std::mutex> guard(context.mailbox_mutex);
+    std::unique_lock<std::mutex> guard(context.mailbox_mutex);
+    const auto full = [&] { return !entry.isolated && context.next_actor_slot > max_actor_slots; };
+    while (full() && !mail_free_slot_locked(context)) {
+        // An actor has ended, and its last turn is just returning.
+        guard.unlock();
+        std::this_thread::yield();
+        guard.lock();
+    }
     OresNativeActorRef parent{};
     const auto admission = spawn_parent_locked(context, under_workers, parent);
     if (admission != ORES_SOURCE_OP_OK)
         return admission;
-    if (!entry.isolated && context.next_actor_slot > max_actor_slots) {
+    if (full() && context.free_slots.empty()) {
         (caller ? active_task->operation_failure : context.terminal_failure) =
             io_failure(EAGAIN, "E_SPAWN_QUOTA: native actor limit");
         return ORES_SOURCE_OP_DENIED;
@@ -5994,7 +6026,7 @@ static int32_t mail_reserve(OresSourceRootContextV1 &context, int64_t caller, ui
     }
     entry.owner_task = caller;
     entry.under_workers = under_workers;
-    entry.ref = entry.isolated ? claim.pool->ref : spawn_registered_actor_locked(context, parent, entry.under_workers);
+    entry.ref = entry.isolated ? claim.pool->ref : spawn_registered_actor_locked(context, parent, entry.under_workers, full());
     if (!entry.ref.scheduler_domain)
         return ORES_SOURCE_OP_DENIED;
     const auto id = entry.id;

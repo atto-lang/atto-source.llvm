@@ -1,0 +1,74 @@
+// Each receive has room for as many arrays as the compiler counted. These make
+// none, a few, just more than one region of 64, and a number nobody can count.
+fnc pair(int n): Array<int> { return [n, n + 1]; }
+fnc ten(int n): int {
+  val a = pair(n); val b = pair(n); val c = pair(n); val d = pair(n); val e = pair(n);
+  val f = pair(n); val g = pair(n); val h = pair(n); val i = pair(n); val j = pair(n);
+  return a.get(1) + b.get(1) + c.get(1) + d.get(1) + e.get(1) + f.get(1) + g.get(1) + h.get(1) + i.get(1) + j.get(1);
+}
+fnc nested(int n): Array<Array<int>> {
+  if n eq 0 { return new Array<Array<int>>(); }
+  let mut Array<Array<int>> all = nested(n - 1);
+  all.add(pair(n));
+  return all;
+}
+fnc fib(int n): int { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+define actor Plain receives int as
+  state { let int sum = 0; }
+  receive(ActorMail<int> mail): void using state.write {
+    val int sum = self.handle_state(critical-write |s| -> { set s.sum <- s.sum + mail.value; return s.sum; });
+    stdio.println("plain " + to_string(sum + fib(10)));
+  }
+end
+define actor Few receives int as
+  receive(ActorMail<int> mail): void {
+    val Array<int> numbers = [mail.value, 2, 3];
+    val String text = "a,b,c";
+    val words = text.split_literal(",");
+    val points = "ab".codepoints();
+    stdio.println("few " + to_string(numbers.get(0) + words.size + points.get(0)));
+  }
+end
+define actor Many receives int as
+  receive(ActorMail<int> mail): void {
+    val int n = mail.value;
+    val Array<int> first = [n];
+    val int sum = ten(n) + ten(n) + ten(n) + ten(n) + ten(n) + ten(n) + ten(n);
+    val Array<int> last = [n];
+    stdio.println("many " + to_string(sum + first.get(0) + last.get(0)));
+  }
+end
+define actor Loop receives int as
+  receive(ActorMail<int> mail): void {
+    let mut Array<Array<int>> all = new Array<Array<int>>();
+    for (let int i = 0; i < 300; set i <- i + 1) { all.add(pair(i)); }
+    stdio.println("loop " + to_string(all.get(299).get(1)));
+  }
+end
+define actor Deep receives int as
+  receive(ActorMail<int> mail): void { stdio.println("deep " + to_string(nested(mail.value).size)); }
+end
+define class Numbers as
+  pub val Array<int> all;
+end
+define actor Listener receives Numbers as
+  receive(ActorMail<Numbers> mail): void { stdio.println("heard " + to_string(mail.value.all.get(2))); }
+end
+define actor Keeper receives int as
+  state { let Array<int> log = new Array<int>(); let Array<int> twice = new Array<int>(); }
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    val Array<int> more = [mail.value, mail.value];
+    self.handle_state(critical-write |s| -> { s.log.add(more.get(0)); s.twice.add(more.get(0) + more.get(1)); });
+    val int sum = self.handle_state(critical-read |s| -> s.log.size * 100 + s.twice.get(s.twice.size - 1));
+    stdio.println("keeper " + to_string(sum));
+  }
+end
+pub fnc main(): int {
+  val plain = spawn Plain(); val few = spawn Few(); val many = spawn Many(); val loop_ = spawn Loop();
+  val deep = spawn Deep(); val listener = spawn Listener(); val keeper = spawn Keeper();
+  plain.send(1); plain.send(2);
+  few.send(1); many.send(1); loop_.send(1); deep.send(200);
+  listener.send(new Numbers([1, 2, 3]));
+  keeper.send(1); keeper.send(2);
+  return 0;
+}

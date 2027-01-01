@@ -520,6 +520,8 @@ void mail_drop_slot_locked(OresSourceRootContextV1 &context, LocalActor &actor) 
 }
 // The slots a finished or failed frame, or main (0), still holds.
 void mail_drop_slots_locked(OresSourceRootContextV1 &context, int64_t owner) {
+    if (!context.mail_unspawned)
+        return;
     for (auto &[id, actor] : context.actors)
         if (actor.mail && actor.owner_task == owner)
             mail_drop_slot_locked(context, actor);
@@ -817,11 +819,15 @@ void mail_end(OresSourceRootContextV1 &context, LocalActor &actor, bool failed) 
     mail.unread = 0;
     for (auto &message : mail.inbox)
         wipe(message.payload);
-    mail.inbox.clear();
-    mail.reserved = mail.waiting_bytes = 0;
+    // The entry of an ended actor stays, for those who still have its id. An
+    // empty queue would keep a block of memory in it.
+    mail.inbox = std::deque<MailMessage>();
+    mail.held = decltype(mail.held)();
+    mail.failures = std::deque<uint64_t>();
+    mail.waiting_bytes = mail.reserved = 0;
     for (auto &value : actor.init_values)
         wipe(value);
-    actor.init_values.clear();
+    actor.init_values = decltype(actor.init_values)();
     if (!actor.init_completed) {
         actor.init_completed = true;
         actor.init_error = Failure{failed ? EIO : ECANCELED, "actor " + mail.name + (failed ? " failed to start" : " stopped before it was ready")};
@@ -1260,6 +1266,9 @@ void mail_next(OresSourceRootContextV1 &context, LocalActor &actor) {
         if (actor.isolated)
             --context.isolated_actors; // whoever waits for its end may start another
         require(ores_native_actor_scheduler_stop_sealed(actor_scheduler(context, actor), actor.ref));
+        // One that a worker scope owns keeps its slot for the receipt of its end.
+        if (!actor.isolated && !actor.under_workers)
+            context.ended_slots.push_back(actor.ref);
         mail_notify_locked(context, mail);
         if (!context.mail_outstanding)
             publish_waiter(context, context.drain_waiter);

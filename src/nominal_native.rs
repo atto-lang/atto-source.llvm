@@ -68,21 +68,31 @@ const ARRAY_SLOT_BITS: i64 = 17;
 const ARRAY_SLOT_MASK: i64 = (1 << ARRAY_SLOT_BITS) - 1;
 const ARRAY_GENERATION_LIMIT: i64 = (1 << (63 - ARRAY_SLOT_BITS)) - 1;
 const _: () = assert!(ROOT_ARRAY_LIMIT <= ARRAY_SLOT_MASK);
+// The context starts with its counters and its regions. Behind them is a part of
+// ARRAY_PART_BYTES for each region: the tokens of its arrays, then their
+// generations. A frame that makes few arrays has only the parts it can use, and
+// ARRAY_CAPACITY says how many arrays fit.
 const ARRAY_COUNT: i32 = 0;
 const REGION_COUNT: i32 = 8;
 const ARRAY_GENERATION: i32 = 16;
 const ARRAY_MARK_COUNT: i32 = 24;
 const ARRAY_MARK_REGIONS: i32 = 32;
 const ARRAY_SCRATCH_ACTIVE: i32 = 40;
-const ARRAY_REGIONS: i32 = 48;
-const ARRAY_TOKENS: i32 = ARRAY_REGIONS + ROOT_REGION_LIMIT as i32 * 8;
-const ARRAY_GENERATIONS: i32 = ARRAY_TOKENS + ROOT_ARRAY_LIMIT as i32 * 8;
-const ARRAY_CLI_ROOT: i32 = ARRAY_GENERATIONS + ROOT_ARRAY_LIMIT as i32 * 8;
-const ARRAY_CLI_SCRATCH: i32 = ARRAY_CLI_ROOT + 8;
-const ARRAY_ACTOR_STATE: i32 = ARRAY_CLI_SCRATCH + 8;
+const ARRAY_CLI_ROOT: i32 = 48;
+const ARRAY_CLI_SCRATCH: i32 = 56;
+const ARRAY_ACTOR_STATE: i32 = 64;
 /// The generation of the first array made in the open scratch turn.
-const ARRAY_SCRATCH_GENERATION: i32 = ARRAY_ACTOR_STATE + 8;
-const ARRAY_CONTEXT_BYTES: i32 = ARRAY_SCRATCH_GENERATION + 8;
+const ARRAY_SCRATCH_GENERATION: i32 = 72;
+const ARRAY_CAPACITY: i32 = 80;
+const ARRAY_REGIONS: i32 = 88;
+const ARRAY_TOKENS: i32 = ARRAY_REGIONS + ROOT_REGION_LIMIT as i32 * 8;
+const ARRAY_GENERATIONS: i32 = ARRAY_TOKENS + ARRAYS_PER_REGION as i32 * 8;
+const ARRAY_PART_BYTES: i64 = ARRAYS_PER_REGION * 16;
+const ARRAY_CONTEXT_BYTES: i32 = array_context_bytes(ROOT_ARRAY_LIMIT);
+/// The size of a context with room for `capacity` arrays, in whole regions.
+const fn array_context_bytes(capacity: i64) -> i32 {
+    ARRAY_TOKENS + (capacity / ARRAYS_PER_REGION * ARRAY_PART_BYTES) as i32
+}
 fn declare(
     module: &mut IrModule,
     name: &str,
@@ -132,6 +142,18 @@ fn indexed_address(
     let start = builder.ins().iadd_imm_s(context, i64::from(offset));
     let displacement = builder.ins().ishl_imm_s(index, 3);
     builder.ins().iadd(start, displacement)
+}
+/// Where the token of an array is, or with ARRAY_GENERATIONS its generation.
+fn array_address(
+    builder: &mut FunctionBuilder<'_>,
+    context: Value,
+    offset: i32,
+    slot: Value,
+) -> Value {
+    // Every region before this one adds its tokens and as many generations.
+    let before = builder.ins().band_imm_s(slot, -ARRAYS_PER_REGION);
+    let index = builder.ins().iadd(slot, before);
+    indexed_address(builder, context, offset, index)
 }
 fn region_address(builder: &mut FunctionBuilder<'_>, context: Value, slot: Value) -> Value {
     let index = builder.ins().ushr_imm_s(slot, 6);
@@ -831,7 +853,7 @@ impl Lower<'_, '_> {
             .icmp(IntCC::UnsignedLessThanOrEqual, slot_one, count);
         guard(self.builder, admitted, self.fail);
         let slot = self.builder.ins().iadd_imm_s(slot_one, -1);
-        let generation_slot = indexed_address(self.builder, context, ARRAY_GENERATIONS, slot);
+        let generation_slot = array_address(self.builder, context, ARRAY_GENERATIONS, slot);
         let expected = self
             .builder
             .ins()
@@ -843,7 +865,7 @@ impl Lower<'_, '_> {
             .builder
             .ins()
             .load(I64, MemFlagsData::new(), address, 0);
-        let address = indexed_address(self.builder, context, ARRAY_TOKENS, slot);
+        let address = array_address(self.builder, context, ARRAY_TOKENS, slot);
         let token = self
             .builder
             .ins()
@@ -858,7 +880,7 @@ impl Lower<'_, '_> {
         let context = self.array_context.ok_or("E_NOMINAL_ARRAY_CONTEXT")?;
         let slot = self.builder.ins().band_imm_s(array, ARRAY_SLOT_MASK);
         let slot = self.builder.ins().iadd_imm_s(slot, -1);
-        let address = indexed_address(self.builder, context, ARRAY_TOKENS, slot);
+        let address = array_address(self.builder, context, ARRAY_TOKENS, slot);
         let zero = constant(self.builder, 0);
         self.builder
             .ins()
@@ -939,10 +961,14 @@ impl Lower<'_, '_> {
             .builder
             .ins()
             .load(I64, MemFlagsData::new(), context, ARRAY_COUNT);
-        let admitted =
+        let capacity =
             self.builder
                 .ins()
-                .icmp_imm_s(IntCC::UnsignedLessThan, count, ROOT_ARRAY_LIMIT);
+                .load(I64, MemFlagsData::new(), context, ARRAY_CAPACITY);
+        let admitted = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, count, capacity);
         guard(self.builder, admitted, self.fail);
         let region_slot = region_address(self.builder, context, count);
         // Regions stay open when their arrays are freed, so this one may be open.
@@ -973,7 +999,7 @@ impl Lower<'_, '_> {
             .builder
             .ins()
             .load(I64, MemFlagsData::new(), region_slot, 0);
-        let address = indexed_address(self.builder, context, ARRAY_TOKENS, count);
+        let address = array_address(self.builder, context, ARRAY_TOKENS, count);
         let status = call(self.builder, arrays.new, &[region, address]);
         zero_guard(self.builder, status, self.fail);
         let token = self
@@ -984,7 +1010,7 @@ impl Lower<'_, '_> {
             self.builder
                 .ins()
                 .load(I64, MemFlagsData::new(), context, ARRAY_GENERATION);
-        let generation_slot = indexed_address(self.builder, context, ARRAY_GENERATIONS, count);
+        let generation_slot = array_address(self.builder, context, ARRAY_GENERATIONS, count);
         self.builder
             .ins()
             .store(MemFlagsData::new(), generation, generation_slot, 0);
@@ -2755,7 +2781,7 @@ fn drop_arrays_to(
     builder.switch_to_block(drop_block);
     builder.seal_block(drop_block);
     let next = builder.ins().iadd_imm_s(count, -1);
-    let address = indexed_address(builder, context, ARRAY_TOKENS, next);
+    let address = array_address(builder, context, ARRAY_TOKENS, next);
     let token = builder.ins().load(I64, MemFlagsData::new(), address, 0);
     let address = region_address(builder, context, next);
     let region = builder.ins().load(I64, MemFlagsData::new(), address, 0);
@@ -2874,6 +2900,9 @@ fn first_array_generation() -> i64 {
     1
 }
 fn init_array_context(builder: &mut FunctionBuilder<'_>, context: Value) {
+    init_array_context_of(builder, context, ROOT_ARRAY_LIMIT);
+}
+fn init_array_context_of(builder: &mut FunctionBuilder<'_>, context: Value, capacity: i64) {
     let zero = constant(builder, 0);
     let first = constant(builder, first_array_generation());
     for offset in [
@@ -2894,6 +2923,10 @@ fn init_array_context(builder: &mut FunctionBuilder<'_>, context: Value) {
     builder
         .ins()
         .store(MemFlagsData::new(), first, context, ARRAY_GENERATION);
+    let capacity = constant(builder, capacity);
+    builder
+        .ins()
+        .store(MemFlagsData::new(), capacity, context, ARRAY_CAPACITY);
 }
 
 fn emit_wrapper(

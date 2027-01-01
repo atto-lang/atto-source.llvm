@@ -95,6 +95,7 @@ struct RootLayout {
     scratch: i32,
     initialized: i32,
     array_offset: Option<i32>,
+    array_capacity: i64,
     select_cursors: i32,
 }
 /// The functions that run inside this frame: where their slots are, and how many.
@@ -160,11 +161,21 @@ impl RootLayout {
                 scratch: locals + 8,
                 initialized: locals + 16,
                 array_offset: arrays.then_some(array_offset),
+                array_capacity: ROOT_ARRAY_LIMIT,
                 select_cursors,
             },
             inline_offsets,
             rounds,
         ))
+    }
+    /// A task has a frame of its own, and an actor one for every receive, so
+    /// each has room only for the arrays it can make.
+    fn with_array_capacity(mut self, capacity: i64) -> Self {
+        if let Some(offset) = self.array_offset {
+            self.array_capacity = capacity;
+            self.bytes = i64::from(offset + array_context_bytes(capacity));
+        }
+        self
     }
 }
 
@@ -4631,6 +4642,11 @@ fn emit_task(
     let (init, resume, retire) = *graph.tasks.get(&index).ok_or("E_TASK_CALLBACK")?;
     let (layout, inline_offsets, rounds) =
         RootLayout::for_function(function, imports.arrays.is_some(), program, graph)?;
+    let layout = layout.with_array_capacity(graph.lifetimes.task_capacity(
+        program,
+        task,
+        mail::state_arrays(program, index),
+    ));
     if let Some(prepare) = graph.task_v2_prepare.get(&index).copied() {
         let mut ctx = module.make_context();
         ctx.func.signature = module
@@ -4661,7 +4677,7 @@ fn emit_task(
         );
         let offset = layout.array_offset.ok_or("E_TASK_V2_ARRAY_OWNER")?;
         let array = b.ins().iadd_imm_s(storage, i64::from(offset));
-        init_array_context(&mut b, array);
+        init_array_context_of(&mut b, array, layout.array_capacity);
         let arrays = mail::state_arrays(program, index);
         if arrays != 0 {
             mail::attach_state_arrays(&mut b, &runtime, array, arrays, fail)?;
@@ -4737,7 +4753,7 @@ fn emit_task(
     b.ins()
         .store(MemFlagsData::new(), one, storage, layout.initialized);
     if let (Some(arrays), true) = (array_context, task.layout.is_none()) {
-        init_array_context(&mut b, arrays);
+        init_array_context_of(&mut b, arrays, layout.array_capacity);
     }
     let mut lower = Lower {
         builder: &mut b,

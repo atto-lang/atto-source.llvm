@@ -278,7 +278,58 @@ static void run_normal_stop_reclaim(void) {
     CHECK(ores_native_actor_scheduler_try_destroy(f.scheduler));
 }
 
+/* A host that keeps its own record of ended actors gets their slots back from
+ * any other turn or thread, but only once nothing of the actor is left. */
+typedef struct {
+    OresNativeActorScheduler *scheduler;
+    OresNativeActorRef child;
+    atomic_int hold, ended;
+} EndedFixture;
+
+static void ended_data(void *ctx, size_t slot, uint64_t payload) {
+    EndedFixture *f = ctx;
+    CHECK(slot == 1 && payload == 1);
+    CHECK(ores_native_actor_scheduler_stop_sealed(f->scheduler, f->child));
+    CHECK(!ores_native_actor_scheduler_reclaim_ended_leaf_v1(f->scheduler, f->child));
+    atomic_store(&f->ended, 1);
+    while (atomic_load(&f->hold)) sched_yield();
+}
+
+static void run_ended_reclaim(int with_tasks) {
+    EndedFixture f = {0};
+    atomic_store(&f.hold, 1);
+    OresNativeActorSchedulerOptions options = {
+        .actor_count = 2, .per_actor_capacity = 2, .workers = 1,
+        .on_message = ended_data, .on_panic = unexpected_panic, .on_wake = unexpected_wake, .ctx = &f
+    };
+    if (with_tasks) options.on_task = options.on_task_cancel = unexpected_data;
+    f.scheduler = ores_native_actor_scheduler_open_with_options(&options);
+    CHECK(f.scheduler);
+    CHECK(ores_native_actor_scheduler_configure_retained_cleanup(f.scheduler, unexpected_cleanup));
+    const OresNativeActorRef root = ores_native_actor_scheduler_spawn(f.scheduler, 0);
+    f.child = ores_native_actor_scheduler_spawn(f.scheduler, 1);
+    CHECK(ores_native_actor_scheduler_bind_supervisor(f.scheduler, root, f.child));
+    /* Living, then ended with its last turn still running, then over. */
+    CHECK(!ores_native_actor_scheduler_reclaim_ended_leaf_v1(f.scheduler, f.child));
+    CHECK(ores_native_actor_scheduler_send(f.scheduler, f.child, 1));
+    while (!atomic_load(&f.ended)) sched_yield();
+    CHECK(ores_native_actor_scheduler_reclaim_ended_leaf_v1(f.scheduler, f.child) == (with_tasks ? -1 : 0));
+    atomic_store(&f.hold, 0);
+    CHECK(ores_native_actor_scheduler_drain(f.scheduler));
+    CHECK(ores_native_actor_scheduler_reclaim_ended_leaf_v1(f.scheduler, f.child) == with_tasks);
+    if (with_tasks) {
+        CHECK(!ores_native_actor_scheduler_reclaim_ended_leaf_v1(f.scheduler, f.child));
+        const OresNativeActorRef next = ores_native_actor_scheduler_spawn(f.scheduler, 1);
+        CHECK(next.scheduler_domain && next.generation != f.child.generation);
+        CHECK(!ores_native_actor_scheduler_send(f.scheduler, f.child, 1));
+        CHECK(!ores_native_actor_scheduler_reclaim_ended_leaf_v1(f.scheduler, next));
+    }
+    ores_native_actor_scheduler_retire(f.scheduler);
+    CHECK(ores_native_actor_scheduler_try_destroy(f.scheduler));
+}
+
 int main(void) {
     run(0, 0); run(1, 0); run(0, 1); run(1, 1); run_wakes(0); run_wakes(1);
     run_normal_stop_reclaim();
+    run_ended_reclaim(0); run_ended_reclaim(1);
 }
