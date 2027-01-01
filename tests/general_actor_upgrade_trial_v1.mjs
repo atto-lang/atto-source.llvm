@@ -47,6 +47,7 @@ async function moved(app, source) {
 const errors = (app, text) => app.until(`no error "${text}"`, () => app.errors.includes(text));
 // The next line that the store prints after `from` lines.
 const next = (app, from) => app.until('the store says nothing', () => app.lines.slice(from).find((line) => /^v\d /.test(line)));
+// The log prints them, so a line can come after one that the store printed later. Wait for the last before `show`.
 async function show(app, command = 'show') { const from = app.lines.length; app.send(command); return next(app, from); }
 
 const scenarios = {
@@ -110,6 +111,7 @@ const scenarios = {
     for (let i = 0; i < 3; ++i) app.send('add');
     for (let i = 0; i < 4; ++i) app.send('show');
     await errors(app, 'goes back to its code from before the upgrade');
+    await app.line('v2 none+ 73 shut loud1 added1 new 43');
     assert.equal(await show(app), 'v1 none+ 7 shut added1');
     assert(!app.errors.includes('lost'), app.errors);
     const actor = await app.actor('Store');
@@ -121,6 +123,7 @@ const scenarios = {
     for (let i = 0; i < 7; ++i) app.send('add');
     for (let i = 0; i < 4; ++i) app.send('show');
     await errors(app, `${back}, and 7 later changes of its state are lost`);
+    await app.line('v2 none+ 77 shut loud1 added1 new 47');
     assert.equal(await show(app), 'v1 none 7 shut added1');
     await app.finish();
   },
@@ -137,6 +140,7 @@ const scenarios = {
     for (let i = 0; i < 3; ++i) app.send('add');
     for (let i = 0; i < 8; ++i) app.send('show');
     await errors(app, `${back}, and 3 later changes of its state are lost`);
+    await app.line('v2 none+ 73 shut loud1 added1 new 43');
     assert.equal(await show(app), 'v1 none 7 shut added1');
     assert.equal((await app.actor('Store')).image, strict);
     await app.finish();

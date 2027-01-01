@@ -454,6 +454,8 @@ const scenarios = {
     await app.done(`unload ${id}`, 'error 4 BUSY');
     assert.deepEqual(await app.ask('rollouts'), [`rollout stable=1 candidate=${id} share=0 salt=7 generation=3 Worker`, 'ok']);
     await app.done('rollout 1 1 0 7 3 Worker', 'ok generation=4');
+    // Workers that began with the image let go of their kept state in their next turn.
+    while (await app.leases(id)) await new Promise((next) => setTimeout(next, 5));
     await app.done(`unload ${id}`, 'ok');
     // Promote another copy: it becomes the stable code for everyone.
     const last = await app.load(images.fleet2);

@@ -245,8 +245,10 @@ answers are `error CODE NAME`, listed in `AttoSourceActorUpgradeV1.h`.
 The program loads exactly the bytes whose SHA-256 was given. An image is
 trusted native code: the digest proves which image it is, not that it is safe.
 
-An image stays loaded while an actor, a published change or a suspended receive
-uses it, and `unload` answers `BUSY` until then. After a rollback, `rollback`
+An image stays loaded while an actor, a published change, a suspended receive or a
+state from before an upgrade uses it, and `unload` answers `BUSY` until then. After
+`accept` or a promotion, an actor lets go of that state in its next turn, so ask again
+if `unload` is refused directly after it. After a rollback, `rollback`
 is refused until something is published again, so it cannot bring back the
 version that was just rejected.
 
