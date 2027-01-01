@@ -32,6 +32,7 @@ mod regex_guest;
 mod reactive_int;
 mod supervised_actor;
 mod event_sourced_native;
+mod select_arms_v1;
 use atto_compiler::reactive_plan;
 // Explicit host-side experimental API; no default CLI activation.
 pub mod incremental_core;
@@ -146,6 +147,13 @@ impl<'a> FunctionEmitter<'a> {
             emit_debug_probes: false,
             portable_provider: false,
         })
+    }
+
+    /// An actor's code is only in its own functions, named `Actor.function`,
+    /// and no other function can have such a name.
+    fn in_actor(&self) -> bool {
+        self.func.name.split_once('.')
+            .is_some_and(|(owner, _)| self.program.actors.iter().any(|a| a.name == owner))
     }
 
     // Audit every statement in lexical/branch bodies. Unknown IR is
@@ -396,6 +404,11 @@ impl<'a> FunctionEmitter<'a> {
                     self.instr(format!("%{tmp} = call {rty} @{symbol}({})", pieces.join(", ")));
                     Ok(format!("%{tmp}"))
                 }
+            }
+            // The runtime refuses a spawn or send once `main` has finished, even
+            // from a turn that is still running, so these would depend on timing.
+            TExpr::Spawn(_) | TExpr::Send { .. } if self.in_actor() => {
+                Err("E_UNSUPPORTED_NATIVE_ACTOR: an actor that starts actors or sends messages".into())
             }
             TExpr::Spawn(actor_type) => {
                 if self.program.actors.is_empty() {
@@ -1854,10 +1867,11 @@ fn cli() -> Result<(), String> {
         [src, flag, out, options @ ..] if flag == "-o" =>
             (src, out, options),
         _ => return Err(
-            "usage: atto-llvm input.atto -o output [--emit-llvm] [--freestanding-core] [--effect-check=pure|deterministic|no-alloc] [--emit-debug-probes]".into()
+            "usage: atto-llvm input.atto -o output [--emit-llvm] [--freestanding-core] [--effect-check=pure|deterministic|no-alloc] [--emit-debug-probes] [--select-arms-v1]".into()
         ),
     };
     let mut supervised = false;
+    let mut select_arms = false;
     let mut emit_only = false;
     let mut emit_debug_probes = false;
     let mut profile = LibraryProfile::Hosted;
@@ -1866,6 +1880,7 @@ fn cli() -> Result<(), String> {
         match option.as_str() {
             "--emit-llvm" if !emit_only => emit_only = true,
             "--supervised-actor-v1" if !supervised => supervised = true,
+            "--select-arms-v1" if !select_arms => select_arms = true,
             "--emit-debug-probes" if !emit_debug_probes => emit_debug_probes = true,
             "--freestanding-core" if profile == LibraryProfile::Hosted =>
                 profile = LibraryProfile::FreestandingCore,
@@ -1883,6 +1898,9 @@ fn cli() -> Result<(), String> {
     if !src.ends_with(".atto") {
         return Err("E_SOURCE: input must have the .atto extension".into());
     }
+    if supervised && select_arms {
+        return Err("E_ARGS: --select-arms-v1 cannot be combined with supervised actors".into());
+    }
     let ir = if supervised {
         if profile != LibraryProfile::Hosted || effect_profile.is_some() {
             return Err("E_ARGS: supervised actors require the hosted profile without effect flags".into());
@@ -1895,7 +1913,10 @@ fn cli() -> Result<(), String> {
             .take(65537).read_to_string(&mut content).map_err(|e| format!("E_INPUT: {e}"))?;
         supervised_actor::compile(&content)?
     } else {
-        let content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
+        let mut content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
+        if select_arms {
+            content = select_arms_v1::lower(&content)?;
+        }
         if emit_debug_probes {
             // Probe safepoints instrument ordinary functions; the specialized
             // regex lane has none, so probed builds use the general emitter.
@@ -2009,6 +2030,24 @@ mod tests {
                 }
                 assert!(compile_ir(&source.replace(".add(41)", ".one()")).unwrap_err().contains("E_PRIVATE"));
             }
+        }
+    }
+
+    #[test]
+    fn only_main_and_its_functions_may_start_and_message_actors() {
+        let program = |turn: &str| format!("define actor Child as
+              receive(ActorMail<int> mail): void {{ stdio.println(mail.value); return; }}
+            end
+            define actor Parent as
+              fnc help(): int {{ {turn} return 0; }}
+              receive(ActorMail<int> mail): void {{ self.help(); return; }}
+            end
+            fnc start(): int {{ val p = spawn Parent(); p.send(1); return 0; }}
+            pub fnc main(): int {{ return start(); }}");
+        assert!(compile_ir(&program("")).unwrap().contains("call i32 @atto_actor_send("));
+        for turn in ["val c = spawn Child();", "val c = spawn Child(); c.send(1);"] {
+            let error = compile_ir(&program(turn)).unwrap_err();
+            assert!(error.starts_with("E_UNSUPPORTED_NATIVE_ACTOR: an actor that"), "{error}");
         }
     }
 

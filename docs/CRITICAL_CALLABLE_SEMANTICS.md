@@ -138,8 +138,8 @@ an integration task, not an assumed property of the current adapter.
    while preventing a second owner of the same gate. A strict real-time profile
    rejects any unbounded path that lacks executable yield-safe boundaries;
    never suppress fairness indefinitely just because a ticket exists.
-4. An ordinary actor turn remains single-flight; `requestConcurrency` and
-   `messageConcurrency` are separate limits. A critical method can narrow
+4. An ordinary actor turn remains single-flight; `request_concurrency` and
+   `message_concurrency` are separate limits. A critical method can narrow
    mutual exclusion even on a concurrently admitted actor.
 5. Never acquire a critical gate by parking a carrier while in an actor or
    scheduler task. As a guardrail, a contended *synchronous* callable currently

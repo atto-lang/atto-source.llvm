@@ -27,9 +27,9 @@ pub fnc other(int a, string? b, bool c): int { return 5; }
 // other and foo expose the same optional-parameter signature shape.
 
 // Presence is intentionally required even if a None value is acceptable:
-pub fnc mustDeclare(required Option<string> token): void { return; }
-mustDeclare(None);          // valid; explicitly present None
-mustDeclare();              // error: token missing
+pub fnc must_declare(required Option<string> token): void { return; }
+must_declare(None);          // valid; explicitly present None
+must_declare();              // error: token missing
 ```
 
 `required` is a contextual modifier in *formal-parameter declarations*,
@@ -79,7 +79,7 @@ Keep separate semantic states:
 4. Supplied `Some(T)` or arbitrary Option<T>: pass unchanged.
 5. Supplied T: construct Some(T) after checking types, effects and ownership.
 
-For `foo(c: effectC(), a: effectA())`, evaluate effectC then effectA,
+For `foo(c: effect_c(), a: effect_a())`, evaluate effect_c then effect_a,
 exactly once each. The source index map is [1,-1,0] for formals a,b,c;
 the ABI must still carry all three formal slots. Neither omission nor
 typed None may accidentally move, borrow, or suppress a supplied Expr.

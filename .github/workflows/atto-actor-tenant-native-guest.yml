@@ -1,14 +1,13 @@
 name: Canonical AttoLang actor-private heap native guest
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   pull_request:
     paths:
-      - 'tests/atto_actor_tenant_e2e.py'
-      - 'tests/fixtures/atto-actor-*.atto'
-      - '.github/workflows/atto-actor-tenant-native-guest.yml'
-      - 'src/main/cpp/oreslang/frontend/**'
-      - 'src/main/cpp/oreslang/backend/**'
-      - 'src/main/cpp/oreslang/runtime/**'
-      - 'scripts/audit_no_gc_ir.rs'
+      - tests/atto_actor_tenant_e2e.py
+      - tests/fixtures/atto-actor-*.atto
+      - .github/workflows/atto-actor-tenant-native-guest.yml
+  schedule:
+    - cron: 30 0 * * *
   workflow_dispatch:
 
 permissions:

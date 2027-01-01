@@ -1,24 +1,25 @@
 name: Exact-head native callable result guests
+# Runs nightly, and on a change to its own files. ci.yml and llvm-conformance.yml test every change.
 on:
   push:
     branches:
       - main
       - feat/closed-nullary-callable-native-20261129
     paths:
-      - 'src/**'
-      - 'tests/native_closed_nullary_callable.sh'
-      - 'tests/closed_scalar_llvm*'
-      - 'tests/gpu_typed_launch_ir_test.cpp'
-      - 'CMakeLists.txt'
-      - '.github/workflows/native-callable-result-exact-head.yml'
+      - tests/native_closed_nullary_callable.sh
+      - tests/closed_scalar_llvm*
+      - tests/gpu_typed_launch_ir_test.cpp
+      - .github/workflows/native-callable-result-exact-head.yml
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/native_closed_nullary_callable.sh'
-      - 'tests/closed_scalar_llvm*'
-      - 'tests/gpu_typed_launch_ir_test.cpp'
-      - 'CMakeLists.txt'
-      - '.github/workflows/native-callable-result-exact-head.yml'
+      - tests/native_closed_nullary_callable.sh
+      - tests/closed_scalar_llvm*
+      - tests/gpu_typed_launch_ir_test.cpp
+      - .github/workflows/native-callable-result-exact-head.yml
+  schedule:
+    - cron: 3 2 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -28,7 +29,7 @@ concurrency:
 
 jobs:
   native-callable:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:

@@ -1,4 +1,4 @@
-//! Nominal graph SSA planning pinned from atto-source.cranelift 920625165702.
+//! Nominal graph SSA planning pinned from atto-source.cranelift f3ccda8e3651.
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
 use crate::nominal_frontend::{
@@ -39,7 +39,7 @@ mod actor_v2;
 use crate::nominal_frontend::ActorValueLayout;
 #[path = "nominal_control_native.rs"]
 mod control;
-use control::Control;
+use control::{Control, Reason};
 #[path = "nominal_actor_sites.rs"]
 pub(crate) mod actor_sites;
 #[path = "nominal_mail_native.rs"]
@@ -736,8 +736,8 @@ enum Counters<'a, T> {
     /// Three call counters for each row, and the row of each function. A
     /// function only sees its own row.
     Calls(T, &'a [Option<u32>]),
-    /// No counters: spawns and sends name their statement. The digest of the
-    /// list of statements, and the row of each site in it.
+    /// No counters: spawns, sends and failures name their statement. The digest
+    /// of the list of statements, and the row of each site in it.
     Sites(T, &'a [Option<u32>]),
 }
 /// One past the largest count of a profiler row, so that it means "more".
@@ -774,6 +774,7 @@ struct Lower<'a, 'b> {
     array_frame: Option<ArrayFrame<'a>>,
     actor_heap: Option<[Value; 3]>,
     counters: Counters<'a, cranelift_codegen::ir::GlobalValue>,
+    statement: control::Statement,
     depth: Value,
     breaks: Vec<Block>,
     continues: Vec<Block>,
@@ -1012,7 +1013,8 @@ impl Lower<'_, '_> {
         ));
         let address = self.builder.ins().stack_addr(I64, slot, 0);
         let admitted = call(self.builder, arrays.get, &[region, token, index, address]);
-        one_guard(self.builder, admitted, self.fail);
+        let admitted = self.builder.ins().icmp_imm_s(IntCC::NotEqual, admitted, 0);
+        self.check(admitted, Reason::OutOfBounds);
         Ok(self
             .builder
             .ins()
@@ -1052,7 +1054,7 @@ impl Lower<'_, '_> {
             .builder
             .ins()
             .icmp(IntCC::UnsignedLessThan, index, length);
-        guard(self.builder, inside, self.fail);
+        self.check(inside, Reason::OutOfBounds);
         let flags = self.apart(Apart::Views);
         let elements = self.builder.ins().load(I64, flags, view, VIEW_ELEMENTS);
         let offset = self.builder.ins().ishl_imm_s(index, 3);
@@ -1158,6 +1160,11 @@ impl Lower<'_, '_> {
         value: Value,
     ) -> Result<Value, String> {
         if self.imports.http.is_some() {
+            // Only a failed `expect` writes to stderr from here. An HTTP
+            // program shows no text for a panic, so it goes without.
+            if stderr {
+                return Ok(constant(self.builder, 0));
+            }
             return Err("E_HTTP_STDIO_CONTINUATION_UNIMPLEMENTED".into());
         }
         let fd = if stderr { 2 } else { 1 };
@@ -1346,9 +1353,10 @@ impl Lower<'_, '_> {
                     }
                     Binary::Double(op) => self.double(*op, lhs, rhs),
                     Binary::BitAnd => self.builder.ins().band(lhs, rhs),
+                    Binary::BitOr => self.builder.ins().bor(lhs, rhs),
                     Binary::BitXor => self.builder.ins().bxor(lhs, rhs),
                     Binary::Rem | Binary::Mod => {
-                        one_guard(self.builder, rhs, self.fail);
+                        self.fault_unless(rhs, control::ZERO_DIVISOR);
                         // MIN rem -1 is 0, but a native remainder may trap on
                         // it. Every value rem 1 is 0 too, so divide by 1.
                         let negative_one = self.builder.ins().icmp_imm_s(IntCC::Equal, rhs, -1);
@@ -1571,7 +1579,7 @@ impl Lower<'_, '_> {
                     self.builder
                         .ins()
                         .icmp_imm_s(IntCC::UnsignedLessThan, index, *count as i64);
-                guard(self.builder, in_bounds, self.fail);
+                self.check(in_bounds, Reason::OutOfBounds);
                 let schema = constant(self.builder, *schema);
                 let count = constant(self.builder, *count as i64);
                 let checked = call(
@@ -1687,7 +1695,7 @@ impl Lower<'_, '_> {
                     .builder
                     .ins()
                     .icmp(IntCC::UnsignedLessThan, index, count);
-                guard(self.builder, valid, self.fail);
+                self.check(valid, Reason::OutOfBounds);
                 let (region, token) =
                     self.writable_array_typed(array, ty.persistent_array_element())?;
                 let old = if *ty == Ty::Bytes {
@@ -1763,25 +1771,20 @@ impl Lower<'_, '_> {
                 let serve = self.imports.http.as_ref().ok_or("E_HTTP_RUNTIME")?.serve;
                 self.http_out(serve, vec![server, receiver, lanes, step, retire])
             }
-            Guest::Block(body, result) => {
-                if self.statements(body)? {
-                    return Err("E_NOMINAL_BLOCK".into());
-                }
-                self.expression(result)?
-            }
+            Guest::Block(body, result) => self.block(body, result, "E_NOMINAL_BLOCK")?,
             Guest::ActorInline(body, result) => {
-                if self.imports.v2.is_none() || self.statements(body)? {
-                    return Err("E_HTTP_ACTOR_INLINE_REQUIRES_CONTINUATION".into());
+                const UNSUPPORTED: &str = "E_HTTP_ACTOR_INLINE_REQUIRES_CONTINUATION";
+                if self.imports.v2.is_none() {
+                    return Err(UNSUPPORTED.into());
                 }
-                self.expression(result)?
+                self.block(body, result, UNSUPPORTED)?
             }
             Guest::StateGuard(body, result) => {
-                if (self.actor_heap.is_none() && self.imports.v2.is_none())
-                    || self.statements(body)?
-                {
-                    return Err("E_HTTP_ACTOR_STATE_GUARD".into());
+                const UNSUPPORTED: &str = "E_HTTP_ACTOR_STATE_GUARD";
+                if self.actor_heap.is_none() && self.imports.v2.is_none() {
+                    return Err(UNSUPPORTED.into());
                 }
-                self.expression(result)?
+                self.block(body, result, UNSUPPORTED)?
             }
             Guest::Await(ty, _) => {
                 return Err(format!(
@@ -2056,17 +2059,48 @@ impl Lower<'_, '_> {
         Ok(())
     }
     fn statements(&mut self, code: &[Instruction]) -> Result<bool, String> {
+        let enclosing = self.begin_statements();
+        let ended = self.statement_list(code);
+        self.end_statements(enclosing);
+        ended
+    }
+    /// The result of a block belongs to its last statement.
+    fn block(
+        &mut self,
+        body: &[Instruction],
+        result: &Guest,
+        ended: &str,
+    ) -> Result<Value, String> {
+        let enclosing = self.begin_statements();
+        if self.statement_list(body)? {
+            return Err(ended.into());
+        }
+        let result = self.expression(result);
+        self.end_statements(enclosing);
+        result
+    }
+    fn cover(&mut self, site: u32) -> Result<(), String> {
+        match self.counters {
+            Counters::Refused => return Err("E_COVERAGE_UNSUPPORTED".into()),
+            Counters::Skipped | Counters::Calls(..) => {}
+            Counters::Sites(_, rows) => {
+                if let Some(row) = rows[site as usize] {
+                    self.begin_statement(row)?;
+                }
+            }
+            Counters::At(block, order) => {
+                let base = self.builder.ins().symbol_value(I64, block);
+                let counter = order[site as usize];
+                unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}");
+            }
+        }
+        Ok(())
+    }
+    /// The statements without leaving the last one.
+    fn statement_list(&mut self, code: &[Instruction]) -> Result<bool, String> {
         for (position, instr) in code.iter().enumerate() {
             match instr {
-                Instruction::Cover(site) => match self.counters {
-                    Counters::Refused => return Err("E_COVERAGE_UNSUPPORTED".into()),
-                    Counters::Skipped | Counters::Calls(..) | Counters::Sites(..) => {}
-                    Counters::At(block, order) => {
-                        let base = self.builder.ins().symbol_value(I64, block);
-                        let counter = order[*site as usize];
-                        unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}");
-                    }
-                },
+                Instruction::Cover(site) => self.cover(*site)?,
                 Instruction::Let(index, expr) | Instruction::Set(index, expr) => {
                     let value = self.expression(expr)?;
                     self.store_local(*index, value)?;
@@ -2269,7 +2303,7 @@ impl Lower<'_, '_> {
                 }
                 Instruction::Panic(error) => {
                     self.expression(error)?;
-                    self.builder.ins().jump(self.fail, &[]);
+                    self.panic();
                     return Ok(true);
                 }
                 Instruction::Return(value) => {
@@ -2664,6 +2698,7 @@ fn emit_function(
         }),
         actor_heap: None,
         counters,
+        statement: Default::default(),
         depth,
         breaks: Vec::new(),
         continues: Vec::new(),
@@ -2674,13 +2709,11 @@ fn emit_function(
     };
     if graph.prepared[index].is_some() {
         let split = last_print(&function.body).ok_or("E_HTTP_STDIO_PREPARE")?;
-        if lower.statements(&function.body[..split])? {
-            return Err("E_HTTP_STDIO_PREPARE_EARLY_RETURN".into());
-        }
         let Instruction::Eval(Guest::Print(_, _, _, value)) = &function.body[split] else {
             return Err("E_HTTP_STDIO_PREPARE".into());
         };
-        let prepared = lower.expression(value)?;
+        let early = "E_HTTP_STDIO_PREPARE_EARLY_RETURN";
+        let prepared = lower.block(&function.body[..split], value, early)?;
         // The caller prints the value, so a counted return is counted first.
         lower.statements(&function.body[split + 1..function.body.len() - 1])?;
         let success = lower.builder.ins().iconst(I32, 0);

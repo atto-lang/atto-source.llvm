@@ -9,7 +9,7 @@ An actor has four *independent* axes:
 1. **Reply role:** `UNARY` or `STREAM`; a lifecycle-only actor has no data-plane handler.
 2. **Transport binding:** `ACTOR_MAIL` (default), `HTTP`, `TCP`, `WEBSOCKET`. `ProxyActor` is a distinct proxy/discovery role, not a competing `RemoteActor`.
 3. **Isolation kind:** `SHARED`, `PRIVATE/ISOLATED`, `UNTRUSTED`; inheritance must preserve isolation and capability grants.
-4. **Admission:** bounded `requestConcurrency` and `messageConcurrency`, with optional `serial` normalization to (1,1). Logical in-flight work is not parallel native execution of the same actor.
+4. **Admission:** bounded `request_concurrency` and `message_concurrency`, with optional `serial` normalization to (1,1). Logical in-flight work is not parallel native execution of the same actor.
 
 **Proposed canonical declaration grammar (not asserted to parse on current main):**
 
@@ -155,7 +155,7 @@ These type/event names are target contracts, not enabled type signatures in both
 - **Transport declarations require a real binding.** Generic `spawn HttpActor()`/`spawn TcpActor()`/`spawn WebSocketActor()` cannot be treated as a listener/session. Runtime-owned transport factory or supervisor binding supplies admitted listener, connection or request leases.
 - **No FFI/pointer leaks.** `HttpMessage`, `TcpMessage`, `WebSocketMessage`, writers and response drafts are ephemeral, non-Sendable and cannot escape as actor state, return payload, closure or child message. Detached tasks may not retain exchange authority.
 - **Actor state remains sealed.** Only `state { ... }` (zero/one effective schema) stores guest-owned persistent instance data; `with` declares effect upper bounds; `using state.read`/ `using state.write(critical ...)` acquire lexical loans via the sealed `self.handle_state`. No loan crosses await/select/cooperate without release and safe reacquisition.
-- **Per-actor native exclusivity remains.** The logical `requestConcurrency` and `messageConcurrency` policy measures outstanding request/message lifetimes, not parallel native guest execution. `serial` means (1,1). Non-serial concurrency remains fail-closed until scheduler/ownership guards are proven end to end.
+- **Per-actor native exclusivity remains.** The logical `request_concurrency` and `message_concurrency` policy measures outstanding request/message lifetimes, not parallel native guest execution. `serial` means (1,1). Non-serial concurrency remains fail-closed until scheduler/ownership guards are proven end to end.
 - **Reply correlation is trusted.** Exactly one terminal unary reply; generation-fenced request/exchange/stream IDs; no fake sender/sequence. Cancellation/timeout vs success race publishes at most one terminal outcome and drops/retires every reply slot/writer/buffer lease exactly once.
 - **Backpressure is byte and item bounded.** No blocking an actor carrier for socket I/O, no unbounded wait queues, and no silent TCP/WebSocket/HTTP buffer growth. Errors distinguish invalid payload, timeout, disconnect, budget, actor panic and protocol mismatch.
 - **ProxyActor integration:** a proxy may forward unary or streaming typed messages through an authenticated transport after protocol/codec agreement; its streaming direction and reply semantics must not be inferred from an untrusted wire payload.

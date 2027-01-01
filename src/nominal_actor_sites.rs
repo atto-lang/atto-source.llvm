@@ -1,5 +1,5 @@
 //! `--emit-debug-nominal-object-v1`: the ordinary program, except that each
-//! spawn and send of a general actor tells the runtime which statement it is
+//! spawn, send and failure of a general actor tells the runtime which statement it is
 //! (docs/ACTOR_EVENTS_V1.md), and the atto-coverage v1 map of those statements.
 //! The map names the object and not its IR, because that is what the build
 //! receipt of a linked program names.
@@ -35,7 +35,7 @@ fn lower(source: &str, unit: &str) -> Result<Sited, String> {
         return Err("E_COVERAGE_INVENTORY: sites changed the program (compiler bug)".into());
     }
     let sites = inventory.sites;
-    let mut order: Vec<usize> = actor_sites(&program)?
+    let mut order: Vec<usize> = actor_sites(&program, &sites)?
         .into_iter()
         .map(|site| site as usize)
         .collect();
@@ -169,7 +169,7 @@ pub(crate) fn capabilities() -> String {
   "backend": "atto-source.llvm",
   "compiler_version": "{}",
   "contract": "atto.tool-hooks.v1",
-  "scope": "atto-llvm, nominal programs; index and coverage belong to oreslang-llvmc, which has its own manifest; an object for debugging (--emit-debug-nominal-object-v1) names the statement of each spawn and send in the actor events that the native runtime records on request, and atto-debugger adds the identity of the build; it takes one source without imports, and refuses what nominal coverage refuses; receives, failures, restarts and ends name the actor but no site, and there are no events for throw, raise, suspend or resume; no profiler or tracer probes are emitted",
+  "scope": "atto-llvm, nominal programs; index and coverage belong to oreslang-llvmc, which has its own manifest; an object for debugging (--emit-debug-nominal-object-v1) names the statement of each spawn and send, and the statement and reason of each failure of an actor, in the actor events that the native runtime records on request, and atto-debugger adds the identity of the build; it takes one source without imports, and refuses what nominal coverage refuses; receives, restarts and ends name the actor but no site, and there are no events for failures in main, for suspend or for resume; no profiler or tracer probes are emitted",
   "flags": {{"debugger": "--emit-debug-nominal-object-v1 SOURCE.atto UNIT MAP.json -o OUTPUT.o"}},
   "tools": {{
     "index": {{"modes": [], "level": "L0"}},
