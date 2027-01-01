@@ -10225,7 +10225,7 @@ private:
         };
         bool terminal_try_finally = false;
         bool overflow_catch = false;
-        // throw! new Error("literal"). No handler can catch it here: general
+        // throw! new Error(message). No handler can catch it here: general
         // catch is rejected, and trap takes no call. So it always ends the
         // program (spec 07), after the pending defers have run.
         const auto throw_statement = [&]() -> Statement {
@@ -10233,9 +10233,8 @@ private:
             Token next = look.next();
             if (next.text == "!") next = look.next();
             const Token type = look.next(), open = look.next(), message = look.next(), close = look.next();
-            if (next.text != "new" || type.text != "Error" || open.text != "(" ||
-                    message.kind != Kind::String || close.text != ")")
-                fail("native throw requires new Error with a literal message");
+            if (next.text != "new" || type.text != "Error" || open.text != "(" || message.text == ")")
+                fail("native throw requires new Error with a message");
             if (terminal_try_finally || value.async_source_i64)
                 fail("native throw cannot leave a try or async body");
             Statement thrown;
@@ -10244,8 +10243,12 @@ private:
             advance();
             accept("!");
             require("new"); require("Error"); require("(");
-            thrown.throw_message = string_literal(token_.text);
-            advance();
+            if (message.kind == Kind::String && close.text == ")") {
+                thrown.throw_message = string_literal(token_.text);
+                advance();
+            } else {
+                thrown.expression = expression();
+            }
             require(")"); require(";");
             return thrown;
         };
@@ -18701,8 +18704,11 @@ private:
                     return;
                 }
                 if (stmt.kind == Statement::Kind::Break ||
-                        stmt.kind == Statement::Kind::Continue ||
-                        stmt.kind == Statement::Kind::Throw) return;
+                        stmt.kind == Statement::Kind::Continue) return;
+                if (stmt.kind == Statement::Kind::Throw) {
+                    if (stmt.expression) validate_expression(*stmt.expression, names, functions);
+                    return;
+                }
                 if (stmt.kind == Statement::Kind::Return) {
                     if (stmt.expression) validate_expression(*stmt.expression, names, functions);
                     return;
@@ -19116,6 +19122,10 @@ private:
                         stmt.kind == Statement::Kind::Continue) return;
                 if (stmt.kind == Statement::Kind::Return) {
                     if (stmt.expression) require_scalar(*stmt.expression, fn.return_type, "structured return", env);
+                    return;
+                }
+                if (stmt.kind == Statement::Kind::Throw) {
+                    if (stmt.expression) require_scalar(*stmt.expression, ScalarType::String, "throw message", env);
                     return;
                 }
                 if (stmt.kind == Statement::Kind::ForEach) {

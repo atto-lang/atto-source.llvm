@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/cpp/oreslang/frontend/Parser.hpp)" = 89df177ed658df43f65ce44365d86afaec5d550c
+          test "$(git hash-object src/main/cpp/oreslang/frontend/Parser.hpp)" = 8a75ebf68857a1b5ae998635ce299fe111cb0cd9
           test "$(git hash-object tests/structural_projection_metadata_reconcile.cpp)" = deea3a35056e2f1576fba462558da94ba3703637
           for cc in g++ clang++; do
             "$cc" -std=c++20 -Wall -Wextra -Werror -pedantic -I src/main/cpp tests/structural_projection_metadata_reconcile.cpp -o /tmp/projection-metadata

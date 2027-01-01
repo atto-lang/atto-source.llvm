@@ -550,7 +550,8 @@ struct Statement {
     // alias is compile-time-only;
     // no guest-visible pointer, dynamic handle or actor message transfer.
     std::string telemetry_operation;
-    // Throw: the literal message of `throw! new Error("...")`.
+    // Throw: the literal message of `throw! new Error("...")`. Any other String
+    // message is `expression`, and this is empty.
     std::string throw_message;
     // ForIndex: branch_local initializer, condition and checked next value.
     std::unique_ptr<Expression> loop_step;

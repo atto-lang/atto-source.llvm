@@ -35,6 +35,20 @@ fnc build(int n): int {
     val Positive made = new Positive(n);
     return made.get();
 }
+// The message of these two is a String value, not a literal.
+fnc require_that(bool condition, String message): void {
+    if condition do return; fi
+    throw! new Error(message);
+}
+fnc checked(int n): int {
+    defer 6 |> (|int x| -> || -> { say(x); });
+    require_that(n > 1, "not allowed");
+    return n;
+}
+fnc reject(String name): int {
+    defer 5 |> (|int x| -> || -> { say(x); });
+    throw! new Error("no such case: " + name);
+}
 fnc selected(): int { return SELECTED; }
 pub fnc main(): int {
     defer 100 |> (|int x| -> || -> { say(x); });
@@ -44,5 +58,8 @@ pub fnc main(): int {
     if (which eq 2) { return always(1); }
     if (which eq 3) { return in_loop(5); }
     if (which eq 4) { return build(0); }
+    if (which eq 5) { return checked(1); }
+    if (which eq 6) { return reject("six"); }
+    require_that(true, "never printed");
     return 39 + build(3);
 }
