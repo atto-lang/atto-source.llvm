@@ -1043,6 +1043,15 @@ endif()
 
 if(BUILD_TESTING)
     find_program(ATTO_CLOSED_NULLARY_CLANG NAMES clang clang-20 clang-19 clang-18 clang-17)
+    find_program(ATTO_SELECT_ARMS_NODE node)
+    if(ATTO_CLOSED_NULLARY_CLANG AND ATTO_SELECT_ARMS_NODE)
+        add_test(NAME select_arms_v1_corpus
+            COMMAND "${CMAKE_COMMAND}" -E env COMPILER=cpp
+                "ORESLANG_LLVMC=$<TARGET_FILE:oreslang-llvmc>" "CLANG=${ATTO_CLOSED_NULLARY_CLANG}"
+                "${ATTO_SELECT_ARMS_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/select_arms_v1/check-corpus.mjs"
+                bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/select_arms_v1/run.sh")
+        set_tests_properties(select_arms_v1_corpus PROPERTIES TIMEOUT 600)
+    endif()
     if(ATTO_CLOSED_NULLARY_CLANG)
         add_test(NAME native_closed_nullary_callable_guest
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_closed_nullary_callable.sh"
@@ -3592,6 +3601,10 @@ if(BUILD_TESTING)
           --clang "${ORE_NATIVE_ARRAY_CLANG}"
           --source-root "${CMAKE_CURRENT_SOURCE_DIR}")
     set_tests_properties(native_int_array_llvm_abi PROPERTIES TIMEOUT 120)
+    add_test(NAME native_int_array_view_layout
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_int_array_view_layout.sh"
+            "${ORE_NATIVE_ARRAY_CLANG}")
+    set_tests_properties(native_int_array_view_layout PROPERTIES TIMEOUT 60)
 
     # Actual Oreslang -> LLVM compiler-generated IR -> Clang linked with
     # the trusted region ABI. Separate from hand-authored native ABI fixture.
@@ -5508,14 +5521,13 @@ if(BUILD_TESTING)
         logical-borrow-compiler-v1/use-after-take-reject.atto
         --diagnostic "use of explicitly moved int 'owner'")
     # Scalar std/assert cases shared with the other compilers; no guest runs here.
-    execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import jsonschema"
-        RESULT_VARIABLE ORE_JSONSCHEMA_MISSING OUTPUT_QUIET ERROR_QUIET)
-    if(NOT ORE_JSONSCHEMA_MISSING)
-        add_test(NAME assert_scalar_contract_v1
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/contracts/assert/v1/verify.py")
-        set_tests_properties(assert_scalar_contract_v1 PROPERTIES TIMEOUT 30)
-    endif()
+    add_test(NAME assert_scalar_contract_v1
+        COMMAND "${ORES_CARGO_EXECUTABLE}" run --quiet --release --locked
+            --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/tools/conformance/Cargo.toml"
+            --target-dir "${CMAKE_CURRENT_BINARY_DIR}/conformance-target"
+            -- assertions)
+    # The first run also compiles the tool.
+    set_tests_properties(assert_scalar_contract_v1 PROPERTIES TIMEOUT 300)
     # #355 recovery: the host-only closed Result<void,ArrayError> contract
     # is NOT a source-level generic Result/Ok/Err implementation. Fail
     # before any IR. Existing Result<int,Error> and pure-trap gates remain.
@@ -12580,6 +12592,14 @@ endif()
 if(BUILD_TESTING AND UNIX)
     find_package(SQLite3 QUIET)
     if(SQLite3_FOUND)
+        add_executable(atto-saved-actor-v1-test tests/saved_actor_v1_test.cpp)
+        target_include_directories(atto-saved-actor-v1-test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp")
+        target_compile_features(atto-saved-actor-v1-test PRIVATE cxx_std_17)
+        target_compile_options(atto-saved-actor-v1-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        target_link_libraries(atto-saved-actor-v1-test PRIVATE SQLite::SQLite3)
+        add_test(NAME saved_actor_v1 COMMAND atto-saved-actor-v1-test)
+        set_tests_properties(saved_actor_v1 PROPERTIES TIMEOUT 120)
         add_executable(oreslang-native-sqlite-persistence-test
             tests/native_sqlite_persistence_test.cpp)
         target_include_directories(oreslang-native-sqlite-persistence-test PRIVATE

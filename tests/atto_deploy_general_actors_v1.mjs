@@ -260,6 +260,38 @@ const scenarios = {
     assert(!existsSync(app.socket));
   },
 };
+// `changed` compares what atto-llvm emits, so a compiler without that output has no such scenario.
+if (!forImages.emit) scenarios['the types that a new source changes are found and deployed'] = async (app) => {
+  const changed = async (from, to) => {
+    const { stdout } = await run(client, ['changed', '--from', join(work, `${from}.atto`), '--source', join(work, `${to}.atto`)], { encoding: 'utf8' });
+    return Object.fromEntries(stdout.trim().split('\n').slice(1).map((line) => line.split('\t'))
+      .map(([state, name]) => (state === 'main' ? [state, name] : [name, state])));
+  };
+  assert.deepEqual(await changed('crew', 'crew'), { Worker: 'unchanged', Late: 'unchanged', main: 'unchanged' });
+  assert.deepEqual(await changed('crew', 'v2'), { Worker: 'changed', Late: 'changed', main: 'unchanged' });
+  const renamed = await changed('crew', 'noLate');
+  assert.deepEqual([renamed.Late, renamed.Later], ['removed', 'added']);
+  // `worker` is called only by Worker. `named` is called by Late, and by Worker through `worker`.
+  const label = change(crew, ['"v1 worker "', 'worker() + " "'], ['"v1 late "', 'named("late") + " "'],
+    ['define actor Worker as', 'fnc named(String what): String { return "v1 " + what; }\nfnc worker(): String { return named("worker"); }\ndefine actor Worker as']);
+  const sources = { label, labelWorker: change(label, ['named("worker")', 'named("WORKER")']), labelBoth: change(label, ['"v1 "', '"v2 "']) };
+  for (const [name, source] of Object.entries(sources)) writeFileSync(join(work, `${name}.atto`), source);
+  assert.deepEqual(await changed('label', 'labelWorker'), { Worker: 'changed', Late: 'unchanged', main: 'unchanged' });
+  assert.deepEqual(await changed('label', 'labelBoth'), { Worker: 'changed', Late: 'changed', main: 'unchanged' });
+  // Deploying what it names is the whole release.
+  await app.work();
+  const release = await changed('crew', 'state');
+  assert.deepEqual(release, { Worker: 'changed', Late: 'unchanged', main: 'unchanged' });
+  for (const type of Object.keys(release).filter((name) => release[name] === 'changed')) {
+    await app.deploy(0, 'stage', '--cohort', type, ...fromSource('state'));
+    await app.deploy(0, 'traffic', '--cohort', type, '--percent', '100');
+    await app.deploy(0, 'promote', '--cohort', type);
+  }
+  assert.deepEqual(await app.work(), all('v2'));
+  assert.equal((await app.inspect('Late')).stable, 'host');
+  app.send('late'); await app.line('v1 late 8');
+  await app.finish();
+};
 
 // One command for several processes. `busy` are the ones that get messages.
 function together(apps, busy, ...args) {

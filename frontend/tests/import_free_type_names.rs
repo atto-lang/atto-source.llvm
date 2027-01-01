@@ -28,6 +28,8 @@ fn every_spelling_reads_as_the_same_type() {
 #[test]
 fn members_strings_and_longer_words_keep_their_text() {
     assert_ne!(tokens("x.int64"), tokens("x.int"));
+    // The dot of `end.` does not make the next word a member.
+    assert_eq!(tokens("end. int64"), tokens("end. int"));
     assert_ne!(tokens("\"int64\""), tokens("\"int\""));
     assert_ne!(tokens("int64x"), tokens("int"));
     assert_eq!(tokens("int /* int64 */"), tokens("int"));

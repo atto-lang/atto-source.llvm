@@ -5,3 +5,10 @@
 -use crate::nominal_frontend::{CliOp, ERROR_HAS_FIELDS, TrapLayers};
 +use crate::nominal_frontend::{CliOp, TrapLayers, ERROR_HAS_FIELDS};
  
+@@ -388,4 +388,4 @@
+     }
+-    /// Tells the runtime that a cleanup begins or is over: a failed task does
+-    /// not stop the body of its scope in the middle of one.
++    /// Tells the runtime that a cleanup begins or is over. Neither a cancellation
++    /// nor a failed task of a scope stops the body in the middle of one.
+     fn cleanup_running(&mut self, _begins: bool) {}

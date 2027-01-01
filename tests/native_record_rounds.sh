@@ -180,6 +180,17 @@ pub fnc main(): int {
     return 0;
 }
 EOF
+# On Linux, a public function named stderr would replace the variable that the
+# runtime prints this message with, and the program would crash instead.
+stops own-function-named-stderr 65535 <<'EOF' & pids+=($!)
+define class Item as pub val int a; end
+fnc stderr(int n): int { return n; }
+pub fnc main(): int {
+    val Array<Item> xs = new Array<Item>();
+    for (let int i = 0; i < 70000; i = i + 1) { xs.add(new Item(stderr(i))); stdio.println(i); }
+    return 0;
+}
+EOF
 failed=0
 for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
 [[ $failed -eq 0 ]] || fail "record rounds: a program failed"

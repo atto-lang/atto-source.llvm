@@ -92,8 +92,8 @@ void mail_cancel_task(OresSourceRootContextV1 &context, MailActor &mail, int64_t
     if (frame.closing && frame.status != ORES_SOURCE_ROOT_COMPLETED)
         return; // a failure that came first stays one
     frame.task->cancelled = true;
-    if (frame.task->unwinding.active && frame.task->unwinding.scope)
-        return; // a failed scope stopped it: that cleanup runs to its end first
+    if (!frame.closing && frame.task->unwinding.cleans())
+        return; // that cleanup runs to its end first
     mail_cancel_tasks(context, mail, id);
     if (frame.closing)
         frame.status = ORES_SOURCE_ROOT_FAILED;
@@ -217,9 +217,9 @@ void mail_stop_scope(OresSourceRootContextV1 &context, MailActor &mail, int64_t 
 bool mail_parked(OresSourceRootContextV1 &context, MailActor &mail, int64_t id) {
     auto &frame = mail.frames.at(id);
     auto &task = *frame.task;
-    if (task.pending.kind != PendingKind::write && ((task.cancelled && !task.unwinding.active) || stops_new_wait(context, &task))) {
+    if (task.pending.kind != PendingKind::write && ((task.cancelled && !task.unwinding.cleans()) || stops_new_wait(context, &task))) {
         frame.waits = false;
-        if (mail.unwinding && task.cancelled && !task.unwinding.active)
+        if (mail.unwinding && task.cancelled && !task.unwinding.cleans())
             frame.cut = true; // mail_unwind comes to it
         else
             mail.held.emplace_back(id, ORES_NATIVE_WAKE_CANCELLED);
@@ -300,7 +300,7 @@ void mail_returned(OresSourceRootContextV1 &context, LocalActor &actor, int64_t 
     } else if (frame.task->cancelled) {
         // The actor is ending. What this cleanup did is there for the next one,
         // unless a panic ended it.
-        if (frame.task->unwinding.active && !frame.task->unwinding.failed)
+        if (completed || (frame.task->unwinding.active && !frame.task->unwinding.failed))
             mail_commit(context, actor);
         else
             mail_rollback(context, actor);

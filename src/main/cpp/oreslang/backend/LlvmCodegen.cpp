@@ -3366,7 +3366,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         }
         // A public function named read, close or poll would replace the C
         // library's for the runtime that is linked into the same program.
-        const bool named_like_c_library = native_main && is_c_library_function(symbol);
+        const bool named_like_c_library = native_main && is_c_library_name(symbol);
         llvm::Function* declaration = llvm::Function::Create(
             signature,
             (bounded_scalar_recursion || named_like_c_library ||
@@ -7436,7 +7436,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     // another name, a public one keeps its name and its calls are marked. Last,
     // because earlier passes find functions by their symbol.
     for (auto& fn : module) {
-        if (fn.isDeclaration() || !is_c_library_function(fn.getName().str())) continue;
+        if (fn.isDeclaration() || !is_c_library_name(fn.getName().str())) continue;
         if (fn.hasInternalLinkage()) {
             fn.setName("atto." + fn.getName().str());
             continue;

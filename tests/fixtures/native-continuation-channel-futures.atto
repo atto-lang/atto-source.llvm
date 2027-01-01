@@ -6,16 +6,16 @@ pub suspends fnc main(): int {
         return 1;
     };
 
-    val Future<Result<Option<int>,IoError>> pendingRead = nb readch values;
+    val Future<Result<Option<int>,IoError>> pending_read = nb readch values;
     values << 1;
-    val readOutcome = await pendingRead;
-    val int first = readOutcome.unwrap().unwrap();
+    val read_outcome = await pending_read;
+    val int first = read_outcome.unwrap().unwrap();
 
     values << 19;
-    val Future<void> pendingWrite = nb writech values, 21;
-    values >> val originalOutcome;
-    val int original = originalOutcome.unwrap().unwrap();
-    await pendingWrite;
+    val Future<void> pending_write = nb writech values, 21;
+    values >> val original_outcome;
+    val int original = original_outcome.unwrap().unwrap();
+    await pending_write;
     val delivery = readch values;
     val int delivered = delivery.unwrap().unwrap();
     val int joined = await child;

@@ -13,8 +13,15 @@ concurrency:
   group: llvm-conformance-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# The build takes most of 20 minutes, so it runs once and the tests share it.
+# "conformance" is the check to require: it passes only when every other job
+# passed and the test parts together ran every registered CTest.
+env:
+  CTEST_PARTS: 8
+
 jobs:
-  conformance:
+  contracts:
+    name: contracts that need no compiler
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -37,6 +44,8 @@ jobs:
           # github.sha may be a synthetic merge SHA on pull_request events.
           # Downstream source receipts must identify the actual checked-out head.
           printf 'ORESLANG_SOURCE_SHA=%s\n' "$actual" >> "$GITHUB_ENV"
+      - name: Check that split CTest runs cannot drop a test
+        run: bash tests/ctest-shard-selftest.sh
       - name: Verify Java/LLVM strict parity gate fail-closed shell admissions
         run: bash tests/java_llvm_parity_gate_admission.sh
       - name: Reject forged Java/LLVM parity receipts without a real compiler
@@ -45,36 +54,166 @@ jobs:
         run: |
           rustc --edition=2021 -D warnings --test tests/native_class_string_parity.rs -o /tmp/oreslang-parity-admission-tests
           /tmp/oreslang-parity-admission-tests
-      - name: Verify AI smoke admission unit tests
-        run: python3 scripts/test_ai_conformance_smoke.py
-      - name: Prepare Python schema validator
-        run: python3 -m pip install --break-system-packages 'jsonschema>=4.20,<5'
-      - name: Verify conformance runner failure handling
-        run: |
-          python3 contracts/v1/test_runner.py -v
-          python3 contracts/v1/semantics/test_runner.py -v
+      - name: Test the conformance tool
+        run: cargo test --release --locked --manifest-path tools/conformance/Cargo.toml
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # pinned v4
         with:
           node-version: '22'
       - name: Verify TypeSpec models
         run: npm --prefix contracts/v1 install --no-audit --no-fund && npm --prefix contracts/v1 run build && ./contracts/v1/node_modules/.bin/tsp compile contracts/v1/semantics && ./contracts/v1/node_modules/.bin/tsp compile contracts/v1/semantics/traces
-      - name: Verify metamorphic generator and adversarial actor trace contracts
+      - name: Validate schemas, cases, fixtures and generator
         run: |
-          python3 contracts/v1/semantics/metamorphic.py --self-test --count 512 --seed 20261009
-          python3 contracts/v1/semantics/test_metamorphic.py -v
-          python3 contracts/v1/semantics/traces/validate.py --schema-only
-          python3 contracts/v1/semantics/traces/test_trace.py -v
-      - name: Validate suite schema and fixture inventory
+          conformance() { cargo run --quiet --release --locked --manifest-path tools/conformance/Cargo.toml -- "$@"; }
+          conformance metamorphic --self-test --count 512 --seed 20261009
+          conformance trace-validate --schema-only
+          conformance admission --validate
+          conformance semantics --validate
+          conformance assertions
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact PR head without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact-head provenance before running any conformance test
+        shell: bash
         run: |
-          python3 contracts/v1/run.py --validate
-          python3 contracts/v1/semantics/run.py --validate
+          set -euo pipefail
+          expected="${{ github.event.pull_request.head.sha || github.sha }}"
+          actual="$(git rev-parse --verify HEAD)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "Wrong conformance source commit: expected $expected, actual $actual" >&2
+            exit 65
+          fi
+          printf 'source_commit=%s\nsource_tree=%s\n' "$actual" "$(git rev-parse 'HEAD^{tree}')"
+          # github.sha may be a synthetic merge SHA on pull_request events.
+          # Downstream source receipts must identify the actual checked-out head.
+          printf 'ORESLANG_SOURCE_SHA=%s\n' "$actual" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # pinned v4
+        with:
+          node-version: '22'
       - name: Install LLVM
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake clang llvm-dev
       - name: Compile Oreslang
         run: |
+          git ls-files -z | xargs -0 touch -h -d '2000-01-01T00:00:00Z'
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build build --parallel 2
-          ctest --test-dir build --output-on-failure
+          cmake --build build --parallel "$(nproc)"
+      - name: List every registered CTest
+        run: bash scripts/ctest-shard.sh list build ctest-names/all
+      - name: Pack the compiled tree
+        run: |
+          du -sh build
+          tar --exclude="build/CMakeFiles/*.o" --zstd -cf build.tar.zst build
+          ls -lh build.tar.zst
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # pinned v4
+        with:
+          name: llvm-conformance-build
+          path: build.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # pinned v4
+        with:
+          name: ctest-names-all
+          path: ctest-names/all
+          retention-days: 7
+          if-no-files-found: error
+
+  ctest:
+    name: ctest (part ${{ matrix.part }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - name: Checkout exact PR head without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact-head provenance before running any conformance test
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="${{ github.event.pull_request.head.sha || github.sha }}"
+          actual="$(git rev-parse --verify HEAD)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "Wrong conformance source commit: expected $expected, actual $actual" >&2
+            exit 65
+          fi
+          printf 'source_commit=%s\nsource_tree=%s\n' "$actual" "$(git rev-parse 'HEAD^{tree}')"
+          # github.sha may be a synthetic merge SHA on pull_request events.
+          # Downstream source receipts must identify the actual checked-out head.
+          printf 'ORESLANG_SOURCE_SHA=%s\n' "$actual" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # pinned v4
+        with:
+          node-version: '22'
+      - name: Install LLVM
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake clang llvm-dev
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: llvm-conformance-build
+      - name: Unpack the compiled tree
+        run: |
+          # Sources must not look newer than the objects built from them.
+          git ls-files -z | xargs -0 touch -h -d '2000-01-01T00:00:00Z'
+          tar --zstd -xf build.tar.zst && rm build.tar.zst
+      - name: Run this part of the CTest suite
+        run: bash scripts/ctest-shard.sh run build "${{ matrix.part }}" "$CTEST_PARTS" "ctest-names/part-${{ matrix.part }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # pinned v4
+        if: always()
+        with:
+          name: ctest-names-${{ matrix.part }}
+          path: ctest-names/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  compiler-contracts:
+    name: contracts against the compiler
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact PR head without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact-head provenance before running any conformance test
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="${{ github.event.pull_request.head.sha || github.sha }}"
+          actual="$(git rev-parse --verify HEAD)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "Wrong conformance source commit: expected $expected, actual $actual" >&2
+            exit 65
+          fi
+          printf 'source_commit=%s\nsource_tree=%s\n' "$actual" "$(git rev-parse 'HEAD^{tree}')"
+          # github.sha may be a synthetic merge SHA on pull_request events.
+          # Downstream source receipts must identify the actual checked-out head.
+          printf 'ORESLANG_SOURCE_SHA=%s\n' "$actual" >> "$GITHUB_ENV"
+      - name: Build the conformance tool
+        run: |
+          cargo build --release --locked --manifest-path tools/conformance/Cargo.toml --target-dir "$RUNNER_TEMP/conformance"
+          echo "$RUNNER_TEMP/conformance/release" >> "$GITHUB_PATH"
+      - name: Install LLVM
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake clang llvm-dev
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: llvm-conformance-build
+      - name: Unpack the compiled tree
+        run: |
+          # Sources must not look newer than the objects built from them.
+          git ls-files -z | xargs -0 touch -h -d '2000-01-01T00:00:00Z'
+          tar --zstd -xf build.tar.zst && rm build.tar.zst
       - name: Verify canonical six native Oreslang scalar fixtures on exact PR head
         shell: bash
         env:
@@ -87,26 +226,25 @@ jobs:
           bash -n scripts/verify-portable-scalar.sh
           bash scripts/verify-portable-scalar.sh
       - name: Check REAL carrier admission and handler traces
-        run: python3 contracts/v1/semantics/traces/native_probe.py --binary ./build/oreslang-actor-trace-test --repeat 12 --timeout 15
+        run: atto-conformance trace-probe --binary ./build/oreslang-actor-trace-test --repeat 12 --timeout 15
       - name: Check normative LLVM admissions
-        run: python3 contracts/v1/run.py --backend llvm --command './build/oreslang-llvmc {source}' --report build/conformance-llvm.json
-      - name: Real LLVM compiler AI smoke (source acceptance, rejection, executed native result)
+        run: atto-conformance admission --backend llvm --command './build/oreslang-llvmc {source}' --report build/conformance-llvm.json
+      - name: Real LLVM compiler smoke (source acceptance, rejection, executed native result)
         run: |
-          python3 scripts/ai-conformance-smoke.py \
-            --backend llvm \
+          atto-conformance smoke \
             --compiler "$(realpath build/oreslang-llvmc)" \
             --clang "$(command -v clang)" \
             --source-sha "$ORESLANG_SOURCE_SHA" \
             --report build/ai-conformance-llvm.json
       - name: Check compiled native results and diagnostic semantics
-        run: python3 contracts/v1/semantics/run.py --backend llvm --command './build/oreslang-llvmc {source}' --clang clang --revision "$ORESLANG_SOURCE_SHA" --report build/semantics-llvm.json
+        run: atto-conformance semantics --backend llvm --command './build/oreslang-llvmc {source}' --clang clang --revision "$ORESLANG_SOURCE_SHA" --report build/semantics-llvm.json
       - name: Verify seeded native metamorphic arithmetic
         run: |
-          python3 contracts/v1/semantics/metamorphic.py --command './build/oreslang-llvmc {source}' --clang clang --count 32 --seed 20261008 --report build/metamorphic-llvm.json
+          atto-conformance metamorphic --command './build/oreslang-llvmc {source}' --clang clang --count 32 --seed 20261008 --report build/metamorphic-llvm.json
       - name: Expanded multi-seed native metamorphic execution
         run: |
-          python3 contracts/v1/semantics/metamorphic.py --command './build/oreslang-llvmc {source}' --clang clang --count 64 --seed 20261009 --report build/metamorphic-llvm-seed-20261009.json
-          python3 contracts/v1/semantics/metamorphic.py --command './build/oreslang-llvmc {source}' --clang clang --count 64 --seed 314159 --report build/metamorphic-llvm-seed-314159.json
+          atto-conformance metamorphic --command './build/oreslang-llvmc {source}' --clang clang --count 64 --seed 20261009 --report build/metamorphic-llvm-seed-20261009.json
+          atto-conformance metamorphic --command './build/oreslang-llvmc {source}' --clang clang --count 64 --seed 314159 --report build/metamorphic-llvm-seed-314159.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # pinned v4
         if: always()
         with:
@@ -119,3 +257,42 @@ jobs:
             build/metamorphic-llvm-seed-20261009.json
             build/metamorphic-llvm-seed-314159.json
           if-no-files-found: ignore
+
+  conformance:
+    needs: [contracts, build, ctest, compiler-contracts]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact PR head without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact-head provenance before running any conformance test
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="${{ github.event.pull_request.head.sha || github.sha }}"
+          actual="$(git rev-parse --verify HEAD)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "Wrong conformance source commit: expected $expected, actual $actual" >&2
+            exit 65
+          fi
+          printf 'source_commit=%s\nsource_tree=%s\n' "$actual" "$(git rev-parse 'HEAD^{tree}')"
+          # github.sha may be a synthetic merge SHA on pull_request events.
+          # Downstream source receipts must identify the actual checked-out head.
+          printf 'ORESLANG_SOURCE_SHA=%s\n' "$actual" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ctest-names-*
+          path: ctest-names
+          merge-multiple: true
+      - name: Check that the parts ran every registered CTest
+        run: bash scripts/ctest-shard.sh verify ctest-names/all "$CTEST_PARTS" ctest-names/part-?
+      - name: Check that every job passed
+        run: |
+          test "${{ needs.contracts.result }}" = success
+          test "${{ needs.build.result }}" = success
+          test "${{ needs.ctest.result }}" = success
+          test "${{ needs.compiler-contracts.result }}" = success

@@ -32,6 +32,7 @@ mod regex_guest;
 mod reactive_int;
 mod supervised_actor;
 mod event_sourced_native;
+mod select_arms_v1;
 use atto_compiler::reactive_plan;
 // Explicit host-side experimental API; no default CLI activation.
 pub mod incremental_core;
@@ -1854,10 +1855,11 @@ fn cli() -> Result<(), String> {
         [src, flag, out, options @ ..] if flag == "-o" =>
             (src, out, options),
         _ => return Err(
-            "usage: atto-llvm input.atto -o output [--emit-llvm] [--freestanding-core] [--effect-check=pure|deterministic|no-alloc] [--emit-debug-probes]".into()
+            "usage: atto-llvm input.atto -o output [--emit-llvm] [--freestanding-core] [--effect-check=pure|deterministic|no-alloc] [--emit-debug-probes] [--select-arms-v1]".into()
         ),
     };
     let mut supervised = false;
+    let mut select_arms = false;
     let mut emit_only = false;
     let mut emit_debug_probes = false;
     let mut profile = LibraryProfile::Hosted;
@@ -1866,6 +1868,7 @@ fn cli() -> Result<(), String> {
         match option.as_str() {
             "--emit-llvm" if !emit_only => emit_only = true,
             "--supervised-actor-v1" if !supervised => supervised = true,
+            "--select-arms-v1" if !select_arms => select_arms = true,
             "--emit-debug-probes" if !emit_debug_probes => emit_debug_probes = true,
             "--freestanding-core" if profile == LibraryProfile::Hosted =>
                 profile = LibraryProfile::FreestandingCore,
@@ -1883,6 +1886,9 @@ fn cli() -> Result<(), String> {
     if !src.ends_with(".atto") {
         return Err("E_SOURCE: input must have the .atto extension".into());
     }
+    if supervised && select_arms {
+        return Err("E_ARGS: --select-arms-v1 cannot be combined with supervised actors".into());
+    }
     let ir = if supervised {
         if profile != LibraryProfile::Hosted || effect_profile.is_some() {
             return Err("E_ARGS: supervised actors require the hosted profile without effect flags".into());
@@ -1895,7 +1901,10 @@ fn cli() -> Result<(), String> {
             .take(65537).read_to_string(&mut content).map_err(|e| format!("E_INPUT: {e}"))?;
         supervised_actor::compile(&content)?
     } else {
-        let content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
+        let mut content = std::fs::read_to_string(src).map_err(|e|format!("E_INPUT: {e}"))?;
+        if select_arms {
+            content = select_arms_v1::lower(&content)?;
+        }
         if emit_debug_probes {
             // Probe safepoints instrument ordinary functions; the specialized
             // regex lane has none, so probed builds use the general emitter.

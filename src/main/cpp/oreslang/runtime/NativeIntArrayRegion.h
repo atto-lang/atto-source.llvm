@@ -207,10 +207,11 @@ uint64_t oreslang_int_array_peak_reserved_elements(OresNativeIntArrayRegion* reg
  * `length` again after anything that can change the array. An element address
  * is valid only for an index below the length read with it. Scalar elements
  * only: writing through a view does not retire an owned element. A dropped
- * array has the length 0. */
+ * array has the length 0. The alignment gives every target the same offsets:
+ * 32-bit x86 would otherwise put `capacity` right after a 4-byte pointer. */
 typedef struct {
     int64_t* values;
-    uint64_t capacity;
+    __attribute__((aligned(8))) uint64_t capacity;
     uint64_t length;
 } AttoIntArrayView;
 const AttoIntArrayView* atto_int_array_view(OresNativeIntArrayRegion* region, OresNativeIntArrayHandle handle);

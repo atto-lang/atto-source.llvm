@@ -37,7 +37,7 @@ jobs:
         env:
           # A commit of atto-common-source. Move it when
           # contracts/stdlib-guests-v1/results/llvm-nominal.tsv is recorded again.
-          COMMON_COMMIT: 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f
+          COMMON_COMMIT: 60b0b163f4fcf3e950bee3526b5dec3dc937e8b9
         run: |
           set -euo pipefail
           common="$RUNNER_TEMP/common"

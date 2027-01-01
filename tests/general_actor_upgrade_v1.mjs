@@ -185,24 +185,45 @@ async function hire(app, count) {
   for (let i = 0; i < count; ++i) await app.line(`v1 worker ${i} job 1`);
 }
 // Every receive of v1 that began ran its cleanup once, and no message was lost.
+// On a busy machine a cleanup can take longer than the actor waits for it. The
+// actor then keeps its old code and says so, and is asked again.
 async function cancelUnderLoad(app, next) {
   const id = await app.load(next), { id: store } = await app.actor('Store');
   const count = (pattern) => app.lines.filter((line) => pattern.test(line)).length;
-  let adds = 0;
+  let adds = 0, generation = 1, refused = 0;
+  const publish = async (image) => {
+    const [answer] = await app.ask(`publish ${store} ${image} ${generation}`);
+    app.send('add'); ++adds; // it waits while the receives end
+    if (answer === `ok generation=${generation + 1}`) return ++generation;
+    // The round before did not wait, and its change was refused: this is the code the actor has.
+    assert.equal(answer, 'error 7 INVALID_ARGUMENT');
+    const { image: has, failed } = await app.actor('Store');
+    assert.deepEqual([has, failed], [image, generation]);
+  };
   for (let round = 0; round < 24; ++round) {
     for (const line of ['slow', 'add', 'slow', 'add', 'add']) { app.send(line); adds += line === 'add'; }
     await new Promise((resolve) => setTimeout(resolve, round % 4 * 6));
-    await app.done(`publish ${store} ${round % 2 ? 1 : id} ${round + 1}`, `ok generation=${round + 2}`);
-    if (round % 3) assert.equal((await app.adopted('Store', round + 2)).failed, undefined);
+    const image = round % 2 ? 1 : id;
+    await publish(image);
+    if (round % 3 === 0) continue;
+    for (const limit = Date.now() + 60000; ;) {
+      const now = await app.adopted('Store', generation);
+      if (now.image === image) break;
+      assert.equal(now.failed, generation);
+      ++refused;
+      assert(Date.now() < limit, `the store keeps image ${now.image}\n${app.errors}`);
+      await publish(image);
+    }
   }
-  await app.adopted('Store', 25);
   app.send('end');
   assert.equal(await app.exit, 0, app.errors);
   const reports = [...app.errors.matchAll(/^actor Store changes its code late: receives cancelled=(\d+) messages lost=(\d+)$/gm)];
   const cancelled = reports.reduce((sum, [, receives]) => sum + Number(receives), 0);
   assert(cancelled > 0);
   assert(reports.every(([, , lost]) => lost === '0'), app.errors);
-  assert.equal(app.errors.split('\n').length - 1, reports.length, app.errors);
+  const kept = app.errors.match(/^actor Store did not finish its receives in time and keeps its old code$/gm)?.length ?? 0;
+  assert(kept >= refused, app.errors);
+  assert.equal(app.errors.split('\n').length - 1, reports.length + kept, app.errors);
   const began = count(/^v1 waits$/);
   assert(began > 0);
   assert.deepEqual([count(/^v1 closing$/), count(/^v1 closed$/)], [began, began]);

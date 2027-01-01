@@ -43,8 +43,20 @@ static int valid_rel(const char *text) {
     }
     return 1;
 }
+/* A scope is a path or "*", or several of these, one per line. */
+static size_t line_length(const char *text) { return strcspn(text, "\n"); }
 static int valid_scope(const char *text) {
-    return text == NULL || (strcmp(text, "*") == 0) || valid_rel(text);
+    char line[ATTO_FS_SCOPE_LIMIT];
+    if (!text) return 1;
+    if (strnlen(text, ATTO_FS_SCOPE_LIMIT) >= ATTO_FS_SCOPE_LIMIT) return 0;
+    for (;; ++text) {
+        const size_t n = line_length(text);
+        memcpy(line, text, n);
+        line[n] = '\0';
+        if (strcmp(line, "*") != 0 && !valid_rel(line)) return 0;
+        text += n;
+        if (!*text) return 1;
+    }
 }
 static int ascii(const char *text) {
     for (; *text; ++text) if ((unsigned char)*text >= 128) return 0;
@@ -66,20 +78,31 @@ static void copy_scope(char dest[ATTO_FS_SCOPE_LIMIT], const char *source) {
 }
 static int matches(const char *scope, const char *path) {
     if (scope[0] == '\0') return 0;
-    if (strcmp(scope, "*") == 0) return 1;
-    const size_t n = strlen(scope);
-    return strlen(path) >= n && strncmp(scope, path, n) == 0 && (path[n] == '/' || path[n] == '\0');
+    for (;; ++scope) {
+        const size_t n = line_length(scope);
+        if (n == 1 && *scope == '*') return 1;
+        if (strlen(path) >= n && strncmp(scope, path, n) == 0 && (path[n] == '/' || path[n] == '\0')) return 1;
+        scope += n;
+        if (!*scope) return 0;
+    }
 }
 /* Errs on the side of denying, as the file system may not tell apart what an
  * exact comparison does. */
 static int denies(const char *scope, const char *path) {
     if (scope[0] == '\0') return 0;
-    if (strcmp(scope, "*") == 0 || (NAMES_FOLD && !ascii(path))) return 1;
-    for (; *scope; ++scope, ++path) {
-        const unsigned char a = (unsigned char)*scope, b = (unsigned char)*path;
-        if ((a >= 'A' && a <= 'Z' ? a + 32 : a) != (b >= 'A' && b <= 'Z' ? b + 32 : b)) return 0;
+    if (NAMES_FOLD && !ascii(path)) return 1;
+    for (;; ++scope) {
+        const size_t n = line_length(scope);
+        if (n == 1 && *scope == '*') return 1;
+        size_t same = 0;
+        for (; same < n; ++same) {
+            const unsigned char a = (unsigned char)scope[same], b = (unsigned char)path[same];
+            if ((a >= 'A' && a <= 'Z' ? a + 32 : a) != (b >= 'A' && b <= 'Z' ? b + 32 : b)) break;
+        }
+        if (same == n && (path[n] == '/' || path[n] == '\0')) return 1;
+        scope += n;
+        if (!*scope) return 0;
     }
-    return *path == '/' || *path == '\0';
 }
 static int authorized(atto_fs_broker *b, uint64_t tenant, uint64_t generation,
                       const char *path, int write) {

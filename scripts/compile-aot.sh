@@ -199,10 +199,10 @@ fi
 if [[ "$object_pipeline" == separate ]]; then
   bash "$root/scripts/link-scalar-object.sh" "$clang" "$opt_level" "$work/program.ll" "$work/program.o" "$work/program"
 elif (( $# )); then
-  "$clang" "-O${opt_level}" ${lto_flags[@]+"${lto_flags[@]}"} -x ir "$work/program.ll" -x c -std=c11 \
+  "$clang" "-O${opt_level}" -Wno-override-module ${lto_flags[@]+"${lto_flags[@]}"} -x ir "$work/program.ll" -x c -std=c11 \
     -I "$root/src/main/cpp" "$@" -pthread -o "$work/program"
 else
-  "$clang" "-O${opt_level}" ${lto_flags[@]+"${lto_flags[@]}"} -x ir "$work/program.ll" -o "$work/program"
+  "$clang" "-O${opt_level}" -Wno-override-module ${lto_flags[@]+"${lto_flags[@]}"} -x ir "$work/program.ll" -o "$work/program"
 fi
 # This is a Linux ELF *known collector/linkage* screen, not a proof of
 # process-wide zero GC. It must run before publishing the executable so
