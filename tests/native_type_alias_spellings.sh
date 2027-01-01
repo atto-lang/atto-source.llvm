@@ -68,6 +68,6 @@ for source in "$fixtures"/reject-*.atto; do
   fi
   rejected=$((rejected + 1))
 done
-test "$ran" -eq 13
+test "$ran" -eq 14
 test "$rejected" -eq 18
 echo "type alias spellings: $ran native O0/O2 guests + $rejected compile negatives passed"

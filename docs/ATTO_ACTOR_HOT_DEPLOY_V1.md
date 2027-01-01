@@ -274,8 +274,9 @@ oreslang-llvmc --target=host --actor-abi=counter.attoabi \
   `null` means there is none, because `on_start` or a computed initializer
   sets it.
 - An empty `replies` means the source has no `self.send`. The image then
-  returns a filler 0, which is not a reply. The state manifest does not record
-  this.
+  returns a filler 0, which is not a reply. The image says the same in
+  `atto_actor_<Type>_traits_v1`: its size in bytes (16), then 1 or 0. This host
+  does not read that table, and the state manifest does not record it.
 - `messages_sha256` covers the first line of `.attoi`, `state_sha256` the lines
   from `"state"` to `"downgrades_to"`. Each is the SHA-256 of the format name,
   `:messages` or `:state`, a zero byte, and those lines with their newlines. A

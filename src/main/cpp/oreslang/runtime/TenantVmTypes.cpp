@@ -41,16 +41,11 @@ void at_index(std::size_t at, F f) {
 class JsonWriter {
 public:
     std::string out;
-    bool hidden = false; // then it writes nothing, and costs nothing for long names
     void raw(const std::string& s) {
-        if (hidden) return;
         if (s.size() > ActorTypes::kMaxJsonBytes - out.size()) refuse("longer than 16 MiB as JSON");
         out += s;
     }
-    void string(const std::string& s) {
-        if (hidden) return;
-        raw(quoted(s));
-    }
+    void string(const std::string& s) { raw(quoted(s)); }
 };
 
 // ------------------------------------------------------------------ types
@@ -64,24 +59,45 @@ struct Type {
     // Of a class and an enum, found once. A reply of a megabyte can hold a million values of an enum with a hundred
     // thousand cases, so nothing that is done for each value may go through all parts.
     std::vector<std::uint32_t> by_name; // the parts, sorted by name
-    std::vector<std::uint32_t> filled;  // the cases that have fields
-    std::size_t width = 1;              // how many values an enum takes in a frame: which case, then the fields of all
+    // An enum takes one value in a frame, or if a case has fields, a list of cells: an I for which case it is, and then an I or
+    // an S for each that a case needs. The cases share them, and a cell that a case does not use is 0 or "".
+    std::string cells = "I";
+    static constexpr std::size_t kMaxCells = 32;
+    bool lay_out();
     void find_out();
     const Part* part(const std::string& wanted) const;
-    bool has_fields() const { return !filled.empty(); } // an enum with at least one field in one of its cases
+    bool has_fields() const { return cells.size() > 1; } // an enum with at least one field in one of its cases
 };
+using Places = std::vector<std::uint8_t>; // which cells of an enum a value is in
 struct Type::Part {
     std::string name;
-    Type type; // of a case: a Class with its fields
+    Type type;     // of a case: a Class with its fields
+    Places places; // of a field of a case
 };
 void Type::find_out() {
-    for (std::uint32_t i = 0; i < parts.size(); ++i) {
-        by_name.push_back(i);
-        if (kind != Enum || parts[i].type.parts.empty()) continue;
-        filled.push_back(i);
-        width += parts[i].type.parts.size();
-    }
+    for (std::uint32_t i = 0; i < parts.size(); ++i) by_name.push_back(i);
     std::sort(by_name.begin(), by_name.end(), [&](std::uint32_t a, std::uint32_t b) { return parts[a].name < parts[b].name; });
+}
+// As `define_enum` in the nominal compiler: each field in turn takes the first cells of its form that its case does not use
+// yet, and new ones if there are none. An enum in an enum has no list of its own. False if an enum cannot have such fields.
+bool Type::lay_out() {
+    for (Part& one : parts) {
+        std::uint32_t used = 1;
+        for (Part& field : one.type.parts) {
+            const Type& of = field.type;
+            const bool number = of.kind == Int || of.kind == Bool || of.kind == Ref;
+            if (!number && of.kind != Text && of.kind != Enum) return false;
+            for (const char form : of.kind == Enum ? of.cells : std::string(number ? "I" : "S")) {
+                std::size_t at = 0;
+                while (at < cells.size() && (cells[at] != form || (used >> at & 1))) ++at;
+                if (at == kMaxCells) return false;
+                if (at == cells.size()) cells += form;
+                used |= std::uint32_t{1} << at;
+                field.places.push_back(static_cast<std::uint8_t>(at));
+            }
+        }
+    }
+    return true;
 }
 const Type::Part* Type::part(const std::string& wanted) const {
     const auto at = std::lower_bound(by_name.begin(), by_name.end(), wanted, [&](std::uint32_t i, const std::string& s) { return parts[i].name < s; });
@@ -140,7 +156,7 @@ private:
     }
     void list(Type& out, char end, int depth) {
         if (take(end)) return;
-        do out.parts.push_back({"", type(depth - 1)}); while (take(','));
+        do out.parts.push_back({"", type(depth - 1), {}}); while (take(','));
         need(end);
     }
     Type only(Type::Kind kind, std::size_t count, char end, int depth) {
@@ -195,6 +211,7 @@ private:
                 out.parts.push_back(std::move(one));
             } while (take(','));
             need('}');
+            if (!out.lay_out()) bad();
             out.find_out();
         } else {
             out.name = name();
@@ -213,10 +230,9 @@ private:
 
 // How a value of the type is laid out in a frame. The compiler writes this too, and both have to agree.
 void add_shape(std::string& out, const Type& type) {
-    const auto parts = [&](const Type& of, bool comma) {
+    const auto parts = [&](const Type& of) {
         for (const Type::Part& part : of.parts) {
-            if (comma) out += ',';
-            comma = true;
+            if (&part != &of.parts.front()) out += ',';
             add_shape(out, part.type);
         }
     };
@@ -225,14 +241,14 @@ void add_shape(std::string& out, const Type& type) {
     case Type::Bool: out += 'B'; return;
     case Type::Text: out += 'S'; return;
     case Type::Nothing: out += 'N'; return;
-    case Type::Array: out += "A["; parts(type, false); break;
-    case Type::Option: out += "O["; parts(type, false); break;
-    case Type::Result: out += "R["; parts(type, false); break;
-    case Type::Class: case Type::Arguments: out += "T["; parts(type, false); break;
-    case Type::Enum: // which case, then the fields of all cases
+    case Type::Array: out += "A["; parts(type); break;
+    case Type::Option: out += "O["; parts(type); break;
+    case Type::Result: out += "R["; parts(type); break;
+    case Type::Class: case Type::Arguments: out += "T["; parts(type); break;
+    case Type::Enum:
         if (!type.has_fields()) { out += 'I'; return; }
-        out += "T[I";
-        for (const Type::Part& one : type.parts) parts(one.type, true);
+        out += 'T';
+        for (std::size_t i = 0; i < type.cells.size(); ++i) { out += i ? ',' : '['; out += type.cells[i]; }
         break;
     }
     out += ']';
@@ -350,32 +366,27 @@ private:
 
 // -------------------------------------------------------- values of a type
 
-// What a guest writes for the fields of an enum's other cases.
-void write_zero(FrameWriter& out, const Type& type) {
-    switch (type.kind) {
-    case Type::Int: case Type::Ref: out.integer(0); return;
-    case Type::Bool: out.boolean(false); return;
-    case Type::Text: out.text(""); return;
-    case Type::Nothing: out.nothing(); return;
-    case Type::Array: case Type::Option: out.list(0); return;
-    case Type::Result: out.list(2); out.boolean(false); write_zero(out, type.parts[1].type); return;
-    case Type::Class: case Type::Arguments:
-        out.list(type.parts.size());
-        for (const Type::Part& part : type.parts) write_zero(out, part.type);
-        return;
-    case Type::Enum:
-        if (!type.has_fields()) return out.integer(0);
-        out.list(type.width);
-        out.integer(0);
-        for (const std::uint32_t one : type.filled)
-            for (const Type::Part& field : type.parts[one].type.parts) write_zero(out, field.type);
-        return;
-    }
+// What one cell of an enum holds.
+struct Cell {
+    std::int64_t number = 0;
+    std::string text;
+};
+Places all_cells(const Type& type) {
+    Places all(type.cells.size());
+    for (std::size_t i = 0; i < all.size(); ++i) all[i] = static_cast<std::uint8_t>(i);
+    return all;
+}
+// A field has its places in the cells of its own enum, and that enum can be a field as well.
+Places within_outer(const Places& outer, const Places& field) {
+    Places out;
+    for (const std::uint8_t at : field) out.push_back(outer[at]);
+    return out;
 }
 
 void write(FrameWriter& out, const Type& type, const Json& value);
 
-void write_fields(FrameWriter& out, const Type& type, const Json& value) {
+template <class Each> // (field, its value)
+void each_field(const Type& type, const Json& value, Each each) {
     if (value.kind != Json::Object) refuse("needs an object");
     std::vector<const Json*> given(type.parts.size());
     const std::string* unknown = nullptr;
@@ -387,47 +398,69 @@ void write_fields(FrameWriter& out, const Type& type, const Json& value) {
     for (std::size_t i = 0; i < given.size(); ++i) {
         const Type::Part& field = type.parts[i];
         if (!given[i]) refuse("." + field.name + " is missing");
-        within(".", field.name, [&] { write(out, field.type, *given[i]); });
+        within(".", field.name, [&] { each(field, *given[i]); });
     }
     if (unknown) refuse("has no field \"" + *unknown + "\"");
 }
 
-void write_enum(FrameWriter& out, const Type& type, const Json& value) {
+std::int64_t target_of(const FrameWriter& out, const Type& type, const Json& value) {
+    if (!out.target) refuse("an ActorRef has no JSON, because it lets its holder send");
+    if (value.kind != Json::Object || value.members.size() != 1 || value.members[0].first != "ActorRef" || value.members[0].second.kind != Json::Int)
+        refuse("needs {\"ActorRef\": number}");
+    return out.target(type.name, value.members[0].second.number);
+}
+void need(const Json& value, Json::Kind kind, const char* what) { if (value.kind != kind) refuse(std::string("needs ") + what); }
+
+std::size_t chosen_case(const Type& type, const Json& value) {
     const bool bare = value.kind == Json::Text;
     if (!bare && (value.kind != Json::Object || value.members.size() != 1)) refuse("needs \"Case\" or {\"Case\": {...}}");
     const std::string& name = bare ? value.text : value.members[0].first;
     const Type::Part* const chosen = type.part(name);
     if (!chosen) refuse("has no case \"" + name + "\"");
     if (bare != chosen->type.parts.empty()) refuse("the case " + name + (bare ? " needs its fields" : " has no fields, so it is only \"" + name + "\""));
-    const auto index = static_cast<std::int64_t>(chosen - type.parts.data());
-    if (!type.has_fields()) return out.integer(index);
-    out.list(type.width);
-    out.integer(index);
-    for (const std::uint32_t at : type.filled) {
-        const Type::Part& one = type.parts[at];
-        if (&one == chosen) within(".", name, [&] { write_fields(out, one.type, value.members[0].second); });
-        else for (const Type::Part& field : one.type.parts) write_zero(out, field.type);
+    return static_cast<std::size_t>(chosen - type.parts.data());
+}
+
+void fill_cells(const FrameWriter& out, std::vector<Cell>& cells, const Places& places, const Type& type, const Json& value) {
+    Cell& first = cells[places[0]];
+    switch (type.kind) {
+    case Type::Int: need(value, Json::Int, "an integer"); first.number = value.number; return;
+    case Type::Ref: first.number = target_of(out, type, value); return;
+    case Type::Bool: need(value, Json::Bool, "true or false"); first.number = value.number != 0; return;
+    case Type::Text: need(value, Json::Text, "a string"); first.text = value.text; return;
+    default: break; // lay_out takes nothing else but enums
     }
+    const std::size_t index = chosen_case(type, value);
+    first.number = static_cast<std::int64_t>(index);
+    const Type::Part& chosen = type.parts[index];
+    if (chosen.type.parts.empty()) return;
+    within(".", chosen.name, [&] {
+        each_field(chosen.type, value.members[0].second, [&](const Type::Part& field, const Json& given) {
+            fill_cells(out, cells, within_outer(places, field.places), field.type, given);
+        });
+    });
+}
+
+void write_enum(FrameWriter& out, const Type& type, const Json& value) {
+    if (!type.has_fields()) return out.integer(static_cast<std::int64_t>(chosen_case(type, value)));
+    std::vector<Cell> cells(type.cells.size());
+    fill_cells(out, cells, all_cells(type), type, value);
+    out.list(cells.size());
+    for (std::size_t i = 0; i < cells.size(); ++i) type.cells[i] == 'S' ? out.text(cells[i].text) : out.integer(cells[i].number);
 }
 
 void write(FrameWriter& out, const Type& type, const Json& value) {
-    const auto need = [&](Json::Kind kind, const char* what) { if (value.kind != kind) refuse(std::string("needs ") + what); };
     const auto only = [&](const char* name) -> const Json* {
         return value.kind == Json::Object && value.members.size() == 1 && value.members[0].first == name ? &value.members[0].second : nullptr;
     };
     switch (type.kind) {
-    case Type::Int: need(Json::Int, "an integer"); return out.integer(value.number);
-    case Type::Ref: {
-        if (!out.target) refuse("an ActorRef has no JSON, because it lets its holder send");
-        const Json* const n = only("ActorRef");
-        if (!n || n->kind != Json::Int) refuse("needs {\"ActorRef\": number}");
-        return out.integer(out.target(type.name, n->number));
-    }
-    case Type::Bool: need(Json::Bool, "true or false"); return out.boolean(value.number != 0);
-    case Type::Text: need(Json::Text, "a string"); return out.text(value.text);
-    case Type::Nothing: need(Json::Null, "null"); return out.nothing();
+    case Type::Int: need(value, Json::Int, "an integer"); return out.integer(value.number);
+    case Type::Ref: return out.integer(target_of(out, type, value));
+    case Type::Bool: need(value, Json::Bool, "true or false"); return out.boolean(value.number != 0);
+    case Type::Text: need(value, Json::Text, "a string"); return out.text(value.text);
+    case Type::Nothing: need(value, Json::Null, "null"); return out.nothing();
     case Type::Array:
-        need(Json::List, "an array");
+        need(value, Json::List, "an array");
         out.list(value.items.size());
         for (std::size_t i = 0; i < value.items.size(); ++i) at_index(i, [&] { write(out, type.parts[0].type, value.items[i]); });
         return;
@@ -447,9 +480,9 @@ void write(FrameWriter& out, const Type& type, const Json& value) {
     }
     case Type::Class:
         out.list(type.parts.size());
-        return write_fields(out, type, value);
+        return each_field(type, value, [&](const Type::Part& field, const Json& given) { write(out, field.type, given); });
     case Type::Arguments:
-        need(Json::List, "an array with the arguments");
+        need(value, Json::List, "an array with the arguments");
         if (value.items.size() != type.parts.size())
             refuse("takes " + std::to_string(type.parts.size()) + " arguments, not " + std::to_string(value.items.size()));
         out.list(type.parts.size());
@@ -461,18 +494,41 @@ void write(FrameWriter& out, const Type& type, const Json& value) {
 
 void read(JsonWriter& out, const Type& type, FrameReader& in);
 
-void read_fields(JsonWriter& out, const Type& type, FrameReader& in) {
+template <class Each>
+void show_fields(JsonWriter& out, const Type& type, Each each) {
     const char* before = "{";
     for (const Type::Part& field : type.parts) {
         out.raw(before);
         out.string(field.name);
         out.raw(":");
-        within(".", field.name, [&] { read(out, field.type, in); });
+        within(".", field.name, [&] { each(field); });
         before = ",";
     }
     out.raw(type.parts.empty() ? "{}" : "}");
 }
 
+void show_cells(JsonWriter& out, const std::vector<Cell>& cells, const Places& places, const Type& type) {
+    const Cell& first = cells[places[0]];
+    switch (type.kind) {
+    case Type::Int: return out.raw(std::to_string(first.number));
+    case Type::Bool:
+        if (first.number != 0 && first.number != 1) refuse("not a value of its type");
+        return out.raw(first.number ? "true" : "false");
+    case Type::Text: return out.string(first.text);
+    case Type::Ref: refuse("an ActorRef has no JSON, because it lets its holder send");
+    default: break;
+    }
+    if (static_cast<std::uint64_t>(first.number) >= type.parts.size()) refuse("a case that the enum does not have");
+    const Type::Part& chosen = type.parts[static_cast<std::size_t>(first.number)];
+    if (chosen.type.parts.empty()) return out.string(chosen.name);
+    out.raw("{");
+    out.string(chosen.name);
+    out.raw(":");
+    within(".", chosen.name, [&] {
+        show_fields(out, chosen.type, [&](const Type::Part& field) { show_cells(out, cells, within_outer(places, field.places), field.type); });
+    });
+    out.raw("}");
+}
 
 void read(JsonWriter& out, const Type& type, FrameReader& in) {
     const auto wrapped = [&](const char* name, const Type& inner) {
@@ -484,8 +540,7 @@ void read(JsonWriter& out, const Type& type, FrameReader& in) {
     case Type::Int: return out.raw(std::to_string(in.integer()));
     case Type::Ref:
         in.integer();
-        if (!out.hidden) refuse("an ActorRef has no JSON, because it lets its holder send");
-        return;
+        refuse("an ActorRef has no JSON, because it lets its holder send");
     case Type::Bool: return out.raw(in.boolean() ? "true" : "false");
     case Type::Text: return out.string(in.text());
     case Type::Nothing: in.nothing(); return out.raw("null");
@@ -509,29 +564,16 @@ void read(JsonWriter& out, const Type& type, FrameReader& in) {
     }
     case Type::Class:
         in.list_of(type.parts.size());
-        return read_fields(out, type, in);
+        return show_fields(out, type, [&](const Type::Part& field) { read(out, field.type, in); });
     case Type::Arguments: refuse("not a reply");
     case Type::Enum: {
-        const bool fields = type.has_fields();
-        if (fields) in.list_of(type.width);
-        const std::int64_t index = in.integer();
-        if (static_cast<std::uint64_t>(index) >= type.parts.size()) refuse("a case that the enum does not have");
-        const Type::Part& chosen = type.parts[static_cast<std::size_t>(index)];
-        if (chosen.type.parts.empty()) out.string(chosen.name);
-        for (const std::uint32_t at : type.filled) {
-            const Type::Part& one = type.parts[at];
-            if (&one == &chosen) {
-                out.raw("{");
-                out.string(one.name);
-                out.raw(":");
-                within(".", one.name, [&] { read_fields(out, one.type, in); });
-                out.raw("}");
-            } else {
-                const bool before = std::exchange(out.hidden, true); // it still has to be a value
-                for (const Type::Part& field : one.type.parts) read(out, field.type, in);
-                out.hidden = before;
-            }
+        std::vector<Cell> cells(type.cells.size());
+        if (type.has_fields()) in.list_of(cells.size());
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            if (type.cells[i] == 'S') cells[i].text = in.text();
+            else cells[i].number = in.integer();
         }
+        show_cells(out, cells, all_cells(type), type);
         return;
     }
     }

@@ -102,17 +102,17 @@
 -pub(crate) fn parse_covered(source: &str) -> Result<(Program, Inventory), String> {
 +pub fn parse_covered(source: &str) -> Result<(Program, Inventory), String> {
      let (tokens, starts) = lex_at(source)?;
-@@ -525,3 +525,3 @@
- /// The statements that spawn or send, in the order of their sites.
--pub(crate) fn actor_sites(program: &Program) -> Result<Vec<u32>, String> {
-+pub fn actor_sites(program: &Program) -> Result<Vec<u32>, String> {
-     let mut sites = std::collections::BTreeSet::new();
-@@ -542,3 +542,3 @@
+@@ -526,3 +526,3 @@
+ /// sites: each of them can spawn, send or fail. Empty for other programs.
+-pub(crate) fn actor_sites(program: &Program, sites: &[CoverSite]) -> Result<Vec<u32>, String> {
++pub fn actor_sites(program: &Program, sites: &[CoverSite]) -> Result<Vec<u32>, String> {
+     let mut used = std::collections::BTreeSet::new();
+@@ -548,3 +548,3 @@
  /// itself have none.
 -pub(crate) fn entry_sites(program: &Program, sites: &[CoverSite]) -> Vec<Option<usize>> {
 +pub fn entry_sites(program: &Program, sites: &[CoverSite]) -> Vec<Option<usize>> {
      let entry = |instruction: &Instruction| match instruction {
-@@ -556,7 +556,7 @@
+@@ -562,7 +562,7 @@
  #[derive(Clone, PartialEq)]
 -pub(crate) struct CallTarget {
 +pub struct CallTarget {
@@ -123,7 +123,7 @@
 -    pub(crate) reached: Vec<String>,
 +    pub reached: Vec<String>,
  }
-@@ -566,3 +566,3 @@
+@@ -572,3 +572,3 @@
  /// only when all calls of its name in the statement reach the same functions.
 -pub(crate) fn resolved_calls(program: &Program, inventory: &Inventory) -> Vec<Option<CallTarget>> {
 +pub fn resolved_calls(program: &Program, inventory: &Inventory) -> Vec<Option<CallTarget>> {

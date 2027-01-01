@@ -201,7 +201,7 @@ size_t mail_drop_unread_locked(OresSourceRootContextV1 &context, MailActor &mail
 void mail_plan_route_locked(OresSourceRootContextV1 &context, MailActor &mail) {
     const bool waiting = mail.moving || mail.unread;
     mail.unread = mail_unread_locked(context, mail);
-    mail.moving = mail.adopted != mail.generation && !same_state(mail_source_locked(mail), *mail.route.image.get(), mail.type);
+    mail.moving = mail.adopted != mail.generation && &mail_source_locked(mail) != mail.route.image.get();
     if (!waiting || (!mail.moving && !mail.unread))
         mail.cancelling = false;
     if (!mail.moving && !mail.unread)

@@ -115,14 +115,16 @@ struct Process {
         CHECK(access(socket.c_str(), F_OK) != 0);
     }
     Tenant& open(const std::string& name, std::uint64_t heap_bytes = 0) {
-        OresVmCLimits limits;
-        ores_vm_c_default_limits(&limits);
+        AttoVmCOpenOptions options;
+        atto_vm_c_default_open_options(&options);
+        options.actor_stack_bytes = 1u << 20; // the new version runs under it too
+        OresVmCLimits& limits = options.limits;
         limits.turn_deadline_ms = 700;
         limits.restart_budget = 1000;
         limits.restart_backoff_ms = 0;
         if (heap_bytes) limits.heap_bytes = heap_bytes;
         std::int32_t status = -1;
-        OresVmCVm* vm = atto_vm_c_deploy_open(deploy, "shop", name.c_str(), &limits, &status);
+        OresVmCVm* vm = atto_vm_c_deploy_open_with(deploy, "shop", name.c_str(), &options, &status);
         CHECK(vm && status == ORES_VM_C_OK);
         OresVmCActor* actor = ores_vm_c_spawn(host, vm, KIND_TALLY, &status);
         CHECK(actor);
@@ -250,8 +252,12 @@ void refusals() {
     CHECK(got["status"] == "INVALID_ARGUMENT" && got["reason"].find("by their name") != std::string::npos);
     got = process.stage(BETTER, "\tdrain:cancel");
     CHECK(got["status"] == "INVALID_ARGUMENT" && got["reason"].find("not for tenants") != std::string::npos);
+    // A signature that nobody can check is not passed over.
+    got = process.stage(BETTER, "\tsignature:" + std::string(128, '1'));
+    CHECK(got["status"] == "INVALID_ARGUMENT" && got["ran"] == "0" && got["error"].find("no keys are trusted here") == 0);
+    CHECK(process.inspect()["trusted_keys"] == "0");
     got = process.stage(OTHER_STATE);
-    CHECK(got["status"] == "INCOMPATIBLE" && got["reason"] == "the actor with the number 0 keeps its state in another form");
+    CHECK(got["status"] == "INCOMPATIBLE" && got["reason"] == "the actor with the number 0 keeps its state in another form, and no upgrade or downgrade block leads there");
     // A stale epoch, which the endpoint refuses itself: not the reason of the one before.
     std::string id = process.ask("issue\tshop")["operation"];
     id[id.find(':')] = '\t';

@@ -1377,6 +1377,110 @@ void a_clean_stop_still_reports_failures() {
     CHECK_EQ(host.snapshot(w.handle).live_actors, std::size_t{0});
 }
 
+// How many frames of one actor fit, counted by the guest until it runs out.
+std::int64_t frames_until_overflow(TenantVmHost& host, const VmActor& actor, std::int64_t op, std::int64_t frame_bytes) {
+    const auto r = host.call(actor, words({op, frame_bytes})).get();
+    CHECK_STATUS(r.status, Status::ActorRestarted);
+    CHECK_REASON(r.failure, FailReason::StackOverflow);
+    return word(host.call(actor, words({RESTART_ADD, 0})).get().payload);
+}
+VmSpec with_stack(const std::string& id, std::uint32_t bytes) {
+    VmSpec s = spec(id);
+    s.limits.actor_stack_bytes = bytes;
+    s.limits.restart_budget = 1000;
+    s.limits.restart_backoff_ms = 0;
+    s.limits.turn_deadline_ms = 20000;
+    return s;
+}
+
+// The same number of frames, to the last one: on each carrier, with another stack size, and next to tenants with other limits.
+void a_stack_limit_is_the_same_depth_everywhere() {
+    constexpr std::uint32_t kLimit = 512u << 10;
+    std::atomic<std::int64_t> small{0}, large{0}, calls{0};
+    const auto same = [](std::atomic<std::int64_t>& first, std::int64_t frames) {
+        std::int64_t none = 0;
+        if (!first.compare_exchange_strong(none, frames)) CHECK_EQ(frames, none);
+    };
+    for (const std::size_t carrier_stack : {std::size_t{1} << 20, std::size_t{8} << 20}) {
+        HostLimits limits;
+        limits.carriers = 4;
+        limits.carrier_stack_bytes = carrier_stack;
+        TenantVmHost host(limits);
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 4; ++t) {
+            threads.emplace_back([&, t] {
+                const auto name = std::to_string(t);
+                auto limited = host.open(with_stack("limited-" + name, kLimit));
+                auto other = host.open(with_stack("other-" + name, t % 2 ? 0 : 640u << 10));
+                REQUIRE_OK(limited);
+                REQUIRE_OK(other);
+                auto a = host.spawn_actor(limited.handle, KIND_RESTARTABLE), b = host.spawn_actor(other.handle, KIND_RESTARTABLE);
+                REQUIRE_OK(a);
+                REQUIRE_OK(b);
+                for (int round = 0; round < 10; ++round) {
+                    same(small, frames_until_overflow(host, a.actor, RESTART_COUNT_FRAMES, 1024));
+                    CHECK(frames_until_overflow(host, b.actor, RESTART_COUNT_FRAMES, 1024) > small.load());
+                    same(large, frames_until_overflow(host, a.actor, RESTART_COUNT_FRAMES, 60 * 1024));
+                    same(calls, frames_until_overflow(host, a.actor, RESTART_COUNT_HOST_CALLS, 0));
+                }
+            });
+        }
+        for (auto& thread : threads) thread.join();
+    }
+    std::printf("  512 KiB is %lld frames of 1 KiB, %lld of 60 KiB, %lld with host calls\n", static_cast<long long>(small.load()),
+                static_cast<long long>(large.load()), static_cast<long long>(calls.load()));
+    CHECK(small.load() > 400 && small.load() <= 512);
+    CHECK(large.load() == 8);
+    CHECK(calls.load() > 180 && calls.load() <= 256); // the host keeps 256 KiB for itself
+}
+
+void tenants_with_other_stack_limits_share_a_carrier() {
+    HostLimits limits;
+    limits.carriers = 1;
+    TenantVmHost host(limits);
+    const std::uint32_t sizes[] = {320u << 10, 4u << 20, 0, 320u << 10 | 1, 2u << 20};
+    std::vector<VmActor> actors;
+    for (const auto size : sizes) {
+        auto v = host.open(with_stack("t" + std::to_string(actors.size()), size));
+        REQUIRE_OK(v);
+        auto a = host.spawn_actor(v.handle, KIND_RESTARTABLE);
+        REQUIRE_OK(a);
+        actors.push_back(a.actor);
+    }
+    for (int round = 0; round < 5; ++round) {
+        std::vector<std::int64_t> frames;
+        for (const auto& actor : actors) frames.push_back(frames_until_overflow(host, actor, RESTART_COUNT_FRAMES, 1024));
+        CHECK(frames[0] > 250 && frames[0] <= 320 && frames[3] == frames[0]);
+        CHECK(frames[1] > 3200 && frames[1] <= 4096 && frames[4] > 1600 && frames[4] <= 2048 && frames[2] > frames[1]);
+    }
+    // Nothing else about a turn changes: it can be stopped, and can fail otherwise.
+    VmSpec s = with_stack("stopped", 320u << 10);
+    s.limits.turn_deadline_ms = 50;
+    auto v = host.open(s);
+    REQUIRE_OK(v);
+    auto a = host.spawn_actor(v.handle, KIND_RESTARTABLE);
+    REQUIRE_OK(a);
+    CHECK_REASON(host.call(a.actor, words({RESTART_SPIN_OP})).get().failure, FailReason::TurnDeadline);
+    CHECK_REASON(host.call(a.actor, words({RESTART_ADD_THEN_TRAP, 1})).get().failure, FailReason::Trap);
+    CHECK_EQ(word(host.call(a.actor, words({RESTART_ADD, 3})).get().payload), 3);
+}
+
+void a_stack_limit_has_to_fit() {
+    HostLimits limits;
+    limits.carriers = 2;
+    limits.carrier_stack_bytes = std::size_t{1} << 20;
+    TenantVmHost host(limits);
+    for (const std::uint32_t bytes : {1u, (320u << 10) - 1, 1u << 20, (1u << 20) - 4096, 0xffffffffu})
+        CHECK_STATUS(host.open(with_stack("refused", bytes)).status, Status::InvalidArgument);
+    for (const std::uint32_t bytes : {320u << 10, 640u << 10}) {
+        auto v = host.open(with_stack("fits-" + std::to_string(bytes), bytes));
+        REQUIRE_OK(v);
+        auto a = host.spawn_actor(v.handle, KIND_COUNTER);
+        REQUIRE_OK(a);
+        CHECK_EQ(word(host.call(a.actor, words({4})).get().payload), 4);
+    }
+}
+
 // Many actors failing, stopping and being killed at once, for the sanitizers to look at.
 void restart_stress() {
     TenantVmHost host;
@@ -2182,6 +2286,9 @@ const Case cases[] = {
     {"a_restart_waits_before_the_next_turn", a_restart_waits_before_the_next_turn},
     {"an_unconfined_fault_still_fails_the_vm", an_unconfined_fault_still_fails_the_vm},
     {"a_clean_stop_still_reports_failures", a_clean_stop_still_reports_failures},
+    {"a_stack_limit_is_the_same_depth_everywhere", a_stack_limit_is_the_same_depth_everywhere},
+    {"tenants_with_other_stack_limits_share_a_carrier", tenants_with_other_stack_limits_share_a_carrier},
+    {"a_stack_limit_has_to_fit", a_stack_limit_has_to_fit},
     {"restart_stress", restart_stress},
     {"the_host_api_outlives_each_host", the_host_api_outlives_each_host},
     {"a_concurrent_actor_runs_turns_in_parallel", a_concurrent_actor_runs_turns_in_parallel},

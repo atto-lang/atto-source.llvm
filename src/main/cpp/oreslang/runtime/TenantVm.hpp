@@ -60,7 +60,7 @@ enum class Status {
     NoContract,       // one of the two versions does not say what its actors take and keep
     InterfaceChanged, // a kind is started with something else, has another number, or is gone while an actor needs it. To a
                       // message: after an upgrade, or while one waits for old mail, the actor does not take it any more
-    StateChanged      // a live actor keeps its state in another form than the new version reads
+    StateChanged      // a live actor keeps its state in another form than the new version reads, and no block leads there
 };
 const char* to_string(Status status) noexcept;
 
@@ -95,6 +95,10 @@ struct VmLimits {
     std::uint32_t restart_budget = 3;
     std::uint32_t restart_window_ms = 10000;
     std::uint32_t restart_backoff_ms = 10; // before the next turn, doubling with each failure in the window
+    // Stack of one turn, host calls included, which reserve 256 KiB of it. A turn that needs more ends with StackOverflow, at
+    // the same depth on every carrier and every host. At least 320 KiB, and somewhat less than carrier_stack_bytes. With 0 a
+    // turn gets what its carrier has.
+    std::uint32_t actor_stack_bytes = 0;
 };
 
 struct VmSpec {
@@ -187,7 +191,7 @@ struct GuestVersion {
 };
 struct VmUpgradeResult {
     Status status = Status::HostClosed;
-    std::uint32_t kind = 0;            // the first one in the way, if status is InterfaceChanged or StateChanged
+    std::uint32_t kind = 0;            // the first one in the way, if status is InterfaceChanged, StateChanged or GuestError
     std::size_t switched = 0;          // actors that now run the new code
     std::size_t left = 0;              // actors without state to take over. They run the old code until they end.
     std::uint64_t code_generation = 0; // if status is Ok
@@ -196,7 +200,8 @@ struct VmUpgradeResult {
     std::uint64_t failures = 0; // actor_restarts and actors_terminated
 };
 // Whether a tenant on `from` can go on with `to`. Sets status and kind. If `to` lacks the last kinds of `from`, a tenant
-// has to wait until it has no actor of those kinds, and none without state that runs code which can start one.
+// has to wait until it has no actor of those kinds, and none without state that runs code which can start one. Ok does not
+// say that a block which rewrites a state will succeed: that is known only once it ran, and if it fails nothing has changed.
 VmUpgradeResult check_upgrade(const GuestVersion& from, const GuestVersion& to);
 
 struct TurnResult {
@@ -364,8 +369,9 @@ public:
 
     // Hot upgrade: the actors of a running VM go on with another version of their code. They keep their references, their
     // queued mail and the state of their last turn, and no actor runs old code once another runs new code. Starting hooks do
-    // not run again. It works on any actor whose kind has the same form of state in both versions. Going back to an earlier
-    // version is another upgrade.
+    // not run again. It works on any actor whose kind has the same form of state in both versions, or whose code says how one
+    // becomes the other. Then each state is rewritten on a copy, in a turn of its own, and if one of those fails the status is
+    // GuestError. Going back to an earlier version is another upgrade.
     //
     // No new turn starts from here on, and the caller waits for those in progress. An actor with mail that only its old code
     // takes then handles its mail up to the last of that. All this may take up to `patience`, or the status is Busy.

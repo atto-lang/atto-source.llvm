@@ -1,6 +1,6 @@
 #include "oreslang/runtime/TenantVmFiles.hpp"
 #include "oreslang/runtime/TenantVmJson.hpp"
-#include "atto/host_fs_broker.h"
+#include "oreslang/runtime/AttoHostFileTextV1.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -9,6 +9,8 @@
 
 namespace oreslang::runtime::vm {
 namespace {
+using atto::runtime::files::Outcome;
+using atto::runtime::files::failed;
 static_assert(TenantFiles::kMaxFileBytes == ATTO_FS_MAX_BYTES, "the broker's limit");
 
 struct Grant {
@@ -27,44 +29,15 @@ struct Grant {
     }
 };
 
-const char* kind_of(int error) { // the broker's errors are negative
-    switch (-error) {
-    case ENOENT: case ENOTDIR: return "not_found";
-    case EINVAL: case ENAMETOOLONG: return "invalid_path";
-    case EISDIR: return "not_file";
-    case EACCES: case EPERM: case ELOOP: case EXDEV: case EROFS: return "permission_denied";
-    case EFBIG: case ENOSPC: case EDQUOT: case ENOMEM: return "resource_limit";
-    default: return "io_error";
-    }
-}
-
-struct Outcome {
-    std::string text;
-    const char* error = nullptr;
-};
-Outcome failed(const char* error) { return {"", error}; }
-
 Outcome perform(Grant& grant, const std::string& type, const Json& request) {
-    std::string path = request.find("path")->text;
-    if (path.compare(0, 2, "./") == 0) path.erase(0, 2);
-    if (path.find('\0') != std::string::npos) return failed("invalid_path");
+    const std::string& path = request.find("path")->text;
     const std::uint64_t tenant = grant.vm_generation;
-    if (type == "ReadText") {
-        Outcome out;
-        out.text.resize(TenantFiles::kMaxFileBytes);
-        std::size_t length = 0;
-        const int error = atto_fs_broker_read(&grant.broker, tenant, tenant, path.c_str(),
-                                              reinterpret_cast<unsigned char*>(&out.text[0]), out.text.size(), &length);
-        if (error) return failed(kind_of(error));
-        out.text.resize(length);
-        return valid_utf8(out.text) ? out : failed("invalid_utf8");
-    }
+    if (type == "ReadText") return atto::runtime::files::read_text(grant.broker, tenant, tenant, path, valid_utf8);
     const std::string& text = request.find("text")->text;
     if (!grant.spend(text.size())) return failed("resource_limit");
-    const int error = atto_fs_broker_write(&grant.broker, tenant, tenant, path.c_str(),
-                                           reinterpret_cast<const unsigned char*>(text.data()), text.size());
-    if (error) grant.may_write += text.size(); // nothing was written
-    return error ? failed(kind_of(error)) : Outcome{};
+    Outcome out = atto::runtime::files::write_text(grant.broker, tenant, tenant, path, text);
+    if (out.error) grant.may_write += text.size(); // nothing was written
+    return out;
 }
 
 void serve(Grant& grant, ServiceMail& mail) {

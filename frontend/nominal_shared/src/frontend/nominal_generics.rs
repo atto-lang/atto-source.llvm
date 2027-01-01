@@ -297,6 +297,10 @@ pub(super) enum Node<'a> {
     Place(&'a mut Expr),
     /// An assignment, before its target.
     Store(&'a Expr, &'a Expr),
+    /// A block starts, a local gets its name, and the block ends.
+    Open,
+    Bind(&'a str),
+    Close,
 }
 pub(super) type Visit<'a> = dyn FnMut(Node<'_>) -> Result<(), String> + 'a;
 
@@ -316,7 +320,7 @@ fn walk_function(function: &mut RawFunction, visit: &mut Visit<'_>) -> Result<()
     walk_defaults(&mut function.type_parameters, visit)?;
     walk_parameters(&mut function.params, visit)?;
     visit(Node::Type(&mut function.result))?;
-    walk_body(&mut function.body, visit)
+    walk_scope(names(&function.params), &mut function.body, visit)
 }
 pub(super) fn walk_fields(fields: &mut [RawField], visit: &mut Visit<'_>) -> Result<(), String> {
     for field in fields {
@@ -335,7 +339,7 @@ pub(super) fn walk_class(class: &mut RawClass, visit: &mut Visit<'_>) -> Result<
     }
     if let Some(constructor) = &mut class.constructor {
         walk_parameters(&mut constructor.params, visit)?;
-        walk_body(&mut constructor.body, visit)?;
+        walk_scope(names(&constructor.params), &mut constructor.body, visit)?;
     }
     class
         .implements
@@ -394,24 +398,52 @@ pub(super) fn walk_unit(unit: &mut RawUnit, visit: &mut Visit<'_>) -> Result<(),
         walk_defaults(&mut item.type_parameters, visit)?;
         item.types_mut().try_for_each(|ty| visit(Node::Type(ty)))?;
     }
+    for item in &mut unit.consts {
+        if let Some(ty) = &mut item.ty {
+            visit(Node::Type(ty))?;
+        }
+    }
     unit.targets
         .iter_mut()
         .try_for_each(|ty| visit(Node::Type(ty)))
 }
+fn names(parameters: &[Parameter]) -> impl Iterator<Item = &String> {
+    parameters.iter().map(|parameter| &parameter.name)
+}
+/// A block in which `names` are bound.
+fn walk_scope<'n>(
+    names: impl IntoIterator<Item = &'n String>,
+    body: &mut [Stmt],
+    visit: &mut Visit<'_>,
+) -> Result<(), String> {
+    visit(Node::Open)?;
+    names
+        .into_iter()
+        .try_for_each(|name| visit(Node::Bind(name)))?;
+    walk_statements(body, visit)?;
+    visit(Node::Close)
+}
 pub(super) fn walk_body(body: &mut [Stmt], visit: &mut Visit<'_>) -> Result<(), String> {
+    walk_scope([], body, visit)
+}
+fn walk_statements(body: &mut [Stmt], visit: &mut Visit<'_>) -> Result<(), String> {
     body.iter_mut()
         .try_for_each(|statement| walk_statement(statement, visit))
 }
 fn walk_statement(statement: &mut Stmt, visit: &mut Visit<'_>) -> Result<(), String> {
     match statement {
-        Stmt::Let(_, ty, value, _) => {
+        Stmt::Let(name, ty, value, _) => {
             if let Some(ty) = ty {
                 visit(Node::Type(ty))?;
             }
-            walk_expr(value, visit)
+            walk_expr(value, visit)?;
+            visit(Node::Bind(name))
         }
-        Stmt::TupleLet(_, value, _)
-        | Stmt::InitField(_, value)
+        Stmt::TupleLet(names, value, _) => {
+            walk_expr(value, visit)?;
+            names.iter().try_for_each(|name| visit(Node::Bind(name)))
+        }
+        Stmt::InitField(_, value)
         | Stmt::Panic(value)
         | Stmt::Throw(value)
         | Stmt::Raise(value)
@@ -427,43 +459,44 @@ fn walk_statement(statement: &mut Stmt, visit: &mut Visit<'_>) -> Result<(), Str
             walk_expr(value, visit)
         }
         Stmt::For(init, condition, step, body) => {
+            visit(Node::Open)?;
             walk_statement(init, visit)?;
             walk_expr(condition, visit)?;
             walk_body(step, visit)?;
-            walk_body(body, visit)
+            walk_body(body, visit)?;
+            visit(Node::Close)
         }
-        Stmt::ForEach(_, _, values, body) => {
+        Stmt::ForEach(name, _, values, body) => {
             walk_expr(values, visit)?;
-            walk_body(body, visit)
+            walk_scope([&*name], body, visit)
         }
         Stmt::Loop(body) => walk_body(body, visit),
         Stmt::Break | Stmt::Continue | Stmt::Cooperate | Stmt::Cover(_) => Ok(()),
         Stmt::ActorMatch(value, arms) => {
             walk_expr(value, visit)?;
-            for (ty, _, body) in arms {
+            for (ty, name, body) in arms {
                 visit(Node::Type(ty))?;
-                walk_body(body, visit)?;
+                walk_scope([&*name], body, visit)?;
             }
             Ok(())
         }
         Stmt::TryWriteMatch(value, arms) => {
             walk_expr(value, visit)?;
             arms.iter_mut()
-                .try_for_each(|(_, _, body)| walk_body(body, visit))
+                .try_for_each(|(_, name, body)| walk_scope(&*name, body, visit))
         }
         Stmt::EnumMatch(value, arms) => {
             walk_expr(value, visit)?;
             for (pattern, body) in arms {
-                if let Some(guard) = pattern.guard_mut() {
-                    walk_expr(guard, visit)?;
-                }
+                walk_pattern(pattern, visit)?;
                 walk_body(body, visit)?;
+                visit(Node::Close)?;
             }
             Ok(())
         }
-        Stmt::Try(body, _, catch) => {
+        Stmt::Try(body, name, catch) => {
             walk_body(body, visit)?;
-            walk_body(catch, visit)
+            walk_scope([&*name], catch, visit)
         }
         Stmt::TaskScope(body) => walk_body(body, visit),
         Stmt::Protect(body, cleanup) => {
@@ -472,7 +505,8 @@ fn walk_statement(statement: &mut Stmt, visit: &mut Visit<'_>) -> Result<(), Str
                 visit(Node::Type(ty))?;
                 walk_expr(value, visit)?;
             }
-            walk_body(&mut cleanup.body, visit)
+            let names = cleanup.captures.iter().map(|(name, _, _)| name);
+            walk_scope(names, &mut cleanup.body, visit)
         }
         Stmt::Return(value) => value
             .iter_mut()
@@ -482,6 +516,17 @@ fn walk_statement(statement: &mut Stmt, visit: &mut Visit<'_>) -> Result<(), Str
             walk_body(yes, visit)?;
             walk_body(no, visit)
         }
+    }
+}
+/// Opens the block of a match arm.
+fn walk_pattern(pattern: &mut enums::Pattern, visit: &mut Visit<'_>) -> Result<(), String> {
+    visit(Node::Open)?;
+    pattern
+        .names()
+        .try_for_each(|name| visit(Node::Bind(name)))?;
+    match pattern.guard_mut() {
+        Some(guard) => walk_expr(guard, visit),
+        None => Ok(()),
     }
 }
 pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), String> {
@@ -498,11 +543,16 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
         Expr::IsError(_, ty) | Expr::Caught(_, Some(ty)) => visit(Node::Type(ty)),
         Expr::Member(value, _)
         | Expr::Prefix(_, value)
-        | Expr::Lambda(_, _, value)
         | Expr::NamedArg(_, value)
         | Expr::Cover(_, value)
         | Expr::SelectPlan(value)
         | Expr::Early(value) => walk_expr(value, visit),
+        Expr::Lambda(name, _, value) => {
+            visit(Node::Open)?;
+            visit(Node::Bind(name))?;
+            walk_expr(value, visit)?;
+            visit(Node::Close)
+        }
         Expr::Function(lambda) => {
             for (ty, _) in &mut lambda.params {
                 if let Some(ty) = ty {
@@ -512,7 +562,8 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
             if let Some(ty) = &mut lambda.result {
                 visit(Node::Type(ty))?;
             }
-            walk_body(&mut lambda.body, visit)
+            let names = lambda.params.iter().map(|(_, name)| name);
+            walk_scope(names, &mut lambda.body, visit)
         }
         Expr::Index(left, right)
         | Expr::Binary(_, left, right)
@@ -543,11 +594,15 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
             walk_expr(yes, visit)?;
             walk_expr(no, visit)
         }
-        Expr::StateGuard(_, _, body, result) => {
-            walk_body(body, visit)?;
+        Expr::StateGuard(_, name, body, result) => {
+            // The result sees what the body binds.
+            visit(Node::Open)?;
+            visit(Node::Bind(name))?;
+            walk_statements(body, visit)?;
             result
                 .iter_mut()
-                .try_for_each(|value| walk_expr(value, visit))
+                .try_for_each(|value| walk_expr(value, visit))?;
+            visit(Node::Close)
         }
         Expr::PipeBuffer(ty, value) | Expr::ChannelNew(ty, value) => {
             visit(Node::Type(ty))?;
@@ -567,7 +622,10 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
                 if let Some(ty) = &mut arm.annotation {
                     visit(Node::Type(ty))?;
                 }
+                visit(Node::Open)?;
+                visit(Node::Bind(&arm.binding))?;
                 walk_expr(&mut arm.arm, visit)?;
+                visit(Node::Close)?;
             }
             Ok(())
         }
@@ -584,10 +642,9 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
             }
             walk_expr(value, visit)?;
             for (pattern, value) in arms {
-                if let Some(guard) = pattern.guard_mut() {
-                    walk_expr(guard, visit)?;
-                }
+                walk_pattern(pattern, visit)?;
                 walk_expr(value, visit)?;
+                visit(Node::Close)?;
             }
             Ok(())
         }
@@ -605,6 +662,8 @@ struct Expander {
     /// Imports of each unit, by local name.
     imports: Vec<HashMap<String, usize>>,
     named: Vec<namespace::Named>,
+    /// The units that are imported namespaces.
+    facades: HashSet<usize>,
     /// Copies of functions of other files, by the unit that calls each: the name
     /// used there, and the unit and name of the copy.
     called: Vec<(usize, String, (usize, String))>,
@@ -715,6 +774,9 @@ impl Expander {
         self.imports.push(unit.imports.clone());
         self.named.push(unit.named.clone());
         self.reach.push(unit.reach.clone());
+        if unit.facade {
+            self.facades.insert(index);
+        }
         let key = |name: &str| (index, name.to_owned());
         let (generic_interfaces, plain): (Vec<_>, Vec<_>) = std::mem::take(&mut unit.interfaces)
             .into_iter()
@@ -965,7 +1027,7 @@ impl Expander {
             Node::Type(ty) => self.ty(unit, ty),
             Node::Expr(Expr::Call(callee, arguments)) => self.callee(unit, callee, arguments.len()),
             Node::Expr(Expr::Member(owner, _)) => self.variant(unit, owner),
-            Node::Expr(_) | Node::Place(_) | Node::Store(..) => Ok(()),
+            _ => Ok(()),
         }
     }
     /// `Poll.Ready` where `Poll` is generic. The type arguments that are not
@@ -1009,6 +1071,26 @@ impl Expander {
         *owner = inference::open_callee(name, self.templates.sites.len() - 1);
         Ok(())
     }
+    /// The unit and name of `module.name`, as written in `unit`.
+    fn member(
+        &self,
+        unit: usize,
+        module: &str,
+        name: &str,
+        function: bool,
+    ) -> Option<(usize, String)> {
+        let owner = *self.imports[unit].get(module)?;
+        if !self.facades.contains(&owner) {
+            return Some((owner, name.to_owned()));
+        }
+        let named = &self.named[owner];
+        let names = if function {
+            &named.functions
+        } else {
+            &named.types
+        };
+        names.get(name).cloned()
+    }
     /// The unit and name of `name` or `import.name`, as written in `unit`.
     fn place(&self, unit: usize, path: &[String]) -> Option<(usize, String)> {
         match path {
@@ -1023,7 +1105,7 @@ impl Expander {
                         || self.enums.contains_key(&key)
                 }))
             }
-            [module, name] => Some((*self.imports[unit].get(module)?, name.clone())),
+            [module, name] => self.member(unit, module, name, false),
             path => placed_name(path).ok()?,
         }
     }
@@ -1170,6 +1252,7 @@ impl Expander {
                     self.functions.contains_key(&key) || self.plain.contains(&key)
                 }))
             }
+            [module, name] => self.member(unit, module, name, true),
             path => self.place(unit, path),
         };
         let function = place
@@ -1218,9 +1301,17 @@ impl Expander {
         )?;
         // `f<int>` of another file, under the name it has here.
         let local = format!("{name}{}", &copy[function.name.len()..]);
-        if owner != unit && path.len() == 1 {
+        let caller = match path.as_slice() {
+            [_] => Some(unit),
+            [module, _] => {
+                let holder = self.imports[unit].get(module).copied();
+                holder.filter(|holder| self.facades.contains(holder))
+            }
+            _ => None,
+        };
+        if let Some(caller) = caller.filter(|caller| *caller != owner) {
             let copy = (owner, copy.clone());
-            self.called.push((unit, local.clone(), copy));
+            self.called.push((caller, local.clone(), copy));
         }
         if self.is_new((owner, copy.clone(), Some(arity)))? {
             function.name.clone_from(&copy);
@@ -1269,7 +1360,12 @@ impl Expander {
             let named = self.named[unit].types.keys().map(|name| vec![name.clone()]);
             let modules = self.imports[unit].iter().flat_map(|(module, owner)| {
                 let names = self.enums.keys().filter(move |(unit, _)| unit == owner);
-                names.map(move |(_, name)| vec![module.clone(), name.clone()])
+                let names = names.map(|(_, name)| name);
+                let facade = self.facades.contains(owner).then(|| &self.named[*owner]);
+                let others = facade.into_iter().flat_map(|named| named.types.keys());
+                names
+                    .chain(others)
+                    .map(move |name| vec![module.clone(), name.clone()])
             });
             for path in own.chain(named).chain(modules).collect::<Vec<_>>() {
                 if let Some(key) = self.place(unit, &path)

@@ -13,11 +13,11 @@ pub(super) struct Export {
 /// (atto-spec default-namespace-and-reexports-v1). The file itself cannot use it.
 #[derive(Clone)]
 pub(super) struct Reexport {
-    visibility: Visibility,
+    pub(super) visibility: Visibility,
     pub(super) kind: &'static str,
     /// The name in the other file, and the published one.
     name: String,
-    published: String,
+    pub(super) published: String,
     /// The unit that declares it and its name there, once that file is read.
     pub(super) target: Option<(usize, String)>,
 }
@@ -127,12 +127,17 @@ impl RawUnit {
     }
     /// Why `alias.name` finds no function of this file.
     pub(super) fn no_member(&self, alias: &str, name: &str) -> String {
-        if self.reexported(name, |kind| kind == "fnc").is_some() {
-            return error(format!(
-                "E_EXPORT: {alias} publishes {name} from another file, which cannot be used through the namespace yet; write `import fnc {name} from ...`"
-            ));
+        if self.reach.internal.contains(name) {
+            return error(format!("private imported function {alias}.{name}"));
+        }
+        if self.facade && !self.named.functions.contains_key(name) {
+            return error(format!("E_IMPORT: {alias} has no fnc {name}"));
         }
         error("unknown imported member or arity")
+    }
+    /// The modules published from other files, by their published name.
+    pub(super) fn module_lines(&self) -> impl Iterator<Item = &Reexport> {
+        self.reexports.iter().filter(|line| line.kind == "module")
     }
     fn reexported(&self, name: &str, kind: impl Fn(&str) -> bool) -> Option<&Reexport> {
         let mut lines = self.reexports.iter();
@@ -351,12 +356,15 @@ impl RawUnit {
         let errors = errors.map(errors::RawError::public_mut);
         let aliases = self.aliases.iter_mut().filter(|item| item.0 == name);
         let aliases = aliases.map(|item| &mut item.2);
+        let consts = self.consts.iter_mut().filter(|item| item.name == name);
+        let consts = consts.map(|item| &mut item.public);
         classes
             .chain(interfaces)
             .chain(actors)
             .chain(enums)
             .chain(errors)
             .chain(aliases)
+            .chain(consts)
             .collect()
     }
 }
@@ -387,7 +395,8 @@ impl ModuleGraph {
                 .named
                 .types
                 .values()
-                .chain(unit.named.functions.values());
+                .chain(unit.named.functions.values())
+                .chain(unit.named.consts.values());
             pending.extend(named.map(|(unit, _)| *unit));
             // A module sees the other declarations of its file.
             pending.extend(file_of.get(&at));

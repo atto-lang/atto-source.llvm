@@ -360,7 +360,10 @@ pub(super) fn add_store_classes(units: &mut [RawUnit]) {
         stored.extend(raw.stores.iter().filter_map(|ty| {
             match ty.name.as_slice() {
                 [name] => Some(namespace::type_home(units, unit, name)),
-                [module, name] => raw.imports.get(module).map(|unit| (*unit, name.clone())),
+                [module, name] => {
+                    let owner = raw.imports.get(module);
+                    owner.and_then(|owner| namespace::member(units, *owner, name))
+                }
                 path => generics::placed_name(path)
                     .ok()
                     .flatten()
@@ -825,13 +828,13 @@ impl Checker<'_> {
         )?;
         self.bind_row_index(class, bound)?;
         self.enter_loop_edges();
-        let (body, terminates) = self.statements(&mut loop_scope, body)?;
+        let (body, terminates) = self.arm(&mut loop_scope, body)?;
         let edges = self.leave_loop_edges(terminates)?;
         if !terminates {
-            Self::check_loop_backedge(scope, &loop_scope)?;
+            self.check_loop_backedge(scope, &loop_scope)?;
         }
         if let Some(continuing) = &edges.continues {
-            Self::check_loop_backedge(scope, continuing)?;
+            self.check_loop_backedge(scope, continuing)?;
         }
         if let Some(breaking) = &edges.breaks {
             Self::merge_moves(scope, breaking);

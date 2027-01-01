@@ -165,4 +165,19 @@ inline std::uint64_t flags(const ActorDecl& actor) {
         (actor.execution_domain == oreslang::ActorExecutionDomain::Isolated ? kFlagIsolatedHosted : 0);
 }
 
+// `atto_actor_<Type>_traits_v1` (u64 words), only for an int-only actor with
+// `receive(ActorMail<int>)`: [0] size of the table in bytes, [1] 1 if the
+// source has `self.send`, else 0. Without it a returned 0 is ambiguous. A host
+// may ignore the table. Later traits go at the end.
+inline bool has_traits(const ActorDecl& actor) {
+    if (!actor.sealed_receive || actor.ingress != oreslang::ActorIngress::LegacyI64 || flags(actor) != 0)
+        return false;
+    for (const auto& field : actor.fields)
+        if (field.scalar_type != ScalarType::I64) return false;
+    return true;
+}
+inline std::vector<std::uint64_t> traits_table(const ActorDecl& actor) {
+    return {2 * sizeof(std::uint64_t), actor.replies ? 1ull : 0ull};
+}
+
 } // namespace atto::actor_image_v1

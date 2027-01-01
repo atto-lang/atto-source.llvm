@@ -102,6 +102,19 @@ AttoDeployStatusV1 atto_deploy_control_add_target_v1(
 AttoDeployStatusV1 atto_deploy_control_set_health_v1(
     AttoDeployControlV1* control, const char* name, AttoDeployHealthV1 healthy, void* context);
 
+/* --- signed images (optional) ----------------------------------------------
+ *
+ * From now on `stage` needs a signature by one of the keys in this file, and so
+ * does a stored image at the next start: see "Signed images" in atto-common-source
+ * contracts/v1/hot-deploy/README.md. Call it first: INVALID_ARGUMENT once there is
+ * a store or a cohort. INVALID_ARTIFACT: the file cannot be used. `*line` is
+ * then the line at fault, or 0. The host must not go on without the check. */
+#ifndef ATTO_DEPLOY_CONTROL_TARGETS_ONLY
+AttoDeployStatusV1 atto_deploy_control_trust_v1(AttoDeployControlV1* control, const char* path, size_t* line);
+/* Whether restore refuses the stored image of this cohort because no trusted key signed it. */
+int atto_deploy_control_untrusted_v1(AttoDeployControlV1* control, const char* name);
+#endif
+
 /* --- surviving a restart (optional) ---------------------------------------
  *
  * With a store, each promoted image is copied into `directory` and recorded
@@ -129,7 +142,8 @@ AttoDeployStatusV1 atto_deploy_control_use_store_v1(
 
 /* Load the image recorded for a cohort, checked against its recorded SHA-256.
  * OK with NULL: start the built-in version. Any other status also gives NULL:
- * the record or image is damaged, or the store cannot be written; the host
+ * the record or image is damaged, no trusted key signed the image, or the store
+ * cannot be written; the host
  * decides whether to start the built-in version or stop. The endpoint owns the
  * image and keeps it loaded until close. */
 #ifndef ATTO_DEPLOY_CONTROL_TARGETS_ONLY

@@ -115,9 +115,10 @@ fn state_callback(c: &mut Cursor, field: &str, outer: &str) -> R<(String, bool)>
     c.need(Arrow)?;
     Ok((binder, write))
 }
-/// Copies `receive` up to the actor's `end`. Each state callback becomes plain
-/// field access for the typed checker. `receive` runs only on the actor's own
-/// worker, one mail at a time, so the access needs no lock.
+/// Copies `receive` up to the actor's `end`. Each state callback is checked and
+/// passed on as a `handle_state` guard, the only way the typed checker lets an
+/// actor reach its fields. `receive` runs only on the actor's own worker, one
+/// mail at a time, so the access needs no lock.
 fn receive_body(c: &mut Cursor, field: &str, out: &mut Vec<Token>) -> R<()> {
     let t = c.t;
     let Some(Ident(mail)) = t.get(c.i + 6).map(|x| &x.tok) else {
@@ -146,10 +147,10 @@ fn receive_body(c: &mut Cursor, field: &str, out: &mut Vec<Token>) -> R<()> {
         if write && !statement {
             return Err(c.err("E_SEALED"));
         }
+        out.extend(state_guard(write, &binder)?);
         if write {
+            out.push(t[c.i].clone());
             c.need(LBrace)?;
-        } else {
-            out.extend(generated("(")?);
         }
         let close = if write { RBrace } else { RParen };
         let mut depth = 0usize;
@@ -165,9 +166,6 @@ fn receive_body(c: &mut Cursor, field: &str, out: &mut Vec<Token>) -> R<()> {
                     if t[c.i + 1].tok != Dot || t[c.i + 2].tok != id(field) {
                         return Err(c.err("E_ESCAPE"));
                     }
-                    out.push(Token { tok: id("self"), pos: t[c.i].pos });
-                    c.i += 1;
-                    continue;
                 }
                 // No nested access, effect or call while the state is open.
                 Ident(w) if w == "self" || w == "spawn" || w == "await"
@@ -177,15 +175,20 @@ fn receive_body(c: &mut Cursor, field: &str, out: &mut Vec<Token>) -> R<()> {
             out.push(t[c.i].clone());
             c.i += 1;
         }
+        out.push(t[c.i].clone());
         c.i += 1;
         if write {
+            out.extend(generated(");")?);
             c.need(RParen)?;
             c.need(Semi)?;
-        } else {
-            out.extend(generated(")")?);
         }
     }
     Ok(())
+}
+/// The opening of a guard, in the one spelling the typed parser reads.
+pub fn state_guard(write: bool, binder: &str) -> R<Vec<Token>> {
+    let mode = if write { "write" } else { "read" };
+    generated(&format!("self.handle_state(critical-{mode} |{binder}| ->"))
 }
 fn generated(text: &str) -> R<Vec<Token>> {
     let mut t = lex(text)?;

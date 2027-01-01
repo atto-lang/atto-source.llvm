@@ -363,9 +363,12 @@ public:
 
 private:
     // Import-free type names such as int64 and boolean become the one spelling
-    // the parser knows. A member name after '.' keeps its own spelling.
+    // the parser knows. A member name after '.' keeps its own spelling, but the
+    // dot of `end.` is a terminator.
     void resolve_primitive(Token& token) {
-        const std::string_view before = std::exchange(before_primitive_, spelling(token));
+        std::string_view now = spelling(token);
+        if (now == "." && before_primitive_ == "end") now = ";";
+        const std::string_view before = std::exchange(before_primitive_, now);
         if (token.kind != Kind::Identifier || before == "." || before == "?.") return;
         const auto canonical = frontend::canonical_primitive(token.text);
         if (canonical == std::string_view(token.text)) return;
@@ -6330,9 +6333,12 @@ private:
             if (token_.text == ")")
                 fail("receiver 'self' must be followed by a value parameter after ','");
         }
+        const bool mut_formal = token_.text == "mut" && peek_next().text == "NioConnection" && accept("mut");
         const bool socket_formal = accept("NioConnection");
         if (socket_formal && !suspends_actor)
             fail("NATIVE_HOST_SOCKET_SUSPENDS_REQUIRED: NioConnection read needs a suspends actor");
+        if (socket_formal && !mut_formal)
+            fail("E_MUTABILITY: reading from or writing to a socket parameter requires `mut`");
         if (!socket_formal) require("int");
         Parameter param;
         param.name = identifier();

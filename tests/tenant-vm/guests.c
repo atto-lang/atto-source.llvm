@@ -55,6 +55,28 @@ static int recurse(int n) {
     frame[0] = (char)n;
     return recurse(n + 1) + frame[0];
 }
+/* A compiler may otherwise keep only the bytes that are used. */
+#define KEEP_ALL_OF(frame) do { (frame)[0] = 1; __asm__ volatile("" : : "r"(frame) : "memory"); } while (0)
+/* Counts in memory that a restart keeps. */
+static int count_small_frames(volatile int64_t* count) {
+    volatile char frame[1024];
+    KEEP_ALL_OF(frame);
+    *count = *count + 1;
+    return count_small_frames(count) + frame[0];
+}
+static int count_large_frames(volatile int64_t* count) { /* as large as compiled guests may have */
+    volatile char frame[60 * 1024];
+    KEEP_ALL_OF(frame);
+    *count = *count + 1;
+    return count_large_frames(count) + frame[0];
+}
+static int count_host_calls(const OresVmHostApi* h, volatile int64_t* count) {
+    volatile char frame[1024];
+    KEEP_ALL_OF(frame);
+    (void)h->free(0, 1, 1); /* does nothing, but needs stack for the host */
+    *count = *count + 1;
+    return count_host_calls(h, count) + frame[0];
+}
 /* A host call at every depth, so that one of them is what reaches the end of the stack. */
 static int recurse_in_host_calls(const OresVmHostApi* h, int n) {
     volatile char frame[64];
@@ -201,6 +223,8 @@ static int64_t restartable(const OresVmHostApi* h, void* inst, uint8_t* cage, ui
         case RESTART_SPIN: for (;;) {}
         case RESTART_SPIN_IN_HOST_CALLS: for (;;) (void)h->alloc(1, 1);
         case RESTART_STACK: return recurse(0);
+        case RESTART_COUNT_FRAMES: *stored = 0; return a > 1024 ? count_large_frames(stored) : count_small_frames(stored);
+        case RESTART_COUNT_HOST_CALLS: *stored = 0; return count_host_calls(h, stored);
         case RESTART_BAD_READ: return READ_I64(cage, 0); /* what bounds checks should have prevented */
         case RESTART_READ_HEAP_OK: { /* a restart must give back the heap */
             const uint32_t block = h->alloc(4096, 16);

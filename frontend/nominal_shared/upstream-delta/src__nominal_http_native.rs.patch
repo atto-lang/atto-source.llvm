@@ -28,7 +28,7 @@
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -686,2 +695,9 @@
+@@ -687,2 +696,9 @@
          }
 +        if let HttpOp::ClientForward(schema) = op {
 +            let [exchange, method, url, headers, max_body] = args.as_slice() else {

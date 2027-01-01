@@ -17,8 +17,8 @@ require_blob() {
         return 1
     fi
 }
-require_blob "tests/actors/pass/180-two-types-state.atto" "31a7248917db4fad90069af7d2c236d7a257dfa0"
-require_blob "tests/actors/pass/181-same-type-separate-state.atto" "08b2d59fb772886508eda38ff03de2c61e1dfd5a"
+require_blob "tests/actors/pass/180-two-types-state.atto" "f1a3a3ff296abd19dc1b5da32692f2ef1959ae99"
+require_blob "tests/actors/pass/181-same-type-separate-state.atto" "1e3a9c206565093c9f2e8118597d94e5719e8a4c"
 require_blob "tests/actors/pass/182-method-and-fifo.atto" "fd6c08535705b52972427afc940476a8ebfb6e46"
 require_blob "tests/actors/pass/183-bool-mail.atto" "bcbf4c0a4e72abca113a0cda21c9333cd467da2a"
 

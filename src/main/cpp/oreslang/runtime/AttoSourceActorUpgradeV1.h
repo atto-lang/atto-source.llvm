@@ -11,11 +11,12 @@ extern "C" {
  * scripts/build-actor-image.sh. It exports the same descriptor table as a
  * program, plus the contract table below. Loading an image runs none of it.
  *
- * Publishing an image to an actor changes which code its next turn starts
- * with. The actor keeps its address, mailbox, state and place under its
- * supervisor. A receive that is suspended finishes on the code it began with,
- * and a start or tear_down hook is never split between two images. on_start
- * does not run again. A later restart uses the code that is current then.
+ * Publishing an image to an actor changes its code between two turns. The
+ * actor keeps its address, mailbox, state and place under its supervisor. It
+ * first finishes the receives it has begun, on the code they began with, and
+ * starts no others; messages wait. So code of two images never takes turns on
+ * one actor. on_start does not run again. A later restart uses the code that is
+ * current then.
  *
  * A version may have other messages. The actor then stays on its code until it
  * has handled the last accepted message that the new code cannot read. A new
@@ -26,9 +27,9 @@ extern "C" {
  * A version may have other state fields. Its image then carries the way from the
  * old state to the new one: the blocks written `upgrade from` in the new
  * version or `downgrade to` in the old one, or nothing when every old field
- * still exists and every new one starts from a literal. Such an actor first
- * finishes the receives it has begun and starts no others; messages wait. Its
- * new state is built beside the old one, and code and state change together.
+ * still exists and every new one starts from a literal. The new state is built
+ * beside the old one, and code and state change together.
+ *
  * If a block fails, or the receives take longer than --actor-drain-ms (30000),
  * that actor keeps its old code and its state: "actors" then shows
  * failed=GENERATION, and the operator may publish again. Other actors of the

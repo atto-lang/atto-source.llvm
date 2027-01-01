@@ -419,6 +419,12 @@ fn lower(options: &Options) -> Result<String, Refused> {
         (_, Some(kinds)) => typed_exports(kinds),
         _ => vec!["turn".into()],
     })?;
+    // An actor that keeps nothing can have the code without any field.
+    let migrates = |kind: usize| report.exports.contains(&format!("atto_migrate_{kind}"));
+    if let Some(interface) = &interface {
+        let promised = (0..interface.actors()).filter(|kind| interface.says_how_to_migrate(*kind));
+        report.require(&promised.map(|kind| format!("atto_migrate_{kind}")).collect::<Vec<_>>())?;
+    }
     let kinds = source_kinds.or(typed);
 
     // Validation happens here too, with every feature that `admit` does not expect turned off.
@@ -434,14 +440,20 @@ fn lower(options: &Options) -> Result<String, Refused> {
         let header = fs::read_to_string(work.file("guest.h"))?;
         let mut lines = String::new();
         for i in 0..kinds.actors {
-            let exports = if typed.is_some() {
+            let exports = if typed.is_some() && migrates(i) {
+                vec![format!("atto_turn_{i}"), format!("atto_migrate_{i}")]
+            } else if typed.is_some() {
                 vec![format!("atto_turn_{i}")]
             } else {
                 ACTOR_EXPORTS.iter().map(|name| format!("oreslang_vm_actor_{i}_{name}")).collect()
             };
             let names: Result<Vec<String>, Refused> =
                 exports.iter().map(|name| generated_name(&header, name)).collect();
-            lines += &format!("ORES_VM_ACTOR({i}, {})\n", names?.join(", "));
+            let mut names = names?;
+            if typed.is_some() && !migrates(i) {
+                names.push("no_migration".into());
+            }
+            lines += &format!("ORES_VM_ACTOR({i}, {})\n", names.join(", "));
         }
         if kinds.main {
             let name = if typed.is_some() { "atto_turn_main" } else { "main" };
@@ -454,7 +466,7 @@ fn lower(options: &Options) -> Result<String, Refused> {
         None if kinds.is_some() => vec!["-DORES_VM_SOURCE_ACTOR=1".into()],
         None => vec![],
     };
-    if let Some(contract) = interface.as_ref().and_then(Interface::contract) {
+    if let Some(contract) = interface.as_ref().and_then(|typed| typed.contract(migrates)) {
         fs::write(work.file("contract.inc"), contract)?;
         defines.push("-DATTO_VM_HAS_CONTRACT=1".into());
     }

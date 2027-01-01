@@ -41,6 +41,7 @@ struct Tenant {
         vm = ores_vm_c_open_limited(h, name, &ores_vm_test_module, &limits, &status);
         CHECK(vm && status == ORES_VM_C_OK);
     }
+    Tenant(OresVmCHost* h, OresVmCVm* v) : host(h), vm(v) {}
     ~Tenant() {
         ores_vm_c_kill(host, vm);
         ores_vm_c_wait_closed(host, vm);
@@ -258,6 +259,45 @@ void restart_times(OresVmCHost* host) {
     CHECK(std::chrono::steady_clock::now() - failed >= std::chrono::milliseconds(150));
 }
 
+void stack_of_one_turn(OresVmCHost* host) {
+    AttoVmCOpenOptions options;
+    std::memset(&options, 0xff, sizeof options);
+    atto_vm_c_default_open_options(&options);
+    atto_vm_c_default_open_options(nullptr);
+    CHECK(options.actor_stack_bytes == 0 && options.limits.max_actors == 4096 && options.limits.turn_deadline_ms == 1000);
+    for (const std::uint32_t value : options.reserved) CHECK(value == 0);
+    options.limits = defaults();
+
+    std::int64_t frames[2];
+    for (const int limited : {0, 1}) {
+        options.actor_stack_bytes = limited ? 512u << 10 : 0;
+        std::int32_t status = -1;
+        OresVmCVm* vm = atto_vm_c_open_with(host, "deep", &ores_vm_test_module, &options, &status);
+        CHECK(vm && status == ORES_VM_C_OK);
+        Tenant tenant(host, vm);
+        CHECK(tenant.spawn(KIND_RESTARTABLE) == ORES_VM_C_OK);
+        CHECK(tenant.call({RESTART_COUNT_FRAMES, 1024}) == ORES_VM_C_ACTOR_RESTARTED);
+        CHECK(tenant.call({RESTART_ADD, 0}, &frames[limited]) == ORES_VM_C_OK);
+    }
+    CHECK(frames[1] > 400 && frames[1] <= 512 && frames[0] > 5000);
+
+    const auto refused = [&](const AttoVmCOpenOptions* o) {
+        std::int32_t status = -1;
+        if (atto_vm_c_open_with(host, "bad", &ores_vm_test_module, o, &status) || status != ORES_VM_C_INVALID_ARGUMENT) return false;
+        status = -1;
+        return !atto_vm_c_open_guest_with(host, "bad", nullptr, o, &status) && status == ORES_VM_C_INVALID_ARGUMENT &&
+               !atto_vm_c_deploy_open_with(nullptr, "bad", "bad", o, nullptr);
+    };
+    CHECK(refused(nullptr));
+    options.actor_stack_bytes = 1000;
+    CHECK(refused(&options));
+    options.actor_stack_bytes = 8u << 20;
+    CHECK(refused(&options));
+    options.actor_stack_bytes = 0;
+    options.reserved[6] = 1;
+    CHECK(refused(&options));
+}
+
 // What a bill is made from: the numbers stay after the tenant is gone, and no turn is missing.
 void usage_after_the_end(OresVmCHost* host) {
     Tenant tenant(host, defaults());
@@ -289,7 +329,7 @@ void usage_after_the_end(OresVmCHost* host) {
 } // namespace
 
 int main() {
-    CHECK(ores_vm_c_api_version() == 11);
+    CHECK(ores_vm_c_api_version() == 12);
     OresVmCHost* host = ores_vm_c_host_new(4, 64);
     CHECK(host);
     {
@@ -314,6 +354,7 @@ int main() {
         RUN(threads_at_once);
         RUN(restarts);
         RUN(restart_times);
+        RUN(stack_of_one_turn);
         RUN(usage_after_the_end);
         const OresVmCUsage usage = neighbour.usage();
         CHECK(usage.turns == static_cast<std::uint64_t>(calls) && usage.actor_restarts == 0);

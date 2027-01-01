@@ -358,6 +358,11 @@ class ActorDeploy {
         else if (atto_deploy_control_open_v1(config.actor_deploy_socket.c_str(), &control_) != ATTO_DEPLOY_OK)
             throw std::runtime_error("--actor-control-socket needs an unused absolute path in a directory that only this user can enter");
         try {
+            std::size_t line = 0;
+            if (!config.actor_deploy_trust.empty() &&
+                atto_deploy_control_trust_v1(control_, config.actor_deploy_trust.c_str(), &line) != ATTO_DEPLOY_OK)
+                throw std::runtime_error("--actor-control-trust needs a file that only its owner can write, with 1 to " + std::to_string(ATTO_DEPLOY_TRUSTED_KEYS_MAX) +
+                                         " lines \"p256 KEY NAME\"" + (line ? ": line " + std::to_string(line) + " is not one, or is one too many" : ""));
             const bool store = !config.actor_store.empty();
             if (store) {
                 const auto status = atto_deploy_control_use_store_v1(control_, config.actor_store.c_str(), program_digest().c_str());
@@ -375,7 +380,9 @@ class ActorDeploy {
                 if (store && (atto_deploy_control_restore_target_v1(control_, name.c_str(), name.c_str(), &DeployType::operations,
                                                                    type, &image) != ATTO_DEPLOY_OK ||
                               (image && !type->begin_with(image))))
-                    report(context, "actor " + name + " starts on the program's own version: its stored version is not usable\n");
+                    report(context, "actor " + name + " starts on the program's own version: " +
+                                        (atto_deploy_control_untrusted_v1(control_, name.c_str()) ? "no trusted key signed the stored one\n"
+                                                                                                  : "its stored version is not usable\n"));
                 if (atto_deploy_control_add_target_v1(control_, name.c_str(), name.c_str(), &DeployType::operations, type) !=
                     ATTO_DEPLOY_OK)
                     report(context, "actor " + name + " cannot be deployed to: 64 types at most, with names of up to 63 letters, digits, dots and _\n");

@@ -2,6 +2,7 @@
 #include "NativeIntArrayRegion.h"
 #if defined(ATTO_SOURCE_ACTOR_UPGRADE) && ATTO_SOURCE_ACTOR_UPGRADE
 #include "AttoDeployControlV1.h"
+#include "AttoDeploySignatureV1.h"
 #include "AttoDeployStoreV1.h"
 #include "AttoImageFileV1.h"
 #if defined(__APPLE__)
@@ -21,6 +22,10 @@
 #include "AttoScheduleControlV1.h"
 #include "AttoSourceActorUpgradeV1.h"
 #include "AttoSourceThreadV1.h"
+#if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
+#include "AttoHostFileTextV1.hpp"
+#include "AttoSourceFilesV1.h"
+#endif
 #include "NativeOresVM.h"
 #include "NativeRecordRegion.h"
 #include "NativeSourceActorReplyV1.h"
@@ -396,7 +401,8 @@ enum class PendingKind {
     net_close,
     sleep,
     mail_drain,
-    thread_join
+    thread_join,
+    file
 };
 struct Pending {
     PendingKind kind = PendingKind::none;
@@ -417,6 +423,11 @@ struct Pending {
     int64_t net_handle = 0, net_result = 0;
     ores::source_bytes::Storage network_bytes;
 };
+// What the program may reach beneath the folder it was started in: paths and
+// "*", one per line.
+struct FileGrants {
+    std::string root, allow_read, allow_write, deny_read, deny_write;
+};
 struct ProcessOptions {
     size_t carriers = 4;
     size_t threads = 0; // how many native threads may run at once
@@ -425,7 +436,8 @@ struct ProcessOptions {
     bool require_explicit_supervisor = false;
     std::optional<std::string> workers_receipt;
     std::vector<std::string> arguments;
-    std::set<std::string> allowed_paths;
+    std::set<std::string> allowed_paths, denied_paths;
+    FileGrants files;
     std::vector<std::string> network_listen_grants;
     int actor_control = -1; // the operator's end of actor hot upgrade
 #if defined(ATTO_SCHEDULE_CONTROL) && ATTO_SCHEDULE_CONTROL
@@ -433,7 +445,7 @@ struct ProcessOptions {
 #endif
     uint64_t actor_drain_ns = 30000000000ull; // how long suspended receives may hold up a migration
     bool actor_drain_cancel = false; // cancel them then, instead of keeping the old code
-    std::string actor_deploy_socket, actor_deploy_service, actor_store; // the endpoint of `atto deploy`
+    std::string actor_deploy_socket, actor_deploy_service, actor_store, actor_deploy_trust; // the endpoint of `atto deploy`
     size_t actor_heap_bytes = atto::runtime::ActorMemory::limit, actor_heaps_total_bytes = 0; // 0: no limit
     size_t actor_mailbox_bytes = 0; // 0: no limit
     uint64_t actor_confirm_ns = 10000000000ull;   // when a start on stored versions counts as a good one
@@ -445,8 +457,39 @@ struct ProcessOptions {
 #if defined(ATTO_SOURCE_ACTOR_EVENTS) && ATTO_SOURCE_ACTOR_EVENTS
 std::string mail_program_sha256();
 #endif
+std::string working_folder() {
+    std::array<char, 4096> current{};
+    return ::getcwd(current.data(), current.size()) ? std::string(current.data()) : std::string();
+}
+// A list as in --allow-read=data,out/report.txt. Without one, everything.
+void grant_files(ProcessOptions &options, std::string &lines, std::string_view list, std::set<std::string> *paths) {
+    for (size_t at = 0;;) {
+        const auto comma = list.find(',', at);
+        const auto part = list.substr(at, comma == std::string_view::npos ? comma : comma - at);
+        const auto path = part == "." ? options.files.root : absolute_path(part).value_or("");
+        if (path.empty())
+            throw std::runtime_error("a file permission needs paths without \"..\", and commas only between them");
+        if (paths) {
+            if (paths->size() == max_handles)
+                throw std::runtime_error("too many file permissions");
+            paths->insert(path);
+        }
+        const auto beneath = options.files.root == "/" ? options.files.root : options.files.root + "/";
+        std::string line;
+        if (path == options.files.root)
+            line = "*";
+        else if (path.compare(0, beneath.size(), beneath) == 0)
+            line = path.substr(beneath.size());
+        if (!line.empty()) // else it is outside the working folder, where std.fs reaches nothing anyway
+            lines += (lines.empty() ? "" : "\n") + line;
+        if (comma == std::string_view::npos)
+            break;
+        at = comma + 1;
+    }
+}
 ProcessOptions options(int argc, char **argv) {
     ProcessOptions result;
+    result.files.root = working_folder();
     if (const char *strict = std::getenv("ATTO_REQUIRE_EXPLICIT_SUPERVISOR")) {
         const std::string_view value(strict);
         if (value != "0" && value != "1")
@@ -480,11 +523,19 @@ ProcessOptions options(int argc, char **argv) {
             break;
         }
         if ((arg == "--allow-read" && i + 1 < argc) || arg.rfind("--allow-read=", 0) == 0) {
-            const auto path =
-                absolute_path(arg == "--allow-read" ? std::string_view(argv[++i]) : arg.substr(13));
-            if (!path || result.allowed_paths.size() == max_handles)
-                throw std::runtime_error("invalid --allow-read path");
-            result.allowed_paths.insert(*path);
+            grant_files(result, result.files.allow_read, arg == "--allow-read" ? std::string_view(argv[++i]) : arg.substr(13),
+                        &result.allowed_paths);
+        } else if (arg.rfind("--allow-write=", 0) == 0) {
+            grant_files(result, result.files.allow_write, arg.substr(14), nullptr);
+        } else if (arg.rfind("--deny-read=", 0) == 0) {
+            grant_files(result, result.files.deny_read, arg.substr(12), &result.denied_paths);
+        } else if (arg.rfind("--deny-write=", 0) == 0) {
+            grant_files(result, result.files.deny_write, arg.substr(13), nullptr);
+        } else if (arg == "--allow-write" || arg == "--deny-read" || arg == "--deny-write") {
+            auto &files = result.files;
+            (arg == "--allow-write" ? files.allow_write : arg == "--deny-read" ? files.deny_read : files.deny_write) = "*";
+            if (arg == "--deny-read")
+                result.denied_paths.insert("/");
         } else if (arg.rfind("--allow-net-listen=", 0) == 0) {
             if (result.network_listen_grants.size() >= 64)
                 throw std::runtime_error("too many TCP listen grants");
@@ -553,6 +604,8 @@ ProcessOptions options(int argc, char **argv) {
             result.actor_deploy_service = argv[++i];
         } else if (arg == "--actor-store" && i + 1 < argc && argv[i + 1][0]) {
             result.actor_store = argv[++i];
+        } else if (arg == "--actor-control-trust" && i + 1 < argc && argv[i + 1][0]) {
+            result.actor_deploy_trust = argv[++i];
         } else if (arg == "--actor-confirm-ms" && i + 1 < argc) {
             const std::string_view raw(argv[++i]);
             uint64_t ms = 0;
@@ -563,7 +616,7 @@ ProcessOptions options(int argc, char **argv) {
 #endif
         } else
             throw std::runtime_error(
-                "source launcher expects --allow-read=PATH, --carriers N, --threads N, then -- guest arguments");
+                "source launcher expects --allow-read=PATHS, --allow-write=PATHS, --carriers N, --threads N, then -- guest arguments");
     }
     for (; i < argc; ++i) {
         const auto text = std::string_view(argv[i]);
@@ -577,6 +630,9 @@ ProcessOptions options(int argc, char **argv) {
         throw std::runtime_error("use one of --actor-control-fd, --actor-control-socket and --actor-control-service");
     if (!result.actor_store.empty() && (!operators || result.actor_control >= 0))
         throw std::runtime_error("--actor-store needs --actor-control-socket or --actor-control-service");
+    // Nor can --actor-control-fd carry a signature, so it must not be open next to trusted keys.
+    if (!result.actor_deploy_trust.empty() && (!operators || result.actor_control >= 0))
+        throw std::runtime_error("--actor-control-trust needs --actor-control-socket or --actor-control-service");
     if (!atto::runtime::ActorMemory::set_limits(result.actor_heap_bytes, result.actor_heaps_total_bytes))
         throw std::runtime_error("--actor-heap-bytes takes " + std::to_string(atto::runtime::ActorMemory::least) + " to " +
                                  std::to_string(atto::runtime::ActorMemory::limit) +
@@ -778,6 +834,24 @@ struct AttoSourceThreadV1 {
     pthread_t system{};
     OresNativeWakeTicket waiter{};
 };
+#if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
+using FileOutcome = atto::runtime::files::Outcome;
+struct FileWork {
+    bool write = false;
+    std::string path, text;
+    FileOutcome outcome;
+    bool done = false, abandoned = false; // abandoned: nobody waits for it any more
+    OresNativeWakeTicket waiter{};
+};
+struct Files { // guarded by mailbox_mutex, except for the broker
+    atto_fs_broker broker{};
+    bool open = false, closing = false;
+    std::map<int64_t, std::shared_ptr<FileWork>> works;
+    std::deque<int64_t> queue;
+    std::condition_variable wake;
+    std::thread thread;
+};
+#endif
 struct OresSourceRootContextV1 {
     ores::source_bytes::Region bytes;
     ProcessOptions config;
@@ -838,6 +912,9 @@ struct OresSourceRootContextV1 {
     std::map<int64_t, TaskScope> scopes;
     std::map<int64_t, std::unique_ptr<AttoSourceThreadV1>> threads;
     size_t running_threads = 0; // system threads that have not ended
+#if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
+    Files files;
+#endif
     std::map<int64_t, PipeGraph> pipe_graphs;
     std::vector<int64_t> scope_stack;
     // Several lanes write. Taken after mailbox_mutex, never before it.
@@ -917,10 +994,21 @@ int32_t failure(const Failure &value, OresSourceErrorV1 *out) {
     *out = published;
     return ORES_SOURCE_OP_ERROR;
 }
+// Ignores case, as some file systems do.
+bool denied(const std::set<std::string> &paths, const std::string &path) {
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; };
+    for (const auto &deny : paths) {
+        if (deny == "/" ||
+            (path.size() >= deny.size() && (path.size() == deny.size() || path[deny.size()] == '/') &&
+             std::equal(deny.begin(), deny.end(), path.begin(), [&](char a, char b) { return lower(a) == lower(b); })))
+            return true;
+    }
+    return false;
+}
 std::optional<std::string> authorized_path(OresSourceRootContextV1 &context, int64_t value, Failure &error) {
     const auto text = string_value(value);
     const auto path = text ? absolute_path(*text) : std::nullopt;
-    if (!path || !context.config.allowed_paths.count(*path)) {
+    if (!path || !context.config.allowed_paths.count(*path) || denied(context.config.denied_paths, *path)) {
         error = io_failure(EACCES, "file capability not authorized");
         return std::nullopt;
     }
@@ -1374,6 +1462,11 @@ bool complete_mixed(OresSourceRootContextV1 &context, Pending &pending) {
     return false;
 }
 #include "AttoSourceThreadsV1.inc"
+#if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
+#include "AttoSourceFilesV1.inc"
+#else
+void release_file_waiter_locked(OresSourceRootContextV1 &, const Pending &) {}
+#endif
 bool scope_finished(const OresSourceRootContextV1 &context, const TaskScope &scope) {
     for (const auto id : scope.children) {
         const auto found = context.tasks.find(id);
@@ -1429,6 +1522,7 @@ void cancel_task_locked(OresSourceRootContextV1 &context, OresSourceTaskContextV
             child->second->waiter = {};
     }
     release_thread_waiter_locked(context, task.pending);
+    release_file_waiter_locked(context, task.pending);
     if (task.ticket.slot_generation)
         (void)publish_wake(context, task.ticket, ORES_NATIVE_WAKE_CANCELLED);
 }
@@ -1463,6 +1557,7 @@ void abandon_task_pending_locked(OresSourceRootContextV1 &context, OresSourceTas
             context.output_owners.erase(owner);
     }
     release_thread_waiter_locked(context, task.pending);
+    release_file_waiter_locked(context, task.pending);
     task.pending = {};
 }
 // Nobody can await an abandoned request, so its receipt goes with its reply.
@@ -1768,6 +1863,13 @@ bool complete_local_pending_locked(OresSourceRootContextV1 &context, Pending &pe
     case PendingKind::thread_join:
         pending.completed = context.threads.at(pending.future)->state >= ThreadState::finished;
         break;
+#if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
+    case PendingKind::file: {
+        const auto work = context.files.works.find(pending.future);
+        pending.completed = work == context.files.works.end() || work->second->done;
+        break;
+    }
+#endif
     default:
         break;
     }
@@ -1782,7 +1884,7 @@ bool local_pending(PendingKind kind) {
            kind == PendingKind::task_join || kind == PendingKind::channel_read || kind == PendingKind::channel_write ||
            kind == PendingKind::mixed_select || kind == PendingKind::task_scope || kind == PendingKind::task_children ||
            kind == PendingKind::pipe_graph || kind == PendingKind::pipe_emit || kind == PendingKind::pipe_retire ||
-           kind == PendingKind::mail_drain || kind == PendingKind::thread_join;
+           kind == PendingKind::mail_drain || kind == PendingKind::thread_join || kind == PendingKind::file;
 }
 void arm_local_pending_locked(OresSourceRootContextV1 &context, Pending &pending, OresNativeWakeTicket ticket) {
     if (complete_local_pending_locked(context, pending)) {
@@ -1868,6 +1970,14 @@ void arm_local_pending_locked(OresSourceRootContextV1 &context, Pending &pending
         thread.waiter = ticket;
         return;
     }
+#if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
+    if (pending.kind == PendingKind::file) {
+        auto &work = *context.files.works.at(pending.future);
+        require(!work.waiter.slot_generation);
+        work.waiter = ticket;
+        return;
+    }
+#endif
     // DONE has no external arrival callback; observe actual terminal accounting
     // through a bounded scheduler timer instead of spinning on a carrier.
     require(ores_native_actor_scheduler_arm_wake_timer(context.scheduler, ticket, tail_check_ns));
@@ -3163,6 +3273,7 @@ void retire(OresSourceRootContextV1 &context, bool success) {
                 task->second->waiter = {};
         }
         release_thread_waiter_locked(context, context.pending);
+        release_file_waiter_locked(context, context.pending);
         discard_threads_locked(context, 0);
         if (!context.scope_stack.empty())
             success = false;
@@ -3272,6 +3383,7 @@ void abandon_root_pending(OresSourceRootContextV1 &context) {
             context.output_owners.erase(owner);
     }
     release_thread_waiter_locked(context, pending);
+    release_file_waiter_locked(context, pending);
     pending = {};
 }
 void guest_turn(OresSourceRootContextV1 &context, bool resume) {
@@ -3628,6 +3740,9 @@ int run(OresSourceRootContextV1 &context) {
     require(context.pools.empty());
     // No task is left that could start another thread.
     const bool threads_ended = await_threads(context, signals);
+#if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
+    close_files(context);
+#endif
     require(ores_native_actor_scheduler_drain(context.scheduler));
     if (context.workers.scheduler_domain) {
         require(ores_native_vm_stop_sealed(context.vm, ORES_NATIVE_VM_MAIN, context.workers));
@@ -4503,6 +4618,9 @@ int main(int argc, char **argv) {
 #endif
     try {
         OresSourceRootContextV1 context(options(argc, argv));
+#if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
+        open_files(context);
+#endif
         return run(context);
     } catch (const std::exception &error) {
         std::fprintf(stderr, "Atto native source launcher: %s\n", error.what());
@@ -5174,6 +5292,9 @@ extern "C" int32_t ores_source_cli_task_result_v2(const OresSourceValueAccessV2 
     return status;
 }
 #include "AttoSourceThreadOperationsV1.inc"
+#if defined(ATTO_SOURCE_FILES) && ATTO_SOURCE_FILES
+#include "AttoSourceFileOperationsV1.inc"
+#endif
 extern "C" int32_t ores_source_cli_task_scratch_begin_v2(OresSourceTaskContextV1 *task) {
     if (!task || active_task != task || task->scratch || !ores_record_region_scratch_begin_exclusive())
         return ORES_SOURCE_OP_DENIED;

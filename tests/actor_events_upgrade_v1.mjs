@@ -29,10 +29,9 @@ try {
     const id = await app.load(v2), { id: counter } = await app.actor('Counter');
     app.send('slow'); await app.line('v1 waits');
     await app.done(`publish ${counter} ${id} 1`, 'ok generation=2');
+    app.send('add');
     await app.adopted('Counter', 2);
-    app.send('add'); await app.line('log1 v2 none 10');
-    assert(!app.lines.includes('v1 wakes'));
-    await app.line('v1 wakes'); await app.line('log1 v1 none 10');
+    await app.line('log1 v1 none 0'); await app.line('log1 v2 none 10');
     await app.done(`rollback ${counter} 2`, 'ok generation=3');
     await app.adopted('Counter', 3);
     while (await app.leases(id)) await new Promise((next) => setTimeout(next, 5));
@@ -44,9 +43,8 @@ try {
     assert.deepEqual(rows.filter(([kind]) => kind === 'image'), [['image', String(id), digest(v2.path), 'b2'.repeat(32)], ['image', '1', digest(binary), 'a1'.repeat(32)]]);
     const events = rows.filter(([kind, , actor]) => kind === 'event' && actor === counter).map(([, , , , by, kind, , , site]) => [Number(by), kind, site !== '-']);
     assert.deepEqual(events, [
-      [1, 'receive', false],  // waits
+      [1, 'receive', false], [1, 'send', true], // waits, and ends on its own code
       [id, 'receive', false], [id, 'send', true],
-      [1, 'send', true],      // the waiting receive ends on its own code
       [1, 'stop', false],
     ]);
   }

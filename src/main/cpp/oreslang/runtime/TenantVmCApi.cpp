@@ -13,6 +13,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -165,6 +166,15 @@ static_assert(sizeof(VmLimits) == 72, "a new limit has to reach the C API too, i
 VmLimits from_c(const OresVmCLimits& in) {
     VmLimits out;
     each_limit(in, out, [](const auto& from, auto& to) { to = from; });
+    return out;
+}
+
+static_assert(sizeof(AttoVmCOpenOptions) == 96, "other languages have this layout compiled in");
+std::optional<VmLimits> from_c(const AttoVmCOpenOptions& in) {
+    for (const std::uint32_t value : in.reserved)
+        if (value != 0) return std::nullopt;
+    VmLimits out = from_c(in.limits);
+    out.actor_stack_bytes = in.actor_stack_bytes;
     return out;
 }
 
@@ -434,6 +444,38 @@ OresVmCVm* ores_vm_c_open_guest_limited(OresVmCHost* h, const char* tenant_id, c
     }
 }
 
+void atto_vm_c_default_open_options(AttoVmCOpenOptions* out) {
+    if (!out) return;
+    *out = {};
+    ores_vm_c_default_limits(&out->limits);
+}
+OresVmCVm* atto_vm_c_open_with(OresVmCHost* h, const char* tenant_id, const OresVmGuestModule* module,
+                               const AttoVmCOpenOptions* options, int32_t* status) {
+    report(status, Status::InvalidArgument);
+    if (!h || !tenant_id || !module || !options) return nullptr;
+    const auto limits = from_c(*options);
+    if (!limits) return nullptr;
+    try {
+        return open_vm(h, tenant_id, only_module(module), *limits, status);
+    } catch (...) {
+        report(status, Status::HostClosed);
+        return nullptr;
+    }
+}
+OresVmCVm* atto_vm_c_open_guest_with(OresVmCHost* h, const char* tenant_id, const OresVmCGuest* g,
+                                     const AttoVmCOpenOptions* options, int32_t* status) {
+    report(status, Status::InvalidArgument);
+    if (!h || !tenant_id || !g || !options) return nullptr;
+    const auto limits = from_c(*options);
+    if (!limits) return nullptr;
+    try {
+        return open_vm(h, tenant_id, g->guest, *limits, status);
+    } catch (...) {
+        report(status, Status::HostClosed);
+        return nullptr;
+    }
+}
+
 int32_t ores_vm_c_usage(OresVmCHost* h, OresVmCVm* v, OresVmCUsage* out) {
     if (!h || !v || !out) return ORES_VM_C_INVALID_ARGUMENT;
     *out = {};
@@ -694,14 +736,13 @@ int32_t atto_vm_c_deploy_offer(AttoVmCDeploy* d, const char* name, const OresVmC
     }
 }
 
-OresVmCVm* atto_vm_c_deploy_open(AttoVmCDeploy* d, const char* name, const char* tenant_id, const OresVmCLimits* limits, int32_t* status) {
-    report(status, Status::InvalidArgument);
-    if (!d || !name || !tenant_id || !limits) return nullptr;
+namespace {
+OresVmCVm* deploy_open(AttoVmCDeploy* d, const char* name, const char* tenant_id, const VmLimits& limits, int32_t* status) {
     try {
         auto out = std::make_unique<OresVmCVm>();
         VmSpec spec;
         spec.tenant_id = tenant_id;
-        spec.limits = from_c(*limits);
+        spec.limits = limits;
         VmOpenResult result = d->deploy.open(name, std::move(spec));
         report(status, result.status);
         if (result.status != Status::Ok) return nullptr;
@@ -711,6 +752,18 @@ OresVmCVm* atto_vm_c_deploy_open(AttoVmCDeploy* d, const char* name, const char*
         report(status, Status::HostClosed);
         return nullptr;
     }
+}
+} // namespace
+OresVmCVm* atto_vm_c_deploy_open(AttoVmCDeploy* d, const char* name, const char* tenant_id, const OresVmCLimits* limits, int32_t* status) {
+    report(status, Status::InvalidArgument);
+    if (!d || !name || !tenant_id || !limits) return nullptr;
+    return deploy_open(d, name, tenant_id, from_c(*limits), status);
+}
+OresVmCVm* atto_vm_c_deploy_open_with(AttoVmCDeploy* d, const char* name, const char* tenant_id, const AttoVmCOpenOptions* options, int32_t* status) {
+    report(status, Status::InvalidArgument);
+    if (!d || !name || !tenant_id || !options) return nullptr;
+    const auto limits = from_c(*options);
+    return limits ? deploy_open(d, name, tenant_id, *limits, status) : nullptr;
 }
 
 int32_t atto_vm_c_deploy_poll(AttoVmCDeploy* d, uint32_t timeout_ms) {

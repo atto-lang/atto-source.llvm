@@ -102,6 +102,10 @@ refuse two-actors "$unsupported: the program must define exactly one actor" "$on
 refuse no-actor "$unsupported: the program must define exactly one actor" ''
 refuse on-message "$unsupported: actor T must use receive(ActorMail<int>)" \
   'define actor T as let int a = 1; pub mtd on_message(int v): int { return v; } end'
+# Its image returns a value without self.send, so it makes no claim about replies.
+"$llvmc" --target=host "$work/on-message.atto" >"$work/old.ll"
+grep -q '@atto_actor_T_fields_v1' "$work/old.ll" || fail "on_message lost its image"
+if grep -q '_traits_v1' "$work/old.ll"; then fail "on_message claims traits"; fi
 refuse string-mail "$unsupported: actor T must use receive(ActorMail<int>)" "${one/<int>/<String>}"
 refuse wasm "require a native target" "$one" --target=wasm32
 echo ATTO_ACTOR_INTERFACE_V1_PASS

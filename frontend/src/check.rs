@@ -380,6 +380,8 @@ struct Local {
     mutable: bool,
     /// `Some(payload)` for the `ActorMail<T>` parameter of receive
     mail: Option<Type>,
+    /// the state loan of a `handle_state` guard; it has no slot and is no value
+    state: bool,
 }
 
 struct FnCx<'a> {
@@ -403,6 +405,8 @@ struct FnCx<'a> {
     // reassigned bindings. Conservative across all control-flow branches.
     fresh_copy_roots: BTreeSet<u32>,
     nested_linear: bool,
+    /// Inside a `handle_state` guard: whether it is `critical-write`.
+    guard: Option<bool>,
     mutable_method_receiver: bool,
     nested_groups: BTreeMap<(u32, u32), u64>,
     next_nested_group: u64,
@@ -421,6 +425,12 @@ fn string_member_err(name: &str, pos: Pos) -> Diagnostic {
         ),
         _ => Diagnostic::new(pos, "E_UNBOUND", format!("unknown string member '{name}'")),
     }
+}
+
+/// Direct `self.field` in an actor, refused since the owner ruling of 2026-12-31.
+fn direct_state(field: &str, pos: Pos) -> Diagnostic {
+    Diagnostic::new(pos, "E_SEALED", format!(
+        "actor fields are sealed, so 'self.{field}' is refused; use self.handle_state(critical-read |s| -> s.{field}) or critical-write"))
 }
 
 fn type_err(pos: Pos, msg: impl Into<String>) -> Diagnostic {
@@ -1722,6 +1732,7 @@ fn body_check(
             ty: Type::Int,
             mutable: false,
             mail: Some(payload),
+            state: false,
         });
     } else {
         for (i, (n, t, m)) in named.iter().enumerate() {
@@ -1731,6 +1742,7 @@ fn body_check(
                 ty: *t,
                 mutable: *m,
                 mail: None,
+                state: false,
             });
         }
     }
@@ -1853,6 +1865,7 @@ impl<'a> FnCx<'a> {
             moved: BTreeSet::new(),
             fresh_copy_roots: BTreeSet::new(),
             nested_linear: true,
+            guard: None,
             mutable_method_receiver: false,
             nested_groups: BTreeMap::new(),
             next_nested_group: 0,
@@ -1896,7 +1909,7 @@ impl<'a> FnCx<'a> {
                      scalar_let_shadow: bool, pos: Pos) -> R<u32> {
         if let Some(previous) = self.scopes.last().unwrap().iter().rev().find(|l| l.name == name) {
             let eligible = scalar_let_shadow && mutable && previous.mutable
-                && previous.mail.is_none() && previous.slot >= self.nparams
+                && previous.mail.is_none() && !previous.state && previous.slot >= self.nparams
                 && matches!(previous.ty, Type::Int | Type::Bool)
                 && matches!(ty, Type::Int | Type::Bool);
             if !eligible {
@@ -1913,6 +1926,7 @@ impl<'a> FnCx<'a> {
             ty,
             mutable,
             mail: None,
+            state: false,
         });
         Ok(slot)
     }
@@ -2058,6 +2072,12 @@ impl<'a> FnCx<'a> {
             self.nested_linear = false;
             self.nested_groups.clear();
         }
+        if self.guard.is_some() {
+            if let Stmt::Return(_, pos) | Stmt::Throw(_, pos) = s {
+                return Err(Diagnostic::new(*pos, "E_UNSUPPORTED_CRITICAL",
+                    "handle_state can be left only at its end; return a value as the last statement"));
+            }
+        }
         Ok(match s {
             Stmt::Bind { kind, name, ty, init, pos } => {
                 let want = match ty {
@@ -2168,7 +2188,12 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(e.pos, "E_GENERATOR_OWNERSHIP",
                         "discarding an unclosed generator handle is prohibited"));
                 }
-                TStmt::Expr(v)
+                match v.e {
+                    // A guard used as a statement is just its statements.
+                    TExpr::InlineTask { body, value: None } if matches!(e.kind, ExprKind::HandleState { .. }) =>
+                        TStmt::Block(body),
+                    _ => TStmt::Expr(v),
+                }
             }
             Stmt::Throw(error, pos) => self.guest_throw(error, *pos)?,
             Stmt::Yield(_, pos) | Stmt::YieldFrom(_, pos) => {
@@ -2821,7 +2846,32 @@ impl<'a> FnCx<'a> {
         Ok(TStmt::Block(out))
     }
 
+    /// `s.field = value` through the state loan of a `handle_state` guard.
+    fn state_assign(&mut self, state: &str, field: &str, value: &Expr, pos: Pos) -> R<TStmt> {
+        if self.guard != Some(true) {
+            return Err(Diagnostic::new(pos, "E_READONLY",
+                format!("critical-read cannot change '{state}.{field}'; use handle_state(critical-write ...)")));
+        }
+        let f = self.state_field(field, pos)?;
+        let (global, ty, mode) = (f.slot, f.ty, f.mode);
+        if mode != FieldMode::ActorState {
+            return Err(Diagnostic::new(pos, "E_IMMUTABLE",
+                format!("actor field '{field}' is not declared with 'let' and cannot be reassigned")));
+        }
+        let v = self.value(value)?;
+        if v.ty != ty {
+            return Err(type_err(value.pos,
+                format!("cannot assign {} to field '{field}' of type {}", self.tn(v.ty), self.tn(ty))));
+        }
+        Ok(TStmt::GlobalSet(global, v))
+    }
+
     fn field_assign(&mut self, target: &Expr, field: &str, value: &Expr, pos: Pos) -> R<TStmt> {
+        if let ExprKind::Var(state) = &target.kind {
+            if self.lookup(state).is_some_and(|l| l.state) {
+                return self.state_assign(state, field, value, pos);
+            }
+        }
         // All descendants of one immediate root field share its identity
         // group. A unique subtree may write scalar slots or replace an inner
         // writable slot with a fresh closed tree along a mutable public path.
@@ -3007,38 +3057,7 @@ impl<'a> FnCx<'a> {
                     value: v,
                 })
             }
-            Owner::Actor { a } => {
-                let actor = &self.g.actors[a as usize];
-                let f = match actor.fields.iter().find(|f| f.name == field) {
-                    Some(f) => f,
-                    None => {
-                        return Err(Diagnostic::new(
-                            pos,
-                            "E_UNBOUND",
-                            format!("actor '{}' has no field '{field}'", actor.name),
-                        ))
-                    }
-                };
-                let (global, fty, mode) = (f.slot, f.ty, f.mode);
-                if mode != FieldMode::ActorState {
-                    return Err(Diagnostic::new(
-                        pos,
-                        "E_IMMUTABLE",
-                        format!(
-                            "field '{}.{field}' is immutable/final; cannot reassign fixed class field",
-                            actor.name
-                        ),
-                    ));
-                }
-                let v = self.value(value)?;
-                if v.ty != fty {
-                    return Err(type_err(
-                        value.pos,
-                        format!("cannot assign {} to field '{field}' of type {}", self.tn(v.ty), self.tn(fty)),
-                    ));
-                }
-                Ok(TStmt::GlobalSet(global, v))
-            }
+            Owner::Actor { .. } => Err(direct_state(field, pos)),
             _ => Err(Diagnostic::new(target.pos, "E_UNBOUND", "unknown name 'self'")),
         }
     }
@@ -3187,6 +3206,7 @@ impl<'a> FnCx<'a> {
     }
 
     fn expr(&mut self, e: &Expr) -> R<TE> {
+        if self.guard.is_some() { self.guard_admits(e)?; }
         match &e.kind {
             ExprKind::Unary(UnOp::Neg, inner) if matches!(inner.kind, ExprKind::Int(None)) => Ok(TE {
                 e: TExpr::I64(i64::MIN),
@@ -3538,6 +3558,10 @@ impl<'a> FnCx<'a> {
                 return Err(type_err(pos, "None requires a contextual Option<int> type"))
             }
             ExprKind::Var(name) => match self.lookup(name) {
+                Some(l) if l.state => {
+                    return Err(Diagnostic::new(pos, "E_ESCAPE",
+                        format!("the state loan '{name}' cannot be copied, captured or returned; read {name}.field")))
+                }
                 Some(l) if l.mail.is_some() => {
                     return Err(Diagnostic::new(
                         pos,
@@ -3608,6 +3632,8 @@ impl<'a> FnCx<'a> {
                 self.scopes.pop();
                 checked?
             },
+            ExprKind::HandleState { write, state, body, result } =>
+                self.handle_state(*write, state, body, result.as_deref(), pos)?,
             ExprKind::Call(name, args) => self.call(name, args, pos)?,
             ExprKind::SelfRef => {
                 return Err(match self.owner {
@@ -3806,9 +3832,84 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    /// Check one `handle_state` guard. It lowers to the plain field reads and
+    /// writes it contains: a turn of this actor never overlaps another, so no
+    /// lock is needed. Nothing that could start other guest code, suspend or
+    /// leave the guard early is admitted.
+    #[inline(never)]
+    fn handle_state(&mut self, write: bool, state: &str, body: &[Stmt], result: Option<&Expr>, pos: Pos) -> R<TE> {
+        if !matches!(self.owner, Owner::Actor { .. }) {
+            return Err(Diagnostic::new(pos, "E_SEALED", "handle_state is available only inside an actor"));
+        }
+        if self.lookup(state).is_some() {
+            return Err(Diagnostic::new(pos, "E_SEALED",
+                format!("handle_state must bind a distinct state name; '{state}' is already declared")));
+        }
+        self.scopes.push(vec![Local {
+            name: state.to_string(), slot: u32::MAX, ty: Type::Void, mutable: false, mail: None, state: true,
+        }]);
+        self.guard = Some(write);
+        // `break` and `continue` may not leave the guard for an outer loop.
+        let loops = std::mem::replace(&mut self.loops, 0);
+        let checked = (|| {
+            self.scopes.push(Vec::new());
+            let body = self.stmts(body);
+            let value = match (&body, result) {
+                (Ok(_), Some(e)) => self.value(e).map(Some),
+                _ => Ok(None),
+            };
+            self.scopes.pop();
+            Ok((body?, value?))
+        })();
+        self.guard = None;
+        self.loops = loops;
+        self.scopes.pop();
+        let (body, value) = checked?;
+        Ok(match value {
+            Some(value) if body.is_empty() => value,
+            value => {
+                let ty = value.as_ref().map_or(Type::Void, |v| v.ty);
+                if !matches!(ty, Type::Int | Type::Bool | Type::Void) {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                        "a handle_state block currently returns only int or bool"));
+                }
+                TE { e: TExpr::InlineTask { body, value: value.map(Box::new) }, ty }
+            }
+        })
+    }
+
+    /// Calls and other effects refused while the state is on loan.
+    fn guard_admits(&self, e: &Expr) -> R<()> {
+        let (code, what) = match &e.kind {
+            ExprKind::HandleState { .. } => ("E_BORROW", "a nested handle_state"),
+            ExprKind::Spawn(_) => ("E_BORROW", "spawn"),
+            ExprKind::MethodCall(base, ..) if matches!(base.kind, ExprKind::SelfRef) =>
+                ("E_BORROW", "a call to the actor's own methods"),
+            ExprKind::Call(name, _) if matches!(name.as_str(), "And" | "Or" | "Xor") => return Ok(()),
+            ExprKind::MethodCall(base, name, _) if name == "div_trunc"
+                && matches!(&base.kind, ExprKind::Var(n) if n == "Integer" && self.lookup(n).is_none()) => return Ok(()),
+            ExprKind::Call(..) | ExprKind::MethodCall(..) | ExprKind::New(..) => ("E_UNSUPPORTED_CRITICAL", "a call"),
+            ExprKind::Propagate(_) | ExprKind::Trap(_) => ("E_UNSUPPORTED_CRITICAL", "an early exit"),
+            _ => return Ok(()),
+        };
+        Err(Diagnostic::new(e.pos, code, format!("{what} is not allowed inside handle_state; do it before or after the guard")))
+    }
+
+    /// Field `name` of the actor being checked.
+    fn state_field(&self, name: &str, pos: Pos) -> R<&FieldInfo> {
+        let Owner::Actor { a } = self.owner else { unreachable!("a state loan exists only in an actor") };
+        let actor = &self.g.actors[a as usize];
+        actor.fields.iter().find(|f| f.name == name).ok_or_else(|| Diagnostic::new(
+            pos, "E_UNBOUND", format!("actor '{}' has no field '{name}'", actor.name)))
+    }
+
     fn member(&mut self, base: &Expr, name: &str, pos: Pos) -> R<TE> {
         if let ExprKind::Var(n) = &base.kind {
             if let Some(l) = self.lookup(n) {
+                if l.state {
+                    let f = self.state_field(name, pos)?;
+                    return Ok(TE { e: TExpr::GlobalGet(f.slot), ty: f.ty });
+                }
                 if let Some(payload) = l.mail {
                     return match name {
                         "value" if payload == Type::Bool => Ok(TE {
@@ -3866,20 +3967,7 @@ impl<'a> FnCx<'a> {
                         pos,
                     )
                 }
-                Owner::Actor { a } => {
-                    let actor = &self.g.actors[a as usize];
-                    return match actor.fields.iter().find(|f| f.name == name) {
-                        Some(f) => Ok(TE {
-                            e: TExpr::GlobalGet(f.slot),
-                            ty: f.ty,
-                        }),
-                        None => Err(Diagnostic::new(
-                            pos,
-                            "E_UNBOUND",
-                            format!("actor '{}' has no field '{name}'", actor.name),
-                        )),
-                    };
-                }
+                Owner::Actor { .. } => return Err(direct_state(name, pos)),
                 _ => return Err(Diagnostic::new(base.pos, "E_UNBOUND", "unknown name 'self'")),
             }
         }
@@ -4200,7 +4288,7 @@ impl<'a> FnCx<'a> {
             ExprKind::Str(_) => Type::Str,
             ExprKind::Var(name) if name == "None" => return Ok(Item::UntypedNone),
             ExprKind::Var(name) => self.lookup(name)
-                .filter(|l| l.mail.is_none())
+                .filter(|l| l.mail.is_none() && !l.state)
                 .map(|l| l.ty)
                 .ok_or_else(|| Diagnostic::new(arg.pos, "E_UNBOUND",
                     format!("unknown or unsupported overload argument '{name}'")))?,

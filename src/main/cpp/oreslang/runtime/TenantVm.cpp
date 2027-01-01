@@ -24,6 +24,7 @@
 #include <mutex>
 #include <pthread.h>
 #include <stdexcept>
+#include <string_view>
 #include <sys/mman.h>
 #include <thread>
 #include <type_traits>
@@ -119,6 +120,8 @@ constexpr std::uint64_t kCommitStepBytes = std::uint64_t{1} << 20;
 constexpr std::size_t kCarrierGuardBytes = std::size_t{1} << 20;
 constexpr std::size_t kSignalStackBytes = std::size_t{64} << 10;
 constexpr std::size_t kHostCallStackBytes = std::size_t{256} << 10; // malloc, locks, a first dynamic link
+constexpr std::size_t kMinActorStackBytes = kHostCallStackBytes + (std::size_t{64} << 10);
+constexpr std::size_t kTurnSetupStackBytes = std::size_t{32} << 10; // what carrier_main calls before a guest runs
 constexpr std::uint32_t kAlignment = 16;
 constexpr std::uint32_t kMaxActorBytes = std::uint32_t{1} << 30;
 constexpr std::uint32_t kMaxInstanceBytes = std::uint32_t{1} << 20;
@@ -245,6 +248,39 @@ struct Actor {
     bool live = false;
     bool queued = false;
     bool stopping = false;
+    bool rewrites = false; // a room of Rewrites, not an actor: its turns only rewrite the state of one
+};
+
+// How the actors of one kind get from the code of a VM to another version.
+struct Way {
+    enum class Is { None, SameState, Rewrite } is = Is::None;
+    const OresVmGuestKind* runs = nullptr; // whose code rewrites the state: the next version's, or the one that goes
+    std::uint32_t migrate_at = 0;
+    Mail input; // see AttoVmKindContract
+};
+
+// The states that an upgrade rewrites, each in a turn of its own on a copy. Nothing else of the VM runs. Under Vm::mutex.
+struct Rewrites {
+    struct One {
+        std::uint32_t slot = 0;
+        std::uint32_t generation = 0;
+        std::uint32_t kind = 0;
+        const Way* way = nullptr;
+        std::unique_ptr<std::uint8_t[]> stored; // the old bytes until its turn has ended, then the new ones
+    };
+    std::vector<One> all; // in the order of their slots
+    std::size_t next = 0;
+    std::vector<std::unique_ptr<Actor>> rooms; // where the turns run
+    std::vector<Actor*> idle;
+    bool stopped = false;
+    const One* failed = nullptr;
+
+    bool waiting() const { return !stopped && next < all.size() && !idle.empty(); }
+    bool running() const { return idle.size() != rooms.size(); }
+    const One* of(std::uint32_t slot, std::uint32_t generation) const {
+        const auto at = std::lower_bound(all.begin(), all.end(), slot, [](const One& one, std::uint32_t wanted) { return one.slot < wanted; });
+        return at != all.end() && at->slot == slot && at->generation == generation ? &*at : nullptr;
+    }
 };
 
 struct Vm {
@@ -274,6 +310,7 @@ struct Vm {
     bool held = false;            // for an upgrade: no turn starts, except in actors with messages that are due
     std::size_t due = 0;          // of all actors. Those with some are at the front of `ready`.
     const AttoVmGuestContract* next = nullptr; // while old mail is being handled: a send has to suit this version too
+    Rewrites* rewrites = nullptr; // while an upgrade waits for them
     bool checks_mail = false;     // a version before had other messages, and code of it may still send them
     std::condition_variable idle; // while held, when the last turn has ended or the VM has
     std::uint64_t code_generation = 1;
@@ -426,6 +463,64 @@ void on_interrupt(int signal, siginfo_t* info, void* context) {
         siglongjmp(c->resume, 1);
     }
 }
+
+// Calls function(context) with the stack pointer at `stack`, which has to be a multiple of 16 and below the current one, on
+// the same stack. In assembly because nothing else can say where a frame goes: alloca may touch every page it skips.
+extern "C" void atto_vm_call_lower(void (*function)(void*), void* context, void* stack) __attribute__((visibility("hidden")));
+#if defined(__APPLE__)
+#define ATTO_VM_ASM_NAME "_atto_vm_call_lower"
+#define ATTO_VM_ASM_HIDDEN ".private_extern "
+#else
+#define ATTO_VM_ASM_NAME "atto_vm_call_lower"
+#define ATTO_VM_ASM_HIDDEN ".hidden "
+#endif
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    ".globl " ATTO_VM_ASM_NAME "\n"
+    ATTO_VM_ASM_HIDDEN ATTO_VM_ASM_NAME "\n"
+#if !defined(__APPLE__)
+    ".type " ATTO_VM_ASM_NAME ", %function\n"
+#endif
+    ATTO_VM_ASM_NAME ":\n"
+    ".cfi_startproc\n"
+#if defined(__x86_64__)
+    "pushq %rbp\n"
+    ".cfi_def_cfa_offset 16\n"
+    ".cfi_offset %rbp, -16\n"
+    "movq %rsp, %rbp\n"
+    ".cfi_def_cfa_register %rbp\n"
+    "movq %rdi, %rax\n"
+    "movq %rsi, %rdi\n"
+    "movq %rdx, %rsp\n"
+    "callq *%rax\n"
+    "movq %rbp, %rsp\n"
+    "popq %rbp\n"
+    ".cfi_def_cfa %rsp, 8\n"
+    "retq\n"
+#elif defined(__aarch64__)
+    "stp x29, x30, [sp, #-16]!\n"
+    ".cfi_def_cfa_offset 16\n"
+    ".cfi_offset x29, -16\n"
+    ".cfi_offset x30, -8\n"
+    "mov x29, sp\n"
+    ".cfi_def_cfa_register x29\n"
+    "mov x9, x0\n"
+    "mov x0, x1\n"
+    "mov sp, x2\n"
+    "blr x9\n"
+    "mov sp, x29\n"
+    ".cfi_def_cfa_register sp\n"
+    "ldp x29, x30, [sp], #16\n"
+    "ret\n"
+#else
+#error "TenantVm.cpp: write atto_vm_call_lower for this processor"
+#endif
+    ".cfi_endproc\n"
+#if !defined(__APPLE__)
+    ".size " ATTO_VM_ASM_NAME ", . - " ATTO_VM_ASM_NAME "\n"
+#endif
+);
 
 #if defined(ORES_VM_TSAN_INTERRUPTS)
 ORES_VM_UNINSTRUMENTED void on_interrupt_in_guest_code(int signal, siginfo_t* info, void* context) {
@@ -582,6 +677,7 @@ struct TenantVmHost::Core {
 
     const HostLimits limits;
     CoreScheduling core_scheduling = CoreScheduling::Off; // does not change once the host is built
+    std::atomic<std::size_t> most_actor_stack_bytes{SIZE_MAX}; // the same. What a tenant may ask for
     internal::PredictorFlush predictor_flush; // nor does this
     std::atomic<std::uint64_t> predictor_flushes{0};
     const std::shared_ptr<const void> root = std::make_shared<int>(0);
@@ -637,6 +733,7 @@ struct TenantVmHost::Core {
     // ------------------------------------------------------------- scheduling
 
     static bool has_turn_locked(const Vm& vm) {
+        if (vm.rewrites) return vm.rewrites->waiting();
         return !vm.ready.empty() && (!vm.held || vm.actors[vm.ready.front()]->due != 0);
     }
 
@@ -679,8 +776,17 @@ struct TenantVmHost::Core {
         schedule_locked(vm);
     }
 
+    static std::uintptr_t lowest_stack(const Carrier* c) {
+        return reinterpret_cast<std::uintptr_t>(c->stack_guard_low) + kCarrierGuardBytes;
+    }
+
     void carrier_main(Carrier* c) {
         t_carrier = c;
+        // The system puts things of its own at the top of this stack, and how much differs.
+        const auto room = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0)) - lowest_stack(c);
+        std::size_t most = most_actor_stack_bytes.load(std::memory_order_relaxed);
+        const std::size_t here = room > kTurnSetupStackBytes ? room - kTurnSetupStackBytes : 0;
+        while (here < most && !most_actor_stack_bytes.compare_exchange_weak(most, here, std::memory_order_relaxed)) {}
         c->alone.set_value(limits.core_scheduling == CoreSchedulingMode::Off ? CoreScheduling::Off
                                                                              : internal::schedule_this_thread_alone());
         if (predictor_flush.active()) c->stays.set_value(predictor_flush.stay(c->number));
@@ -727,12 +833,22 @@ struct TenantVmHost::Core {
         std::uint32_t slot = 0;
         std::uint32_t lane = 0;
         {
-            std::lock_guard<std::mutex> lock(vm->mutex);
+            std::unique_lock<std::mutex> lock(vm->mutex);
             vm->enqueued = false;
             const Phase phase = vm->current_phase();
             if ((phase != Phase::Running && phase != Phase::Quiescing) || !has_turn_locked(*vm) ||
                 vm->running >= vm->spec.limits.max_parallel_turns)
                 return;
+            if (vm->rewrites) {
+                Rewrites::One& one = vm->rewrites->all[vm->rewrites->next++];
+                Actor& room = *vm->rewrites->idle.back();
+                vm->rewrites->idle.pop_back();
+                ++vm->running;
+                schedule_locked(vm);
+                lock.unlock();
+                rewrite_state(c, vm, one, room);
+                return;
+            }
             slot = vm->ready.front();
             vm->ready.pop_front();
             actor = vm->actors[slot].get();
@@ -754,23 +870,9 @@ struct TenantVmHost::Core {
             schedule_locked(vm); // others of this VM may run in parallel, at the back of the line
         }
 
-        if (predictor_flush.active() && predictor_flush.before_turn(c->number, vm->generation, c->flushed_for))
-            predictor_flushes.fetch_add(1, std::memory_order_relaxed);
+        flush_predictors(c, *vm);
         TurnResult result = execute(c, vm, *actor, slot, lane, mail);
-
-        bool trapped = false;
-        bool checked = false;
-        FailReason reason = FailReason::None;
-        std::uint64_t fault_offset = 0;
-        if (c->trap_reason != FailReason::None) {
-            trapped = true;
-            checked = c->trap_was_checked;
-            reason = classify(*vm, c, fault_offset);
-            c->trap_reason = FailReason::None;
-            if (reason == FailReason::HostKill && c->deadline_abort_seq.load(std::memory_order_seq_cst) == c->current_seq)
-                reason = FailReason::TurnDeadline;
-            if (reason != FailReason::HostKill) traps_contained.fetch_add(1, std::memory_order_relaxed);
-        }
+        const auto [trapped, checked, reason, fault_offset] = take_trap(c, *vm);
 
         Settled settled;
         bool over_budget = false;
@@ -805,6 +907,74 @@ struct TenantVmHost::Core {
         if (mail.listener) mail.listener->done(std::move(result));
         if (over_budget) fail(vm, FailReason::CpuBudget, 0);
         maybe_retire(vm);
+    }
+
+    void flush_predictors(Carrier* c, const Vm& vm) {
+        if (predictor_flush.active() && predictor_flush.before_turn(c->number, vm.generation, c->flushed_for))
+            predictor_flushes.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    // How the turn that this carrier just ran was ended, if it did not end by itself.
+    struct Trap {
+        bool trapped = false;
+        bool checked = false;
+        FailReason reason = FailReason::None;
+        std::uint64_t fault_offset = 0;
+    };
+    Trap take_trap(Carrier* c, const Vm& vm) {
+        Trap trap;
+        if (c->trap_reason == FailReason::None) return trap;
+        trap.trapped = true;
+        trap.checked = c->trap_was_checked;
+        trap.reason = classify(vm, c, trap.fault_offset);
+        c->trap_reason = FailReason::None;
+        if (trap.reason == FailReason::HostKill && c->deadline_abort_seq.load(std::memory_order_seq_cst) == c->current_seq)
+            trap.reason = FailReason::TurnDeadline;
+        if (trap.reason != FailReason::HostKill) traps_contained.fetch_add(1, std::memory_order_relaxed);
+        return trap;
+    }
+
+    // One turn of an upgrade. The actor itself is not touched, so if this fails, nothing has happened to it.
+    void rewrite_state(Carrier* c, const std::shared_ptr<Vm>& vm, Rewrites::One& one, Actor& room) {
+        const OresVmGuestKind& kind = *one.way->runs;
+        room.kind = &kind;
+        std::uint8_t* const stored = room.instance.get() + kind.instance_bytes;
+        std::memcpy(stored, one.stored.get(), kind.stored_bytes);
+        const std::uint32_t yes = 1;
+        std::memcpy(room.instance.get() + one.way->migrate_at, &yes, sizeof yes);
+        flush_predictors(c, *vm);
+        const TurnResult result = execute(c, vm, room, std::numeric_limits<std::uint32_t>::max(), 0, one.way->input);
+        const Trap trap = take_trap(c, *vm);
+        if (trap.trapped && trap.reason != FailReason::HostKill && !confined_to_actor(room, trap.reason, trap.checked))
+            fail(vm, trap.reason, trap.fault_offset);
+        const bool done = !trap.trapped && result.status == Status::Ok && result.payload.empty();
+        if (done) std::memcpy(one.stored.get(), stored, kind.stored_bytes);
+        std::memset(room.instance.get(), 0, std::size_t{kind.instance_bytes} + kind.stored_bytes);
+        std::memset(vm->cage + room.region, 0, room.region_bytes); // this turn still counts, so the cage is there
+        bool over_budget = false;
+        {
+            std::lock_guard<std::mutex> lock(vm->mutex);
+            drop_held_locked(vm, c->held); // empty: see send_impl
+            Rewrites& work = *vm->rewrites;
+            if (!done && !work.stopped) {
+                work.failed = &one;
+                stop_rewrites_locked(*vm);
+            }
+            work.idle.push_back(&room); // it has the capacity
+            over_budget = internal::cpu_budget_exceeded(vm->cpu_ns.load(std::memory_order_relaxed), vm->spec.limits.cpu_budget_ms);
+            if (--vm->running == 0) vm->idle.notify_all();
+            schedule_locked(vm);
+            // From here on the upgrade can go on, and `one` and `room` with it.
+        }
+        if (over_budget) fail(vm, FailReason::CpuBudget, 0);
+        maybe_retire(vm);
+    }
+    // No more of them start, and those that run end soon.
+    void stop_rewrites_locked(Vm& vm) {
+        vm.rewrites->stopped = true;
+        // As in fail_actor_locked: a turn sees this before it begins, or is seen by the interrupt.
+        for (const auto& room : vm.rewrites->rooms) room->failed.store(true, std::memory_order_seq_cst);
+        interrupt_carriers(vm.generation);
     }
 
     // What the last turn out of a failed actor has to tell, after the lock is released.
@@ -990,11 +1160,36 @@ struct TenantVmHost::Core {
         return FailReason::WildAccess;
     }
 
+    struct GuestCall {
+        Carrier* c;
+        const OresVmGuestKind* kind;
+        const OresVmHostApi* api;
+        void* instance;
+        std::uint8_t* cage;
+        std::uint64_t self;
+        std::uint32_t state, input, input_length, output, capacity;
+        std::uintptr_t start; // of its stack, or 0 to go on where the host is
+        std::int64_t value;
+    };
+    static void call_guest(void* raw) {
+        auto* g = static_cast<GuestCall*>(raw);
+#if defined(ORES_VM_TSAN_INTERRUPTS)
+        g->value = run_guest_code(g->c, g->kind, g->api, g->instance, g->cage, g->self, g->state, g->input, g->input_length, g->output, g->capacity);
+#else
+        g->value = g->kind->turn(g->api, g->instance, g->cage, g->self, g->state, g->input, g->input_length, g->output, g->capacity);
+#endif
+    }
+
     // Trivially destructible locals only: a recovery longjmps over this frame's callee.
     static bool enter_guest(Carrier* c, const OresVmGuestKind* kind, const OresVmHostApi* api, void* instance,
                             std::uint8_t* cage, std::uint64_t self, std::uint32_t state, std::uint32_t input,
                             std::uint32_t input_length, std::uint32_t output, std::uint32_t capacity,
-                            std::int64_t* out) {
+                            std::uint32_t stack_bytes, std::int64_t* out) {
+        // The guard stays where it is, and the turn starts this far above it. So the depth is the same on every carrier, and
+        // there is nothing to change between two tenants, and nothing that could fail.
+        GuestCall guest{c, kind, api, instance, cage, self, state, input, input_length, output, capacity,
+                        stack_bytes ? lowest_stack(c) + (stack_bytes & ~std::uint32_t{15}) : 0, 0};
+        if (guest.start >= reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0)) - 4096) std::abort(); // open() prevents it
         if (ORES_VM_SETJMP(c->resume) != 0) {
             c->in_guest = 0;
 #if defined(ORES_VM_TSAN_INTERRUPTS)
@@ -1011,14 +1206,11 @@ struct TenantVmHost::Core {
             c->trap_reason = FailReason::HostKill;
             return false;
         }
-#if defined(ORES_VM_TSAN_INTERRUPTS)
-        const std::int64_t value = run_guest_code(c, kind, api, instance, cage, self, state, input, input_length, output, capacity);
-#else
-        const std::int64_t value = kind->turn(api, instance, cage, self, state, input, input_length, output, capacity);
-#endif
+        if (guest.start) atto_vm_call_lower(&call_guest, &guest, reinterpret_cast<void*>(guest.start));
+        else call_guest(&guest);
         c->in_guest = 0;
         std::atomic_signal_fence(std::memory_order_seq_cst);
-        *out = value;
+        *out = guest.value;
         return true;
     }
 
@@ -1070,7 +1262,7 @@ struct TenantVmHost::Core {
         if ((vm.current_phase() == Phase::Running || vm.current_phase() == Phase::Quiescing) &&
             !actor.failed.load(std::memory_order_seq_cst)) {
             completed = enter_guest(c, kind, &api, actor.instance.get(), vm.cage, self, actor.region, scratch,
-                                    input_length, output, capacity, &value);
+                                    input_length, output, capacity, vm.spec.limits.actor_stack_bytes, &value);
         } else {
             c->trap_reason = FailReason::HostKill;
         }
@@ -1352,6 +1544,10 @@ struct TenantVmHost::Core {
             const std::uint32_t at = contract->kinds[i].taken_over_at, size = module.kinds[i].instance_bytes;
             if (keeps_state(contract->kinds[i]) &&
                 (!module.kinds[i].stored_bytes || at % sizeof at || size < sizeof at || at > size - sizeof at)) return false;
+            const std::uint32_t migrate_at = contract->kinds[i].migrate_at;
+            if (migrate_at && (!keeps_state(contract->kinds[i]) || migrate_at % sizeof at || size < sizeof at || migrate_at > size - sizeof at ||
+                (contract->kinds[i].field_count && !contract->kinds[i].fields) || (contract->kinds[i].block_count && !contract->kinds[i].blocks)))
+                return false;
             const std::uint32_t count = contract->kinds[i].message_count;
             if (count && !contract->kinds[i].messages) return false;
             for (std::uint32_t m = 1; m < count; ++m) // find_message relies on it
@@ -1397,14 +1593,97 @@ struct TenantVmHost::Core {
         if (actor.left_behind) return actor.left_kinds > kind_count;
         return !keeps_state(vm.spec.contract->kinds[actor.kind_index]) && vm.spec.module->kind_count > kind_count;
     }
-    static bool same_state(const AttoVmGuestContract& had, std::uint32_t old_stored_bytes, const AttoVmGuestContract& has,
-                           const OresVmGuestModule& next, std::uint32_t kind) {
-        return std::memcmp(had.kinds[kind].state_digest, has.kinds[kind].state_digest, sizeof has.kinds[kind].state_digest) == 0 &&
-               next.kinds[kind].stored_bytes == old_stored_bytes;
+    // Fields by their digest.
+    struct Known {
+        std::uint32_t cells = 0;
+        std::uint64_t first = 0; // number of its first cell
+    };
+    static std::map<std::string_view, Known> by_name(const AttoVmField* fields, std::uint32_t count) {
+        std::map<std::string_view, Known> known;
+        std::uint64_t cells = 0;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            known.emplace(name_of(fields[i]), Known{fields[i].cells, cells});
+            cells += fields[i].cells;
+        }
+        return known;
+    }
+    static bool has(const std::map<std::string_view, Known>& known, const AttoVmField& field) {
+        const auto at = known.find(name_of(field));
+        return at != known.end() && at->second.cells == field.cells;
+    }
+    static std::string_view name_of(const AttoVmField& field) {
+        return {reinterpret_cast<const char*>(field.digest), sizeof field.digest};
+    }
+    // The input of a rewriting turn: where the code that runs has each cell of `stored`. False if it does not have one.
+    static bool describe_cells(const AttoVmKindContract& stored, const AttoVmField* known, std::uint32_t count, std::vector<std::uint8_t>& input) {
+        const auto list = by_name(known, count);
+        for (std::uint32_t i = 0; i < stored.field_count; ++i) {
+            const AttoVmField& field = stored.fields[i];
+            if (!has(list, field)) return false;
+            const std::uint64_t first = list.find(name_of(field))->second.first;
+            if (first + field.cells > 1u << 16) return false; // a number has two bytes
+            for (std::uint32_t cell = 0; cell < field.cells; ++cell) {
+                const std::uint64_t number = first + cell;
+                input.insert(input.end(), {static_cast<std::uint8_t>(field.forms[cell]), static_cast<std::uint8_t>(number & 255),
+                                           static_cast<std::uint8_t>(number >> 8)});
+            }
+        }
+        return true;
+    }
+    // In order: a block of the next version that reads the old fields, one of the old version that writes the next one's, and
+    // if there is none, the fields themselves, when none gets lost and the new ones have literals.
+    static Way find_way(const AttoVmGuestContract& had, const OresVmGuestModule& old, const AttoVmGuestContract& has,
+                        const OresVmGuestModule& next, std::uint32_t kind) {
+        Way way;
+        const AttoVmKindContract &from = had.kinds[kind], &to = has.kinds[kind];
+        if (next.kinds[kind].stored_bytes != old.kinds[kind].stored_bytes) return way; // the adapters would not find the slots
+        if (std::memcmp(from.state_digest, to.state_digest, sizeof to.state_digest) == 0) {
+            way.is = Way::Is::SameState;
+            return way;
+        }
+        const auto use = [&](const OresVmGuestKind& runs, const AttoVmKindContract& code, std::uint32_t number, const AttoVmKindContract& stored,
+                             const AttoVmField* known, std::uint32_t count) {
+            std::vector<std::uint8_t> input{static_cast<std::uint8_t>(number)};
+            if (number > 255 || !describe_cells(stored, known, count, input) || input.size() > runs.scratch_bytes / 2) return;
+            way.is = Way::Is::Rewrite;
+            way.runs = &runs;
+            way.migrate_at = code.migrate_at;
+            way.input.bytes = std::move(input);
+        };
+        const auto block = [&](const AttoVmKindContract& code, const OresVmGuestKind& runs, bool downgrade, const AttoVmKindContract& other) {
+            if (!code.migrate_at) return false;
+            const auto wanted = by_name(other.fields, other.field_count);
+            for (std::uint32_t i = 0; i < code.block_count; ++i) {
+                const AttoVmBlock& one = code.blocks[i];
+                if ((one.downgrade != 0) != downgrade || one.count != other.field_count ||
+                    !std::all_of(one.others, one.others + one.count, [&](const AttoVmField& field) { return Core::has(wanted, field); }))
+                    continue;
+                use(runs, code, i + 1, other, one.others, one.count);
+                return true; // nothing else takes the place of a block that is written for this
+            }
+            return false;
+        };
+        if (!from.migrate_at || !to.migrate_at) return way; // one of them does not say what its fields are
+        if (block(to, next.kinds[kind], false, from) || block(from, old.kinds[kind], true, to)) return way;
+        const auto before = by_name(from.fields, from.field_count);
+        if (std::all_of(to.fields, to.fields + to.field_count, [&](const AttoVmField& field) { return field.has_literal || Core::has(before, field); }))
+            use(next.kinds[kind], to, 0, from, to.fields, to.field_count); // no way if a field would get lost
+        return way;
+    }
+    // For each kind that both versions have.
+    static std::vector<Way> find_ways(const AttoVmGuestContract& had, const OresVmGuestModule& old, const AttoVmGuestContract& has,
+                                      const OresVmGuestModule& next) {
+        std::vector<Way> ways;
+        ways.reserve(std::min(had.kind_count, has.kind_count));
+        for (std::uint32_t kind = 0; kind < had.kind_count && kind < has.kind_count; ++kind) {
+            ways.emplace_back();
+            if (keeps_state(had.kinds[kind])) ways.back() = find_way(had, old, has, next, kind);
+        }
+        return ways;
     }
 
     // Whether the actors that this VM has now can go on with `next`, apart from the memory it takes.
-    static bool fits_locked(const Vm& vm, const GuestVersion& next, VmUpgradeResult& out) {
+    static bool fits_locked(const Vm& vm, const GuestVersion& next, const std::vector<Way>& ways, VmUpgradeResult& out) {
         const auto refuse = [&](Status status, std::uint32_t kind) { out.status = status; out.kind = kind; return false; };
         const AttoVmGuestContract& had = *vm.spec.contract;
         const AttoVmGuestContract& has = *next.contract;
@@ -1416,17 +1695,97 @@ struct TenantVmHost::Core {
             if (needs_gone_kind(vm, *actor, has.kind_count)) return refuse(Status::InterfaceChanged, std::max(kind, has.kind_count));
             if (actor->service) { // the host does its work, and does not change with the guest
                 if (!same_messages(had, has, kind)) return refuse(Status::InterfaceChanged, kind);
-            } else if (!actor->left_behind && keeps_state(had.kinds[kind]) &&
-                       !same_state(had, actor->kind->stored_bytes, has, *next.module, kind)) {
+            } else if (!actor->left_behind && keeps_state(had.kinds[kind]) && ways[kind].is == Way::Is::None) {
                 return refuse(Status::StateChanged, kind);
             }
         }
         return true;
     }
 
+    // Rewrites the states that need it. No other turn runs until it returns, but the lock is not held all the time. Afterwards
+    // `work` has the new states, or `out` says why not and nothing has changed.
+    bool rewrite_states(const std::shared_ptr<Vm>& shared, const std::vector<Way>& ways, std::unique_lock<std::mutex>& lock,
+                        std::chrono::steady_clock::time_point until, Rewrites& work, VmUpgradeResult& out) {
+        Vm& vm = *shared;
+        const auto refuse = [&](Status status, std::uint32_t kind) { out.status = status; out.kind = kind; return false; };
+        std::uint64_t stored_bytes = 0, region_bytes = 0, instance_bytes = 0;
+        for (std::uint32_t slot = 0; slot < vm.actors.size(); ++slot) {
+            const Actor& actor = *vm.actors[slot];
+            if (!actor.live || actor.service || actor.left_behind || ways[actor.kind_index].is != Way::Is::Rewrite) continue;
+            const Way& way = ways[actor.kind_index];
+            work.all.push_back({slot, actor.generation, actor.kind_index, &way, nullptr});
+            stored_bytes += actor.kind->stored_bytes;
+            region_bytes = std::max(region_bytes, region_bytes_of(*way.runs, 1));
+            instance_bytes = std::max(instance_bytes, std::uint64_t{way.runs->instance_bytes} + way.runs->stored_bytes);
+        }
+        if (work.all.empty()) return true;
+        const std::uint32_t first = work.all.front().kind;
+        const auto room_left = [&] { return vm.spec.limits.heap_bytes - std::min(vm.spec.limits.heap_bytes, vm.instance_bytes); };
+        if (region_bytes > kMaxActorBytes || stored_bytes > room_left()) return refuse(Status::HeapBudget, first);
+
+        struct Charge { // the copies and the rooms count as the tenant's memory for as long as they exist
+            Vm& vm;
+            Rewrites& work;
+            std::uint64_t bytes = 0;
+            void add(std::uint64_t more) { bytes += more; vm.instance_bytes += more; }
+            ~Charge() {
+                vm.rewrites = nullptr;
+                vm.instance_bytes -= bytes;
+                for (const auto& room : work.rooms) { // clean, and its place in the list is reserved
+                    vm.free_regions.find(room->region_bytes)->second.push_back(room->region);
+                    vm.used -= room->region_bytes;
+                }
+                work.rooms.clear();
+                work.idle.clear();
+            }
+        } charge{vm, work};
+        charge.add(stored_bytes);
+        for (Rewrites::One& one : work.all) {
+            const Actor& actor = *vm.actors[one.slot];
+            one.stored.reset(new std::uint8_t[actor.kind->stored_bytes]);
+            std::memcpy(one.stored.get(), actor.instance.get() + actor.kind->instance_bytes, actor.kind->stored_bytes);
+        }
+        const std::size_t most = std::min<std::size_t>({vm.spec.limits.max_parallel_turns, limits.carriers, work.all.size()});
+        work.rooms.reserve(most);
+        work.idle.reserve(most);
+        auto& regions = vm.free_regions[static_cast<std::uint32_t>(region_bytes)];
+        regions.reserve(regions.size() + vm.actors.size() + most);
+        while (work.rooms.size() < most && instance_bytes <= room_left()) {
+            auto room = std::make_unique<Actor>();
+            room->rewrites = true;
+            room->instance.reset(new std::uint8_t[instance_bytes]());
+            room->region_bytes = static_cast<std::uint32_t>(region_bytes);
+            if (!allocate_region_locked(vm, room->region_bytes, room->region)) break;
+            charge.add(instance_bytes);
+            work.idle.push_back(room.get());
+            work.rooms.push_back(std::move(room));
+        }
+        if (work.rooms.empty()) return refuse(Status::HeapBudget, first);
+
+        vm.rewrites = &work;
+        // The carriers use `work`, so whatever happens, this waits until they have left it.
+        const auto left = [&] { return !work.running() && (work.stopped || work.next == work.all.size()); };
+        const auto ended = [&] { return vm.current_phase() != Phase::Running; };
+        try {
+            schedule_locked(shared);
+        } catch (...) { // out of memory. Nobody was told, or whoever was finds nothing to do.
+            work.stopped = true;
+        }
+        vm.idle.wait_until(lock, until, [&] { return left() || ended(); });
+        const bool in_time = left();
+        if (!in_time) {
+            stop_rewrites_locked(vm);
+            vm.idle.wait(lock, left);
+        }
+        if (ended()) return refuse(Status::NotRunning, 0);
+        if (work.failed) return refuse(Status::GuestError, work.failed->kind);
+        if (!in_time) return refuse(Status::Busy, 0);
+        return work.next == work.all.size() || refuse(Status::HeapBudget, first);
+    }
+
     // No turn of this VM runs. Either all of its actors move, or nothing has changed.
-    void switch_code_locked(Vm& vm, GuestVersion& next, VmUpgradeResult& out) {
-        if (!fits_locked(vm, next, out)) return;
+    void switch_code_locked(Vm& vm, GuestVersion& next, const std::vector<Way>& ways, const Rewrites& work, VmUpgradeResult& out) {
+        if (!fits_locked(vm, next, ways, out)) return;
         const auto refuse = [&](Status status, std::uint32_t kind) { out.status = status; out.kind = kind; };
         const AttoVmGuestContract& had = *vm.spec.contract;
 
@@ -1486,9 +1845,14 @@ struct TenantVmHost::Core {
             const OresVmGuestKind& to = next.module->kinds[actor.kind_index];
             revoke_actor_fs_locked(actor);
             actor.fs_incarnation = internal::next_fs_incarnation(actor.fs_incarnation);
+            // An actor that was spawned while the states were rewritten is not among them. It had no turn, and has stored nothing.
+            const Rewrites::One* const rewritten = work.of(move.slot, actor.generation);
             if (move.instance) {
-                std::memcpy(move.instance.get() + to.instance_bytes, actor.instance.get() + actor.kind->instance_bytes, to.stored_bytes);
+                const std::uint8_t* const had_stored = actor.instance.get() + actor.kind->instance_bytes;
+                std::memcpy(move.instance.get() + to.instance_bytes, rewritten ? rewritten->stored.get() : had_stored, to.stored_bytes);
                 actor.instance = std::move(move.instance);
+            } else if (rewritten) {
+                std::memcpy(actor.instance.get() + to.instance_bytes, rewritten->stored.get(), to.stored_bytes);
             }
             if (move.new_region) {
                 std::memset(vm.cage + actor.region, 0, actor.region_bytes);
@@ -1647,8 +2011,7 @@ struct TenantVmHost::Core {
             siglongjmp(c->resume, 1);
         }
         const auto sp = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
-        const auto stack_low = reinterpret_cast<std::uintptr_t>(c->stack_guard_low) + kCarrierGuardBytes;
-        if (sp < stack_low + kHostCallStackBytes) {
+        if (sp < lowest_stack(c) + kHostCallStackBytes) {
             c->in_guest = 0;
             c->fault_address = 0;
             c->trap_reason = FailReason::StackOverflow;
@@ -1719,7 +2082,7 @@ struct TenantVmHost::Core {
         Vm& vm = *shared;
         if (length > vm.spec.limits.max_payload_bytes) return 0;
         std::lock_guard<std::mutex> lock(vm.mutex);
-        if (vm.current_phase() != Phase::Running) return 0;
+        if (vm.current_phase() != Phase::Running || c.actor->rewrites) return 0;
         // The host is about to read these bytes with faults fatal, so the range must be mapped:
         // above the unmapped first page, and within what is committed, which never shrinks here.
         if (length != 0 && (offset < page_size() || std::uint64_t{offset} + length > vm.committed)) return 0;
@@ -1763,7 +2126,7 @@ struct TenantVmHost::Core {
     std::uint64_t spawn_impl(Carrier& c, std::uint32_t kind) {
         const std::shared_ptr<Vm>& shared = *c.vm;
         std::lock_guard<std::mutex> lock(shared->mutex);
-        if (shared->current_phase() != Phase::Running) return 0;
+        if (shared->current_phase() != Phase::Running || c.actor->rewrites) return 0;
         if (commits(c)) c.held.spawned.reserve(c.held.spawned.size() + 1); // can throw, so before anything happened
         std::uint64_t ref = 0;
         if (spawn_locked(shared, kind, ref) != Status::Ok) return 0;
@@ -1786,7 +2149,7 @@ struct TenantVmHost::Core {
     int stop_impl(Carrier& c, std::uint64_t target) {
         const std::shared_ptr<Vm>& shared = *c.vm;
         std::lock_guard<std::mutex> lock(shared->mutex);
-        if (shared->current_phase() != Phase::Running) return 0;
+        if (shared->current_phase() != Phase::Running || c.actor->rewrites) return 0;
         std::uint32_t slot = 0;
         Actor* actor = resolve_actor_locked(*shared, target, &slot);
         if (!actor || actor->stopping || actor->service || stop_held_locked(*shared, c.held, actor)) return 0;
@@ -2130,7 +2493,9 @@ VmOpenResult TenantVmHost::open(VmSpec spec) {
         l.heap_bytes > kAddressableBytes - (std::uint64_t{1} << 20) || l.max_actors == 0 ||
         l.mailbox_capacity == 0 || l.max_inflight == 0 || l.max_parallel_turns == 0 ||
         l.max_payload_bytes == 0 || l.max_reply_bytes == 0 || l.turn_deadline_ms == 0 ||
-        l.restart_window_ms == 0)
+        l.restart_window_ms == 0 ||
+        (l.actor_stack_bytes != 0 && (l.actor_stack_bytes < kMinActorStackBytes ||
+                                      l.actor_stack_bytes > core_->most_actor_stack_bytes.load(std::memory_order_relaxed))))
         return refuse(Status::InvalidArgument);
     if (!handlers_are_ours()) return refuse(Status::SignalHandlerLost);
 
@@ -2411,10 +2776,9 @@ VmUpgradeResult check_upgrade(const GuestVersion& from, const GuestVersion& to) 
     out.status = Status::InterfaceChanged;
     if (!Core::same_interface(*from.contract, *from.module, *to.contract, *to.module, out.kind)) return out;
     out.status = Status::StateChanged;
-    for (out.kind = 0; out.kind < std::min(from.contract->kind_count, to.contract->kind_count); ++out.kind)
-        if (Core::keeps_state(from.contract->kinds[out.kind]) &&
-            !Core::same_state(*from.contract, from.module->kinds[out.kind].stored_bytes, *to.contract, *to.module, out.kind))
-            return out;
+    const std::vector<Way> ways = Core::find_ways(*from.contract, *from.module, *to.contract, *to.module);
+    for (out.kind = 0; out.kind < ways.size(); ++out.kind)
+        if (Core::keeps_state(from.contract->kinds[out.kind]) && ways[out.kind].is == Way::Is::None) return out;
     out.status = Status::Ok;
     out.kind = 0;
     return out;
@@ -2460,13 +2824,18 @@ VmUpgradeResult TenantVmHost::upgrade(const VmHandle& handle, GuestVersion next,
     };
     if (!quiet()) return out;
     try {
+        // Both contracts stay as they are while the VM is held. The index of a kind is checked below, before it is used.
+        const std::vector<Way> ways = Core::find_ways(*vm->spec.contract, *vm->spec.module, *next.contract, *next.module);
+        // Asked now as well, so that nobody waits for an upgrade that cannot be.
+        if (!Core::fits_locked(*vm, next, ways, out)) return out;
         if (!Core::same_messages(*vm->spec.contract, *next.contract)) {
-            // Asked now as well, so that nobody waits for an upgrade that cannot be.
-            if (!Core::fits_locked(*vm, next, out)) return out;
             core_->begin_old_mail_locked(vm, *next.contract);
             if (!quiet()) return out;
+            if (!Core::fits_locked(*vm, next, ways, out)) return out; // old mail may have started actors
         }
-        core_->switch_code_locked(*vm, next, out);
+        Rewrites work;
+        if (!core_->rewrite_states(vm, ways, lock, until, work, out)) return out;
+        core_->switch_code_locked(*vm, next, ways, work, out);
     } catch (const std::bad_alloc&) {
         out = {};
         out.status = Status::HeapBudget;

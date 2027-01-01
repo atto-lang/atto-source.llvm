@@ -3,8 +3,8 @@
  *   atto_actor_interface_v1_test <module> <file.attoabi>
  *
  * Finds the symbols the file names in the loaded module, and requires every
- * value in the file to equal the exported word: descriptor, field table and
- * migration headers. The file is read one record per line, as it is written. */
+ * value in the file to equal the exported word: descriptor, field table, traits
+ * and migration headers. The file is read one record per line, as it is written. */
 #include <dlfcn.h>
 #include <inttypes.h>
 #include <stdint.h>
@@ -80,6 +80,13 @@ int main(int argc, char** argv) {
     const struct migrations* list = table[0] ? symbol(module, table) : NULL;
     snprintf(absent, sizeof absent, "atto_actor_%s_migrations_v1", actor);
     CHECK(list || !dlsym(module, absent));
+
+    char replies[8];
+    CHECK(fgets(line, sizeof line, file));
+    CHECK(sscanf(line, "\"message_type\":\"int64\",\"result_type\":\"int64\",\"replies\":%7[a-z],", replies) == 1);
+    snprintf(absent, sizeof absent, "atto_actor_%s_traits_v1", actor);
+    const uint64_t* traits = symbol(module, absent);
+    CHECK(traits[0] == 16 && traits[1] == (strcmp(replies, "true") == 0));
 
     while (fgets(line, sizeof line, file)) {
         char name[256], is_mutable[8], value[32], direction[16];

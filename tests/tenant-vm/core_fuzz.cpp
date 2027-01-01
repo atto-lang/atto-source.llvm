@@ -69,7 +69,28 @@ struct Type {
     char kind = 'I'; // as in the shape, and C for a class, E for an enum, e for an enum without fields, V for void
     std::string text, shape;
     std::vector<std::pair<std::string, Type>> parts; // of an enum: a class for each case
+    std::string cells = {}; // what it takes in an enum, or nothing if it cannot be there
 };
+// The cells of an enum: which case it is, and then as many of each form as the case that needs most of them, in the order in
+// which they are first needed. So the n-th number of every case is in the same cell.
+std::string cells_of(const std::vector<std::string>& cases) {
+    std::string cells = "I";
+    std::size_t numbers = 0, texts = 0;
+    for (const std::string& one : cases) {
+        std::size_t of_numbers = 0, of_texts = 0;
+        for (const char form : one) {
+            if (form == 'S' ? ++of_texts <= texts : ++of_numbers <= numbers) continue;
+            ++(form == 'S' ? texts : numbers);
+            cells += form;
+        }
+    }
+    return cells;
+}
+std::string list_of_cells(const std::string& cells) {
+    std::string out = "T[I";
+    for (std::size_t i = 1; i < cells.size(); ++i) (out += ',') += cells[i];
+    return out + "]";
+}
 Type make_type(Choices& in, int depth, int& names) {
     Type t;
     const unsigned pick = depth ? in.below(11) : in.below(4);
@@ -81,6 +102,8 @@ Type make_type(Choices& in, int depth, int& names) {
             std::string name = "f";
             name += std::to_string(i);
             Type part = inner();
+            if (!binding && part.cells.empty()) { part = Type(); part.text = "int"; part.shape = part.cells = "I"; }
+            of.cells += part.cells;
             of.text += (binding ? in.below(2) ? "let " : "val " : "") + name + ":" + part.text + ";";
             of.shape += (i ? "," : "") + part.shape;
             of.parts.emplace_back(name, std::move(part));
@@ -88,8 +111,8 @@ Type make_type(Choices& in, int depth, int& names) {
         of.text += "}";
     };
     switch (pick) {
-    case 1: t.kind = 'B'; t.text = "bool"; t.shape = "B"; break;
-    case 2: t.kind = 'S'; t.text = "String"; t.shape = "S"; break;
+    case 1: t.kind = 'B'; t.text = "bool"; t.shape = "B"; t.cells = "I"; break;
+    case 2: t.kind = 'S'; t.text = "String"; t.shape = t.cells = "S"; break;
     case 3: t.kind = 'V'; t.text = "void"; t.shape = "N"; break;
     case 4: case 5: {
         t.kind = pick == 4 ? 'A' : 'O';
@@ -108,26 +131,29 @@ Type make_type(Choices& in, int depth, int& names) {
     case 7: case 8:
         t.text = "class C" + std::to_string(names++);
         fields(t, true);
+        t.cells.clear();
         t.shape = "T[" + t.shape + "]";
         break;
     case 9: case 10: {
-        t.kind = 'e';
         t.text = "enum E" + std::to_string(names++) + "{";
-        t.shape = "T[I";
+        std::vector<std::string> cells;
         for (unsigned n = 1 + in.below(4), i = 0; i < n; ++i) {
             Type one;
             fields(one, false);
-            if (!one.parts.empty()) { t.kind = 'E'; t.shape += "," + one.shape; }
+            cells.push_back(one.cells);
             std::string name = "K";
             name += std::to_string(i);
             t.text += (i ? "," : "") + name + one.text;
             t.parts.emplace_back(name, std::move(one));
         }
         t.text += "}";
-        t.shape = t.kind == 'E' ? t.shape + "]" : "I";
+        t.cells = cells_of(cells);
+        if (t.cells.size() > 32) { t = Type(); t.text = "int"; t.shape = t.cells = "I"; break; }
+        t.kind = t.cells == "I" ? 'e' : 'E';
+        t.shape = t.kind == 'E' ? list_of_cells(t.cells) : "I";
         break;
     }
-    default: t.text = "int"; t.shape = "I"; break;
+    default: t.text = "int"; t.shape = t.cells = "I"; break;
     }
     return t;
 }

@@ -6,7 +6,8 @@ on byte-identical source files in another compiler repository.
 ## API and semantics
 
 - core/range: half-open and inclusive contains/empty/overlaps, inclusive clamp
-  returning Result on inverted bounds, and overflow-guarded forward/backward stepping.
+  returning None for an empty range, and overflow-guarded forward/backward stepping.
+  The file is a pinned copy of atto-common-source `stdlib/core/range.atto`.
 - core/cell: admission-only borrow-state transitions. 0=idle, -1=exclusive,
   1..MAX=shared count; saturation rejects additional shared borrows.
   Not a generic Cell<T> or RefCell<T>; not authorization to access memory.

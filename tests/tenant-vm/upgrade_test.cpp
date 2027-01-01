@@ -61,6 +61,28 @@ struct Changed {
         contracts[kind].message_count = static_cast<std::uint32_t>(messages.back().size());
         contracts[kind].messages = reinterpret_cast<const std::uint8_t*>(messages.back().data());
     }
+    // The actors with a tally keep these fields: a name, the forms of its cells, and whether it has a literal.
+    struct Keeps { std::uint8_t name; const char* forms; bool literal; };
+    struct Block { bool downgrade; std::vector<Keeps> others; };
+    std::vector<std::vector<AttoVmField>> lists;
+    std::vector<AttoVmBlock> blocks;
+    const AttoVmField* listed(const std::vector<Keeps>& fields) {
+        std::vector<AttoVmField> all;
+        for (const Keeps& field : fields)
+            all.push_back({{field.name}, static_cast<std::uint32_t>(std::strlen(field.forms)), field.forms, field.literal});
+        lists.push_back(std::move(all));
+        return lists.back().data();
+    }
+    void keeps(std::uint8_t state, const std::vector<Keeps>& fields, const std::vector<Block>& ways = {}) {
+        AttoVmKindContract& tally = contracts[KIND_TALLY];
+        tally.state_digest[0] = state;
+        tally.migrate_at = TALLY_MIGRATE_AT;
+        tally.field_count = static_cast<std::uint32_t>(fields.size());
+        tally.fields = listed(fields);
+        for (const Block& way : ways) blocks.push_back({way.downgrade, static_cast<std::uint32_t>(way.others.size()), listed(way.others)});
+        tally.block_count = static_cast<std::uint32_t>(blocks.size());
+        tally.blocks = blocks.data();
+    }
     // The kind takes only these.
     void takes_only(std::uint32_t kind, std::initializer_list<long long> starts) {
         std::vector<TallyMessage> all;
@@ -699,6 +721,295 @@ void main_stays_on_its_code_and_keeps_it_loaded() {
     CHECK(first_library.expired());
 }
 
+using Fields = std::vector<Changed::Keeps>;
+using Blocks = std::vector<Changed::Block>;
+GuestVersion keeping(std::size_t number, std::uint8_t state, const Fields& fields, const Blocks& blocks = {}) {
+    return changed(number, [&](Changed& c) { c.keeps(state, fields, blocks); });
+}
+// Before the block that is meant, others that do not fit. So the block has the number that tells the guest what to do.
+Blocks number(int way, bool downgrade, const Fields& others) {
+    Blocks all(static_cast<std::size_t>(way - 1), {downgrade, {{77, "I", false}}});
+    all.push_back({downgrade, others});
+    return all;
+}
+const Fields old_fields{{1, "I", false}}, new_fields{{2, "I", false}};
+long long checksum(std::initializer_list<int> cells) {
+    long long sum = 0, at = 0;
+    for (const int byte : cells) sum += ++at * byte;
+    return sum;
+}
+
+void a_block_rewrites_the_state() {
+    TenantVmHost host;
+    Blocks both = number(WAY_TIMES_TEN, false, old_fields);
+    for (const auto& back : number(WAY_REFUSE, true, old_fields)) both.push_back(back); // so it is the next number, which keeps the total
+    const GuestVersion first = keeping(1, 1, old_fields), next = keeping(2, 2, new_fields, both), larger = keeping(3, 2, new_fields, both);
+    Tenant t(host, first);
+    std::vector<VmActor> actors;
+    for (int i = 0; i < 20; ++i) {
+        actors.push_back(t.spawn());
+        t.ask(actors.back(), TALLY_ADD, i);
+    }
+    const VmActor fresh = t.spawn();
+    const auto before = host.snapshot(t.vm);
+    CHECK_STATUS(check_upgrade(first, next).status, Status::Ok);
+    CHECK_STATUS(check_upgrade(next, first).status, Status::Ok);
+    const auto done = t.upgrade(next);
+    CHECK_STATUS(done.status, Status::Ok);
+    CHECK_EQ(done.switched, 21);
+    for (int i = 0; i < 20; ++i) {
+        const Tally now = t.ask(actors[i], TALLY_ADD, 1);
+        CHECK_EQ(now.version, 2);
+        CHECK_EQ(now.total, 10 * i + 1);
+        CHECK_EQ(now.starts, 1);
+        CHECK_EQ(now.dirty, 0);
+        CHECK_EQ(now.rewrites, 1);
+        CHECK_EQ(now.rewriter, 2);
+        CHECK_EQ(now.cells, checksum({'I', 0, 0}));
+    }
+    // It had stored nothing that could be rewritten, so it starts now.
+    const Tally started = t.ask(fresh, TALLY_ADD, 3);
+    CHECK_EQ(started.total, 3);
+    CHECK_EQ(started.starts, 1);
+    CHECK_EQ(started.rewrites, 0);
+    CHECK_EQ(host.snapshot(t.vm).actor_restarts, 0);
+    // A restart goes back to what was rewritten.
+    CHECK_STATUS(host.call(actors[7], message(TALLY_ADD_THEN_TRAP, 100)).get().status, Status::ActorRestarted);
+    CHECK_EQ(t.ask(actors[7], TALLY_READ).total, 71);
+    // Back: the old version has no block, so the one that goes does it. Its last block, which keeps the total.
+    for (int round = 0; round < 10; ++round) {
+        CHECK_STATUS(t.upgrade(first).status, Status::Ok);
+        CHECK_EQ(host.snapshot(t.vm).used_bytes, before.used_bytes);
+        Tally now = t.ask(actors[3], TALLY_READ);
+        CHECK_EQ(now.version, 1);
+        CHECK_EQ(now.rewriter, round % 2 ? 3 : 2);
+        CHECK_EQ(now.way, WAY_REFUSE + 1);
+        CHECK_EQ(now.total, 31);
+        t.ask(actors[3], TALLY_ADD, -28);
+        CHECK_STATUS(t.upgrade(round % 2 ? next : larger).status, Status::Ok);
+        now = t.ask(actors[3], TALLY_ADD, 1);
+        CHECK_EQ(now.total, 31);
+        CHECK_EQ(now.dirty, 0);
+    }
+    CHECK(host.snapshot(t.vm).committed_bytes < before.committed_bytes + (std::uint64_t{20} << 20));
+}
+
+void fields_are_carried_by_name() {
+    TenantVmHost host;
+    const Fields had{{1, "IS", false}, {2, "B", true}};
+    Tenant t(host, keeping(1, 1, had));
+    const VmActor a = t.spawn();
+    t.ask(a, TALLY_ADD, 5);
+    const auto refused = [&](GuestVersion next) {
+        const auto result = t.upgrade(std::move(next));
+        CHECK_STATUS(result.status, Status::StateChanged);
+        CHECK_EQ(result.kind, KIND_TALLY);
+        CHECK_EQ(t.ask(a, TALLY_READ).version, 1);
+    };
+    refused(keeping(2, 2, {{1, "IS", true}}));                                   // one gets lost
+    refused(keeping(2, 2, {{1, "IS", true}, {2, "B", true}, {3, "I", false}}));  // one has no value
+    refused(keeping(2, 2, {{1, "I", true}, {2, "B", true}}));                    // the same name and another number of cells
+    refused(keeping(2, 2, {{1, "IS", true}, {2, "BB", true}}));
+    refused(keeping(2, 2, {{3, std::string(65535, 'I').c_str(), true}, {1, "IS", true}, {2, "B", true}})); // a number has two bytes
+    refused(changed(2, [&](Changed& c) { c.keeps(2, had); c.contracts[KIND_TALLY].migrate_at = 0; })); // it does not say
+    refused(changed(2, [&](Changed& c) { c.keeps(2, had); c.kinds[KIND_TALLY].stored_bytes += 8; }));
+    const auto contradicts = [&](void (*change)(AttoVmKindContract&)) {
+        CHECK_STATUS(t.upgrade(changed(2, [&](Changed& c) { c.keeps(2, had); change(c.contracts[KIND_TALLY]); })).status, Status::NoContract);
+    };
+    contradicts([](AttoVmKindContract& c) { c.migrate_at = 2; });
+    contradicts([](AttoVmKindContract& c) { c.migrate_at = 1 << 20; });
+    contradicts([](AttoVmKindContract& c) { c.fields = nullptr; });
+    contradicts([](AttoVmKindContract& c) { c.block_count = 1; c.blocks = nullptr; });
+
+    CHECK_STATUS(t.upgrade(keeping(2, 2, {{2, "B", false}, {3, "III", true}, {1, "IS", false}})).status, Status::Ok);
+    const Tally now = t.ask(a, TALLY_ADD, 1);
+    CHECK_EQ(now.total, 6);
+    CHECK_EQ(now.way, 0);
+    CHECK_EQ(now.rewriter, 2);
+    CHECK_EQ(now.cells, checksum({'I', 4, 0, 'S', 5, 0, 'B', 0, 0})); // the old order, and the new numbers
+    // An actor without any field can get some.
+    Tenant u(host, keeping(1, 1, {}), "u");
+    const VmActor b = u.spawn();
+    u.ask(b, TALLY_ADD, 5);
+    CHECK_STATUS(u.upgrade(keeping(2, 2, {{1, "I", true}})).status, Status::Ok);
+    CHECK_EQ(u.ask(b, TALLY_READ).rewrites, 1);
+}
+
+void a_rewrite_that_fails_changes_nothing() {
+    TenantVmHost host;
+    Tenant t(host, keeping(1, 1, old_fields), "t", {}, 300);
+    std::vector<VmActor> actors;
+    for (int i = 0; i < 30; ++i) {
+        actors.push_back(t.spawn());
+        t.ask(actors.back(), TALLY_ADD, i);
+    }
+    const auto before = host.snapshot(t.vm);
+    for (const int way : {WAY_TRAP, WAY_SPIN, WAY_REFUSE}) {
+        const auto result = t.upgrade(keeping(2, 2, new_fields, number(way, false, old_fields)));
+        CHECK_STATUS(result.status, Status::GuestError);
+        CHECK_EQ(result.kind, KIND_TALLY);
+        const auto after = host.snapshot(t.vm);
+        CHECK_EQ(after.used_bytes, before.used_bytes);
+        CHECK_EQ(after.code_generation, 1);
+        CHECK_EQ(after.actor_restarts, 0);
+        for (int i = 0; i < 30; ++i) {
+            const Tally now = t.ask(actors[i], TALLY_READ);
+            CHECK_EQ(now.version, 1);
+            CHECK_EQ(now.total, i);
+            CHECK_EQ(now.starts, 1);
+            CHECK_EQ(now.rewrites, 0);
+        }
+    }
+    CHECK_STATUS(t.upgrade(keeping(2, 2, new_fields, number(WAY_TIMES_TEN, false, old_fields))).status, Status::Ok);
+    CHECK_EQ(t.ask(actors[4], TALLY_READ).total, 40);
+}
+
+void a_rewrite_cannot_act() {
+    TenantVmHost host;
+    Tenant t(host, keeping(1, 1, old_fields));
+    const VmActor a = t.spawn(), other = t.spawn(); // the other one has reference 1, and `a` has 0
+    t.ask(a, TALLY_ADD, 5);
+    t.ask(other, TALLY_ADD, 5);
+    CHECK_STATUS(t.upgrade(keeping(2, 2, new_fields, number(WAY_CALL_HOST, false, old_fields))).status, Status::Ok);
+    for (const VmActor& actor : {a, other}) {
+        const Tally now = t.ask(actor, TALLY_READ);
+        CHECK_EQ(now.way, WAY_CALL_HOST);
+        CHECK_EQ(now.said, 0);
+        CHECK_EQ(now.total, 5);
+    }
+    CHECK_EQ(host.snapshot(t.vm).live_actors, 2);
+    CHECK_EQ(host.snapshot(t.vm).inflight, 0);
+}
+
+void a_slow_rewrite_ends_with_the_patience() {
+    TenantVmHost host;
+    Tenant t(host, keeping(1, 1, old_fields), "t", {}, 60000);
+    std::vector<VmActor> actors;
+    for (int i = 0; i < 10; ++i) {
+        actors.push_back(t.spawn());
+        t.ask(actors.back(), TALLY_ADD, i);
+    }
+    const auto start = std::chrono::steady_clock::now();
+    std::thread upgrading([&] {
+        CHECK_STATUS(t.upgrade(keeping(2, 2, new_fields, number(WAY_SPIN, false, old_fields)), Ms(500)).status, Status::Busy);
+    });
+    t.until_upgrading();
+    auto waiting = host.call(actors[2], message(TALLY_ADD, 1)); // its turn comes afterwards
+    const VmActor late = t.spawn();
+    upgrading.join();
+    CHECK(std::chrono::steady_clock::now() - start < Ms(30000));
+    CHECK_EQ(told(waiting.get()).total, 3);
+    CHECK_EQ(t.ask(late, TALLY_ADD, 1).version, 1);
+    CHECK_EQ(t.ask(actors[9], TALLY_READ).rewrites, 0);
+}
+
+void a_tenant_can_end_while_states_are_rewritten() {
+    for (const bool killed : {true, false}) {
+        TenantVmHost host;
+        Tenant t(host, keeping(1, 1, old_fields), "t", {}, 60000);
+        const VmActor a = t.spawn(), b = t.spawn();
+        t.ask(a, TALLY_ADD, 5);
+        t.ask(b, TALLY_ADD, 5);
+        std::thread upgrading([&] {
+            CHECK_STATUS(t.upgrade(keeping(2, 2, new_fields, number(WAY_SPIN, false, old_fields))).status, Status::NotRunning);
+        });
+        t.until_running(2);
+        if (killed) host.kill(t.vm);
+        else host.begin_shutdown(t.vm);
+        upgrading.join();
+        host.wait_closed(t.vm);
+    }
+    // Code whose faults could have touched its siblings ends the tenant, as in any other turn.
+    TenantVmHost host;
+    const auto unchecked = [](Changed& c) { c.kinds[KIND_TALLY].flags = ORES_VM_KIND_COMMITS; };
+    Tenant t(host, changed(1, [&](Changed& c) { c.keeps(1, old_fields); unchecked(c); }));
+    t.ask(t.spawn(), TALLY_ADD, 5);
+    CHECK_STATUS(t.upgrade(changed(2, [&](Changed& c) { c.keeps(2, new_fields, number(WAY_TRAP, false, old_fields)); unchecked(c); })).status,
+                 Status::NotRunning);
+    CHECK_EQ(static_cast<int>(host.wait_closed(t.vm).reason), static_cast<int>(FailReason::Trap));
+}
+
+void a_rewrite_stays_in_the_memory_of_the_tenant() {
+    TenantVmHost host;
+    const GuestVersion first = keeping(1, 1, old_fields), next = keeping(2, 2, new_fields, number(WAY_TIMES_TEN, false, old_fields));
+    VmLimits limits;
+    limits.heap_bytes = 1 << 20;
+    Tenant t(host, first, "t", limits);
+    std::vector<VmActor> actors;
+    for (;;) {
+        auto spawned = host.spawn_actor(t.vm, KIND_TALLY);
+        if (spawned.status != Status::Ok) break;
+        actors.push_back(spawned.actor);
+        t.ask(actors.back(), TALLY_ADD, 5);
+    }
+    const auto before = host.snapshot(t.vm);
+    const auto full = t.upgrade(next);
+    CHECK_STATUS(full.status, Status::HeapBudget);
+    CHECK_EQ(t.ask(actors[0], TALLY_READ).version, 1);
+    CHECK_EQ(host.snapshot(t.vm).used_bytes, before.used_bytes);
+    CHECK_STATUS(host.stop_actor(actors.back()), Status::Ok); // the place of one is enough
+    CHECK_STATUS(t.upgrade(next).status, Status::Ok);
+    CHECK_EQ(t.ask(actors[0], TALLY_READ).total, 50);
+    CHECK_STATUS(host.spawn_actor(t.vm, KIND_TALLY).status, Status::Ok); // and it can be used again
+}
+
+void rewrites_under_load() {
+    TenantVmHost host;
+    std::atomic<long long> rewrites{0};
+    std::vector<std::thread> tenants;
+    for (int n = 0; n < 4; ++n)
+        tenants.emplace_back([&, n] {
+            // Up by name, with a literal for the new field, and back with the block of the version that goes.
+            const Fields more{{9, "S", true}, {1, "I", false}};
+            const GuestVersion first = keeping(1, 1, old_fields), next = keeping(n % 2 ? 2 : 3, 2, more, number(7, true, old_fields));
+            Tenant t(host, first, "t" + std::to_string(n));
+            std::vector<VmActor> actors;
+            for (int i = 0; i < 8; ++i) {
+                actors.push_back(t.spawn());
+                t.ask(actors.back(), TALLY_READ); // so that it has something to rewrite
+            }
+            std::atomic<bool> stop{false};
+            std::atomic<long long> sent{0};
+            std::thread driver([&] {
+                for (std::uint32_t i = 0; !stop; ++i) {
+                    const auto target = static_cast<std::int64_t>(actors[(i * 5 + 3) % 8].guest_ref());
+                    const auto r = host.call(actors[i % 8], message(TALLY_SEND_ADD, target, 1 + i % 20)).get();
+                    CHECK_STATUS(r.status, Status::Ok);
+                    sent += told(r).said;
+                }
+            });
+            std::thread spawner([&] { // actors come and go meanwhile
+                while (!stop) {
+                    const VmActor one = t.spawn();
+                    CHECK_EQ(t.ask(one, TALLY_ADD, 1).total, 1);
+                    CHECK_EQ(t.ask(one, TALLY_ADD, 1).total, 2);
+                    CHECK_STATUS(host.stop_actor(one), Status::Ok);
+                }
+            });
+            for (int round = 0; round < 40; ++round) {
+                CHECK_STATUS(t.upgrade(round % 2 ? first : next).status, Status::Ok);
+                std::this_thread::sleep_for(Ms(1));
+            }
+            stop = true;
+            driver.join();
+            spawner.join();
+            long long total = 0;
+            for (const VmActor& actor : actors) {
+                const Tally now = t.ask(actor, TALLY_READ);
+                total += now.total;
+                rewrites += now.rewrites;
+                CHECK_EQ(now.version, 1);
+                CHECK_EQ(now.dirty, 0);
+                CHECK_EQ(now.starts, 1);
+            }
+            CHECK_EQ(total, sent.load());
+        });
+    for (auto& tenant : tenants) tenant.join();
+    CHECK_EQ(rewrites, 4 * 8 * 40);
+    CHECK_EQ(host.stats().wild_accesses, 0);
+    std::printf("  %lld states rewritten\n", rewrites.load());
+}
+
 void services_stay_who_they_are() {
     TenantVmHost host;
     ServiceQueue queue;
@@ -819,6 +1130,9 @@ const Case cases[] = {
     CASE(old_mail_finishes_on_the_old_code), CASE(a_guest_sends_only_what_both_versions_take),
     CASE(old_mail_that_takes_too_long_keeps_the_old_code), CASE(an_actor_that_ends_over_its_old_mail),
     CASE(a_tenant_can_end_over_its_old_mail), CASE(a_changed_reply_and_a_service), CASE(changed_messages_under_load),
+    CASE(a_block_rewrites_the_state), CASE(fields_are_carried_by_name), CASE(a_rewrite_that_fails_changes_nothing),
+    CASE(a_rewrite_cannot_act), CASE(a_slow_rewrite_ends_with_the_patience), CASE(a_tenant_can_end_while_states_are_rewritten),
+    CASE(a_rewrite_stays_in_the_memory_of_the_tenant), CASE(rewrites_under_load),
     CASE(memory_of_another_size), CASE(parallel_turns_switch_together),
     CASE(main_stays_on_its_code_and_keeps_it_loaded), CASE(services_stay_who_they_are), CASE(a_tenant_can_end_while_an_upgrade_waits),
     CASE(a_listener_cannot_upgrade), CASE(upgrades_under_load)};

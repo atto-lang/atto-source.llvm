@@ -960,14 +960,17 @@ impl Checker<'_> {
         let receipt = match target {
             Expr::Name(name)
                 if !scope.get(name).is_some_and(|binding| {
-                    binding.access == Access::Read || self.declarations.copy_sum(binding.ty)
+                    binding.access == Access::Read
+                        || matches!(binding.ty, Ty::Owning(_))
+                        || self.declarations.copy_sum(binding.ty)
                 }) =>
             {
                 self.consume(scope, name)?
             }
             _ => self.match_subject(scope, target)?,
         };
-        if matches!(receipt.ty, Ty::Enum(_) | Ty::Data(_)) || self.declarations.copy_sum(receipt.ty)
+        if matches!(receipt.ty, Ty::Enum(_) | Ty::Data(_) | Ty::Owning(_))
+            || self.declarations.copy_sum(receipt.ty)
         {
             return self.outcome_enum(scope, receipt, arms);
         }
@@ -1027,7 +1030,7 @@ impl Checker<'_> {
         let mut chain = vec![Instruction::Panic(Value::Text("invalid match tag".into()))];
         let mut all_return = true;
         let mut continuing: Option<Scope> = None;
-        let mut moved = scope.clone();
+        let mut ends = Vec::new();
         for (condition, bindings, body) in arms.into_iter().rev() {
             let mut arm_scope = scope.clone();
             let mut selected = Vec::new();
@@ -1048,15 +1051,15 @@ impl Checker<'_> {
                     if owned && matches!(ty, Ty::Error | Ty::ErrorClass(_)) {
                         Access::Own
                     } else {
-                        self.payload_access(ty, lender)
+                        self.payload_access(ty, lender, owned)
                     },
                     BindingFlavor::Read,
-                    lender.filter(|_| ty.owner()),
+                    lender.filter(|_| self.lends(ty)),
                 )?;
                 selected.push(Instruction::Let(index, value));
             }
             let taken = self.state_taken.clone();
-            let (body, returned) = self.statements(&mut arm_scope, body)?;
+            let (body, returned) = self.arm(&mut arm_scope, body)?;
             if !returned && self.state_taken != taken {
                 return Err(error(
                     "critical state take must agree on every continuing branch",
@@ -1070,12 +1073,12 @@ impl Checker<'_> {
                 if let Some(previous) = &continuing {
                     self.check_request_join(scope, previous, &arm_scope)?;
                 }
-                Self::merge_moves(&mut moved, &arm_scope);
+                ends.push(arm_scope.clone());
                 continuing = Some(arm_scope);
             }
             chain = vec![Instruction::If(condition, selected, chain)];
         }
-        Self::merge_moves(scope, &moved);
+        Self::join_arms(scope, ends.into_iter());
         code.extend(chain);
         Ok((code, all_return))
     }

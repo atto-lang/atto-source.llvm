@@ -6,6 +6,7 @@
 #define _DARWIN_C_SOURCE   /* getpeereid */
 #endif
 #include "oreslang/runtime/AttoDeployControlV1.h"
+#include "oreslang/runtime/AttoDeploySignatureV1.h"
 #include "oreslang/runtime/AttoDeployStoreV1.h"
 
 #include <dirent.h>
@@ -30,10 +31,11 @@
 #define NAME_MAX_BYTES 63
 #define TYPE_MAX_BYTES 127
 #define SERVICE_MAX_BYTES 48
-#define MAX_FIELDS 10
+#define MAX_FIELDS 11
 #define CANARY_TICK_MS 50
 
-typedef struct { int known; int from_host; uint8_t sha[32]; } ImageName;
+/* `signature` is "" if nobody had to sign the image. */
+typedef struct { int known; int from_host; uint8_t sha[32]; char signature[ATTO_DEPLOY_SIGNATURE_HEX + 1]; } ImageName;
 
 /* Why an operation was refused, kept as long as its receipt. */
 typedef struct { uint64_t sequence; char* text; } ReasonRecord;
@@ -97,6 +99,7 @@ struct AttoDeployControlV1 {
     Cohort cohorts[ATTO_DEPLOY_CONTROL_MAX_COHORTS];
     size_t count;
     Loaded* loaded;
+    AttoDeployTrustV1 trust;   /* no keys: images need no signature */
     int store;   /* -1: none */
     char store_path[PATH_MAX - 80];   /* leaves room for a file name */
     char base[ATTO_DEPLOY_STORE_TEXT + 1];
@@ -104,6 +107,11 @@ struct AttoDeployControlV1 {
     unsigned drop;
 #endif
 };
+
+#ifdef ATTO_DEPLOY_CONTROL_TARGETS_ONLY
+/* Nothing there can trust a key, so nobody asks. */
+#define atto_deploy_signed_v1(trust, cohort, sha, signature) ((void)(cohort), (void)(sha), (void)(signature), 0)
+#endif
 
 typedef struct { char* data; size_t used, size; int failed; } Reply;
 
@@ -375,9 +383,10 @@ static const AttoDeployTargetV1 cohort_ops = {
 
 static uint64_t epoch_of(const Cohort* e) { return e->ops->epoch(e->target); }
 
-static ImageName named(const uint8_t sha[32]) {
+static ImageName named(const uint8_t sha[32], const char* signature) {
     ImageName image = {.known = 1};
     memcpy(image.sha, sha, 32);
+    snprintf(image.signature, sizeof image.signature, "%s", signature);
     return image;
 }
 
@@ -400,6 +409,11 @@ AttoDeployStatusV1 atto_deploy_control_add_cohort_v1(
 }
 #endif
 
+/* Whether this process may run the image: every image while no keys are trusted. */
+static int allowed(const AttoDeployControlV1* c, const char* cohort, const uint8_t sha[32], const char* signature) {
+    return !c->trust.count || atto_deploy_signed_v1(&c->trust, cohort, sha, signature);
+}
+
 AttoDeployStatusV1 atto_deploy_control_add_target_v1(
         AttoDeployControlV1* c, const char* name, const char* type, const AttoDeployTargetV1* ops, void* target) {
     if (!c || !ops || !target || !plain_text(name, NAME_MAX_BYTES, "._-") || !plain_text(type, TYPE_MAX_BYTES, "._"))
@@ -417,14 +431,15 @@ AttoDeployStatusV1 atto_deploy_control_add_target_v1(
     AttoDeployRecordV1 record;
     const int got = atto_deploy_store_read_v1(c->store, name, &record);
     e->saved_damaged = got < 0;
-    if (got == 1 && strcmp(record.base, c->base) == 0) {
-        e->saved = named(record.sha);
+    /* A start would pass over an image that no trusted key signed. */
+    if (got == 1 && strcmp(record.base, c->base) == 0 && allowed(c, name, record.sha, record.signature)) {
+        e->saved = named(record.sha, record.signature);
         e->starts = record.starts;
     }
     for (Loaded** at = &c->loaded; *at; at = &(*at)->next) {
         Loaded* node = *at;
         if (strcmp(node->restored, name) != 0) continue;
-        const ImageName restored = named(node->sha);
+        const ImageName restored = named(node->sha, got == 1 ? record.signature : "");
         /* Still in use: the host opened its cohort with it. */
         if (node->ops->retire(node->target, node->image) == ATTO_DEPLOY_BUSY) e->stable = restored;
         else { *at = node->next; free(node); }
@@ -471,6 +486,19 @@ static int run_canaries(AttoDeployControlV1* c) {
 
 /* --- store --------------------------------------------------------------- */
 
+#ifndef ATTO_DEPLOY_CONTROL_TARGETS_ONLY
+AttoDeployStatusV1 atto_deploy_control_trust_v1(AttoDeployControlV1* c, const char* path, size_t* line) {
+    if (!c || !path || !line || c->store >= 0 || c->count) return ATTO_DEPLOY_INVALID_ARGUMENT;
+    return atto_deploy_trust_read_v1(path, &c->trust, line) ? ATTO_DEPLOY_OK : ATTO_DEPLOY_INVALID_ARTIFACT;
+}
+
+int atto_deploy_control_untrusted_v1(AttoDeployControlV1* c, const char* name) {
+    AttoDeployRecordV1 record;
+    return c && c->store >= 0 && plain_text(name, NAME_MAX_BYTES, "._-") && atto_deploy_store_read_v1(c->store, name, &record) == 1
+        && !allowed(c, name, record.sha, record.signature);
+}
+#endif
+
 AttoDeployStatusV1 atto_deploy_control_use_store_v1(AttoDeployControlV1* c, const char* directory, const char* base) {
     if (!c || c->store >= 0 || c->count || !directory || directory[0] != '/'
         || strlen(directory) >= sizeof c->store_path || !plain_text(base, ATTO_DEPLOY_STORE_TEXT, "._-"))
@@ -511,7 +539,7 @@ AttoDeployStatusV1 atto_deploy_control_restore_target_v1(
         sweep(c);
         return ATTO_DEPLOY_OK;
     }
-    if (strcmp(record.type, type) != 0) return ATTO_DEPLOY_INVALID_ARTIFACT;
+    if (strcmp(record.type, type) != 0 || !allowed(c, name, record.sha, record.signature)) return ATTO_DEPLOY_INVALID_ARTIFACT;
     if (record.starts >= ATTO_DEPLOY_CONTROL_START_ATTEMPTS) return ATTO_DEPLOY_OK;
     /* Counted before any code of the image runs. */
     record.starts++;
@@ -541,6 +569,7 @@ static int save(AttoDeployControlV1* c, Cohort* e, const ImageName* image) {
     memcpy(record.base, c->base, sizeof record.base);
     memcpy(record.type, e->type, sizeof e->type);
     memcpy(record.sha, image->sha, 32);
+    memcpy(record.signature, image->signature, sizeof record.signature);
     if (!atto_deploy_store_write_v1(c->store, e->name, &record)) return 0;
     e->saved = *image;
     e->saved_damaged = 0;
@@ -609,7 +638,7 @@ static void inspect(AttoDeployControlV1* c, Reply* r) {
         AttoDeployHealthReportV1 h = {0};
         const uint64_t epoch = epoch_of(e);
         (void)e->ops->health(e->target, &h);
-        put(r, "cohort\t%s\nactor_type\t%s\nepoch\t%" PRIu64 "\n", e->name, e->type, epoch);
+        put(r, "cohort\t%s\nactor_type\t%s\nepoch\t%" PRIu64 "\ntrusted_keys\t%zu\n", e->name, e->type, epoch, c->trust.count);
         if (e->ops->member_kind) put(r, "member_kind\t%s\n", e->ops->member_kind);
         if (epoch == e->epoch) put(r, "candidate_bps\t%" PRIu32 "\n", e->bps);
         else put(r, "candidate_bps\tunknown\n");
@@ -667,14 +696,14 @@ static void put_receipt(Reply* r, Cohort* e, AttoDeployStatusV1 st, const AttoDe
         got->routing.moved_to_candidate, got->routing.moved_to_stable);
 }
 
-/* `staged` and `sha` are those of a STAGE request. */
-static void remember(Cohort* e, const AttoDeployOperationReceiptV1* got, uint64_t before, const uint8_t* sha, const AttoDeployRequestV1* staged) {
+/* `staged` and `image` are those of a STAGE request. */
+static void remember(Cohort* e, const AttoDeployOperationReceiptV1* got, uint64_t before, const ImageName* image, const AttoDeployRequestV1* staged) {
     if (!got->operation.sequence || got->replayed || before != e->epoch) return;
     e->epoch = got->routing.routing_epoch;
     e->bps = got->routing.candidate_bps;
     if (got->status != ATTO_DEPLOY_OK) return;
     if (got->kind == ATTO_DEPLOY_OP_STAGE) {
-        e->candidate = named(sha);
+        e->candidate = *image;
         e->key_argument = staged->key_argument;
         e->drain_policy = staged->drain_policy;
         e->canary = (AttoCanaryReportV1){.phase = ATTO_CANARY_IDLE};
@@ -689,7 +718,7 @@ static void remember(Cohort* e, const AttoDeployOperationReceiptV1* got, uint64_
 
 /* `q` has everything but the candidate. */
 static AttoDeployStatusV1 stage(AttoDeployControlV1* c, Cohort* e, AttoDeployOperationIdV1 id, AttoDeployRequestV1 q,
-                                const uint8_t sha[32], const char* path, AttoDeployOperationReceiptV1* got) {
+                                const uint8_t sha[32], const char* signature, const char* path, AttoDeployOperationReceiptV1* got) {
     StageRecord* record = &e->stages[id.sequence % ATTO_DEPLOY_RECEIPT_CAPACITY];
     AttoDeployStatusV1 st = e->ops->status(e->target, id, got);
     if (st == ATTO_DEPLOY_OK) {
@@ -734,7 +763,8 @@ static AttoDeployStatusV1 stage(AttoDeployControlV1* c, Cohort* e, AttoDeployOpe
         *record = (StageRecord){.sequence = id.sequence, .image = q.candidate, .id = q.candidate_id};
         memcpy(record->sha, sha, 32);
     }
-    remember(e, got, before, sha, &q);
+    const ImageName image = named(sha, signature);
+    remember(e, got, before, &image, &q);
     return st;
 }
 
@@ -790,12 +820,15 @@ static AttoDeployStatusV1 canary(Cohort* e, AttoDeployOperationIdV1 id, AttoDepl
 }
 
 /* What may follow the path of a stage request, each once: "argument:1" and so on,
- * and "drain:cancel" or "drain:roll-back". */
-static int parse_stage_options(char** fields, int count, AttoDeployRequestV1* q) {
+ * "drain:cancel" or "drain:roll-back", and "signature:" with its digits. */
+static int parse_stage_options(char** fields, int count, AttoDeployRequestV1* q, const char** signature) {
     for (int i = 0; i < count; ++i) {
         const char* const text = fields[i];
         if (strncmp(text, "argument:", 9) == 0 && !q->key_argument) {
             if (!parse_u64(text + 9, &q->key_argument) || !q->key_argument) return 0;
+        } else if (strncmp(text, "signature:", 10) == 0 && !**signature) {
+            *signature = text + 10;
+            if (!**signature) return 0;
         } else if (q->drain_policy) return 0;
         else if (strcmp(text, "drain:cancel") == 0) q->drain_policy = ATTO_DEPLOY_DRAIN_CANCEL;
         else if (strcmp(text, "drain:roll-back") == 0) q->drain_policy = ATTO_DEPLOY_DRAIN_ROLL_BACK;
@@ -843,10 +876,22 @@ static int answer(AttoDeployControlV1* c, char* line, Reply* r) {
         uint8_t sha[32];
         if (has_id && n >= 6 && parse_u64(f[5], &epoch)) {
             AttoDeployRequestV1 q = {.expected_epoch = epoch};
+            const char* signature = "";
             if (n >= 8 && strcmp(verb, "stage") == 0 && atto_deploy_unhex_v1(f[6], sha) && f[7][0] == '/'
-                && parse_stage_options(f + 8, n - 8, &q)) {
+                && parse_stage_options(f + 8, n - 8, &q, &signature)) {
+                /* Before the operation ID, so that a refusal does not use it up. */
+                if (*signature && !c->trust.count) {
+                    head(r, ATTO_DEPLOY_INVALID_ARGUMENT);
+                    put(r, "ran\t0\nerror\tno keys are trusted here, so the signature cannot be checked\n");
+                    return 0;
+                }
+                if (!allowed(c, e->name, sha, signature)) {
+                    head(r, ATTO_DEPLOY_INVALID_ARTIFACT);
+                    put(r, "ran\t0\nerror\t%s\n", *signature ? "no trusted key signed this image for this cohort" : "only signed images are taken here");
+                    return 0;
+                }
                 q.kind = ATTO_DEPLOY_OP_STAGE;
-                const AttoDeployStatusV1 st = stage(c, e, id, q, sha, f[7], &got);
+                const AttoDeployStatusV1 st = stage(c, e, id, q, sha, signature, f[7], &got);
                 put_receipt(r, e, st, &got);
                 return 1;
             }

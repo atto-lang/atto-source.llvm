@@ -31,7 +31,7 @@ case "$(uname -s)" in
 esac
 versions=(counter-v1 counter-v2 counter-v3-unhealthy counter-v4-schema)
 for v in "${versions[@]}"; do "$llvmc" --target=host "$fx/$v.atto" >"$work/$v.ll"; done
-runtime_c=("$rt/AttoDeployControlV1.c" "$rt/AttoDeployStoreV1.c" "$rt/AttoActorDeployV1.c" "$rt/ActorOwnedI64Heap.c" "$rt/NativeActorScheduler.c"
+runtime_c=("$rt/AttoDeployControlV1.c" "$rt/AttoDeployStoreV1.c" "$rt/AttoDeploySignatureV1.c" "$rt/AttoActorDeployV1.c" "$rt/ActorOwnedI64Heap.c" "$rt/NativeActorScheduler.c"
            "$rt/NativeOresVM.c" "$rt/NativeActorFuture.c" "$rt/SourceActorBootstrap.c"
            "$rt/NativeExecutionContextStore.c" "$rt/NativeContinuationStore.c"
            "$rt/NativeAwaitTraceBridge.c" "$rt/NativeLogicalTrace.c" "$rt/NativeActorLogicalFramesV1.c")

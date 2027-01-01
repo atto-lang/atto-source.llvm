@@ -353,7 +353,7 @@ struct MailActor {
     uint64_t key = 0, key_argument = 0; // the key made from that constructor argument; 0: none yet
     size_t unread = 0;              // accepted messages that the route cannot read; the code handles them first
     bool cancelling = false;        // the time for the change is over: unread mail and, if moving, receives are given up
-    bool moving = false;            // the route has other state fields than the code: once unread is 0, no new receive starts
+    bool moving = false;            // the route is other code: once unread is 0, no new receive starts, and the code changes when no frame is left
     std::unique_ptr<MailMove> move; // set and cleared by the lane, which alone uses what is in it
     std::deque<MailMessage> inbox;
     std::vector<OresNativeWakeTicket> waiters;
@@ -1029,17 +1029,20 @@ void mail_resume(OresSourceRootContextV1 &context, LocalActor &actor, int64_t id
     else
         mail_arm(context, actor, task);
 }
-// Between turns the state is committed and no hook is running, so new frames
-// may start on other code. Frames that are suspended keep theirs. True when the
-// state has to migrate first and nothing of the old code is left running.
+// Takes up the routed code between turns, when the state is committed and no hook
+// is running. Receives and tasks of two versions never exist at the same time
+// (atto-spec chapter 27, rule 13), so other code waits until no frame is left.
+// True when the state has to migrate first.
 bool mail_adopt_locked(MailActor &mail) {
     if (mail.adopted == mail.generation || mail.exclusive || mail.holder || mail.unread)
         return false;
-    if (mail.moving)
-        return mail.started && mail.frames.empty();
+    if (mail.moving && !mail.frames.empty())
+        return false;
+    if (mail.moving && !same_state(*mail.code.image.get(), *mail.route.image.get(), mail.type))
+        return mail.started;
     mail.code = mail.route;
     mail.adopted = mail.generation;
-    mail.cancelling = false;
+    mail.moving = mail.cancelling = false;
     return false;
 }
 // An actor that was told to end, from here to mail_unwind: its suspended frames

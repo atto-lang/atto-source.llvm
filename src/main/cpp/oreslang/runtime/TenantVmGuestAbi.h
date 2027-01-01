@@ -119,8 +119,26 @@ typedef struct {
  * wrong one harms only the actor that it is about, because the new code checks what it reads as it does after a restart.
  * After an upgrade an actor's region and instance are cleared and its stored bytes are kept, as after a restart. They
  * differ in one thing: a starting hook does not run again. So after an upgrade the host sets the uint32_t at
- * `taken_over_at` of the instance to 1, until the next restart. An actor that had stored nothing yet still has to start. */
-#define ATTO_VM_CONTRACT_VERSION 2u
+ * `taken_over_at` of the instance to 1, until the next restart. An actor that had stored nothing yet still has to start.
+ *
+ * If the state digests differ, the stored bytes have to be rewritten. The host gives a copy of them to an instance of its own,
+ * with the uint32_t at `migrate_at` set to 1, and runs one turn there. Its input is the way. First a byte: 0 to carry the
+ * fields over by name and start new ones from their literals, or the number of a block of this kind, counted from 1. Then 3
+ * bytes for each cell of the version whose code does not run: its form, and its number in the count of the code that runs, low
+ * byte first. They are in the order of the stored bytes that this turn reads, or for a downgrade block those that it
+ * writes. What the turn commits is what the other version goes on with. A turn that fails changes nothing. */
+#define ATTO_VM_CONTRACT_VERSION 3u
+typedef struct {
+    uint8_t digest[32];  /* of its name and type */
+    uint32_t cells;
+    const char* forms;   /* what each cell holds. Null in a block: the other version knows */
+    uint8_t has_literal; /* it can start without a value */
+} AttoVmField;
+typedef struct {
+    uint8_t downgrade; /* 1: writes the fields below, for an older version. 0: reads them */
+    uint32_t count;
+    const AttoVmField* others; /* all fields of the other version, in the order of the code */
+} AttoVmBlock;
 typedef struct {
     uint8_t interface_digest[32]; /* the kind's name, and what an actor of it is started with */
     uint8_t state_digest[32];     /* the type and the layout of its stored bytes. All zero: nothing in it can be taken over */
@@ -129,6 +147,11 @@ typedef struct {
      * of the type and of its reply's. They are in ascending order of their start, and no two have the same. */
     uint32_t message_count;
     const uint8_t* messages;
+    uint32_t migrate_at;       /* 0: this kind cannot rewrite its state */
+    uint32_t field_count;
+    const AttoVmField* fields; /* in the order of the stored bytes */
+    uint32_t block_count;
+    const AttoVmBlock* blocks;
 } AttoVmKindContract;
 typedef struct {
     uint32_t version;

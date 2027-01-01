@@ -4,7 +4,7 @@
 //! message again, and hosts only use this to write messages for it and read its replies.
 use crate::library::quoted;
 use crate::{refuse, sha256, Refused};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const SECTION: &str = "atto.tenant.actors.v1";
 /// Two copies of the state and the instance have to fit into what the core gives an actor outside the cage.
@@ -15,6 +15,10 @@ const STATE: &str = "atto.state.v1.";
 const ADAPTER_STATE: &str = "atto.tenant.stored.v1";
 const MAX_SHAPE_BYTES: usize = 64 << 10;
 const MAX_SHAPE_DEPTH: u32 = 64;
+/// Of one actor, with those in its blocks. The host looks for a way between two versions while the tenant waits.
+const MAX_FIELDS: usize = 4096;
+/// The module counts them in two bytes.
+const MAX_CELLS: usize = 1 << 16;
 
 /// A type that crosses the boundary of an actor, by its full name and by its shape.
 #[derive(Debug, PartialEq)]
@@ -23,11 +27,29 @@ struct Wire<'a> {
     schema: &'a str,
     shape: &'a str,
 }
+/// One field of a general actor's state.
+#[derive(Debug, PartialEq)]
+struct Field<'a> {
+    /// `name:type`
+    name: &'a str,
+    /// What its cells hold, a letter for each.
+    forms: &'a str,
+    /// A version that lacks the field can still be taken over: it starts from its literal.
+    has_literal: bool,
+}
+/// An `upgrade from` or `downgrade to` block, with the fields of the other version and their numbers of cells.
+#[derive(Debug, PartialEq)]
+struct Block<'a> {
+    downgrade: bool,
+    others: Vec<(&'a str, u32)>,
+}
 #[derive(Debug, PartialEq)]
 struct Actor<'a> {
     name: &'a str,
     /// Names the type of its state. Without it the actor cannot be taken over by another version of the module.
     state: Option<&'a str>,
+    fields: Vec<Field<'a>>,
+    blocks: Vec<Block<'a>>,
     init: Option<Wire<'a>>,
     /// Each message, with its reply if the actor answers.
     messages: Vec<(Wire<'a>, Option<Wire<'a>>)>,
@@ -154,12 +176,70 @@ fn messages(takes: impl Iterator<Item = (Vec<u8>, String)>) -> String {
     out
 }
 
+/// A list as two fields of a C struct: how long it is, and where.
+fn list(kind: &str, entries: impl Iterator<Item = String>) -> String {
+    let entries: Vec<String> = entries.collect();
+    match entries.len() {
+        0 => "0, 0".into(),
+        count => format!("{count}, (const {kind}[]){{\n  {}}}", entries.join(",\n  ")),
+    }
+}
+
+impl<'a> Actor<'a> {
+    /// Takes a line about its fields or a block. False if that line cannot be here.
+    fn keeps(&mut self, words: &[&'a str]) -> Result<bool, Refused> {
+        match (words, self.blocks.last_mut()) {
+            (["field", name, forms, literal @ ("0" | "1")], None)
+                if forms.bytes().all(|form| b"IBS".contains(&form)) =>
+            {
+                self.fields.push(Field { name: named(name)?, forms, has_literal: *literal == "1" });
+            }
+            ([block @ ("upgrade" | "downgrade")], _) => {
+                self.blocks.push(Block { downgrade: *block == "downgrade", others: Vec::new() });
+            }
+            (["other", name, cells], Some(block)) => match cells.parse::<u32>() {
+                Ok(count) if *cells == count.to_string() => block.others.push((named(name)?, count)),
+                _ => return Ok(false),
+            },
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn repeats_or_has_too_much(&self) -> bool {
+        let wrong = |list: Vec<(&str, usize)>| {
+            let cells = list.iter().fold(0usize, |sum, (_, cells)| sum.saturating_add(*cells));
+            let names: BTreeSet<&str> = list.iter().map(|(name, _)| *name).collect();
+            names.len() != list.len() || cells > MAX_CELLS
+        };
+        let count = self.fields.len() + self.blocks.iter().map(|block| 1 + block.others.len()).sum::<usize>();
+        count > MAX_FIELDS
+            || wrong(self.fields.iter().map(|field| (field.name, field.forms.len())).collect())
+            || (self.blocks.iter())
+                .any(|block| wrong(block.others.iter().map(|(name, cells)| (*name, *cells as usize)).collect()))
+    }
+
+    /// How its state can become that of another version, as `AttoVmKindContract` has it.
+    fn migration(&self) -> String {
+        let fields = self.fields.iter().map(|field| {
+            let (forms, literal) = (field.forms, u8::from(field.has_literal));
+            format!("{{{{{}}}, {}, \"{forms}\", {literal}}}", digest(field.name), forms.len())
+        });
+        let blocks = self.blocks.iter().map(|block| {
+            let others = block.others.iter().map(|(name, cells)| format!("{{{{{}}}, {cells}, 0, 0}}", digest(name)));
+            format!("{{{}, {}}}", u8::from(block.downgrade), list("AttoVmField", others))
+        });
+        format!("ATTO_VM_MIGRATE_AT, {}, {}", list("AttoVmField", fields), list("AttoVmBlock", blocks))
+    }
+}
+
 impl<'a> Interface<'a> {
     /// What another version of this module has to agree on to take over its actors: a line for each kind, as
     /// `guest_adapter.c` includes them. None if an actor does not say what it keeps, as older compilers' do not.
-    pub fn contract(&self) -> Option<String> {
+    /// `migrates` says which actors can rewrite their state for another version.
+    pub fn contract(&self, migrates: impl Fn(usize) -> bool) -> Option<String> {
         let mut lines = String::new();
-        for actor in &self.actors {
+        for (kind, actor) in self.actors.iter().enumerate() {
             let init = actor.init.iter().map(|init| (init.start(), init.line("init")));
             let begins = format!("atto.tenant.interface.v2\nactor\t{}\n", actor.name);
             let begins = begins + &init.clone().map(|(_, line)| line).collect::<String>();
@@ -170,13 +250,14 @@ impl<'a> Interface<'a> {
             let keeps = format!("{ADAPTER_STATE}\n{}", actor.state?);
             let (begins, keeps) = (digest(&begins), digest(&keeps));
             lines += &format!(
-                "{{{{{begins}}},\n {{{keeps}}}, ATTO_VM_TAKEN_OVER_AT,\n {}}},\n",
-                messages(init.chain(receives))
+                "{{{{{begins}}},\n {{{keeps}}}, ATTO_VM_TAKEN_OVER_AT,\n {},\n {}}},\n",
+                messages(init.chain(receives)),
+                if migrates(kind) { actor.migration() } else { "0, 0, 0, 0, 0".into() }
             );
         }
         if let Some(main) = &self.main {
             let begins = format!("atto.tenant.interface.v2\n{}", main.line("main"));
-            lines += &format!("{{{{{}}},\n {{0}}, 0, 0, 0}},\n", digest(&begins));
+            lines += &format!("{{{{{}}},\n {{0}}, 0, 0, 0, 0, 0, 0, 0, 0}},\n", digest(&begins));
             // it keeps nothing and takes nothing
         }
         Some(lines)
@@ -201,7 +282,14 @@ impl<'a> Interface<'a> {
             let actor = actors.last_mut();
             match (words[0], actor) {
                 ("actor", _) if words.len() == 2 => {
-                    actors.push(Actor { name: named(words[1])?, state: None, init: None, messages: Vec::new() });
+                    actors.push(Actor {
+                        name: named(words[1])?,
+                        state: None,
+                        fields: Vec::new(),
+                        blocks: Vec::new(),
+                        init: None,
+                        messages: Vec::new(),
+                    });
                 }
                 ("state", Some(actor))
                     if words.len() == 2
@@ -211,6 +299,13 @@ impl<'a> Interface<'a> {
                         && actor.messages.is_empty() =>
                 {
                     actor.state = Some(words[1]);
+                }
+                ("field" | "upgrade" | "downgrade" | "other", Some(actor))
+                    if actor.state.is_some() && actor.init.is_none() && actor.messages.is_empty() =>
+                {
+                    if !actor.keeps(&words)? {
+                        return bad(line);
+                    }
                 }
                 ("init", Some(actor)) if actor.init.is_none() && actor.messages.is_empty() => {
                     actor.init = Some(Wire::read(&words[1..])?);
@@ -224,6 +319,9 @@ impl<'a> Interface<'a> {
                 _ => return bad(line),
             }
         }
+        if let Some(actor) = actors.iter().find(|actor| actor.repeats_or_has_too_much()) {
+            return refuse(format!("section {SECTION}: actor {} has too many fields, or one twice", actor.name));
+        }
         if let Some(actor) = actors.iter().find(|actor| actor.messages.is_empty()) {
             return refuse(format!("section {SECTION}: actor {} takes no message", actor.name));
         }
@@ -235,6 +333,11 @@ impl<'a> Interface<'a> {
 
     pub fn actors(&self) -> usize {
         self.actors.len()
+    }
+
+    /// Whether it says how the state of this actor can change. Then the module has to have the code for it.
+    pub fn says_how_to_migrate(&self, kind: usize) -> bool {
+        !self.actors[kind].fields.is_empty() || !self.actors[kind].blocks.is_empty()
     }
 
     pub fn has_main(&self) -> bool {
@@ -283,6 +386,7 @@ mod tests {
         [
             "state_bytes\t64\nactor\tCart\n",
             &format!("state\t{STATE}{}\n", "0f".repeat(32)),
+            "field\tcount:int\tI\t1\nfield\tlevel:Level\tIS\t0\nupgrade\nother\tlevel:Level\t2\nother\tn:int\t1\ndowngrade\n",
             &wire("init", "init Cart(int)", "T[I]"),
             &wire("message", "Add", "T[S,I]"),
         ]
@@ -307,17 +411,17 @@ mod tests {
     fn a_contract_says_what_must_stay_the_same() {
         let state = |digit: &str| format!("state\t{STATE}{}\n", digit.repeat(64));
         let (message, other) = (wire("message", "M", "I"), wire("message", "M", "S"));
-        let contract = |text: &str| Interface::read(text).unwrap().contract();
+        let contract = |text: &str| Interface::read(text).unwrap().contract(|_| false);
         let text = |state: &str, message: &str| format!("state_bytes\t64\nactor\tA\n{state}{message}");
         let kinds = |contract: &str| contract.lines().map(String::from).collect::<Vec<_>>();
 
         let first = kinds(&contract(&text(&state("a"), &message)).unwrap());
-        assert_eq!(first.len(), 4);
+        assert_eq!((first.len(), first[4].as_str()), (5, " 0, 0, 0, 0, 0},"));
         assert_eq!(first[0].matches("0x").count(), 32);
         assert_eq!(first[1].matches("0x").count(), 32);
         let bytes = 4 * (115 + 32);
         let start = 4 * 115 + 3; // with the spaces and the quote before it
-        assert_eq!((first[2].as_str(), first[3].len()), (" 1, (const uint8_t*)", bytes + 6));
+        assert_eq!((first[2].as_str(), first[3].len()), (" 1, (const uint8_t*)", bytes + 5));
         let changed_state = kinds(&contract(&text(&state("b"), &message)).unwrap());
         assert!(changed_state[0] == first[0] && changed_state[1] != first[1] && changed_state[2..] == first[2..]);
         let changed_message = kinds(&contract(&text(&state("a"), &other)).unwrap());
@@ -334,7 +438,7 @@ mod tests {
         assert_eq!(contract(&text("", &message)), None);
         assert_eq!(contract(&(text(&state("a"), &message) + "actor\tB\n" + &message)), None); // one is not enough
         let main = contract(&(text(&state("a"), &message) + &wire("main", "int", "I"))).unwrap();
-        assert!(main.ends_with("{0}, 0, 0, 0},\n"), "{main}");
+        assert!(main.ends_with("{0}, 0, 0, 0, 0, 0, 0, 0, 0},\n"), "{main}");
 
         for bad in [
             text(&(state("a") + &state("a")), &message),
@@ -346,6 +450,59 @@ mod tests {
         ] {
             assert!(Interface::read(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_contract_says_how_a_state_can_change() {
+        let keeps = format!("state\t{STATE}{}\n", "a".repeat(64));
+        let message = wire("message", "M", "I");
+        let text = |lines: &str| format!("state_bytes\t64\nactor\tA\n{keeps}{lines}{message}");
+        let lines = "field\tn:int\tI\t1\nfield\tlevel:Level\tIS\t0\nupgrade\nother\tn:int\t1\ndowngrade\nupgrade\nother\ta:int\t1\nother\tb:S\t3\n";
+        let whole = text(lines);
+        let interface = Interface::read(&whole).unwrap();
+        assert!(interface.says_how_to_migrate(0));
+        let contract = interface.contract(|kind| kind == 0).unwrap();
+        let (_, migration) = contract.split_once("ATTO_VM_MIGRATE_AT, ").unwrap();
+        let hash = digest("n:int");
+        let want = [
+            format!("2, (const AttoVmField[]){{\n  {{{{{hash}}}, 1, \"I\", 1}},\n  {{{{{}}}, 2, \"IS\", 0}}}}, ", digest("level:Level")),
+            format!("3, (const AttoVmBlock[]){{\n  {{0, 1, (const AttoVmField[]){{\n  {{{{{hash}}}, 1, 0, 0}}}}}},\n  {{1, 0, 0}},\n  "),
+        ];
+        assert!(migration.starts_with(&want.concat()), "{migration}");
+        // It is not among what has to stay the same.
+        let without = text("");
+        let without = Interface::read(&without).unwrap();
+        assert!(!without.says_how_to_migrate(0));
+        assert!(without.contract(|_| true).unwrap().ends_with(" ATTO_VM_MIGRATE_AT, 0, 0, 0, 0},\n"));
+        assert_eq!(
+            without.contract(|_| true).unwrap().split_once("ATTO_VM_MIGRATE_AT").unwrap().0,
+            contract.split_once("ATTO_VM_MIGRATE_AT").unwrap().0
+        );
+
+        let many = |count: usize| (0..count).map(|n| format!("field\tf{n}:int\tI\t0\n")).collect::<String>();
+        assert!(Interface::read(&text(&many(MAX_FIELDS))).is_ok());
+        for bad in [
+            "field\tn:int\tI\n",
+            "field\tn:int\tX\t1\n",
+            "field\tn:int\tI\t2\n",
+            "field\t\tI\t1\n",
+            "field\tn:int\tI\t1\nfield\tn:int\tI\t1\n",
+            "other\tn:int\t1\n",
+            "upgrade\t1\n",
+            "upgrade\nfield\tn:int\tI\t1\n",
+            "upgrade\nother\tn:int\t01\n",
+            "upgrade\nother\tn:int\t-1\n",
+            "upgrade\nother\tn:int\t1\nother\tn:int\t1\n",
+            "upgrade\nother\tn:int\t65537\n",
+            "upgrade\nother\tn:int\t4294967295\nother\tm:int\t4294967295\n",
+            &many(MAX_FIELDS + 1),
+            &"upgrade\n".repeat(MAX_FIELDS + 1),
+        ] {
+            assert!(Interface::read(&text(bad)).is_err(), "{bad}");
+        }
+        let early = format!("state_bytes\t64\nactor\tA\nfield\tn:int\tI\t1\n{keeps}{message}");
+        assert!(Interface::read(&early).is_err());
+        assert!(Interface::read(&format!("{}field\tn:int\tI\t1\n", text(""))).is_err());
     }
 
     /// Whatever it is, a changed section is refused or has another meaning. It never panics.

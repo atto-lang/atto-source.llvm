@@ -195,9 +195,43 @@ and keeps the earlier record.
   group or others. Otherwise open fails.
 - Each connection must come from the same user (`SO_PEERCRED` or `getpeereid`).
 - Staging loads code into the process, so anyone who can run programs as that
-  user can deploy. There is no finer authority or audit log yet.
+  user can deploy. [Signed images](#signed-images) are the only finer authority,
+  and there is no audit log yet.
 - The endpoint never listens on a network. From another machine, `atto-deploy`
   forwards the socket through an SSH login of the same user.
+
+## Signed images
+
+A process can be told to take only images that are signed with a key it trusts:
+
+```c
+size_t line;
+if (atto_deploy_control_trust_v1(control, "/etc/shop/deploy.keys", &line) != ATTO_DEPLOY_OK) stop();
+/* then the store, then the cohorts */
+```
+
+Programs with general actors take `--actor-control-trust FILE`. The file has one key
+per line, `p256 KEY NAME`, as `atto-deploy keygen` prints it, and at most 16 keys.
+
+- **Every image needs a signature** for its digest and this cohort. Without one,
+  `stage` answers `INVALID_ARTIFACT` with `ran 0`: no code of the image was loaded
+  and the operation ID is still free.
+- **After a restart** the signature of the stored image is checked again. If no
+  trusted key made it, the built-in version runs and `after_restart` is `host`.
+  So a key that is taken out of the file takes its versions with it.
+- **No way around it.** A file that cannot be used stops the start of the program,
+  and `--actor-control-fd`, which has no signatures, cannot be used with keys.
+- **Without trusted keys**, and for [tenants](#tenants), a request with a signature
+  is refused (`INVALID_ARGUMENT`) instead of passing unchecked.
+- **Only `stage` needs a key.** Whoever can connect can still move traffic, promote,
+  abort and roll back versions that were staged.
+- **The file must be out of the operator's reach**, or the operator can add a key.
+  The same holds for the start options of the program. A file that its group or
+  others can write is refused.
+
+The format, and what signatures do not stop, are in atto-common-source
+`contracts/v1/hot-deploy/README.md`. P-256 comes from
+[micro-ecc](../src/main/cpp/oreslang/runtime/micro-ecc/README.md).
 
 ## Protocol
 
@@ -208,7 +242,7 @@ tab-separated fields, starting with `atto-deploy-control/1`:
 |---|---|
 | Inventory | `inspect` |
 | New operation ID | `issue`, cohort |
-| Stage | `stage`, cohort, namespace, sequence, epoch, SHA-256 (lower-case hex), absolute path. Then, if wanted, `argument:N`: actors with equal values of their Nth constructor argument, counted from 1, get the version together. And `drain:cancel` or `drain:roll-back`: what happens to actors that are not ready in time |
+| Stage | `stage`, cohort, namespace, sequence, epoch, SHA-256 (lower-case hex), absolute path. Then, if wanted, `argument:N`: actors with equal values of their Nth constructor argument, counted from 1, get the version together. And `drain:cancel` or `drain:roll-back`: what happens to actors that are not ready in time. And `signature:HEX`: see [Signed images](#signed-images) |
 | Traffic | `traffic`, cohort, namespace, sequence, epoch, basis points (0 to 10000) |
 | Promote or abort | `promote` or `abort`, cohort, namespace, sequence, epoch |
 | Start a canary | `canary-start`, cohort, namespace, sequence, epoch, basis points of each step (`100,1000,10000`), then `samples,milliseconds,failures`: the first two per step, the last in total. A final `,held` makes it wait after each step |
@@ -249,6 +283,9 @@ that still finish work of the code they had before; spawned actors only.
 `cancel`, since the last `stage` in this process or, before the first, since it started.
 The sums are final once `draining` is 0 and no more traffic is moved.
 
+`trusted_keys` after `epoch` is the number of keys that may sign images for this
+cohort. With 0 no signature is checked or taken. Older endpoints do not have the line.
+
 `member_kind` after `epoch` says what `members` counts, such as `tenant`. Without the line it is actors.
 
 `arguments` before `stable` lists what the constructor of the stable version takes:
@@ -262,7 +299,7 @@ For a change, `ran 1` means the operation ran, now or earlier (`replayed 1`), an
 `result` is its outcome. `ran 0` means nothing ran for this request.
 
 If a cohort refuses a change, `reason` can say why, for a person to read. Go by its name and not by its place. A receipt that
-is looked up later may not have it. `error` is something else: the request was malformed or named no cohort, so no cohort has seen it.
+is looked up later may not have it. `error` is something else: the request was malformed, named no cohort or had no valid signature, so no cohort has seen it.
 
 `inspect` prints `unknown` for the traffic share and the images if the host has
 changed the routing itself, because the endpoint did not see that change.
@@ -290,6 +327,8 @@ Receipts live in memory: after a restart, old IDs return `OUTCOME_UNKNOWN`. The
   waits that long only for a client that does not read its reply.
 
 ## Test
+
+`scripts/test-atto-deploy-signature-v1.sh` checks signatures against the shared vectors.
 
 `tests/atto_deploy_general_actors_v1.mjs` covers general actors with the same
 `atto-deploy` binary.

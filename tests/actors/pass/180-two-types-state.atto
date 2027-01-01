@@ -8,8 +8,8 @@
 define actor Foo1 as
     let int base = 0;
     receive(ActorMail<int> mail): void {
-        self.base = self.base + mail.value;
-        stdio.println(self.base);
+        self.handle_state(critical-write |s| -> { s.base = s.base + mail.value; });
+        stdio.println(self.handle_state(critical-read |s| -> s.base));
         return;
     }
 end
@@ -17,8 +17,8 @@ end
 define actor Foo2 as
     let int base = 100;
     receive(ActorMail<int> mail): void {
-        self.base = self.base + mail.value;
-        stdio.println(self.base);
+        self.handle_state(critical-write |s| -> { s.base = s.base + mail.value; });
+        stdio.println(self.handle_state(critical-read |s| -> s.base));
         return;
     }
 end

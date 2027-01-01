@@ -21,6 +21,7 @@ const storeV2 = readFileSync(join(programs, 'store-v2.atto'), 'utf8');
 const desk = readFileSync(join(programs, 'desk-v1.atto'), 'utf8');
 const threads = readFileSync(join(programs, 'threads.atto'), 'utf8');
 const mesh = readFileSync(join(programs, 'mesh.atto'), 'utf8');
+const pair = readFileSync(join(programs, 'pair.atto'), 'utf8');
 
 // deploy_route in atto-common-source, checked against its shared vectors.
 const bucket = (salt, key) => {
@@ -166,6 +167,8 @@ const launch = {
   'cancelled receives under load': cancel(15),
   'cancelled receives under load, in a pool of its own': cancel(15),
   'late old mail is given up': cancel(200),
+  'two actors wait for each other and give way': cancel(1000),
+  'two actors wait for each other and one keeps its code': ['--actor-drain-ms', '1000'],
   'a drain that takes too long is given up': ['--actor-drain-ms', '200'],
   'old mail that takes too long keeps the old code': ['--actor-drain-ms', '200'],
   'a thread that nobody waits for keeps its code': ['--threads', '4'],
@@ -174,6 +177,7 @@ const launch = {
 };
 const threadRuns = new Set(['a thread that nobody waits for keeps its code', 'the tasks of a receive keep its code']);
 const meshRuns = new Set(['an enum in the state holds an ActorRef']);
+const pairRuns = new Set(['two actors wait for each other and give way', 'two actors wait for each other and one keeps its code']);
 const shelfRuns = new Set(['arrays stay with the actor', 'a suspended receive replaces an array']);
 // Workers run on several carriers, so the last one may answer before the others.
 async function hire(app, count) {
@@ -181,29 +185,61 @@ async function hire(app, count) {
   for (let i = 0; i < count; ++i) await app.line(`v1 worker ${i} job 1`);
 }
 // Every receive of v1 that began ran its cleanup once, and no message was lost.
+// On a busy machine a cleanup can take longer than the actor waits for it. The
+// actor then keeps its old code and says so, and is asked again.
 async function cancelUnderLoad(app, next) {
   const id = await app.load(next), { id: store } = await app.actor('Store');
   const count = (pattern) => app.lines.filter((line) => pattern.test(line)).length;
-  let adds = 0;
+  let adds = 0, generation = 1, refused = 0;
+  const publish = async (image) => {
+    const [answer] = await app.ask(`publish ${store} ${image} ${generation}`);
+    app.send('add'); ++adds; // it waits while the receives end
+    if (answer === `ok generation=${generation + 1}`) return ++generation;
+    // The round before did not wait, and its change was refused: this is the code the actor has.
+    assert.equal(answer, 'error 7 INVALID_ARGUMENT');
+    const { image: has, failed } = await app.actor('Store');
+    assert.deepEqual([has, failed], [image, generation]);
+  };
   for (let round = 0; round < 24; ++round) {
     for (const line of ['slow', 'add', 'slow', 'add', 'add']) { app.send(line); adds += line === 'add'; }
     await new Promise((resolve) => setTimeout(resolve, round % 4 * 6));
-    await app.done(`publish ${store} ${round % 2 ? 1 : id} ${round + 1}`, `ok generation=${round + 2}`);
-    if (round % 3) assert.equal((await app.adopted('Store', round + 2)).failed, undefined);
+    const image = round % 2 ? 1 : id;
+    await publish(image);
+    if (round % 3 === 0) continue;
+    for (const limit = Date.now() + 60000; ;) {
+      const now = await app.adopted('Store', generation);
+      if (now.image === image) break;
+      assert.equal(now.failed, generation);
+      ++refused;
+      assert(Date.now() < limit, `the store keeps image ${now.image}\n${app.errors}`);
+      await publish(image);
+    }
   }
-  await app.adopted('Store', 25);
   app.send('end');
   assert.equal(await app.exit, 0, app.errors);
   const reports = [...app.errors.matchAll(/^actor Store changes its code late: receives cancelled=(\d+) messages lost=(\d+)$/gm)];
   const cancelled = reports.reduce((sum, [, receives]) => sum + Number(receives), 0);
   assert(cancelled > 0);
   assert(reports.every(([, , lost]) => lost === '0'), app.errors);
-  assert.equal(app.errors.split('\n').length - 1, reports.length, app.errors);
+  const kept = app.errors.match(/^actor Store did not finish its receives in time and keeps its old code$/gm)?.length ?? 0;
+  assert(kept >= refused, app.errors);
+  assert.equal(app.errors.split('\n').length - 1, reports.length + kept, app.errors);
   const began = count(/^v1 waits$/);
   assert(began > 0);
   assert.deepEqual([count(/^v1 closing$/), count(/^v1 closed$/)], [began, began]);
   const handled = count(/^v[12] none/);
   assert.equal(handled, adds + 2 * 24 - cancelled, `${adds} adds, ${cancelled} cancelled`);
+}
+async function pairUp(app, images) {
+  const id = await app.load(images.pair2);
+  app.send('hold'); await app.line('front1 holds');
+  app.send('go'); await app.line('back1 waits');
+  for (const type of ['Front', 'Back']) await app.done(`publish ${(await app.actor(type)).id} ${id} 1`, 'ok generation=2');
+  const back = await app.adopted('Back', 2);
+  assert.deepEqual([back.image, back.failed], [id, undefined]);
+  assert(app.lines.includes('back1 wakes'));
+  assert.equal((await app.actor('Front')).adopted, 1, 'Front did not wait');
+  return await app.adopted('Front', 2);
 }
 const scenarios = {
   // Idle upgrade, new code on kept state, rollback, unload.
@@ -225,21 +261,25 @@ const scenarios = {
     assert(!app.lines.includes('on_start v2'), 'an upgrade is not a new incarnation');
     assert(app.lines.includes('tear_down v1'));
   },
-  // A suspended receive ends on its own code while new messages use the next.
+  // A suspended receive ends on its own code, and new messages wait for that.
   async 'a suspended receive keeps its code'(app, images) {
     const id = await app.load(images.v2), { id: counter } = await app.actor('Counter');
     app.send('slow'); await app.line('v1 waits');
     await app.done(`publish ${counter} ${id} 1`, 'ok generation=2');
+    app.send('add');
     await app.adopted('Counter', 2);
-    app.send('add'); await app.line('log1 v2 none 10');
-    assert(!app.lines.includes('v1 wakes'));
-    await app.line('v1 wakes'); await app.line('log1 v1 none 10');
+    await app.line('log1 v2 none 10');
     app.send('slow'); await app.line('v2 waits');
     await app.done(`rollback ${counter} 2`, 'ok generation=3');
-    await app.adopted('Counter', 3);
-    assert.equal(await app.leases(id), 1, 'the suspended receive holds the image');
+    app.send('add');
+    assert((await app.leases(id)) > 0, 'the suspended receive holds the image');
     await app.done(`unload ${id}`, 'error 4 BUSY');
-    await app.line('v2 wakes'); await app.line('log1 v2 none 10');
+    await app.adopted('Counter', 3);
+    await app.line('log1 v1 none 11');
+    // The log is another actor, so only the order of its own lines is certain.
+    const order = (pattern) => app.lines.filter((line) => pattern.test(line));
+    assert.deepEqual(order(/^v\d/), ['v1 waits', 'v1 wakes', 'v2 waits', 'v2 wakes']);
+    assert.deepEqual(order(/^log1/), ['log1 v1 none 0', 'log1 v2 none 10', 'log1 v2 none 10', 'log1 v1 none 11']);
     await app.until('the image is still in use', () => app.lines.length);
     while (await app.leases(id)) await new Promise((next) => setTimeout(next, 5));
     await app.done(`unload ${id}`, 'ok');
@@ -254,8 +294,62 @@ const scenarios = {
       await app.adopted('Counter', generation + 2);
       await app.done(`unload ${again}`, 'ok');
     }
-    app.send('add'); await app.line('log1 v1 none 11');
+    app.send('add'); await app.line('log1 v1 none 12');
     await app.finish();
+  },
+  // Taken back before the old receive ended: there is nothing left to wait for.
+  async 'a rollback before the switch ends the wait'(app, images) {
+    const id = await app.load(images.v2), { id: counter } = await app.actor('Counter');
+    app.send('slow'); await app.line('v1 waits');
+    await app.done(`publish ${counter} ${id} 1`, 'ok generation=2');
+    app.send('add');
+    assert.equal((await app.actor('Counter')).adopted, 1);
+    await app.done(`rollback ${counter} 2`, 'ok generation=3');
+    await app.line('log1 v1 none 1');
+    assert(!app.lines.includes('v1 wakes'), 'the message waited although nothing changes');
+    assert.deepEqual([(await app.adopted('Counter', 3)).failed, await app.leases(id)], [undefined, 0]);
+    await app.finish();
+  },
+  // Receives overlap while both versions are published again and again. Until one
+  // of them has ended, no receive of the other version may begin.
+  async 'same state under load, one version at a time'(app, images) {
+    const id = await app.load(images.v2), { id: counter } = await app.actor('Counter');
+    for (let round = 0; round < 12; ++round) {
+      for (const line of ['slow', 'add', 'slow']) app.send(line);
+      await new Promise((resolve) => setTimeout(resolve, round % 4 * 20));
+      await app.done(`publish ${counter} ${round % 2 ? 1 : id} ${round + 1}`, `ok generation=${round + 2}`);
+      if (round % 3) await app.adopted('Counter', round + 2);
+    }
+    await app.adopted('Counter', 13);
+    await app.finish();
+    const live = { v1: 0, v2: 0 };
+    for (const line of app.lines) {
+      const [, version, what] = /^(v\d) (waits|wakes)$/.exec(line) ?? [];
+      if (!version) continue;
+      live[version] += what === 'waits' ? 1 : -1;
+      assert(!live.v1 || !live.v2, app.lines.join('\n'));
+    }
+    assert.deepEqual(live, { v1: 0, v2: 0 });
+    assert.equal(app.lines.filter((line) => line.endsWith(' waits')).length, 24);
+  },
+  // Front waits for a message that Back sends at the end of its receive, and
+  // both are to change. Back can. The message then waits in the mailbox of
+  // Front, which starts nothing new, so only the time limit ends its wait.
+  async 'two actors wait for each other and one keeps its code'(app, images) {
+    const front = await pairUp(app, images);
+    assert.deepEqual([front.image, front.failed], [1, 2]);
+    await app.line('front1 adds'); await app.line('front1 goes on');
+    await app.finish();
+    assert.equal(app.errors, 'actor Front did not finish its receives in time and keeps its old code\n');
+  },
+  async 'two actors wait for each other and give way'(app, images) {
+    const front = await pairUp(app, images);
+    assert.deepEqual([front.image, front.failed], [2, undefined]);
+    await app.line('front2 adds');
+    app.send('hold'); await app.line('front2 goes on');
+    await app.finish();
+    assert(!app.lines.includes('front1 goes on'));
+    assert.equal(app.errors, 'actor Front changes its code late: receives cancelled=1 messages lost=0\n');
   },
   // A failure after the upgrade restarts on the current code and kept state.
   async 'restart and tear_down use the current code'(app, images) {
@@ -399,14 +493,15 @@ const scenarios = {
     const id = await app.load(images.shelf2), { id: actor } = await app.actor('Shelf');
     app.send('slow'); await app.line('v1 waits');
     await app.done(`publish ${actor} ${id} 1`, 'ok generation=2');
+    app.send('add');
     await app.adopted('Shelf', 2);
-    app.send('add'); await app.line('v2 10031 22');
-    await app.line('v1 10100 22');
-    app.send('add'); await app.line('v2 21120 33');
+    // The new code goes on with the array that the old receive put there.
+    await app.line('v2 21120 22');
+    assert.deepEqual(app.lines.slice(-3), ['v1 waits', 'v1 10100 11', 'v2 21120 22']);
     await app.done(`rollback ${actor} 2`, 'ok generation=3');
     await app.adopted('Shelf', 3);
     await app.done(`unload ${id}`, 'ok');
-    app.send('add'); await app.line('v1 21225 44');
+    app.send('add'); await app.line('v1 21225 33');
     await app.finish();
   },
   // The enum stores the address of the actor, which no image changes.
@@ -781,13 +876,11 @@ const scenarios = {
     while ((await app.actor('Desk')).queued < 3) await new Promise((next) => setTimeout(next, 5));
     await app.done(`publish ${desk} ${id} 1`, 'ok generation=2');
     const after = await app.adopted('Desk', 2);
-    assert.deepEqual([after.image, after.failed, after.queued], [id, undefined, 1]);
-    // The state has the same form, so the receive that runs need not end for it.
-    assert(!app.lines.includes('desk1 wakes'));
+    assert.deepEqual([after.image, after.failed], [id, undefined]);
     await app.line('desk2 add 7!');
-    assert.deepEqual(app.lines.filter((line) => line.startsWith('desk')), ['desk1 waits', 'desk1 wakes', 'desk2 add 7!']);
+    assert.deepEqual(app.lines.filter((line) => line.startsWith('desk')), ['desk1 waits', 'desk2 add 7!']);
     await app.finish();
-    assert.equal(app.errors, 'actor Desk changes its code late: receives cancelled=0 messages lost=2\n');
+    assert.equal(app.errors, 'actor Desk changes its code late: receives cancelled=1 messages lost=2\n');
   },
   async 'a rollback takes the way of an upgrade'(app, images) {
     const id = await app.load(images.deskVariants), { id: desk } = await app.actor('Desk');
@@ -966,19 +1059,19 @@ const scenarios = {
     await app.finish();
   },
   // A receive and its tasks end on the code they started on, and so does the
-  // cleanup of a task that the end of its receive cancels.
+  // cleanup of a task that the end of its receive cancels. New code waits for it.
   async 'the tasks of a receive keep its code'(app, images) {
     const id = await app.load(images.threads2), { id: worker } = await app.actor('Worker');
     await app.done(`publish ${worker} ${id} 1`, 'ok generation=2');
     await app.adopted('Worker', 2);
     app.send('tasks'); await app.line('v2 task waits');
     await app.done(`rollback ${worker} 2`, 'ok generation=3');
-    await app.adopted('Worker', 3);
-    app.send('work'); await app.line('v1 kept 7');
-    assert(!app.lines.includes('v2 task wakes'));
-    assert.equal(await app.leases(id), 3, 'the receive and its two tasks hold the image');
+    app.send('work');
+    assert.equal(await app.leases(id), 4, 'the actor, its receive and its two tasks hold the image');
     await app.done(`unload ${id}`, 'error 4 BUSY');
-    await app.line('v2 task wakes'); await app.line('v2 tasks gave 5'); await app.line('v2 cleanup');
+    await app.adopted('Worker', 3);
+    await app.line('v1 kept 7');
+    assert.deepEqual(app.lines.slice(app.lines.indexOf('v2 task waits')), ['v2 task waits', 'v2 task wakes', 'v2 tasks gave 5', 'v2 cleanup', 'v2 cleaned', 'v1 kept 7']);
     while (await app.leases(id)) await new Promise((next) => setTimeout(next, 5));
     await app.done(`unload ${id}`, 'ok');
     app.send('tasks'); await app.line('v1 cleanup');
@@ -995,7 +1088,7 @@ const scenarios = {
 try {
   const binary = await program('v1', v1); // also compiles the runtime that the others share
   const [carefulBinary, ownBinary] = await Promise.all([program('careful', careful), program('own', ownPool(careful))]);
-  const [fleetBinary, storeBinary, shelfBinary, deskBinary, threadBinary, meshBinary] = await Promise.all([program('fleet', fleet), program('store', storeV1), program('shelf', shelf), program('desk', desk), program('threads', threads), program('mesh', mesh)]);
+  const [fleetBinary, storeBinary, shelfBinary, deskBinary, threadBinary, meshBinary, pairBinary] = await Promise.all([program('fleet', fleet), program('store', storeV1), program('shelf', shelf), program('desk', desk), program('threads', threads), program('mesh', mesh), program('pair', pair)]);
   const images = {};
   await Promise.all(Object.entries({
     v2, ...refused, ...mailVersions, ...adapted, ...shelves, ...meshVersions, store1: storeV1, store2: storeV2, store2Own: ownPool(storeV2), storeGrows, storeTwice,
@@ -1003,6 +1096,7 @@ try {
     fleetOneWay: migrating('upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }'),
     fleetFails: migrating('upgrade from (int jobs) as |old, s| -> { s.done = Integer.div_trunc(1, old.jobs - 1); }'),
     threads2: change(threads, ['v1', 'v2']),
+    pair2: change(pair, ['front1', 'front2'], ['back1', 'back2']),
     shelf2: change(shelf, ['v1', 'v2'], ['item.hit(1);', 'item.hit(10);']),
     fleetFailsBoth: migrating('upgrade from (int jobs) as |old, s| -> { s.done = Integer.div_trunc(1, old.jobs - 1); }\n  downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }'),
     fleetPanics: change(fleet, ['stdio.println("v1 worker " + to_string(mail.value) + " job " + to_string(jobs));',
@@ -1019,7 +1113,7 @@ try {
   const total = cases.length;
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let next; (next = cases.shift());) {
-      const [name, count] = next, app = new Running(name.endsWith('a pool of its own') ? ownBinary : carefuls.has(name) ? carefulBinary : fleets.has(name) ? fleetBinary : stores.has(name) ? storeBinary : shelfRuns.has(name) ? shelfBinary : desks.has(name) ? deskBinary : threadRuns.has(name) ? threadBinary : meshRuns.has(name) ? meshBinary : binary,
+      const [name, count] = next, app = new Running(name.endsWith('a pool of its own') ? ownBinary : carefuls.has(name) ? carefulBinary : fleets.has(name) ? fleetBinary : stores.has(name) ? storeBinary : shelfRuns.has(name) ? shelfBinary : desks.has(name) ? deskBinary : threadRuns.has(name) ? threadBinary : meshRuns.has(name) ? meshBinary : pairRuns.has(name) ? pairBinary : binary,
         count, launch[name]);
       try {
         await app.line('ready');

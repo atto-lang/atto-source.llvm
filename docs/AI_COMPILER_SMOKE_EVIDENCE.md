@@ -15,7 +15,7 @@ The source text and exact artifact identity are SHA-256 hashed, and the check re
 The lightweight admission tests can be run without a compiler:
 
 ```sh
-python3 scripts/test_ai_conformance_smoke.py
+cargo test --locked --manifest-path tools/conformance/Cargo.toml smoke
 ```
 
 The actual compiler smoke is part of [.github/workflows/llvm-conformance.yml](.github/workflows/llvm-conformance.yml) and should be run only after that workflow's existing compiler build/dependency setup has succeeded. **Runner unit tests are not compiler tests.**
@@ -25,7 +25,7 @@ The actual compiler smoke is part of [.github/workflows/llvm-conformance.yml](.g
 - The report's `source_commit_declared` is checked against GitHub's checkout SHA when available, but the report does not independently attest that the binary was reproducibly built from that source. It records `source_commit_binary_link_attested: false`.
 - For Java, the launcher class SHA does not capture all transitive classes and Maven dependencies. Full reproducible build provenance remains a separate milestone.
 - For LLVM, successful LLVM IR generation + Clang linking + `main()` returning 42 demonstrates this fixture only; it says nothing about actors, async, ownership, or portable ABI correctness.
-- `subprocess` uses bounded-duration calls and bounded in-memory output captures. It does **not** guarantee an OS security sandbox or network/filesystem isolation; the workflow must run only trusted fixtures on its private runner.
+- The runner uses bounded-duration calls and bounded in-memory output captures. It does **not** guarantee an OS security sandbox or network/filesystem isolation; the workflow must run only trusted fixtures on its private runner.
 - The shared [platform-conformance repository](https://github.com/ores-truffle-oreslang/oreslang-platform-conformance) offers a report *consistency* adapter. A JSON report cannot authenticate itself. Only independently inspected successful real GitHub Actions runs can support later human-reviewed feature promotion.
 - Do not copy the private compiler source to public CI repos or alternate organizations simply to obtain GitHub Actions minutes.
 

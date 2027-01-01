@@ -231,6 +231,10 @@ pub struct Parser {
     fixed_array_slots: bool,
     /// Scope of an explicit generator function body.
     in_generator: bool,
+    /// Inside an actor body, where `handle_state` is the state intrinsic.
+    in_actor: bool,
+    /// Name of the state loan while parsing the body of a `handle_state` guard.
+    state_loan: Option<String>,
     struct_target: bool,
     scalar_vars: Vec<(String, Type, bool)>,
     scalar_owners: std::collections::BTreeSet<String>,
@@ -520,6 +524,8 @@ impl Parser {
             type_names: Vec::new(),
             fixed_array_slots: false,
             in_generator: false,
+            in_actor: false,
+            state_loan: None,
             struct_target: false,
             scalar_vars: Vec::new(),
             scalar_owners: Default::default(),
@@ -1400,7 +1406,14 @@ impl Parser {
         } else {
             "end"
         };
-        let m = self.parse_members(&name, true, close)?;
+        self.in_actor = true;
+        let members = self.parse_members(&name, true, close);
+        self.in_actor = false;
+        let m = members?;
+        if let Some(method) = m.methods.iter().find(|m| m.name == "handle_state") {
+            return Err(Diagnostic::new(method.pos, "E_SEALED",
+                "handle_state is built into every actor and cannot be redefined"));
+        }
         if let Some(expected) = declared_receives {
             match &m.receive {
                 Some(handler) if handler.payload == expected => {}
@@ -2412,6 +2425,21 @@ impl Parser {
             // Contextual explicit assignment to an existing local. Reuse the
             // existing Stmt::Assign checker/lowering, including mutability,
             // type, move and scope checks; do not admit new lvalue forms here.
+            // `set s.field <- value;` on the state loan of a handle_state guard.
+            Some("set") if self.state_loan.is_some() && self.word_at(1) == self.state_loan.as_deref()
+                && *self.peek_at(2) == Tok::Dot && matches!(self.peek_at(3), Tok::Ident(_))
+                && *self.peek_at(4) == Tok::Lt && *self.peek_at(5) == Tok::Minus =>
+            {
+                self.advance();
+                let (state, at) = self.ident("the state loan")?;
+                self.advance();
+                let (field, _) = self.ident("a state field")?;
+                self.advance();
+                self.advance();
+                let value = self.parse_expr()?;
+                self.terminator()?;
+                Ok(Stmt::FieldAssign { target: Expr { kind: ExprKind::Var(state), pos: at }, field, value, pos })
+            }
             Some("set") if self.set_arrow_ahead() => {
                 let stmt = self.parse_set_arrow()?;
                 self.terminator()?;
@@ -2533,6 +2561,17 @@ impl Parser {
                                 pos: at,
                             },
                             arrow: false,
+                            pos,
+                        }),
+                        ExprKind::Member(target, field) if self.is_state_loan(&target) => Ok(Stmt::FieldAssign {
+                            value: Expr {
+                                kind: ExprKind::Binary(BinOp::Add, Box::new(Expr {
+                                    kind: ExprKind::Member(target.clone(), field.clone()), pos,
+                                }), Box::new(value)),
+                                pos: at,
+                            },
+                            target: *target,
+                            field,
                             pos,
                         }),
                         _ => Err(Diagnostic::new(at, "E_ASSIGN_TARGET",
@@ -4921,6 +4960,14 @@ impl Parser {
                     ExprKind::Bool(false)
                 }
                 "null" => return Err(Diagnostic::new(pos, "E_NULL", "AttoLang has no null value; use Option<T>")),
+                "self" if self.in_actor && *self.peek_at(1) == Tok::Dot
+                    && self.word_at(2) == Some("handle_state") && *self.peek_at(3) == Tok::LParen => {
+                    self.advance();
+                    self.advance();
+                    self.parse_handle_state()?
+                }
+                // A bare call finds the actor's own intrinsic first.
+                "handle_state" if self.in_actor && *self.peek_at(1) == Tok::LParen => self.parse_handle_state()?,
                 "self" => {
                     self.advance();
                     ExprKind::SelfRef
@@ -5013,6 +5060,57 @@ impl Parser {
             _ => return Err(self.expected("an expression")),
         };
         Ok(Expr { kind, pos })
+    }
+
+    fn is_state_loan(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Var(n) if self.state_loan.as_ref() == Some(n))
+    }
+
+    /// `handle_state(critical-read |s| -> expr)`, or `critical-write` and/or a
+    /// braced body. Only the shape is settled here; the checker decides what a
+    /// guard may do.
+    fn parse_handle_state(&mut self) -> R<ExprKind> {
+        self.advance();
+        self.expect(Tok::LParen, "'(' after handle_state")?;
+        let write = match (self.word_at(0), self.peek_at(1), self.word_at(2)) {
+            (Some("critical"), Tok::Minus, Some("read")) => false,
+            (Some("critical"), Tok::Minus, Some("write")) => true,
+            _ => return Err(Diagnostic::new(self.pos(), "E_SEALED",
+                "handle_state requires 'critical-read' or 'critical-write'")),
+        };
+        // `critical-read` is one word; the lexer splits it at the hyphen.
+        let (word, hyphen, mode) = (self.toks[self.i].pos, self.toks[self.i + 1].pos, self.toks[self.i + 2].pos);
+        if (hyphen.line, hyphen.col) != (word.line, word.col + 8) || (mode.line, mode.col) != (word.line, word.col + 9) {
+            return Err(Diagnostic::new(hyphen, "E_SYNTAX",
+                "critical-read and critical-write are written without spaces around '-'"));
+        }
+        for _ in 0..3 { self.advance(); }
+        self.expect(Tok::Pipe, "'|' before the state name")?;
+        let (state, at) = self.ident("a name for the state")?;
+        if matches!(state.as_str(), "_" | "handle_state") {
+            return Err(Diagnostic::new(at, "E_SEALED", "handle_state must bind a distinct state name"));
+        }
+        self.expect(Tok::Pipe, "'|' after the state name")?;
+        self.expect(Tok::Arrow, "'->' before the handle_state body")?;
+        let outer = self.state_loan.replace(state.clone());
+        let parsed = if *self.peek() == Tok::LBrace {
+            self.parse_block().map(|mut body| {
+                let result = match body.last() {
+                    Some(Stmt::Return(..)) => match body.pop() {
+                        Some(Stmt::Return(value, _)) => value.map(Box::new),
+                        _ => unreachable!("checked final return"),
+                    },
+                    _ => None,
+                };
+                (body, result)
+            })
+        } else {
+            self.parse_expr().map(|value| (Vec::new(), Some(Box::new(value))))
+        };
+        self.state_loan = outer;
+        let (body, result) = parsed?;
+        self.expect(Tok::RParen, "')' to close handle_state")?;
+        Ok(ExprKind::HandleState { write, state, body, result })
     }
 
     /// `f<int>(..)` heuristic: `<` Type `>` `(`.

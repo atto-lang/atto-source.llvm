@@ -13,7 +13,14 @@ const root = new URL('..', import.meta.url).pathname;
 const runtime = join(root, 'src/main/cpp/oreslang/runtime');
 
 /// Compiles into `dir` and returns the program. `sanitize` is a list for -fsanitize, or empty.
+/// ES_SERVICE_HOST is for hosts in other languages: a command that gets an actor and the
+/// program to write. That program takes the arguments of event_sourced_service_v1_host.cpp.
 export async function build(dir, sanitize) {
+  const actor = join(root, 'tests/fixtures/event-sourced-actor-v1/publishing_account.atto');
+  if (process.env.ES_SERVICE_HOST) {
+    await run(process.env.ES_SERVICE_HOST, [actor, join(dir, 'host')], {maxBuffer: 1 << 26});
+    return join(dir, 'host');
+  }
   const compiler = process.env.ATTO_LLVM ?? join(root, 'nominal-compiler/target/debug/atto-llvm');
   const [cc, cxx] = [process.env.CC ?? 'clang', process.env.CXX ?? 'clang++'];
   const flags = ['-O1', '-g', '-pthread', ...(sanitize ? [`-fsanitize=${sanitize}`] : [])];
@@ -23,7 +30,7 @@ export async function build(dir, sanitize) {
     return run(command, [...flags, `-I${runtime}`, `-I${join(root, 'src/main/cpp')}`, ...options, '-c', source, '-o', objects.at(-1)]);
   };
   await Promise.all([
-    run(compiler, ['--event-sourced-actor-v1', join(root, 'tests/fixtures/event-sourced-actor-v1/publishing_account.atto'), '-o', ir]),
+    run(compiler, ['--event-sourced-actor-v1', actor, '-o', ir]),
     object(join(root, 'tests/event_sourced_service_v1_host.cpp'), cxx, ['-std=c++17', '-Wall', '-Wextra', '-Werror', '-pedantic']),
     ...['NativeOresVM', 'NativeActorScheduler', 'NativeActorFuture'].map(name => object(join(runtime, `${name}.c`), cc, ['-std=c11'])),
   ]);

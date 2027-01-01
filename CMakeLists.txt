@@ -3603,6 +3603,10 @@ if(BUILD_TESTING)
           --clang "${ORE_NATIVE_ARRAY_CLANG}"
           --source-root "${CMAKE_CURRENT_SOURCE_DIR}")
     set_tests_properties(native_int_array_llvm_abi PROPERTIES TIMEOUT 120)
+    add_test(NAME native_int_array_view_layout
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_int_array_view_layout.sh"
+            "${ORE_NATIVE_ARRAY_CLANG}")
+    set_tests_properties(native_int_array_view_layout PROPERTIES TIMEOUT 60)
 
     # Actual Oreslang -> LLVM compiler-generated IR -> Clang linked with
     # the trusted region ABI. Separate from hand-authored native ABI fixture.
@@ -5519,14 +5523,13 @@ if(BUILD_TESTING)
         logical-borrow-compiler-v1/use-after-take-reject.atto
         --diagnostic "use of explicitly moved int 'owner'")
     # Scalar std/assert cases shared with the other compilers; no guest runs here.
-    execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import jsonschema"
-        RESULT_VARIABLE ORE_JSONSCHEMA_MISSING OUTPUT_QUIET ERROR_QUIET)
-    if(NOT ORE_JSONSCHEMA_MISSING)
-        add_test(NAME assert_scalar_contract_v1
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/contracts/assert/v1/verify.py")
-        set_tests_properties(assert_scalar_contract_v1 PROPERTIES TIMEOUT 30)
-    endif()
+    add_test(NAME assert_scalar_contract_v1
+        COMMAND "${ORES_CARGO_EXECUTABLE}" run --quiet --release --locked
+            --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/tools/conformance/Cargo.toml"
+            --target-dir "${CMAKE_CURRENT_BINARY_DIR}/conformance-target"
+            -- assertions)
+    # The first run also compiles the tool.
+    set_tests_properties(assert_scalar_contract_v1 PROPERTIES TIMEOUT 300)
     # #355 recovery: the host-only closed Result<void,ArrayError> contract
     # is NOT a source-level generic Result/Ok/Err implementation. Fail
     # before any IR. Existing Result<int,Error> and pure-trap gates remain.

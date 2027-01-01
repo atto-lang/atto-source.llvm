@@ -2,8 +2,8 @@
 // Compares what live general actors do while they wait to change their code with
 // the shared rules, atto-common-source stdlib/core/deploy_upgrade.atto:
 // upgrade_wait and upgrade_send (atto-spec chapter 27, rules 10 to 13 and 19).
-// The rules are compiled by the same compiler. A difference that is not in
-// `known` means that the runtime or the rules changed without the other.
+// The rules are compiled by the same compiler. A difference means that the
+// runtime or the rules changed without the other.
 //
 //   node tests/general_actor_upgrade_rules_v1.mjs --compiler PATH --common PATH [--sanitize 1] [--carriers 1,2,8]
 //   --common   checkout of atto-common-source
@@ -64,32 +64,16 @@ const situations = {
   'same state, two receives': { program: 'counter', type: 'Counter', next: 'counter2', old: 0, running: 2, lines: ['slow', 'slow'], waits: 'v1 waits', ends: 'v1 wakes' },
   'same state, one receive of a serial actor': { program: 'desk', type: 'Desk', next: 'desk2', old: 0, running: 1, lines: ['long'], waits: 'desk1 waits', ends: 'desk1 wakes' },
 };
-// Where this runtime does not do what the rules say. If the state fields are the
-// same, it changes the code at once and does not wait for suspended receives.
-// Rule 13 forbids what follows from it: see 'old and new code at the same time'.
-// Remove an entry when the runtime follows the rule.
-const known = new Map([
-  ['same state, one receive', SWITCH],
-  ['same state, two receives', SWITCH],
-  ['same state, one receive of a serial actor', SWITCH],
-]);
-
-async function compare(name, { old, running, type, next, lines, waits, ends, queued: waiting }, late, cancel, rule, app, images) {
+async function compare({ old, running, type, next, lines, waits, ends, queued: waiting }, late, cancel, rule, app, images) {
   const id = await app.load(images[next]);
   for (const line of lines) app.send(line);
   await app.until('the receives did not start', () => count(app, waits) === running);
   if (waiting) await queued(app, type, waiting);
   const seen = await decision(app, type, id, () => running > 0 && count(app, ends) > 0);
   const expected = rule.wait(old, running, late, cancel);
-  if (known.has(name)) {
-    assert.notEqual(known.get(name), expected, 'this is no difference');
-    assert.equal(seen.answer, known.get(name), `the runtime answers ${seen.answer}. If it follows the rule now, remove "${name}" from known`);
-  } else {
-    assert.equal(seen.answer, expected, `the runtime answers ${seen.answer}, upgrade_wait answers ${expected}`);
-    if (late && running) assert(seen.took >= LIMIT, `decided after ${seen.took} ms, before the limit`);
-    // Receives are cancelled only if the state changes, so here none is.
-    if (seen.answer === CANCEL) assert.deepEqual([seen.cancelled, seen.lost], [type === 'Store' ? running : 0, old]);
-  }
+  assert.equal(seen.answer, expected, `the runtime answers ${seen.answer}, upgrade_wait answers ${expected}`);
+  if (late) assert(seen.took >= LIMIT, `decided after ${seen.took} ms, before the limit`);
+  if (seen.answer === CANCEL) assert.deepEqual([seen.cancelled, seen.lost], [running, old]);
   await app.finish();
 }
 
@@ -137,27 +121,15 @@ const sends = {
 };
 const kind = (line) => line.includes(' FULL: ') ? FULL : line.includes(' CLOSED: ') ? CLOSED : assert.fail(line);
 
-// What the entries of `known` lead to: a receive of the new code runs and ends
-// while one of the old code is suspended, on the same actor.
-async function overlap(app, images) {
-  const id = await app.load(images.counter2), { id: actor } = await app.actor('Counter');
-  app.send('slow'); await app.line('v1 waits');
+// Rule 13: nothing of the new code runs on an actor before the last receive of
+// the old code has ended, and a message that came meanwhile is not lost.
+async function turns(app, images, { type, next, line, message, expected }) {
+  const id = await app.load(images[next]), { id: actor } = await app.actor(type);
+  app.send(line); await app.line(expected[0]);
   await app.done(`publish ${actor} ${id} 1`, 'ok generation=2');
-  await app.adopted('Counter', 2);
-  app.send('add'); await app.line('log1 v2 none 10');
-  await app.line('v1 wakes');
-  assert(app.lines.indexOf('log1 v2 none 10') < app.lines.indexOf('v1 wakes'),
-    'the new code waited for the old receive. If the runtime follows rule 13 now, remove this and the entries of known');
-  // A serial actor changes as early, but starts nothing before the receive ends.
-  await app.finish();
-}
-async function serial(app, images) {
-  const id = await app.load(images.desk2), { id: actor } = await app.actor('Desk');
-  app.send('long'); await app.line('desk1 waits');
-  await app.done(`publish ${actor} ${id} 1`, 'ok generation=2');
-  await app.adopted('Desk', 2);
-  app.send('add'); await app.line('desk2 add 7!');
-  assert.deepEqual(app.lines.filter((line) => line.startsWith('desk')), ['desk1 waits', 'desk1 wakes', 'desk2 add 7!']);
+  app.send(message);
+  await app.line(expected.at(-1));
+  assert.deepEqual(app.lines.filter((each) => expected.includes(each)), expected);
   await app.finish();
 }
 
@@ -188,13 +160,15 @@ try {
   const drain = (ms, cancel) => ['--actor-drain-ms', String(ms), '--actor-drain-policy', cancel ? 'cancel' : 'roll-back'];
   const tests = [];
   for (const [name, situation] of Object.entries(situations))
-    for (const late of situation.running && !known.has(name) ? [false, true] : [false])
+    for (const late of situation.running ? [false, true] : [false])
       for (const cancel of [false, true])
         tests.push([`${name}, ${late ? 'late' : 'in time'}, ${cancel ? 'cancel' : 'roll back'}`, situation.program, drain(late ? LIMIT : 30000, cancel),
-          (app) => compare(name, situation, late, cancel, rule, app, images)]);
+          (app) => compare(situation, late, cancel, rule, app, images)]);
   for (const [name, body] of Object.entries(sends)) tests.push([name, 'desk', [], (app) => body(app, images, rule)]);
-  tests.push(['old and new code at the same time', 'counter', [], (app) => overlap(app, images)]);
-  tests.push(['a serial actor starts nothing before the old receive ends', 'desk', [], (app) => serial(app, images)]);
+  tests.push(['the new code waits for the old', 'counter', [], (app) => turns(app, images,
+    { type: 'Counter', next: 'counter2', line: 'slow', message: 'slow', expected: ['v1 waits', 'v1 wakes', 'v2 waits'] })]);
+  tests.push(['the new code waits for the old, serial actor', 'desk', [], (app) => turns(app, images,
+    { type: 'Desk', next: 'desk2', line: 'long', message: 'add', expected: ['desk1 waits', 'desk1 wakes', 'desk2 add 7!'] })]);
 
   const carriers = option('carriers', '1,2,8').split(','), only = option('only', '');
   const cases = carriers.flatMap((threads) => tests.filter(([name]) => name.includes(only)).map((each) => [threads, ...each]));
@@ -213,7 +187,7 @@ try {
     }
   }));
   if (failures.length) throw new Error(`${failures.length} of ${total} differ\n\n${failures.join('\n')}`);
-  console.log(`ATTO_GENERAL_ACTOR_UPGRADE_RULES_PASS rows=${rows.length} runs=${total} known_differences=${known.size} carriers=${carriers} sanitized=${sanitize}`);
+  console.log(`ATTO_GENERAL_ACTOR_UPGRADE_RULES_PASS rows=${rows.length} runs=${total} carriers=${carriers} sanitized=${sanitize}`);
 } catch (error) {
   console.error(error.stderr?.toString() || error.stack);
   process.exitCode = 1;

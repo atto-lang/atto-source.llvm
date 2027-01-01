@@ -22,6 +22,7 @@ typedef struct {
     char base[ATTO_DEPLOY_STORE_TEXT + 1];   /* the build the promoted image belongs on */
     char type[ATTO_DEPLOY_STORE_TEXT + 1];
     uint8_t sha[32];
+    char signature[129];   /* "" if nobody had to sign the image */
     uint64_t starts;   /* starts with this image since the host last reported a good one */
 } AttoDeployRecordV1;
 

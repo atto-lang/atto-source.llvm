@@ -369,22 +369,28 @@ mod tests {
         }
     }
     #[cfg(unix)]
-    fn mock_compiler(body: &str, label: &str) -> std::path::PathBuf {
+    // Another test's fork can inherit the script while it is still open for writing,
+    // and Linux then refuses to run it ("Text file busy"). So one test at a time
+    // writes and runs a script: it keeps the guard until its compiler has ended.
+    fn mock_compiler(body: &str, label: &str)
+            -> (std::sync::MutexGuard<'static, ()>, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let alone = ALONE.lock().unwrap_or_else(|failed| failed.into_inner());
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
         let script = std::env::temp_dir().join(format!(
             "atto-negative-mock-{}-{}-{}", std::process::id(), label, serial));
         std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
             .unwrap();
-        script
+        (alone, script)
     }
     #[cfg(unix)]
     #[test]
     fn bounded_compiler_accepts_small_nonzero_failure_for_diagnostic_inspection() {
-        let script = mock_compiler("printf 'error: removed modulo operator %%\\n' >&2; exit 7",
+        let (_alone, script) = mock_compiler("printf 'error: removed modulo operator %%\\n' >&2; exit 7",
             "bounded-good");
         let result = compile_bounded(&script, std::path::Path::new("/tmp"),
             std::path::Path::new("/tmp/input.atto"), Duration::from_secs(2));
@@ -397,7 +403,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn infinite_loop_is_killed_by_the_test_deadline() {
-        let script = mock_compiler("while :; do :; done", "bounded-hang");
+        let (_alone, script) = mock_compiler("while :; do :; done", "bounded-hang");
         let result = compile_bounded(&script, std::path::Path::new("/tmp"),
             std::path::Path::new("/tmp/input.atto"), Duration::from_millis(150));
         std::fs::remove_file(&script).unwrap();
@@ -406,7 +412,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn oversized_stderr_cannot_masquerade_as_successful_compiler_rejection() {
-        let script = mock_compiler("head -c 65537 /dev/zero >&2; exit 7", "bounded-stderr");
+        let (_alone, script) = mock_compiler("head -c 65537 /dev/zero >&2; exit 7", "bounded-stderr");
         let result = compile_bounded(&script, std::path::Path::new("/tmp"),
             std::path::Path::new("/tmp/input.atto"), Duration::from_secs(2));
         std::fs::remove_file(&script).unwrap();
@@ -415,7 +421,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn oversized_stdout_never_counts_as_no_ir() {
-        let script = mock_compiler("head -c 65537 /dev/zero; exit 7", "bounded-stdout");
+        let (_alone, script) = mock_compiler("head -c 65537 /dev/zero; exit 7", "bounded-stdout");
         let result = compile_bounded(&script, std::path::Path::new("/tmp"),
             std::path::Path::new("/tmp/input.atto"), Duration::from_secs(2));
         std::fs::remove_file(&script).unwrap();
