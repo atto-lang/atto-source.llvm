@@ -22,7 +22,7 @@ define actor Ledger as
       set s.count <- s.count + 1;
       set s.odd <- not s.odd;
     });
-    if text eq "wait" do await process.sleep_async(20); fi
+    if text eq "wait" do await process.sleep_async(200); fi
     if text eq "long" do await process.sleep_async(60000); fi
     if text eq "spawn" do val child = await spawn Child(); fi
     if text eq "panic" do panic! new Error("asked to fail"); fi

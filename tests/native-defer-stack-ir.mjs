@@ -2,21 +2,32 @@
 // Not a general LLVM verifier, transitive no-heap proof or suspended/recover lowering.
 // LLVM opaque-pointer IR; fail closed on unexpected slot references.
 import fs from "node:fs";
+import {cleanupSteps,registration} from "./native-defer-cleanup-node.mjs";
 function audit(ir, expectedSlots=3) {
   const lines=ir.split(/\r?\n/);
   const ident=/%(?:"\$defer_capture_\d+\.arm\.stack"|\$defer_capture_\d+\.arm\.stack)(?![\w.$])/g;
   const slots=new Map();
-  for(const line of lines){
+  const steps=cleanupSteps(lines,ident.source);
+  for(const [index,line] of lines.entries()){
+    const step=steps.get(index);
+    if(step){
+      // Linked exactly once after the value is stored, and unlinked before it is
+      // read and before the slot ends. No pointer to a dead slot stays behind.
+      const s=slots.get(step.id),prior={register:"store",link:"register",unlink:"link"}[step.op];
+      if(!s||s[step.op]!==0||s[prior]!==1||s.load!==0||s.end!==0)throw Error("out-of-order cleanup "+step.op+": "+line);
+      s[step.op]++;continue;
+    }
     const refs=[...line.matchAll(ident)].map(x=>x[0]);
     if(!refs.length)continue;
     if(refs.length!==1)throw Error("ambiguous capture references: "+line);
     const id=refs[0], str=line.trim();
-    if(!slots.has(id))slots.set(id,{alloc:0,store:0,load:0,start:0,end:0});
+    if(!slots.has(id))slots.set(id,{alloc:0,store:0,load:0,start:0,end:0,register:0,link:0,unlink:0});
     const s=slots.get(id);
     // The fixture has straight-line registration and a single cleanup path.
     // This textual order check is not a general control-flow dominance proof.
     const advance=(op,prior)=>{
       if(s[op]!==0||prior&&s[prior]!==1||s.end!==0)throw Error("out-of-order capture "+op+": "+line);
+      if(op==="load"&&s.register!==s.unlink)throw Error("capture read while its cleanup is linked: "+line);
       s[op]++;
     };
     // Only canonical scalar fixture instructions are accepted. Anchor the
@@ -35,7 +46,7 @@ function audit(ir, expectedSlots=3) {
     throw Error("unexpected capture use: "+line);
   }
   if(slots.size!==expectedSlots)throw Error("expected "+expectedSlots+" scalar capture slots; got "+slots.size);
-  for(const [id,s] of slots)if(s.alloc!==1||s.store!==1||s.load!==1||s.start!==1||s.end!==1)throw Error("capture inventory "+id+" "+JSON.stringify(s));
+  for(const [id,s] of slots)if(s.alloc!==1||s.store!==1||s.load!==1||s.start!==1||s.end!==1||s.link!==s.register||s.unlink!==s.register)throw Error("capture inventory "+id+" "+JSON.stringify(s));
   return {slots:slots.size};
 }
 function controls() {
@@ -77,7 +88,20 @@ function controls() {
     try{audit(valid.replace("load i64, ptr "+slot+", align 8","load i64, ptr "+slot+", align "+n));}
     catch{denied++;continue;}throw Error("unsupported access alignment accepted");
   }
-  if(denied!==20)throw Error("control inventory mismatch");
+  const reg=registration(slot,1),stored="store i64 7, ptr "+slot+", align 8",read="%v1 = load i64, ptr "+slot+", align 8";
+  const linked=valid.replace(stored,stored+"\n"+reg.link).replace(read,reg.unlink+"\n"+read);
+  audit(linked);audit(linked.replaceAll("inbounds nuw","inbounds"));
+  const [popLoad,popStore]=reg.unlink.split("\n");
+  for(const m of [
+    linked.replace(popStore+"\n",""),
+    linked.replace(reg.unlink+"\n"+read,read+"\n"+reg.unlink),
+    linked.replace("store ptr %cleanup.node1, ptr @atto.cleanup.top, align 8\n",""),
+    linked.replace("i32 0, i32 2","i32 0, i32 1"),
+    linked.replace("store ptr "+slot+", ptr %capture.field1","store ptr "+slot+", ptr @global"),
+    linked.replace(popLoad,"%restored1 = load ptr, ptr %other, align 8"),
+    linked.replace(stored+"\n"+reg.link,reg.link+"\n"+stored),
+  ]){if(m===linked)throw Error("cleanup mutation changed nothing");try{audit(m);}catch{denied++;continue;}throw Error("cleanup mutation accepted");}
+  if(denied!==27)throw Error("control inventory mismatch");
   return denied;
 }
 const denied=controls();

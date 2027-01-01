@@ -20,7 +20,7 @@
 
 using namespace atto::saved_actor_v1;
 namespace {
-int checks = 0;
+std::atomic<int> checks = 0; // some tests check on several threads
 std::string directory, carriers = "2";
 std::map<std::string, std::pair<std::string, std::string>> images; // path and SHA-256 by name
 
@@ -454,6 +454,7 @@ void crash(const std::string &file) {
     for (int n = 0;; ++n) {
         const auto key = "k" + std::to_string(n % 5);
         std::printf("?%s %d\n", key.c_str(), n / 5); // it may be accepted now
+        std::fflush(stdout);
         const auto status = h.tell(key, std::to_string(n / 5), std::to_string(n / 5));
         need(status == ATTO_SAVED_OK || status == ATTO_SAVED_DUPLICATE, "accepted");
         std::printf("%s %d\n", key.c_str(), n / 5);
@@ -504,5 +505,5 @@ int main(int argc, char **argv) {
     outputs_go_to_the_sink();
     arrays_and_enums();
     what_is_refused();
-    std::printf("PASS saved actor host: %d checks\n", checks);
+    std::printf("PASS saved actor host: %d checks\n", checks.load());
 }

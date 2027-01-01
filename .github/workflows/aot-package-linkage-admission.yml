@@ -25,6 +25,8 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Install the LLD linker that the LTO checks use
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends lld
       - name: Verify exact source and execute host-linker admission
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

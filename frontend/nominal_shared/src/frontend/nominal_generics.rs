@@ -297,10 +297,6 @@ pub(super) enum Node<'a> {
     Place(&'a mut Expr),
     /// An assignment, before its target.
     Store(&'a Expr, &'a Expr),
-    /// A block starts, a local gets its name, and the block ends.
-    Open,
-    Bind(&'a str),
-    Close,
 }
 pub(super) type Visit<'a> = dyn FnMut(Node<'_>) -> Result<(), String> + 'a;
 
@@ -320,7 +316,7 @@ fn walk_function(function: &mut RawFunction, visit: &mut Visit<'_>) -> Result<()
     walk_defaults(&mut function.type_parameters, visit)?;
     walk_parameters(&mut function.params, visit)?;
     visit(Node::Type(&mut function.result))?;
-    walk_scope(names(&function.params), &mut function.body, visit)
+    walk_body(&mut function.body, visit)
 }
 pub(super) fn walk_fields(fields: &mut [RawField], visit: &mut Visit<'_>) -> Result<(), String> {
     for field in fields {
@@ -339,7 +335,7 @@ pub(super) fn walk_class(class: &mut RawClass, visit: &mut Visit<'_>) -> Result<
     }
     if let Some(constructor) = &mut class.constructor {
         walk_parameters(&mut constructor.params, visit)?;
-        walk_scope(names(&constructor.params), &mut constructor.body, visit)?;
+        walk_body(&mut constructor.body, visit)?;
     }
     class
         .implements
@@ -398,52 +394,24 @@ pub(super) fn walk_unit(unit: &mut RawUnit, visit: &mut Visit<'_>) -> Result<(),
         walk_defaults(&mut item.type_parameters, visit)?;
         item.types_mut().try_for_each(|ty| visit(Node::Type(ty)))?;
     }
-    for item in &mut unit.consts {
-        if let Some(ty) = &mut item.ty {
-            visit(Node::Type(ty))?;
-        }
-    }
     unit.targets
         .iter_mut()
         .try_for_each(|ty| visit(Node::Type(ty)))
 }
-fn names(parameters: &[Parameter]) -> impl Iterator<Item = &String> {
-    parameters.iter().map(|parameter| &parameter.name)
-}
-/// A block in which `names` are bound.
-fn walk_scope<'n>(
-    names: impl IntoIterator<Item = &'n String>,
-    body: &mut [Stmt],
-    visit: &mut Visit<'_>,
-) -> Result<(), String> {
-    visit(Node::Open)?;
-    names
-        .into_iter()
-        .try_for_each(|name| visit(Node::Bind(name)))?;
-    walk_statements(body, visit)?;
-    visit(Node::Close)
-}
 pub(super) fn walk_body(body: &mut [Stmt], visit: &mut Visit<'_>) -> Result<(), String> {
-    walk_scope([], body, visit)
-}
-fn walk_statements(body: &mut [Stmt], visit: &mut Visit<'_>) -> Result<(), String> {
     body.iter_mut()
         .try_for_each(|statement| walk_statement(statement, visit))
 }
 fn walk_statement(statement: &mut Stmt, visit: &mut Visit<'_>) -> Result<(), String> {
     match statement {
-        Stmt::Let(name, ty, value, _) => {
+        Stmt::Let(_, ty, value, _) => {
             if let Some(ty) = ty {
                 visit(Node::Type(ty))?;
             }
-            walk_expr(value, visit)?;
-            visit(Node::Bind(name))
+            walk_expr(value, visit)
         }
-        Stmt::TupleLet(names, value, _) => {
-            walk_expr(value, visit)?;
-            names.iter().try_for_each(|name| visit(Node::Bind(name)))
-        }
-        Stmt::InitField(_, value)
+        Stmt::TupleLet(_, value, _)
+        | Stmt::InitField(_, value)
         | Stmt::Panic(value)
         | Stmt::Throw(value)
         | Stmt::Raise(value)
@@ -459,44 +427,43 @@ fn walk_statement(statement: &mut Stmt, visit: &mut Visit<'_>) -> Result<(), Str
             walk_expr(value, visit)
         }
         Stmt::For(init, condition, step, body) => {
-            visit(Node::Open)?;
             walk_statement(init, visit)?;
             walk_expr(condition, visit)?;
             walk_body(step, visit)?;
-            walk_body(body, visit)?;
-            visit(Node::Close)
+            walk_body(body, visit)
         }
-        Stmt::ForEach(name, _, values, body) => {
+        Stmt::ForEach(_, _, values, body) => {
             walk_expr(values, visit)?;
-            walk_scope([&*name], body, visit)
+            walk_body(body, visit)
         }
         Stmt::Loop(body) => walk_body(body, visit),
         Stmt::Break | Stmt::Continue | Stmt::Cooperate | Stmt::Cover(_) => Ok(()),
         Stmt::ActorMatch(value, arms) => {
             walk_expr(value, visit)?;
-            for (ty, name, body) in arms {
+            for (ty, _, body) in arms {
                 visit(Node::Type(ty))?;
-                walk_scope([&*name], body, visit)?;
+                walk_body(body, visit)?;
             }
             Ok(())
         }
         Stmt::TryWriteMatch(value, arms) => {
             walk_expr(value, visit)?;
             arms.iter_mut()
-                .try_for_each(|(_, name, body)| walk_scope(&*name, body, visit))
+                .try_for_each(|(_, _, body)| walk_body(body, visit))
         }
         Stmt::EnumMatch(value, arms) => {
             walk_expr(value, visit)?;
             for (pattern, body) in arms {
-                walk_pattern(pattern, visit)?;
+                if let Some(guard) = pattern.guard_mut() {
+                    walk_expr(guard, visit)?;
+                }
                 walk_body(body, visit)?;
-                visit(Node::Close)?;
             }
             Ok(())
         }
-        Stmt::Try(body, name, catch) => {
+        Stmt::Try(body, _, catch) => {
             walk_body(body, visit)?;
-            walk_scope([&*name], catch, visit)
+            walk_body(catch, visit)
         }
         Stmt::TaskScope(body) => walk_body(body, visit),
         Stmt::Protect(body, cleanup) => {
@@ -505,8 +472,7 @@ fn walk_statement(statement: &mut Stmt, visit: &mut Visit<'_>) -> Result<(), Str
                 visit(Node::Type(ty))?;
                 walk_expr(value, visit)?;
             }
-            let names = cleanup.captures.iter().map(|(name, _, _)| name);
-            walk_scope(names, &mut cleanup.body, visit)
+            walk_body(&mut cleanup.body, visit)
         }
         Stmt::Return(value) => value
             .iter_mut()
@@ -516,17 +482,6 @@ fn walk_statement(statement: &mut Stmt, visit: &mut Visit<'_>) -> Result<(), Str
             walk_body(yes, visit)?;
             walk_body(no, visit)
         }
-    }
-}
-/// Opens the block of a match arm.
-fn walk_pattern(pattern: &mut enums::Pattern, visit: &mut Visit<'_>) -> Result<(), String> {
-    visit(Node::Open)?;
-    pattern
-        .names()
-        .try_for_each(|name| visit(Node::Bind(name)))?;
-    match pattern.guard_mut() {
-        Some(guard) => walk_expr(guard, visit),
-        None => Ok(()),
     }
 }
 pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), String> {
@@ -543,16 +498,11 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
         Expr::IsError(_, ty) | Expr::Caught(_, Some(ty)) => visit(Node::Type(ty)),
         Expr::Member(value, _)
         | Expr::Prefix(_, value)
+        | Expr::Lambda(_, _, value)
         | Expr::NamedArg(_, value)
         | Expr::Cover(_, value)
         | Expr::SelectPlan(value)
         | Expr::Early(value) => walk_expr(value, visit),
-        Expr::Lambda(name, _, value) => {
-            visit(Node::Open)?;
-            visit(Node::Bind(name))?;
-            walk_expr(value, visit)?;
-            visit(Node::Close)
-        }
         Expr::Function(lambda) => {
             for (ty, _) in &mut lambda.params {
                 if let Some(ty) = ty {
@@ -562,8 +512,7 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
             if let Some(ty) = &mut lambda.result {
                 visit(Node::Type(ty))?;
             }
-            let names = lambda.params.iter().map(|(_, name)| name);
-            walk_scope(names, &mut lambda.body, visit)
+            walk_body(&mut lambda.body, visit)
         }
         Expr::Index(left, right)
         | Expr::Binary(_, left, right)
@@ -594,15 +543,11 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
             walk_expr(yes, visit)?;
             walk_expr(no, visit)
         }
-        Expr::StateGuard(_, name, body, result) => {
-            // The result sees what the body binds.
-            visit(Node::Open)?;
-            visit(Node::Bind(name))?;
-            walk_statements(body, visit)?;
+        Expr::StateGuard(_, _, body, result) => {
+            walk_body(body, visit)?;
             result
                 .iter_mut()
-                .try_for_each(|value| walk_expr(value, visit))?;
-            visit(Node::Close)
+                .try_for_each(|value| walk_expr(value, visit))
         }
         Expr::PipeBuffer(ty, value) | Expr::ChannelNew(ty, value) => {
             visit(Node::Type(ty))?;
@@ -622,10 +567,7 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
                 if let Some(ty) = &mut arm.annotation {
                     visit(Node::Type(ty))?;
                 }
-                visit(Node::Open)?;
-                visit(Node::Bind(&arm.binding))?;
                 walk_expr(&mut arm.arm, visit)?;
-                visit(Node::Close)?;
             }
             Ok(())
         }
@@ -642,9 +584,10 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
             }
             walk_expr(value, visit)?;
             for (pattern, value) in arms {
-                walk_pattern(pattern, visit)?;
+                if let Some(guard) = pattern.guard_mut() {
+                    walk_expr(guard, visit)?;
+                }
                 walk_expr(value, visit)?;
-                visit(Node::Close)?;
             }
             Ok(())
         }
@@ -1027,7 +970,7 @@ impl Expander {
             Node::Type(ty) => self.ty(unit, ty),
             Node::Expr(Expr::Call(callee, arguments)) => self.callee(unit, callee, arguments.len()),
             Node::Expr(Expr::Member(owner, _)) => self.variant(unit, owner),
-            _ => Ok(()),
+            Node::Expr(_) | Node::Place(_) | Node::Store(..) => Ok(()),
         }
     }
     /// `Poll.Ready` where `Poll` is generic. The type arguments that are not
