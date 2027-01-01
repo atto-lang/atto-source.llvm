@@ -1,0 +1,23 @@
+// order: caught requires 1 | caught ensures 2 | caught invariant 3 | caught unreachable 4 | done
+// never: WRONG
+import module contracts from "atto.alloc/contracts";
+// A check that fails throws its message; one that holds does nothing.
+fnc failing(int which): void {
+  val number = " " + to_string(which);
+  if which == 1 do contracts.requires(which != 1, "requires" + number); fi
+  if which == 2 do contracts.ensures(which != 2, "ensures" + number); fi
+  if which == 3 do contracts.invariant(which != 3, "invariant" + number); fi
+  if which == 4 do contracts.unreachable("unreachable" + number); fi
+}
+pub susp fnc main(): int {
+  contracts.requires(true, "WRONG");
+  contracts.ensures(true, "WRONG");
+  contracts.invariant(true, "WRONG");
+  if !contracts.check(true) || contracts.check(false) do return 1; fi
+  if !contracts.check_message(true, "kept") || contracts.check_message(false, "kept") do return 2; fi
+  for (let int which = 1; which <= 4; set which <- which + 1) do
+    try { failing(which); stdio.println("WRONG"); } catch (e) { stdio.println("caught " + e.message); }
+  done
+  stdio.println("done");
+  return 42;
+}

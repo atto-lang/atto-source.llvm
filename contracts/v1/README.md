@@ -10,18 +10,19 @@ docs/grammar remain the current reference for source semantics.
   (deliberately adds path/ID/provenance constraints beyond TypeSpec's basic shapes).
 - `cases.json`: normative admission outcome, independent of backend availability.
 - `fixtures/*.ores`: one executable/negative source corpus, no host dependencies.
-- `run.py`: backend-independent admission runner; outputs structured JSON reports.
+- `tools/conformance` (command `admission`): backend-independent admission runner; outputs structured JSON reports.
 
 ## Run
 
 ```sh
-python3 -m pip install 'jsonschema>=4.20,<5'
-python3 contracts/v1/run.py --validate
-python3 contracts/v1/run.py --backend llvm \
+cargo build --release --locked --manifest-path tools/conformance/Cargo.toml
+PATH="$PWD/tools/conformance/target/release:$PATH"
+atto-conformance admission --validate
+atto-conformance admission --backend llvm \
   --command './build/oreslang-llvmc {source}' \
   --report build/conformance-llvm.json
-# In the Java repository, after Maven dependencies are available:
-python3 contracts/v1/run.py --backend graal \
+# With a compiler from the Java repository, after Maven dependencies are available:
+atto-conformance admission --backend graal \
   --command 'mvn -B -ntp -q -DskipTests exec:java -Dexec.args="--check {source}"' \
   --report target/conformance-graal.json
 ```
@@ -51,7 +52,7 @@ npm run build  # emits TypeSpec JSON Schema models
   `9d189677471398c98eb0995e15b711e1d08966ac` and LLVM reference
   `24043787e460388ef18a93b867c2803e29ec43f4` are baseline snapshots,
   **not** a claim that later heads passed.
-- `--command` is tokenized with shlex, no shell; the explicit trusted compiler
+- `--command` is split into words without a shell; the explicit trusted compiler
   command supplies exactly one `{source}` substitution. Never execute guest
   code in the admission probe. Runtime isolation and execution suites are
   a separate, stronger test tier.

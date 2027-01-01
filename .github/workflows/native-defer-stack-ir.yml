@@ -6,6 +6,7 @@ on:
       - 'tests/native-defer-pipeline-trace.sh'
       - 'tests/native-defer-stack-ir.mjs'
       - 'tests/native-defer-stack-cfg.mjs'
+      - 'tests/native-defer-cleanup-node.mjs'
       - 'tests/fixtures/native-defer-pipeline-capture.atto'
       - '.github/workflows/native-defer-stack-ir.yml'
   workflow_dispatch:
