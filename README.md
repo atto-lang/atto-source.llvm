@@ -76,6 +76,19 @@ This README describes the repository's intended responsibilities. Feature suppor
 - [Platform conformance](https://github.com/atto-lang/atto-platform-conformance)
 - [Commercial infrastructure](https://github.com/atto-co)
 
+## LLVM ORC JIT (opt-in compiled execution)
+
+`oreslang-llvmc --jit path/to/program.ores` executes the existing
+compiler-generated, verified **host** IR through LLVM ORC LLJIT and returns
+the generated native `main()` status. Default `oreslang-llvmc` still emits IR,
+and `scripts/compile-aot.sh` still produces a separate AOT executable.
+This is **not** Truffle-style self-profiling/tiered compilation, a safe
+untrusted-actor isolate, async lowering or Java/GraalVM behavioral parity.
+Unsupported dependencies and non-host modes fail closed.
+
+See [trusted ORC JIT execution contract](docs/ORC_JIT_HOST_SOURCE.md)
+and the `native_orc_jit_compiled_source` CTest execution gate.
+
 ## Repository ownership and contribution routing
 
 **Belongs here:** LLVM frontend/lowering, native code generation, ownership and borrow checks, tenant/actor heap and stack ABI, native toolchains and sanitizer-backed execution.

@@ -77,7 +77,7 @@ inline std::uint64_t next_slab_issuer() noexcept {
 enum class SlabStatus : std::uint8_t {
     Ok,
     OutOfMemory,      // reservation exhausted
-    BudgetExceeded,   // committing more would exceed the actor budget
+    BudgetExceeded,   // committing more would exceed the actor budget or the shared one
     InvalidSize,
     InvalidAlignment, // > 64, or not a power of two
     InvalidRef,       // null, foreign, unallocated, interior or freed
@@ -85,6 +85,26 @@ enum class SlabStatus : std::uint8_t {
     HandleTableFull,  // no free handle slot (live or quarantined)
     CommitFailed,     // the OS refused to commit
     Retired,
+};
+
+// One limit for many heaps, each with its own owner. A heap is charged before
+// it commits memory, and gives the charge back once that memory is unmapped.
+class SlabSharedBudget final {
+    std::atomic<std::size_t> used_{0};
+    const std::size_t limit_;
+public:
+    explicit SlabSharedBudget(std::size_t limit) noexcept : limit_(limit) {}
+    std::size_t used() const noexcept { return used_.load(std::memory_order_relaxed); }
+    std::size_t limit() const noexcept { return limit_; }
+    // All of it, or nothing.
+    bool charge(std::size_t bytes) noexcept {
+        std::size_t used = used_.load(std::memory_order_relaxed);
+        do {
+            if (bytes > limit_ - used) return false; // used never passes limit_
+        } while (!used_.compare_exchange_weak(used, used + bytes, std::memory_order_relaxed));
+        return true;
+    }
+    void refund(std::size_t bytes) noexcept { used_.fetch_sub(bytes, std::memory_order_relaxed); }
 };
 
 struct ActorSlabHeapConfig final {
@@ -103,6 +123,9 @@ struct ActorSlabHeapConfig final {
     // copies. Off by default: it changes which offset a later allocation gets,
     // and the golden fixtures pin those across backends.
     bool merge_free_runs_backwards = false;
+    // Also charged for every commit of a heap with its own mapping. It must
+    // outlive the heap.
+    SlabSharedBudget* shared_budget = nullptr;
 };
 
 struct ActorSlabHeapStats final {
@@ -211,6 +234,7 @@ private:
     std::size_t granule_ = 0;
     std::size_t commit_alignment_ = kPageBytes;
     std::size_t committed_ = 0;
+    SlabSharedBudget* shared_ = nullptr;
     bool owns_mapping_ = false;
     bool merge_backwards_ = false;
     bool retired_ = false;
@@ -264,9 +288,17 @@ private:
             target = budget_;
         }
 #if ORES_SLAB_HEAP_HAS_MMAP
-        if (owns_mapping_ && ::mprotect(base_ + committed_, target - committed_,
-                                        PROT_READ | PROT_WRITE) != 0)
-            return SlabStatus::CommitFailed;
+        if (owns_mapping_) {
+            if (shared_ && !shared_->charge(target - committed_)) {
+                // No room for a whole granule: only the pages needed now.
+                target = (end + commit_alignment_ - 1) / commit_alignment_ * commit_alignment_;
+                if (!shared_->charge(target - committed_)) return SlabStatus::BudgetExceeded;
+            }
+            if (::mprotect(base_ + committed_, target - committed_, PROT_READ | PROT_WRITE) != 0) {
+                if (shared_) shared_->refund(target - committed_);
+                return SlabStatus::CommitFailed;
+            }
+        }
 #endif
         committed_ = target;
         stats_.committed_bytes = committed_;
@@ -426,6 +458,7 @@ private:
         base_ = base;
         reserve_ = reserve;
         budget_ = config.budget_bytes;
+        shared_ = config.shared_budget;
         merge_backwards_ = config.merge_free_runs_backwards;
         if (owns_mapping_) {
             if (budget_ > reserve_) budget_ = reserve_;
@@ -772,6 +805,18 @@ public:
 #endif
     }
 
+    // For a heap that is about to be replaced: what it has committed no longer
+    // counts against the shared limit, so the next one fits where this one
+    // did. Free pages go back to the OS now, the rest when it retires. Nothing
+    // more can be committed.
+    void yield_shared_budget() noexcept {
+        if (!shared_) return;
+        trim();
+        shared_->refund(committed_);
+        shared_ = nullptr;
+        budget_ = committed_;
+    }
+
     // Actor STOP / incarnation end: scrub and release everything. Idempotent.
     void retire() noexcept {
         if (base_ == nullptr) { retired_ = true; return; }
@@ -783,7 +828,10 @@ public:
             for (std::size_t i = 0; i < used; ++i) p[i] = std::byte{0};
         }
 #if ORES_SLAB_HEAP_HAS_MMAP
-        if (owns_mapping_) ::munmap(base_, reserve_); // pages vanish; nothing to scrub
+        if (owns_mapping_) {
+            ::munmap(base_, reserve_); // pages vanish; nothing to scrub
+            if (shared_) shared_->refund(committed_);
+        }
 #endif
         base_ = nullptr;
         handles_ = nullptr;

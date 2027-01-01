@@ -172,7 +172,7 @@ jobs:
           cmake --build build --target oreslang-llvmc --parallel 2
           node tests/checked_i32_shared_matrix.mjs build/oreslang-llvmc clang-19
           test "$(git hash-object src/main/cpp/oreslang/backend/CheckedI32Source.hpp)" = 30ff7d57a784b4036176cec40dd1530b9d76a9ce
-          test "$(git hash-object src/main/cpp/oreslang/main.cpp)" = 51e27d0b53f0f498ba85bf7c45611710c6f31e47
+          test "$(git hash-object src/main/cpp/oreslang/main.cpp)" = 206cad08ec2639eb776e2b2c0d916a117dd8bc97
           test "$(git hash-object tests/checked_i32_scale_emission.mjs)" = 099c7c31e0a74207c8200125ffa06f155f2e8f90
           node tests/checked_i32_scale_emission.mjs build/oreslang-llvmc clang-19 | tee "$RUNNER_TEMP/scale-emission.log"
           grep -Fx 'LLVM_I32_SCALE_EMISSION_PASS modules=120 values=1308 static_denials=120 retained=6' "$RUNNER_TEMP/scale-emission.log"

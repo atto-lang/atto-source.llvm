@@ -1,6 +1,7 @@
 #include "oreslang/frontend/NativeDependencyV1.hpp"
 #include "oreslang/frontend/ClosedMetadataScalarV1.hpp"
 #include "oreslang/backend/LlvmCodegen.hpp"
+#include "oreslang/backend/OrcJitRunner.hpp"
 #include "oreslang/backend/CheckedI32Source.hpp"
 #include "oreslang/frontend/CoveragePlanV1.hpp"
 #include "oreslang/backend/TypedOverflowRecoveryV1.hpp"
@@ -33,9 +34,12 @@
 #include "oreslang/frontend/LibraryProfile.hpp"
 #include "oreslang/frontend/CoreLibrarySources.hpp"
 #include "oreslang/runtime/TargetAbi.hpp"
+#include "oreslang/backend/EbpfXdpCodegen.hpp"
 #include "oreslang/runtime/DeploymentProfile.hpp"
+#include "oreslang/types/ScalarEffectIr.hpp"
 #include "oreslang/runtime/CoreLog.hpp"
 #include "oreslang/types/RealtimeAnalysis.hpp"
+#include "oreslang/types/NativeGuestCallGraphGate.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -56,10 +60,13 @@
 #include <utility>
 #include <iterator>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <array>
 #include <string_view>
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/SHA256.h"
+#include "llvm/ADT/StringExtras.h"
 
 
 // Compiler failures can include guest-controlled tokens and filenames.
@@ -777,7 +784,7 @@ static void require_actor_region_v1_aot_graph(const oreslang::Program& program) 
     }
 }
 
-int main(int argc, char** argv) {
+static int compile_command(int argc, char** argv) {
     if (argc > 1 && (std::string_view(argv[1]) == "--native-dep-v1" ||
                      std::string_view(argv[1]) == "--native-session-v1"))
         return oreslang::native_dep_v1::run(argc, argv);
@@ -1027,7 +1034,7 @@ int main(int argc, char** argv) {
             if (compiler.empty())
                 throw std::runtime_error("cannot bind coverage to the compiler executable");
             const auto out = oreslang::emit_coverage_ir_v1(
-                source, argv[3], oreslang::package_interface::sha256(compiler));
+                source, argv[3], llvm::toHex(llvm::SHA256::hash(compiler), /*LowerCase=*/true));
             // Never overwrite a map: runs already recorded may name it.
             std::unique_ptr<std::FILE, int (*)(std::FILE*)> map(std::fopen(argv[4], "wx"), std::fclose);
             if (!map || std::fwrite(out.map.data(), 1, out.map.size(), map.get()) != out.map.size() ||
@@ -1453,6 +1460,7 @@ int main(int argc, char** argv) {
     bool experimental_nominal_enum_v1 = false;
     bool experimental_rt_scalar_loop = false;
     bool experimental_pointer_int_aot = false;
+    bool bounded_guest_recursion = false;
     bool experimental_static_ffi_i64 = false;
     bool static_ffi_i64_capability = false;
     bool actor_region_v1_guest = false; // opt-in compiler-backed native class proof
@@ -1480,6 +1488,9 @@ int main(int argc, char** argv) {
     bool bounded_allocator_provider = false;
     bool rt_check_only = false;
     bool analyze_only = false;
+    bool emit_scalar_effect_ir = false;
+    bool experimental_ebpf_xdp_ir = false;
+    std::string deployment_profile;
     bool frontend_check_only = false;
     bool emit_protocol_actors = false;
     bool gpu_g1_kernel_ir = false;
@@ -1611,6 +1622,14 @@ int main(int argc, char** argv) {
         } else if (arg == "--analyze") {
             if (analyze_only) { std::cerr << "duplicate analyze option\n"; return 2; }
             analyze_only = true;
+        } else if (arg == "--experimental-ebpf-xdp-ir") {
+            if (experimental_ebpf_xdp_ir) {
+                std::cerr << "duplicate experimental eBPF XDP IR option\n"; return 2;
+            }
+            experimental_ebpf_xdp_ir = true;
+        } else if (arg == "--emit-scalar-effect-ir") {
+            if (emit_scalar_effect_ir) { std::cerr << "duplicate effect-IR option\n"; return 2; }
+            emit_scalar_effect_ir = true;
         } else if (arg == "--emit-protocol-actors") {
             if (emit_protocol_actors) { std::cerr << "duplicate protocol artifact option\n"; return 2; }
             emit_protocol_actors = true;
@@ -1690,10 +1709,13 @@ int main(int argc, char** argv) {
             // generic host IR is never evidence of a qualified XDP, Linux
             // carrier, FPGA or ASIC artifact. Until a certified emitter and
             // its independent validators exist, refuse before source I/O.
+            if (!deployment_profile.empty()) {
+                std::cerr << "duplicate deployment profile option\n"; return 2;
+            }
             try {
                 const auto profile = oreslang::DeploymentProfile::parse(
                     arg.substr(std::string_view("--deployment-profile=").size()));
-                profile.require_certified_emitter();
+                deployment_profile = std::string(profile.name());
             } catch (const std::exception& error) {
                 std::cerr << error.what() << '\n';
                 return 2;
@@ -1715,6 +1737,11 @@ int main(int argc, char** argv) {
                 std::cerr << "duplicate rt scalar loop option\n"; return 2;
             }
             experimental_rt_scalar_loop = true;
+        } else if (arg == "--bounded-guest-recursion") {
+            if (bounded_guest_recursion) {
+                std::cerr << "duplicate bounded guest recursion option\n"; return 2;
+            }
+            bounded_guest_recursion = true;
         } else if (arg == "--experimental-nominal-enum-v1") {
             if (experimental_nominal_enum_v1) {
                 std::cerr << "duplicate nominal enum v1 option\n"; return 2;
@@ -2025,6 +2052,36 @@ int main(int argc, char** argv) {
                 oreslang::frontend::CoreProviderRequirement::Allocator)
             : 0u;
 
+    // Explicit experimental XDP IR is a development artifact only. It does not
+    // certify verifier acceptance or authorize kernel attachment.
+    const bool ebpf_xdp_target = deployment_profile == "ebpf-xdp" && experimental_ebpf_xdp_ir &&
+        !target_seen && !experimental_owned_int && !experimental_rt_scalar_loop &&
+        !experimental_pointer_int_aot && !experimental_static_ffi_i64 && !tree_shake &&
+        !native_hard_rt_profile && !rt_check_only && !rt_entry_seen && !rt_report_seen &&
+        !analyze_only && !frontend_check_only && !emit_scalar_effect_ir &&
+        !constraint_descriptors_only && !isolate_entry_seen && !source_log_manifest_seen &&
+        !allocator_provider_seen && !tenant_vm_guest && !freestanding;
+    if (experimental_ebpf_xdp_ir && !ebpf_xdp_target) {
+        std::cerr << "experimental eBPF XDP IR requires only --deployment-profile=ebpf-xdp (no --target or runtime experiments)\n";
+        return 2;
+    }
+    if (!deployment_profile.empty() && !ebpf_xdp_target) {
+        try {
+            oreslang::DeploymentProfile::parse(deployment_profile).require_certified_emitter();
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return 2;
+        }
+    }
+    if (emit_scalar_effect_ir &&
+            (analyze_only || frontend_check_only || constraint_descriptors_only ||
+             tree_shake || !tree_shake_roots.empty() || experimental_owned_int ||
+             experimental_rt_scalar_loop || native_hard_rt_profile || rt_check_only ||
+             rt_entry_seen || rt_report_seen || target_seen || isolate_entry_seen ||
+             source_log_manifest_seen || allocator_provider_seen)) {
+        std::cerr << "scalar effect-IR export requires default host target and no other profile\n";
+        return 2;
+    }
     if (analyze_only &&
             (constraint_descriptors_only || rt_check_only || rt_entry_seen ||
              rt_report_seen || native_hard_rt_profile || experimental_owned_int ||
@@ -2085,7 +2142,7 @@ int main(int argc, char** argv) {
     if (admittedLevel != oreslang::CoreLog::Level::Off)
         coreLog.reset(new (std::nothrow) oreslang::CoreLog(admittedLevel));
     if (path == nullptr) {
-        std::cerr << "usage: oreslang-llvmc [--guest-abi=tenant-vm|atto-wasm-actor-v1] [--experimental-pointer-int-aot] [--experimental-nominal-enum-v1] [--experimental-static-ffi-i64-aot] [--ffi-grant=atto.math.i64.v1] [--release|--strict-aot|--hard-rt] [--freestanding] [--deployment-profile=ebpf-xdp|ebpf-tc|carrier-linux|fpga-hls|asic-rtl (not yet certified)] [--allocator-provider=bounded-arena] [--library-profile=core|std] [--constraint-descriptors] [--aot-profile=sealed-scalar-v1|sealed-class-fields-v1|actor-region-v1] [--tree-shake] [--tree-shake-root=name ...] [--profile=native-hard-rt] [--check|--analyze] [--rt-check] [--rt-entry=name/arity] [--rt-report=path] [--target=host|wasm32|wasm32-unknown-unknown|thumbv7m-none-eabi|x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|i686-unknown-linux-gnu|armv7-unknown-linux-gnueabihf] [--experimental-owned-int] [--experimental-rt-scalar-loop] [--isolate-entry=name --tenant-execution=trusted|untrusted] [--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] <source.atto|source.ores>\n"
+        std::cerr << "usage: oreslang-llvmc [--jit] [--bounded-guest-recursion] [--experimental-ebpf-xdp-ir] [--emit-scalar-effect-ir] [--guest-abi=tenant-vm|atto-wasm-actor-v1] [--experimental-pointer-int-aot] [--experimental-nominal-enum-v1] [--experimental-static-ffi-i64-aot] [--ffi-grant=atto.math.i64.v1] [--release|--strict-aot|--hard-rt] [--freestanding] [--deployment-profile=ebpf-xdp|ebpf-tc|carrier-linux|fpga-hls|asic-rtl (not yet certified)] [--allocator-provider=bounded-arena] [--library-profile=core|std] [--constraint-descriptors] [--aot-profile=sealed-scalar-v1|sealed-class-fields-v1|actor-region-v1] [--tree-shake] [--tree-shake-root=name ...] [--profile=native-hard-rt] [--check|--analyze] [--rt-check] [--rt-entry=name/arity] [--rt-report=path] [--target=host|wasm32|wasm32-unknown-unknown|thumbv7m-none-eabi|x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|i686-unknown-linux-gnu|armv7-unknown-linux-gnueabihf] [--experimental-owned-int] [--experimental-rt-scalar-loop] [--isolate-entry=name --tenant-execution=trusted|untrusted] [--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] <source.atto|source.ores>\n"
                   << "Supported: int functions/parameters, return arithmetic, and same-module calls.\n";
         return 2;
     }
@@ -2093,8 +2150,10 @@ int main(int argc, char** argv) {
     std::string source_namespace;
     try {
         std::cout.exceptions(std::ios::badbit | std::ios::failbit);
-        const std::size_t kMaxSourceBytes = cortex_m_target ? 128u * 1024u : 8u * 1024u * 1024u;
-        const char* source_overflow = cortex_m_target
+        const std::size_t kMaxSourceBytes = ebpf_xdp_target ? 16u * 1024u :
+            (cortex_m_target ? 128u * 1024u : 8u * 1024u * 1024u);
+        const char* source_overflow = ebpf_xdp_target
+            ? "eBPF XDP source exceeds 16 KiB admission limit" : cortex_m_target
             ? "cortex-m source exceeds 128 KiB limit"
             : "native source exceeds 8 MiB admission limit";
         const SourceIdentity expected_source_identity =
@@ -2106,7 +2165,8 @@ int main(int argc, char** argv) {
         require_valid_source_utf8(text);
         // A closed direct-ABI module has no imports, top-level execution,
         // effects, main, or hidden parameters. Do not bypass other modes:
-        // admit only the ordinary source, --check and one target selector.
+        // permit the already admitted hosted std default to be explicit.
+        // An allocator provider or freestanding ABI cannot enter this path.
         if (oreslang::has_direct_pair_formal(text)) {
             bool supported_host=false;
 #if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && defined(__GLIBC__)
@@ -2114,7 +2174,8 @@ int main(int argc, char** argv) {
 #endif
             for (int i=1; i<argc; ++i) {
                 const std::string_view option(argv[i]);
-                if (argv[i]!=path && option!="--check" && option!="--target=host" &&
+                if (argv[i]!=path && option!="--check" && option!="--library-profile=std" &&
+                    option!="--target=host" &&
                     option!="--target=x86_64-unknown-linux-gnu")
                     throw std::runtime_error("E_BYVAL_PROFILE: incompatible compiler option");
             }
@@ -2432,6 +2493,22 @@ int main(int argc, char** argv) {
             return print_native_analysis_v0(ast);
         }
 
+        if (ebpf_xdp_target) {
+            std::cout << oreslang::emit_experimental_ebpf_xdp_ir(ast);
+            std::cout.flush();
+            if (coreLog) coreLog->dump(stderr);
+            return 0;
+        }
+
+        if (emit_scalar_effect_ir) {
+            // Validate the same AST with the ordinary backend before exposing
+            // the conservative scalar effect model.
+            (void)oreslang::emit_verified_llvm_ir(ast, false, false);
+            std::cout << oreslang::emit_native_scalar_effect_ir_v1(ast);
+            std::cout.flush();
+            return 0;
+        }
+
         if (constraint_descriptors_only) {
             for (const auto& descriptor : ast.type_constraint_descriptors) {
                 std::cout << "descriptor\t"
@@ -2719,10 +2796,11 @@ int main(int argc, char** argv) {
                                     oreslang::Expression::Kind::Variable ||
                                 !arrays.count(call.left->name))
                             return false;
+                        const bool clear = call.name == "clear";
                         const std::size_t expected =
-                            call.name == "add" ? 1 :
+                            (call.name == "add" || call.name == "reserve") ? 1 :
                             (call.name == "set" ? 2 : 0);
-                        if (expected == 0 ||
+                        if ((!clear && expected == 0) ||
                                 call.arguments.size() != expected)
                             return false;
                         for (const auto& argument : call.arguments) {
@@ -2790,6 +2868,15 @@ int main(int argc, char** argv) {
             };
             for (const auto& fn : ast.functions) (void)walk(fn.name);
         }
+        // Opt-in: refuse recursion the bounded frame profile cannot prove, then
+        // let the backend stop a call chain deeper than 64 with exit status 75.
+        if (bounded_guest_recursion) {
+            if (wasm32_target || cortex_m_target || tenant_vm_guest || !ast.actors.empty())
+                throw std::runtime_error("--bounded-guest-recursion requires an actor-free host program");
+            (void)oreslang::require_native_guest_call_graph_bounded(ast, true);
+            ast.bounded_guest_recursion = true;
+        }
+
         if (tree_shake) {
             // Tree shaking is an optimization, not conditional compilation.
             // Validate/codegen the complete admitted source once before pruning
@@ -2883,4 +2970,52 @@ int main(int argc, char** argv) {
         if (coreLog) coreLog->dump(stderr);
         return 1;
     }
+}
+
+// --jit runs the ordinary compile with its output captured, then executes that
+// IR in process. The driver has many emission paths; capturing them all means
+// none can print IR and report success without executing the program.
+static int jit_command(int argc, char** argv) {
+    std::vector<char*> forwarded;
+    bool seen = false;
+    for (int i = 0; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (i && arg == "--jit") {
+            if (seen) { std::cerr << "duplicate JIT option\n"; return 2; }
+            seen = true;
+            continue;
+        }
+        if (i && !arg.empty() && arg[0] == '-' && arg != "--tree-shake" &&
+                arg.rfind("--tree-shake-root=", 0) != 0 && arg != "--target=host" &&
+                arg.rfind("--core-log-level=", 0) != 0 && arg != "--no-core-log") {
+            std::cerr << "ORC JIT requires a trusted host program without other compiler modes\n";
+            return 2;
+        }
+        forwarded.push_back(argv[i]);
+    }
+    const int count = static_cast<int>(forwarded.size());
+    forwarded.push_back(nullptr);
+    std::ostringstream captured;
+    int status = 0;
+    {
+        struct Redirect {
+            std::streambuf* previous;
+            explicit Redirect(std::streambuf* target) : previous(std::cout.rdbuf(target)) {}
+            ~Redirect() { std::cout.rdbuf(previous); }
+        } redirect(captured.rdbuf());
+        status = compile_command(count, forwarded.data());
+    }
+    if (status != 0) return status;
+    try {
+        return oreslang::execute_host_llvm_ir_with_orc(captured.str());
+    } catch (const std::exception& error) {
+        std::cerr << "oreslang-llvmc: " << error.what() << '\n';
+        return 1;
+    }
+}
+
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i)
+        if (std::string_view(argv[i]) == "--jit") return jit_command(argc, argv);
+    return compile_command(argc, argv);
 }

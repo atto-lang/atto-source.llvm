@@ -22,7 +22,7 @@ describe('event-sourced actors on the actor runtime', {concurrency: 2}, () => {
     mkdirSync(files);
     const {stdout} = await promisify(execFile)(host, ['check', files]);
     console.log(stdout.trim());
-    assert.equal(stdout.match(/^ok /gm).length, 8);
+    assert.equal(stdout.match(/^ok /gm).length, 11);
   });
 
   test('random kills lose and repeat no acknowledged command and no effect', async () => {

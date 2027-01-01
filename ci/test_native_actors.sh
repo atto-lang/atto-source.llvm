@@ -140,6 +140,12 @@ for iteration in $(seq 1 5); do
 done
 echo "PASS 5x 1600 C ABI concurrent sends, FIFO per actor, stale refs and deterministic drain"
 
+# Host ABI only. Exercise address transfer and restart against real mailboxes.
+clang -std=c11 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -Wall -Wextra -Werror runtime/actor_runtime.c tests/native_actor_address_v1.c \
+  -o "$work/address.exe"
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 timeout 30s "$work/address.exe"
+
 # Compile both LLVM IR and the native C runtime under sanitizers. Two
 # independently initialized actor arenas/threads must have no UB/memory bugs.
 target/release/atto-llvm tests/actors/pass/180-two-types-state.atto \

@@ -2,16 +2,18 @@
 // in one 32-bit actor heap (AttoActorMemoryV1.hpp).
 #include "oreslang/runtime/AttoActorMemoryV1.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 using atto::runtime::ActorMemory;
 
-static int checks = 0;
+static std::atomic<int> checks{0};
 #define REQUIRE(cond) do { ++checks; if (!(cond)) { \
     std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); std::exit(1); } } while (0)
 
@@ -160,6 +162,70 @@ static void refusal_changes_nothing() {
         REQUIRE(memory->allocate_frame(1 << 20, 16, blocks.back()));
     }
 }
+static void one_actor_limit() {
+    REQUIRE(!ActorMemory::set_limits(ActorMemory::least - 1, 0));
+    REQUIRE(!ActorMemory::set_limits(ActorMemory::limit + 1, 0));
+    REQUIRE(!ActorMemory::set_limits(ActorMemory::limit, ActorMemory::least - 1));
+    REQUIRE(ActorMemory::set_limits(300000, 0));
+    auto memory = ActorMemory::create(3);
+    REQUIRE(memory->set_text(1, std::string(200000, 'x')) && !memory->set_text(2, std::string(200000, 'y')));
+    REQUIRE(memory->committed_bytes() <= 300000 && ActorMemory::total_bytes() == 0);
+    REQUIRE(ActorMemory::set_limits(ActorMemory::limit, 0));
+}
+// Every byte an actor commits counts once, until its memory is gone.
+static void process_limit() {
+    constexpr size_t total = 1 << 20;
+    REQUIRE(ActorMemory::set_limits(ActorMemory::limit, total));
+    {
+        std::vector<std::unique_ptr<ActorMemory>> actors;
+        size_t sum = 0;
+        for (;;) {
+            auto memory = ActorMemory::create(3);
+            if (!memory) break;
+            sum += memory->committed_bytes();
+            REQUIRE(ActorMemory::total_bytes() == sum && sum <= total);
+            actors.push_back(std::move(memory));
+            REQUIRE(actors.size() <= total / 4096);
+        }
+        REQUIRE(actors.size() >= total / ActorMemory::least && ActorMemory::total_bytes() == sum);
+        // A refusal charges nothing, and room that one gives back is for anyone.
+        const std::string large(150000, 'z');
+        REQUIRE(!actors[0]->set_text(1, large) && ActorMemory::total_bytes() == sum);
+        for (int i = 0; i < 4; ++i) actors.pop_back();
+        REQUIRE(actors[0]->set_text(1, large) && ActorMemory::total_bytes() <= total);
+        actors[0]->commit(is_text);
+    }
+    REQUIRE(ActorMemory::total_bytes() == 0);
+    // An actor that filled the whole limit can still start again.
+    auto memory = ActorMemory::create(3);
+    REQUIRE(memory->set_text(1, "kept"));
+    memory->commit(is_text);
+    std::vector<uint32_t> frames;
+    for (uint32_t block = 0; memory->allocate_frame(60000, 16, block);) frames.push_back(block);
+    REQUIRE(ActorMemory::total_bytes() > total - 70000 && !ActorMemory::create(3) == (ActorMemory::total_bytes() == total));
+    for (const auto block : frames) memory->release_frame(block);
+    memory->yield_to_next();
+    REQUIRE(ActorMemory::total_bytes() == 0);
+    auto next = memory->restart(is_text);
+    REQUIRE(next && next->text(1) == "kept");
+    memory.reset();
+    REQUIRE(ActorMemory::total_bytes() == next->committed_bytes());
+    next.reset();
+    // Many actors at once never pass the limit, and lose or gain nothing.
+    std::vector<std::thread> threads;
+    std::atomic<size_t> refused{0};
+    for (int t = 0; t < 8; ++t)
+        threads.emplace_back([&, t] {
+            for (int round = 0; round < 300; ++round) {
+                auto mine = ActorMemory::create(3);
+                if (!mine || !mine->set_text(1, std::string(static_cast<size_t>(40000 * (t + 1)), 'a'))) ++refused;
+                REQUIRE(ActorMemory::total_bytes() <= total);
+            }
+        });
+    for (auto &thread : threads) thread.join();
+    REQUIRE(ActorMemory::total_bytes() == 0 && refused > 0);
+    REQUIRE(ActorMemory::set_limits(ActorMemory::limit, 0));
+}
 int main() {
     state_lives_in_the_heap();
     commit_and_rollback();
@@ -168,5 +234,7 @@ int main() {
     frames();
     growing_text();
     refusal_changes_nothing();
-    std::printf("ATTO_ACTOR_MEMORY_V1_PASS checks=%d\n", checks);
+    one_actor_limit();
+    process_limit();
+    std::printf("ATTO_ACTOR_MEMORY_V1_PASS checks=%d\n", checks.load());
 }

@@ -213,7 +213,30 @@ static void must_abort(int type) {
 }
 #endif
 
+/* clear() keeps the buffer, and also releases arrays owned by the elements. */
+static void clear_releases_owned_children(void) {
+    OresNativeIntArrayRegion* region = oreslang_int_array_region_open();
+    OresNativeIntArrayHandle parent = oreslang_int_array_new(region);
+    for (int round = 0; round < 3; ++round) {
+        /* 40 children per round pass the 64-place limit unless clear() frees them. */
+        for (int64_t i = 0; i < 40; ++i) {
+            OresNativeIntArrayHandle child = oreslang_int_array_new(region);
+            oreslang_int_array_add(region, child, i);
+            OresNativeIntArrayHandle* places[] = {&child};
+            require(oreslang_int_array_try_add_owned(region, parent, (int64_t)child, 1, places) ==
+                ORES_NATIVE_ARRAY_OK);
+        }
+        oreslang_int_array_clear(region, parent);
+        require(oreslang_int_array_length(region, parent) == 0);
+    }
+    oreslang_int_array_add(region, parent, 42);
+    require(oreslang_int_array_get(region, parent, 0) == 42);
+    oreslang_int_array_drop(region, parent);
+    oreslang_int_array_region_close(region);
+}
+
 int main(void) {
+    clear_releases_owned_children();
     positives();
     extended_region_forests();
     checked_copy_boundaries();

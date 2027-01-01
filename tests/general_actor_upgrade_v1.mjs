@@ -107,9 +107,12 @@ const workerImages = async (app) => (await app.ask('actors')).filter((line) => l
 const fleets = new Set(['a type is rolled out by share', 'a rollout migrates state', 'a rollout reports failed migrations',
   'a healthy canary goes to everyone', 'an unhealthy canary is taken back', 'a canary needs evidence in time', 'a failed migration ends a canary',
   'the operator overrules a canary']);
-const stores = new Set(['state moves by a block and back', 'a failed block keeps code and state', 'a block that fills the heap keeps code and state', 'a migration waits for suspended receives',
+const stores = new Set(['state moves by a block and back', 'a failed block keeps code and state', 'a block that fills the heap keeps code and state', 'an upgrade past the limit of the process keeps code and state', 'a migration waits for suspended receives',
   'a drain that takes too long is given up', 'a restart keeps migrated state', 'migrations under load']);
-const drains = { 'a drain that takes too long is given up': '200' };
+const launch = {
+  'a drain that takes too long is given up': ['--actor-drain-ms', '200'],
+  'an upgrade past the limit of the process keeps code and state': ['--actor-heaps-total-bytes', String(76 << 20)],
+};
 const shelfRuns = new Set(['arrays stay with the actor', 'a suspended receive replaces an array']);
 const scenarios = {
   // Idle upgrade, new code on kept state, rollback, unload.
@@ -394,6 +397,21 @@ const scenarios = {
     assert(app.errors.includes('actor Store could not migrate its state and keeps its old code'), app.errors);
     assert(!app.errors.includes('restarted'), app.errors);
   },
+  // The actor has both heaps for a moment, and its state fits only once.
+  async 'an upgrade past the limit of the process keeps code and state'(app, images) {
+    const { id: store } = await app.actor('Store');
+    const grows = await app.load(images.storeGrows), once = await app.load(images.store2);
+    await app.done(`publish ${store} ${grows} 1`, 'ok generation=2');
+    await app.adopted('Store', 2);
+    for (let i = 0; i < 21; ++i) app.send('abc');
+    app.send('add'); await app.line('v1 grown 1 shut added1');
+    await app.done(`publish ${store} ${once} 2`, 'ok generation=3');
+    assert.equal((await app.adopted('Store', 3)).failed, 3);
+    app.send('add'); await app.line('v1 grown 2 open added1');
+    await app.finish();
+    assert(app.errors.includes('actor Store could not migrate its state and keeps its old code'), app.errors);
+    assert(!app.errors.includes('restarted'), app.errors);
+  },
   async 'a migration waits for suspended receives'(app, images) {
     const id = await app.load(images.store2), { id: store } = await app.actor('Store');
     app.send('slow'); await app.line('v1 waits');
@@ -637,7 +655,7 @@ try {
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let next; (next = cases.shift());) {
       const [name, count] = next, app = new Running(fleets.has(name) ? fleetBinary : stores.has(name) ? storeBinary : shelfRuns.has(name) ? shelfBinary : binary,
-        count, drains[name] ? ['--actor-drain-ms', drains[name]] : []);
+        count, launch[name]);
       try {
         await app.line('ready');
         await scenarios[name](app, images);

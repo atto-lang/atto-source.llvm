@@ -25,5 +25,5 @@ pub fn run(h: &mut Harness) {
         &[], Some("E_NEW_REQUIRED"));
     h.negative("suspending_native_await_rejected",
         "pub suspends fnc main(): int { let Task<int> pending = task { ^ 41; }; val answer: int = await pending; ^ answer; }\n",
-        &[], Some("suspension-aware borrow checking"));
+        &[], Some("closed root requires"));
 }

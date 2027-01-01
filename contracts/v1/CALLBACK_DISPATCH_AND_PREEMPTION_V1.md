@@ -50,3 +50,9 @@ cooperative yields, and explicit uncooperative-code/proof limits. Runtime resume
 tickets and independent event callbacks require different admission rules. Java
 has an additive host event adapter; this does not certify source callback syntax
 or native/backend parity.
+
+## Callback context and tracing
+
+Execution identity, callback provenance and trace semantics are defined in
+[the callback context and tracing contract](CALLBACK_CONTEXT_AND_TRACING_V1.md).
+Where the two overlap, both apply.

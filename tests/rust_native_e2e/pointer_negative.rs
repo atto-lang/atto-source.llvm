@@ -38,7 +38,7 @@ pub fn run(h: &mut Harness) {
         &[], None);
     h.negative("pointer_rejects_unary_address",
         &src("  p.write_at(0, 1);\n  val int first = &p;\n  p.close();", "first", 4),
-        &flag, Some("unsupported oreslang token"));
+        &flag, Some("no unary address-of"));
     h.negative("pointer_singleton_read_multi",
         &src("  p.write_at(0, 42);\n  val int first = p.read();\n  p.close();", "first", 2),
         &flag, Some("read requires singleton allocation"));

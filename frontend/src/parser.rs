@@ -31,6 +31,7 @@ pub const MAX_TREE_HEIGHT: u32 = 256;
 
 /// Words reserved by the reference lexer (spec chapter 16 keyword table).
 const RESERVED: &[&str] = &[
+    "unsafe",
     "define",
     "def",
     "module",
@@ -4234,6 +4235,50 @@ impl Parser {
             c = Expr { kind: ExprKind::Call(name, args), pos };
         }
         self.height -= links;
+        // Right associative: f <| g <| x is f(g(x)); retain existing
+        // checked call/type/overflow semantics. Mixed bare |> / <| is
+        // deliberately rejected instead of silently reordering effects.
+        if *self.peek() == Tok::PipeLt {
+            let pos = self.pos();
+            if links != 0 {
+                return Err(Diagnostic::new(pos, "E_PIPE_DIRECTION",
+                    "mixing '|>' and '<|' without parentheses is ambiguous"));
+            }
+            let (name, mut args) = match c.kind {
+                ExprKind::Var(name) => (name, Vec::new()),
+                ExprKind::Call(name, args) => (name, args),
+                _ => return Err(unsupported(pos, "reverse-pipeline callee other than a named function")),
+            };
+            if args.len() >= MAX_PARAMS {
+                return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "pipeline exceeds call argument limit"));
+            }
+            self.advance();
+            let rhs_start = self.i;
+            self.enter()?;
+            let argument = self.parse_ternary();
+            self.leave();
+            let argument = argument?;
+            // A reverse right operand may contain a grouped forward pipe,
+            // but an unparenthesized mixed chain has no defined ordering.
+            let mut group_depth = 0usize;
+            for token in &self.toks[rhs_start..self.i] {
+                match &token.tok {
+                    Tok::LParen | Tok::LBracket | Tok::LBrace => group_depth += 1,
+                    Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                        group_depth = group_depth.saturating_sub(1);
+                    }
+                    Tok::PipeGt if group_depth == 0 => return Err(Diagnostic::new(
+                        token.pos, "E_PIPE_DIRECTION",
+                        "mixing '<|' and '|>' without parentheses is ambiguous",
+                    )),
+                    _ => {}
+                }
+            }
+            self.grow(1)?;
+            args.insert(0, argument);
+            c = Expr { kind: ExprKind::Call(name, args), pos };
+            self.height -= 1;
+        }
         match self.peek() {
             Tok::Pipe => {
                 return Err(Diagnostic::new(
@@ -5011,6 +5056,7 @@ fn describe(t: &Tok) -> String {
                 Tok::Question => "?",
                 Tok::Pipe => "|",
                 Tok::PipeGt => "|>",
+                Tok::PipeLt => "<|",
                 Tok::Amp => "&",
                 Tok::Caret => "^",
                 Tok::At => "@",

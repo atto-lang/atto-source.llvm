@@ -18,6 +18,12 @@ const MAX_NAME: usize = 64;
 /// Names the compiler or the platform owns; no file may redefine them.
 const FIXED_ROOTS: [&str; 5] = ["core", "alloc", "std", "main", "stdio"];
 
+/// The keyword table of spec chapter 16. The parser's own list leaves out `ifnot`
+/// and `unless`, and has `sync`, which the table does not reserve.
+fn keyword(name: &str) -> bool {
+    matches!(name, "ifnot" | "unless") || name != "sync" && crate::parser::is_reserved(name)
+}
+
 fn member_name(owner: &str, name: &str) -> String {
     // Each component carries its length, so `a.b` and `a_b` never collide.
     let owner: String = owner.split('.').map(|part| format!("{}_{part}_", part.len())).collect();
@@ -122,7 +128,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                     "file-local module must start with 'define [pub] module Name as' or 'define [pub] module Name {'",
                 ));
             }
-            if owner.split('.').any(|part| crate::parser::is_reserved(part) || matches!(part, "ifnot" | "unless")) || FIXED_ROOTS.contains(&owner.as_str()) {
+            if owner.split('.').any(keyword) || FIXED_ROOTS.contains(&owner.as_str()) {
                 return Err(Diagnostic::new(toks[name_index].pos, "E_RESERVED",
                     format!("'{owner}' cannot name a file-local module")));
             }

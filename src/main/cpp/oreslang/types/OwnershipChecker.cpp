@@ -1,4 +1,5 @@
 #include "oreslang/types/OwnershipChecker.hpp"
+#include "oreslang/types/StructuralFormalResolution.hpp"
 #include "oreslang/types/ActorSendOrder.hpp"
 #include "oreslang/types/NativeOwnershipJoin.hpp"
 #include "oreslang/types/PointerIntOwnership.hpp"
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -151,7 +153,28 @@ struct Loan {
     std::string projected_class;
     // Empty means a conservative root-wide loan.
     std::string direct_field;
+    std::size_t ticket = 0;
 };
+
+// Every loan, however it is taken, needs a ticket: release() refuses one without.
+std::size_t issue_loan_ticket(const Expression& expr, LocalOwnership& source, bool exclusive) {
+    if (source.next_loan_ticket == std::numeric_limits<std::size_t>::max())
+        reject(expr, "internal ownership error: loan identity space exhausted");
+    const std::size_t ticket = source.next_loan_ticket;
+    auto& live = exclusive ? source.live_exclusive_tickets : source.live_shared_tickets;
+    if (!live.insert(ticket).second)
+        reject(expr, "internal ownership error: duplicate loan identity");
+    ++source.next_loan_ticket;
+    return ticket;
+}
+
+// Loan of a whole array, for the array itself or for one of its elements.
+std::size_t take_array_loan(const Expression& expr, LocalOwnership& owner, bool exclusive) {
+    const std::size_t ticket = issue_loan_ticket(expr, owner, exclusive);
+    if (exclusive) owner.exclusive_loan = true;
+    else ++owner.shared_loans;
+    return ticket;
+}
 
 // Only named scalar storage and admitted scalar-class layouts are addressable.
 // A call loan lasts through evaluation of every later argument and the call.
@@ -222,6 +245,9 @@ Loan acquire(const Expression& expr, Mode expected, Locals& locals) {
     }
     if (conflict)
         reject(expr, "E_BORROW: conflicting active native borrow of '" + root->name + "'");
+    // Reserve the identity before mutating loan counters: insertion can
+    // allocate, and failure must leave the source state unchanged.
+    const std::size_t ticket = issue_loan_ticket(expr, source, exclusive);
     if (exclusive) {
         source.exclusive_loan = true;
         if (direct) source.direct_exclusive_loans.insert(projection);
@@ -232,12 +258,16 @@ Loan acquire(const Expression& expr, Mode expected, Locals& locals) {
     const auto child = source.subobjects.find(projection);
     return {root->name, exclusive, !projection.empty() && child == source.subobjects.end(),
         child == source.subobjects.end() ? std::string{} : child->second,
-        direct ? projection : std::string{}};
+        direct ? projection : std::string{}, ticket};
 }
 
 void release(const Loan& loan, Locals& locals) {
     auto& source = locals.at(loan.name);
+    // Validate the specific live ticket, not merely the total loan count, so a
+    // repeated or forged release is caught while other loans are still live.
     if (loan.exclusive) {
+        if (!source.exclusive_loan || source.live_exclusive_tickets.erase(loan.ticket) != 1)
+            throw std::logic_error("internal ownership error: releasing inactive exclusive loan");
         if (!loan.direct_field.empty()) {
             if (source.direct_exclusive_loans.erase(loan.direct_field) != 1)
                 throw std::runtime_error("internal native direct exclusive loan accounting");
@@ -246,8 +276,8 @@ void release(const Loan& loan, Locals& locals) {
             source.exclusive_loan = false;
         }
     } else {
-        if (source.shared_loans == 0)
-            throw std::runtime_error("internal native shared loan accounting");
+        if (source.shared_loans == 0 || source.live_shared_tickets.erase(loan.ticket) != 1)
+            throw std::logic_error("internal ownership error: releasing inactive shared loan");
         --source.shared_loans;
         if (!loan.direct_field.empty()) {
             auto slot = source.direct_shared_loans.find(loan.direct_field);
@@ -274,9 +304,13 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
         reject(expr, "invalid native named call argument layout");
 
     std::vector<Loan> loans;
+    // Allocate before taking any loan so an allocation failure cannot leave
+    // a partially reserved set of lexical call-argument loans behind.
+    loans.reserve(expr.arguments.size());
     std::vector<bool> assigned(parameters.size(), false);
     std::size_t positional = 0;
     bool named_seen = false;
+    try {
     for (std::size_t i = 0; i < expr.arguments.size(); ++i) {
         Expression& argument = *expr.arguments[i];
         const std::string label = expr.argument_names.empty()
@@ -325,10 +359,9 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
                 reject(argument, "array call loan mode mismatch");
             auto& owner = array_owner(*argument.left, locals, exclusive);
             const auto root = native_place(*argument.left).first;
-            if (exclusive) owner.exclusive_loan = true;
-            else ++owner.shared_loans;
+            const std::size_t ticket = take_array_loan(argument, owner, exclusive);
             argument.native_array_loan = true;
-            loans.push_back({root, exclusive, false, {}, {}});
+            loans.push_back({root, exclusive, false, {}, {}, ticket});
             continue;
         }
         // A new object may also go to a formal that writes it: nobody else has it.
@@ -448,9 +481,8 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
                 const bool exclusive = parameter.mode == Mode::BorrowMut;
                 auto& owner = array_owner(*element.left, locals, exclusive);
                 const auto place = native_place(*element.left);
-                if (exclusive) owner.exclusive_loan = true;
-                else ++owner.shared_loans;
-                loan = {place.first, exclusive, false, element.resolved_class, {}};
+                const std::size_t ticket = take_array_loan(argument, owner, exclusive);
+                loan = {place.first, exclusive, false, element.resolved_class, {}, ticket};
                 element.array_element_loan = true;
             } else {
                 loan = acquire(argument, parameter.mode, locals);
@@ -461,10 +493,20 @@ void check_call(const Expression& expr, Locals& locals, const Functions& functio
             // can coexist; aggregate reads/moves retain root-wide fencing.
             const std::string actual_class =
                 loan.projected_scalar_field ? std::string{} : !loan.projected_class.empty() ? loan.projected_class : source.class_name;
-            if (actual_class != parameter.class_name)
+            if (actual_class != parameter.class_name) {
+                release(loan, locals);
                 reject(argument, "ownership violation: borrowed argument type mismatch");
+            }
             loans.push_back(std::move(loan));
         }
+    }
+    } catch (...) {
+        // Preserve the loan-count invariant even if a later argument fails.
+        // The compiler currently aborts validation on an error, but future
+        // diagnostics/recovery must never observe leaked reservations.
+        for (auto it = loans.rbegin(); it != loans.rend(); ++it)
+            release(*it, locals);
+        throw;
     }
     for (auto it = loans.rbegin(); it != loans.rend(); ++it)
         release(*it, locals);
@@ -898,6 +940,15 @@ void set_ownership_check_order_observer(OwnershipCheckOrder* observer) {
 }
 
 void validate_i64_ownership(Program& program) {
+    // A re-validation attempt must revoke every stale lowering authorization
+    // before checking anything. Failed ownership admission therefore cannot
+    // leave executable Future-pipeline authority from an earlier pass.
+    for (auto& function : program.functions)
+        for (auto& pipeline : function.future_pipelines) {
+            pipeline.ownership_admitted = false;
+            pipeline.ownership_authority_fingerprint = 0;
+        }
+    reject_unlowered_structural_metadata(program);
     if (check_order_observer) *check_order_observer = OwnershipCheckOrder{true, false, {}};
     if (program.pointer_int_plan) {
         // Pointer<int> cannot be smuggled through an i64 scalar, class or
@@ -909,14 +960,6 @@ void validate_i64_ownership(Program& program) {
         pointer_int_aot::validate_ownership(*program.pointer_int_plan);
         return;
     }
-    // A re-validation attempt must revoke every stale lowering authorization
-    // before checking anything. Failed ownership admission therefore cannot
-    // leave executable Future-pipeline authority from an earlier pass.
-    for (auto& function : program.functions)
-        for (auto& pipeline : function.future_pipelines) {
-            pipeline.ownership_admitted = false;
-            pipeline.ownership_authority_fingerprint = 0;
-        }
     Functions functions;
     for (const auto& function : program.functions)
         functions.emplace(native_function_slot(function.name, function.parameters.size()), &function);
@@ -1065,8 +1108,10 @@ void validate_i64_ownership(Program& program) {
         ast_names::Names live_after;
         auto end_loan = [](const std::string& name, Locals& state) {
             auto& loan = state.at(name);
-            release({loan.class_loan_root, loan.mode == Mode::BorrowMut, false, loan.class_name, {}}, state);
+            release({loan.class_loan_root, loan.mode == Mode::BorrowMut, false, loan.class_name, {},
+                     loan.class_loan_ticket}, state);
             loan.class_loan_root.clear();
+            loan.class_loan_ticket = 0;
         };
         auto end_dead_loans = [&](const ast_names::Names& live, Locals& state) {
             if (!named_loans || loans_last_for_scope) return;
@@ -1095,6 +1140,7 @@ void validate_i64_ownership(Program& program) {
             entry.record_view = false;
             entry.mutable_owner = false;
             entry.class_loan_root = loan.name;
+            entry.class_loan_ticket = loan.ticket;
             entry.mutable_paths = owner.mutable_paths;
             entry.subobjects = owner.subobjects;
             entry.class_fields = owner.class_fields;
@@ -1200,9 +1246,16 @@ void validate_i64_ownership(Program& program) {
             if (!call.left)
                 reject(call, "native array mutation requires a named owner");
             array_owner(*call.left, state, true);
-            const std::size_t arity = call.name == "add" || call.name == array_signatures::kAddCodepoints ? 1 : call.name == "set" ? 2 : 0;
+            // clear() only resets the length, but it is still a mutation, so the
+            // mutable-owner check above applies to it as it does to add and set.
+            if (call.name == "clear") {
+                if (!call.arguments.empty()) reject(call, "native array clear() takes no arguments");
+                return;
+            }
+            const std::size_t arity = call.name == "add" || call.name == "reserve" ||
+                    call.name == array_signatures::kAddCodepoints ? 1 : call.name == "set" ? 2 : 0;
             if (!arity || call.arguments.size() != arity)
-                reject(call, "native array effect requires add(value) or set(index,value)");
+                reject(call, "native array effect requires add(value), set(index,value), clear() or reserve(capacity)");
             const auto& argument = *call.arguments.back();
             if (call.name == "add" && argument.kind == Expression::Kind::Take && argument.left &&
                     argument.left->kind == Expression::Kind::Variable) {
@@ -1320,11 +1373,11 @@ void validate_i64_ownership(Program& program) {
                 check_value(*projection.arguments.front(), locals, functions);
                 const bool exclusive = loan.kind == Expression::Kind::BorrowMut;
                 auto& owner = array_owner(*projection.left, locals, exclusive);
-                if (exclusive) owner.exclusive_loan = true;
-                else ++owner.shared_loans;
+                const std::size_t ticket = take_array_loan(loan, owner, exclusive);
                 entry.mode = exclusive ? Mode::BorrowMut : Mode::Borrow;
                 entry.incoming_borrow = true;
                 entry.element_loan_root = native_place(*projection.left).first;
+                entry.element_loan_ticket = ticket;
                 entry.mutable_paths = layouts.mutable_paths(binding.class_name);
                 entry.subobjects = layouts.at(binding.class_name).subobjects;
                 entry.class_fields = class_fields.at(binding.class_name);
@@ -1553,7 +1606,8 @@ void validate_i64_ownership(Program& program) {
             if (found != state.end() && !found->second.class_loan_root.empty()) end_loan(name, state);
             if (found == state.end() || found->second.element_loan_root.empty()) return;
             release({found->second.element_loan_root,
-                found->second.mode == Mode::BorrowMut, false, found->second.class_name, {}}, state);
+                found->second.mode == Mode::BorrowMut, false, found->second.class_name, {},
+                found->second.element_loan_ticket}, state);
             found->second.element_loan_root.clear();
         };
         auto scoped_effects = [&](const std::vector<Statement>& body, Locals& state) {
@@ -1770,10 +1824,10 @@ void validate_i64_ownership(Program& program) {
                     check_value(*projection.arguments.front(), state, functions);
                     const bool exclusive = local.initializer->kind == Expression::Kind::BorrowMut;
                     auto& owner = array_owner(*projection.left, state, exclusive);
-                    if (exclusive) owner.exclusive_loan = true;
-                    else ++owner.shared_loans;
+                    const std::size_t ticket = take_array_loan(projection, owner, exclusive);
                     auto entry = scoped_entry(local);
                     entry.element_loan_root = native_place(*projection.left).first;
+                    entry.element_loan_ticket = ticket;
                     state.emplace(local.name, std::move(entry));
                     return;
                 }

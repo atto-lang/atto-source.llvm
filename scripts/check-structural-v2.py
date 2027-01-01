@@ -114,7 +114,8 @@ def self_test(root):
         raise Failure("tampering escaped v2 gate: " + str(index))
     for raw in ('{"id":"x","id":"x"}', 'NaN', '[]', '{"x":Infinity}'):
         try:
-            decode(raw)
+            # `[]` is well-formed JSON: only the manifest schema refuses it.
+            verify(decode(raw), readme, manifest)
         except Failure:
             continue
         raise Failure("malformed v2 JSON accepted: " + raw)

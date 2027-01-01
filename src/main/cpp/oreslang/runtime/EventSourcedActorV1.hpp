@@ -59,7 +59,7 @@ using Probe = std::function<void(const char* when, const std::string& operation)
 
 /// Work for storage. It holds copies only, so another thread can do it.
 struct Job {
-    enum class Kind { Take, Read, Pending, Append, Lookup, Save, Confirm } kind;
+    enum class Kind { Take, Read, Pending, Append, Lookup, Save, Confirm, Release } kind;
     Bytes stream;
     std::int64_t epoch = 0;
     /// Where to continue reading events or effects, or the position of an effect.
@@ -77,8 +77,8 @@ struct Outcome {
     std::optional<Receipt> receipt;
 };
 
-/// Blocks until the work is on disk. Never throws Error.
-inline Outcome perform(Store& store, const Job& job, const Probe& probe = {}) {
+/// Blocks until the work is safe. Never throws Error.
+inline Outcome perform(Storage& store, const Job& job, const Probe& probe = {}) {
     Outcome out;
     const Append& append = job.append;
     for (int attempt = 1;; ++attempt) {
@@ -89,6 +89,7 @@ inline Outcome perform(Store& store, const Job& job, const Probe& probe = {}) {
                 case Job::Kind::Pending: out.pending = store.pending(job.stream, job.epoch, job.position); break;
                 case Job::Kind::Save: store.save_snapshot(job.stream, job.epoch, append.expected, *append.snapshot); break;
                 case Job::Kind::Confirm: store.confirm(job.stream, job.epoch, append.operation, job.position); break;
+                case Job::Kind::Release: store.release(job.stream, job.epoch); break;
                 case Job::Kind::Lookup: out.receipt = store.find_operation(job.stream, job.epoch, append.operation, append.request); break;
                 case Job::Kind::Append:
                     if (probe) probe("before-append", append.operation);
@@ -134,6 +135,7 @@ public:
         switch (step_) {
             case Job::Kind::Take:
                 epoch_ = outcome.taken.epoch;
+                head_ = outcome.taken.head;
                 if (!restore(outcome.taken.snapshot)) {
                     check(program_.initial(next_.data()));
                     state_ = state_type_.decode(state_type_.encode(next_.data()));
@@ -141,7 +143,8 @@ public:
                 return job(step_ = Job::Kind::Read, version_);
             case Job::Kind::Read:
                 for (const Event& event : outcome.page.events) replay(event);
-                if (version_ != outcome.page.head) return job(Job::Kind::Read, version_);
+                if (outcome.page.more) return job(Job::Kind::Read, version_);
+                if (version_ < head_) fail("CORRUPT_JOURNAL");
                 return job(step_ = Job::Kind::Pending);
             default:
                 if (outcome.pending.empty()) return std::nullopt;
@@ -190,6 +193,8 @@ public:
         const std::string& code = outcome.error;
         if (outcome.unknown) return stop(Status::OutcomeUnknown, code);
         if (code == "OPERATION_CONFLICT") return {Status::Conflict, 0, false, {}, code};
+        // The limit of this storage is lower than that of the format.
+        if (code == "TOO_LARGE") return {Status::Fault, 0, false, {}, code};
         if (!code.empty()) return stop(code == "STALE_EPOCH" ? Status::Stale : Status::Unavailable, code);
         if (!outcome.receipt) return {Status::Fault, 0, false, {}, candidate_.fault};
         const Receipt& receipt = *outcome.receipt;
@@ -235,6 +240,13 @@ public:
     }
     void saved(const Outcome& outcome) {
         if (outcome.error.empty()) saved_ = version_;
+    }
+
+    /// Lets the next owner start at once. Use nothing else after this. None if this is
+    /// no owner. It also works after a start that failed.
+    std::optional<Job> release() const {
+        if (epoch_ == 0) return std::nullopt;
+        return job(Job::Kind::Release);
     }
 
     /// Accepts no more commands.
@@ -393,7 +405,7 @@ private:
     Bytes fit_;  // The replay rules and the digest of the state type.
     std::vector<Cell> next_;
     Job::Kind step_ = Job::Kind::Take;
-    std::int64_t epoch_ = 0, version_ = 0, saved_ = 0, replayed_ = 0;
+    std::int64_t epoch_ = 0, head_ = 0, version_ = 0, saved_ = 0, replayed_ = 0;
     Value state_;
     /// The newest event type that is stored: its number, or 0, and its digest.
     std::uint32_t declared_ = 0;
@@ -403,13 +415,20 @@ private:
     std::string stopped_;
 };
 
-/// Runs a Machine and its storage on the calling thread. Every call blocks.
+/// Runs a Machine and its storage on the calling thread. Every call blocks. If the
+/// storage is on other computers, call its renew() several times in each lease.
 class Actor {
 public:
-    /// Becomes the only owner and recovers the state. Throws Error if that fails.
-    Actor(Store& store, const Program& program, const std::string& key, Probe probe = {})
+    /// Becomes the only owner and recovers the state. Throws Error if that fails. Try
+    /// again later after HELD.
+    Actor(Storage& store, const Program& program, const std::string& key, Probe probe = {})
         : store_(store), probe_(std::move(probe)), machine_(program, store.tenant(), key) {
-        for (std::optional<Job> job = machine_.open(); job;) job = machine_.recover(perform(store_, *job));
+        try {
+            for (std::optional<Job> job = machine_.open(); job;) job = machine_.recover(perform(store_, *job));
+        } catch (const Error&) {
+            release();
+            throw;
+        }
     }
 
     const Machine& machine() const { return machine_; }
@@ -431,9 +450,12 @@ public:
     void save() {
         if (const auto job = machine_.save()) machine_.saved(perform(store_, *job));
     }
+    void release() {
+        if (const auto job = machine_.release()) perform(store_, *job);
+    }
 
 private:
-    Store& store_;
+    Storage& store_;
     Probe probe_;
     Machine machine_;
 };

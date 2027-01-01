@@ -46,6 +46,15 @@ cases = {
     "do nb writech": ("pub fnc main(): int { do nb writech messages, 1; return 42; }", "native async/channel/select boundary unsupported"),
     "generator yield": ("generator fnc main(): int { yield 42; return 0; }", "bare native generator declaration requires"),
     "cooperate": ("pub fnc main(): int { return rt cooperate; }", "native rt cooperate requires verified heap-owned continuation lowering"),
+    "pointer ref is gated": (
+        "pub fnc main(int x): int { return rt ref x; }",
+        "pointer-style rt operation is not valid Oreslang source"),
+    "pointer unref is gated": (
+        "pub fnc main(int x): int { return rt unref x; }",
+        "pointer-style rt operation is not valid Oreslang source"),
+    "pointer deref is gated": (
+        "pub fnc main(int x): int { return rt deref x; }",
+        "pointer-style rt operation is not valid Oreslang source"),
     "borrow": ("pub fnc main(int x): int { return rt borrow x; }", "borrowed reference may only be passed"),
     "borrow mut": ("pub fnc main(int x): int { return rt mut borrow x; }", "borrowed reference may only be passed"),
     "take from borrowed parameter": ("fnc view(borrow int x): int { return rt take x; }", "cannot rt take through a borrowed parameter"),

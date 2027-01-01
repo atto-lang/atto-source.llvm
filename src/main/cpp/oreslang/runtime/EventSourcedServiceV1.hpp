@@ -2,8 +2,8 @@
 // Runs event-sourced durable actors on the actor runtime.
 //
 // Each open actor has a lane, which is one runtime actor. It decides there, and then
-// gives its thread back while one storage actor in another pool writes to disk. The
-// reply comes when the data is on disk. Until then the lane takes no other command,
+// gives its thread back while a storage actor in another pool writes the data. The
+// reply comes when the data is safe. Until then the lane takes no other command,
 // but every other actor can run. The service starts no threads of its own.
 //
 // The host opens the VM and passes on the callbacks for the slots that the service
@@ -53,18 +53,23 @@ public:
         /// Lanes use the slots from first_lane on. Their queue is the domain's mailbox.
         OresNativeVMDomain lane_domain = ORES_NATIVE_VM_SHARED;
         std::size_t first_lane = 0, lanes = 1;
-        /// Blocking disk work happens here. Its mailbox needs room for
-        /// lanes + 1 entries: one for each lane, and the one that storage is finishing
-        /// while its lane already sends the next.
+        /// Blocking storage work happens here, with one slot for each store. The mailbox
+        /// needs room for two entries more than the lanes that share a store: one for
+        /// each lane, one that storage is finishing while its lane already sends the next,
+        /// and one from renew().
         OresNativeVMDomain storage_domain = ORES_NATIVE_VM_TRUSTED_PRIVATE;
-        std::size_t storage_slot = 0;
+        std::size_t first_storage_slot = 0;
     };
 
-    /// The store is used by this service only.
-    Service(Store& store, Place place, OnEffect on_effect = {}, Probe probe = {})
-        : store_(store), place_(place), on_effect_(std::move(on_effect)), probe_(std::move(probe)), lanes_(place.lanes) {
+    /// The stores lead to the same journal and have the same tenant. The lanes share them
+    /// evenly, and each store does one thing at a time. Only this service uses them.
+    Service(const std::vector<Storage*>& stores, Place place, OnEffect on_effect = {}, Probe probe = {})
+        : place_(place), on_effect_(std::move(on_effect)), probe_(std::move(probe)), desks_(stores.size()), lanes_(place.lanes) {
+        for (std::size_t i = 0; i < stores.size(); ++i) desks_[i].store = stores[i];
         for (std::size_t i = place.lanes; i > 0; --i) free_.push_back(i - 1);
     }
+    Service(Storage& store, Place place, OnEffect on_effect = {}, Probe probe = {})
+        : Service(std::vector<Storage*>{&store}, place, std::move(on_effect), std::move(probe)) {}
     Service(const Service&) = delete;
     Service& operator=(const Service&) = delete;
 
@@ -72,10 +77,13 @@ public:
     void start(OresNativeVM* vm) {
         scheduler_ = ores_native_vm_host_scheduler(vm, place_.lane_domain);
         storage_ = ores_native_vm_host_scheduler(vm, place_.storage_domain);
-        if (!scheduler_ || !storage_ || place_.lane_domain == place_.storage_domain ||
-            ores_native_actor_scheduler_mailbox_capacity(storage_) <= lanes_.size()) fail("INVALID_SERVICE");
-        storage_actor_ = ores_native_actor_scheduler_spawn(storage_, place_.storage_slot);
-        if (!storage_actor_.scheduler_domain) fail("INVALID_SERVICE");
+        if (!scheduler_ || !storage_ || place_.lane_domain == place_.storage_domain || desks_.empty() ||
+            ores_native_actor_scheduler_mailbox_capacity(storage_) < (lanes_.size() + desks_.size() - 1) / desks_.size() + 2) fail("INVALID_SERVICE");
+        for (std::size_t i = 0; i < desks_.size(); ++i) {
+            if (desks_[i].store->tenant() != desks_[0].store->tenant()) fail("INVALID_SERVICE");
+            desks_[i].actor = ores_native_actor_scheduler_spawn(storage_, place_.first_storage_slot + i);
+            if (!desks_[i].actor.scheduler_domain) fail("INVALID_SERVICE");
+        }
         for (std::size_t i = 0; i < lanes_.size(); ++i) {
             // One message at a time, also while it waits for the disk.
             lanes_[i].actor = ores_native_actor_scheduler_spawn_with_receive_limit(scheduler_, place_.first_lane + i, 1);
@@ -83,9 +91,10 @@ public:
         }
     }
 
-    /// Becomes the only owner of an actor and recovers it. The program must outlive the
-    /// service. The id can be used at once, because commands wait for the recovery. Close it
-    /// later, also if the start failed.
+    /// Becomes the only owner of an actor and recovers it. If another computer owns it,
+    /// this waits until that one is done or silent. The program must outlive the service.
+    /// The id can be used at once, because commands wait for the recovery. Close it later,
+    /// also if the start failed.
     Admission open(const Program& program, std::string key, OnOpen on_open, ActorId& id) {
         auto message = std::make_unique<Message>();
         message->kind = Message::Kind::Open;
@@ -138,15 +147,25 @@ public:
         return send(id.lane, std::move(message));
     }
 
-    /// Finishes everything that was accepted, then stops. Blocks, so call it from the
-    /// host, and before closing the VM.
+    /// Call this several times in each lease if the storage is on other computers, also
+    /// while nothing else happens. It keeps the actors here, and it tries again to open
+    /// those that another computer had. It never blocks.
+    void renew() {
+        std::lock_guard<std::mutex> guard(lock_);
+        if (!closing_) for (Desk& desk : desks_) ring(desk);
+    }
+
+    /// Finishes everything that was accepted, then stops. An actor that another computer
+    /// still has does not open any more. Blocks, so call it from the host, and before
+    /// closing the VM.
     void shutdown() {
         std::unique_lock<std::mutex> guard(lock_);
         if (closing_) return;
         closing_ = true;
+        for (Desk& desk : desks_) ring(desk);
         idle_.wait(guard, [&] { return pending_ == 0; });
         for (const Lane& lane : lanes_) (void)ores_native_actor_scheduler_stop(scheduler_, lane.actor);
-        (void)ores_native_actor_scheduler_stop(storage_, storage_actor_);
+        for (const Desk& desk : desks_) (void)ores_native_actor_scheduler_stop(storage_, desk.actor);
     }
 
     bool owns_lane(std::size_t slot) const { return slot >= place_.first_lane && slot - place_.first_lane < lanes_.size(); }
@@ -161,22 +180,19 @@ public:
             lane.generation = message.generation;
             lane.failure.clear();
             try {
-                lane.machine = std::make_unique<Machine>(*message.program, store_.tenant(), message.text);
+                lane.machine = std::make_unique<Machine>(*message.program, desks_[0].store->tenant(), message.text);
                 lane.job = lane.machine->open();
             } catch (const Error& error) { return opened(lane, error.what()); }
             return suspend(lane);
         }
         if (message.generation != lane.generation) return answer(lane, unavailable("CLOSED"));
         if (message.kind == Message::Kind::Close) {
-            lane.machine.reset();
-            lane.generation = 0;
-            {
-                std::lock_guard<std::mutex> guard(lock_);
-                free_.push_back(slot - place_.first_lane);
-            }
-            return answer(lane, unavailable("CLOSED"));
+            auto release = lane.machine ? lane.machine->release() : std::nullopt;
+            if (!release) return closed(lane);
+            lane.job = std::move(*release);
+            return suspend(lane);
         }
-        if (!lane.machine) return answer(lane, unavailable(lane.failure));
+        if (!lane.failure.empty()) return answer(lane, unavailable(lane.failure));
         auto step = message.kind == Message::Kind::Confirm ? lane.machine->begin_confirm(message.effect)
                                                            : lane.machine->begin(message.text, std::move(message.command));
         if (auto* reply = std::get_if<Reply>(&step)) return answer(lane, std::move(*reply));
@@ -184,12 +200,16 @@ public:
         suspend(lane);
     }
 
-    void on_storage(std::uint64_t payload) noexcept {
-        Lane& lane = *reinterpret_cast<Lane*>(static_cast<std::uintptr_t>(payload));
-        lane.outcome = perform(store_, lane.job, probe_);
-        // The lane can continue, or the runtime can forget it, as soon as this returns.
-        const OresNativeWakeTicket wake = lane.wake;
-        (void)ores_native_actor_scheduler_publish_wake(scheduler_, wake, ORES_NATIVE_WAKE_READY);
+    void on_storage(std::size_t slot, std::uint64_t payload) noexcept {
+        Desk& desk = desks_[slot - place_.first_storage_slot];
+        if (payload != 0) return work(desk, *reinterpret_cast<Lane*>(static_cast<std::uintptr_t>(payload)));
+        {
+            std::lock_guard<std::mutex> guard(lock_);
+            desk.rung = false;
+        }
+        try { desk.store->renew(); } catch (const Error&) {}  // The next command says what is wrong.
+        for (Lane* lane : std::exchange(desk.held, {})) work(desk, *lane);
+        settled();
     }
 
     void on_wake(std::size_t slot, OresNativeWakeTicket ticket, OresNativeWakeOutcome) noexcept {
@@ -201,6 +221,8 @@ public:
             answer(lane, lane.machine->finish(std::move(lane.outcome)));
         } else if (lane.current->kind == Message::Kind::Confirm) {
             answer(lane, lane.machine->finish_confirm(lane.outcome));
+        } else if (lane.current->kind == Message::Kind::Close) {
+            closed(lane);
         } else {
             try {
                 if (auto next = lane.machine->recover(std::move(lane.outcome))) {
@@ -219,6 +241,7 @@ public:
     int on_cleanup(std::size_t slot) noexcept {
         Lane& lane = lanes_[slot - place_.first_lane];
         if (!lane.current) return 1;
+        lane.dropped = true;
         if (lane.current->kind == Message::Kind::Open) opened(lane, "STOPPED");
         else answer(lane, lane.machine->stop(Status::OutcomeUnknown, "STOPPED"));
         return 1;
@@ -250,6 +273,17 @@ private:
         OresNativeWakeTicket wake{};
         Job job{};
         Outcome outcome;
+        /// Nobody waits for the outcome any more.
+        std::atomic<bool> dropped{false};
+    };
+    /// One store and the storage actor that uses it.
+    struct Desk {
+        Storage* store = nullptr;
+        OresNativeActorRef actor{};
+        /// Lanes whose actor belongs to another computer now. Used only on the actor.
+        std::vector<Lane*> held;
+        /// A message from ring() is waiting. Guarded by lock_.
+        bool rung = false;
     };
 
     static Reply unavailable(const std::string& code) { return {Status::Unavailable, 0, false, {}, code}; }
@@ -263,6 +297,30 @@ private:
             return Admission::Accepted;
         }
         return sent == ORES_NATIVE_SEND_MAILBOX_FULL || sent == ORES_NATIVE_SEND_RESOURCE_EXHAUSTED ? Admission::Full : Admission::Closed;
+    }
+
+    /// Needs lock_.
+    void ring(Desk& desk) {
+        if (desk.rung || ores_native_actor_scheduler_try_send(storage_, desk.actor, 0) != ORES_NATIVE_SEND_ACCEPTED) return;
+        desk.rung = true;
+        ++pending_;
+    }
+    Desk& desk_of(const Lane& lane) { return desks_[static_cast<std::size_t>(&lane - lanes_.data()) % desks_.size()]; }
+
+    /// Does the job of a lane, on the storage actor, and wakes the lane.
+    void work(Desk& desk, Lane& lane) {
+        if (!lane.dropped) lane.outcome = perform(*desk.store, lane.job, probe_);
+        if (lane.dropped) {
+            // Nobody will close this actor, and renew() must not keep it here.
+            const std::int64_t epoch = lane.job.kind == Job::Kind::Take ? lane.outcome.taken.epoch : lane.job.epoch;
+            try { if (epoch) desk.store->release(lane.job.stream, epoch); } catch (const Error&) {}
+        } else if (lane.outcome.error == "HELD") {
+            std::lock_guard<std::mutex> guard(lock_);
+            if (!closing_) return desk.held.push_back(&lane);
+        }
+        // The lane can continue, or the runtime can forget it, as soon as this returns.
+        const OresNativeWakeTicket wake = lane.wake;
+        (void)ores_native_actor_scheduler_publish_wake(scheduler_, wake, ORES_NATIVE_WAKE_READY);
     }
 
     /// Gives the thread back until storage is done with lane.job.
@@ -280,7 +338,7 @@ private:
             return false;
         }
         // The queue of storage has room, see Place.
-        if (ores_native_actor_scheduler_try_send(storage_, storage_actor_, reinterpret_cast<std::uintptr_t>(&lane)) == ORES_NATIVE_SEND_ACCEPTED) return true;
+        if (ores_native_actor_scheduler_try_send(storage_, desk_of(lane).actor, reinterpret_cast<std::uintptr_t>(&lane)) == ORES_NATIVE_SEND_ACCEPTED) return true;
         (void)ores_native_actor_scheduler_abort_transferred_wake(scheduler_, lane.wake);
         return false;
     }
@@ -289,13 +347,19 @@ private:
         const auto message = std::move(lane.current);
         Opened result{error, 0, 0, {}};
         if (error.empty()) result = {"", lane.machine->version(), lane.machine->replayed(), lane.machine->state()};
-        else {
-            lane.failure = error;
-            lane.machine.reset();
-        }
+        else lane.failure = error;  // The machine is still needed to let the next owner start.
         if (message->on_open) message->on_open(result);
         publish(lane);
         settled();
+    }
+    void closed(Lane& lane) {
+        lane.machine.reset();
+        lane.generation = 0;
+        {
+            std::lock_guard<std::mutex> guard(lock_);
+            free_.push_back(static_cast<std::size_t>(&lane - lanes_.data()));
+        }
+        answer(lane, unavailable("CLOSED"));
     }
     void answer(Lane& lane, Reply reply) {
         const auto message = std::move(lane.current);
@@ -305,7 +369,7 @@ private:
         settled();
     }
     void publish(Lane& lane) {
-        if (!lane.machine) return;
+        if (!lane.machine || !lane.failure.empty()) return;
         const ActorId id{static_cast<std::size_t>(&lane - lanes_.data()), lane.generation};
         for (const Effect& effect : lane.machine->take_effects())
             if (on_effect_) on_effect_(id, effect);
@@ -315,12 +379,11 @@ private:
         if (--pending_ == 0) idle_.notify_all();
     }
 
-    Store& store_;
     Place place_;
     OnEffect on_effect_;
     Probe probe_;
     OresNativeActorScheduler *scheduler_ = nullptr, *storage_ = nullptr;
-    OresNativeActorRef storage_actor_{};
+    std::vector<Desk> desks_;
     std::vector<Lane> lanes_;
     std::mutex lock_;
     std::condition_variable idle_;

@@ -507,6 +507,121 @@ int main() {
         invalid.blocks = {{{}, {2}}};
         verify(invalid);
     }));
+
+    // A physical carrier change never makes a live borrow safe. The
+    // ownership CFG must reject every logical suspension with an active
+    // loan, including loans on another tracked allocation.
+    Graph suspension;
+    suspension.entry = {{"owned", cell(kOwned)}, {"borrowed", cell(kOwned)}};
+    suspension.blocks = {{{
+        {Kind::BorrowShared, "borrowed"},
+        {Kind::Suspend, ""},
+        {Kind::ReleaseShared, "borrowed"}
+    }, {}}};
+    assert(rejected([&] { verify(suspension); }));
+    suspension.blocks[0].operations = {
+        {Kind::BorrowExclusive, "borrowed"},
+        {Kind::Suspend, ""},
+        {Kind::ReleaseExclusive, "borrowed"}
+    };
+    assert(rejected([&] { verify(suspension); }));
+    suspension.blocks[0].operations = {
+        {Kind::BorrowShared, "borrowed"},
+        {Kind::ReleaseShared, "borrowed"},
+        {Kind::Suspend, ""},
+        {Kind::Move, "owned"}
+    };
+    verify(suspension);
+
+    // Branch-local borrows that are fully released before an await are safe,
+    // but a loan live on either predecessor must not be dropped at the join.
+    suspension.blocks = {
+        {{}, {1, 2}},
+        {{{Kind::BorrowShared, "borrowed"},
+          {Kind::ReleaseShared, "borrowed"}}, {3}},
+        {{}, {3}},
+        {{{Kind::Suspend, ""}, {Kind::Read, "owned"}}, {}}
+    };
+    verify(suspension);
+    suspension.blocks[1].operations.pop_back();
+    assert(rejected([&] { verify(suspension); }));
+
+    State direct_suspend = {{"x", cell(kOwned)}, {"y", cell(kOwned)}};
+    apply({Kind::BorrowShared, "y", 37}, direct_suspend);
+    assert(rejected([&] { apply({Kind::Suspend, ""}, direct_suspend); }));
+    apply({Kind::ReleaseShared, "y", 37}, direct_suspend);
+    apply({Kind::Suspend, ""}, direct_suspend);
+
+    // Direct apply() is a safety-critical helper as well as a verifier
+    // implementation detail. A malformed caller-supplied entry loan must
+    // never dereference an empty identity set or release unknown authority.
+    State orphan_shared = {{"a", cell(kOwned)}};
+    orphan_shared.at("a").shared_loan_ids.insert(71);
+    assert(rejected([&] { apply({Kind::Suspend, ""}, orphan_shared); }));
+    State orphan_exclusive = {{"a", cell(kOwned)}};
+    orphan_exclusive.at("a").exclusive_loan_id = 79;
+    assert(rejected([&] { apply({Kind::Suspend, ""}, orphan_exclusive); }));
+
+    State missing_shared_identity = {{"a", {kOwned, 1, false}}};
+    assert(rejected([&] {
+        apply({Kind::ReleaseShared, "a"}, missing_shared_identity);
+    }));
+    State missing_exclusive_identity = {{"a", {kOwned, 0, true}}};
+    assert(rejected([&] {
+        apply({Kind::ReleaseExclusive, "a"}, missing_exclusive_identity);
+    }));
+    State wrong_shared_count = {{"a", {kOwned, 2, false, {17}}}};
+    assert(rejected([&] {
+        apply({Kind::ReleaseShared, "a", 17}, wrong_shared_count);
+    }));
+
+    // Proven entry-loan identities remain releasable.
+    State valid_direct_loans = {{"a", {kOwned, 1, false, {23}}}};
+    apply({Kind::ReleaseShared, "a", 23}, valid_direct_loans);
+    apply({Kind::Suspend, ""}, valid_direct_loans);
+
+    // Compiler-controlled AST complexity can be adversarial. Oversized
+    // unreachable blocks, places, operations and edges must be denied before
+    // allocating the fixed-point analysis or iterating a large proof lattice.
+    Graph complexity;
+    complexity.entry = {{"owner", cell(kOwned)}};
+    complexity.blocks.resize(kMaxCfgBlocks + 1);
+    assert(rejected([&] { verify(complexity); }));
+    complexity.blocks.clear();
+    complexity.blocks.resize(1);
+    complexity.entry.clear();
+    for (std::size_t i = 0; i <= kMaxCfgEntryPlaces; ++i)
+        complexity.entry.emplace("place_" + std::to_string(i), cell(kOwned));
+    assert(rejected([&] { verify(complexity); }));
+
+    complexity.entry = {{"owner", cell(kOwned)}};
+    complexity.blocks[0].operations.assign(
+        kMaxCfgOperations + 1, op(Kind::Read, "owner"));
+    assert(rejected([&] { verify(complexity); }));
+    complexity.blocks[0].operations.clear();
+    complexity.blocks[0].successors.assign(kMaxCfgEdges + 1, 0);
+    assert(rejected([&] { verify(complexity); }));
+
+    // A CFG can individually satisfy the place/op/edge maxima yet require
+    // excessive quadratic work because apply() checks the entire place
+    // layout for every operation. Abort before executing that workload.
+    complexity.blocks[0].successors.clear();
+    complexity.entry.clear();
+    for (std::size_t i = 0; i < 4096; ++i)
+        complexity.entry.emplace("place_" + std::to_string(i), cell(kOwned));
+    complexity.blocks[0].operations.assign(
+        4096, op(Kind::Read, "place_0"));
+    assert(rejected([&] { verify(complexity); }));
+
+    // Ordinary small ownership graphs retain their existing semantics.
+    complexity.entry = {{"owner", cell(kOwned)}};
+    complexity.blocks[0].operations = {
+        op(Kind::BorrowShared, "owner"),
+        op(Kind::ReleaseShared, "owner"),
+        {Kind::Suspend, ""},
+        op(Kind::Read, "owner")
+    };
+    verify(complexity);
     // Executable native-C++ ownership CFG checks mapped to the shared
     // nine-toolchain borrow-mir-v1 logical case IDs. These use the actual
     // LLVM-side verifier, not the source-free JS oracle or emitted .atto guests.

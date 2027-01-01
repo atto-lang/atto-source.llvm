@@ -29,8 +29,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object 'src/sequence_index_guest.rs')" = 5e7a9d66cbb9b16f196ba3cb72d52e819b7fdb66
-          test "$(git hash-object 'src/main.rs')" = 6311565a7fd6b472031731608df1a3354a30ec48
-          test "$(git hash-object 'src/main.rs')" = 0e96408458fef3423866548421b344f1668a0a51
+          test "$(git hash-object 'src/main.rs')" = b6075535a53bd51047c0dc1d89204075e46fa115
+          test "$(git hash-object 'src/main.rs')" = b6075535a53bd51047c0dc1d89204075e46fa115
           test "$(git hash-object 'src/main/cpp/oreslang/runtime/MultiPoolReservationLedgerV1.hpp')" = 8e7f1e5ee4861956be209873ec30148e33d7581a
           test "$(git hash-object 'src/main/cpp/oreslang/runtime/MultiPoolScopedAllocationV1.hpp')" = ef24c41f1b1bae1f0f8bae1050bd70ff4cd3257e
           test "$(git hash-object 'verification/growing-array-host-backed-driver.cpp')" = f590597b3fe49b9f20064b60f2ec64cead4f13ad

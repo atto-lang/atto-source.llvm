@@ -12,6 +12,7 @@
 #include "oreslang/types/NativeSumTypes.hpp"
 #include "oreslang/frontend/CallableSelector.hpp"
 #include "oreslang/frontend/CoveragePlanV1.hpp"
+#include "oreslang/runtime/SourceCooperationQuantum.h"
 #include "oreslang/frontend/NativeScalarSpecialization.hpp"
 #include "oreslang/runtime/TargetAbi.hpp"
 #include "oreslang/runtime/SourceContinuation.h"
@@ -20,6 +21,7 @@
 #include "oreslang/runtime/SourceCooperationQuantum.h"
 #include "oreslang/runtime/OresIsolateAbi.h"
 #include "oreslang/runtime/SourceIdentityV1.hpp"
+#include "oreslang/types/NativeGuestCallGraphGate.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -36,6 +38,8 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/IRBuilder.h"
 #include "oreslang/backend/LlvmCompat.hpp"
 #include "oreslang/backend/AttoActorCodeImageV1.hpp"
@@ -106,6 +110,12 @@ struct RegionMoveLowering {
     llvm::Value* result_destination = nullptr;
     llvm::Value* result_region = nullptr;
     const NativeClassLayouts* layouts = nullptr;
+    // clear() lowers to the capacity-preserving ABI entry, never to
+    // drop+new. Declared last so existing aggregate initialisers are stable.
+    llvm::FunctionCallee array_clear;
+    // reserve(capacity) is the only shape that can make later pushes
+    // allocation-free; it lowers to the failure-atomic checked reservation.
+    llvm::FunctionCallee array_reserve;
     const Program* sum_program = nullptr;
     llvm::FunctionCallee sum_check;
     const std::unordered_map<std::string, ActorRegionFieldLowering>* actor_region_fields = nullptr;
@@ -135,6 +145,11 @@ struct RegionMoveLowering {
         std::vector<llvm::Value*> array_shadows;
     };
     std::function<TemporaryClassLoan(const Expression&)> borrow_temporary_class;
+    // Present only for the qualified scalar-recursive module. No owned
+    // resources, critical regions, suspension, FFI or actor effects occur
+    // on this fast failure path until a cleanup-safe frame ABI exists.
+    llvm::GlobalVariable* guest_frame_exhausted = nullptr;
+    llvm::BasicBlock* guest_frame_failed_return = nullptr;
 };
 
 llvm::Value* receiver_array_region(const Expression& receiver, const RegionMoveLowering* moves) {
@@ -825,6 +840,33 @@ llvm::Value* lower(const Expression& expr,
                 builder.CreateCall(moves->array_set,
                     {selected_region, handle, args[0], args[1]});
                 return llvm::ConstantInt::get(i64, 0); // compiler-only discarded ANF effect status
+            }
+            if (expr.name == "clear" && args.empty()) {
+                // Capacity-preserving: never a drop+new pair, which would
+                // re-admit the backing buffer and break CS07.
+                builder.CreateCall(moves->array_clear, {selected_region, handle});
+                return llvm::ConstantInt::get(i64, 0);
+            }
+            if (expr.name == "reserve" && args.size() == 1) {
+                // Failure-atomic: a failed reservation leaves the handle,
+                // length, capacity and elements untouched, so the guest takes
+                // the same checked resource-failure path as a failed append.
+                llvm::Value* status = builder.CreateCall(moves->array_reserve,
+                    {selected_region, handle, args[0]}, "array.reserve.status");
+                llvm::BasicBlock* proceed = llvm::BasicBlock::Create(
+                    builder.getContext(), "array.reserve.ok",
+                    builder.GetInsertBlock()->getParent());
+                llvm::BasicBlock* failed = llvm::BasicBlock::Create(
+                    builder.getContext(), "array.reserve.error",
+                    builder.GetInsertBlock()->getParent());
+                builder.CreateCondBr(builder.CreateICmpEQ(status,
+                    llvm::ConstantInt::get(status->getType(), 0),
+                    "array.reserve.success"), proceed, failed);
+                builder.SetInsertPoint(failed);
+                builder.CreateStore(status, moves->array_failure_status);
+                builder.CreateBr(moves->resource_failure);
+                builder.SetInsertPoint(proceed);
+                return llvm::ConstantInt::get(i64, 0);
             }
             throw std::runtime_error("unsupported Array<int> native method");
         }
@@ -1557,6 +1599,21 @@ llvm::Value* lower(const Expression& expr,
                 refresh_lent_arrays();
                 return llvm::ConstantInt::get(i64, 0);
             }
+            if (moves && moves->guest_frame_exhausted) {
+                // Scalar recursive execution only: short-circuit immediately
+                // after every guest call, including calls in argument lists.
+                // Otherwise an arithmetic overflow on the error sentinel
+                // could still turn a budget failure into llvm.trap/abort.
+                llvm::Value* exhausted = builder.CreateLoad(
+                    builder.getInt1Ty(), moves->guest_frame_exhausted,
+                    "atto.call.exhausted");
+                auto* parent = builder.GetInsertBlock()->getParent();
+                auto* continue_block = llvm::BasicBlock::Create(
+                    builder.getContext(), "atto.call.continue", parent);
+                builder.CreateCondBr(
+                    exhausted, moves->guest_frame_failed_return, continue_block);
+                builder.SetInsertPoint(continue_block);
+            }
             refresh_lent_arrays();
             return call;
         }
@@ -1965,6 +2022,12 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                                   const char* hosted_linux_triple = nullptr, std::string* cfg_functions = nullptr,
                                   bool atto_scalar_actor_abi = false, bool print_strict_i64 = false,
                                   CoverageLowering* coverage = nullptr) {
+    const bool bounded_scalar_recursion =
+        source.bounded_guest_recursion &&
+        require_native_guest_call_graph_bounded(source, true);
+    if (bounded_scalar_recursion && (wasm32_target || cortex_m_target))
+        throw std::runtime_error(
+            "native recursive scalar frames require a host TLS carrier ABI");
     if (atto_scalar_actor_abi && (!wasm32_target || tenant_vm_guest || source.actors.size() != 1 ||
             cortex_m_target || bounded_allocator_provider || !isolate_entry.empty() || actor_region_v1 ||
             hosted_linux_triple || cfg_functions || !checked_routines.empty() || !checked_sites.empty() ||
@@ -2659,6 +2722,34 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     }
     auto* i64 = llvm::Type::getInt64Ty(context);
     llvm::Type* i32 = llvm::Type::getInt32Ty(context);
+    llvm::GlobalVariable* guest_frame_depth = nullptr;
+    llvm::GlobalVariable* guest_frame_exhausted = nullptr;
+    if (bounded_scalar_recursion) {
+        // Each physical OS carrier has independent budget state. These globals
+        // are NOT physical actor stacks and NOT proof of recoverable SIGSEGV.
+        guest_frame_depth = new llvm::GlobalVariable(
+            module, i64, false, llvm::GlobalValue::InternalLinkage,
+            llvm::ConstantInt::get(i64, 0), "__atto_guest_depth");
+        guest_frame_depth->setThreadLocal(true);
+        guest_frame_exhausted = new llvm::GlobalVariable(
+            module, llvm::Type::getInt1Ty(context), false,
+            llvm::GlobalValue::InternalLinkage,
+            llvm::ConstantInt::getFalse(context), "__atto_guest_exhausted");
+        guest_frame_exhausted->setThreadLocal(true);
+
+        // Stable read-only out-of-band status ABI. A normal guest can return
+        // integer 75; actor adapters MUST check this flag rather than
+        // conflating a user value/OS status with resource exhaustion.
+        auto* read_status = llvm::Function::Create(
+            llvm::FunctionType::get(i32, false),
+            llvm::Function::ExternalLinkage,
+            "__atto_guest_frame_exhausted_status", module);
+        llvm::IRBuilder<> check(llvm::BasicBlock::Create(
+            context, "entry", read_status));
+        llvm::Value* exhausted = check.CreateLoad(
+            llvm::Type::getInt1Ty(context), guest_frame_exhausted);
+        check.CreateRet(check.CreateZExt(exhausted, i32));
+    }
     llvm::Type* loan_ptr = native_pointer_type(context, i64);
     // LLVM 18 removed Type::getInt8PtrTy. Use opaque address-space-zero
     // pointers on modern LLVM while preserving pre-18 typed-pointer support.
@@ -2792,7 +2883,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 });
         });
     llvm::FunctionCallee arrayOpen, arrayOpenWithLimit, arrayNew, arrayAdd, arrayGet, arraySet,
-                         arrayLength, arrayDrop, arrayClose, arrayAbort,
+                         arrayClear, arrayReserve, arrayLength, arrayDrop, arrayClose, arrayAbort,
                          arrayPrepareFilledMany, arrayCommitMany, arrayTransferMany, arrayUnhandled;
     // An owning element can contain multiple child-array places, which all
     // count against the destination's region slot quota. Select the bounded
@@ -2841,6 +2932,10 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             llvm::FunctionType::get(i64, {native_ptr, i64, i64}, false));
         arraySet = module.getOrInsertFunction("oreslang_int_array_set",
             llvm::FunctionType::get(voidTy, {native_ptr, i64, i64, i64}, false));
+        arrayClear = module.getOrInsertFunction("oreslang_int_array_clear",
+            llvm::FunctionType::get(voidTy, {native_ptr, i64}, false));
+        arrayReserve = module.getOrInsertFunction("oreslang_int_array_try_reserve",
+            llvm::FunctionType::get(i32, {native_ptr, i64, i64}, false));
         arrayLength = module.getOrInsertFunction("oreslang_int_array_length",
             llvm::FunctionType::get(i64, {native_ptr, i64}, false));
         arrayDrop = module.getOrInsertFunction("oreslang_int_array_drop",
@@ -3154,7 +3249,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         const bool named_like_c_library = native_main && is_c_library_function(symbol);
         llvm::Function* declaration = llvm::Function::Create(
             signature,
-            (named_like_c_library || fn.native_internal || fn.async_source_i64 ||
+            (bounded_scalar_recursion || named_like_c_library ||
+             fn.native_internal || fn.async_source_i64 ||
              !fn.c_export_u32_symbol.empty() ||
              specialization != nullptr)
                 ? llvm::Function::InternalLinkage
@@ -3206,7 +3302,32 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         // code, an inferred symbol alias, or a generated empty function body.
         if (fn.foreign_import || interface_declarations.count(fn.name)) continue;
         llvm::Function* function = declarations.at(native_function_slot(fn.name, fn.parameters.size()));
+        llvm::BasicBlock* admission = bounded_scalar_recursion
+            ? llvm::BasicBlock::Create(context, "atto.frame.admission", function)
+            : nullptr;
         llvm::BasicBlock* entry = llvm::BasicBlock::Create(context, "entry", function);
+        llvm::BasicBlock* frame_failed = bounded_scalar_recursion
+            ? llvm::BasicBlock::Create(context, "atto.frame.failed.return", function)
+            : nullptr;
+        if (bounded_scalar_recursion) {
+            llvm::IRBuilder<> guard(admission);
+            llvm::Value* depth = guard.CreateLoad(i64, guest_frame_depth,
+                "atto.frame.depth.before");
+            llvm::BasicBlock* denied = llvm::BasicBlock::Create(
+                context, "atto.frame.denied", function);
+            llvm::BasicBlock* admitted = llvm::BasicBlock::Create(
+                context, "atto.frame.admitted", function);
+            guard.CreateCondBr(guard.CreateICmpUGE(depth,
+                llvm::ConstantInt::get(i64, 64)), denied, admitted);
+            guard.SetInsertPoint(denied);
+            guard.CreateStore(guard.getTrue(), guest_frame_exhausted);
+            // This call was not admitted: do not decrement the previous depth.
+            guard.CreateRet(llvm::ConstantInt::get(i64, 0));
+            guard.SetInsertPoint(admitted);
+            guard.CreateStore(guard.CreateAdd(depth,
+                llvm::ConstantInt::get(i64, 1)), guest_frame_depth);
+            guard.CreateBr(entry);
+        }
         llvm::IRBuilder<> builder(entry);
         std::unordered_map<std::string, llvm::Value*> storage;
         std::unordered_map<std::string, llvm::Value*> field_storage;
@@ -3292,7 +3413,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             const auto actor = std::find_if(source.actors.begin(), source.actors.end(),
                 [&](const ActorDecl& a) { return a.name == spawn.actor_type; });
             auto* fields = llvm::ConstantInt::get(i64,
-                actor->fields.size() + actor->on_message.locals.size());
+                atto::actor_image_v1::slot_capacity(*actor));
             const auto continuation = actorTaskResumes.find(spawn.actor_type);
             llvm::Value* ref;
             const auto name = spawn.name + ".actor.checked.id";
@@ -3501,6 +3622,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             &array_field_keys, array_failure, array_failure_status, &owned_failure_handles,
             &record_classes, &record_schemas, record_new, record_get, record_check,
             &class_array_regions, &class_array_parameters, &owning_results};
+        region_moves.array_clear = arrayClear;
+        region_moves.array_reserve = arrayReserve;
         region_moves.status_results = &status_results;
         if (replaces_lent_arrays) region_moves.lent_array_shadows = &array_failure_places;
         if (actor_region_v1) {
@@ -3650,6 +3773,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 owners.emplace(field.name, owner);
             }
         };
+        region_moves.guest_frame_exhausted = guest_frame_exhausted;
+        region_moves.guest_frame_failed_return = frame_failed;
 
         region_moves.borrow_temporary_class = [&](const Expression& fresh) -> RegionMoveLowering::TemporaryClassLoan {
             if (fresh.resolved_class.empty())
@@ -5694,6 +5819,36 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
             builder.CreateUnreachable();
         }
         if (ordinary_exit) pending_cleanup_v1::restore_on_other_returns(*function, ordinary_exit);
+        if (bounded_scalar_recursion) {
+            llvm::IRBuilder<> failure(frame_failed);
+            failure.CreateRet(llvm::ConstantInt::get(i64, 0));
+            // Every accepted return releases exactly one logical frame.
+            // The denied entry is excluded (it never incremented depth).
+            // No cleanup/ownership path is admitted in this subset.
+            for (auto& block : *function) {
+                if (block.getName() == "atto.frame.denied") continue;
+                // A generated block may remain unterminated until later
+                // lowering; dyn_cast_or_null is safe on a null terminator.
+                auto* ret = llvm::dyn_cast_or_null<llvm::ReturnInst>(
+                    block.getTerminator());
+                if (!ret) continue;
+                llvm::IRBuilder<> unwind(ret);
+                llvm::Value* current = unwind.CreateLoad(
+                    i64, guest_frame_depth, "atto.frame.depth.release");
+                // A malformed generated path must not wrap the thread-local
+                // depth to UINT64_MAX and poison subsequent execution.
+                llvm::Value* empty = unwind.CreateICmpEQ(
+                    current, llvm::ConstantInt::get(i64, 0));
+                llvm::Value* next = unwind.CreateSelect(empty,
+                    llvm::ConstantInt::get(i64, 0),
+                    unwind.CreateSub(current, llvm::ConstantInt::get(i64, 1)));
+                unwind.CreateStore(next, guest_frame_depth);
+                llvm::Value* flagged = unwind.CreateLoad(
+                    unwind.getInt1Ty(), guest_frame_exhausted);
+                unwind.CreateStore(unwind.CreateOr(flagged, empty),
+                    guest_frame_exhausted);
+            }
+        }
     }
 
 
@@ -5932,7 +6087,8 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         auto* zero = llvm::ConstantInt::get(i64, 0);
         auto* one = llvm::ConstantInt::get(i64, 1);
         auto* two = llvm::ConstantInt::get(i64, 2);
-        auto* max_fuel = llvm::ConstantInt::get(i64, 512);
+        auto* max_fuel = llvm::ConstantInt::get(i64,
+            ::oreslang::runtime::SourceCooperationQuantum::kMaxBackedgesPerDispatch);
         auto* init_value = llvm::ConstantInt::getSigned(i64, loop.initial);
 
         // INIT: only an uninitialized (zero-tagged) frame can be published.
@@ -6029,7 +6185,7 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 img::flags(actor), img::fnv1a64(img::supervisor_protocol_canonical(actor)),
                 // Heap slots the runtime opens: fields plus handler-owned
                 // temporaries (must match the spawn lowering above).
-                actor.fields.size() + actor.on_message.locals.size()};
+                img::slot_capacity(actor)};
             std::vector<llvm::Constant*> init;
             for (std::uint64_t v : values) init.push_back(llvm::ConstantInt::get(i64, v));
             auto* descriptor = new llvm::GlobalVariable(module, words, true,
@@ -6625,6 +6781,25 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         auto* lifecycle = new llvm::GlobalVariable(module, i64, false,
             llvm::GlobalValue::InternalLinkage, zero, "oreslang.wasm.actor.lifecycle");
         std::vector<llvm::GlobalVariable*> globals;
+        // Actor M2 (restricted synchronous slice): a bounded compiler-owned
+        // scalar spill frame lives in this actor INSTANCE's private Wasm
+        // linear memory, NOT on an OS Worker/global host frame stack.
+        // Fixed capacity: one i64 message plus up to 16 i64 field snapshots.
+        // A single import-free handler is admitted per physical turn; no
+        // recursive/suspended actor frames are allowed by this ABI yet.
+        const std::size_t frame_cells = 1 + actor.fields.size();
+        auto* frame_type = llvm::ArrayType::get(i64, frame_cells);
+        auto* actor_frame = new llvm::GlobalVariable(
+            module, frame_type, false, llvm::GlobalValue::InternalLinkage,
+            llvm::ConstantAggregateZero::get(frame_type),
+            "atto.wasm.actor.scalar.frame.v1");
+        auto frame_cell = [&](llvm::IRBuilder<>& builder, std::size_t index) -> llvm::Value* {
+            if (index >= frame_cells)
+                throw std::runtime_error("wasm32 scalar actor frame slot out of bounds");
+            return builder.CreateInBoundsGEP(frame_type, actor_frame,
+                {builder.getInt32(0), builder.getInt32(static_cast<unsigned>(index))},
+                "atto.actor.frame.cell");
+        };
         for (const auto& field : actor.fields) {
             globals.push_back(new llvm::GlobalVariable(module, i64, false,
                 llvm::GlobalValue::InternalLinkage, zero,
@@ -6667,12 +6842,15 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         llvm::IRBuilder<> b(llvm::BasicBlock::Create(context, "entry", handler));
         guard(b, handler, one);
         std::unordered_map<std::string, llvm::Value*> values, emptyFields;
-        auto* paramSlot = b.CreateAlloca(i64, nullptr, "message.slot");
-        b.CreateStore(&*handler->arg_begin(), paramSlot);
+        // Explicit, instance-owned Wasm linear-memory frame. Volatile
+        // stores pin the private spill slots even under LLVM -Oz so this
+        // cannot silently fall back to ephemeral engine-stack allocas.
+        auto* paramSlot = frame_cell(b, 0);
+        b.CreateStore(&*handler->arg_begin(), paramSlot)->setVolatile(true);
         values.emplace(actor.on_message.parameters[0].name, paramSlot);
         for (std::size_t i = 0; i < actor.fields.size(); ++i) {
-            auto* slot = b.CreateAlloca(i64, nullptr, actor.fields[i].name + ".slot");
-            b.CreateStore(b.CreateLoad(i64, globals[i]), slot);
+            auto* slot = frame_cell(b, i + 1);
+            b.CreateStore(b.CreateLoad(i64, globals[i]), slot)->setVolatile(true);
             values.emplace(actor.fields[i].name, slot);
         }
         for (const auto& write : actor.on_message.actor_field_writes) {
@@ -6689,6 +6867,12 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         // host callback or suspension may interleave during this transition.
         for (std::size_t i = 0; i < actor.fields.size(); ++i)
             b.CreateStore(b.CreateLoad(i64, values.at(actor.fields[i].name)), globals[i]);
+        // All scalar field state has committed. Erase the entire actor-owned
+        // spill frame before responding to the host. Retain the result SSA
+        // value in registers. Trap paths are terminal for this guest Worker,
+        // not recoverable async continuations.
+        for (std::size_t i = 0; i < frame_cells; ++i)
+            b.CreateStore(zero, frame_cell(b, i))->setVolatile(true);
         b.CreateRet(value);
 
         if (tenant_vm_guest) {
@@ -6832,6 +7016,12 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 llvm::ConstantInt::get(i32, actor_region_stride),
                 llvm::ConstantInt::get(i32, 64)});
         }
+        if (bounded_scalar_recursion) {
+            // This OS main invocation is the only permitted root of the
+            // checked scalar graph. Clear stale state before guest entry.
+            builder.CreateStore(llvm::ConstantInt::get(i64, 0), guest_frame_depth);
+            builder.CreateStore(builder.getFalse(), guest_frame_exhausted);
+        }
         llvm::FunctionCallee string_end;
         llvm::FunctionCallee record_end;
         if (string_runtime) {
@@ -6862,6 +7052,10 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
         llvm::Value* result = builder.CreateCall(guest);
         if (actor_region_v1)
             builder.CreateCall(actorRegionGuestEnd);
+        llvm::Value* budget_exhausted = nullptr;
+        if (bounded_scalar_recursion)
+            budget_exhausted = builder.CreateLoad(builder.getInt1Ty(), guest_frame_exhausted,
+                "atto.guest.budget.exhausted");
         llvm::Value* tasks_ok = has_source_tasks
             ? builder.CreateICmpEQ(
                 builder.CreateCall(taskShutdown),
@@ -6899,8 +7093,14 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
                 result, llvm::ConstantInt::get(i64, 255), "valid.exit.status");
             valid = builder.CreateAnd(valid, output_ok);
             llvm::Value* narrowed = builder.CreateTrunc(result, i32);
-            builder.CreateRet(builder.CreateSelect(valid, narrowed,
-                llvm::ConstantInt::get(i32, 1), "checked.exit.status"));
+            llvm::Value* ordinary_status = builder.CreateSelect(valid, narrowed,
+                llvm::ConstantInt::get(i32, 1), "checked.exit.status");
+            // 75 = Atto native guest-frame budget exhausted (distinct from
+            // ordinary 1=invalid source exit). No process abort or signal.
+            builder.CreateRet(!bounded_scalar_recursion ? ordinary_status :
+                builder.CreateSelect(budget_exhausted,
+                    llvm::ConstantInt::get(i32, 75), ordinary_status,
+                    "atto.budget.typed.exit"));
         }
     }
 
@@ -7049,6 +7249,15 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     pending_cleanup_v1::report(module, !wasm32_target && !cortex_m_target);
     // A zero mask starts no writer, so such programs gain no runtime import.
     if (native_main && console_mask) drain_console_before_exits(module);
+
+    /* Cortex-M admission above rejects caught throws/effects and only lowers
+     * bounded synchronous scalar code. Mark every definition/declaration
+     * nounwind so ARM EHABI does not synthesize __aeabi_unwind_cpp_pr0 for
+     * ordinary non-leaf runtime calls in an otherwise no-libc image. */
+    if (cortex_m_target) {
+        for (auto& function : module.functions())
+            function.addFnAttr(llvm::Attribute::NoUnwind);
+    }
     std::string diagnostics;
     llvm::raw_string_ostream errors(diagnostics);
     if (llvm::verifyModule(module, &errors)) {

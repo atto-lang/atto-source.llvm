@@ -101,3 +101,17 @@ fn malformed_and_reserved_modules_are_rejected() {
         rejected(&format!("define module {name} {{ }} {main}"), "E_RESERVED");
     }
 }
+
+/// The parser treats `sync` as a word of its own, but the keyword table of spec
+/// chapter 16 does not reserve it, and the shared library has a `sync` module.
+#[test]
+fn sync_can_name_a_module() {
+    for name in ["sync", "foo.sync", "sync.foo"] {
+        for (open, close) in [("as", "end"), ("{", "}")] {
+            let source = format!(
+                "define module {name} {open} pub fnc one(): int {{ return 42; }} {close}\n\
+                 pub fnc main(): int {{ return {name}.one(); }}\n");
+            assert_eq!(run(&source), "42", "{source}");
+        }
+    }
+}

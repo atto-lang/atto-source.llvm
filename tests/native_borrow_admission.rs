@@ -312,6 +312,8 @@ fn main() {
     let positives = [
         ("canonical-mutable-owner", include_str!("fixtures/audit-mutable-owner.atto")),
         ("valid-local-in-place-mutation", "pub fnc main(): int { let int count = 1; count = count + 1; return count; }\n"),
+        ("valid-two-shared-loans", "fnc add(borrow int a, borrow int b): int { return a + b; }\npub fnc main(): int { val x: int = 21; return add(rt borrow x, rt borrow x); }\n"),
+        ("valid-sequential-call-loans", "fnc read(borrow int a): int { return a; }\npub fnc main(): int { val x: int = 21; return read(rt borrow x) + read(rt borrow x); }\n"),
         ("valid-shared-borrow", "fnc read(borrow int x): int { return x; }\npub fnc main(): int { let int v = 42; return read(rt borrow v); }\n"),
         ("valid-exclusive-mutable-borrow", "fnc read(borrow mut int x): int { return x; }\npub fnc main(): int { let int v = 42; return read(rt mut borrow v); }\n"),
         ("valid-owned-scalar-call", "fnc consume(int x): int { return x; }\npub fnc main(): int { return consume(42); }\n"),

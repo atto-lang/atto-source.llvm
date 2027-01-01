@@ -366,8 +366,8 @@ void validate_native_scalar_types(const Program& program) {
                     }
                 }
                 for (std::size_t i = 0; i < e.arguments.size(); ++i) {
-                    const bool index = (e.name == "get" ||
-                        e.name == "get_copy" || e.name == "set") && i == 0;
+                    const bool index = (e.name == "get" || e.name == "get_copy" ||
+                        e.name == "set" || e.name == "reserve") && i == 0;
                     if (!index && element.kind == Kind::Class &&
                             e.arguments[i]->kind != E::RecordConstruct &&
                             e.arguments[i]->kind != E::Call && e.arguments[i]->kind != E::Conditional &&

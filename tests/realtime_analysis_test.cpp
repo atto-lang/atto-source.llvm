@@ -28,6 +28,13 @@ std::unique_ptr<Expression> call(const std::string& name) {
     return expression;
 }
 
+std::unique_ptr<Expression> array_call(const std::string& name) {
+    auto expression = std::make_unique<Expression>();
+    expression->kind = Expression::Kind::ArrayCall;
+    expression->name = name;
+    return expression;
+}
+
 Function pure(const std::string& name, std::unique_ptr<Expression> result) {
     Function function;
     function.name = name;
@@ -178,6 +185,47 @@ int main() {
         require(!report.source_admitted, "allocation must reject");
         require(report.diagnostic == "RT001_UNBOUNDED_ALLOCATION",
                 "allocation diagnostic");
+    }
+
+    // Native Array<int> operations: capacity-preserving mutation is not an
+    // allocation, but growth capacities and unknown methods stay Alloc.
+    {
+        const auto facts_for = [](const char* method) {
+            Function entry = pure("main", array_call(method));
+            return realtime_detail::direct_facts(entry, 8);
+        };
+        const auto get_facts = facts_for("get");
+        require(get_facts.effects.has(FunctionEffect::StateRead) &&
+                    !get_facts.effects.has(FunctionEffect::Alloc),
+                "indexed get is a non-allocating read");
+        for (const char* method : {"set", "clear"}) {
+            const auto mutation = facts_for(method);
+            require(mutation.effects.has(FunctionEffect::StateWrite) &&
+                        !mutation.effects.has(FunctionEffect::Alloc),
+                    "capacity-preserving mutation must not count as allocation");
+        }
+        for (const char* method : {"add", "reserve", "get_copy", "unknown"}) {
+            const auto growth = facts_for(method);
+            require(growth.effects.has(FunctionEffect::Alloc),
+                    "growth, record construction and unknown methods must stay allocating");
+        }
+    }
+
+    // End-to-end conservative floor: owning an Array<int> still allocates
+    // (region and owner table are not yet stack-promoted), so the refinement
+    // cannot admit a reserve-then-push program on its own (CS18/CS19).
+    {
+        Program program;
+        Function entry = pure("main", array_call("clear"));
+        LocalBinding local;
+        local.name = "items";
+        local.int_array = true;
+        entry.locals.push_back(std::move(local));
+        program.functions.push_back(std::move(entry));
+        const auto report = analyze_native_hard_rt(program);
+        require(!report.source_admitted &&
+                    report.diagnostic == "RT001_UNBOUNDED_ALLOCATION",
+                "owner creation keeps array programs allocation-visible");
     }
 
     {

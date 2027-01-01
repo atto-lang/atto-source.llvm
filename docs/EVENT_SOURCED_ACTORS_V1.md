@@ -79,14 +79,34 @@ service.submit(ada, "operation-1", command_bytes, on_reply);
 
 - The actor decides on its own pool, and gives the thread back while storage writes. Other
   actors run during that time. The reply comes when the data is on disk.
-- All disk work runs on one actor in another pool. The service starts no threads.
+- Storage work runs in another pool, on one actor for each store. The service starts no
+  threads.
 - An actor takes one command at a time. `submit` returns `Full` when its queue is full.
 - `on_effect`, given to the constructor, gets each effect once. Keep it until `confirm` works.
-- `close` frees the lane for another actor, so open as many lanes as you need at once.
+- `close` frees the lane for another actor, so open as many lanes as you need at once. It
+  also lets the next owner start.
 - If the runtime stops an actor during a write, the caller gets `OutcomeUnknown`. The
   runtime reports the actor as done only after the write has ended.
 
 `tests/event_sourced_service_v1_host.cpp` shows how to set up the pools.
+
+## On several computers
+
+`Storage` in `EventSourcedStorageV2.hpp` is the interface between actors and their journal.
+`Store` is a file on this computer. `EventlogStorage` in `capi/` of
+[atto-eventlog.rs](https://github.com/atto-open-infra/atto-eventlog.rs) keeps the same journal
+on five computers, and a command is stored once three of them have it. The actor and its
+compiled code stay the same. What changes for the host:
+
+- **Call `renew()` of the service several times in each lease**, for example every second. An
+  owner that is silent for one lease loses its actors to the next one that asks.
+- `open` waits while another computer has the actor. `Actor` throws `HELD` instead.
+- Each command waits for the network, about 20 ms. Give `Service` several stores, so that
+  several actors can write at the same time.
+- A command can be too large for this journal. It is then a `Fault`, and the actor goes on.
+
+An actor that the next owner has taken can write nothing more, also if its computer was
+only frozen and wakes up. Its next command gets `Stale`.
 
 ## How it is built
 
@@ -98,8 +118,7 @@ service.submit(ada, "operation-1", command_bytes, on_reply);
 ## Limits
 
 - Atto code cannot start or call these actors yet. A C++ host does it.
-- All actors of a service share one disk queue, and each command is its own disk write.
-- One computer with one disk. Copies on other computers need the Raft version of the journal.
+- Each command is its own disk write.
 - The host sends the effects. Atto code cannot name their receiver yet.
 - Files of version 1 are refused, and there is no program that converts them.
 - The namespace must be written in the file. It is not taken from the folder, because

@@ -17,11 +17,20 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <optional>
 #include <string_view>
 
 namespace atto::runtime {
 
 class ActorMemory {
+  public:
+    // Reserved address space; pages are committed as they are needed. A 32-bit
+    // host has too little address space to reserve more for every actor.
+    static constexpr size_t limit = sizeof(void *) == 4 ? size_t{1} << 20 : size_t{64} << 20;
+    // The smallest actor takes up to 80 KiB, whole pages of the host included.
+    static constexpr size_t least = size_t{128} << 10;
+
+  private:
     // Most actors are small, and a 4 KiB page for each block size would cost
     // more than what they store.
     using Heap = oreslang::runtime::ActorSlabHeapSmall;
@@ -37,10 +46,15 @@ class ActorMemory {
     Cell *stored_ = nullptr; // after a restart: replaces what the initializer writes
     uint32_t stored_block_ = 0;
 
+    static inline size_t actor_limit_ = limit;
+    static inline std::optional<oreslang::runtime::SlabSharedBudget> total_;
+
     static oreslang::runtime::ActorSlabHeapConfig config() {
         oreslang::runtime::ActorSlabHeapConfig config;
-        config.reserve_bytes = config.budget_bytes = limit;
+        config.reserve_bytes = (actor_limit_ + least - 1) / least * least; // whole pages of any host
+        config.budget_bytes = actor_limit_;
         config.merge_free_runs_backwards = true;
+        config.shared_budget = total_ ? &*total_ : nullptr;
         return config;
     }
     AttoRegionMemoryV1 regions_;
@@ -94,11 +108,21 @@ class ActorMemory {
     }
 
   public:
-    // Reserved address space; pages are committed as they are needed. A 32-bit
-    // host has too little address space to reserve more for every actor.
-    static constexpr size_t limit = sizeof(void *) == 4 ? size_t{1} << 20 : size_t{64} << 20;
+    // The operator's limits: for one actor, and for all of them together (0 for
+    // none). Only before the first actor exists. False for a limit that no
+    // actor could start with, or one that is past what a heap can hold.
+    static bool set_limits(size_t actor, size_t total) {
+        if (actor < least || actor > limit || (total && total < least))
+            return false;
+        actor_limit_ = actor;
+        total_.reset();
+        if (total)
+            total_.emplace(total);
+        return true;
+    }
+    static size_t total_bytes() { return total_ ? total_->used() : 0; }
 
-    // Null when the process is out of memory or address space.
+    // Null when the process is out of memory or address space, or at its limit.
     static std::unique_ptr<ActorMemory> create(size_t fields) {
         std::unique_ptr<ActorMemory> memory(new (std::nothrow) ActorMemory());
         if (!memory || !memory->heap_.ok())
@@ -136,6 +160,10 @@ class ActorMemory {
 
     template <class IsText> void commit(IsText is_text) { settle(committed_, live_, is_text); }
     template <class IsText> void rollback(IsText is_text) { settle(live_, committed_, is_text); }
+
+    // Before `restart` of an actor whose memory ends with it. Otherwise one that
+    // filled the limit of the process could never start again.
+    void yield_to_next() { heap_.yield_shared_budget(); }
 
     // The next incarnation's memory: this one's committed values, both as the
     // current state and as the stored state. This memory does not change.

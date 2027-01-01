@@ -35,6 +35,13 @@ int main() {
     for (auto body : {main_source("84 / 2"),main_source("42/0"),
             "fnc f(Bounded x) -> int { return 84 / x; } "+main_source("f(41)")})
         reject(pre+body,"E_INT_DIVISION:");
+    // The ordinary refinement profile has i32, and the same rule.
+    for (std::string_view value : {"a / b", "a / 2"}) {
+        bool refused=false;
+        try { (void)parse_program("type Narrow = i32 where self > 0; pub fnc main() -> int { val Narrow a = 42; val Narrow b = 2; return "+std::string(value)+"; }"); }
+        catch (const std::exception& e) { refused=std::string_view(e.what()).find("E_INT_DIVISION:")!=std::string_view::npos; if(!refused) throw; }
+        if(!refused) throw std::runtime_error("i32 division unexpectedly admitted");
+    }
     reject(main_source("42"),"E_VERIFY_UNSUPPORTED:");
     reject(pre+"type Narrow = i32 where self > 0; "+main_source("42"),"E_VERIFY_UNSUPPORTED:");
     for(std::string_view source:{"fnc f(int x) -> int { if x != 0 { return Integer.div_trunc(42, x); } return 0; } pub fnc main() -> int { return f(1); }",

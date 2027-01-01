@@ -1030,6 +1030,8 @@ struct VerifiedProtocolActor;
 struct VerifiedProtocolGuest;
 
 struct Program {
+    // Host-selected: bound guest call depth and report exhaustion as status 75.
+    bool bounded_guest_recursion = false;
     std::optional<NativeContinuationProgram> native_continuation;
     // Host compilation authority, injected by the trusted CLI/loader only.
     // Source code cannot forge this bit; parsed programs default denied.

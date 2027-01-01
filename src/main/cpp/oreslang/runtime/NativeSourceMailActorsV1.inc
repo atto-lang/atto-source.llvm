@@ -586,6 +586,7 @@ void mail_failed(OresSourceRootContextV1 &context, LocalActor &actor) {
     while (!mail.failures.empty() && now - mail.failures.front() > mail_restart_window_ns)
         mail.failures.pop_front();
     mail.failures.push_back(now);
+    mail.memory->yield_to_next();
     // Without memory for another incarnation the actor ends as well.
     auto memory = mail.failures.size() > mail_restarts ? nullptr : mail.memory->restart(mail_is_text(mail));
     std::unique_ptr<MailArrays> arrays;

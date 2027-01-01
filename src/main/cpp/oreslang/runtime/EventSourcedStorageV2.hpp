@@ -376,9 +376,9 @@ struct Taken {
     std::int64_t epoch = 0, head = 0;
     std::optional<Snapshot> snapshot;
 };
-/// Events in order. `head` is the newest version, so ask again until they reach it.
+/// Events in order. Ask for the next ones if there can be more.
 struct Page {
-    std::int64_t head = 0;
+    bool more = false;
     std::vector<Event> events;
 };
 /// Something to send that no receiver has confirmed. It names itself with `id`.
@@ -396,9 +396,61 @@ inline std::string effect_id(const Bytes& stream, const std::string& operation, 
     return hex(digest("atto-effect-v1", stream, operation, position));
 }
 
+/// Reads an effect as it is in the outbox: its type and then its value.
+inline Effect stored_effect(const Bytes& stream, std::int64_t entry, std::string operation, std::int64_t position, const Bytes& payload) {
+    std::size_t length = 0;
+    for (std::size_t i = 0; i < 4 && i < payload.size(); ++i) length = length << 8 | payload[i];
+    if (payload.size() < 4 || length > payload.size() - 4) fail("CORRUPT_JOURNAL");
+    const auto value = payload.begin() + 4 + static_cast<std::ptrdiff_t>(length);
+    Effect effect;
+    effect.entry = entry;
+    effect.operation = std::move(operation);
+    effect.position = position;
+    effect.id = effect_id(stream, effect.operation, position);
+    effect.type.assign(payload.begin() + 4, value);
+    effect.value.assign(value, payload.end());
+    return effect;
+}
+
+/// A journal that keeps the actors of one tenant. Store is one file on this computer.
+/// Every call blocks until the data is safe, and throws Error if it fails.
+class Storage {
+public:
+    Storage() = default;
+    virtual ~Storage() = default;
+    Storage(const Storage&) = delete;
+    Storage& operator=(const Storage&) = delete;
+
+    virtual const std::string& tenant() const = 0;
+    /// Makes the caller the only owner, with a new epoch. After this, earlier owners
+    /// cannot write. The error HELD means that the last owner is still there. Nothing
+    /// changed then, so try again later.
+    virtual Taken take(const Bytes& stream) = 0;
+    /// The checked events after a version, up to a limit.
+    virtual Page read(const Bytes& stream, std::int64_t epoch, std::int64_t after) = 0;
+    /// The stored answer to an operation, or nothing if it is new.
+    virtual std::optional<Receipt> find_operation(const Bytes& stream, std::int64_t epoch, const std::string& operation, const Bytes& request) = 0;
+    /// Stores everything about one command, or nothing. A command that is stored
+    /// already gives its first answer. The error COMMIT_FAILED means that the command
+    /// can be stored or still get there. Only a repeat that succeeds settles it. TOO_LARGE
+    /// means that this command is not stored, also not by an earlier attempt. The saved
+    /// state can be left out, because a start also works without it.
+    virtual Receipt append(const Bytes& stream, std::int64_t epoch, const Append& append) = 0;
+    /// Saves the state at the newest version, so that the next owner reads fewer events.
+    virtual void save_snapshot(const Bytes& stream, std::int64_t epoch, std::int64_t version, const Bytes& state) = 0;
+    /// Effects that are not confirmed, oldest first, after an entry and up to a limit.
+    virtual std::vector<Effect> pending(const Bytes& stream, std::int64_t epoch, std::int64_t after) = 0;
+    /// Records that the receiver has stored an effect. Repeating it does no harm.
+    virtual void confirm(const Bytes& stream, std::int64_t epoch, const std::string& operation, std::int64_t position) = 0;
+    /// Says that the owners here are still there. Only needed if take() can give HELD.
+    virtual void renew() {}
+    /// Lets the next owner take the stream at once.
+    virtual void release(const Bytes&, std::int64_t) {}
+};
+
 /// The journal of atto-eventlog.rs in one SQLite file on a local disk. Both programs
 /// can use the same file. Its rules are in docs/CONTRACT.md there.
-class Store {
+class Store : public Storage {
 public:
     Store(const std::string& file, std::string tenant) : tenant_(std::move(tenant)) {
         Stream::checked(tenant_);
@@ -427,15 +479,12 @@ public:
             throw;
         }
     }
-    ~Store() { sqlite3_close(db_); }
-    Store(const Store&) = delete;
-    Store& operator=(const Store&) = delete;
+    ~Store() override { sqlite3_close(db_); }
 
-    const std::string& tenant() const { return tenant_; }
+    const std::string& tenant() const override { return tenant_; }
 
-    /// Makes the caller the only owner, with a new epoch. After this, earlier owners
-    /// can neither read nor write.
-    Taken take(const Bytes& stream) {
+    /// Never gives HELD. Earlier owners can also not read after this.
+    Taken take(const Bytes& stream) override {
         return write([&] {
             const auto now = find(stream);
             Taken out;
@@ -448,8 +497,7 @@ public:
         });
     }
 
-    /// The checked events after a version, up to a limit.
-    Page read(const Bytes& stream, std::int64_t epoch, std::int64_t after) {
+    Page read(const Bytes& stream, std::int64_t epoch, std::int64_t after) override {
         return transaction("BEGIN", [&] {
             const Head now = owned(stream, epoch);
             if (after < 0 || after > now.head) fail("INVALID_POSITION");
@@ -460,7 +508,6 @@ public:
                 chain = *found;
             }
             Page page;
-            page.head = now.head;
             Query q(db_, "SELECT sequence,epoch,operation,kind,schema,payload,digest FROM events WHERE stream=? AND sequence>? ORDER BY sequence");
             q.bind(stream).bind(after);
             std::int64_t last = after;
@@ -474,22 +521,19 @@ public:
                 full = page.events.size() == MAX_PAGE_EVENTS || bytes >= MAX_PAGE_BYTES;
             }
             if (last > now.head || (!full && last != now.head) || (last == now.head && chain != now.digest)) fail("CORRUPT_JOURNAL");
+            page.more = last != now.head;
             return page;
         });
     }
 
-    /// The stored answer to an operation, or nothing if it is new.
-    std::optional<Receipt> find_operation(const Bytes& stream, std::int64_t epoch, const std::string& operation, const Bytes& request) {
+    std::optional<Receipt> find_operation(const Bytes& stream, std::int64_t epoch, const std::string& operation, const Bytes& request) override {
         return write([&] {
             owned(stream, epoch);
             return lookup(stream, operation, request);
         });
     }
 
-    /// Stores everything about one command, or nothing. A command that is stored
-    /// already gives its first answer. The error COMMIT_FAILED means that the command
-    /// can be on disk or still get there. Only a repeat that succeeds settles it.
-    Receipt append(const Bytes& stream, std::int64_t epoch, const Append& a) {
+    Receipt append(const Bytes& stream, std::int64_t epoch, const Append& a) override {
         if (!a.fits()) fail("TOO_LARGE");
         return write([&] {
             const Head now = owned(stream, epoch);
@@ -513,8 +557,7 @@ public:
         });
     }
 
-    /// Saves the state at the newest version, so that the next owner reads fewer events.
-    void save_snapshot(const Bytes& stream, std::int64_t epoch, std::int64_t version, const Bytes& state) {
+    void save_snapshot(const Bytes& stream, std::int64_t epoch, std::int64_t version, const Bytes& state) override {
         write([&] {
             const Head now = owned(stream, epoch);
             if (now.head != version || version < 1) fail("VERSION_CONFLICT");
@@ -523,34 +566,18 @@ public:
         });
     }
 
-    /// Effects that are not confirmed, oldest first, after an entry and up to a limit.
-    std::vector<Effect> pending(const Bytes& stream, std::int64_t epoch, std::int64_t after) {
+    std::vector<Effect> pending(const Bytes& stream, std::int64_t epoch, std::int64_t after) override {
         return transaction("BEGIN", [&] {
             owned(stream, epoch);
             Query q(db_, "SELECT entry,operation,position,payload FROM outbox WHERE stream=? AND delivered=0 AND entry>? ORDER BY entry LIMIT 256");
             q.bind(stream).bind(after);
             std::vector<Effect> out;
-            while (q.row()) {
-                Effect effect;
-                effect.entry = q.number(0);
-                effect.operation = q.text(1);
-                effect.position = q.number(2);
-                effect.id = effect_id(stream, effect.operation, effect.position);
-                const Bytes payload = q.blob(3);
-                std::size_t length = 0;
-                for (std::size_t i = 0; i < 4 && i < payload.size(); ++i) length = length << 8 | payload[i];
-                if (payload.size() < 4 || length > payload.size() - 4) fail("CORRUPT_JOURNAL");
-                const auto value = payload.begin() + 4 + static_cast<std::ptrdiff_t>(length);
-                effect.type.assign(payload.begin() + 4, value);
-                effect.value.assign(value, payload.end());
-                out.push_back(std::move(effect));
-            }
+            while (q.row()) out.push_back(stored_effect(stream, q.number(0), q.text(1), q.number(2), q.blob(3)));
             return out;
         });
     }
 
-    /// Records that the receiver has stored an effect. Repeating it does no harm.
-    void confirm(const Bytes& stream, std::int64_t epoch, const std::string& operation, std::int64_t position) {
+    void confirm(const Bytes& stream, std::int64_t epoch, const std::string& operation, std::int64_t position) override {
         write([&] {
             owned(stream, epoch);
             Query q(db_, "UPDATE outbox SET delivered=1 WHERE stream=? AND operation=? AND position=?");

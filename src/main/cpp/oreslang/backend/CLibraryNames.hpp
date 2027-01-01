@@ -5,7 +5,7 @@
 //
 // The names are the default versions that glibc 2.36 exports from libc.so.6 and
 // libm.so.6 ("nm -D --defined-only"), without those that start with an
-// underscore, and the event functions of macOS. Keep the list sorted.
+// underscore, and the functions of macOS that the runtime calls. Keep the list sorted.
 #include <algorithm>
 #include <iterator>
 #include <string_view>
@@ -166,6 +166,7 @@ inline constexpr std::string_view kCLibraryFunctions[] = {
     "getnetent", "getnetent_r", "getnetgrent", "getnetgrent_r", "getopt", "getopt_long",
     "getopt_long_only", "getpagesize", "getpass", "getpayload", "getpayloadf", "getpayloadf128",
     "getpayloadf32", "getpayloadf32x", "getpayloadf64", "getpayloadf64x", "getpayloadl",
+    "getpeereid",
     "getpeername", "getpgid", "getpgrp", "getpid", "getppid", "getpriority", "getprotobyname",
     "getprotobyname_r", "getprotobynumber", "getprotobynumber_r", "getprotoent",
     "getprotoent_r", "getpt", "getpw", "getpwent", "getpwent_r", "getpwnam", "getpwnam_r",
@@ -283,7 +284,9 @@ inline constexpr std::string_view kCLibraryFunctions[] = {
     "pthread_barrierattr_getpshared", "pthread_barrierattr_init",
     "pthread_barrierattr_setpshared", "pthread_cancel", "pthread_clockjoin_np",
     "pthread_cond_broadcast", "pthread_cond_clockwait", "pthread_cond_destroy",
-    "pthread_cond_init", "pthread_cond_signal", "pthread_cond_timedwait", "pthread_cond_wait",
+    "pthread_cond_init", "pthread_cond_signal", "pthread_cond_timedwait",
+    "pthread_cond_timedwait_relative_np",
+    "pthread_cond_wait",
     "pthread_condattr_destroy", "pthread_condattr_getclock", "pthread_condattr_getpshared",
     "pthread_condattr_init", "pthread_condattr_setclock", "pthread_condattr_setpshared",
     "pthread_create", "pthread_detach", "pthread_equal", "pthread_exit",
@@ -309,7 +312,9 @@ inline constexpr std::string_view kCLibraryFunctions[] = {
     "pthread_setcanceltype", "pthread_setconcurrency", "pthread_setname_np",
     "pthread_setschedparam", "pthread_setschedprio", "pthread_setspecific", "pthread_sigmask",
     "pthread_sigqueue", "pthread_spin_destroy", "pthread_spin_init", "pthread_spin_lock",
-    "pthread_spin_trylock", "pthread_spin_unlock", "pthread_testcancel", "pthread_timedjoin_np",
+    "pthread_spin_trylock", "pthread_spin_unlock", "pthread_testcancel",
+    "pthread_threadid_np",
+    "pthread_timedjoin_np",
     "pthread_tryjoin_np", "ptrace", "ptsname", "ptsname_r", "putc", "putc_unlocked", "putchar",
     "putchar_unlocked", "putenv", "putgrent", "putpwent", "puts", "putsgent", "putspent",
     "pututline", "pututxline", "putw", "putwc", "putwc_unlocked", "putwchar",

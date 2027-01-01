@@ -68,7 +68,7 @@ jobs:
           test "$(git hash-object tests/pointer_int_hir_admission.cpp)" = d53c3cbc3d33e11a62456b1745bf0af4ac8888cf
           test ! -e src/main/cpp/oreslang/frontend/PointerIntAot.hpp
           test "$(git hash-object tests/pointer_int_native_e2e.py)" = e9f104ba81e6bcc4e4e88f088cebd24e1ebba0a7
-          test "$(git hash-object src/main/cpp/oreslang/main.cpp)" = 51e27d0b53f0f498ba85bf7c45611710c6f31e47
+          test "$(git hash-object src/main/cpp/oreslang/main.cpp)" = 206cad08ec2639eb776e2b2c0d916a117dd8bc97
           git rev-parse HEAD HEAD^{tree}
           git status --porcelain
       - name: Install LLVM18 and Clang18 real native toolchain

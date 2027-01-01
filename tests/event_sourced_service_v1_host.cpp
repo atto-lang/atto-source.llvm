@@ -1,9 +1,20 @@
-// Runs bank accounts on the actor runtime for event_sourced_service_v1.test.mjs.
+// Runs bank accounts on the actor runtime for event_sourced_service_v1.test.mjs, and for
+// the tests in capi/ of atto-eventlog.rs, where DATABASE is a directory with journal.conf.
 //   host check DIRECTORY          runs all checks and prints one line for each
 //   host run DATABASE ACTORS      moves money in every account until it is killed, and prints
 //                                 "open|ack|lost ACCOUNT COMMANDS BALANCE"
 //   host settle DATABASE ACTORS   only sends the effects that are left, and then ends
 #include "EventSourcedServiceV1.hpp"
+
+#ifdef ATTO_TEST_STORAGE
+// A journal on other computers. TestStorage takes the same arguments as Store, and its
+// owners have a lease.
+#include ATTO_TEST_STORAGE
+static constexpr bool LEASES = true;
+#else
+using TestStorage = atto::event_sourced_v1::Store;
+static constexpr bool LEASES = false;
+#endif
 
 #include <unistd.h>
 
@@ -11,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <map>
 #include <thread>
 
 using namespace atto::event_sourced_v1;
@@ -66,12 +78,12 @@ struct Opens : Waiting<Opened> {
     Service::OnOpen callback() { return [this](const Opened& opened) { put(opened); }; }
 };
 
-/// A VM with one thread for actors and one for storage. Each extra slot in the actor
+/// A VM with one thread for actors and one for each store. Each extra slot in the actor
 /// pool is an ordinary actor that counts its messages.
 struct Host {
     static constexpr std::size_t QUEUE = 32;
     Gate gate;
-    Store store;
+    std::vector<std::unique_ptr<Storage>> stores;
     std::size_t lanes;
     Service service;
     OresNativeVM* vm = nullptr;
@@ -79,10 +91,14 @@ struct Host {
     std::atomic<int> pings{0};
     Waiting<std::pair<ActorId, Effect>> effects;
     std::thread::id actors;
+    std::atomic<bool> done{false};
+    std::thread ticker;
 
     Host(const std::string& file, std::size_t count, std::size_t storage_queue = 0, Service::OnEffect on_effect = {})
-        : store(file, "tenant-a"), lanes(count),
-          service(store, place(count), on_effect ? on_effect : [this](ActorId id, const Effect& effect) { effects.put({id, effect}); }, [this](const char* when, const std::string& operation) { gate.probe(when, operation); }) {
+        : Host(one(std::make_unique<TestStorage>(file, "tenant-a")), count, storage_queue, std::move(on_effect)) {}
+    Host(std::vector<std::unique_ptr<Storage>> all, std::size_t count, std::size_t storage_queue = 0, Service::OnEffect on_effect = {})
+        : stores(std::move(all)), lanes(count),
+          service(pointers(stores), place(count), on_effect ? on_effect : [this](ActorId id, const Effect& effect) { effects.put({id, effect}); }, [this](const char* when, const std::string& operation) { gate.probe(when, operation); }) {
         OresNativeVMConfig config{};
         OresNativeVMWakeConfig wakes{};
         for (auto& domain : config.domains) {
@@ -91,8 +107,8 @@ struct Host {
         config.domains[ORES_NATIVE_VM_SHARED] = {count + 1, QUEUE, 1, [](void* self, std::size_t slot, std::uint64_t payload) {
             static_cast<Host*>(self)->message(slot, payload);
         }, nullptr, nullptr, this};
-        config.domains[ORES_NATIVE_VM_TRUSTED_PRIVATE] = {1, storage_queue ? storage_queue : count + 1, 1, [](void* self, std::size_t, std::uint64_t payload) {
-            static_cast<Host*>(self)->service.on_storage(payload);
+        config.domains[ORES_NATIVE_VM_TRUSTED_PRIVATE] = {stores.size(), storage_queue ? storage_queue : count + 2, stores.size(), [](void* self, std::size_t slot, std::uint64_t payload) {
+            static_cast<Host*>(self)->service.on_storage(slot, payload);
         }, nullptr, nullptr, this};
         wakes.domains[ORES_NATIVE_VM_SHARED] = [](void* self, std::size_t slot, OresNativeWakeTicket ticket, OresNativeWakeOutcome outcome) {
             static_cast<Host*>(self)->service.on_wake(slot, ticket, outcome);
@@ -108,12 +124,30 @@ struct Host {
             throw;
         }
         plain = ores_native_vm_spawn(vm, ORES_NATIVE_VM_SHARED, count);
+        ticker = std::thread([this] {
+            while (!done) {
+                service.renew();
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
     }
     ~Host() {
         service.shutdown();
+        done = true;
+        ticker.join();
         CHECK(ores_native_vm_stop(vm, ORES_NATIVE_VM_SHARED, plain));
         ores_native_vm_retire(vm);
         CHECK(ores_native_vm_close(vm));
+    }
+    static std::vector<std::unique_ptr<Storage>> one(std::unique_ptr<Storage> store) {
+        std::vector<std::unique_ptr<Storage>> out;
+        out.push_back(std::move(store));
+        return out;
+    }
+    static std::vector<Storage*> pointers(const std::vector<std::unique_ptr<Storage>>& all) {
+        std::vector<Storage*> out;
+        for (const auto& store : all) out.push_back(store.get());
+        return out;
     }
     static Service::Place place(std::size_t count) {
         Service::Place out;
@@ -304,7 +338,7 @@ static void stopped_while_writing(const std::string& file) {
 
 static void small_storage_queue_is_refused(const std::string& file) {
     bool refused = false;
-    try { Host host(file, 4, 4); } catch (const Error& error) { refused = std::string(error.what()) == "INVALID_SERVICE"; }
+    try { Host host(file, 4, 5); } catch (const Error& error) { refused = std::string(error.what()) == "INVALID_SERVICE"; }
     CHECK(refused);
 }
 
@@ -323,6 +357,118 @@ static void shutdown_finishes_the_queue(const std::string& file) {
         CHECK(host.service.submit(ActorId{0, 1}, "late", deposit(1), {}) == Admission::Closed);
     }
     for (const Reply& reply : replies.got) CHECK(reply.status == Status::Committed);
+}
+
+/// A journal that gives HELD while another owner has the actor, like one on other
+/// computers. The leases are shared by all stores in this process and never end, so each
+/// check uses other names.
+struct Leased : Store {
+    static inline std::mutex lock;
+    static inline std::map<Bytes, std::int64_t> owners;
+    static inline std::atomic<int> tries{0}, renewed{0};
+    using Store::Store;
+    Taken take(const Bytes& stream) override {
+        std::lock_guard<std::mutex> guard(lock);
+        ++tries;
+        if (owners.count(stream)) fail("HELD");
+        Taken out = Store::take(stream);
+        owners[stream] = out.epoch;
+        return out;
+    }
+    void renew() override { ++renewed; }
+    void release(const Bytes& stream, std::int64_t epoch) override {
+        std::lock_guard<std::mutex> guard(lock);
+        if (const auto at = owners.find(stream); at != owners.end() && at->second == epoch) owners.erase(at);
+    }
+    static std::size_t count() { std::lock_guard<std::mutex> guard(lock); return owners.size(); }
+};
+
+static void waits_for_the_last_owner(const std::string& path) {
+    const std::string file = path + "-local";
+    Waiting<int> closed;
+    Host first(Host::one(std::make_unique<Leased>(file, "tenant-a")), 2);
+    Host second(Host::one(std::make_unique<Leased>(file, "tenant-a")), 2);
+    const ActorId old = first.ready("ada");
+    CHECK(is(first.ask(old, "open", open_account("Ada")), Status::Committed, 2));
+    Opens opens;
+    Replies replies;
+    const ActorId now = second.open("ada", opens);
+    second.submit(now, "d", deposit(5), replies);
+    // It tries again and again, and another actor on the same store can work.
+    const int before = Leased::tries, renewed = Leased::renewed;
+    const ActorId bob = second.ready("bob");
+    CHECK(is(second.ask(bob, "open", open_account("Bob")), Status::Committed, 2));
+    while (Leased::tries < before + 3 || Leased::renewed < renewed + 3) std::this_thread::yield();
+    CHECK(opens.count() == 0 && replies.count() == 0);
+    CHECK(is(first.ask(old, "c", deposit(1)), Status::Committed, 3));
+    CHECK(first.service.close(old, [&] { closed.put(1); }) == Admission::Accepted);
+    closed.wait(1);
+    CHECK(opens.wait(1)[0].version == 3);
+    CHECK(is(replies.wait(1)[0], Status::Committed, 4) && balance(*replies.got[0].state) == 6);
+
+    // A shutdown does not wait for the other owner.
+    Opens never;
+    Replies none;
+    const ActorId waiting = first.open("bob", never);
+    first.submit(waiting, "d", deposit(5), none);
+    first.service.shutdown();
+    CHECK(never.wait(1)[0].error == "HELD" && none.wait(1)[0].status == Status::Unavailable);
+
+    // An actor that the runtime stopped does not keep the next owner out.
+    second.gate.close("stuck");
+    Replies stuck;
+    second.submit(bob, "stuck", deposit(3), stuck);
+    second.gate.wait_held();
+    CHECK(ores_native_actor_scheduler_stop(ores_native_vm_host_scheduler(second.vm, ORES_NATIVE_VM_SHARED), {second.plain.scheduler_domain, bob.lane, 1}));
+    CHECK(stuck.wait(1)[0].status == Status::OutcomeUnknown);
+    CHECK(Leased::count() == 2);
+    second.gate.release();
+    while (Leased::count() != 1) std::this_thread::yield();
+}
+
+/// A store that fails to read the events, after it has taken the actor.
+struct Unreadable : Leased {
+    using Leased::Leased;
+    Page read(const Bytes&, std::int64_t, std::int64_t) override { fail("SQLITE_FAILURE"); }
+};
+
+static void a_failed_start_is_released(const std::string& path) {
+    const std::string file = path + "-local";
+    const std::size_t before = Leased::count();
+    Waiting<int> closed;
+    Host host(Host::one(std::make_unique<Unreadable>(file, "tenant-a")), 1);
+    Opens opens;
+    const ActorId id = host.open("carol", opens);
+    CHECK(opens.wait(1)[0].error == "SQLITE_FAILURE" && Leased::count() == before + 1);
+    CHECK(host.ask(id, "open", open_account("Carol")).detail == "SQLITE_FAILURE");
+    CHECK(host.service.close(id, [&] { closed.put(1); }) == Admission::Accepted);
+    closed.wait(1);
+    CHECK(Leased::count() == before);
+}
+
+static void several_stores_work_at_the_same_time(const std::string& file) {
+    std::vector<std::unique_ptr<Storage>> stores;
+    for (int i = 0; i < 2; ++i) stores.push_back(std::make_unique<TestStorage>(file, "tenant-a"));
+    Host host(std::move(stores), 3);
+    const ActorId a = host.ready("a"), b = host.ready("b"), c = host.ready("c");
+    CHECK(is(host.ask(a, "open", open_account("A")), Status::Committed, 2));
+    host.gate.close("slow");
+    Replies slow, same;
+    host.submit(a, "slow", deposit(1), slow);
+    host.gate.wait_held();
+    // The third lane shares the store of the first one, and the second does not.
+    host.submit(c, "open", open_account("C"), same);
+    CHECK(is(host.ask(b, "open", open_account("B")), Status::Committed, 2));
+    CHECK(slow.count() == 0 && same.count() == 0);
+    host.gate.release();
+    CHECK(is(slow.wait(1)[0], Status::Committed, 3) && is(same.wait(1)[0], Status::Committed, 2));
+
+    stores.clear();
+    stores.push_back(std::make_unique<Store>(file + "-local", "tenant-a"));
+    stores.push_back(std::make_unique<Store>(file + "-local", "tenant-b"));
+    bool refused = false;
+    try { Host other(std::move(stores), 2); } catch (const Error& error) { refused = std::string(error.what()) == "INVALID_SERVICE"; }
+    CHECK(refused);
 }
 
 /// Sends each effect to one actor, which adds up what the accounts withdraw. Effects
@@ -363,7 +509,10 @@ private:
 
 static int run(const std::string& file, std::size_t count, bool commands) {
     Collector collector;
-    Host host(file, count + 1, 0, [&](ActorId from, const Effect& effect) { collector.add(from, effect); });
+    // On other computers, each command waits for the network. So several at once are faster.
+    std::vector<std::unique_ptr<Storage>> stores;
+    for (int i = 0; i < (LEASES ? 4 : 1); ++i) stores.push_back(std::make_unique<TestStorage>(file, "tenant-a"));
+    Host host(std::move(stores), count + 1, 0, [&](ActorId from, const Effect& effect) { collector.add(from, effect); });
     collector.host = &host;
     collector.id = host.ready("collector");
     Replies created;
@@ -379,8 +528,9 @@ static int run(const std::string& file, std::size_t count, bool commands) {
         const std::int64_t n = account.done + 1;
         Bytes command = n == 1 ? open_account(account.name) : n % 3 ? deposit(n) : withdraw(1);
         CHECK(host.service.submit(account.id, "op-" + std::to_string(n), std::move(command), [&, n](Reply reply) {
-            if (reply.status == Status::OutcomeUnknown || reply.status == Status::Unavailable) {
-                // The disk failed. This account stops, and the driver decides if that is right.
+            if (reply.status == Status::OutcomeUnknown || reply.status == Status::Unavailable || reply.status == Status::Stale) {
+                // The journal failed, or the account has another owner. This one stops, and
+                // the driver decides if that is right.
                 std::fprintf(stderr, "%s: %s\n", account.name.c_str(), reply.detail.c_str());
                 std::printf("lost %s %lld 0\n", account.name.c_str(), static_cast<long long>(n));
                 return;
@@ -418,19 +568,26 @@ int main(int count, char** args) {
     std::setvbuf(stdout, nullptr, _IOLBF, 1 << 16);
     if (count == 4) return run(args[2], static_cast<std::size_t>(std::atoll(args[3])), std::string(args[1]) == "run");
     if (count != 3) return 64;
-    const std::pair<const char*, void (*)(const std::string&)> checks[] = {
+    // With leases, nobody can take an actor from an owner that is still there.
+    struct Check { const char* name; void (*run)(const std::string&); bool takes_over = false; };
+    const Check checks[] = {
         {"other actors run while one waits for the disk", other_actors_run},
         {"an actor takes one command at a time, in order", one_at_a_time},
         {"a closed actor's lane is used again", lanes_are_used_again},
-        {"only the newest owner writes", only_the_newest_owner_writes},
-        {"effects are sent until they are confirmed", effects_are_sent_until_confirmed},
+        {"only the newest owner writes", only_the_newest_owner_writes, true},
+        {"effects are sent until they are confirmed", effects_are_sent_until_confirmed, true},
         {"an actor is stopped while storage writes", stopped_while_writing},
         {"a storage queue that is too small is refused", small_storage_queue_is_refused},
-        {"shutdown finishes the queue", shutdown_finishes_the_queue}};
+        {"shutdown finishes the queue", shutdown_finishes_the_queue},
+        {"a start waits for the last owner", waits_for_the_last_owner},
+        {"a failed start lets the next owner in", a_failed_start_is_released},
+        {"several stores work at the same time", several_stores_work_at_the_same_time}};
     int file = 0;
-    for (const auto& [name, check] : checks) {
-        check(std::string(args[2]) + "/check-" + std::to_string(++file) + ".db");
-        std::printf("ok %s\n", name);
+    for (const Check& check : checks) {
+        ++file;
+        if (LEASES && check.takes_over) continue;
+        check.run(std::string(args[2]) + "/check-" + std::to_string(file) + ".db");
+        std::printf("ok %s\n", check.name);
     }
     return 0;
 }
