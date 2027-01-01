@@ -214,6 +214,7 @@ private:
     struct LoopFrame {
         std::size_t scope_depth;
         std::map<std::string, LoanLocal> loans; // live at the head of the loop
+        ast_names::JumpNames jumps;
         std::vector<std::size_t> breaks;
         std::vector<std::size_t> continues;
     };
@@ -294,7 +295,8 @@ private:
         scopes_.emplace_back();
         bool ended = false;
         const ast_names::Names after = live_after_;
-        const auto live = ast_names::live_before(list, after);
+        const auto live = ast_names::live_before(list, after,
+            loops_.empty() ? nullptr : &loops_.back().jumps);
         for (std::size_t i = 0; i < list.size() && !ended; ++i) {
             end_dead_loans(live[i]);
             live_after_ = live[i + 1];
@@ -350,7 +352,7 @@ private:
      * except returns.
      */
     bool loop(const std::vector<Statement>& body, const Expression* condition,
-              const Expression* step, const std::string& counter) {
+              const Expression* step, const std::string& counter, const ast_names::Names& after_loop) {
         const std::size_t returns_before = returns_;
         const std::size_t entry = current_;
         const std::size_t head = new_block();
@@ -360,7 +362,7 @@ private:
             const std::size_t first = new_block(); // grows successors_
             successors_[head].push_back(first);
         }
-        loops_.push_back({scopes_.size(), loans_, {}, {}});
+        loops_.push_back({scopes_.size(), loans_, {after_loop, live_after_}, {}, {}});
         const bool ended = statements(body);
         const LoopFrame frame = std::move(loops_.back());
         loops_.pop_back();
@@ -376,7 +378,19 @@ private:
         }
         for (const std::size_t block : backs) successors_[block].push_back(head);
         std::vector<std::size_t> exits = frame.breaks;
-        if (condition) exits.push_back(head);
+        const bool breaks = !exits.empty();
+        if (condition && !breaks) exits.push_back(head);
+        if (condition && breaks) {
+            // Each break has ended the loans that are not used after the loop,
+            // so the other exit does the same on an edge of its own.
+            const std::size_t leave = new_block();
+            successors_[head].push_back(leave);
+            end_dead_loans(after_loop);
+            exits.push_back(leave);
+        } else if (breaks) {
+            for (auto it = loans_.begin(); it != loans_.end();)
+                it = it->second.named && !after_loop.count(it->first) ? loans_.erase(it) : std::next(it);
+        }
         if (exits.empty()) {
             if (returns_ == returns_before) throw Unsupported("loop without an exit");
             return true;
@@ -387,12 +401,12 @@ private:
     }
 
     /** `for (let i = a; c; i = s) { b }`: the counter's scope is the loop. */
-    bool for_index(const Statement& s) {
+    bool for_index(const Statement& s, const ast_names::Names& after_loop) {
         if (!s.branch_local || !s.condition || !s.loop_step) throw Unsupported("incomplete index loop");
         scopes_.emplace_back();
         binding(*s.branch_local);
         const bool ended = loop(s.then_statements, s.condition.get(), s.loop_step.get(),
-                                s.branch_local->name);
+                                s.branch_local->name, after_loop);
         if (!ended) drop_scope(scopes_.back());
         close_scope();
         return ended;
@@ -430,7 +444,11 @@ private:
 
     /** One statement. True when every path through it returned or jumped. */
     bool statement(const Statement& s) {
-        if (ast_names::repeats(s)) ast_names::add_names(s, live_after_);
+        ast_names::Names after_loop;
+        if (ast_names::repeats(s)) {
+            after_loop = live_after_;
+            ast_names::add_names(s, live_after_);
+        }
         switch (s.kind) {
             case Statement::Kind::Return:
                 returned(s.expression.get());
@@ -438,9 +456,9 @@ private:
             case Statement::Kind::Conditional:
                 return conditional(s);
             case Statement::Kind::Loop:
-                return loop(s.then_statements, nullptr, nullptr, {});
+                return loop(s.then_statements, nullptr, nullptr, {}, after_loop);
             case Statement::Kind::ForIndex:
-                return for_index(s);
+                return for_index(s, after_loop);
             case Statement::Kind::Break:
             case Statement::Kind::Continue:
                 jump(s.kind == Statement::Kind::Break);

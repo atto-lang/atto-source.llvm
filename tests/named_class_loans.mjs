@@ -119,6 +119,15 @@ no('loop-outer',C+'let int k = 0;\nval v = borrow! c;\nfor (let int i = 0; i < 3
 ok('loop-outer-read',C+'let int k = 0;\nval v = borrow! c;\nfor (let int i = 0; i < 3; i = i + 1) { k = k + v.x + c.y; }\nc.x = 5;\nreturn k + c.x;',14);
 ok('loop-break',C+'let int k = 0;\nwhile (true) { val w = borrow! mut c; w.x = w.x + 1; if (w.x > 4) { break; } k = k + w.x; }\nreturn k + c.x;',14);
 ok('loop-continue',C+'let int k = 0;\nfor (let int i = 0; i < 4; i = i + 1) { val w = borrow! mut c; if (i == 1) { continue; } w.x = w.x + 1; k = k + w.x; }\nreturn k + c.x;',13);
+// a jump still needs the loans of the code it leads to, and only those
+const W = C + 'let int k = 0;\nlet int n = 0;\nval w = borrow! mut c;\n';
+ok('continue-then-return',W+'while (n < 2) { n = n + 1; if (n == 1) { continue; } else { w.x = w.x + 2; } k = k + 1; return k + c.x; }\nreturn k;',4);
+ok('break-ends-loan',W+'while (n < 5) { n = n + 1; if (n == 3) { c.x = c.x + 10; break; } w.x = w.x + 1; }\nreturn c.x;',13);
+ok('index-break-ends-loan',W+'for (let int i = 0; i < 5; i = i + 1) { if (i == 3) { c.x = c.x + 10; break; } w.x = w.x + 1; }\nreturn c.x;',14);
+ok('index-loop-runs-out',W+'for (let int i = 0; i < 2; i = i + 1) { if (i == 3) { c.x = c.x + 10; break; } w.x = w.x + 1; }\nc.x = c.x + 1;\nreturn c.x;',4);
+no('continue-needs-loan',W+'while (n < 2) { n = n + 1; if (n == 1) { c.x = 5; continue; } w.x = w.x + 2; return w.x; }\nreturn k;','E_BORROW|loan');
+no('break-needs-loan',W+'while (n < 5) { n = n + 1; if (n == 3) { c.x = c.x + 10; break; } w.x = w.x + 1; }\nreturn w.x;','E_BORROW|loan');
+no('inner-break-needs-loan',W+'while (n < 2) { n = n + 1; for (let int i = 0; i < 3; i = i + 1) { if (i == 1) { c.x = 9; break; } w.x = w.x + 1; } }\nreturn c.x;','E_BORROW|loan');
 no('loop-held',C+'let int k = 0;\nfor (let int i = 0; i < 2; i = i + 1) { val v = borrow! c; c.x = 3; k = k + v.x; }\nreturn k;','borrow');
 ok('two-loops-same-name',C+'let int k = 0;\nfor (let int i = 0; i < 2; i = i + 1) { val v = borrow! c; k = k + v.x; }\nc.x = 5;\nfor (let int j = 0; j < 2; j = j + 1) { val v = borrow! c; k = k + v.x; }\nreturn k;',12);
 no('defer-holds',C+'val v = borrow! c;\ndefer look(v);\nc.x = 5;\nreturn c.x;','borrow|defer');

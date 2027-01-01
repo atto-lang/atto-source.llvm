@@ -98,16 +98,44 @@ inline void add_body_names(const std::vector<Statement>& body, Names& names) {
     names.insert(used.begin(), used.end());
 }
 
+/** Whether a later iteration can use the names of `s` again. */
+inline bool repeats(const Statement& s) {
+    return s.kind == Statement::Kind::Loop || s.kind == Statement::Kind::ForIndex ||
+        s.kind == Statement::Kind::ForEach;
+}
+
+/** The names that can still be used where the jumps of a loop body lead. */
+struct JumpNames {
+    Names after_break;
+    Names after_continue;
+};
+
+/** Adds the names that the jumps in `s` still need, but not those of its own loops. */
+inline void add_jump_names(const Statement& s, const JumpNames& jumps, Names& names) {
+    if (s.kind == Statement::Kind::Break)
+        names.insert(jumps.after_break.begin(), jumps.after_break.end());
+    else if (s.kind == Statement::Kind::Continue)
+        names.insert(jumps.after_continue.begin(), jumps.after_continue.end());
+    else if (!repeats(s))
+        for (const auto* body : {&s.then_statements, &s.else_statements})
+            for (const auto& child : *body) add_jump_names(child, jumps, names);
+}
+
 /**
  * The names that can still be used before each statement of `body`, given
- * those after it. The last entry is `after`.
+ * those after it. The last entry is `after`. `jumps` belongs to the loop
+ * around `body`, if there is one.
  */
-inline std::vector<Names> live_before(const std::vector<Statement>& body, const Names& after) {
+inline std::vector<Names> live_before(const std::vector<Statement>& body, const Names& after,
+                                      const JumpNames* jumps = nullptr) {
     std::vector<Names> live(body.size() + 1);
     live[body.size()] = after;
     for (std::size_t i = body.size(); i-- > 0;) {
-        // Nothing runs after a return, so it needs only its own names.
-        if (body[i].kind != Statement::Kind::Return) live[i] = live[i + 1];
+        // The next statement does not run after a return or a jump.
+        if (body[i].kind != Statement::Kind::Return && body[i].kind != Statement::Kind::Break &&
+                body[i].kind != Statement::Kind::Continue)
+            live[i] = live[i + 1];
+        if (jumps) add_jump_names(body[i], *jumps, live[i]);
         if (const auto* local = declared(body[i])) live[i].erase(local->name);
         add_names(body[i], live[i]);
     }
@@ -124,12 +152,6 @@ inline std::vector<Names> live_before(const std::vector<LocalBinding>& locals, c
         add_names(locals[i], live[i]);
     }
     return live;
-}
-
-/** Whether a later iteration can use the names of `s` again. */
-inline bool repeats(const Statement& s) {
-    return s.kind == Statement::Kind::Loop || s.kind == Statement::Kind::ForIndex ||
-        s.kind == Statement::Kind::ForEach;
 }
 
 /** Names used after the last statement: guards, the result and a caught throw. */

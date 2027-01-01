@@ -1617,10 +1617,15 @@ void validate_i64_ownership(Program& program) {
                 found->second.element_loan_ticket}, state);
             found->second.element_loan_root.clear();
         };
+        // State at the head of each enclosing loop, innermost last, and the
+        // names that its jumps still need.
+        std::vector<Locals> loop_entries;
+        std::vector<ast_names::JumpNames> loop_jumps;
         auto scoped_effects = [&](const std::vector<Statement>& body, Locals& state) {
             if (named_loans) {
                 const ast_names::Names after = live_after;
-                const auto live = ast_names::live_before(body, after);
+                const auto live = ast_names::live_before(body, after,
+                    loop_jumps.empty() ? nullptr : &loop_jumps.back());
                 for (std::size_t i = 0; i < body.size(); ++i) {
                     end_dead_loans(live[i], state);
                     live_after = live[i + 1];
@@ -1637,11 +1642,12 @@ void validate_i64_ownership(Program& program) {
                 state.erase(action->branch_local->name);
             }
         };
-        // State at the head of each enclosing loop, innermost last.
-        std::vector<Locals> loop_entries;
-        auto loop_effects = [&](const std::vector<Statement>& body, const Locals& entry, Locals& state) {
+        auto loop_effects = [&](const std::vector<Statement>& body, const Locals& entry, Locals& state,
+                                const ast_names::Names& after_loop) {
             loop_entries.push_back(entry);
+            loop_jumps.push_back({after_loop, live_after});
             scoped_effects(body, state);
+            loop_jumps.pop_back();
             loop_entries.pop_back();
         };
         check_effect = [&](const Statement& stmt, Locals& state) {
@@ -1651,24 +1657,35 @@ void validate_i64_ownership(Program& program) {
                     throw std::runtime_error("ownership violation: break/continue outside a loop");
                 // Both edges rejoin code that was checked against the loop's
                 // entry state. Owners declared inside the loop are finished on
-                // the edge; everything older must be exactly as it was.
-                Locals ended = state, leaving;
-                ast_names::Names outer_names;
-                for (const auto& outer : loop_entries.back()) outer_names.insert(outer.first);
-                end_dead_loans(outer_names, ended);
+                // the edge; everything older must be exactly as it was. After
+                // a break, an older loan that is not used again has ended.
+                Locals entry = loop_entries.back(), ended = state, leaving;
+                ast_names::Names outer_names, open_names;
+                for (const auto& outer : entry) {
+                    outer_names.insert(outer.first);
+                    if (stmt.kind == Statement::Kind::Continue ||
+                            loop_jumps.back().after_break.count(outer.first))
+                        open_names.insert(outer.first);
+                }
+                end_dead_loans(open_names, entry);
+                end_dead_loans(open_names, ended);
                 for (const auto& name : outer_names) {
                     const auto now = ended.find(name);
                     if (now != ended.end()) leaving.emplace(name, now->second);
                 }
-                if (!same_affine_state(loop_entries.back(), leaving))
+                if (!same_affine_state(entry, leaving))
                     throw std::runtime_error(
                         "ownership violation: break/continue must preserve outer owners and loans" +
-                        moved_since(loop_entries.back(), leaving));
+                        moved_since(entry, leaving));
                 return;
             }
             if (stmt.kind == Statement::Kind::Throw) return; // the process ends here
             // The next iteration can use every name of the loop again.
-            if (named_loans && ast_names::repeats(stmt)) ast_names::add_names(stmt, live_after);
+            ast_names::Names after_loop;
+            if (named_loans && ast_names::repeats(stmt)) {
+                after_loop = live_after;
+                ast_names::add_names(stmt, live_after);
+            }
             if (stmt.kind == Statement::Kind::Loop) {
                 if (++scalar_loop_depth > 16)
                     throw std::runtime_error("ownership violation: native scalar loop nesting limit");
@@ -1677,7 +1694,7 @@ void validate_i64_ownership(Program& program) {
                     ~Depth() { --n; }
                 } scoped_depth{scalar_loop_depth};
                 Locals body = state;
-                loop_effects(stmt.then_statements, state, body);
+                loop_effects(stmt.then_statements, state, body, after_loop);
                 if (falls_through(stmt.then_statements) && !same_affine_state(state, body))
                     throw std::runtime_error(
                         "ownership violation: scalar loop backedge changes affine ownership/loans" +
@@ -1766,7 +1783,7 @@ void validate_i64_ownership(Program& program) {
                 Locals body = entrance;
                 check_value(*stmt.condition, body, functions);
                 if (!same_affine_state(entrance, body)) throw std::runtime_error("index condition must preserve ownership");
-                loop_effects(stmt.then_statements, entrance, body);
+                loop_effects(stmt.then_statements, entrance, body, after_loop);
                 // Without a fall-through only `continue` reaches the step, and
                 // it was checked to carry the entry state.
                 if (!falls_through(stmt.then_statements)) body = entrance;
@@ -1787,7 +1804,7 @@ void validate_i64_ownership(Program& program) {
                 const auto& iterator = *stmt.branch_local;
                 if (!body.emplace(iterator.name, scoped_entry(iterator)).second)
                     throw std::runtime_error("native for-of element shadows live owner");
-                loop_effects(stmt.then_statements, entrance, body);
+                loop_effects(stmt.then_statements, entrance, body, after_loop);
                 body.erase(iterator.name);
                 if (falls_through(stmt.then_statements) && !same_affine_state(entrance, body))
                     throw std::runtime_error("ownership violation: for-of back-edge must preserve outer owners and loans" +
