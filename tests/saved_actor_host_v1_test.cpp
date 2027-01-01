@@ -51,7 +51,8 @@ bool reason(const std::string &part) { return std::string(atto_saved_error()).fi
 struct Host {
     AttoSavedHostV1 *host = nullptr;
     AttoSavedTableV1 *table = nullptr;
-    AttoDeployControlV1 *deploy = nullptr; // set before `open`
+    AttoDeployControlV1 *deploy = nullptr; // set these before `open`
+    int64_t remember_ms = 0;
     std::string file, actor;
     uint32_t shards;
     std::vector<std::string> sent; // what the sink got
@@ -70,7 +71,7 @@ struct Host {
         return id;
     }
     AttoSavedStatusV1 open(const std::string &version) {
-        const AttoSavedTableOptionsV1 options{file.c_str(), "tenant", "test", actor.c_str(), version.empty() ? 1 : load(version), shards, take, this, deploy, nullptr};
+        const AttoSavedTableOptionsV1 options{file.c_str(), "tenant", "test", actor.c_str(), version.empty() ? 1 : load(version), shards, take, this, deploy, nullptr, remember_ms};
         return atto_saved_table_open(host, &options, &table);
     }
     explicit Host(std::string file_, uint32_t shards_ = 4, const std::string &version = "", std::string actor_ = "Ledger", bool opens = true)
@@ -393,7 +394,7 @@ void outputs_go_to_the_sink() {
     Host h(new_file(), 1, "Durable");
     AttoSavedTableV1 *silent = nullptr;
     const auto other = new_file();
-    const AttoSavedTableOptionsV1 options{other.c_str(), "tenant", "test", "Ledger", h.load("Durable"), 1, nullptr, nullptr, nullptr, nullptr};
+    const AttoSavedTableOptionsV1 options{other.c_str(), "tenant", "test", "Ledger", h.load("Durable"), 1, nullptr, nullptr, nullptr, nullptr, 0};
     const AttoSavedValueV1 one{ATTO_SAVED_STRING, 0, "one", 3};
     need(atto_saved_table_open(h.host, &options, &silent) == ATTO_SAVED_OK && atto_saved_tell(silent, "a", "1", &one) == ATTO_SAVED_OK, "a table without a sink");
     need(atto_saved_dispatch(silent, 0, nullptr) == ATTO_SAVED_STOPPED && reason("not delivered: 1/0"), "nobody took it");
@@ -458,6 +459,38 @@ struct Endpoint {
         return false;
     }
 };
+void old_receipts_are_removed() {
+    const auto file = new_file();
+    const auto count = [&](const char *table) {
+        sqlite3 *db = nullptr;
+        sqlite3_stmt *query = nullptr;
+        need(sqlite3_open(file.c_str(), &db) == SQLITE_OK && sqlite3_prepare_v2(db, (std::string("SELECT count(*) FROM ") + table).c_str(), -1, &query, nullptr) == SQLITE_OK && sqlite3_step(query) == SQLITE_ROW, "a count");
+        const auto found = sqlite3_column_int64(query, 0);
+        sqlite3_finalize(query);
+        sqlite3_close(db);
+        return found;
+    };
+    const auto wait = [] { std::this_thread::sleep_for(std::chrono::milliseconds(5)); };
+    {
+        Host h(file); // for 7 days
+        for (int i = 0; i < 300; ++i)
+            need(h.tell("k" + std::to_string(i % 7), std::to_string(i), "x") == ATTO_SAVED_OK, "accepted");
+        need(h.run().empty() && h.tell("k0", "0", "x") == ATTO_SAVED_DUPLICATE, "a repeat");
+        another_program_saves(file, "k1", "out"); // leaves two outputs
+    }
+    wait();
+    Host h(file, 4, "", "Ledger", false);
+    h.remember_ms = 1;
+    need(h.open("") == ATTO_SAVED_OK && h.run().empty() && h.tell("k2", "waits", "x") == ATTO_SAVED_OK, "a table that forgets at once");
+    for (int i = 0; i < 4; ++i, wait())
+        need(atto_saved_start(h.table, (h.shard("k2") + 1) % 4) == ATTO_SAVED_IDLE, "no work");
+    need(count("durable_inbox") == 2 && count("durable_outbox") == 2, "left: one that waits, and one whose outputs wait");
+    need(atto_saved_resume(h.table, "k1", 0) == ATTO_SAVED_OK && h.run().empty() && h.sent.size() == 2, "both are done");
+    for (int i = 0; i < 4; ++i, wait())
+        need(h.run().empty(), "no work");
+    need(count("durable_inbox") == 0 && count("durable_outbox") == 0, "none is left");
+    need(h.tell("k0", "0", "x") == ATTO_SAVED_OK, "this ID is new again");
+}
 void deploys_change_the_version() {
     const auto file = new_file(), store = socket_directory + "/store" + carriers;
     need(mkdir(store.c_str(), 0700) == 0, "a directory for the store");
@@ -668,7 +701,7 @@ void what_is_refused() {
     need(other.open("") == ATTO_SAVED_ERROR && reason("no actor Nobody"), "an unknown actor");
     // The digits of this address are those of tests in Java and .NET.
     AttoSavedTableV1 *counters = nullptr;
-    const AttoSavedTableOptionsV1 options{h.file.c_str(), "tenant", "shards", "Counter", h.load("Counter"), 64, nullptr, nullptr, nullptr, nullptr};
+    const AttoSavedTableOptionsV1 options{h.file.c_str(), "tenant", "shards", "Counter", h.load("Counter"), 64, nullptr, nullptr, nullptr, nullptr, 0};
     uint32_t shard = 0;
     need(atto_saved_table_open(h.host, &options, &counters) == ATTO_SAVED_OK && atto_saved_shard(counters, "key-0", &shard) == ATTO_SAVED_OK && shard == 37, "key-0 is in shard 37 of 64");
     Host fails(new_file(), 1, "StartFails");
@@ -739,6 +772,7 @@ int main(int argc, char **argv) {
     a_state_type_that_is_not_loaded();
     outputs_of_another_program_arrive();
     outputs_go_to_the_sink();
+    old_receipts_are_removed();
     deploys_change_the_version();
     a_deploy_that_was_cut_short();
     a_deploy_that_cannot_start_keys();

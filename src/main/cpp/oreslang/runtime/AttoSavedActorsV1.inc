@@ -316,6 +316,12 @@ struct AttoSavedTableV1 {
     const Shard *starting_ = nullptr;
     SavedCodeRef starting_code_;
     std::string warning_;
+    const int64_t remember_ms_; // negative: for ever
+    struct Forgetting { // one pass over the old messages, now and then
+        int64_t next_ms = 0;
+        std::optional<int64_t> after;
+        int64_t last = 0;
+    } forgetting_;
 
     saved::Address at(const std::string &key) const { return {tenant_, domain_, actor_, key}; }
 
@@ -506,6 +512,28 @@ struct AttoSavedTableV1 {
         return code;
     }
 
+    /// Removes receipts that are old enough. Never more than a few, as messages wait for it.
+    void forget_receipts() {
+        constexpr int64_t at_once = 256, most_between = 3'600'000;
+        if (remember_ms_ < 0)
+            return;
+        const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        if (!forgetting_.after && now < forgetting_.next_ms && forgetting_.next_ms - now <= most_between) // or the clock was set back
+            return;
+        try {
+            saved::Store::Transaction removing(store_);
+            if (!forgetting_.after) {
+                forgetting_.next_ms = now + std::min(most_between, remember_ms_ / 8);
+                store_.note_time(now);
+                forgetting_.last = store_.accepted_before(now - remember_ms_);
+                forgetting_.after = 0;
+            }
+            forgetting_.after = store_.forget(tenant_, domain_, actor_, *forgetting_.after, forgetting_.last, at_once);
+            removing.commit();
+        } catch (const saved::Error &) { // what a message does to the file tells the host
+            forgetting_.after.reset();
+        }
+    }
     AttoSavedStatusV1 stop(Shard &shard, const std::string &key, const std::string &reason, bool unread = false) {
         shard.active.erase(key);
         shard.stopped[key] = {reason, shard.code->image->id, unread};
@@ -626,7 +654,7 @@ struct AttoSavedTableV1 {
     AttoSavedTableV1(AttoSavedHostV1 &host, const AttoSavedTableOptionsV1 &options)
         : host_(host), tenant_(options.tenant), domain_(options.domain), actor_(options.actor),
           address_("atto-va1" + part(domain_, "domain", 128) + part(actor_, "actor type", 128)), sink_(options.sink),
-          sink_context_(options.context), store_(options.file) {
+          sink_context_(options.context), store_(options.file), remember_ms_(options.remember_ms ? options.remember_ms : int64_t{7} * 24 * 3'600'000) {
         (void)part(tenant_, "tenant", 128);
         if (!options.shards || options.shards >= max_actor_slots)
             throw saved::Error("a table has 1 to " + std::to_string(max_actor_slots - 1) + " shards");
@@ -705,6 +733,7 @@ struct AttoSavedTableV1 {
         auto &shard = shard_at(number);
         if (shard.busy)
             return ATTO_SAVED_BUSY;
+        forget_receipts();
         while (!shard.ready.empty()) {
             const auto key = saved_name = shard.ready.front();
             shard.unschedule(key);

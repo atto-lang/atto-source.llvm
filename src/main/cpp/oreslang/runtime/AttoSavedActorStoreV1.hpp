@@ -213,6 +213,8 @@ class Store {
                 "intent_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, payload BLOB NOT NULL, receipt_id TEXT, "
                 "UNIQUE(tenant, workflow, run, node, intent_id), UNIQUE(tenant, workflow, run, node, idempotency_key), " + actor);
             run("CREATE INDEX IF NOT EXISTS durable_outbox_pending ON durable_outbox(tenant, workflow, run, node, sequence) WHERE receipt_id IS NULL");
+            // At this time the newest message had this number. So numbers tell how old a message is.
+            run("CREATE TABLE IF NOT EXISTS durable_inbox_times ( at_ms INTEGER PRIMARY KEY, sequence INTEGER NOT NULL)");
             run("CREATE TABLE IF NOT EXISTS durable_state_schemas ( code_generation TEXT PRIMARY KEY, descriptor TEXT NOT NULL)");
         } catch (...) {
             sqlite3_close_v2(db_);
@@ -343,6 +345,54 @@ class Store {
         in_transaction();
         if (Statement(*this, std::string("UPDATE durable_outbox SET receipt_id='delivered', payload=x'' WHERE ") + key + " AND intent_id=?5 AND receipt_id IS NULL", at).add(output).change() != 1)
             throw Error("no output waits for a receipt: " + std::string(output));
+    }
+
+    // Forgetting.
+    /// Notes the time. `forget` only knows the age of messages between two notes.
+    void note_time(std::int64_t now_ms) {
+        in_transaction();
+        (void)Statement(*this, "INSERT OR REPLACE INTO durable_inbox_times (at_ms,sequence) "
+                               "SELECT ?1, coalesce((SELECT seq FROM sqlite_sequence WHERE name='durable_inbox'),0)").add(now_ms).change();
+    }
+    /// The newest message that was accepted before this time, or 0.
+    std::int64_t accepted_before(std::int64_t at_ms) const {
+        Statement query(*this, "SELECT coalesce(max(sequence),0) FROM durable_inbox_times WHERE at_ms<=?1");
+        return query.add(at_ms).step() ? query.number(0) : 0;
+    }
+    /// Removes messages of these keys that have run, if their outputs were delivered, and
+    /// those outputs. It looks at `limit` messages after `after`, up to `last`, and
+    /// returns the last one it looked at, or nothing if there are no more.
+    std::optional<std::int64_t> forget(std::string_view tenant, std::string_view domain, std::string_view actor,
+                                       std::int64_t after, std::int64_t last, std::int64_t limit) {
+        in_transaction();
+        std::int64_t seen = 0;
+        {
+            Statement query(*this, "SELECT coalesce(max(sequence),0) FROM (SELECT sequence FROM durable_inbox WHERE sequence>?1 AND sequence<=?2 ORDER BY sequence LIMIT ?3)");
+            if (!query.add(after).add(last).add(limit).step() || !(seen = query.number(0)))
+                return std::nullopt;
+        }
+        struct Old {
+            std::int64_t sequence;
+            std::string key, id;
+        };
+        std::vector<Old> found;
+        {
+            Statement query(*this, "SELECT sequence,node,delivery_id FROM durable_inbox WHERE sequence>?1 AND sequence<=?2 AND consumed=1 AND tenant=?3 AND workflow=?4 AND run=?5");
+            query.add(after).add(seen).add(tenant).add(domain).add(actor);
+            while (query.step())
+                found.push_back({query.number(0), query.text(1), query.text(2)});
+        }
+        for (const auto &old : found) {
+            // Its outputs are {ID}/0, {ID}/1 and so on. `0` comes after `/`. This may find those
+            // of a message {ID}/..., which only matter as long as they wait, too.
+            const Address at{std::string(tenant), std::string(domain), std::string(actor), old.key};
+            const std::string outputs = std::string(" FROM durable_outbox WHERE ") + key + " AND intent_id>?5 AND intent_id<?6";
+            if (Statement(*this, "SELECT 1" + outputs + " AND receipt_id IS NULL", at).add(old.id + "/").add(old.id + "0").step())
+                continue;
+            (void)Statement(*this, "DELETE" + outputs, at).add(old.id + "/").add(old.id + "0").change();
+            (void)Statement(*this, "DELETE FROM durable_inbox WHERE sequence=?1").add(old.sequence).change();
+        }
+        return seen;
     }
 };
 } // namespace atto::saved_actor_v1

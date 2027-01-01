@@ -54,6 +54,21 @@ the outputs that are left when it resumes the key.
 such an actor, or one that uses `self.send`: nothing would keep its state or take
 its outputs. An actor without the word can still be a saved actor.
 
+## How long a message ID is remembered
+
+The receipt of a message keeps it from running twice. After 7 days it is removed,
+so that the file does not grow for ever; `remember_ms` of a table sets another
+time, and a negative one keeps receipts. A sender must not repeat a message later
+than that: it would run again.
+
+- The time counts from when the message was accepted. A receipt stays longer if
+  the message has not run yet, or if one of its outputs was not delivered.
+- Receipts are removed while the host starts messages, at most 256 per call and in
+  a transaction of their own. There is no thread for it.
+- The table `durable_inbox_times` notes once an hour how many messages the file has
+  had. Receipts that are in the file when it is first opened with this version
+  therefore stay for another 7 days.
+
 ## Versions
 
 `atto_saved_move` gives one shard another version. The state of a key is converted
