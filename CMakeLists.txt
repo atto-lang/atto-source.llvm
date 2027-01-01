@@ -3146,6 +3146,11 @@ if(BUILD_TESTING)
         COMMAND "${ORES_RUST_TEST_HARNESS_BIN}"
             callable-nominal "$<TARGET_FILE:oreslang-llvmc>")
     set_tests_properties(native_callable_nominal_boundary PROPERTIES TIMEOUT 35)
+    add_test(NAME runtime_libc_names
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/runtime_libc_names.py"
+            "${CMAKE_C_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_tests_properties(runtime_libc_names PROPERTIES TIMEOUT 120)
     # Constrained compiler-owned alias/trait/interface type declarations:
     # exact source syntax, no runtime value, and fail-closed unsupported types.
     add_test(NAME native_type_only_declaration_boundaries

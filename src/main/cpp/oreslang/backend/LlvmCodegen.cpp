@@ -2,6 +2,7 @@
 #include "oreslang/types/ActorSendOrder.hpp"
 #include "oreslang/backend/LlvmCodegen.hpp"
 #include "oreslang/frontend/ArraySignatures.hpp"
+#include "oreslang/backend/RuntimeLibcNames.hpp"
 #include "oreslang/backend/VerifiedScalarPromotionV1.hpp"
 #include "oreslang/backend/IndexVerifiedLlvmCfgV1.hpp"
 #include "oreslang/backend/IndexCfgReceiptBudgetV1.hpp"
@@ -7050,14 +7051,13 @@ static std::string emit_verified_llvm_ir_impl(const Program& source, bool wasm32
     pending_cleanup_v1::report(module, !wasm32_target && !cortex_m_target);
     // A zero mask starts no writer, so such programs gain no runtime import.
     if (native_main && console_mask) drain_console_before_exits(module);
-    // A complete program shares one link with the C runtime. A public `read`,
-    // `write` or `close` from the source would replace libc's for the runtime's
-    // threads too, so source functions stay private to the program. Names the
-    // compiler mints for other objects start with `__` and remain public.
+    // The C runtime in the same executable calls read, close, poll and others.
+    // A public source function of that name would replace libc's for the
+    // runtime's threads too, so it stays private to the program.
     if (native_main)
         for (const auto& item : declarations) {
             auto* fn = item.second;
-            if (!fn->isDeclaration() && fn->hasExternalLinkage() && !fn->getName().starts_with("__"))
+            if (!fn->isDeclaration() && runtime_imports_libc_name(fn->getName().str()))
                 fn->setLinkage(llvm::GlobalValue::InternalLinkage);
         }
     std::string diagnostics;
