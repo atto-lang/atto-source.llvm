@@ -197,7 +197,7 @@ run_case(quoted_symbols "${fixtures}/quoted_symbols.atto" 0)
 run_case(sum_match "${fixtures}/sum_match.atto" 42)
 run_case(sum_match_once "${fixtures}/sum_match_once.atto" 42)
 run_case(scoped_class_owner "${fixtures}/scoped_class_owner.atto" 5)
-run_case(guest_names_match_libc "${ROOT}/tests/fixtures/atto_parity_syntax/guest_names_match_libc.atto" 7)
+run_case(guest_names_match_libc "${fixtures}/guest_names_match_libc.atto" 7)
 # Real compiler + LLVM IR + clang + process exit status, not parser-only fixtures.
 run_case(comma_body_fnc_routine "${fixtures}/comma_body_fncs.atto" 42)
 run_case(comma_body_mtd "${fixtures}/comma_body_methods.atto" 42)
